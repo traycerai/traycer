@@ -8016,6 +8016,12 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     heldInput: { world: string; type: string; at: number } | null;
     /** Documents, by `session:frameId`, that navigated away from their reads. */
     navigated: string[];
+    /** Sends the desktop a CDP event, from a session or the tab's own. */
+    emit: (
+      method: string,
+      params: Record<string, unknown>,
+      sessionId: string | undefined,
+    ) => void;
   }
 
   /**
@@ -8425,6 +8431,8 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     const answer: unknown = new Function(
       "addEventListener",
       "removeEventListener",
+      "dispatchEvent",
+      "Event",
       "setTimeout",
       "clearTimeout",
       "requestAnimationFrame",
@@ -8433,6 +8441,13 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     )(
       (type: string, listener: () => void) => listeners.set(type, listener),
       (type: string) => listeners.delete(type),
+      (event: { type: string }) => {
+        listeners.get(event.type)?.();
+        return true;
+      },
+      class {
+        constructor(readonly type: string) {}
+      },
       setTimeout,
       clearTimeout,
       (callback: (time: number) => void) =>
@@ -8530,6 +8545,9 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       scrolls: new Map(),
       heldInput: null,
       navigated: [],
+      emit: (method, params, sessionId) => {
+        view.debugger.emitMessage(method, params, sessionId);
+      },
     };
     // Each document's isolated world, by its execution context.
     const worlds = new Map<number, string>();
@@ -10621,6 +10639,59 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     expect(view.crops).toEqual([]);
   });
 
+  it.each([
+    {
+      name: "a cross-site frame holding it",
+      parentFrameId: "FRAME-2",
+      sessionId: "oopif:FRAME-2",
+      result: MOVED,
+    },
+    {
+      name: "the tab's own document",
+      parentFrameId: "FRAME-1",
+      sessionId: undefined,
+      result: CROPPED_SCREENSHOT,
+    },
+  ])(
+    "answers a CDP screenshot of a frame in a cross-site frame when $name adds a frame and removes it while it is copied",
+    async ({ parentFrameId, sessionId, result }) => {
+      const { result: answered } = await screenshotNestedFrame((frames) => {
+        nestInCrossSiteFrame(frames);
+        frames.onFence = () => {
+          frames.onFence = null;
+          frames.emit(
+            "Page.frameAttached",
+            { frameId: "FRAME-4", parentFrameId },
+            sessionId,
+          );
+          frames.emit("Page.frameDetached", { frameId: "FRAME-4" }, sessionId);
+        };
+      });
+
+      expect(answered).toEqual(result);
+    },
+  );
+
+  it.each([
+    { document: "the frame holding it", world: "oopif:FRAME-2:FRAME-2" },
+    { document: "the frame itself", world: "oopif:FRAME-2:FRAME-3" },
+  ])(
+    "refuses a CDP screenshot of a frame in a cross-site frame when $document is reopened while it is copied",
+    async ({ world }) => {
+      const { result, view } = await screenshotNestedFrame((frames) => {
+        nestInCrossSiteFrame(frames);
+        frames.onFence = () => {
+          frames.onFence = null;
+          // `document.open()` drops every listener on the window.
+          frames.inputListeners.get(world)?.clear();
+        };
+      });
+
+      expect(result).toEqual(MOVED);
+      expect(view.crops).toEqual([]);
+    },
+  );
+
   it("refuses a CDP screenshot of a frame in a cross-site frame when a document listened to there navigates while it is copied", async () => {
     const { result, view } = await screenshotNestedFrame((frames) => {
       nestInCrossSiteFrame(frames);
@@ -10692,7 +10763,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       while (!frames.stalled) await vi.advanceTimersByTimeAsync(0);
       await vi.advanceTimersByTimeAsync(FRAME_READ_DEADLINE_MS);
       await expect(dispatch).resolves.toMatchObject({ ok: false });
-      expect(frames.inputListeners.get("oopif:FRAME-2:FRAME-2")?.size).toBe(5);
+      expect(frames.inputListeners.get("oopif:FRAME-2:FRAME-2")?.size).toBe(6);
 
       await vi.advanceTimersByTimeAsync(WATCH_LIMIT_MS);
       expect(

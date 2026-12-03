@@ -97,6 +97,9 @@ export class BrowserFrameRoutes {
   private readonly frameRouteById = new Map<string, FrameRoute>();
   private readonly detachedChildSessionIds = new Set<string>();
   private topologyRevision = 0;
+  private readonly frameAttachedListeners = new Set<
+    (parentFrameId: string) => void
+  >();
   private targetDiscovery: {
     readonly revision: number;
     readonly promise: Promise<ReadonlySet<string>>;
@@ -160,6 +163,12 @@ export class BrowserFrameRoutes {
       resolve: (id) =>
         this.resolveRecordedFrameRoute(id, current(id), attachmentGeneration),
       send: this.port.send,
+      onFrameAttached: (listener) => {
+        this.frameAttachedListeners.add(listener);
+        return () => {
+          this.frameAttachedListeners.delete(listener);
+        };
+      },
     };
   }
 
@@ -241,6 +250,11 @@ export class BrowserFrameRoutes {
   ): void {
     const frameId = stringValue(params.frameId);
     const parentFrameId = stringValue(params.parentFrameId);
+    if (parentFrameId !== null) {
+      for (const listener of this.frameAttachedListeners) {
+        listener(parentFrameId);
+      }
+    }
     if (
       frameId === null ||
       parentFrameId === null ||

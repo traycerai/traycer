@@ -400,17 +400,32 @@ const HELD_INPUT_MS = 200;
  * whether none came. A document that is `drawn` first waits for a frame past
  * {@link HELD_INPUT_MS}, so every input its renderer queued before the end
  * has reached the documents it is for. Its listeners go at the end, or once
- * {@link WATCH_LIMIT_MS} passes without one.
+ * {@link WATCH_LIMIT_MS} passes without one. `document.open()` drops every
+ * listener on the window, so the end first sends one of its own an event of
+ * a type no page uses, and answers that input may have come unless it hears
+ * it.
  */
 const WATCH_INPUT = `(() => {
+  const own = "traycer-input-watch-" + Math.random().toString(36).slice(2);
   const types = ["wheel", "touchstart", "touchmove", "pointerdown", "keydown"];
   const listening = { capture: true, passive: true };
   let touched = false;
+  let heard = false;
   const touch = () => { touched = true; };
-  const stop = () => { for (const type of types) removeEventListener(type, touch, listening); };
+  const hear = () => { heard = true; };
+  const stop = () => {
+    for (const type of types) removeEventListener(type, touch, listening);
+    removeEventListener(own, hear, listening);
+  };
   for (const type of types) addEventListener(type, touch, listening);
+  addEventListener(own, hear, listening);
   const expiry = setTimeout(() => { touched = true; stop(); }, ${String(WATCH_LIMIT_MS)});
-  const finish = () => { clearTimeout(expiry); stop(); return !touched; };
+  const finish = () => {
+    clearTimeout(expiry);
+    dispatchEvent(new Event(own));
+    stop();
+    return heard && !touched;
+  };
   return {
     end: (drawn) => {
       if (!drawn) return finish();
@@ -437,6 +452,13 @@ export interface FrameGeometryPort {
     params: Record<string, unknown>,
     sessionId: string | undefined,
   ) => Promise<unknown>;
+  /**
+   * Calls the listener with the parent of each frame attached from now on,
+   * until the returned stop is called.
+   */
+  readonly onFrameAttached: (
+    listener: (parentFrameId: string) => void,
+  ) => () => void;
 }
 
 /**
@@ -847,7 +869,17 @@ export async function watchFrameOwners(
   // The frame and the documents on its chain are drawn; any other one may
   // not be, and its renderer hands it input in the frames they draw.
   const drawn = new Set([frameId, ...documents]);
-  const listened = await inputDocuments(frameId, documents, port);
+  // A frame attached to a listened document, even one gone by the end, may
+  // have had input no listener heard.
+  const parents: string[] = [];
+  const stopAttached = port.onFrameAttached((parent) => parents.push(parent));
+  let listened: string[];
+  try {
+    listened = await inputDocuments(frameId, documents, port);
+  } catch (error) {
+    stopAttached();
+    throw error;
+  }
   const watches = await Promise.allSettled([
     ...owners.map((owner) => watchOwner(port, owner)),
     ...listened.map((documentId) =>
@@ -859,6 +891,7 @@ export async function watchFrameOwners(
   );
   const failure = watches.find((watch) => watch.status === "rejected");
   if (failure !== undefined) {
+    stopAttached();
     await Promise.all(started.map(({ end }) => end().catch(() => false)));
     throw failure.reason;
   }
@@ -868,6 +901,8 @@ export async function watchFrameOwners(
     Promise.allSettled(ends.map(({ end }) => end()));
   return {
     end: async () => {
+      // A frame attached past the second fence had no input before it.
+      stopAttached();
       // Every watch ends, the drawn ones first: their last frame hands the
       // other documents in their renderer the input it queued for them.
       const ended = [
@@ -877,6 +912,7 @@ export async function watchFrameOwners(
       const failed = ended.find((watch) => watch.status === "rejected");
       if (failed !== undefined) throw failed.reason;
       if (
+        parents.some((id) => listened.includes(id)) ||
         !ended.every((watch) => watch.status === "fulfilled" && watch.value)
       ) {
         return false;
