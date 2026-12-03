@@ -8078,10 +8078,16 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         "expected the successor body",
       );
       const successorFragment = successorFragmentCandidate;
-      if (edit !== "none" && sourceHostId !== POOL_HOST_ID) {
+      if (
+        edit !== "none" &&
+        sourceHostId !== POOL_HOST_ID &&
+        !successorSeedIncludesEdit
+      ) {
         // The edit went to the computer and was never answered, so the computer
-        // may hold it: the pool gets nothing, also when its copy shows the edit,
-        // and the window keeps showing the person's text, unsaved.
+        // may hold it: the pool gets nothing and the window keeps showing the
+        // person's text, unsaved. When the pool's copy already shows the edit
+        // the hold ends: the window moves to the pool, nothing is sent, the old
+        // session is let go, and the edit is there once, synced (below).
         const personsText = personsTextAfterEdit(
           edit,
           sourceSeedParagraphs,
