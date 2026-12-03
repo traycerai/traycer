@@ -189,7 +189,7 @@ const runnerHost = new MockRunnerHost({
   localHost: {
     hostId: LOCAL_HOST_ID,
     websocketUrl: "ws://127.0.0.1:9/rpc",
-    version: "1.2.3",
+    version: "2.0.0",
     pid: 4343,
     systemHostName: "Picker fixture",
     displayName: "Picker fixture",
@@ -209,7 +209,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     handlers: {
       "host.status": () => ({
         ready: true,
-        hostVersion: "1.2.3",
+        hostVersion: "2.0.0",
         protocolVersion: { major: 1, minor: 2 },
         busy: false,
         busySessionCount: 0,
