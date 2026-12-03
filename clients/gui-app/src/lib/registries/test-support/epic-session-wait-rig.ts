@@ -365,6 +365,27 @@ export interface WaitRig {
    */
   poolConnectionBreaks(artifactId: string): Promise<void>;
   /**
+   * The pool's connection for a document breaks (`breaks`) or is closed and
+   * opened again by the app (`closes`) with a batch sent. The pool took the
+   * batch, its answer is lost, and the new connection opens with a whole copy
+   * that has the batch and states `position`.
+   */
+  poolConnectionReturnsAt(
+    artifactId: string,
+    how: "breaks" | "closes",
+    position: number,
+    afterEach: (() => void) | null,
+  ): Promise<void>;
+  /**
+   * Another person's paragraph, in the pool's copy and sent to the window as an
+   * update that states `position`.
+   */
+  otherPersonTypesOnPoolAt(
+    artifactId: string,
+    words: string,
+    position: number,
+  ): Promise<void>;
+  /**
    * The cloud brings what the computer's copy has and the pool's lacks to the
    * pool, and the pool sends it to the window.
    */
@@ -1137,6 +1158,69 @@ export async function openWaitRig(options: {
       await act(async () => {
         lane.callbacks.onConnectionStatus("open", null, null, null);
         deliverPoolDoc(lane, d);
+        await Promise.resolve();
+      });
+      await flush();
+    },
+    poolConnectionReturnsAt: async (artifactId, how, position, afterEach) => {
+      const d = document(artifactId);
+      const lane = poolLaneOf(artifactId);
+      act(() =>
+        lane.callbacks.onConnectionStatus(
+          how === "closes" ? "closed" : "reconnecting",
+          null,
+          null,
+          null,
+        ),
+      );
+      await flush();
+      rig.poolTakes(artifactId);
+      d.poolAnsweredTook = d.poolTook;
+      poolPosition.set(artifactId, position);
+      const live = (): CapturedPoolBodyLane | undefined =>
+        poolSession.bodyLanes.findLast(
+          (candidate) =>
+            candidate.artifactId === artifactId && !candidate.closed,
+        );
+      const serving = live();
+      assertTestFixture(serving, "expected the pool's body lane");
+      d.poolLane = serving;
+      // With `afterEach`, the worker's messages to the window are held and
+      // released one at a time, and the window is free to act after each.
+      const worker = spy.workers.at(1);
+      assertTestFixture(worker, "expected the pool's worker");
+      if (afterEach !== null) worker.setDelivery("queued");
+      await act(async () => {
+        serving.callbacks.onConnectionStatus("open", null, null, null);
+        deliverPoolDoc(serving, d);
+        await Promise.resolve();
+      });
+      if (afterEach === null) {
+        await flush();
+        return;
+      }
+      for (let step = 0; step < 500; step += 1) {
+        const delivered = await act(() => worker.deliverNext());
+        if (!delivered) break;
+        afterEach();
+      }
+      worker.setDelivery("sync");
+      await flush();
+    },
+    otherPersonTypesOnPoolAt: async (artifactId, words, position) => {
+      const d = document(artifactId);
+      const before = Y.encodeStateVector(d.poolDoc);
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.insert(0, [new Y.XmlText(words)]);
+      const fragment = bodyOf(artifactId, d.poolDoc);
+      fragment.insert(fragment.length, [paragraph]);
+      poolPosition.set(artifactId, position);
+      await act(async () => {
+        deliverPositionedDocUpdate(poolLaneOf(artifactId), poolEpoch, {
+          docGuid: d.poolGuid,
+          update: Y.encodeStateAsUpdate(d.poolDoc, before),
+          publishedSeq: position,
+        });
         await Promise.resolve();
       });
       await flush();
