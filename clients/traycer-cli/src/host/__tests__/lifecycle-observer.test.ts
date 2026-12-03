@@ -1,4 +1,6 @@
-import { rmSync } from "node:fs";
+import { renameSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { access, readFile } from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { DesktopPresence } from "@traycer/protocol/config/desktop-presence";
 import type {
@@ -34,6 +36,19 @@ import {
   type TeardownAttemptResult,
 } from "../lifecycle-teardown";
 import { hostHomeDir } from "../../store/paths";
+import { ownProcessStartIdentityAsync } from "../../store/process-identity";
+import {
+  readSupervisorRecordProvingAbsence,
+  republishSupervisorRecords,
+  supervisorRunStatePath,
+  writeSupervisorRecords,
+  type SupervisorRecords,
+} from "../lifecycle-files";
+import { recordClaimPath } from "@traycer/protocol/config/record-claim";
+import {
+  SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1,
+  supervisorRecordPath,
+} from "@traycer/protocol/config/supervisor-record";
 
 // HOME is redirected to a private temp dir BEFORE anything reads it:
 // `store/paths` binds `homedir()` at module load, so without this the suite
@@ -522,6 +537,7 @@ function rig(input: {
   readonly watchAvailable: boolean;
   readonly admission: SupervisorRunAdmission;
   readonly existence: SpawnFreeProcessExistence;
+  readonly republishOwnRecords?: () => Promise<void>;
 }): Rig {
   const lines: LogLine[] = [];
   const published: Array<{ adopted: boolean; pid: number | null }> = [];
@@ -607,6 +623,7 @@ function rig(input: {
     // top-level `admission` field yet, so this is simply ignored.
     admission: input.admission,
     initial: { adopted: input.initialAdopted, lastPresence: null },
+    republishOwnRecords: input.republishOwnRecords ?? (async () => undefined),
     publishRunState: async (facts) => {
       published.push({
         adopted: facts.adopted,
@@ -653,6 +670,94 @@ async function runTick(r: Rig): Promise<void> {
 }
 
 describe("startLifecycleObserver - observer admission gate", () => {
+  it("republishes both supervisor records through one real observer tick", async () => {
+    const identity = await ownProcessStartIdentityAsync();
+    if (identity === null) throw new Error("test fixture: identity was null");
+    const records: SupervisorRecords = {
+      record: {
+        v: 1,
+        pid: process.pid,
+        cliVersion: "0.0.0-test",
+        capabilities: [SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1],
+        startedAt: "2026-09-24T00:00:00.000Z",
+      },
+      runState: {
+        v: 1,
+        supervisorPid: process.pid,
+        supervisorStartIdentity: identity,
+        admission: "granted",
+        origin: null,
+        adopted: false,
+        lastPresence: null,
+        updatedAt: "2026-09-24T00:00:00.000Z",
+      },
+    };
+    await writeSupervisorRecords(ENVIRONMENT, records);
+    const deadClaimer = spawn(process.execPath, ["-e", "process.exit(0)"]);
+    await new Promise<void>((resolve, reject) => {
+      deadClaimer.once("error", reject);
+      deadClaimer.once("exit", () => resolve());
+    });
+    if (deadClaimer.pid === undefined) {
+      throw new Error("test fixture: child process had no pid");
+    }
+    const runPath = supervisorRunStatePath(ENVIRONMENT);
+    const supervisorPath = supervisorRecordPath(hostHomeDir(ENVIRONMENT));
+    const runClaim = recordClaimPath(runPath, "release", {
+      pid: deadClaimer.pid,
+      fingerprint: null,
+    });
+    const supervisorClaim = recordClaimPath(supervisorPath, "release", {
+      pid: deadClaimer.pid,
+      fingerprint: null,
+    });
+    renameSync(runPath, runClaim);
+    renameSync(supervisorPath, supervisorClaim);
+
+    expect(
+      await readSupervisorRecordProvingAbsence(hostHomeDir(ENVIRONMENT)),
+    ).toMatchObject({ kind: "unreadable", cause: "record-claimed-aside" });
+    const republishCalls = { count: 0 };
+    const r = rig({
+      initialAdopted: false,
+      mode: "background",
+      presence: { kind: "absent" },
+      liveness: "indeterminate",
+      watchAvailable: true,
+      admission: "granted",
+      existence: "gone",
+      republishOwnRecords: async () => {
+        republishCalls.count += 1;
+        await republishSupervisorRecords(ENVIRONMENT);
+      },
+    });
+
+    await runTick(r);
+
+    expect(republishCalls.count).toBe(1);
+    expect(
+      await readSupervisorRecordProvingAbsence(hostHomeDir(ENVIRONMENT)),
+    ).toEqual({
+      kind: "valid",
+      record: expect.objectContaining({
+        pid: process.pid,
+        startIdentity: identity,
+      }),
+    });
+    expect(JSON.parse(await readFile(runPath, "utf8"))).toEqual(
+      records.runState,
+    );
+    await expect(access(runClaim)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(access(supervisorClaim)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    r.handle.stop();
+    await r.handle.idle();
+    r.tick();
+    await r.handle.idle();
+    expect(republishCalls.count).toBe(1);
+  });
+
   it("a foreground run's presence dying past the grace never attempts a teardown", async () => {
     // Red on head: `rig`'s `admission: "granted"` is ignored by production
     // (`LifecycleObserverInput` has no `admission` field), so a `foreground`

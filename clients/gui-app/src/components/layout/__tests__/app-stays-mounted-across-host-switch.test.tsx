@@ -50,7 +50,7 @@ const localSnapshot: LocalHostSnapshot = {
   hostId: LOCAL_HOST_ID,
   availability: "available",
   websocketUrl: "ws://127.0.0.1:4917/rpc",
-  version: "1.2.3",
+  version: "2.0.0",
   pid: 4242,
   systemHostName: "hardiks-macbook",
   displayName: "hardiks-macbook",
@@ -61,7 +61,7 @@ const remoteHostB: HostDirectoryEntry = {
   label: "Remote Host B",
   kind: "remote",
   websocketUrl: "wss://relay.test.invalid/remote-b",
-  version: "1.2.3",
+  version: "2.0.0",
   transportDialability: "dialable",
 };
 
@@ -69,7 +69,7 @@ type HostStatusResponse = ResponseOfMethod<HostRpcRegistry, "host.status">;
 
 const compatibleHostStatus: HostStatusResponse = {
   ready: true,
-  hostVersion: "1.2.3",
+  hostVersion: "2.0.0",
   protocolVersion: { major: 1, minor: 0 },
   busy: false,
   busySessionCount: 0,

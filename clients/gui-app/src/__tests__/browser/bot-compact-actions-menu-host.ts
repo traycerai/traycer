@@ -448,7 +448,7 @@ useTabsStore.setState({
 const localHost = {
   hostId: HOST_ID,
   websocketUrl: WEBSOCKET_URL,
-  version: "1.2.3",
+  version: "2.0.0",
   pid: 4547,
   systemHostName: "bot-compact-actions-menu-fixture",
   displayName: "bot-compact-actions-menu-fixture",
@@ -470,7 +470,7 @@ export const messengerFactory: MessengerFactory<HostRpcRegistry> = ({
     handlers: {
       "host.status": () => ({
         ready: true,
-        hostVersion: "1.2.3",
+        hostVersion: "2.0.0",
         protocolVersion: { major: 1, minor: 2 },
         busy: false,
         busySessionCount: 0,
