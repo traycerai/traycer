@@ -314,6 +314,27 @@ export function cloudChatLastActiveAt(chat: CloudChatSummary): number {
 }
 
 /**
+ * The cloud row a task lands on when this device holds no record of any of
+ * its chats: the viewer's own before a collaborator's, and the most recently
+ * active within each.
+ */
+export function landingCloudChat(
+  chats: readonly CloudChatSummary[],
+): CloudChatSummary | null {
+  let best: CloudChatSummary | null = null;
+  for (const chat of chats) {
+    if (best === null || landsBefore(chat, best)) best = chat;
+  }
+  return best;
+}
+
+function landsBefore(chat: CloudChatSummary, other: CloudChatSummary): boolean {
+  const own = cloudRowIsViewersOwn(chat);
+  if (own !== cloudRowIsViewersOwn(other)) return own;
+  return cloudChatLastActiveAt(chat) > cloudChatLastActiveAt(other);
+}
+
+/**
  * The best content-activity clock for a row already present in the local tree.
  *
  * The serving host's own record comes straight from its chat store and is the
