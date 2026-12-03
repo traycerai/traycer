@@ -1016,6 +1016,29 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
   }
 
   /** A relay transport whose first grant mint is held at authn until the test answers it. */
+  function holdFirstWriteThenFail(backing: HostTokenPersistence) {
+    let firstWrite = true;
+    const started = deferred<void>();
+    const release = deferred<void>();
+    const persistence: HostTokenPersistence = {
+      load: () => backing.load(),
+      update: async (change) => {
+        if (firstWrite) {
+          firstWrite = false;
+          started.resolve(undefined);
+          await release.promise;
+          throw new Error("The credentials lock stayed busy; nothing saved");
+        }
+        return backing.update(change);
+      },
+    };
+    return {
+      persistence,
+      started: started.promise,
+      release: () => release.resolve(undefined),
+    };
+  }
+
   async function startPendingRelayMint(
     hostId: string,
     persistence: HostTokenPersistence,
@@ -1355,6 +1378,45 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     }
   });
 
+  it("uses the unsaved host token in OPEN when saving it throws", async () => {
+    const hostId = "era-unreadable-adopt-write";
+    const persistence = createMemoryHostTokenPersistence();
+    const failingPersistence: HostTokenPersistence = {
+      load: () => persistence.load(),
+      update: async (_change) => {
+        throw new Error("The credentials lock stayed busy; nothing was saved");
+      },
+    };
+    const relay = new FakeRelayHost();
+    const pending = await startPendingRelayMint(
+      hostId,
+      failingPersistence,
+      relay,
+      DEFAULT_PENDING_TOKEN_SOURCE,
+    );
+
+    try {
+      (await pending.request(0)).resolve(
+        relayGrantResponseForLifetime(
+          "unreadable-adopt-relay-pass",
+          "unreadable-adopt-host-token",
+          3_600,
+          300,
+        ),
+      );
+
+      await vi.waitFor(
+        () => expect(relay.openGrants).toEqual(["unreadable-adopt-host-token"]),
+        WAIT,
+      );
+
+      expect(relay.openBearers).toEqual([""]);
+      expect(await failingPersistence.load()).toEqual(new Map());
+    } finally {
+      closeAndRetire(pending.built.session);
+    }
+  });
+
   it(
     "opens with the minted host token when a later stored token refuses adopt",
     async () => {
@@ -1670,6 +1732,64 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         vi.clearAllTimers();
         vi.restoreAllMocks();
         vi.useRealTimers();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "keeps a newer saved token when an older adoption fails late",
+    async () => {
+      const hostId = "era-unreadable-adopt-late-failure";
+      const backing = createMemoryHostTokenPersistence();
+      const heldWrite = holdFirstWriteThenFail(backing);
+      const relay = new FakeRelayHost();
+      relay.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
+      const pending = await startPendingRelayMint(
+        hostId,
+        heldWrite.persistence,
+        relay,
+        DEFAULT_PENDING_TOKEN_SOURCE,
+      );
+      const newerToken: HostToken = {
+        token: "newer-saved-host-token",
+        expiresAtMs: Date.now() + 3_600_000,
+      };
+
+      try {
+        (await pending.request(0)).resolve(
+          relayGrantResponseForLifetime(
+            "older-pass",
+            "older-unsaved-host-token",
+            3_600,
+            300,
+          ),
+        );
+        await heldWrite.started;
+
+        await expect(
+          pending.tokens.adopt(
+            pending.userId,
+            hostId,
+            newerToken,
+            pending.tokens.era(pending.userId),
+            () => true,
+          ),
+        ).resolves.toBe(true);
+        expect(pending.tokens.current(pending.userId, hostId)).toEqual(
+          newerToken,
+        );
+
+        heldWrite.release();
+        await vi.waitFor(
+          () => expect(pending.built.session.isReady()).toBe(true),
+          WAIT,
+        );
+        expect(relay.openGrants[0]).toBe(newerToken.token);
+        expect(relay.errors).toEqual([]);
+      } finally {
+        heldWrite.release();
+        closeAndRetire(pending.built.session);
       }
     },
     TEST_BUDGET_MS,
