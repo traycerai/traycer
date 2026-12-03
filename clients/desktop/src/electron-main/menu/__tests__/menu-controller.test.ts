@@ -180,6 +180,7 @@ import {
   noteHeldGuestFocus,
 } from "../../app/held-guest-focus";
 import { isFromDebugger } from "../../browser-view/manager/browser-view-agent-focus";
+import { registerBrowserViewWebContents } from "../../browser-view/browser-session";
 import {
   debuggerKey,
   personKey,
@@ -1366,16 +1367,24 @@ describe("MenuController", () => {
     controller.dispose();
   });
 
-  it("keeps Ctrl+R in a Linux popup with the page", () => {
-    const { controller } = focusedTile("linux");
-    const popup = new FakeAppWindow();
-    pressOnAppPage(popup, "r", "KeyR", ["control"]);
+  it.each(["linux", "win32"] as const)(
+    "reloads a focused browser popup from the keyboard menu on %s",
+    (platform) => {
+      const { window, guest, controller } = focusedTile(platform);
+      const popup = new FakeAppWindow();
+      popup.focused = true;
+      window.focused = false;
+      registerBrowserViewWebContents(popup.webContents);
 
-    fireAccelerator("View", "Reload", popup);
+      fireAccelerator("View", "Reload", popup);
 
-    expect(popup.webContents.reload).not.toHaveBeenCalled();
-    controller.dispose();
-  });
+      expect(popup.webContents.reload).toHaveBeenCalledOnce();
+      expect(window.webContents.reload).not.toHaveBeenCalled();
+      expect(guest.reload).not.toHaveBeenCalled();
+      popup.webContents.emit("destroyed");
+      controller.dispose();
+    },
+  );
 
   it("runs Reload clicked in the menu with the app page focused", () => {
     const { window, controller, focusAppPage } = focusedTile("linux");

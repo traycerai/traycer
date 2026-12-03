@@ -4,6 +4,7 @@ import {
   heldGuestIn,
   reloadFocusedPage,
 } from "./reload-focused-page";
+import { isBrowserViewWebContents } from "../browser-view/browser-session";
 import { isFromDebugger } from "../browser-view/manager/browser-view-agent-focus";
 import { holdsAppKey } from "../app/held-guest-focus";
 import {
@@ -214,18 +215,25 @@ export class MenuController {
       reloadKeyAllowed: (item, senderWindow) => {
         const tabId = tabForReloadKey(item.command);
         if (tabId === undefined && item.runsForAppPage) return true;
-        const host =
-          senderWindow instanceof BrowserWindow && !senderWindow.isDestroyed()
-            ? senderWindow.webContents
-            : undefined;
-        const focused =
-          host === undefined || host.isDestroyed()
-            ? undefined
-            : focusedPageIn(host);
+        if (
+          !(senderWindow instanceof BrowserWindow) ||
+          senderWindow.isDestroyed()
+        )
+          return false;
+        const host = senderWindow.webContents;
+        if (host.isDestroyed()) return false;
+        // Keyboard selection of a native menu item also counts as an accelerator.
+        if (
+          item.command === "view.reload" &&
+          senderWindow.isFocused() &&
+          isBrowserViewWebContents(host)
+        )
+          return true;
+        const focused = focusedPageIn(host);
         // A tab's page can answer after focus has moved. Its key can then
         // reach the menu, but cannot reload the page now using that focus.
-        if (tabId !== undefined) return focused?.id === tabId;
-        return focused !== undefined && focused !== host;
+        if (tabId !== undefined) return focused.id === tabId;
+        return focused !== host;
       },
       toggleAppDevTools: (senderWindow) => this.toggleAppDevTools(senderWindow),
       focusWindow: (windowId) => {
