@@ -564,11 +564,17 @@ interface HeldCollection {
   readonly values: readonly ts.Expression[];
 }
 
-/** What a name is followed to: the values it may be, and what is read only for the names it reads. */
-interface Sources {
-  readonly values: ts.Expression[];
-  readonly reached: ts.Expression[];
-}
+/**
+ * A step into a value: `"item"` is each item a collection yields, and a
+ * number the element at that position of an array or a tuple.
+ */
+type Step = "item" | number;
+
+/**
+ * A path deeper than this reads only the names it reaches: loops that feed
+ * collections from each other would deepen it without end.
+ */
+const MAX_PATH = 4;
 
 /**
  * The keys and values a Map or Set receiver holds, through any local alias
@@ -626,36 +632,24 @@ function collectionOf(
 }
 
 /**
- * Element `slot` of each item of a Map or a Set, or the whole item when
- * `slot` is null: a Set's items, a Map's keys (0) and values (1), as written
- * to it. The collection is reached, not a value: its name may be all that
- * reads a host id, and an item is never the collection.
+ * What a Map or a Set holds at the start of `path`, as written to it: a
+ * Set's items, and the keys (position 0) or values (1) of a Map's
+ * [key, value] items, with the steps left after them; null for a whole Map
+ * item or anything else the scan does not hold.
  */
-function itemsOf(
-  collection: ts.Expression,
+function heldAt(
   held: HeldCollection,
-  slot: number | null,
-): Sources {
-  let values: readonly ts.Expression[] = [];
-  if (held.kind === "set" && slot === null) values = held.keys;
-  else if (held.kind === "map" && slot === 0) values = held.keys;
-  else if (held.kind === "map" && slot === 1) values = held.values;
-  return { values: [...values], reached: [collection] };
-}
-
-/**
- * What a for-of hands its variable, or element `slot` of each item when the
- * variable is destructured. An array's item is the array; element `slot` of
- * it is nothing the scan reads.
- */
-function loopSources(
-  loop: ts.ForOfStatement,
-  slot: number | null,
-  index: KeyIndex,
-): Sources {
-  const held = collectionOf(loop.expression, index);
-  if (held !== null) return itemsOf(loop.expression, held, slot);
-  return { values: slot === null ? [loop.expression] : [], reached: [] };
+  path: readonly Step[],
+): {
+  readonly items: readonly ts.Expression[];
+  readonly rest: readonly Step[];
+} | null {
+  const [step, position, ...after] = path;
+  if (step !== "item") return null;
+  if (held.kind === "set") return { items: held.keys, rest: path.slice(1) };
+  if (position === 0) return { items: held.keys, rest: after };
+  if (position === 1) return { items: held.values, rest: after };
+  return null;
 }
 
 /** The parameter position that receives each item, for an array method that takes a callback. */
@@ -674,51 +668,92 @@ const CALLBACK_ITEM: ReadonlyMap<string, number> = new Map([
   ["reduceRight", 1],
 ]);
 
+const ITERATOR_METHODS = new Set(["keys", "values", "entries"]);
+const OBJECT_ITERATORS = new Set([
+  "Object.entries",
+  "Object.keys",
+  "Object.values",
+]);
+
 /**
- * A parameter's sources: the argument each call or `new` in the program
- * passes, or what a callback's item parameter receives ({@link itemsOf} for
- * a Map or a Set, the array itself for an array); and `open` when a caller
- * the scan does not show can pass another, because the function is
- * exported, a class member that is not private (an object literal's method
- * counts as one, since its object can be handed anywhere), or used other
- * than by being called.
+ * The path into `x` to the items `x.keys()`, `.values()` or `.entries()`
+ * yields, then `rest`: a Map's keys, values and [key, value] items; a Set's
+ * items, items and [item, item] pairs; an array's indexes, items and
+ * [index, item] pairs. Null when that reaches no item of `x`.
  */
-function argumentsFor(
+function iteratedPath(
+  method: string,
+  kind: "map" | "set" | "array",
+  rest: readonly Step[],
+): readonly Step[] | null {
+  const [position, ...after] = rest;
+  if (method === "entries") {
+    if (kind === "map") return ["item", ...rest];
+    if (kind === "set" && (position === 0 || position === 1)) {
+      return ["item", ...after];
+    }
+    return kind === "array" && position === 1 ? ["item", ...after] : null;
+  }
+  if (kind === "map") return ["item", method === "keys" ? 0 : 1, ...rest];
+  return kind === "set" || method === "values" ? ["item", ...rest] : null;
+}
+
+/**
+ * The collection a callback's parameter takes its items from, and the path
+ * into it: a Map's forEach passes (value, key), a Set's (item, item), and an
+ * array method its item; null for any other parameter.
+ */
+function callbackItem(
   parameter: ts.ParameterDeclaration,
   index: KeyIndex,
-): Sources & { readonly open: boolean } {
+): { readonly receiver: ts.Expression; readonly path: readonly Step[] } | null {
   const fn = parameter.parent;
   const position = fn.parameters.indexOf(parameter);
   const call = fn.parent;
   if (
-    (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) &&
-    ts.isCallExpression(call) &&
-    call.arguments[0] === fn &&
-    ts.isPropertyAccessExpression(call.expression)
+    !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) ||
+    !ts.isCallExpression(call) ||
+    call.arguments[0] !== fn ||
+    !ts.isPropertyAccessExpression(call.expression)
   ) {
-    const method = call.expression.name.text;
-    const receiver = call.expression.expression;
-    if (method === "forEach" && position <= 1) {
-      const held = collectionOf(receiver, index);
-      // A Map's forEach passes (value, key); a Set's passes (item, item).
-      if (held !== null) {
-        return {
-          ...itemsOf(receiver, held, held.kind === "map" ? 1 - position : null),
-          open: false,
-        };
-      }
-    }
-    if (CALLBACK_ITEM.get(method) === position) {
-      return { values: [receiver], reached: [], open: false };
+    return null;
+  }
+  const method = call.expression.name.text;
+  const receiver = call.expression.expression;
+  if (method === "forEach" && position <= 1) {
+    const held = collectionOf(receiver, index);
+    if (held !== null) {
+      return {
+        receiver,
+        path: held.kind === "map" ? ["item", 1 - position] : ["item"],
+      };
     }
   }
+  return CALLBACK_ITEM.get(method) === position
+    ? { receiver, path: ["item"] }
+    : null;
+}
+
+/**
+ * A parameter's values: the argument each call or `new` in the program
+ * passes; and `open` when a caller the scan does not show can pass another,
+ * because the function is exported, a class member that is not private (an
+ * object literal's method counts as one, since its object can be handed
+ * anywhere), or used other than by being called.
+ */
+function argumentsFor(
+  parameter: ts.ParameterDeclaration,
+  index: KeyIndex,
+): { readonly values: ts.Expression[]; readonly open: boolean } {
+  const fn = parameter.parent;
+  const position = fn.parameters.indexOf(parameter);
   const callable = callableOf(fn);
   const name = callable.name;
   if (
     name === undefined ||
     !(ts.isIdentifier(name) || ts.isPrivateIdentifier(name))
   ) {
-    return { values: [], reached: [], open: true };
+    return { values: [], open: true };
   }
   const values: ts.Expression[] = [];
   let open =
@@ -732,7 +767,81 @@ function argumentsFor(
     if (caller === null) open = true;
     else if (argument !== undefined) values.push(argument);
   }
-  return { values, reached: [], open };
+  return { values, open };
+}
+
+/**
+ * The variable or parameter that holds a declared name, and the positions
+ * from its value down to the name when it is destructured from arrays; null
+ * when an object pattern is on the way, or for any other declaration.
+ */
+function valueRoot(declaration: ts.Declaration): {
+  readonly root: ts.VariableDeclaration | ts.ParameterDeclaration;
+  readonly path: readonly Step[];
+} | null {
+  const path: Step[] = [];
+  let node: ts.Node = declaration;
+  while (ts.isBindingElement(node)) {
+    if (!ts.isArrayBindingPattern(node.parent)) return null;
+    path.unshift(node.parent.elements.indexOf(node));
+    node = node.parent.parent;
+  }
+  return ts.isVariableDeclaration(node) || ts.isParameter(node)
+    ? { root: node, path }
+    : null;
+}
+
+/** An expression a name is followed to, and the path into its value. */
+interface Source {
+  readonly expression: ts.Expression;
+  readonly path: readonly Step[];
+}
+
+/**
+ * Where a variable or a parameter takes its value, with `path` into it: its
+ * initializer; for a for-of variable, the items of what it iterates; for a
+ * for-in key, the object; for a callback's item, the collection; for any
+ * other parameter, each argument passed, `open` when a caller the scan does
+ * not show can pass another.
+ */
+function valueSources(
+  root: ts.VariableDeclaration | ts.ParameterDeclaration,
+  path: readonly Step[],
+  index: KeyIndex,
+): { readonly sources: readonly Source[]; readonly open: boolean } {
+  if (ts.isParameter(root)) {
+    const item = callbackItem(root, index);
+    if (item !== null) {
+      return {
+        sources: [{ expression: item.receiver, path: [...item.path, ...path] }],
+        open: false,
+      };
+    }
+    const passed = argumentsFor(root, index);
+    return {
+      sources: passed.values.map((expression) => ({ expression, path })),
+      open: passed.open,
+    };
+  }
+  const loop = root.parent.parent;
+  const expression =
+    root.initializer ??
+    (ts.isForOfStatement(loop) || ts.isForInStatement(loop)
+      ? loop.expression
+      : undefined);
+  if (expression === undefined) return { sources: [], open: false };
+  return {
+    sources: [
+      {
+        expression,
+        path:
+          root.initializer === undefined && ts.isForOfStatement(loop)
+            ? ["item", ...path]
+            : path,
+      },
+    ],
+    open: false,
+  };
 }
 
 /** The names a composite key reads, leaving out callees, property names, types and nested functions. */
@@ -768,22 +877,128 @@ interface WrittenKey {
   readonly values: string[];
 }
 
+/** Whether `declaration` is followed with `path` for the first time for this key; marks it. */
+function firstVisit(
+  seen: Map<ts.Node, Set<string>>,
+  declaration: ts.Node,
+  path: readonly Step[],
+): boolean {
+  const paths = seen.get(declaration) ?? new Set<string>();
+  const at = path.join(".");
+  if (paths.has(at)) return false;
+  paths.add(at);
+  seen.set(declaration, paths);
+  return true;
+}
+
 /**
- * Follows a key (`whole`) or a name it reads to each value its variable or
- * field is declared, destructured or assigned with, to the items of the
- * collection a loop variable iterates, and to each argument a call or `new`
- * in the program passes its parameter. A Map or a Set is only read, for the
- * names it reads. A parameter another file can pass, or a field another file
- * can write, keeps its own name as a value.
+ * Follows a key (`whole`) or a name it reads, with `path` into its value, to
+ * each value its variable or field is declared, destructured or assigned
+ * with, to the items a loop variable or a callback's item takes from its
+ * collection, and to each argument a call or `new` in the program passes its
+ * parameter. Into an array literal a path takes the element at a position
+ * and each item of its spreads; into `Array.from(x)` or a keys(), values() or
+ * entries() chain, `x`'s items; into a Map or a Set, the items written to it
+ * ({@link heldAt}). What a path cannot enter, a Map or a Set itself among
+ * it, is only read, for the names it reads. A parameter another file can
+ * pass, or a field another file can write, keeps its own name as a value.
  */
 function follow(
   expression: ts.Expression,
+  path: readonly Step[],
   index: KeyIndex,
-  seen: Set<ts.Node>,
+  seen: Map<ts.Node, Set<string>>,
   key: WrittenKey,
   whole: boolean,
 ): void {
   const read = withoutWrappers(expression);
+  if (path.length > MAX_PATH) {
+    follow(read, [], index, seen, key, false);
+    return;
+  }
+  const [step, ...rest] = path;
+  if (step !== undefined && ts.isArrayLiteralExpression(read)) {
+    if (step === "item") {
+      for (const element of read.elements) {
+        if (ts.isSpreadElement(element)) {
+          follow(element.expression, path, index, seen, key, whole);
+        } else if (!ts.isOmittedExpression(element)) {
+          follow(element, rest, index, seen, key, whole);
+        }
+      }
+      return;
+    }
+    // A spread at or before the position hides which element it is.
+    const upTo = read.elements.slice(0, step + 1);
+    const element = upTo[step];
+    if (
+      element !== undefined &&
+      !upTo.some(ts.isSpreadElement) &&
+      !ts.isOmittedExpression(element)
+    ) {
+      follow(element, rest, index, seen, key, whole);
+    }
+    return;
+  }
+  if (
+    step === "item" &&
+    ts.isCallExpression(read) &&
+    ts.isPropertyAccessExpression(read.expression)
+  ) {
+    const callee = read.expression.getText();
+    const method = read.expression.name.text;
+    const target = read.expression.expression;
+    const [source] = read.arguments;
+    if (callee === "Array.from" && read.arguments.length === 1) {
+      follow(source, path, index, seen, key, whole);
+      return;
+    }
+    if (OBJECT_ITERATORS.has(callee) && source !== undefined) {
+      follow(source, [], index, seen, key, false);
+      return;
+    }
+    if (ITERATOR_METHODS.has(method) && read.arguments.length === 0) {
+      const into = iteratedPath(
+        method,
+        collectionOf(target, index)?.kind ?? "array",
+        rest,
+      );
+      follow(target, into ?? [], index, seen, key, whole && into !== null);
+      return;
+    }
+  }
+  if (step !== undefined) {
+    const held = collectionOf(read, index);
+    if (held !== null) {
+      const picked = heldAt(held, path);
+      if (picked !== null) {
+        for (const item of picked.items) {
+          follow(item, picked.rest, index, seen, key, whole);
+        }
+      }
+      follow(read, [], index, seen, key, false);
+      return;
+    }
+  }
+  if (
+    ts.isElementAccessExpression(read) &&
+    ts.isNumericLiteral(read.argumentExpression)
+  ) {
+    key.reached.push(read.getText());
+    const valuesBefore = key.values.length;
+    follow(
+      read.expression,
+      [Number(read.argumentExpression.text), ...path],
+      index,
+      seen,
+      key,
+      whole,
+    );
+    if (whole && step === undefined && key.values.length === valuesBefore) {
+      key.values.push(read.getText());
+    }
+    return;
+  }
   // An object is its own identity, whatever its fields read.
   if (
     ts.isObjectLiteralExpression(read) ||
@@ -791,54 +1006,32 @@ function follow(
     ts.isNewExpression(read) ||
     ts.isFunctionLike(read)
   ) {
-    if (whole) key.values.push(read.getText());
+    if (whole && step === undefined) key.values.push(read.getText());
     return;
   }
   key.reached.push(read.getText());
   const name = nameReadBy(read);
   if (name === null) {
-    if (whole) key.values.push(read.getText());
-    for (const inner of readsIn(read)) follow(inner, index, seen, key, false);
+    if (whole && step === undefined) key.values.push(read.getText());
+    for (const inner of readsIn(read)) {
+      follow(inner, [], index, seen, key, false);
+    }
     return;
   }
   const valuesBefore = key.values.length;
   let open = false;
   const declaration = declarationAt(name, index.checker);
-  if (declaration !== undefined && !seen.has(declaration)) {
-    seen.add(declaration);
-    const sources: ts.Expression[] = [];
-    const reachedOnly: ts.Expression[] = [];
-    const take = (taken: Sources): void => {
-      sources.push(...taken.values);
-      reachedOnly.push(...taken.reached);
-    };
-    if (ts.isVariableDeclaration(declaration)) {
-      const loop = declaration.parent.parent;
-      if (declaration.initializer !== undefined) {
-        sources.push(declaration.initializer);
-      } else if (ts.isForOfStatement(loop)) {
-        take(loopSources(loop, null, index));
-      } else if (ts.isForInStatement(loop)) {
-        sources.push(loop.expression);
-      }
-    }
-    if (
-      ts.isBindingElement(declaration) &&
-      ts.isArrayBindingPattern(declaration.parent) &&
-      ts.isVariableDeclaration(declaration.parent.parent) &&
-      ts.isForOfStatement(declaration.parent.parent.parent.parent)
-    ) {
-      take(
-        loopSources(
-          declaration.parent.parent.parent.parent,
-          declaration.parent.elements.indexOf(declaration),
-          index,
-        ),
-      );
+  if (declaration !== undefined && firstVisit(seen, declaration, path)) {
+    const sources: Source[] = [];
+    const root = valueRoot(declaration);
+    if (root !== null) {
+      const found = valueSources(root.root, [...root.path, ...path], index);
+      sources.push(...found.sources);
+      open = found.open;
     }
     if (ts.isPropertyDeclaration(declaration)) {
       if (declaration.initializer !== undefined) {
-        sources.push(declaration.initializer);
+        sources.push({ expression: declaration.initializer, path });
       }
       open =
         !ts.isPrivateIdentifier(declaration.name) &&
@@ -854,27 +1047,29 @@ function follow(
         (declaration.propertyName ?? declaration.name).getText(),
       );
     }
-    if (ts.isParameter(declaration)) {
-      const passed = argumentsFor(declaration, index);
-      take(passed);
-      open = passed.open;
-    }
     for (const assigned of index.assignments.get(name.text) ?? []) {
       if (declarationAt(assigned.name, index.checker) === declaration) {
-        sources.push(assigned.value);
+        sources.push({ expression: assigned.value, path });
       }
     }
-    for (const source of sources) follow(source, index, seen, key, whole);
-    for (const source of reachedOnly) follow(source, index, seen, key, false);
+    for (const source of sources) {
+      follow(source.expression, source.path, index, seen, key, whole);
+    }
   }
-  if (whole && (open || key.values.length === valuesBefore)) {
+  // A name the scan gives no value is its own. One that a caller the scan
+  // does not show can pass keeps its own beside the rest, and so does a
+  // collection among its items' values, so no owner key can stand for it.
+  if (
+    whole &&
+    (open || (step === undefined && key.values.length === valuesBefore))
+  ) {
     key.values.push(read.getText());
   }
 }
 
 function followKey(written: ts.Expression, index: KeyIndex): WrittenKey {
   const key: WrittenKey = { reached: [], values: [] };
-  follow(written, index, new Set(), key, true);
+  follow(written, [], index, new Map(), key, true);
   return key;
 }
 

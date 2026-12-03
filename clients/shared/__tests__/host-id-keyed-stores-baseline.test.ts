@@ -32,9 +32,11 @@ import {
 // since any of them can call a scanned store. A key held in a variable or a
 // `this` field is read at each value it was declared, destructured or
 // assigned with; a loop variable or a callback's item at the collection it
-// iterates (a Map's or a Set's at the keys, values or items written to it);
-// and a parameter at each argument a call or `new` in any client source
-// passes. A write through a local alias of a store is the store's. A
+// iterates (a Map's or a Set's at the keys, values or items written to it,
+// a spread's, an `Array.from`'s or a keys(), values() or entries() chain's
+// at its source's); an element destructured or indexed out of an array at
+// its position; and a parameter at each argument a call or `new` in any
+// client source passes. A write through a local alias of a store is the store's. A
 // parameter or field that code outside the program can reach keeps its own
 // name too, so an owner key passed to it does not make the store
 // owner-keyed.
@@ -490,6 +492,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "The negotiated manifest versions per host id, written only by a current-owner open ack",
     ref: "desktop-v1.5.4:clients/shared/host-transport/negotiated-manifest-registry.ts:56",
+  },
+  "shared/host-transport/negotiated-manifest-registry.ts::versions": {
+    class: "HOST-ID-LIFETIME",
+    reason:
+      "Keyed by method name: one open ack's method versions, built afresh for each ack and held only as the host id's value in versionsByHostId, which a current-owner open ack replaces",
+    ref: "desktop-v1.5.4:clients/shared/host-transport/negotiated-manifest-registry.ts:218-224",
   },
   "shared/host-transport/negotiated-stream-version-registry.ts::versionsByHostId":
     {
@@ -965,10 +973,94 @@ describe("host-id-keyed stores of host and mint answers", () => {
           export function b(hostIds: Set<string>) { hostIds.forEach((id) => each.add(id)); }
           const keyed = new Set<string>();
           export function c(hostIds: Map<string, number>) { for (const [id] of hostIds) keyed.add(id); }
-          const methods = new Map<string, number>();
-          export function d(hostId: string) { for (const [method] of Object.entries(manifestOf(hostId))) methods.set(method, 1); }
         `).sort(),
       ).toEqual(["each", "keyed", "looped"]);
+    });
+
+    it("finds a store keyed by an element of a destructured item, by its position", () => {
+      expect(
+        scan(`
+          const paired = new Set<string>();
+          const tagged = new Set<string>();
+          const called = new Set<string>();
+          const methods = new Map<string, number>();
+          const mapped = new Set<string>();
+          const indexed = new Set<string>();
+          function p(row: Row) {
+            const pairs = [[row.hostId, "tag"]];
+            for (const [id] of pairs) paired.add(id);
+            for (const [, tag] of pairs) tagged.add(tag);
+            pairs.forEach(([id]) => called.add(id));
+          }
+          function d(hostId: string) { for (const [method] of Object.entries(manifestOf(hostId))) methods.set(method, 1); }
+          function e(row: Row) {
+            const counts = new Map<string, number>();
+            counts.set(row.hostId, 1);
+            for (const [id] of counts.entries()) mapped.add(id);
+            const ids = [row.hostId];
+            for (const [, id] of ids.entries()) indexed.add(id);
+          }
+        `).sort(),
+      ).toEqual(["called", "counts", "indexed", "mapped", "methods", "paired"]);
+    });
+
+    it("follows a position through a parameter, a destructured initializer, a nested pattern and an index", () => {
+      expect(
+        scan(`
+          const passed = new Set<string>();
+          function f(pairs: Array<[string, number]>) { for (const [id] of pairs) passed.add(id); }
+          function g(row: Row) { f([[row.hostId, 1]]); }
+          const unpacked = new Set<string>();
+          function h(row: Row) { const [id] = [row.hostId]; unpacked.add(id); }
+          const nested = new Set<string>();
+          function n(row: Row) { for (const [[id]] of [[[row.hostId]]]) nested.add(id); }
+          const indexed = new Set<string>();
+          const second = new Set<string>();
+          function i(row: Row) {
+            const pair = [row.hostId, "tag"];
+            indexed.add(pair[0]);
+            second.add(pair[1]);
+          }
+          const entryValues = new Set<string>();
+          function v(row: Row) { const ids = [row.hostId]; for (const entry of ids.entries()) entryValues.add(entry[1]); }
+        `).sort(),
+      ).toEqual(["entryValues", "indexed", "nested", "passed", "unpacked"]);
+    });
+
+    it("finds a store keyed by the items of a spread, an Array.from or a keys(), values() or entries() chain", () => {
+      expect(
+        scan(`
+          const visits = new Map<string, number>();
+          const owners = new Map<number, string>();
+          const ids = new Set<string>();
+          function w(row: Row, n: number) { visits.set(row.hostId, 1); owners.set(n, row.hostId); ids.add(row.hostId); }
+          const spread = new Set<string>();
+          const copied = new Set<string>();
+          const keyed = new Set<string>();
+          const valued = new Set<string>();
+          const chained = new Set<string>();
+          const fromSet = new Set<string>();
+          const counted = new Set<string>();
+          function r() {
+            for (const id of [...visits.keys()]) spread.add(id);
+            Array.from(visits.keys()).forEach((id) => copied.add(id));
+            for (const id of visits.keys()) keyed.add(id);
+            for (const id of owners.values()) valued.add(id);
+            [...owners.entries()].map(([, id]) => chained.add(id));
+            for (const id of Array.from(ids)) fromSet.add(id);
+            for (const n of visits.values()) counted.add(String(n));
+          }
+        `).sort(),
+      ).toEqual([
+        "chained",
+        "copied",
+        "fromSet",
+        "ids",
+        "keyed",
+        "spread",
+        "valued",
+        "visits",
+      ]);
     });
 
     it("passes a store keyed by the owner keys a Set holds, read by a for-of or a forEach", () => {
