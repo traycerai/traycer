@@ -125,4 +125,39 @@ describe("carrySelection", () => {
     );
     expect(carried.head).toBe(after.marks[0]);
   });
+
+  it("keeps uniquely identifiable selected text between large rewritten passages", () => {
+    const before = read(`${"aaa ".repeat(600)}|target| ${"bbb ".repeat(600)}`);
+    const after = read(
+      `${"ccc ".repeat(600)}more |target| ${"ddd ".repeat(600)}`,
+    );
+    const carried = carrySelection(
+      TextSelection.create(before.doc, before.marks[0], before.marks[1]),
+      before.doc,
+      after.doc,
+    );
+    expect([carried.from, carried.to]).toEqual(after.marks);
+    const caret = carrySelection(
+      TextSelection.create(before.doc, before.marks[0] + 2),
+      before.doc,
+      after.doc,
+    );
+    expect(caret.head).toBe(after.marks[0] + 2);
+  });
+
+  it("collapses to a caret when the rewritten passage has two matches", () => {
+    const before = read(`${"aaa ".repeat(600)}|target| ${"bbb ".repeat(600)}`);
+    const after = read(
+      `|${"ccc ".repeat(600)}target target ${"ddd ".repeat(600)}`,
+    );
+    const carried = carrySelection(
+      TextSelection.create(before.doc, before.marks[0], before.marks[1]),
+      before.doc,
+      after.doc,
+    );
+    expect([carried.anchor, carried.head]).toEqual([
+      after.marks[0],
+      after.marks[0],
+    ]);
+  });
 });

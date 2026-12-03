@@ -1,5 +1,5 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import type { Selection } from "@tiptap/pm/state";
+import { TextSelection, type Selection } from "@tiptap/pm/state";
 import { StepMap } from "@tiptap/pm/transform";
 import { diffChars, diffWordsWithSpace } from "diff";
 
@@ -8,6 +8,18 @@ const NODE_CLOSE = "";
 const LEAF_NODE = "￼";
 /** Limit the diff work done synchronously before returning focus. */
 const MAX_EDIT_LENGTH = 512;
+const SELECTION_CONTEXT_LENGTH = 24;
+
+interface SelectionMapping {
+  readonly selection: Selection;
+  unmatchedAt: number | null;
+}
+
+interface TextComparison {
+  readonly start: number;
+  readonly byWords: boolean;
+  readonly mapping: SelectionMapping;
+}
 
 /** One character per position, so an index in it is a document position. */
 function flatten(parent: ProseMirrorNode): string {
@@ -20,10 +32,47 @@ function flatten(parent: ProseMirrorNode): string {
   return flat;
 }
 
+function findSelectionContext(
+  before: string,
+  after: string,
+  from: number,
+  to: number,
+): {
+  readonly oldOffset: number;
+  readonly newOffset: number;
+  readonly length: number;
+} | null {
+  const selected = before.slice(from, to);
+  const left = before.slice(Math.max(0, from - SELECTION_CONTEXT_LENGTH), from);
+  const right = before.slice(to, to + SELECTION_CONTEXT_LENGTH);
+  const wordBefore = left.match(/[\p{L}\p{M}\p{N}_]+$/u)?.[0] ?? "";
+  const wordAfter = right.match(/^[\p{L}\p{M}\p{N}_]+/u)?.[0] ?? "";
+  for (const [contextBefore, contextAfter] of [
+    [left, right],
+    [wordBefore, wordAfter],
+    ["", ""],
+  ]) {
+    const text = contextBefore + selected + contextAfter;
+    if (text === "") continue;
+    const oldOffset = from - contextBefore.length;
+    const newOffset = after.indexOf(text);
+    if (
+      newOffset >= 0 &&
+      newOffset === after.lastIndexOf(text) &&
+      oldOffset === before.indexOf(text) &&
+      oldOffset === before.lastIndexOf(text)
+    ) {
+      return { oldOffset, newOffset, length: text.length };
+    }
+  }
+  return null;
+}
+
 function changedMiddle(
   before: string,
   after: string,
   start: number,
+  mapping: SelectionMapping,
 ): readonly number[] {
   const shorter = Math.min(before.length, after.length);
   let prefix = 0;
@@ -34,36 +83,61 @@ function changedMiddle(
     before[before.length - 1 - suffix] === after[after.length - 1 - suffix]
   )
     suffix += 1;
-  return [
-    start + prefix,
-    before.length - prefix - suffix,
-    after.length - prefix - suffix,
-  ];
+  const middleStart = start + prefix;
+  const oldMiddle = before.slice(prefix, before.length - suffix);
+  const newMiddle = after.slice(prefix, after.length - suffix);
+  const from = mapping.selection.from - middleStart;
+  const to = mapping.selection.to - middleStart;
+  const replacement = [middleStart, oldMiddle.length, newMiddle.length];
+  if (to <= 0 || from >= oldMiddle.length) return replacement;
+
+  if (from >= 0 && to <= oldMiddle.length) {
+    const match = findSelectionContext(oldMiddle, newMiddle, from, to);
+    if (match !== null) {
+      const { oldOffset, newOffset, length } = match;
+      return [
+        middleStart,
+        oldOffset,
+        newOffset,
+        middleStart + oldOffset + length,
+        oldMiddle.length - oldOffset - length,
+        newMiddle.length - newOffset - length,
+      ];
+    }
+  }
+  // A replacement map could send opposite ends to opposite edges of the
+  // rewrite. When the range is uncertain, leave a caret at its kept edge.
+  mapping.unmatchedAt ??= middleStart;
+  return replacement;
 }
 
 function changedRanges(
   before: string,
   after: string,
-  start: number,
-  granularity: "words" | "characters",
+  { start, byWords, mapping }: TextComparison,
 ): readonly number[] {
   const options = { maxEditLength: MAX_EDIT_LENGTH };
-  const changes =
-    granularity === "words"
-      ? diffWordsWithSpace(before, after, options)
-      : diffChars(before, after, options);
+  const changes = byWords
+    ? diffWordsWithSpace(before, after, options)
+    : diffChars(before, after, options);
   if (changes === undefined) {
-    return granularity === "words"
-      ? changedRanges(before, after, start, "characters")
-      : changedMiddle(before, after, start);
+    return byWords
+      ? changedRanges(before, after, { start, byWords: false, mapping })
+      : changedMiddle(before, after, start, mapping);
   }
   const ranges: number[] = [];
   let position = start;
   let removed = "";
   let added = "";
   const closeRange = (): void => {
-    if (removed !== "" && added !== "" && granularity === "words") {
-      ranges.push(...changedRanges(removed, added, position, "characters"));
+    if (removed !== "" && added !== "" && byWords) {
+      ranges.push(
+        ...changedRanges(removed, added, {
+          start: position,
+          byWords: false,
+          mapping,
+        }),
+      );
     } else if (removed !== "" || added !== "") {
       // A prepended block can share its opening marker with the original
       // block in the diff. Put the insertion before the original marker.
@@ -93,14 +167,6 @@ function changedRanges(
   return ranges;
 }
 
-function mapBetween(from: ProseMirrorNode, to: ProseMirrorNode): StepMap {
-  const before = flatten(from);
-  const after = flatten(to);
-  if (before === after) return StepMap.empty;
-  // Keep unchanged words together before refining edits within a word.
-  return new StepMap(changedRanges(before, after, 0, "words"));
-}
-
 /**
  * `selection` at the same place of the text in `to`. The two documents can
  * have separate Yjs histories, so the text is all that links them. A place
@@ -112,7 +178,20 @@ export function carrySelection(
   from: ProseMirrorNode,
   to: ProseMirrorNode,
 ): Selection {
-  const map = mapBetween(from, to);
+  const before = flatten(from);
+  const after = flatten(to);
+  const mapping: SelectionMapping = { selection, unmatchedAt: null };
+  // Keep unchanged words together before refining edits within a word.
+  const map =
+    before === after
+      ? StepMap.empty
+      : new StepMap(
+          changedRanges(before, after, { start: 0, byWords: true, mapping }),
+        );
+  if (mapping.unmatchedAt !== null) {
+    const edge = to.resolve(map.map(mapping.unmatchedAt, -1));
+    return TextSelection.between(edge, edge);
+  }
   // At the start of a range, an insertion stays outside that range. A caret
   // or the other end of a range stays before the insertion.
   const association = (position: number): number =>
