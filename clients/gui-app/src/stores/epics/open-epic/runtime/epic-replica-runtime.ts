@@ -2432,7 +2432,8 @@ export function createEpicReplicaRuntime(
     },
     settleArtifactBodyColdState: (docKey, update, expectedDocGuid) =>
       tier.settleColdState(docKey, update, expectedDocGuid),
-    pauseArtifactBodySending: (paused) => tier.pauseSending(paused),
+    pauseArtifactBodySending: (paused) =>
+      tier.pauseSending(paused ? (docKey) => rooms.isOnChain(docKey) : null),
     retryArtifactBody: (artifactId) => {
       if (installedArm === "lanes") laneArm?.bodies.retry(artifactId);
     },

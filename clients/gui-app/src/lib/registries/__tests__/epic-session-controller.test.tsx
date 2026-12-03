@@ -3292,10 +3292,10 @@ function deliverArtifactDocUpdate(
 }
 
 /**
- * The pool is lost before the window has left it. A window waits for a pool
- * that serves, and moves only when the pool owes it no answer, so an
- * unanswered or never-sent word reaches the computer by the carry only when
- * the pool cannot answer any more.
+ * The pool is lost before the window has left it. For a document on the
+ * revision chain a window waits for a pool that serves, so an unanswered or
+ * never-sent word reaches the computer by the carry only when the pool cannot
+ * answer any more.
  */
 function breakPoolConnection(session: CapturedPoolTaskSession): void {
   assertPoolTaskLanes(session, "expected the pool's task lanes");
@@ -7590,8 +7590,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const candidate = spy.sessions.at(1);
       assertPoolTaskLanes(candidate, "expected replacement task lanes");
       expect(registry.peek(EPIC_ID)).toBe(outgoingHandle);
-      if (direction === "pool-to-computer" && !coveringAckReceived)
-        breakPoolConnection(outgoing);
       act(() => {
         candidate.status.onConnectionStatus("open", null, null, null);
         candidate.state.onConnectionStatus("open", null, null, null);
@@ -7988,7 +7986,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       if (successorStatus.kind !== "snapshot") {
         throw new Error("expected successor status snapshot");
       }
-      if (sourceHostId === POOL_HOST_ID) breakPoolConnection(sourceSession);
       act(() => {
         successorSession.status.onConnectionStatus("open", null, null, null);
         successorSession.state.onConnectionStatus("open", null, null, null);
@@ -9847,8 +9844,27 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         }),
       );
     });
-    // The pool still serves, so the window stays on it until the computer
-    // serves the document that is open here.
+    await waitFor(() => {
+      const current = rig.registry.peek(rig.epicId);
+      expect(current).not.toBeNull();
+      expect(current).not.toBe(pool.handle);
+    });
+    const computerHandle = rig.registry.peek(rig.epicId);
+    assertTestFixture(computerHandle, "expected the returning computer handle");
+    // The window still owes nothing, but the return holds its mounted pool
+    // body from the swap, until the computer's first seed.
+    const heldOnReturn = rig.registry.heldArtifactBody(
+      rig.epicId,
+      rig.artifactId,
+    );
+    assertTestFixture(heldOnReturn, "expected the pool body held on return");
+    expect(heldOnReturn.source).toBe(pool.handle);
+    expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([pool.handle]);
+    // The tile takes its body lease again on the returning handle, as a
+    // mounted editor does.
+    onTestFinished(
+      computerHandle.store.getState().acquireArtifactBodyLease(rig.artifactId),
+    );
     await waitFor(() =>
       expect(
         computerSession.bodyLanes.some(
@@ -9868,7 +9884,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     assertTestFixture(computerLane, "expected the returning computer's lane");
     const computerWorker = rig.spy.workers.at(2);
     assertTestFixture(computerWorker, "expected the returning computer worker");
-    expect(rig.registry.peek(rig.epicId)).toBe(pool.handle);
     const returned = {
       lane: computerLane,
       epoch: returnEpoch,
@@ -9895,18 +9910,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         );
       await computerWorker.flush();
     });
-    await waitFor(() => {
-      const current = rig.registry.peek(rig.epicId);
-      expect(current).not.toBeNull();
-      expect(current).not.toBe(pool.handle);
-    });
-    const computerHandle = rig.registry.peek(rig.epicId);
-    assertTestFixture(computerHandle, "expected the returning computer handle");
-    // The tile takes its body lease again on the returning handle, as a
-    // mounted editor does.
-    onTestFinished(
-      computerHandle.store.getState().acquireArtifactBodyLease(rig.artifactId),
-    );
     if (!otherWindowTypesBeforeSeed) await otherWindowTypes(returned, "tr01");
     await otherWindowTypes(returned, "tr02");
     return { rig, pool, computerHandle, computerLane, firstParagraph };
@@ -10047,33 +10050,27 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           }),
         );
       });
-      const showOnNextHost = async () => {
-        await waitFor(() => {
-          const current = rig.registry.peek(rig.epicId);
-          expect(current).not.toBeNull();
-          expect(current).not.toBe(previous);
-        });
-        const handle = rig.registry.peek(rig.epicId);
-        assertTestFixture(handle, "expected the next host's handle");
-        releaseTile();
-        const releaseLease = handle.store
-          .getState()
-          .acquireArtifactBodyLease(rig.artifactId);
-        const unmount = handle.observeMountedBody?.(rig.artifactId);
-        assertTestFixture(unmount, "expected the tile on the next host");
-        let mounted = true;
-        releaseTile = () => {
-          if (!mounted) return;
-          mounted = false;
-          unmount();
-          releaseLease();
-        };
-        onTestFinished(() => releaseTile());
-        return handle;
+      await waitFor(() => {
+        const current = rig.registry.peek(rig.epicId);
+        expect(current).not.toBeNull();
+        expect(current).not.toBe(previous);
+      });
+      const handle = rig.registry.peek(rig.epicId);
+      assertTestFixture(handle, "expected the next host's handle");
+      releaseTile();
+      const releaseLease = handle.store
+        .getState()
+        .acquireArtifactBodyLease(rig.artifactId);
+      const unmount = handle.observeMountedBody?.(rig.artifactId);
+      assertTestFixture(unmount, "expected the tile on the next host");
+      let mounted = true;
+      releaseTile = () => {
+        if (!mounted) return;
+        mounted = false;
+        unmount();
+        releaseLease();
       };
-      // A return: the pool serves until the computer serves the open document.
-      const isReturn = hostId !== POOL_HOST_ID;
-      const shownFirst = isReturn ? null : await showOnNextHost();
+      onTestFinished(() => releaseTile());
       const liveLane = () =>
         session.bodyLanes.find(
           (lane) =>
@@ -10086,7 +10083,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       assertTestFixture(lane, "expected the next host's lane");
       const worker = rig.spy.workers.at(sessionIndex);
       assertTestFixture(worker, "expected the next host's worker");
-      if (isReturn) expect(rig.registry.peek(rig.epicId)).toBe(previous);
       const host = {
         lane,
         epoch,
@@ -10098,7 +10094,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         deliverArtifactDoc(host.lane, host.epoch, host.guid, host.doc);
         await worker.flush();
       });
-      const handle = shownFirst ?? (await showOnNextHost());
       return { handle, host };
     };
     const shownOn = (handle: OpenEpicStoreHandle) => {
@@ -13657,7 +13652,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     if (targetStatus.kind !== "snapshot") {
       throw new Error("expected target status snapshot");
     }
-    breakPoolConnection(sourceSession);
     act(() => {
       targetSession.status.onConnectionStatus("open", null, null, null);
       targetSession.state.onConnectionStatus("open", null, null, null);
@@ -17584,7 +17578,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await waitFor(() => expect(rig.spy.sessions).toHaveLength(3));
     const cSession = rig.spy.sessions.at(2);
     assertPoolTaskLanes(cSession, "expected C's task lanes");
-    breakPoolConnection(b.session);
     act(() => {
       cSession.status.onConnectionStatus("open", null, null, null);
       cSession.state.onConnectionStatus("open", null, null, null);
@@ -19214,7 +19207,6 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       typeInPool();
     });
     onTestFinished(unsubscribeRegistry);
-    breakPoolConnection(pool.session);
     act(() => {
       candidate.state.onSnapshot(computerSnapshot());
     });
@@ -19553,7 +19545,6 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       ),
     ).toHaveLength(1);
 
-    breakPoolConnection(pool.session);
     act(() => {
       candidate.state.onSnapshot(
         poolStateSnapshotWithArtifact({
@@ -20076,7 +20067,6 @@ describe("EpicSessionController: a clean display held through the swap is releas
         hooks.inSwapFrame();
       });
       onTestFinished(unsubscribe);
-      breakPoolConnection(pool.session);
       act(() => {
         candidate.state.onSnapshot(
           poolStateSnapshotWithArtifact({

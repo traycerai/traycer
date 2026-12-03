@@ -12,12 +12,11 @@ import type {
 } from "@/stores/epics/open-epic/store";
 
 /**
- * How long the pool's sending may stay paused in the first try. Words typed in
- * a pause are only in this window, so a pause ends even when the computer is
- * merely slow. Each try that reaches its limit doubles the next one, so the
- * limit grows past the time the computer needs.
+ * How long the pool's sending may stay paused in one try. Words typed in a
+ * pause are only in this window, so it ends even when the computer is merely
+ * slow.
  */
-const FIRST_PAUSE_LIMIT_MS = 30_000;
+const PAUSE_LIMIT_MS = 30_000;
 
 /** One document that is open in the window, held open on the computer. */
 interface OpenDocument {
@@ -67,6 +66,10 @@ export interface EpicSessionReturnWait {
  * confirmed. Anything that stops the computer from getting there lets the pool
  * send again, and a later try starts over.
  *
+ * All of this is about documents whose copy on the pool states a position.
+ * Without one nothing can show what the computer's copy has taken in, so such a
+ * document is neither waited for nor paused, and moves with its batch in flight.
+ *
  * Time decides nothing about a word: the limit only ends a try.
  */
 export function createEpicSessionReturnWait({
@@ -96,7 +99,6 @@ export function createEpicSessionReturnWait({
   let staleStep = false;
   let changeQueued = false;
   let running: RunningPause | null = null;
-  let pauseLimitMs = FIRST_PAUSE_LIMIT_MS;
   let missed: MissedTry | null = null;
   let proved: readonly BodySuccession[] = [];
 
@@ -120,6 +122,19 @@ export function createEpicSessionReturnWait({
   ];
 
   // ── The pool ──────────────────────────────────────────────────────────────
+
+  /**
+   * Whether the pool states positions for the document. Read as the lasting
+   * fact: the position itself is away while the copy reconnects, and the
+   * document must not stop counting then.
+   */
+  function poolStatesPositions(artifactId: string): boolean {
+    return (
+      outgoing.store.getState().artifactRooms.onChainByArtifactId?.[
+        artifactId
+      ] === true
+    );
+  }
 
   function poolRoomState(artifactId: string) {
     return outgoing.store.getState().artifactRooms.stateByArtifactId[
@@ -204,7 +219,13 @@ export function createEpicSessionReturnWait({
     document.release();
   }
 
-  /** Holds exactly the documents that are open in the window now. */
+  function openDocuments(): ReadonlySet<string> {
+    return new Set(
+      (outgoing.mountedBodyIds?.() ?? []).filter(poolStatesPositions),
+    );
+  }
+
+  /** Holds exactly the given documents, which are open in the window now. */
   function holdOpenDocuments(open: ReadonlySet<string>): void {
     for (const [artifactId, document] of [...documents]) {
       if (
@@ -298,7 +319,7 @@ export function createEpicSessionReturnWait({
     return (
       judgeSuccessorBody({
         artifactId,
-        onChain: outgoing.bodiesOnChain?.().has(artifactId) === true,
+        onChain: true,
         confirmed:
           position === null || publishedSeq === null
             ? null
@@ -351,7 +372,10 @@ export function createEpicSessionReturnWait({
   }
 
   function involvedDocuments(open: Iterable<string>): string[] {
-    return [...new Set([...open, ...(outgoing.undeliveredBodyIds?.() ?? [])])];
+    const undelivered = (outgoing.undeliveredBodyIds?.() ?? []).filter(
+      poolStatesPositions,
+    );
+    return [...new Set([...open, ...undelivered])];
   }
 
   // ── The pause ─────────────────────────────────────────────────────────────
@@ -363,7 +387,7 @@ export function createEpicSessionReturnWait({
     running = {
       pause,
       startedAt: Date.now(),
-      timer: window.setTimeout(reachLimit, pauseLimitMs),
+      timer: window.setTimeout(reachLimit, PAUSE_LIMIT_MS),
     };
   }
 
@@ -402,7 +426,6 @@ export function createEpicSessionReturnWait({
   function reachLimit(): void {
     if (ended) return;
     missed = missedNow();
-    pauseLimitMs *= 2;
     sendAgain(
       missed.unanswered.size > 0
         ? "the pool had not answered every batch in time"
@@ -449,7 +472,11 @@ export function createEpicSessionReturnWait({
   }
 
   /** Why a pause could not end in a move as things stand, or null. */
-  function obstacleToMove(involved: readonly string[]): string | null {
+  function obstacleToMove(
+    served: boolean,
+    involved: readonly string[],
+  ): string | null {
+    if (!served) return "the computer does not serve every document";
     if (!mayMoveToComputer()) return "the computer or its cloud is away";
     if (involved.some(poolReconnects))
       return "a document reconnects to the pool";
@@ -474,12 +501,13 @@ export function createEpicSessionReturnWait({
     }
     proved = [];
     if (!poolServes()) return true;
-    const open = new Set(outgoing.mountedBodyIds?.() ?? []);
+    const open = openDocuments();
     holdOpenDocuments(open);
+    const involved = involvedDocuments(open);
+    if (involved.length === 0) return true;
     const served = [...open].every(
       (artifactId) => computerServes(artifactId) || computerRefused(artifactId),
     );
-    const involved = involvedDocuments(open);
     if (
       mayMoveToComputer() &&
       served &&
@@ -489,9 +517,7 @@ export function createEpicSessionReturnWait({
       proved = provedSuccessions();
       return true;
     }
-    const obstacle = served
-      ? obstacleToMove(involved)
-      : "the computer does not serve every document";
+    const obstacle = obstacleToMove(served, involved);
     if (obstacle !== null) {
       if (running !== null && lacksWordForGood(involved)) missed = missedNow();
       sendAgain(obstacle);

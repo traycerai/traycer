@@ -797,11 +797,11 @@ export interface ArtifactRoomTier {
   abandonPendingReceipt(artifactRoomId: string): void;
   flushAllPending(): void;
   /**
-   * While paused no room starts a new batch: local edits queue, as they do
-   * while a lane cannot send. Answers and other people's updates still apply,
-   * and unpausing sends what is queued.
+   * While a room is paused it starts no new batch: local edits queue, as they
+   * do while a lane cannot send. Answers and other people's updates still
+   * apply. Null ends the pause and sends what is queued.
    */
-  pauseSending(paused: boolean): void;
+  pauseSending(isPaused: ((artifactRoomId: string) => boolean) | null): void;
   /**
    * Drop every room's unsent local state (discard-changes, access loss).
    */
@@ -845,7 +845,7 @@ export function createArtifactRoomTier(
   const touchSeq = new Map<string, number>();
   const touchCounter: MonotonicSequence = createMonotonicSequence();
   let tierDisposed = false;
-  let sendingPaused = false;
+  let isSendingPaused: ((artifactRoomId: string) => boolean) | null = null;
   /** Last encoded size settled as hot, for `"leased"` protection reporting. */
   const lastHotBytes = new Map<string, number>();
 
@@ -1474,7 +1474,8 @@ export function createArtifactRoomTier(
     artifactRoomId: string,
     update: Uint8Array,
   ): SendOutcome {
-    if (sendingPaused) return { kind: "queued", reason: "sending-paused" };
+    if (isSendingPaused?.(artifactRoomId) === true)
+      return { kind: "queued", reason: "sending-paused" };
     if (!docGuidByRoom.has(artifactRoomId)) {
       return send({ kind: "room-update", artifactRoomId, update });
     }
@@ -3743,10 +3744,10 @@ export function createArtifactRoomTier(
 
     flushAllPending,
 
-    pauseSending(paused): void {
-      if (sendingPaused === paused) return;
-      sendingPaused = paused;
-      if (!paused) flushAllPending();
+    pauseSending(isPaused): void {
+      const wasPaused = isSendingPaused !== null;
+      isSendingPaused = isPaused;
+      if (wasPaused && isPaused === null) flushAllPending();
     },
 
     /**

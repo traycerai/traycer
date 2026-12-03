@@ -1367,7 +1367,7 @@ type HeldBodyCarryCommit = RuntimeWorkerCallRequest<"body/accept-carry"> &
 
 type StagedBodyCarries = StagedBodyCarryBatch<OpenEpicBodyCarryPlacement>;
 
-/** One pause of a session's document batches. Several can be in force. */
+/** One pause of a session's chain batches. Several can be in force. */
 export interface BodySendingPause {
   /**
    * True once no batch can start: `readBodyDelivery` then states every batch
@@ -1510,9 +1510,10 @@ export interface OpenEpicStoreHandle {
   /** Told when a document opens or closes: `mountedBodyIds` has changed. */
   readonly onMountedBodiesChanged?: (listener: () => void) => () => void;
   /**
-   * Stops new document batches of this session. Answers and other people's
-   * updates still come in, and typing is queued as it is while a server
-   * cannot be reached.
+   * Stops new batches of every document that this session has seen on the
+   * revision chain. Answers and other people's updates still come in, and
+   * typing is queued as it is while a server cannot be reached. A document in
+   * its room goes on sending.
    */
   readonly pauseBodySending?: () => BodySendingPause;
   readonly retainMountedBody?: (
@@ -4470,7 +4471,9 @@ export function createOpenEpicStore(
       outgoingCarry: heldBodyCarryAttempts.has(key),
     }),
     retainsProgressDemand: (key) => bodyProgressDestinations.has(key),
-    isSendingStopped: () => bodySendingStopped,
+    isSendingStopped: (docKey) =>
+      bodySendingStopped &&
+      storeApi?.getState().artifactRooms.onChainByArtifactId?.[docKey] === true,
     docs: bodyDocs,
     budget: bodyBudget,
     scheduler: bodyScheduler,
