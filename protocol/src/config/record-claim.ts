@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { readdirSync } from "node:fs";
-import { link, readdir, rm } from "node:fs/promises";
+import { link, readdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
   holderProvablyDead,
   isHolderProvablyDead,
+  ownPidStartFingerprintAsync,
   queryPidStartFingerprint,
 } from "./credentials-lock";
 import {
@@ -308,6 +309,9 @@ export type ClassifyClaimedRecord = (
   text: string,
 ) => Promise<ClaimedRecordVerdict>;
 
+/** What `reclaimOwnRecord` does when a stale claim holds another owner's record that may still run. */
+export type ContestedReclaim = "decline" | "take-own";
+
 /**
  * The claims of `recordPath`: whether any is held, and each stale one with
  * its text (`null` when it cannot be read). `null` when the directory cannot
@@ -377,20 +381,30 @@ export async function removeStaleRecordClaims(
  * `absent` once the claim is stale. The record's owner does not write it
  * again on its own, so it calls this on its own schedule.
  *
- * The claim holding the owner's latest write (`own-latest`) is linked back to
- * the name, and then that claim is removed, only while all of these hold:
+ * The claim holding the owner's latest write (`own-latest`) is put back at
+ * the name, and then that claim is gone, only while all of these hold:
  *
- * - the name is vacant;
+ * - the name is vacant, or holds a record the owner calls `superseded` (an
+ *   older write of its own, or one of a process provably gone);
  * - no claim of the record is held - that claimer is at work and will put
  *   its record back;
- * - no stale claim holds an `other` record, or one that cannot be read. Such
- *   a record may be newer than the owner's, and nothing orders the two, so
- *   the owner takes nothing until that record's owner takes it back or is
- *   gone.
+ * - no stale claim holds a record that cannot be read;
+ * - with `contested` at `"decline"`, no stale claim holds an `other` record.
+ *   Such a record may be newer than the owner's, and nothing orders the two,
+ *   so the owner takes nothing until that record's owner takes it back or is
+ *   gone. With `"take-own"`, the owner takes its own back and leaves that
+ *   claim where it is, for its owner: an owner whose record must not read as
+ *   absent while it runs (a desktop's presence) passes it, since two owners
+ *   that each decline for the other would leave the name vacant for both.
  *
- * The claims are listed again just before the link, and a claim that
- * appeared since stops it. A record written to the name meanwhile wins:
- * `link` refuses an existing name, and the claim is left where it is.
+ * The claims are listed again just before the put-back, and a claim that
+ * appeared since stops it. A superseded record at the name is first claimed
+ * aside under this process's own claim, and read there: when it is not the
+ * record that was judged, it is linked back, so a live owner that runs beside
+ * one that died holding the name is not hidden for good, and nothing newer is
+ * overwritten. The owner's claim is then linked into the vacant name. A
+ * record written to the name meanwhile wins, since `link` refuses an
+ * existing name, and the owner's claim is left where it is.
  *
  * What remains is a writer that publishes and a claimer that claims its
  * record aside between that second listing and the link. The claimer's
@@ -398,21 +412,29 @@ export async function removeStaleRecordClaims(
  * other record under its claim: nothing is lost, but the name holds the
  * owner's record rather than that one until its owner writes again. A 1.5.4
  * claimer's put-back removes its claim when the name is taken, so against
- * 1.5.4 that record is lost. Best-effort.
+ * 1.5.4 that record is lost. A record this process claimed aside that turns
+ * out not to be the superseded one, and that cannot go back because a third
+ * record took the name, stays under this process's claim for its life
+ * unless its owner is provably gone. Best-effort.
  */
 export async function reclaimOwnRecord(
   recordPath: string,
   classify: ClassifyClaimedRecord,
+  contested: ContestedReclaim,
 ): Promise<void> {
   const current = await readRegularFileNoFollow(recordPath).catch(() => null);
-  if (current === null || current.kind !== "absent") return;
+  if (current === null || current.kind === "unreadable") return;
   const claims = await readClaims(recordPath);
-  if (claims === null || claims.anyHeld) return;
+  if (claims === null || claims.anyHeld || claims.stale.length === 0) return;
+  const replacing = current.kind === "text" ? current.text : null;
+  if (replacing !== null && (await classify(replacing)) !== "superseded") {
+    return;
+  }
   let own: string | null = null;
   for (const claim of claims.stale) {
     if (claim.text === null) return;
     const verdict = await classify(claim.text);
-    if (verdict === "other") return;
+    if (verdict === "other" && contested === "decline") return;
     if (verdict === "own-latest") own ??= claim.path;
   }
   if (own === null) return;
@@ -425,12 +447,53 @@ export async function reclaimOwnRecord(
   ) {
     return;
   }
+  let displaced: string | null = null;
+  if (replacing !== null) {
+    displaced = recordClaimPath(recordPath, "release", {
+      pid: process.pid,
+      fingerprint: await ownPidStartFingerprintAsync(),
+    });
+    try {
+      await rename(recordPath, displaced);
+    } catch {
+      return;
+    }
+    const claimed = await readRegularFileNoFollow(displaced).catch(() => null);
+    if (claimed?.kind !== "text" || claimed.text !== replacing) {
+      await putBack(displaced, recordPath, classify);
+      return;
+    }
+  }
   try {
     await link(own, recordPath);
+    await rm(own, { force: true }).catch(() => undefined);
   } catch {
-    return;
+    // A record written to the name meanwhile wins; the owner's stays claimed.
   }
-  await rm(own, { force: true }).catch(() => undefined);
+  if (displaced !== null) {
+    await rm(displaced, { force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * Link a record this process claimed aside back to its vacant name. When a
+ * record took the name meanwhile, the claimed one is removed only when its
+ * owner would call it `superseded`; otherwise it stays under the claim.
+ */
+async function putBack(
+  claimed: string,
+  recordPath: string,
+  classify: ClassifyClaimedRecord,
+): Promise<void> {
+  try {
+    await link(claimed, recordPath);
+  } catch {
+    const read = await readRegularFileNoFollow(claimed).catch(() => null);
+    if (read?.kind !== "text" || (await classify(read.text)) !== "superseded") {
+      return;
+    }
+  }
+  await rm(claimed, { force: true }).catch(() => undefined);
 }
 
 function isMissingDirectory(cause: unknown): boolean {

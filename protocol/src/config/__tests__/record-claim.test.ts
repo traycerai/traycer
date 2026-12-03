@@ -1,15 +1,18 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   chmodSync,
-  mkdtempSync,
   mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
   renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { access, link } from "node:fs/promises";
-import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ownPidStartFingerprintAsync,
@@ -30,12 +33,19 @@ const listing = vi.hoisted(() => ({
   before: null as (() => Promise<void>) | null,
   after: null as (() => Promise<void>) | null,
   beforeLink: null as (() => Promise<void>) | null,
+  beforeRename: null as (() => Promise<void>) | null,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      const beforeRename = listing.beforeRename;
+      listing.beforeRename = null;
+      if (beforeRename !== null) await beforeRename();
+      return actual.rename(...args);
+    },
     link: async (...args: Parameters<typeof actual.link>) => {
       const beforeLink = listing.beforeLink;
       listing.beforeLink = null;
@@ -57,15 +67,14 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 let workDir: string;
 
 beforeEach(() => {
-  const root = "/home/hardikshingala/.traycer/t34c";
-  mkdirSync(root, { recursive: true });
-  workDir = mkdtempSync(join(root, "record-claim-test-"));
+  workDir = mkdtempSync(join(tmpdir(), "record-claim-test-"));
 });
 
 afterEach(() => {
   listing.before = null;
   listing.after = null;
   listing.beforeLink = null;
+  listing.beforeRename = null;
   rmSync(workDir, { recursive: true, force: true });
 });
 
@@ -175,7 +184,6 @@ describe("record claim absence proof", () => {
 
     if (process.platform !== "win32") {
       const fifo = join(workDir, "fifo.json");
-      const { execFileSync } = await import("node:child_process");
       execFileSync("mkfifo", [fifo]);
       const fifoRead = await readRecordProvingAbsence(fifo);
       expect(fifoRead).toMatchObject({
@@ -207,7 +215,11 @@ describe("record claim absence proof", () => {
     });
     writeFileSync(claim, "latest");
 
-    await reclaimOwnRecord(path, classifyAs({ latest: "own-latest" }));
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest" }),
+      "decline",
+    );
 
     await expect(access(claim)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await readRecordProvingAbsence(path)).toEqual({
@@ -233,6 +245,7 @@ describe("record claim absence proof", () => {
     await reclaimOwnRecord(
       path,
       classifyAs({ latest: "own-latest", older: "superseded" }),
+      "decline",
     );
 
     expect(await readRecordProvingAbsence(path)).toEqual({
@@ -256,11 +269,139 @@ describe("record claim absence proof", () => {
     writeFileSync(own, "latest");
     writeFileSync(theirs, "theirs");
 
-    await reclaimOwnRecord(path, classifyAs({ latest: "own-latest" }));
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest" }),
+      "decline",
+    );
 
     await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(access(own)).resolves.toBeUndefined();
     await expect(access(theirs)).resolves.toBeUndefined();
+  });
+
+  it("takes its own back beside a stale claim holding another process's record that may still run, and leaves that claim, when told to", async () => {
+    const path = join(workDir, "desktop-presence.json");
+    const deadPid = await exitedPid();
+    const own = recordClaimPath(path, "release", {
+      pid: deadPid,
+      fingerprint: null,
+    });
+    const theirs = recordClaimPath(path, "release", {
+      pid: deadPid,
+      fingerprint: null,
+    });
+    writeFileSync(own, "latest");
+    writeFileSync(theirs, "theirs");
+
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest" }),
+      "take-own",
+    );
+
+    expect(await readRecordProvingAbsence(path)).toEqual({
+      kind: "text",
+      text: "latest",
+    });
+    await expect(access(own)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(readFileSync(theirs, "utf8")).toBe("theirs");
+  });
+
+  it("replaces a superseded record at the name with the owner's latest from a stale claim", async () => {
+    const path = join(workDir, "desktop-presence.json");
+    const own = recordClaimPath(path, "release", {
+      pid: await exitedPid(),
+      fingerprint: null,
+    });
+    writeFileSync(path, "gone");
+    writeFileSync(own, "latest");
+
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest", gone: "superseded" }),
+      "take-own",
+    );
+
+    expect(readFileSync(path, "utf8")).toBe("latest");
+    await expect(access(own)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.each([
+    ["a record of a process that may still run", "theirs"],
+    ["its own latest record", "latest"],
+  ])("keeps %s at the name", async (_label, atName) => {
+    const path = join(workDir, "desktop-presence.json");
+    const own = recordClaimPath(path, "release", {
+      pid: await exitedPid(),
+      fingerprint: null,
+    });
+    writeFileSync(path, atName);
+    writeFileSync(own, "latest");
+
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest" }),
+      "take-own",
+    );
+
+    expect(readFileSync(path, "utf8")).toBe(atName);
+    expect(readFileSync(own, "utf8")).toBe("latest");
+  });
+
+  it("puts back a record published just before the superseded one is claimed aside, and keeps the owner's claim", async () => {
+    const path = join(workDir, "supervisor-run.json");
+    const own = recordClaimPath(path, "release", {
+      pid: await exitedPid(),
+      fingerprint: null,
+    });
+    writeFileSync(path, "gone");
+    writeFileSync(own, "latest");
+    listing.beforeRename = async () => {
+      writeFileSync(path, "fresh");
+    };
+
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest", gone: "superseded" }),
+      "take-own",
+    );
+
+    expect(readFileSync(path, "utf8")).toBe("fresh");
+    expect(readFileSync(own, "utf8")).toBe("latest");
+    expect(await readRecordProvingAbsence(path)).toEqual({
+      kind: "text",
+      text: "fresh",
+    });
+  });
+
+  it("leaves the name to a record published after the superseded one is claimed aside, and removes that one", async () => {
+    const path = join(workDir, "supervisor-run.json");
+    const own = recordClaimPath(path, "release", {
+      pid: await exitedPid(),
+      fingerprint: null,
+    });
+    writeFileSync(path, "gone");
+    writeFileSync(own, "latest");
+    listing.beforeLink = async () => {
+      writeFileSync(path, "fresh");
+    };
+
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest", gone: "superseded" }),
+      "take-own",
+    );
+
+    expect(readFileSync(path, "utf8")).toBe("fresh");
+    expect(readFileSync(own, "utf8")).toBe("latest");
+    expect(await readRecordProvingAbsence(path)).toEqual({
+      kind: "text",
+      text: "fresh",
+    });
+    expect(
+      readdirSync(workDir).filter((entry) => entry !== basename(own)),
+    ).toEqual(["supervisor-run.json"]);
   });
 
   it.each(["sweep-first", "reclaim-first"] as const)(
@@ -285,9 +426,9 @@ describe("record claim absence proof", () => {
 
       if (order === "sweep-first") {
         await removeStaleRecordClaims(path, classify);
-        await reclaimOwnRecord(path, classify);
+        await reclaimOwnRecord(path, classify, "decline");
       } else {
-        await reclaimOwnRecord(path, classify);
+        await reclaimOwnRecord(path, classify, "decline");
         await removeStaleRecordClaims(path, classify);
       }
 
@@ -308,7 +449,11 @@ describe("record claim absence proof", () => {
     });
     writeFileSync(claim, "latest");
 
-    await reclaimOwnRecord(path, classifyAs({ latest: "own-latest" }));
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest" }),
+      "decline",
+    );
 
     await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(access(claim)).resolves.toBeUndefined();
@@ -328,7 +473,11 @@ describe("record claim absence proof", () => {
     writeFileSync(stale, "latest");
     writeFileSync(held, "theirs");
 
-    await reclaimOwnRecord(path, classifyAs({ latest: "own-latest" }));
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest" }),
+      "decline",
+    );
 
     await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(access(stale)).resolves.toBeUndefined();
@@ -352,7 +501,11 @@ describe("record claim absence proof", () => {
       renameSync(path, othersClaim);
     };
 
-    await reclaimOwnRecord(path, classifyAs({ latest: "own-latest" }));
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest" }),
+      "decline",
+    );
 
     await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(access(own)).resolves.toBeUndefined();
@@ -375,7 +528,11 @@ describe("record claim absence proof", () => {
       writeFileSync(path, "written meanwhile");
     };
 
-    await reclaimOwnRecord(path, classifyAs({ latest: "own-latest" }));
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest" }),
+      "decline",
+    );
 
     expect(await readRecordProvingAbsence(path)).toEqual({
       kind: "text",
@@ -454,7 +611,7 @@ describe("record claim absence proof", () => {
     await removeStaleRecordClaims(path, classify);
 
     await expect(access(claim)).resolves.toBeUndefined();
-    await reclaimOwnRecord(path, classify);
+    await reclaimOwnRecord(path, classify, "decline");
     expect(await readRecordProvingAbsence(path)).toEqual({
       kind: "text",
       text: "latest",
