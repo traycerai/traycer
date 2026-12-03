@@ -169,7 +169,7 @@ export async function openFocusRig(
   const readText = (root: HTMLElement | null): readonly string[] =>
     root === null
       ? []
-      : paragraphsOf(root).map((paragraph) => paragraph.textContent ?? "");
+      : paragraphsOf(root).map((paragraph) => paragraph.textContent);
   const text = () => readText(editorRoot());
   const caret = (): CaretReading | null => {
     const root = editorRoot();
