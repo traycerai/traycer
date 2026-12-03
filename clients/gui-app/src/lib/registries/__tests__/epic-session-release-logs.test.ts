@@ -3,6 +3,8 @@
  * controller loses an epic's session while its tab stays open says which arm
  * took it and why, keyed by the epic id alone.
  */
+import { createElement } from "react";
+import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
@@ -16,6 +18,11 @@ import {
   setTestEffectiveHost,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
+import {
+  __resetEpicDraftGuardForTests,
+  setEpicDraftHeld,
+} from "@/lib/epics/epic-draft-guard";
+import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
 import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-profile";
 import {
@@ -60,6 +67,8 @@ describe("epic session release lines", () => {
   });
 
   afterEach(() => {
+    cleanup();
+    __resetEpicDraftGuardForTests();
     __getOpenEpicRegistryForTests().disposeAll();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     __resetEpicParkingForTests();
@@ -93,6 +102,27 @@ describe("epic session release lines", () => {
       epicId: "epic-log-park",
       cause: "park",
     });
+  });
+
+  it("a park deferred past a backward clock step still names the time spent hidden", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const info = vi.spyOn(appLogger, "info");
+    openWarmSession("epic-log-clock", "tab-log-clock");
+    setEpicDraftHeld("epic-log-clock", "draft-log-clock", true);
+    await vi.advanceTimersByTimeAsync(PARK_HIDDEN_EPIC_AFTER_MS);
+    expect(
+      __getOpenEpicRegistryForTests().peek("epic-log-clock"),
+    ).not.toBeNull();
+
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    setEpicDraftHeld("epic-log-clock", "draft-log-clock", false);
+
+    const parked = info.mock.calls.find(
+      ([message]) => message === "[epic-parking] parked a hidden epic",
+    );
+    expect(parked?.[1].hiddenForMs).toBeGreaterThanOrEqual(
+      PARK_HIDDEN_EPIC_AFTER_MS,
+    );
   });
 
   it("a cap prune of a warm session names prune", () => {
@@ -130,6 +160,20 @@ describe("epic session release lines", () => {
     expect(info).toHaveBeenCalledWith(REGISTRY_RELEASE, {
       epicId: "epic-log-signout",
       cause: "sign-out",
+    });
+  });
+
+  it("an account switch that clears a warm session names the user change", () => {
+    const info = vi.spyOn(appLogger, "info");
+    render(createElement(EpicSessionLifecycleBridge, { children: null }));
+    openWarmSession("epic-log-switch", "tab-log-switch");
+
+    act(() => signIn("bob@example.com"));
+
+    expect(__getOpenEpicRegistryForTests().peek("epic-log-switch")).toBeNull();
+    expect(info).toHaveBeenCalledWith(REGISTRY_RELEASE, {
+      epicId: "epic-log-switch",
+      cause: "user-changed",
     });
   });
 
