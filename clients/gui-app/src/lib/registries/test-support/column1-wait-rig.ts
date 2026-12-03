@@ -276,9 +276,10 @@ export interface Column1WaitRig {
   ): Promise<void>;
   /**
    * The pool serves a document again under a new document identity, holding
-   * every answered batch and none of the unanswered ones.
+   * every answered batch and none of the unanswered ones. `without` is a word
+   * the new copy lacks although the pool answered it (a known gap), or null.
    */
-  poolReseeds(artifactId: string): Promise<void>;
+  poolReseeds(artifactId: string, without: string | null): Promise<void>;
   /** Drives the pool until it has nothing more to take: it takes and answers. */
   poolSettles(artifactId: string): Promise<void>;
   /** The computer's runtime dies. */
@@ -674,7 +675,7 @@ export async function openColumn1WaitRig(options: {
       return openCandidate(sessionIndex);
     },
     openCandidate,
-    poolReseeds: async (artifactId) => {
+    poolReseeds: async (artifactId, without) => {
       const d = document(artifactId);
       const lane = poolLaneOf(artifactId);
       // The pool never applied what is still unconsumed: it is neither
@@ -685,8 +686,9 @@ export async function openColumn1WaitRig(options: {
       onTestFinished(() => fresh.destroy());
       const fragment = bodyOf(artifactId, fresh);
       for (const text of documentParagraphs(artifactId, d.poolDoc)) {
+        const kept = without === null ? text : text.replace(without, "");
         const paragraph = new Y.XmlElement("paragraph");
-        paragraph.insert(0, [new Y.XmlText(text)]);
+        paragraph.insert(0, [new Y.XmlText(kept)]);
         fragment.insert(fragment.length, [paragraph]);
       }
       const onChain = new Y.Doc();
