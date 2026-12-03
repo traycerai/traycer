@@ -3291,6 +3291,38 @@ function deliverArtifactDocUpdate(
   lane.callbacks.onDocUpdate(frame, update);
 }
 
+/**
+ * The pool is lost before the window has left it. For a document on the
+ * revision chain a window waits for a pool that serves, so an unanswered or
+ * never-sent word reaches the computer by the carry only when the pool cannot
+ * answer any more.
+ */
+function breakPoolConnection(session: CapturedPoolTaskSession): void {
+  assertPoolTaskLanes(session, "expected the pool's task lanes");
+  act(() => {
+    session.status.onConnectionStatus("reconnecting", null, null, null);
+    session.state.onConnectionStatus("reconnecting", null, null, null);
+  });
+}
+
+async function failPoolTask(
+  session: CapturedPoolTaskSession,
+  handle: OpenEpicStoreHandle,
+): Promise<void> {
+  assertPoolTaskLanes(session, "expected the pool's task lanes");
+  act(() => {
+    session.status.onConnectionStatus(
+      "closed",
+      unauthorizedEpicClose(null),
+      null,
+      null,
+    );
+  });
+  await waitFor(() =>
+    expect(handle.store.getState().poolTaskStatus).toBe("failed"),
+  );
+}
+
 function reportBodyMoved(
   lane: CapturedPoolBodyLane,
   authorityEpoch: string,
@@ -7143,6 +7175,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.originalHostId,
     ).toBe("host-a");
 
+    await failPoolTask(poolSession, poolHandle);
     controller.openOnOriginalHost(EPIC_ID);
     await waitFor(() => expect(spy.sessions).toHaveLength(3));
     const failedOpen = spy.sessions.at(2);
@@ -14381,6 +14414,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           computerSession,
           "expected the returning computer lanes",
         );
+        breakPoolConnection(pool.session);
         act(() => {
           computerSession.status.onConnectionStatus("open", null, null, null);
           computerSession.state.onConnectionStatus("open", null, null, null);
@@ -18759,7 +18793,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     expect(read().sessionHostId).toBe("host-a");
   });
 
-  it("keeps the failed card and does not loop when the computer candidate's runtime is refused", async () => {
+  it("keeps the failed card and does not loop when the computer candidate's runtime is refused and no pool serves", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const EPIC_ID = "epic-return-refused";
     const TAB_ID = "tab-return-refused";
@@ -18837,6 +18871,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     setTestEffectiveHost("host-a", true);
     await waitFor(() => expect(spy.sessions).toHaveLength(3));
     expect(killCandidate).not.toBeNull();
+    await failPoolTask(poolSession, poolHandle);
     act(() => {
       killCandidate?.();
     });
@@ -19044,14 +19079,16 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     }
   });
 
-  it("still presents establishing, read-only, for an explicit Open on original host", async () => {
+  it("still presents establishing, read-only, for an explicit Open on original host when no pool serves", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const EPIC_ID = "epic-return-explicit-inert";
     const TAB_ID = "tab-return-explicit-inert";
-    const { controller, spy } = await openPoolServedTask(EPIC_ID, TAB_ID);
+    const { controller, spy, poolHandle, poolSession } =
+      await openPoolServedTask(EPIC_ID, TAB_ID);
     const read = () => controller.readTabSnapshot(EPIC_ID, TAB_ID);
     expect(read().presentation.originalHostId).toBe("host-a");
 
+    await failPoolTask(poolSession, poolHandle);
     controller.openOnOriginalHost(EPIC_ID);
     await waitFor(() => expect(spy.sessions).toHaveLength(3));
     expect(read().presentation).toMatchObject({
