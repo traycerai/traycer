@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   edits,
   occurrences,
+  type BodyEdit,
   openReleaseRig,
   prepareColumn1ReleaseWorld,
   type ReleaseRig,
@@ -53,8 +54,8 @@ async function poolAnsweredBThenLeft(
   position: number | undefined,
 ): Promise<void> {
   rig.otherWindowTypesOnPool(A);
-  await rig.type(edits.append(B));
-  await rig.poolAnswers(position);
+  await rig.type(edits.append(0, B));
+  await rig.poolAnswers(position, undefined);
   await rig.poolLeaves();
 }
 
@@ -78,138 +79,185 @@ describe("a held window takes the computer's copy and places its never-sent typi
   it.each([
     {
       label: "a word at the end of the line",
-      typed: edits.append("vn2c"),
+      typed: edits.append(0, "vn2c"),
       expected: line(A, B, "vn2c"),
     },
     {
       label: "a word in the middle of the line",
-      typed: edits.after("published", "vn2c"),
+      typed: edits.after(0, "published", "vn2c"),
       expected: [`published vn2c words ${A} ${B}`],
     },
   ])(
     "positions: $label, typed before the refresh, lands once where it was typed",
     async ({ typed, expected }) => {
-      const rig = await openReleaseRig({ name: nextName() });
+      const rig = await openReleaseRig({
+        name: nextName(),
+        paragraphs: line(),
+        staysOnComputer: false,
+      });
       await poolAnsweredBThenLeft(rig, 72);
-      await rig.computerSeeds({ words: [A], position: 71 });
+      await rig.computerSeeds({ paragraphs: line(A), position: 71 });
       await rig.type(typed);
-      await rig.computerEdits(edits.after(`${BASE} ${A}`, B), 72, "now");
+      await rig.computerEdits(edits.after(0, `${BASE} ${A}`, B), 72, "now");
 
-      await rig.reaches({ text: expected });
+      await rig.reaches({ text: expected, order: "exact" });
       expectEachOnce(rig, [A, B, "vn2c"], []);
     },
     20_000,
   );
 
   it("positions: a confirmed word the person corrected is corrected on the computer's copy", async () => {
-    const rig = await openReleaseRig({ name: nextName() });
+    const rig = await openReleaseRig({
+      name: nextName(),
+      paragraphs: line(),
+      staysOnComputer: false,
+    });
     await poolAnsweredBThenLeft(rig, 72);
-    await rig.computerSeeds({ words: [A], position: 71 });
-    await rig.type(edits.replace(B, "vn2B"));
-    await rig.computerEdits(edits.after(`${BASE} ${A}`, B), 72, "now");
+    await rig.computerSeeds({ paragraphs: line(A), position: 71 });
+    await rig.type(edits.replace(0, B, "vn2B"));
+    await rig.computerEdits(edits.after(0, `${BASE} ${A}`, B), 72, "now");
 
-    await rig.reaches({ text: line(A, "vn2B") });
+    await rig.reaches({ text: line(A, "vn2B"), order: "exact" });
     expectEachOnce(rig, [A, "vn2B"], [B]);
   }, 20_000);
 
   it("positions: an unsent word the person changed their mind about never reaches the computer", async () => {
-    const rig = await openReleaseRig({ name: nextName() });
+    const rig = await openReleaseRig({
+      name: nextName(),
+      paragraphs: line(),
+      staysOnComputer: false,
+    });
     await poolAnsweredBThenLeft(rig, 72);
-    await rig.computerSeeds({ words: [A], position: 71 });
-    await rig.type(edits.append("vn2c"));
-    await rig.type(edits.replace("vn2c", "vn2d"));
-    await rig.computerEdits(edits.after(`${BASE} ${A}`, B), 72, "now");
+    await rig.computerSeeds({ paragraphs: line(A), position: 71 });
+    await rig.type(edits.append(0, "vn2c"));
+    await rig.type(edits.replace(0, "vn2c", "vn2d"));
+    await rig.computerEdits(edits.after(0, `${BASE} ${A}`, B), 72, "now");
 
-    await rig.reaches({ text: line(A, B, "vn2d") });
+    await rig.reaches({ text: line(A, B, "vn2d"), order: "exact" });
     expectEachOnce(rig, [A, B, "vn2d"], ["vn2c"]);
   }, 20_000);
 
   it("positions: a confirmed word the person deleted does not come back", async () => {
-    const rig = await openReleaseRig({ name: nextName() });
+    const rig = await openReleaseRig({
+      name: nextName(),
+      paragraphs: line(),
+      staysOnComputer: false,
+    });
     await poolAnsweredBThenLeft(rig, 72);
-    await rig.computerSeeds({ words: [A], position: 71 });
-    await rig.type(edits.remove(B));
-    await rig.computerEdits(edits.after(`${BASE} ${A}`, B), 72, "now");
+    await rig.computerSeeds({ paragraphs: line(A), position: 71 });
+    await rig.type(edits.remove(0, B));
+    await rig.computerEdits(edits.after(0, `${BASE} ${A}`, B), 72, "now");
 
-    await rig.reaches({ text: line(A) });
+    await rig.reaches({ text: line(A), order: "exact" });
     expectEachOnce(rig, [A], [B]);
   }, 20_000);
 
   it("positions: typing before, during and after the refresh is placed once each, in order", async () => {
-    const rig = await openReleaseRig({ name: nextName() });
+    const rig = await openReleaseRig({
+      name: nextName(),
+      paragraphs: line(),
+      staysOnComputer: false,
+    });
     await poolAnsweredBThenLeft(rig, 72);
-    await rig.computerSeeds({ words: [A], position: 71 });
-    await rig.type(edits.append("vn2c"));
+    await rig.computerSeeds({ paragraphs: line(A), position: 71 });
+    await rig.type(edits.append(0, "vn2c"));
     // The refresh frame has arrived and the worker has not processed it when
     // the next key lands.
-    await rig.computerEdits(edits.after(`${BASE} ${A}`, B), 72, "frame-only");
-    await rig.type(edits.append("vn2d"));
-    await rig.reaches({ text: line(A, B, "vn2c", "vn2d") });
-    await rig.type(edits.append("vn2e"));
+    await rig.computerEdits(
+      edits.after(0, `${BASE} ${A}`, B),
+      72,
+      "frame-only",
+    );
+    await rig.type(edits.append(0, "vn2d"));
+    await rig.reaches({ text: line(A, B, "vn2c", "vn2d"), order: "exact" });
+    await rig.type(edits.append(0, "vn2e"));
 
-    await rig.reaches({ text: line(A, B, "vn2c", "vn2d", "vn2e") });
+    await rig.reaches({
+      text: line(A, B, "vn2c", "vn2d", "vn2e"),
+      order: "exact",
+    });
     expectEachOnce(rig, [A, B, "vn2c", "vn2d", "vn2e"], []);
   }, 20_000);
 
   it("positions: a seed that already holds the answered word takes the typing made before it", async () => {
-    const rig = await openReleaseRig({ name: nextName() });
+    const rig = await openReleaseRig({
+      name: nextName(),
+      paragraphs: line(),
+      staysOnComputer: false,
+    });
     await poolAnsweredBThenLeft(rig, 72);
     await rig.computerSeeds({
-      words: [A, B],
+      paragraphs: line(A, B),
       position: 72,
-      typedBeforeSeed: edits.append("vn2c"),
+      typedBeforeSeed: edits.append(0, "vn2c"),
     });
 
-    await rig.reaches({ text: line(A, B, "vn2c") });
+    await rig.reaches({ text: line(A, B, "vn2c"), order: "exact" });
     expectEachOnce(rig, [A, B, "vn2c"], []);
   }, 20_000);
 
   it("no position, the seed names the pool's document: the typing made before it is placed once", async () => {
-    const rig = await openReleaseRig({ name: nextName() });
+    const rig = await openReleaseRig({
+      name: nextName(),
+      paragraphs: line(),
+      staysOnComputer: false,
+    });
     await poolAnsweredBThenLeft(rig, undefined);
     await rig.computerSeeds({
-      words: [A, B],
+      paragraphs: line(A, B),
       receipt: "pool-document",
-      typedBeforeSeed: edits.append("vn2c"),
+      typedBeforeSeed: edits.append(0, "vn2c"),
     });
 
-    await rig.reaches({ text: line(A, B, "vn2c") });
+    await rig.reaches({ text: line(A, B, "vn2c"), order: "exact" });
     expectEachOnce(rig, [A, B, "vn2c"], []);
   }, 20_000);
 
   it("no position, the texts are equal: the typing made before the seed is placed once", async () => {
-    const rig = await openReleaseRig({ name: nextName() });
-    await rig.type(edits.append(B));
-    await rig.poolAnswers(undefined);
+    const rig = await openReleaseRig({
+      name: nextName(),
+      paragraphs: line(),
+      staysOnComputer: false,
+    });
+    await rig.type(edits.append(0, B));
+    await rig.poolAnswers(undefined, undefined);
     await rig.poolLeaves();
     await rig.computerSeeds({
-      words: [B],
-      typedBeforeSeed: edits.append("vn2c"),
+      paragraphs: line(B),
+      typedBeforeSeed: edits.append(0, "vn2c"),
     });
 
-    await rig.reaches({ text: line(B, "vn2c") });
+    await rig.reaches({ text: line(B, "vn2c"), order: "exact" });
     expectEachOnce(rig, [B, "vn2c"], []);
   }, 20_000);
 });
 
 describe("guards: nothing changes for a window that owes nothing or only confirmed work", () => {
   it("a window that owes nothing shows the computer's copy at once, and sends nothing", async () => {
-    const rig = await openReleaseRig({ name: nextName() });
+    const rig = await openReleaseRig({
+      name: nextName(),
+      paragraphs: line(),
+      staysOnComputer: false,
+    });
     await rig.poolLeaves();
-    await rig.computerSeeds({ words: [A], position: 71 });
+    await rig.computerSeeds({ paragraphs: line(A), position: 71 });
 
-    await rig.reaches({ text: line(A) });
+    await rig.reaches({ text: line(A), order: "exact" });
     expect(rig.snapshot().computerWrites).toBe(0);
     expect(rig.snapshot().poolWrites).toBe(0);
   }, 20_000);
 
   it("a window with only confirmed work takes the copy without stopping the editor", async () => {
-    const rig = await openReleaseRig({ name: nextName() });
+    const rig = await openReleaseRig({
+      name: nextName(),
+      paragraphs: line(),
+      staysOnComputer: false,
+    });
     await poolAnsweredBThenLeft(rig, 72);
-    await rig.computerSeeds({ words: [A], position: 71 });
-    await rig.computerEdits(edits.after(`${BASE} ${A}`, B), 72, "now");
+    await rig.computerSeeds({ paragraphs: line(A), position: 71 });
+    await rig.computerEdits(edits.after(0, `${BASE} ${A}`, B), 72, "now");
 
-    await rig.reaches({ text: line(A, B) });
+    await rig.reaches({ text: line(A, B), order: "exact" });
     const end = rig.snapshot();
     expect(end.suspensions.filter((call) => call.endsWith(":true"))).toEqual(
       [],
@@ -217,4 +265,289 @@ describe("guards: nothing changes for a window that owes nothing or only confirm
     expect(end.computerWrites).toBe(0);
     expect(end.poolWrites).toBe(1);
   }, 20_000);
+});
+
+// Somebody else changed paragraph 0 while the window moved. The window's own
+// work is in the other paragraphs, and the person's word `vda` was answered by
+// the pool in the last one.
+describe("another person changed the paragraph beside the typing", () => {
+  const OLD = ["one", "word", "two"];
+
+  async function otherChangedTheFirstParagraph(
+    typed: BodyEdit,
+    expected: readonly string[],
+  ) {
+    const rig = await openReleaseRig({
+      name: nextName(),
+      paragraphs: OLD,
+      staysOnComputer: false,
+    });
+    await rig.type(edits.append(2, "vda"));
+    await rig.poolAnswers(72, undefined);
+    await rig.poolLeaves();
+    await rig.computerSeeds({
+      paragraphs: ["one x", "word", "two"],
+      position: 71,
+    });
+    await rig.type(typed);
+    await rig.computerEdits(edits.append(2, "vda"), 72, "now");
+
+    await rig.reaches({ text: expected, order: "exact" });
+    expect(rig.snapshot().poolWrites, "the pool was sent vda only").toBe(1);
+  }
+
+  it.each([
+    {
+      label: "typing",
+      typed: edits.append(1, "vdb"),
+      expected: ["one x", "word vdb", "two vda"],
+    },
+    {
+      label: "a correction of a confirmed word",
+      typed: edits.replace(2, "vda", "vdx"),
+      expected: ["one x", "word", "two vdx"],
+    },
+    {
+      label: "a deleted confirmed word",
+      typed: edits.remove(2, "vda"),
+      expected: ["one x", "word", "two"],
+    },
+    {
+      label: "a deleted paragraph",
+      typed: edits.removeParagraph(1),
+      expected: ["one x", "two vda"],
+    },
+    {
+      label: "a new paragraph between two old ones",
+      typed: edits.insertParagraph(1, "new"),
+      expected: ["one x", "new", "word", "two vda"],
+    },
+  ])(
+    "positions: $label ends in its own paragraph, once",
+    async ({ typed, expected }) => {
+      await otherChangedTheFirstParagraph(typed, expected);
+    },
+    20_000,
+  );
+});
+
+// Somebody else saved a change in the paragraph the window typed in, and the
+// window has no confirmed word in that paragraph (its `vda` is in the last).
+// RELEASE.md, "Where the typing goes", the rows for the same place.
+describe("another person changed the paragraph the typing is in", () => {
+  async function typedBesideOther(
+    seeded: string,
+    typed: BodyEdit,
+    sending: "never-sent" | "sent-not-answered",
+  ) {
+    const rig = await openReleaseRig({
+      name: nextName(),
+      paragraphs: ["one", "word old", "two"],
+      staysOnComputer: false,
+    });
+    await rig.type(edits.append(2, "vda"));
+    await rig.poolAnswers(72, undefined);
+    if (sending === "sent-not-answered") await rig.type(typed);
+    await rig.poolLeaves();
+    await rig.computerSeeds({
+      paragraphs: ["one", seeded, "two"],
+      position: 71,
+    });
+    if (sending === "never-sent") await rig.type(typed);
+    await rig.computerEdits(edits.append(2, "vda"), 72, "now");
+    return rig;
+  }
+
+  // The saved insertion first, then the window's, as the servers' merge
+  // orders two insertions at one place.
+  it("positions: never-sent typing at the same place as another person's is one line", async () => {
+    const rig = await typedBesideOther(
+      "word old x",
+      edits.append(1, "vdb"),
+      "never-sent",
+    );
+    await rig.reaches({
+      text: ["one", "word old x vdb", "two vda"],
+      order: "exact",
+    });
+    expect(rig.snapshot().poolWrites, "the pool was sent vda only").toBe(1);
+  }, 20_000);
+
+  // Today's path for a batch that may already have been sent: the same typing,
+  // sent to the pool and never answered, is not placed. The window keeps its
+  // old copy and the pill reads unsaved. The design for this is not chosen; if
+  // it is, this test changes and nothing else here does.
+  it("positions: the same typing, sent to the pool and not answered, keeps today's path", async () => {
+    const rig = await typedBesideOther(
+      "word old x",
+      edits.append(1, "vdb"),
+      "sent-not-answered",
+    );
+    await rig.drive();
+    expect(rig.snapshot()).toMatchObject({
+      shown: ["one", "word old vdb", "two vda"],
+      computer: ["one", "word old x", "two vda"],
+      held: "pool",
+      unsynced: true,
+      poolWrites: 2,
+      computerWrites: 0,
+    });
+  }, 20_000);
+
+  it("positions: both replaced the same words with different text, both lines are kept", async () => {
+    const rig = await typedBesideOther(
+      "word new",
+      edits.replace(1, "old", "mine"),
+      "never-sent",
+    );
+    await rig.reaches({
+      text: ["one", "word new", "word mine", "two vda"],
+      order: "any",
+    });
+  }, 20_000);
+});
+
+describe("readBodyDelivery on the session that served the pool", () => {
+  async function typedAndSentB() {
+    const rig = await openReleaseRig({
+      name: nextName(),
+      paragraphs: line(),
+      staysOnComputer: false,
+    });
+    await rig.type(edits.append(0, B));
+    return rig;
+  }
+
+  it("says nothing is owed before anything is typed", async () => {
+    const rig = await openReleaseRig({
+      name: nextName(),
+      paragraphs: line(),
+      staysOnComputer: false,
+    });
+    expect(rig.poolDelivery()).toEqual({
+      inFlight: false,
+      owed: false,
+      confirmed: null,
+    });
+    expect(rig.poolUndeliveredBodyIds()).toEqual([]);
+  });
+
+  it("says a batch is in flight from its send until its answer, and then who confirmed it", async () => {
+    const rig = await typedAndSentB();
+    expect(rig.poolDelivery()).toEqual({
+      inFlight: true,
+      owed: true,
+      confirmed: null,
+    });
+    expect(rig.poolUndeliveredBodyIds()).toEqual([rig.artifactId]);
+
+    await rig.poolAnswers(72, undefined);
+    const answered = rig.poolDelivery();
+    expect(answered).toMatchObject({
+      inFlight: false,
+      owed: false,
+      confirmed: { publishedSeq: 72 },
+    });
+    expect(rig.poolUndeliveredBodyIds()).toEqual([]);
+
+    await rig.type(edits.append(0, "vn2c"));
+    await rig.poolAnswers(73, undefined);
+    const later = rig.poolDelivery();
+    expect(later.confirmed?.publishedSeq).toBe(73);
+    expect(later.confirmed?.revision).toBeGreaterThan(
+      answered.confirmed?.revision ?? Infinity,
+    );
+  });
+
+  it("states no position when the answer stated none", async () => {
+    const rig = await typedAndSentB();
+    await rig.poolAnswers(undefined, undefined);
+    expect(rig.poolDelivery()).toMatchObject({
+      inFlight: false,
+      owed: false,
+      confirmed: { publishedSeq: null },
+    });
+  });
+
+  it("keeps a batch in flight when an answer does not reach it", async () => {
+    const rig = await typedAndSentB();
+    await rig.poolAnswers(72, undefined);
+    await rig.type(edits.append(0, "vn2c"));
+    // The pool answers again with the copy it had before the second batch.
+    await rig.poolAnswers(72, 0);
+    expect(rig.poolDelivery()).toMatchObject({ inFlight: true, owed: true });
+    await rig.poolAnswers(73, undefined);
+    expect(rig.poolDelivery()).toMatchObject({ inFlight: false, owed: false });
+  });
+
+  it("counts a typed edit the worker has not sent as owed and possibly in flight", async () => {
+    const rig = await typedAndSentB();
+    await rig.poolAnswers(72, undefined);
+    rig.typeWithoutSending(edits.append(0, "vn2c"));
+    expect(rig.poolDelivery()).toMatchObject({
+      inFlight: true,
+      owed: true,
+      confirmed: { publishedSeq: 72 },
+    });
+    expect(rig.poolUndeliveredBodyIds()).toEqual([rig.artifactId]);
+    await rig.send();
+    expect(rig.poolDelivery()).toMatchObject({ inFlight: true, owed: true });
+  });
+
+  it("keeps a batch whose lane was lost in flight", async () => {
+    const rig = await typedAndSentB();
+    await rig.poolLeaves();
+    expect(rig.poolDelivery()).toMatchObject({ inFlight: true, owed: true });
+    expect(rig.poolUndeliveredBodyIds()).toEqual([rig.artifactId]);
+  });
+
+  it("tells a listener when an answer can have changed, until it is stopped", async () => {
+    const rig = await typedAndSentB();
+    let calls = 0;
+    const stop = rig.observePoolDelivery(() => {
+      calls += 1;
+    });
+    await rig.poolAnswers(72, undefined);
+    expect(calls).toBeGreaterThan(0);
+
+    stop();
+    const stopped = calls;
+    await rig.type(edits.append(0, "vn2c"));
+    await rig.poolAnswers(73, undefined);
+    expect(calls).toBe(stopped);
+  });
+});
+
+describe("guard: the same computer returns without a word it confirmed", () => {
+  // The window does not move. The computer set its log aside and serves a copy
+  // without `vda`. Words typed while it was away are kept as a whole line, so
+  // `vda` may be there twice and is never lost (RELEASE.md, "Where the only
+  // proof is ..."). `confirmed only` is proof's test 13.
+  it.each([
+    { label: "in the same epoch", epoch: "same" as const },
+    { label: "in a new epoch", epoch: "new" as const },
+  ])(
+    "the line typed while it was away is kept whole, $label",
+    async ({ epoch }) => {
+      const rig = await openReleaseRig({
+        name: nextName(),
+        paragraphs: line(),
+        staysOnComputer: true,
+      });
+      await rig.type(edits.append(0, "vda"));
+      await rig.sameComputerAnswers();
+      rig.sameComputerAway();
+      await rig.type(edits.append(0, "vdb"));
+      await rig.sameComputerReturns(line(), epoch);
+
+      await rig.reaches({
+        text: [...line(), ...line("vda", "vdb")],
+        order: "exact",
+      });
+      const end = rig.snapshot();
+      expect(occurrences(end.computer, "vdb")).toBe(1);
+      expect(occurrences(end.computer, "vda")).toBe(1);
+    },
+    20_000,
+  );
 });
