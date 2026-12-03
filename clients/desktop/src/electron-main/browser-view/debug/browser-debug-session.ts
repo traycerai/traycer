@@ -11,11 +11,7 @@ import type {
 import { describeLogError, log } from "../../app/logger";
 import { dispatchCuratedCdp } from "@traycer/protocol/host/browser/cdp-dispatch";
 import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
-import {
-  BrowserFrameRoutes,
-  type ResolvedTargetRoute,
-} from "./browser-frame-routes";
-import type { FrameWatch, ViewportRegion } from "./browser-frame-geometry";
+import { BrowserFrameRoutes } from "./browser-frame-routes";
 import { FileChooserInterception } from "./file-chooser-interception";
 import { isRecord, recordValue } from "../guards";
 
@@ -48,19 +44,6 @@ export interface BrowserDebugLease {
   ready(): Promise<void>;
   /** Idempotent. The last release detaches the debugger. */
   release(): void;
-}
-
-/**
- * The reads a command about one frame gets, each checked against the frame's
- * route before and after it runs.
- */
-export interface FrameReads {
-  /** Where the frame shows in the tab; see `measureFrameInViewport`. */
-  readonly measure: () => Promise<ViewportRegion | null>;
-  /** See `settleFrameDocuments`. */
-  readonly settle: () => Promise<void>;
-  /** See `watchFrameOwners`. */
-  readonly watch: () => Promise<FrameWatch>;
 }
 
 export class BrowserDebugSession {
@@ -359,65 +342,6 @@ export class BrowserDebugSession {
     }
   }
 
-  /**
-   * For a command the desktop answers without sending it, about the frame
-   * `target` names: `answer` runs only once that frame resolves to a current
-   * route, and gets {@link FrameReads}, which each check the route again
-   * before and after they read. A frame that is gone, stale or under another
-   * parent at any of those points, or a read that fails, fails the command as
-   * {@link dispatch} would, whatever `answer` then returns.
-   */
-  async answerForFrame(
-    target: Extract<BrowserCdpTarget, { kind: "frame" }>,
-    command: BrowserCdpCommand,
-    answer: (frame: FrameReads) => Promise<BrowserCdpResult>,
-  ): Promise<BrowserCdpResult> {
-    if (!this.isReady()) {
-      return cdpFailure(
-        command,
-        "not_attached",
-        "Browser debugger is not ready.",
-        null,
-      );
-    }
-    let route: ResolvedTargetRoute;
-    try {
-      route = await this.frameRoutes.resolveTarget(target);
-      this.frameRoutes.requireCurrentTargetRoute(route, false);
-    } catch (error) {
-      return this.commandFailure(command, error);
-    }
-    const failures: unknown[] = [];
-    const failed = (error: unknown): never => {
-      failures.push(error);
-      throw error;
-    };
-    const requireRoute = (): void => {
-      try {
-        this.frameRoutes.requireCurrentTargetRoute(route, false);
-      } catch (error) {
-        failed(error);
-      }
-    };
-    const checked = async <T>(read: () => Promise<T>): Promise<T> => {
-      requireRoute();
-      const value = await read().catch(failed);
-      requireRoute();
-      return value;
-    };
-    const result = await answer({
-      measure: () =>
-        checked(() => this.frameRoutes.measureFrame(target.frameId, route)),
-      settle: () =>
-        checked(() => this.frameRoutes.settleFrame(target.frameId, route)),
-      watch: () =>
-        checked(() => this.frameRoutes.watchFrame(target.frameId, route)),
-    });
-    return failures.length === 0
-      ? result
-      : this.commandFailure(command, failures[0]);
-  }
-
   private commandFailure(
     command: BrowserCdpCommand,
     error: unknown,
@@ -704,18 +628,6 @@ export class BrowserDebugSession {
       this.frameRoutes.handleFrameNavigated(event.params, event.sessionId);
     } else if (event.method === "Page.frameDetached") {
       this.frameRoutes.handleFrameDetached(event.params, event.sessionId);
-    } else if (event.method === "Runtime.executionContextCreated") {
-      this.frameRoutes.handleExecutionContextCreated(
-        event.params,
-        event.sessionId,
-      );
-    } else if (event.method === "Runtime.executionContextDestroyed") {
-      this.frameRoutes.handleExecutionContextDestroyed(
-        event.params,
-        event.sessionId,
-      );
-    } else if (event.method === "Runtime.executionContextsCleared") {
-      this.frameRoutes.handleExecutionContextsCleared(event.sessionId);
     }
     if (event.method === "Runtime.bindingCalled") {
       for (const listener of this.bindingCalledListeners) {

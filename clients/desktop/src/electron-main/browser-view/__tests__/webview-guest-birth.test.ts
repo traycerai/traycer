@@ -213,7 +213,7 @@ describe("webview guest birth", () => {
     expect(webPreferences).toEqual(
       expect.objectContaining({
         nodeIntegration: false,
-        nodeIntegrationInSubFrames: true,
+        nodeIntegrationInSubFrames: false,
         sandbox: true,
         contextIsolation: true,
         webSecurity: true,

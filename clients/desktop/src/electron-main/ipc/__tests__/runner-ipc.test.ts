@@ -6272,7 +6272,7 @@ describe("RunnerIpcBridge", () => {
     expect(() => invokeSync(GUEST_PROMPT_RELAYED_CHANNEL)).toThrow();
   });
 
-  it("tells only a relayed guest's main frame that its prompts have somewhere to go", async () => {
+  it("tells a relayed guest that its prompts have somewhere to go", async () => {
     const mod = await import("../register-runner-ipc");
     const { NativeDialogRelay } =
       await import("../../browser-view/capture/native-dialog-relay");
@@ -6304,26 +6304,14 @@ describe("RunnerIpcBridge", () => {
       () => "",
     );
     expect(relay.install()).toBe(true);
-    const ask = (parent: object | null): unknown => {
-      const event: {
-        returnValue: unknown;
-        sender: typeof guest;
-        senderFrame: { parent: object | null };
-      } = {
-        returnValue: undefined,
-        sender: guest,
-        senderFrame: { parent },
-      };
-      for (const listener of ipcMainState.syncListeners.get(
-        GUEST_PROMPT_RELAYED_CHANNEL,
-      ) ?? []) {
-        listener(event);
-      }
-      return event.returnValue;
-    };
+    const event = { returnValue: undefined, sender: guest };
+    for (const listener of ipcMainState.syncListeners.get(
+      GUEST_PROMPT_RELAYED_CHANNEL,
+    ) ?? []) {
+      listener(event);
+    }
 
-    expect(ask(null)).toBe(true);
-    expect(ask({})).toBe(false);
+    expect(event.returnValue).toBe(true);
     relay.dispose();
     bridge.dispose();
   });

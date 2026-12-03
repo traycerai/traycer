@@ -29,16 +29,10 @@ vi.mock("electron", () => ({
   },
 }));
 
-/** A frame's window, as far as the preload reads and writes it. */
-interface FakeFrame {
-  top: object;
-  prompt: ((message: string) => unknown) | undefined;
-}
-
-/** Runs the guest preload in a main frame or an iframe; returns its window. */
-async function preloadIn(mainFrame: boolean): Promise<FakeFrame> {
-  const frame: FakeFrame = { top: {}, prompt: undefined };
-  if (mainFrame) frame.top = frame;
+async function loadPreload() {
+  const frame: { prompt: ((message: string) => unknown) | undefined } = {
+    prompt: undefined,
+  };
   vi.resetModules();
   vi.stubGlobal("window", frame);
   await import("../guest-prompt-preload");
@@ -51,14 +45,8 @@ afterEach(() => {
 
 describe("guest prompt preload", () => {
   it("gives a main frame's page Chromium's prompt", async () => {
-    const frame = await preloadIn(true);
+    const frame = await loadPreload();
 
     expect(frame.prompt?.("x")).toBe("answered x");
-  });
-
-  it("leaves an iframe's page Electron's prompt", async () => {
-    const frame = await preloadIn(false);
-
-    expect(frame.prompt).toBeUndefined();
   });
 });
