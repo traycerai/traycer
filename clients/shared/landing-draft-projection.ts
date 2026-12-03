@@ -1,3 +1,5 @@
+import type { DisplacedDraftRecovery } from "./landing-send-operations";
+
 type DraftFields<Draft> = {
   readonly [Key in keyof Omit<Draft, "id" | "ownershipEpoch" | "settings">]?:
     | Draft[Key]
@@ -13,6 +15,7 @@ export type LandingDraftProjectionEdit<Draft> =
       readonly kind: "create";
       readonly draft: Draft;
       readonly clearRevision: number;
+      readonly recovery?: DisplacedDraftRecovery;
     }
   | {
       readonly kind: "set";

@@ -69,6 +69,7 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
+import type { DisplacedDraftRecovery } from "@traycer-clients/shared/landing-send-operations";
 import type { ReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
 
 import { sniffImageMimeType } from "@/lib/attachments/image-mime-signature";
@@ -145,6 +146,11 @@ const DROPPED_IMAGE_CLAUSE: Readonly<Record<DroppedImageCause, string>> = {
 export interface PromptHandoffRecovery {
   readonly draftId: string;
   readonly settings: ChatRunSettings | null;
+  readonly displacedRecovery?: {
+    readonly scope: DisplacedDraftRecovery["scope"];
+    readonly actionId: string;
+    readonly clearRevision: number;
+  };
 }
 
 /**
@@ -271,12 +277,15 @@ export async function buildUnrecordedPromptHandoff(args: {
       return { draftId, readsSettled: Promise.resolve(), complete: false };
     }
     try {
+      const complete =
+        raced.droppedInline === 0 && args.browserAnnotations.length === 0;
       const draftId = installHandoffDraft({
         recovery: args.recovery,
         content: raced.result.content,
         stillCurrent: args.stillCurrent,
         returnedSandbox: args.returnedSandbox,
         durability: args.durability,
+        complete,
         qualification: teardownQualification({
           reason: args.reason,
           reasonIsRemovedProfile: args.reasonIsRemovedProfile,
@@ -297,10 +306,7 @@ export async function buildUnrecordedPromptHandoff(args: {
       return {
         draftId,
         readsSettled: Promise.resolve(),
-        complete:
-          draftId !== null &&
-          raced.droppedInline === 0 &&
-          args.browserAnnotations.length === 0,
+        complete: draftId !== null && complete,
       };
     } finally {
       // Always: an install that threw must not pin the reservation for the
@@ -486,6 +492,7 @@ function installTextOnly(
         stillCurrent: args.stillCurrent,
         returnedSandbox: args.returnedSandbox,
         durability: args.durability,
+        complete: false,
         qualification: teardownQualification({
           reason: args.reason,
           reasonIsRemovedProfile: args.reasonIsRemovedProfile,
@@ -519,6 +526,7 @@ function installHandoffDraft(args: {
   readonly stillCurrent: () => boolean;
   readonly returnedSandbox: ReturnedSandbox | null;
   readonly durability: LandingDraftDurability;
+  readonly complete: boolean;
 }): string | null {
   // SYNCHRONOUS with the install, with no await between them. The fence is
   // about WHO this text belongs to, and the image reads above it are long
@@ -527,6 +535,7 @@ function installHandoffDraft(args: {
   // its images in that account's partition.
   if (!args.stillCurrent()) return null;
   const draftId = args.recovery?.draftId ?? allocateLandingDraftId();
+  const displacedRecovery = args.recovery?.displacedRecovery;
   const installed = useLandingDraftStore.getState().installLandingDraft({
     id: draftId,
     content: appendPromptQualification(args.content, args.qualification),
@@ -545,6 +554,18 @@ function installHandoffDraft(args: {
     // machine; resending it starts a task wherever the composer points.
     namedHostId: null,
     durability: args.durability,
+    ...(displacedRecovery === undefined
+      ? {}
+      : {
+          displacedRecovery: {
+            authority: {
+              scope: displacedRecovery.scope,
+              actionId: displacedRecovery.actionId,
+              complete: args.complete,
+            },
+            clearRevision: displacedRecovery.clearRevision,
+          },
+        }),
   });
   if (installed) return draftId;
   // An existing row under this id counts as the install when it is one the

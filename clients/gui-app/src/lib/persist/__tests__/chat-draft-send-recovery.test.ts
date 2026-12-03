@@ -1,6 +1,8 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { createHash } from "node:crypto";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
+import type { DesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import type { DesktopPerWindowSnapshot } from "@/lib/windows/types";
 import { fileNodeAttrs } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import { mkdir, readFile, rename, rmdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -1063,6 +1065,142 @@ async function payDisplacedInSibling({
   Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
 }
 
+const recoveryProjectionRaces = [
+  "sibling pays during projection",
+  "account changes during projection",
+  "clear during projection",
+  "claim write fails",
+  "restart after recovery save",
+] as const;
+
+type RecoveryProjectionRace = (typeof recoveryProjectionRaces)[number];
+
+function isRecoveryProjectionRace(
+  value: string,
+): value is RecoveryProjectionRace {
+  return recoveryProjectionRaces.some((race) => race === value);
+}
+
+async function changeRecoveryWriteAuthority({
+  scenario,
+  main,
+  ledger,
+  renderer,
+  actionId,
+  windowId,
+}: {
+  readonly scenario: RecoveryProjectionRace;
+  readonly main: DesktopStateTestMain;
+  readonly ledger: LandingSendsTestMain;
+  readonly renderer: Renderer;
+  readonly actionId: string;
+  readonly windowId: string;
+}): Promise<void> {
+  switch (scenario) {
+    case "sibling pays during projection":
+      await payDisplacedInSibling({
+        main,
+        ledger,
+        renderer,
+        actionId,
+        windowId,
+        holdNotice: true,
+      });
+      return;
+    case "account changes during projection":
+      main.setSignedIn("account-b", "b@example.test");
+      expect(
+        renderer.port.readDesktopDisplacedChatDrafts({
+          accountId: "account-a",
+          hostId: "host-a",
+          ...address,
+        }),
+      ).toEqual([]);
+      return;
+    case "clear during projection":
+      await main.service.clear({
+        requestId: "clear-during-recovery-projection",
+      });
+      return;
+    case "claim write fails":
+      ledger.fs.failNext = "write";
+      return;
+    case "restart after recovery save":
+      return;
+  }
+}
+
+async function checkParkedRecoveryProjection({
+  scenario,
+  main,
+  ledger,
+  renderer,
+  actionId,
+  windowId,
+  firstSnapshot,
+  bridge,
+  release,
+}: {
+  readonly scenario: RecoveryProjectionRace;
+  readonly main: DesktopStateTestMain;
+  readonly ledger: LandingSendsTestMain;
+  readonly renderer: Renderer;
+  readonly actionId: string;
+  readonly windowId: string;
+  readonly firstSnapshot: () => DesktopPerWindowSnapshot;
+  readonly bridge: DesktopPerWindowProjectionBridge;
+  readonly release: () => void;
+}): Promise<void> {
+  expect(firstSnapshot().landingDrafts).toEqual([]);
+  expect(ledger.view().deliveries).toEqual([]);
+  await changeRecoveryWriteAuthority({
+    scenario,
+    main,
+    ledger,
+    renderer,
+    actionId,
+    windowId,
+  });
+  release();
+  await bridge.flush();
+  if (scenario === "restart after recovery save") {
+    expect(JSON.stringify(firstSnapshot().landingDrafts)).toContain(
+      "fix the login bug",
+    );
+    expect(ledger.view().deliveries).toEqual([]);
+    const { reopened } = await restartImageLedger(main, ledger);
+    expect(reopened.view().deliveries).toHaveLength(1);
+    expect(
+      JSON.stringify(
+        reopened.openWindow(windowId).firstSnapshot().landingDrafts,
+      ),
+    ).toContain("fix the login bug");
+  } else {
+    expect(firstSnapshot().landingDrafts).toEqual([]);
+    if (scenario === "account changes during projection") {
+      const replacement = await openRenderer(main, ledger, windowId);
+      const incoming = await import("@/stores/home/landing-draft-store");
+      incoming.applyLandingDraftDesktopProjection(firstSnapshot());
+      expect(incoming.useLandingDraftStore.getState().drafts).toEqual([]);
+      expect(
+        replacement.port.readDesktopDisplacedChatDrafts({
+          accountId: "account-a",
+          hostId: "host-a",
+          ...address,
+        }),
+      ).toEqual([]);
+    }
+    if (scenario === "claim write fails")
+      expect(
+        renderer.port.readDesktopDisplacedChatDrafts({
+          accountId: "account-a",
+          hostId: "host-a",
+          ...address,
+        }),
+      ).toMatchObject([{ actionId }]);
+  }
+}
+
 async function checkDisplacedClose({
   scenario,
   main,
@@ -1077,7 +1215,8 @@ async function checkDisplacedClose({
     | "sidecar"
     | "unread on close"
     | "sibling paid"
-    | "sibling paid before notice";
+    | "sibling paid before notice"
+    | RecoveryProjectionRace;
   readonly windowId: string;
   readonly main: DesktopStateTestMain;
   readonly ledger: LandingSendsTestMain;
@@ -1101,8 +1240,24 @@ async function checkDisplacedClose({
       holdNotice: scenario === "sibling paid before notice",
     });
   const window = ledger.openWindow(windowId);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  harness.cleanup.push(() => release.resolve());
   const bridge = createDesktopPerWindowProjectionBridge({
-    update: window.updateWindowState,
+    update: async (patch) => {
+      if (
+        isRecoveryProjectionRace(scenario) &&
+        patch.landingDraftEdits?.some(({ kind }) => kind === "create")
+      ) {
+        entered.resolve();
+        await release.promise;
+        const writing = window.updateWindowState(patch);
+        if (scenario === "restart after recovery save")
+          ledger.fs.failNext = "write";
+        return writing;
+      }
+      return window.updateWindowState(patch);
+    },
   });
   landing.setLandingDraftDesktopProjectionBridge(bridge);
   landing.applyLandingDraftDesktopProjection(window.firstSnapshot());
@@ -1130,6 +1285,21 @@ async function checkDisplacedClose({
     ).toEqual(MESSAGE_CONTENT);
   }
   renderer.session.handle.dispose();
+  if (isRecoveryProjectionRace(scenario)) {
+    await entered.promise;
+    await checkParkedRecoveryProjection({
+      scenario,
+      main,
+      ledger,
+      renderer,
+      actionId,
+      windowId,
+      firstSnapshot: window.firstSnapshot,
+      bridge,
+      release: release.resolve,
+    });
+    return;
+  }
   await Promise.all(
     build.mock.results.flatMap(({ type, value }) =>
       type === "return" ? [value] : [],
@@ -1183,6 +1353,7 @@ it.each([
   "sibling paid before notice",
   "sidecar",
   "unread on close",
+  ...recoveryProjectionRaces,
 ] as const)(
   "holds a late refusal for its originating account across a restart with %s",
   async (scenario) => {

@@ -23,7 +23,10 @@ import {
 } from "@/lib/persist/landing-sends-port";
 import type { QueueEditDraftProof } from "@traycer-clients/shared/landing-send-operations";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
-import { parseMirroredDraftRow } from "@traycer-clients/shared/landing-send-operations";
+import {
+  chatRecoveryDraftId,
+  parseMirroredDraftRow,
+} from "@traycer-clients/shared/landing-send-operations";
 import { profileBindingsEqual } from "@traycer/protocol/host/provider-profile-inheritance";
 import { SendTimings } from "@traycer/protocol/host/agent/gui/send-timing";
 import {
@@ -329,7 +332,7 @@ import type {
   InterviewAnswer,
 } from "@traycer/protocol/persistence/epic/schemas";
 import { latestAssistantAuthFailureTurnKey } from "@traycer/protocol/persistence/chat-transcript/provider-auth-failure";
-import { v4 as uuidv4, v5 as uuidv5 } from "uuid";
+import { v4 as uuidv4 } from "uuid";
 import {
   buildTextOnlyPromptHandoff,
   buildUnrecordedPromptHandoff,
@@ -7842,8 +7845,17 @@ export function createChatSessionStoreWithNotificationDependencies(
         // write is refused keeps its row in memory, and the next attempt
         // takes that row rather than adding another copy.
         const recovery = {
-          draftId: chatTeardownDraftId(source.clientActionId),
+          draftId: chatRecoveryDraftId(source.clientActionId),
           settings: null,
+          ...(source.mainDisplaced !== true || chatDraftScope === null
+            ? {}
+            : {
+                displacedRecovery: {
+                  scope: chatDraftScope,
+                  actionId: source.clientActionId,
+                  clearRevision: lifetime.clearRevision,
+                },
+              }),
         };
         void buildUnrecordedPromptHandoff({
           recovery,
@@ -7897,6 +7909,7 @@ export function createChatSessionStoreWithNotificationDependencies(
               .drafts.find(({ id }) => id === outcome.draftId);
             try {
               if (
+                source.mainDisplaced !== true &&
                 outcome.complete &&
                 draft !== undefined &&
                 chatDraftScope !== null
@@ -14859,16 +14872,6 @@ interface UnrecordedPrompt extends ChatSendRestore {
    */
   readonly reason: string;
   readonly reasonIsRemovedProfile: boolean;
-}
-
-/**
- * The draft a prompt handed off at teardown lives in, from the prompt's own
- * identity: the same prompt always lands in the same draft. Once the person
- * deletes that draft, its id is retired, and the prompt is not handed off
- * again.
- */
-function chatTeardownDraftId(clientActionId: string): string {
-  return uuidv5(`chat-teardown:${clientActionId}:recovered`, uuidv5.URL);
 }
 
 /**

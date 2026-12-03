@@ -220,6 +220,9 @@ export class DesktopStateStore {
     | ((windowId: string, snapshot: PerWindowSnapshot) => PerWindowSnapshot)
     | null = null;
   private readonly recoveredListeners = new Set<() => void>();
+  private readonly durableWindowsListeners = new Set<
+    (windows: Readonly<Record<string, PerWindowSnapshot>>) => void
+  >();
   /** A late read made the file authoritative; its write is not yet on disk. */
   private recoveryUnwritten = false;
   private dirty = false;
@@ -589,6 +592,13 @@ export class DesktopStateStore {
       : null;
   }
 
+  /** Observe the exact rows written, before they can be edited or removed. */
+  onDurableWindows(
+    listener: (windows: Readonly<Record<string, PerWindowSnapshot>>) => void,
+  ): void {
+    this.durableWindowsListeners.add(listener);
+  }
+
   getRestorableWindowEntries(): readonly RestorableWindowEntry[] {
     return Object.entries(this.payload.windows)
       .sort(([left], [right]) => left.localeCompare(right))
@@ -925,6 +935,17 @@ export class DesktopStateStore {
       this.savedIndexWriteIds.add(this.indexWriteId);
     }
     await this.writeWindowFile(this.filePath, JSON.stringify(written, null, 2));
+    if (this.loadedAuthoritatively() && !this.indexUnread()) {
+      for (const listener of this.durableWindowsListeners) {
+        try {
+          listener(written.windows);
+        } catch (err) {
+          this.logger.error("[desktop-state] could not observe saved windows", {
+            err: loggableError(err),
+          });
+        }
+      }
+    }
     for (const marker of this.savedIndexWriteIds) {
       if (pending.has(marker)) continue;
       await this.clearFence?.removePendingIndexWrite?.(marker);

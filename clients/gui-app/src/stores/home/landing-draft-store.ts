@@ -5,7 +5,10 @@ import {
   landingDraftClearApplied,
 } from "@/lib/persist/landing-sends-port";
 import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
-import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
+import {
+  landingDraftContentFingerprint,
+  type DisplacedDraftRecovery,
+} from "@traycer-clients/shared/landing-send-operations";
 import {
   applyLandingDraftLineageEdits,
   lineageKey,
@@ -298,6 +301,10 @@ export interface InstallLandingDraftInput {
   readonly sandboxSetupStage?: SandboxSetupDraftStage;
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
   readonly durability: LandingDraftDurability;
+  readonly displacedRecovery?: {
+    readonly authority: DisplacedDraftRecovery;
+    readonly clearRevision: number;
+  };
 }
 
 interface LandingDraftStoreState {
@@ -1374,6 +1381,8 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
             ? {}
             : { sandboxSetupFixFile: input.sandboxSetupFixFile }),
         };
+        if (input.displacedRecovery !== undefined)
+          return projectDisplacedRecovery(next, input.displacedRecovery);
         const before = get().drafts;
         try {
           // Partial set: `activeDraftId` is deliberately left where it is.
@@ -2174,6 +2183,26 @@ function projectLandingMirrorState(
       ? { localContentEdit: true }
       : {}),
   };
+}
+
+function projectDisplacedRecovery(
+  draft: LandingDraftTab,
+  recovery: NonNullable<InstallLandingDraftInput["displacedRecovery"]>,
+): boolean {
+  if (desktopProjectionBridge === null) return false;
+  // Main checks that this window can still recover the prompt before
+  // publishing the saved draft back to the renderer.
+  void desktopProjectionBridge.update({
+    landingDraftEdits: [
+      {
+        kind: "create",
+        draft: projectLandingDraftForDesktop(draft),
+        clearRevision: recovery.clearRevision,
+        recovery: recovery.authority,
+      },
+    ],
+  });
+  return true;
 }
 
 function projectLandingDraftForDesktop(

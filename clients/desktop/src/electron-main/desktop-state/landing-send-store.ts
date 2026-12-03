@@ -5,11 +5,13 @@ import { dirname, join } from "node:path";
 import { hexHashesIn } from "../draft-images/draft-image-store";
 import {
   chatDraftSendSchema,
+  chatRecoveryDraftId,
   desktopDraftDeliverySchema,
 } from "@traycer-clients/shared/landing-send-operations";
 import type {
   ChatDraftSend,
   ChatDraftSendScope,
+  DisplacedDraftRecovery,
   QueueEditDraftProof,
   LandingDraftDeleteTarget,
   LandingDraftRetirementSnapshot,
@@ -141,6 +143,13 @@ const trackedChatSendSchema = chatDraftSendSchema.extend({
   returned: z
     .enum(["retry-preparing", "awaiting-account", "slot", "displaced", "saved"])
     .optional(),
+  recoveryWrite: z
+    .strictObject({
+      draftId: z.string(),
+      fingerprint: z.string(),
+      complete: z.boolean(),
+    })
+    .optional(),
 });
 type TrackedDraft = z.infer<typeof trackedDraftSchema>;
 type TrackedChatSend = z.infer<typeof trackedChatSendSchema>;
@@ -263,6 +272,10 @@ export class LandingSendStore {
   private readonly heldChatSends = new Map<string, HeldChatSend>();
   private readonly preparingImageRetries = new Map<string, string>();
   private displacedDraftRevision = 0;
+  private readRecoveryWrite:
+    | ((draftId: string, fingerprint: string) => boolean | null)
+    | null = null;
+  private readonly writtenRecoveryDrafts = new Set<string>();
   private readonly unverifiedChatDeliveries = new Map<
     string,
     {
@@ -427,6 +440,7 @@ export class LandingSendStore {
         this.finishDisplacedDraftReturn(handBack);
     }
     this.replayChatDeliveries();
+    this.settleLandingRecoveryWrites();
     this.settleReturnedChatDrafts();
     this.displacedDraftRevision++;
     if (publish) {
@@ -609,6 +623,119 @@ export class LandingSendStore {
     };
     session.on("change", resume);
     this.stopDraftAccountSession = () => session.off("change", resume);
+  }
+
+  bindLandingRecoveryProof(
+    read: (draftId: string, fingerprint: string) => boolean | null,
+  ): void {
+    this.readRecoveryWrite = read;
+    if (this.settleLandingRecoveryWrites()) this.emit();
+  }
+
+  verifyWrittenLandingRecoveries(
+    contains: (draftId: string, fingerprint: string) => boolean,
+  ): void {
+    let found = false;
+    for (const { recoveryWrite } of this.knownChatSends) {
+      if (
+        recoveryWrite !== undefined &&
+        contains(recoveryWrite.draftId, recoveryWrite.fingerprint)
+      ) {
+        this.writtenRecoveryDrafts.add(recoveryWrite.draftId);
+        found = true;
+      }
+    }
+    if (found && this.settleLandingRecoveryWrites()) this.emit();
+  }
+
+  claimLandingRecoveryWrite(
+    recovery: DisplacedDraftRecovery,
+    draftId: string,
+    fingerprint: string,
+    clearRevision: number,
+  ): boolean {
+    if (
+      this.readRecoveryWrite === null ||
+      !this.retirementReady() ||
+      !this.accountEvidenceReady() ||
+      !this.isCurrentDraftAccount(recovery.scope.accountId) ||
+      this.isRetiredAccount(recovery.scope.accountId) ||
+      this.options.ledger.clearFence()?.revision !== clearRevision ||
+      chatRecoveryDraftId(recovery.actionId) !== draftId
+    )
+      return false;
+    const state = this.readyState();
+    const send = this.chatSendsWithHeldChanges().find(
+      (row) =>
+        row.returned === "displaced" &&
+        (row.clientActionId ?? row.messageId) === recovery.actionId &&
+        sameChatDraftScope(row, recovery.scope),
+    );
+    if (
+      send === undefined ||
+      send.recoveryWrite !== undefined ||
+      !state.chatSends.includes(send) ||
+      !send.drafts.some(
+        ({ take }) => take !== undefined && !this.chatDraftTakeWasCleared(take),
+      )
+    )
+      return false;
+    const next = {
+      ...send,
+      recoveryWrite: { draftId, fingerprint, complete: recovery.complete },
+    };
+    if (
+      !this.commit(
+        {
+          ...state,
+          chatSends: state.chatSends.map((row) => (row === send ? next : row)),
+        },
+        "track-chat-send",
+      )
+    )
+      return false;
+    this.displacedDraftRevision++;
+    this.scheduleRetirementRetry();
+    return true;
+  }
+
+  private settleLandingRecoveryWrites(): boolean {
+    if (
+      this.readRecoveryWrite === null ||
+      !this.retirementReady() ||
+      !this.accountEvidenceReady()
+    )
+      return false;
+    const state = this.readyState();
+    let changed = false;
+    let retry = false;
+    const chatSends = state.chatSends.map((send): TrackedChatSend => {
+      if (send.recoveryWrite === undefined) return send;
+      const { draftId, fingerprint, complete } = send.recoveryWrite;
+      const saved = this.writtenRecoveryDrafts.has(draftId)
+        ? true
+        : (this.readRecoveryWrite?.(draftId, fingerprint) ?? null);
+      if (saved === null) {
+        retry = true;
+        return send;
+      }
+      changed = true;
+      return {
+        ...send,
+        recoveryWrite: undefined,
+        returned: saved && complete ? "saved" : send.returned,
+      };
+    });
+    if (changed && !this.commit({ ...state, chatSends }, "track-chat-send")) {
+      this.scheduleRetirementRetry();
+      return false;
+    }
+    if (retry) this.scheduleRetirementRetry();
+    if (changed) {
+      this.displacedDraftRevision++;
+      this.settleReturnedChatDrafts();
+    }
+    return changed;
   }
 
   noteServedMirroredDraft(draftId: string): void {
@@ -1150,6 +1277,7 @@ export class LandingSendStore {
         ? this.chatSendsWithHeldChanges().flatMap((send) => {
             if (
               send.returned !== "displaced" ||
+              send.recoveryWrite !== undefined ||
               !sameChatDraftScope(send, scope)
             )
               return [];
@@ -1176,6 +1304,7 @@ export class LandingSendStore {
     const send = this.chatSendsWithHeldChanges().find(
       (row) =>
         row.returned === "displaced" &&
+        row.recoveryWrite === undefined &&
         (row.clientActionId ?? row.messageId) === request.actionId &&
         sameChatDraftScope(row, request.scope) &&
         !this.isRetiredAccount(row.accountId),
@@ -2132,6 +2261,7 @@ export class LandingSendStore {
         if (this.readyState() !== before) this.emit();
       }
       if (this.replayChatDeliveries()) this.emit();
+      if (this.settleLandingRecoveryWrites()) this.emit();
       if (this.settleReturnedChatDrafts()) this.emit();
       if (
         this.pendingRetirements.size > 0 ||
@@ -2451,6 +2581,7 @@ export class LandingSendStore {
   /** Clear removes local drafts while their creates can still land. */
   private acceptClear(): void {
     this.displacedDraftRevision++;
+    this.writtenRecoveryDrafts.clear();
     // A read retry can publish window rows synchronously. Let the Clear
     // listeners discard their old snapshots before normal read recovery.
     const wasIndexHeld = this.indexHeld;
@@ -2528,6 +2659,10 @@ export class LandingSendStore {
     const previous = this.status.kind === "ready" ? this.status.state : null;
     this.status = { kind: "ready", state: next };
     this.knownChatSends = next.chatSends;
+    for (const id of this.writtenRecoveryDrafts) {
+      if (!next.chatSends.some((send) => send.recoveryWrite?.draftId === id))
+        this.writtenRecoveryDrafts.delete(id);
+    }
     this.fileGeneration = generation;
     if (
       next.retirements.hardCapActive &&

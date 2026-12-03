@@ -1,3 +1,5 @@
+import { displacedDraftRecoverySchema } from "@traycer-clients/shared/landing-send-operations";
+
 import { landingDraftLineageEditSchema } from "@traycer-clients/shared/landing-draft-lineage";
 import {
   ARTIFACT_OBJECT_SPAN_BYTES,
@@ -431,7 +433,13 @@ function parseLandingDraftEdits(
         : 0;
     if ("kind" in value && value.kind === "create" && "draft" in value) {
       const draft = parseLandingDraft(value.draft);
-      return draft === null ? [] : [{ kind: "create", draft, clearRevision }];
+      if (draft === null) return [];
+      if (!("recovery" in value))
+        return [{ kind: "create", draft, clearRevision }];
+      const recovery = displacedDraftRecoverySchema.safeParse(value.recovery);
+      return recovery.success
+        ? [{ kind: "create", draft, clearRevision, recovery: recovery.data }]
+        : [];
     }
     if (
       !("kind" in value) ||

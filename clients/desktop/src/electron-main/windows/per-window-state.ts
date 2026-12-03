@@ -8,7 +8,10 @@ import {
   type LandingDraftLineage,
   type LandingDraftLineageEdit,
 } from "@traycer-clients/shared/landing-draft-lineage";
-import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
+import {
+  landingDraftContentFingerprint,
+  type DisplacedDraftRecovery,
+} from "@traycer-clients/shared/landing-send-operations";
 import { createHash, randomUUID } from "node:crypto";
 import { movedTabLayout } from "./moved-tab-layout";
 import { EventEmitter } from "node:events";
@@ -48,6 +51,18 @@ export interface DeliveredLandingDrafts {
   /** The window file no longer holds a delivered copy up to `revision`. */
   removalsWritten(revision: number): void;
   onRetirementChange(listener: () => void): () => void;
+  bindLandingRecoveryProof?(
+    read: (draftId: string, fingerprint: string) => boolean | null,
+  ): void;
+  verifyWrittenLandingRecoveries?(
+    contains: (draftId: string, fingerprint: string) => boolean,
+  ): void;
+  claimLandingRecoveryWrite?(
+    recovery: DisplacedDraftRecovery,
+    draftId: string,
+    fingerprint: string,
+    clearRevision: number,
+  ): boolean;
 }
 
 type PerWindowStateListener = (change: PerWindowStateChange) => void;
@@ -670,14 +685,26 @@ export class PerWindowState {
         continue;
       if (edit.kind === "create") {
         const { id } = edit.draft;
-        if (!rows.has(id) && !this.transferredDrafts.has(id))
-          rows.set(
-            id,
-            this.orderLocalContentEdit(
-              { ...edit.draft, settings: null },
-              undefined,
-            ),
-          );
+        if (rows.has(id) || this.transferredDrafts.has(id)) continue;
+        if (edit.recovery !== undefined) {
+          if (
+            this.delivered?.claimLandingRecoveryWrite?.(
+              edit.recovery,
+              id,
+              landingDraftContentFingerprint(edit.draft.content),
+              edit.clearRevision,
+            ) !== true
+          )
+            continue;
+          restoredDraftIds.push(id);
+        }
+        rows.set(
+          id,
+          this.orderLocalContentEdit(
+            { ...edit.draft, settings: null },
+            undefined,
+          ),
+        );
         continue;
       }
       const original = rows.get(edit.draftId);
@@ -856,6 +883,30 @@ export class PerWindowState {
    */
   bindDeliveredLandingDrafts(delivered: DeliveredLandingDrafts): void {
     this.delivered = delivered;
+    const containsRecovery = (
+      windows: Readonly<Record<string, PerWindowSnapshot>>,
+      draftId: string,
+      fingerprint: string,
+    ): boolean =>
+      Object.values(windows).some(({ landingDrafts }) =>
+        landingDrafts.some(
+          (draft) =>
+            draft.id === draftId &&
+            landingDraftContentFingerprint(draft.content) === fingerprint,
+        ),
+      );
+    delivered.bindLandingRecoveryProof?.((draftId, fingerprint) => {
+      const durable = this.store?.durableWindowSnapshots();
+      return durable === null || durable === undefined
+        ? null
+        : containsRecovery(durable, draftId, fingerprint);
+    });
+    this.store?.onDurableWindows((windows) => {
+      if (this.delivered !== delivered) return;
+      delivered.verifyWrittenLandingRecoveries?.((draftId, fingerprint) =>
+        containsRecovery(windows, draftId, fingerprint),
+      );
+    });
     const reconcile = (): void => {
       this.commitDelivered(null, null).catch(() => {
         // Not yet written: the deliveries are kept until it is.

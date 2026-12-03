@@ -3,6 +3,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { isFieldRecord } from "./preference-field-edits";
 import { z } from "zod";
+import { v5 as uuidv5 } from "uuid";
 import {
   authoredDraftEditSchema,
   draftTakeAddressSchema,
@@ -52,6 +53,18 @@ const chatScopeFields = {
   epicId: idSchema,
   chatId: idSchema,
 };
+export const displacedDraftRecoverySchema = z.strictObject({
+  scope: z.strictObject(chatScopeFields),
+  actionId: idSchema,
+  complete: z.boolean(),
+});
+export type DisplacedDraftRecovery = z.infer<
+  typeof displacedDraftRecoverySchema
+>;
+
+export function chatRecoveryDraftId(actionId: string): string {
+  return uuidv5(`chat-teardown:${actionId}:recovered`, uuidv5.URL);
+}
 const queueEditDraftProofSchema = z.strictObject({
   messageId: idSchema,
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
