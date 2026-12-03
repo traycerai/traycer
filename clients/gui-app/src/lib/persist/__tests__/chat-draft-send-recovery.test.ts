@@ -1298,6 +1298,8 @@ const partialRecoveryScenarios = [
   "sidecar",
   "recover image",
   "recover image after edit",
+  "recover image with pending edit",
+  "recover image with coalesced edit",
 ] as const;
 type PartialRecoveryScenario = (typeof partialRecoveryScenarios)[number];
 
@@ -1341,6 +1343,78 @@ async function mockRecoveryImage(bytes: ImageBytes | null): Promise<void> {
   harness.cleanup.push(() => mocked.mockRestore());
 }
 
+const heldOwnerEdit = {
+  type: "doc",
+  content: [
+    { type: "paragraph", content: [{ type: "text", text: "owner text kept" }] },
+  ],
+};
+
+async function mountRecoveryOwner({
+  restarted,
+  reopened,
+  windowId,
+  cropHash,
+  scenario,
+}: {
+  readonly restarted: DesktopStateTestMain;
+  readonly reopened: LandingSendsTestMain;
+  readonly windowId: string;
+  readonly cropHash: string;
+  readonly scenario: PartialRecoveryScenario;
+}) {
+  await openRenderer(restarted, reopened, windowId);
+  const landing = await import("@/stores/home/landing-draft-store");
+  const { createDesktopPerWindowProjectionBridge } =
+    await import("@/lib/windows/per-window-projection-debounce");
+  const { draftRuntimeRegistry } =
+    await import("@/stores/home/draft-runtime-registry");
+  const window = reopened.openWindow(windowId);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  harness.cleanup.push(() => release.resolve());
+  const bridge = createDesktopPerWindowProjectionBridge({
+    update: async (patch) => {
+      if (patch.landingDraftEdits?.some(({ kind }) => kind === "set")) {
+        entered.resolve();
+        await release.promise;
+      }
+      return window.updateWindowState(patch);
+    },
+  });
+  harness.cleanup.push(() => bridge.dispose());
+  landing.setLandingDraftDesktopProjectionBridge(bridge);
+  landing.applyLandingDraftDesktopProjection(window.firstSnapshot());
+  window.onSnapshot((snapshot) =>
+    landing.applyLandingDraftDesktopProjection(snapshot),
+  );
+  const draft = window.firstSnapshot().landingDrafts.at(0);
+  if (draft === undefined) throw new Error("expected the owner draft");
+  const runtime = draftRuntimeRegistry.attach(draft.id);
+  if (runtime === null) throw new Error("expected the owner runtime");
+  if (
+    scenario === "recover image with pending edit" ||
+    scenario === "recover image with coalesced edit"
+  ) {
+    runtime.setSnapshot(heldOwnerEdit, null);
+    runtime.flush();
+    await entered.promise;
+  }
+  if (scenario === "recover image with coalesced edit") {
+    const set = reopened.disk.setWindowSnapshots.bind(reopened.disk);
+    const observe = vi
+      .spyOn(reopened.disk, "setWindowSnapshots")
+      .mockImplementation((entries, lineage, publication) => {
+        const write = set(entries, lineage, publication);
+        if (JSON.stringify(entries[windowId]?.landingDrafts).includes(cropHash))
+          release.resolve();
+        return write;
+      });
+    harness.cleanup.push(() => observe.mockRestore());
+  }
+  return { window, runtime, bridge, release: release.resolve };
+}
+
 async function checkSiblingPartialRecovery({
   scenario,
   main,
@@ -1359,6 +1433,13 @@ async function checkSiblingPartialRecovery({
   const rows = ledger.openWindow(windowId).firstSnapshot().landingDrafts;
   expect(rows).toHaveLength(1);
   const { restarted, reopened } = await restartImageLedger(main, ledger);
+  const owner = await mountRecoveryOwner({
+    restarted,
+    reopened,
+    windowId,
+    cropHash,
+    scenario,
+  });
   const sibling = await openRenderer(restarted, reopened, "w4");
   const source =
     sibling.session.handle.store.getState().lastCopyPrompts[actionId];
@@ -1374,9 +1455,6 @@ async function checkSiblingPartialRecovery({
   const landing = await import("@/stores/home/landing-draft-store");
   const { createDesktopPerWindowProjectionBridge } =
     await import("@/lib/windows/per-window-projection-debounce");
-  const owner = reopened.openWindow(windowId);
-  const ownerNotices: DesktopPerWindowSnapshot[] = [];
-  owner.onSnapshot((snapshot) => ownerNotices.push(snapshot));
   const window = reopened.openWindow("w4");
   let offeredComplete = false;
   const bridge = createDesktopPerWindowProjectionBridge({
@@ -1407,40 +1485,49 @@ async function checkSiblingPartialRecovery({
   await bridge.flush();
   expect(offeredComplete).toBe(scenario !== "sidecar");
   expect(window.firstSnapshot().landingDrafts).toEqual([]);
-  const saved = owner.firstSnapshot().landingDrafts;
+  const disk = join(restarted.directory, "desktop-windows.json");
+  if (scenario === "recover image with pending edit") {
+    expect(await readFile(disk, "utf8")).toContain(cropHash);
+    expect(reopened.view().deliveries).toEqual([]);
+  }
+  if (scenario === "recover image with coalesced edit")
+    expect(await readFile(disk, "utf8")).not.toContain(cropHash);
+  owner.release();
+  await owner.bridge.flush();
+  const saved = owner.window.firstSnapshot().landingDrafts;
   if (scenario === "recover image") {
     expect(saved.map(({ id }) => id)).toEqual(rows.map(({ id }) => id));
     expect(JSON.stringify(saved)).toContain(cropHash);
+    expect(JSON.stringify(owner.runtime.store.getState().content)).toContain(
+      cropHash,
+    );
+    expect(reopened.view().deliveries).toEqual([]);
+    owner.runtime.confirmRecoveryUpgrade(
+      owner.runtime.store.getState().contentRevision,
+    );
+    await owner.bridge.flush();
     expect(
       reopened.view().deliveries.filter(({ taken }) => taken),
     ).toHaveLength(1);
-    const notice = ownerNotices.find(
-      ({ landingRecoveryUpgrades }) => landingRecoveryUpgrades !== undefined,
-    );
-    if (notice === undefined)
-      throw new Error("expected the owner's recovery upgrade");
-    landing.setLandingDraftDesktopProjectionBridge(null);
-    landing.applyLandingDraftDesktopProjection({
-      ...owner.firstSnapshot(),
-      landingDrafts: rows,
-    });
-    const ownerDraft = rows.at(0);
-    if (ownerDraft === undefined) throw new Error("expected the owner draft");
-    const { draftRuntimeRegistry } =
-      await import("@/stores/home/draft-runtime-registry");
-    const runtime = draftRuntimeRegistry.getOrHydrate(ownerDraft.id);
-    landing.applyLandingDraftDesktopProjection(notice);
+    return;
+  }
+  if (
+    scenario === "recover image with pending edit" ||
+    scenario === "recover image with coalesced edit"
+  ) {
+    expect(saved.map(({ content }) => content)).toEqual([heldOwnerEdit]);
+    expect(owner.runtime.store.getState().content).toEqual(heldOwnerEdit);
+    const next = await restartImageLedger(restarted, reopened);
+    const original = await openRenderer(next.restarted, next.reopened, "w5");
     expect(
-      JSON.stringify(landing.useLandingDraftStore.getState().drafts),
-    ).toContain(cropHash);
-    expect(JSON.stringify(runtime?.store.getState().content)).toContain(
-      cropHash,
-    );
+      original.session.handle.store.getState().lastCopyPrompts[actionId]
+        ?.content,
+    ).toEqual(recoveryWithImage);
   } else {
     expect(saved).toEqual(rows);
-    expect(reopened.store.chatDraftRootHashes().has(cropHash)).toBe(true);
-    expect(reopened.view().deliveries).toEqual([]);
   }
+  expect(reopened.store.chatDraftRootHashes().has(cropHash)).toBe(true);
+  expect(reopened.view().deliveries).toEqual([]);
 }
 
 async function checkDisplacedClose({

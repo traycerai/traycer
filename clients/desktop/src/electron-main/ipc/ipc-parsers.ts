@@ -441,6 +441,21 @@ function parseLandingDraftEdits(
         ? [{ kind: "create", draft, clearRevision, recovery: recovery.data }]
         : [];
     }
+    if ("kind" in value && value.kind === "confirm-recovery") {
+      return "draftId" in value &&
+        typeof value.draftId === "string" &&
+        "token" in value &&
+        typeof value.token === "string"
+        ? [
+            {
+              kind: "confirm-recovery",
+              draftId: value.draftId,
+              token: value.token,
+              clearRevision,
+            },
+          ]
+        : [];
+    }
     if (
       !("kind" in value) ||
       !("draftId" in value) ||

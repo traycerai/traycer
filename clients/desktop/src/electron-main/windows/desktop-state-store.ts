@@ -1,3 +1,4 @@
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { savedJsonEquals } from "../app/json-file-store";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { isRecord } from "../browser-view/guards";
@@ -98,6 +99,13 @@ export interface DesktopStateRestoredWindowsReconciliationResult {
   readonly restoredEpicIds: readonly string[];
   readonly prunedOwnershipCount: number;
   readonly removedDuplicateTabCount: number;
+}
+
+export interface LandingRecoveryReceiptCandidate {
+  readonly token: string;
+  readonly windowId: string;
+  readonly draftId: string;
+  readonly fingerprint: string;
 }
 
 interface DesktopStatePayload {
@@ -223,6 +231,10 @@ export class DesktopStateStore {
     | null = null;
   private readonly recoveredListeners = new Set<() => void>();
   private durableRecoveryWrites: ReadonlySet<string> = new Set();
+  private readonly recoveryReceiptCandidates = new Map<
+    string,
+    LandingRecoveryReceiptCandidate
+  >();
   private landingRecoveryClaims: (() => ReadonlySet<string> | null) | null =
     null;
   private landingRecoveryWritten: (() => void) | null = null;
@@ -606,15 +618,11 @@ export class DesktopStateStore {
     this.landingRecoveryWritten = onWritten;
   }
 
-  recordLandingRecoveryWrites(tokens: readonly string[]): void {
-    if (tokens.length === 0) return;
-    this.payload = {
-      ...this.payload,
-      landingRecoveryWrites: [
-        ...(this.payload.landingRecoveryWrites ?? []),
-        ...tokens,
-      ],
-    };
+  recordLandingRecoveryWrites(
+    candidates: readonly LandingRecoveryReceiptCandidate[],
+  ): void {
+    for (const candidate of candidates)
+      this.recoveryReceiptCandidates.set(candidate.token, candidate);
   }
 
   hasDurableLandingRecoveryWrite(token: string): boolean | null {
@@ -946,7 +954,27 @@ export class DesktopStateStore {
   private async persist(): Promise<void> {
     if (this.unread !== null) await this.mergeUnreadFile(this.unread);
     this.pruneLandingRecoveryWrites();
-    const written = this.writtenPayload();
+    const snapshot = this.writtenPayload();
+    const tokens = [...this.recoveryReceiptCandidates.values()].flatMap(
+      ({ token, windowId, draftId, fingerprint }) =>
+        snapshot.windows[windowId]?.landingDrafts.some(
+          (draft) =>
+            draft.id === draftId &&
+            landingDraftContentFingerprint(draft.content) === fingerprint,
+        ) === true
+          ? [token]
+          : [],
+    );
+    const written =
+      tokens.length === 0
+        ? snapshot
+        : {
+            ...snapshot,
+            landingRecoveryWrites: [
+              ...(snapshot.landingRecoveryWrites ?? []),
+              ...tokens,
+            ],
+          };
     const pending = new Set(Object.values(written.pendingLandingWrites ?? {}));
     if (
       pending.has(this.indexWriteId) &&
@@ -959,6 +987,16 @@ export class DesktopStateStore {
       this.savedIndexWriteIds.add(this.indexWriteId);
     }
     await this.writeWindowFile(this.filePath, JSON.stringify(written, null, 2));
+    if (tokens.length > 0) {
+      this.payload = {
+        ...this.payload,
+        landingRecoveryWrites: [
+          ...(this.payload.landingRecoveryWrites ?? []),
+          ...tokens,
+        ],
+      };
+      for (const token of tokens) this.recoveryReceiptCandidates.delete(token);
+    }
     if (this.loadedAuthoritatively() && !this.indexUnread()) {
       this.durableRecoveryWrites = new Set(written.landingRecoveryWrites);
       if (this.durableRecoveryWrites.size > 0) {
@@ -990,12 +1028,15 @@ export class DesktopStateStore {
   private pruneLandingRecoveryWrites(): void {
     const { landingRecoveryWrites, ...payload } = this.payload;
     if (
-      landingRecoveryWrites === undefined ||
-      landingRecoveryWrites.length === 0
+      landingRecoveryWrites === undefined &&
+      this.recoveryReceiptCandidates.size === 0
     )
       return;
     const claims = this.landingRecoveryClaims?.();
     if (claims === undefined || claims === null) return;
+    for (const token of this.recoveryReceiptCandidates.keys())
+      if (!claims.has(token)) this.recoveryReceiptCandidates.delete(token);
+    if (landingRecoveryWrites === undefined) return;
     const pending = landingRecoveryWrites.filter((token) => claims.has(token));
     this.payload =
       pending.length === 0

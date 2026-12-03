@@ -1,3 +1,4 @@
+import type { LandingRecoveryUpgrade } from "@traycer-clients/shared/landing-draft-projection";
 import { z } from "zod";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { createHash, randomUUID } from "node:crypto";
@@ -148,6 +149,7 @@ const trackedChatSendSchema = chatDraftSendSchema.extend({
       token: z.uuid(),
       complete: z.boolean(),
       fingerprint: z.string(),
+      ownerWindowId: z.string().optional(),
     })
     .optional(),
   partialRecoveryFingerprint: z.string().optional(),
@@ -273,7 +275,16 @@ export class LandingSendStore {
   private readonly heldChatSends = new Map<string, HeldChatSend>();
   private readonly preparingImageRetries = new Map<string, string>();
   private displacedDraftRevision = 0;
-  private readRecoveryWrite: ((token: string) => boolean | null) | null = null;
+  private readRecoveryWrite:
+    | ((
+        token: string,
+        waiting: {
+          readonly windowId: string;
+          readonly draftId: string;
+          readonly fingerprint: string;
+        } | null,
+      ) => boolean | null)
+    | null = null;
   private readonly unverifiedChatDeliveries = new Map<
     string,
     {
@@ -623,7 +634,16 @@ export class LandingSendStore {
     this.stopDraftAccountSession = () => session.off("change", resume);
   }
 
-  bindLandingRecoveryProof(read: (token: string) => boolean | null): void {
+  bindLandingRecoveryProof(
+    read: (
+      token: string,
+      waiting: {
+        readonly windowId: string;
+        readonly draftId: string;
+        readonly fingerprint: string;
+      } | null,
+    ) => boolean | null,
+  ): void {
     this.readRecoveryWrite = read;
     this.checkLandingRecoveryWrites();
   }
@@ -641,12 +661,46 @@ export class LandingSendStore {
     );
   }
 
+  landingRecoveryUpgrades(
+    windowId: string,
+  ): Readonly<Record<string, LandingRecoveryUpgrade>> {
+    if (!this.retirementReady() || !this.accountEvidenceReady()) return {};
+    return Object.fromEntries(
+      this.knownChatSends.flatMap((send) => {
+        const write = send.recoveryWrite;
+        const previousFingerprint = send.partialRecoveryFingerprint;
+        if (
+          write?.ownerWindowId !== windowId ||
+          previousFingerprint === undefined ||
+          !this.isCurrentDraftAccount(send.accountId) ||
+          this.isRetiredAccount(send.accountId) ||
+          !send.drafts.some(
+            ({ take }) =>
+              take !== undefined && !this.chatDraftTakeWasCleared(take),
+          )
+        )
+          return [];
+        return [
+          [
+            chatRecoveryDraftId(send.clientActionId ?? send.messageId),
+            {
+              token: write.token,
+              fingerprint: write.fingerprint,
+              previousFingerprint,
+            },
+          ],
+        ];
+      }),
+    );
+  }
+
   claimLandingRecoveryWrite(
     recovery: DisplacedDraftRecovery,
     draftId: string,
     clearRevision: number,
     fingerprint: string,
     previousFingerprint: string | null,
+    ownerWindowId: string,
   ): string | null {
     if (
       this.readRecoveryWrite === null ||
@@ -679,7 +733,12 @@ export class LandingSendStore {
     const token = randomUUID();
     const next = {
       ...send,
-      recoveryWrite: { token, complete: recovery.complete, fingerprint },
+      recoveryWrite: {
+        token,
+        complete: recovery.complete,
+        fingerprint,
+        ...(previousFingerprint === null ? {} : { ownerWindowId }),
+      },
     };
     if (
       !this.commit(
@@ -709,8 +768,20 @@ export class LandingSendStore {
     let retry = false;
     const chatSends = state.chatSends.map((send): TrackedChatSend => {
       if (send.recoveryWrite === undefined) return send;
-      const { token, complete, fingerprint } = send.recoveryWrite;
-      const saved = read(token);
+      const { token, complete, fingerprint, ownerWindowId } =
+        send.recoveryWrite;
+      const saved = read(
+        token,
+        ownerWindowId === undefined
+          ? null
+          : {
+              windowId: ownerWindowId,
+              draftId: chatRecoveryDraftId(
+                send.clientActionId ?? send.messageId,
+              ),
+              fingerprint,
+            },
+      );
       if (saved === null) {
         retry = true;
         return send;

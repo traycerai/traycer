@@ -765,7 +765,8 @@ export function LandingComposer(props: LandingComposerProps) {
       return;
     appliedRecoveryRevision.current = snapshot.recoveryRevision;
     editor.syncContent(snapshot.content, snapshot.selection);
-  }, [runtimeStore]);
+    runtime?.confirmRecoveryUpgrade(snapshot.recoveryRevision);
+  }, [runtime, runtimeStore]);
   useLayoutEffect(() => {
     syncRecoveredContent();
   }, [syncRecoveredContent, runtimeState.recoveryRevision]);

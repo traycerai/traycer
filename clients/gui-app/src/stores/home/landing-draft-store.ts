@@ -581,10 +581,14 @@ export function applyLandingDraftDesktopProjection(
   });
   if (applyLandingDraftsRemoved(snapshot)) return;
   if (
-    snapshot.landingDraftsRestored !== undefined &&
+    (snapshot.landingDraftsRestored !== undefined ||
+      snapshot.landingRecoveryUpgrades !== undefined) &&
     hasAppliedDesktopProjection
   ) {
-    applyRestoredLandingDrafts(snapshot, snapshot.landingDraftsRestored);
+    applyRestoredLandingDrafts(snapshot, [
+      ...(snapshot.landingDraftsRestored ?? []),
+      ...Object.keys(snapshot.landingRecoveryUpgrades ?? {}),
+    ]);
     return;
   }
   if (snapshot.landingDraftOwnershipChange !== undefined) {
@@ -594,6 +598,13 @@ export function applyLandingDraftDesktopProjection(
     );
     return;
   }
+  hydrateLandingDraftDesktopProjection(snapshot, clearRevision);
+}
+
+function hydrateLandingDraftDesktopProjection(
+  snapshot: DesktopPerWindowSnapshot,
+  clearRevision: number,
+): void {
   const drafts = uniqueLandingDrafts(readProjectedDrafts(snapshot));
   const activeDraftId = readProjectedActiveDraftId(snapshot, drafts);
   const currentState = useLandingDraftStore.getState();
@@ -644,7 +655,15 @@ export function applyLandingDraftDesktopProjection(
   // IndexedDB read that lost to a transient error must be retried on the next
   // projection, otherwise a moved draft's images stay unavailable for the rest
   // of the session even though the handoff is still sitting there.
-  for (const draft of drafts) adoptProjectedLandingImages(draft);
+  for (const draft of drafts) {
+    adoptProjectedLandingImages(draft);
+    const upgrade = snapshot.landingRecoveryUpgrades?.[draft.id];
+    if (
+      upgrade !== undefined &&
+      landingDraftContentFingerprint(draft.content) === upgrade.fingerprint
+    )
+      confirmLandingRecovery(draft.id, upgrade.token, clearRevision);
+  }
   // [B2] A non-empty authoritative snapshot confirms the landing roots are real,
   // so the GC's deleting sweep may run (reaping genuine orphans) without risking
   // freshly-restored bytes.
@@ -672,6 +691,18 @@ function adoptProjectedLandingImages(draft: LandingDraftTab): void {
  * Drafts main let back into a window that already shows its own: they are
  * added, and what the window shows and edits stays as it is.
  */
+function confirmLandingRecovery(
+  draftId: string,
+  token: string,
+  clearRevision: number,
+): void {
+  void desktopProjectionBridge?.update({
+    landingDraftEdits: [
+      { kind: "confirm-recovery", draftId, token, clearRevision },
+    ],
+  });
+}
+
 function applyRestoredLandingDrafts(
   snapshot: DesktopPerWindowSnapshot,
   draftIds: readonly string[],
@@ -699,11 +730,18 @@ function applyRestoredLandingDrafts(
           if (
             current === undefined ||
             current.localContentEditId !== undefined ||
-            landingDraftContentFingerprint(current.content) !== upgrade ||
+            landingDraftContentFingerprint(current.content) !==
+              upgrade.previousFingerprint ||
             !draftRuntimeRegistry.applyRecoveryUpgrade(
               draft.id,
-              upgrade,
+              upgrade.previousFingerprint,
               draft.content,
+              () =>
+                confirmLandingRecovery(
+                  draft.id,
+                  upgrade.token,
+                  snapshot.landingClearRevision ?? 0,
+                ),
             )
           )
             continue;
