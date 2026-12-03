@@ -968,6 +968,107 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
     remounted.unmount();
   });
 
+  it("re-reads a rotated failure after its recovery read is cancelled on unmount", async () => {
+    const recoveryRead = Promise.withResolvers<ClaimedComputersResult>();
+    const generations: number[] = [];
+    mocks.read.mockImplementation((_environmentId, signal) => {
+      const generation =
+        mocks.auth.current.currentAuthEra().credentialGeneration;
+      generations.push(generation);
+      if (generations.length === 1) return answer({ kind: "unauthorized" });
+      if (generations.length === 2)
+        return failedWhenAborted(signal, recoveryRead.promise);
+      return answer({ kind: "ok", claims: [CLAIM] });
+    });
+    const queryClient = newQueryClient();
+    const state: HostDoorState = {
+      hostId: "host-1",
+      kind: "host-claimed",
+      detail: null,
+    };
+    noteHostDoorState(state);
+    const wrapper = (props: { readonly children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        {props.children}
+      </QueryClientProvider>
+    );
+    const first = renderHook(() => useHostClaim("host-1", state), { wrapper });
+    const queryKey = claimedEntryKey();
+    await waitFor(() =>
+      expect(queryClient.getQueryData(queryKey)).toEqual({
+        kind: "unauthorized",
+      }),
+    );
+
+    act(() => mocks.auth.rotateBearer());
+    await waitFor(() => expect(generations).toEqual([1, 2]));
+    first.unmount();
+    await waitFor(() =>
+      expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("idle"),
+    );
+
+    const remounted = renderHook(() => useHostClaim("host-1", state), {
+      wrapper,
+    });
+    await waitFor(() =>
+      expect(remounted.result.current).toEqual({
+        claimantName: "Ada",
+        teamName: "Acme",
+      }),
+    );
+    expect(generations).toEqual([1, 2, 2]);
+    remounted.unmount();
+  });
+
+  it("re-reads a cancelled rotated read when the cover remounts before cancellation settles", async () => {
+    const recoveryRead = Promise.withResolvers<ClaimedComputersResult>();
+    const generations: number[] = [];
+    mocks.read.mockImplementation((_environmentId, signal) => {
+      const generation =
+        mocks.auth.current.currentAuthEra().credentialGeneration;
+      generations.push(generation);
+      if (generations.length === 1) return answer({ kind: "unauthorized" });
+      if (generations.length === 2)
+        return failedWhenAborted(signal, recoveryRead.promise);
+      return answer({ kind: "ok", claims: [CLAIM] });
+    });
+    const queryClient = newQueryClient();
+    const state: HostDoorState = {
+      hostId: "host-1",
+      kind: "host-claimed",
+      detail: null,
+    };
+    noteHostDoorState(state);
+    const wrapper = (props: { readonly children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        {props.children}
+      </QueryClientProvider>
+    );
+    const first = renderHook(() => useHostClaim("host-1", state), { wrapper });
+    const queryKey = claimedEntryKey();
+    await waitFor(() =>
+      expect(queryClient.getQueryData(queryKey)).toEqual({
+        kind: "unauthorized",
+      }),
+    );
+
+    act(() => mocks.auth.rotateBearer());
+    await waitFor(() => expect(generations).toEqual([1, 2]));
+    first.unmount();
+    const remounted = renderHook(() => useHostClaim("host-1", state), {
+      wrapper,
+    });
+
+    await waitFor(() =>
+      expect(remounted.result.current).toEqual({
+        claimantName: "Ada",
+        teamName: "Acme",
+      }),
+    );
+    expect(generations).toEqual([1, 2, 2]);
+    remounted.unmount();
+  });
+
   it("reads once under A2 after an A to B to A2 round trip", async () => {
     const a1Read = Promise.withResolvers<ClaimedComputersResult>();
     const a2Read = Promise.withResolvers<ClaimedComputersResult>();

@@ -346,8 +346,19 @@ function useGiveOwnership(
   const { refetch, dataUpdatedAt } = ownership;
   useEffect(() => {
     if (auth === null || attempt === null || !notConfirmed) return;
+    const queryKey = authQueryKeys.hostOwnershipAfterMove(
+      auth,
+      attempt.press.userId,
+      attempt.press.hostId,
+      attempt.attemptId,
+    );
+    // Asked only while the answer held is still "not confirmed": an answer
+    // that landed since is final, though this effect has not yet re-run.
     const askAgain = (): void => {
-      if (attempt.press.operation.onOriginSignIn())
+      if (
+        queryClient.getQueryData<GiveOwnership>(queryKey) === "not_confirmed" &&
+        attempt.press.operation.onOriginSignIn()
+      )
         void refetch({ cancelRefetch: false });
     };
     const unsubscribe = subscribeSignInMoved(auth, askAgain);
@@ -360,7 +371,7 @@ function useGiveOwnership(
     )
       askAgain();
     return unsubscribe;
-  }, [attempt, auth, dataUpdatedAt, notConfirmed, refetch]);
+  }, [attempt, auth, dataUpdatedAt, notConfirmed, queryClient, refetch]);
   const givenOnce = useRef(false);
   useEffect(() => {
     if (

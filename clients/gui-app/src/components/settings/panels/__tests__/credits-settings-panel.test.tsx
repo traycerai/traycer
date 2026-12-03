@@ -28,6 +28,7 @@ import {
 import { setMobileApp } from "@/lib/mobile-app";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { authQueryKeys } from "@/lib/query-keys";
 import { CREDITS_PAGE } from "../credits-settings.definitions";
 
 const mocks = vi.hoisted(() => ({
@@ -593,13 +594,72 @@ describe("CreditsSettingsPanel claiming offers", () => {
       "textContent",
       CREDITS_PAGE.offerGrant("$25.00"),
     );
-    expect(
-      screen.queryByRole("button", { name: CREDITS_PAGE.offerClaim }),
-    ).toBeNull();
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: CREDITS_PAGE.offerClaim }),
+      ).toBeNull(),
+    );
     await waitFor(() => {
       expect(mocks.auth.listCreditOffers).toHaveBeenCalledTimes(2);
     });
     expect(mocks.toastFromAuthError).not.toHaveBeenCalled();
+  });
+
+  it("keeps the claimed offer when an older list read answers before invalidation", async () => {
+    const offer = listed({});
+    const claimedOffer = claimed(offer);
+    const olderList = Promise.withResolvers<ListCreditOffersFetchResult>();
+    const oldListSettled = Promise.withResolvers<void>();
+    const invalidationEntered = Promise.withResolvers<void>();
+    const releaseInvalidation = Promise.withResolvers<void>();
+    mocks.auth.listCreditOffers
+      .mockImplementationOnce(() =>
+        olderList.promise.then((answer) => {
+          oldListSettled.resolve();
+          return answer;
+        }),
+      )
+      .mockResolvedValue({ kind: "ok", offers: [claimedOffer] });
+    mocks.auth.claimCreditOffer.mockResolvedValue({
+      kind: "ok",
+      offer: claimedOffer,
+    });
+    const offerKey = authQueryKeys.creditOffers(mocks.auth, "u1");
+    queryClient.setQueryData(offerKey, [offer]);
+    const invalidate = queryClient.invalidateQueries.bind(queryClient);
+    vi.spyOn(queryClient, "invalidateQueries").mockImplementation(
+      async (filters, options) => {
+        if (filters?.queryKey?.[1] === "credit-offers") {
+          invalidationEntered.resolve();
+          await releaseInvalidation.promise;
+        }
+        return invalidate(filters, options);
+      },
+    );
+
+    renderPanel();
+    const claimButton = await screen.findByRole("button", {
+      name: CREDITS_PAGE.offerClaim,
+    });
+    await waitFor(() =>
+      expect(queryClient.isFetching({ queryKey: offerKey, exact: true })).toBe(1),
+    );
+    expect(mocks.auth.listCreditOffers).toHaveBeenCalledTimes(1);
+    fireEvent.click(claimButton);
+    await invalidationEntered.promise;
+
+    await act(async () => {
+      olderList.resolve({ kind: "ok", offers: [offer] });
+      await olderList.promise;
+      await oldListSettled.promise;
+    });
+    expect(queryClient.getQueryData(offerKey)).toEqual([claimedOffer]);
+
+    releaseInvalidation.resolve();
+    expect(await screen.findByTestId("credits-offer-grant")).toHaveProperty(
+      "textContent",
+      CREDITS_PAGE.offerGrant("$25.00"),
+    );
   });
 
   it("treats an already-claimed answer as no failure and refetches the list", async () => {

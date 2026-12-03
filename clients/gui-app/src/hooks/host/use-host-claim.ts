@@ -243,14 +243,26 @@ function rereadTeam(target: TeamReadTarget, environmentId: string): void {
   const { reads } = target;
   if (reads.pending.has(environmentId)) return;
   reads.pending.add(environmentId);
+  // A read cancelled with no answer asked nothing: the held failure keeps the
+  // mark it was read at, so a remount with the sign-in unchanged asks again.
+  const failedAt = reads.sentAt.get(environmentId);
   void readTeamForState(target, environmentId).then(
     (answered) => {
       if (answered) settleRead(target, environmentId, "finished");
       else reads.pending.delete(environmentId);
     },
     (error: unknown) => {
-      if (error instanceof CancelledError) reads.pending.delete(environmentId);
-      else settleRead(target, environmentId, "failed");
+      if (!(error instanceof CancelledError)) {
+        settleRead(target, environmentId, "failed");
+        return;
+      }
+      reads.pending.delete(environmentId);
+      if (failedAt === undefined) reads.sentAt.delete(environmentId);
+      else reads.sentAt.set(environmentId, failedAt);
+      // A remount that came before this ran found the read pending and asked
+      // nothing, so the held failure is asked here while it has a consumer.
+      if (isCurrentDoorState(target.state) && reads.listeners.size > 0)
+        rereadIfMoved(target, environmentId);
     },
   );
 }

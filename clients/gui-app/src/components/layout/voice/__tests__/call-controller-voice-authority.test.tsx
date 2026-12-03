@@ -10,7 +10,11 @@
  * `dial` / `settle` helpers. Copied from `auth-service.test.ts`: the
  * identity-route response and the `ExternalSession` fixture.
  */
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { act, cleanup, render } from "@testing-library/react";
 import {
   afterEach,
@@ -37,6 +41,7 @@ import type { BotConversationSendResponse } from "@traycer/protocol/host/bot/con
 import { AuthService, type ExternalSession } from "@/lib/auth/auth-service";
 import type { VoiceEngineEvents } from "@/lib/voice/engine";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { voiceQueryKeys } from "@/lib/query-keys";
 import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import {
   useVoiceSessionStore,
@@ -420,6 +425,7 @@ function okMint(id: string): VoiceSessionMintFetchResult {
 
 let host: MockRunnerHost;
 let service: AuthService;
+let queryClient: QueryClient;
 let restoreFetch: () => void = () => undefined;
 let mint: Mock<
   (
@@ -632,8 +638,11 @@ beforeEach(async () => {
     configurable: true,
     value: { getUserMedia: () => Promise.resolve(fake.stream) },
   });
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <CallController />
     </QueryClientProvider>,
   );
@@ -641,6 +650,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup();
+  queryClient.clear();
   service.dispose();
   useAuthStore.getState().setSignedOut();
   restoreFetch();
@@ -853,6 +863,49 @@ describe("a call's one authority", () => {
       expect(mint).not.toHaveBeenCalled();
       expect(useVoiceSessionStore.getState().phase).toBe("idle");
       expect(useVoiceSessionStore.getState().refusal).toBe("session-changed");
+    });
+
+    it("keeps the call's availability when an older cached read answers later", async () => {
+      const staleRead = deferred<{
+        readonly available: boolean;
+        readonly voiceSelection: null;
+      }>();
+      const staleReadFinished = Promise.withResolvers<void>();
+      const readStarted = Promise.withResolvers<void>();
+      const signal: { current: AbortSignal | null } = { current: null };
+      const queryKey = voiceQueryKeys.availability(null, "user-1");
+      const observer = new QueryObserver(queryClient, {
+        queryKey,
+        retry: false,
+        queryFn: ({ signal: readSignal }) => {
+          signal.current = readSignal;
+          readStarted.resolve();
+          return staleRead.promise.then((answer) => {
+            staleReadFinished.resolve();
+            return answer;
+          });
+        },
+      });
+      const unobserve = observer.subscribe(() => undefined);
+      await readStarted.promise;
+
+      await dial();
+      expect(queryClient.getQueryData(queryKey)).toEqual({
+        available: true,
+        voiceSelection: null,
+      });
+
+      await act(async () => {
+        staleRead.resolve({ available: false, voiceSelection: null });
+        await staleRead.promise;
+        await staleReadFinished.promise;
+      });
+      expect(queryClient.getQueryData(queryKey)).toEqual({
+        available: true,
+        voiceSelection: null,
+      });
+      expect(signal.current?.aborted).toBe(true);
+      unobserve();
     });
   });
 

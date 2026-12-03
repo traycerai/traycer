@@ -1,10 +1,12 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import type { QueryFunctionContext } from "@tanstack/react-query";
+import type {
+  QueryFunctionContext,
+  QueryObserverResult,
+} from "@tanstack/react-query";
 import type {
   AuthEra,
   RequestContextListener,
 } from "@traycer-clients/shared/auth/request-context-provider";
-import { waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import {
@@ -69,6 +71,53 @@ function newQueryClient(): QueryClient {
   });
 }
 
+function readCounter(): {
+  count: () => number;
+  record: () => number;
+  whenAtLeast: (count: number) => Promise<void>;
+} {
+  let count = 0;
+  const waiters = new Map<number, Set<() => void>>();
+  return {
+    count: () => count,
+    record: () => {
+      count += 1;
+      for (const [target, resolvers] of waiters) {
+        if (count < target) continue;
+        waiters.delete(target);
+        for (const resolve of resolvers) resolve();
+      }
+      return count;
+    },
+    whenAtLeast: (target) => {
+      if (count >= target) return Promise.resolve();
+      return new Promise((resolve) => {
+        const resolvers = waiters.get(target) ?? new Set<() => void>();
+        resolvers.add(resolve);
+        waiters.set(target, resolvers);
+      });
+    },
+  };
+}
+
+function observerResultWhen<TData>(
+  observer: QueryObserver<TData>,
+  matches: (result: QueryObserverResult<TData>) => boolean,
+): Promise<QueryObserverResult<TData>> {
+  const current = observer.getCurrentResult();
+  if (matches(current)) return Promise.resolve(current);
+  let unsubscribe = (): void => undefined;
+  const matchingResult = new Promise<QueryObserverResult<TData>>((resolve) => {
+    unsubscribe = observer.subscribe((result) => {
+      if (matches(result)) resolve(result);
+    });
+  });
+  return matchingResult.then((result) => {
+    unsubscribe();
+    return result;
+  });
+}
+
 describe("sign-in read re-asking", () => {
   let queryClient: QueryClient | null = null;
   let unsubscribe: (() => void) | null = null;
@@ -112,20 +161,25 @@ describe("sign-in read re-asking", () => {
     "re-reads an active errored read when %s moves the sign-in",
     async (signal) => {
       const { move } = install();
-      let reads = 0;
+      const reads = readCounter();
       const observer = observe({
         queryKey: ["auth", "errored", signal],
         meta: signInReadMeta("viewer", null),
         queryFn: () => {
-          reads += 1;
+          reads.record();
           return Promise.reject(new Error("refused"));
         },
       });
 
       await observer.refetch();
-      expect(reads).toBe(1);
+      expect(reads.count()).toBe(1);
+      const previousError = observer.getCurrentResult().error;
       move(signal);
-      await waitFor(() => expect(reads).toBe(2));
+      await observerResultWhen(
+        observer,
+        (result) => result.status === "error" && result.error !== previousError,
+      );
+      expect(reads.count()).toBe(2);
       expect(observer.getCurrentResult().status).toBe("error");
     },
   );
@@ -134,92 +188,98 @@ describe("sign-in read re-asking", () => {
     const { move } = install();
     const firstRead = Promise.withResolvers<string>();
     const signals: AbortSignal[] = [];
-    let reads = 0;
+    const reads = readCounter();
+    const firstReadStarted = Promise.withResolvers<void>();
     const observer = observe({
       queryKey: ["auth", "in-flight"],
       meta: signInReadMeta("viewer", null),
       queryFn: ({ signal }) => {
-        reads += 1;
+        const read = reads.record();
         signals.push(signal);
-        return reads === 1 ? firstRead.promise : Promise.resolve("new sign-in");
+        if (read === 1) firstReadStarted.resolve();
+        return read === 1 ? firstRead.promise : Promise.resolve("new sign-in");
       },
     });
 
     const oldAwaiter = observer.refetch().catch(() => undefined);
-    await waitFor(() => expect(reads).toBe(1));
+    await firstReadStarted.promise;
     move("bearer");
     expect(signals[0]?.aborted).toBe(false);
     firstRead.reject(new Error("refused under the old sign-in"));
     await oldAwaiter;
-    await waitFor(() =>
-      expect(observer.getCurrentResult().data).toBe("new sign-in"),
+    await observerResultWhen(
+      observer,
+      (result) => result.data === "new sign-in",
     );
     expect(signals[0]?.aborted).toBe(false);
-    expect(reads).toBe(2);
+    expect(reads.count()).toBe(2);
   });
 
   it("leaves an in-flight read live and does not re-ask if it succeeds after a move", async () => {
     const { move } = install();
     const firstRead = Promise.withResolvers<string>();
     const sent: { signal: AbortSignal | null } = { signal: null };
-    let reads = 0;
+    const reads = readCounter();
+    const firstReadStarted = Promise.withResolvers<void>();
     const observer = observe({
       queryKey: ["auth", "in-flight-success"],
       meta: signInReadMeta("viewer", null),
       queryFn: ({ signal: readSignal }) => {
-        reads += 1;
+        reads.record();
         sent.signal = readSignal;
+        firstReadStarted.resolve();
         return firstRead.promise;
       },
     });
 
     const awaiter = observer.refetch();
-    await waitFor(() => expect(reads).toBe(1));
+    await firstReadStarted.promise;
     move("verified");
     expect(sent.signal?.aborted).toBe(false);
     firstRead.resolve("current sign-in");
     await awaiter;
-    await waitFor(() =>
-      expect(observer.getCurrentResult()).toMatchObject({
-        status: "success",
-        data: "current sign-in",
-      }),
-    );
+    expect(observer.getCurrentResult()).toMatchObject({
+      status: "success",
+      data: "current sign-in",
+    });
     expect(sent.signal?.aborted).toBe(false);
-    expect(reads).toBe(1);
+    expect(reads.count()).toBe(1);
   });
 
   it("keeps an in-flight read's mark across a manual success write", async () => {
     const { move } = install();
     const queryKey = ["auth", "manual-write-in-flight"] as const;
     const firstRead = Promise.withResolvers<string>();
-    let reads = 0;
+    const reads = readCounter();
+    const firstReadStarted = Promise.withResolvers<void>();
     const observer = observe({
       queryKey,
       meta: signInReadMeta("viewer", null),
       queryFn: () => {
-        reads += 1;
-        return reads === 1 ? firstRead.promise : Promise.resolve("recovered");
+        const read = reads.record();
+        if (read === 1) firstReadStarted.resolve();
+        return read === 1 ? firstRead.promise : Promise.resolve("recovered");
       },
     });
 
     const oldAwaiter = observer.refetch();
-    await waitFor(() => expect(reads).toBe(1));
+    await firstReadStarted.promise;
     if (queryClient === null) throw new Error("query client not installed");
     queryClient.setQueryData(queryKey, "manual value");
     move("bearer");
     firstRead.reject(new Error("refused under the old bearer"));
     await oldAwaiter;
 
-    await waitFor(() =>
-      expect(observer.getCurrentResult().data).toBe("recovered"),
+    await observerResultWhen(
+      observer,
+      (result) => result.data === "recovered",
     );
-    expect(reads).toBe(2);
+    expect(reads.count()).toBe(2);
   });
 
   it("re-reads a failure answer selected by the query's failedAnswer predicate", async () => {
     const { move } = install();
-    let reads = 0;
+    const reads = readCounter();
     const observer = observe({
       queryKey: ["auth", "held-failure"],
       meta: signInReadMeta(
@@ -227,19 +287,21 @@ describe("sign-in read re-asking", () => {
         (answer: { readonly kind: string }) => answer.kind === "unauthorized",
       ),
       queryFn: () => {
-        reads += 1;
+        const read = reads.record();
         return Promise.resolve(
-          reads === 1 ? { kind: "unauthorized" } : { kind: "ok" },
+          read === 1 ? { kind: "unauthorized" } : { kind: "ok" },
         );
       },
     });
 
     await observer.refetch();
+    expect(reads.count()).toBe(1);
     expect(observer.getCurrentResult().data).toEqual({ kind: "unauthorized" });
     move("verified");
-    await waitFor(() => expect(reads).toBe(2));
-    await waitFor(() =>
-      expect(observer.getCurrentResult().data).toEqual({ kind: "ok" }),
+    await reads.whenAtLeast(2);
+    await observerResultWhen(
+      observer,
+      (result) => result.data?.kind === "ok",
     );
   });
 
@@ -259,10 +321,10 @@ describe("sign-in read re-asking", () => {
       meta: signInReadMeta("someone-else", null),
       queryFn: () => countRead("other-viewer"),
     });
-    await waitFor(() => {
-      expect(unmarked.getCurrentResult().status).toBe("error");
-      expect(otherViewer.getCurrentResult().status).toBe("error");
-    });
+    await Promise.all([
+      observerResultWhen(unmarked, (result) => result.status === "error"),
+      observerResultWhen(otherViewer, (result) => result.status === "error"),
+    ]);
 
     if (queryClient === null) throw new Error("query client not installed");
     await expect(
@@ -282,8 +344,9 @@ describe("sign-in read re-asking", () => {
         return Promise.resolve("current");
       },
     });
-    await waitFor(() =>
-      expect(settled.getCurrentResult().status).toBe("success"),
+    await observerResultWhen(
+      settled,
+      (result) => result.status === "success",
     );
 
     expect(
@@ -301,7 +364,6 @@ describe("sign-in read re-asking", () => {
       ]),
     );
     move("change");
-    await Promise.resolve();
     expect(reads).toEqual(
       new Map([
         ["unmarked", 1],

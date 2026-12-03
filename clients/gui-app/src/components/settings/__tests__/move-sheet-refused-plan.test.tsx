@@ -15,6 +15,7 @@ import {
   render,
   screen,
   within,
+  waitForElementToBeRemoved,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -31,6 +32,12 @@ import type {
 } from "@traycer/protocol/host/environment/move-contracts";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
+import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
+import type {
+  AuthEra,
+  RequestContextListener,
+  RequestContextProvider,
+} from "@traycer-clients/shared/auth/request-context-provider";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { fakeEnvironmentCloud } from "@/components/settings/host-scope/__tests__/host-access-test-support";
 import type { HostsRunningConfiguration } from "@/components/settings/environment/hosts-running-configuration-model";
@@ -39,14 +46,18 @@ import { MoveSheet } from "@/components/settings/move-sheet";
 import { MOVE_DISCLOSURE_VERSION } from "@/components/settings/move-sheet-model";
 import { TeamGiveDialog } from "@/components/settings/panels/team-give-dialog";
 import {
+  GIVE_DISCLOSURE_HASH,
   GIVE_PLAN,
   GIVE_TEAM_ID,
+  giveMoveStatus,
 } from "@/components/settings/panels/__tests__/team-give-test-support";
+import { TEAM_TRANSFER_NOT_CONFIRMED } from "@/components/settings/panels/team-give-copy";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
+import { authQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
@@ -222,9 +233,19 @@ interface Computer {
   servesRetry: boolean;
 }
 
+type OwnershipReader = (
+  hostId: string,
+  era: AuthEra,
+) => Promise<HostOwnershipResult>;
+
 interface Harness {
   readonly computer: Computer;
   readonly queryClient: QueryClient;
+  readonly auth: object;
+  readonly setOwnershipReader: (reader: OwnershipReader) => void;
+  readonly ownershipReads: () => number;
+  readonly waitForOwnershipReads: (count: number) => Promise<void>;
+  readonly rotateBearer: () => void;
   readonly planReads: () => number;
   readonly retries: () => number;
   readonly statusReads: () => number;
@@ -279,21 +300,37 @@ function mountComputer(computer: Computer, queryClient: QueryClient): Harness {
       "environment.move.stage": (request) => {
         if (answered === null)
           throw new Error("The plan must be read before staging.");
+        const { target } = request;
+        const commonEvidence = {
+          attemptId: ATTEMPT_ID,
+          planHash: answered.planHash,
+          planRevision: answered.planRevision,
+          hostVersion: answered.hostVersion,
+          itemCount: answered.rows.moves.length,
+          keyChoices: request.keyChoices,
+          sourceHostId: HOST_ID,
+          sharingGeneration: 1,
+        };
         return {
-          evidence: {
-            attemptId: ATTEMPT_ID,
-            planHash: answered.planHash,
-            planRevision: answered.planRevision,
-            hostVersion: answered.hostVersion,
-            itemCount: answered.rows.moves.length,
-            keyChoices: request.keyChoices,
-            sourceHostId: HOST_ID,
-            sharingGeneration: 1,
-            targetKind: "personal",
-            environmentId: ENVIRONMENT_ID,
-            disclosureVersion: answered.disclosureVersion,
-          },
-          authorization: { manifestHash: MANIFEST_HASH },
+          evidence:
+            target.kind === "team"
+              ? {
+                  ...commonEvidence,
+                  targetKind: "team",
+                  environmentId: target.environmentId,
+                  teamId: target.teamId,
+                  disclosureVersion: answered.disclosureVersion,
+                }
+              : {
+                  ...commonEvidence,
+                  targetKind: "personal",
+                  environmentId: target.environmentId,
+                  disclosureVersion: answered.disclosureVersion,
+                },
+          authorization:
+            target.kind === "team"
+              ? { disclosureHash: GIVE_DISCLOSURE_HASH }
+              : { manifestHash: MANIFEST_HASH },
         } satisfies EnvironmentMoveStageResponse;
       },
       "environment.move.start": (request) => {
@@ -316,12 +353,49 @@ function mountComputer(computer: Computer, queryClient: QueryClient): Harness {
       `Unexpected environment request: ${request.method} ${path}`,
     );
   });
+  let authEra: AuthEra = {
+    identity: "user-me",
+    credentialGeneration: 1,
+  };
+  const changes = new Set<RequestContextListener>();
+  const bearerRotations = new Set<() => void>();
+  const sessionVerifications = new Set<(nextEra: AuthEra) => void>();
+  const requestContextProvider: Pick<
+    RequestContextProvider,
+    "onChange" | "onBearerRotated" | "onSessionVerified"
+  > = {
+    onChange: (listener) => {
+      changes.add(listener);
+      return () => changes.delete(listener);
+    },
+    onBearerRotated: (listener) => {
+      bearerRotations.add(listener);
+      return () => bearerRotations.delete(listener);
+    },
+    onSessionVerified: (listener) => {
+      sessionVerifications.add(listener);
+      return () => sessionVerifications.delete(listener);
+    },
+  };
+  let ownershipReader: OwnershipReader = () =>
+    Promise.resolve({ kind: "unauthorized" });
+  let ownershipReadCount = 0;
+  const ownershipReadWaiters = new Map<number, () => void>();
+  const auth = {
+    environmentCloud: () => authn.cloud,
+    listEnvironments: () => Promise.resolve(PERSONAL_DIRECTORY),
+    currentAuthEra: () => authEra,
+    getRequestContextProvider: () => requestContextProvider,
+    readHostOwnership: (hostId: string, era: AuthEra) => {
+      ownershipReadCount += 1;
+      ownershipReadWaiters.get(ownershipReadCount)?.();
+      ownershipReadWaiters.delete(ownershipReadCount);
+      return ownershipReader(hostId, era);
+    },
+  };
   fixtureMock.client = client;
   fixtureMock.binding = {
-    auth: {
-      environmentCloud: () => authn.cloud,
-      listEnvironments: () => Promise.resolve(PERSONAL_DIRECTORY),
-    },
+    auth,
     directory: { refresh: () => Promise.resolve() },
   };
   useAuthStore.setState({
@@ -342,6 +416,24 @@ function mountComputer(computer: Computer, queryClient: QueryClient): Harness {
     computer,
     client,
     queryClient,
+    auth,
+    setOwnershipReader: (reader) => {
+      ownershipReader = reader;
+    },
+    ownershipReads: () => ownershipReadCount,
+    waitForOwnershipReads: (count) => {
+      if (ownershipReadCount >= count) return Promise.resolve();
+      return new Promise((resolve) => {
+        ownershipReadWaiters.set(count, resolve);
+      });
+    },
+    rotateBearer: () => {
+      authEra = {
+        ...authEra,
+        credentialGeneration: authEra.credentialGeneration + 1,
+      };
+      for (const listener of [...bearerRotations]) listener();
+    },
     planReads: () =>
       messenger.calls.filter((call) => call.method === "environment.move.plan")
         .length,
@@ -926,6 +1018,85 @@ describe("<TeamGiveDialog /> after a refused plan read", () => {
 
     expect(screen.getByText(NOT_AWAITING.message)).toBeTruthy();
     expect(confirm().hasAttribute("disabled")).toBe(true);
+  });
+
+  it("keeps a confirmed read when a sign-in move lands before its effect cleanup", async () => {
+    const recovery = Promise.withResolvers<HostOwnershipResult>();
+    const harness = mountGiveDialog({
+      plan: GIVE_PLAN,
+      planFailure: null,
+      status: giveMoveStatus("done", ATTEMPT_ID),
+      servesRetry: true,
+    });
+    let readNumber = 0;
+    harness.setOwnershipReader(() => {
+      readNumber += 1;
+      if (readNumber === 1)
+        return Promise.resolve({ kind: "unauthorized" });
+      if (readNumber === 2) return recovery.promise;
+      return Promise.resolve({ kind: "unauthorized" });
+    });
+    await settle();
+
+    expect(
+      screen
+        .getByRole("button", { name: "Confirm at this computer" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm at this computer" }),
+    );
+    await settle();
+    expect(harness.stages()).toBe(1);
+    expect(harness.starts).toHaveLength(1);
+    await harness.waitForOwnershipReads(1);
+    expect(await screen.findByText(TEAM_TRANSFER_NOT_CONFIRMED)).toBeTruthy();
+    harness.rotateBearer();
+    await harness.waitForOwnershipReads(2);
+
+    const queryKey = authQueryKeys.hostOwnershipAfterMove(
+      harness.auth,
+      "user-me",
+      HOST_ID,
+      ATTEMPT_ID,
+    );
+    const query = harness.queryClient.getQueryCache().find({
+      queryKey,
+      exact: true,
+    });
+    if (query === undefined) throw new Error("Ownership read is not cached");
+    let movedAfterConfirmation = false;
+    const unsubscribe = harness.queryClient.getQueryCache().subscribe((event) => {
+      if (
+        event.type === "updated" &&
+        event.query.queryHash === query.queryHash &&
+        event.action.type === "success" &&
+        event.query.state.data === "confirmed"
+      ) {
+        movedAfterConfirmation = true;
+        harness.rotateBearer();
+      }
+    });
+    await act(async () => {
+      recovery.resolve({
+        kind: "ok",
+        host: {
+          hostId: HOST_ID,
+          owner: { kind: "team", id: GIVE_TEAM_ID, name: "Acme" },
+          kind: "personal",
+          remoteAccess: false,
+        },
+      });
+      await recovery.promise;
+    });
+    unsubscribe();
+
+    expect(movedAfterConfirmation).toBe(true);
+    await waitForElementToBeRemoved(() =>
+      screen.queryByText(TEAM_TRANSFER_NOT_CONFIRMED),
+    );
+    expect(harness.ownershipReads()).toBe(2);
+    expect(harness.queryClient.getQueryData(queryKey)).toBe("confirmed");
   });
 });
 

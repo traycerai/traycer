@@ -226,7 +226,13 @@ async function keepOwnWrite(
     ) ?? null;
   if (!isOwnWrite(row, edit) || !cloud.onOriginSignIn()) return;
   if (!ledger.publish(rowAddress(edit), order)) return;
-  queryClient.setQueryData(saveItemsQuery(scope, edit.kind).queryKey, (held) =>
+  const { queryKey } = saveItemsQuery(scope, edit.kind);
+  // A read already out was sent before this save, so its answer must not
+  // replace the base the save moves. With no base held yet, it is the only
+  // read there is, and it lands.
+  if (queryClient.getQueryData(queryKey) !== undefined)
+    void queryClient.cancelQueries({ queryKey, exact: true });
+  queryClient.setQueryData(queryKey, (held) =>
     held === undefined ? held : withOwnWrite(held, edit, row),
   );
 }

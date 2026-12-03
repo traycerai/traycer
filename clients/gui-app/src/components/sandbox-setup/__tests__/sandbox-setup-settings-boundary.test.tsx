@@ -69,6 +69,10 @@ const state = vi.hoisted(() => ({
   writeReply: "ok" as "ok" | "route-missing",
   rebuilds: [] as Array<{ readonly approvalNumber: number }>,
   logPages: new Map<string | null, SandboxSetupBuildLogPage>(),
+  logReadGates: new Map<
+    string | null,
+    () => Promise<{ readonly kind: "ok"; readonly value: SandboxSetupBuildLogPage }>
+  >(),
   logReads: [] as Array<{
     environmentId: string;
     buildId: string;
@@ -352,6 +356,8 @@ function makeAuth(cloud: EnvironmentCloud) {
       before: string | null,
     ) => {
       state.logReads.push({ environmentId, buildId, before });
+      const gate = state.logReadGates.get(before);
+      if (gate !== undefined) return gate();
       const value = state.logPages.get(before);
       return Promise.resolve(
         value === undefined
@@ -739,6 +745,7 @@ beforeEach(() => {
   state.writeReply = "ok";
   state.rebuilds.length = 0;
   state.logPages.clear();
+  state.logReadGates.clear();
   state.logReads.length = 0;
   state.fixOpenerAvailable = false;
   state.offline = false;
@@ -799,6 +806,111 @@ describe("sandbox setup Settings boundary", () => {
       { environmentId, buildId: build.buildId, before: null },
       { environmentId, buildId: build.buildId, before: "older/page" },
     ]);
+  });
+
+  it("keeps a refreshed tail over an old chain read and drops its cursor", async () => {
+    const build = proposalBuild({
+      versionId,
+      os: "linux",
+      turnOnCount: 4,
+      state: "failed",
+      failureKind: "replaced",
+    });
+    state.builds = [build];
+    state.logPages.set(null, { text: "initial tail\n", before: null, detail: null });
+    const client = queryClient();
+    renderSettings(client);
+    expect(await screen.findByText("Replaced")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Open log" }));
+    expect(await screen.findByText("initial tail")).toBeTruthy();
+
+    const logQuery = client
+      .getQueryCache()
+      .findAll()
+      .find((query) => query.queryKey[0] === "sandbox-setup-build-log");
+    if (logQuery === undefined) throw new Error("Build log query was not cached");
+    client.setQueryData(logQuery.queryKey, {
+      pages: [
+        {
+          text: "old chain page\n",
+          before: "older-chain-page",
+          detail: null,
+          index: 1,
+        },
+      ],
+      pageParams: [{ index: 1, before: "old-chain-cursor" }],
+    });
+    expect(await screen.findByText("old chain page")).toBeTruthy();
+
+    const tailPage = Promise.withResolvers<SandboxSetupBuildLogPage>();
+    const oldPage = Promise.withResolvers<SandboxSetupBuildLogPage>();
+    const oldPageReadFinished = Promise.withResolvers<void>();
+    const tailReadStarted = Promise.withResolvers<void>();
+    const oldReadStarted = Promise.withResolvers<void>();
+    state.logReadGates.set(null, () => {
+      tailReadStarted.resolve();
+      return tailPage.promise.then((value) => ({ kind: "ok", value }));
+    });
+    state.logReadGates.set("old-chain-cursor", () => {
+      oldReadStarted.resolve();
+      return oldPage.promise.then((value) => {
+        oldPageReadFinished.resolve();
+        return { kind: "ok", value };
+      });
+    });
+
+    const scroll = screen.getByRole("region", { name: "Open log" });
+    fireEvent.scroll(scroll, { target: { scrollTop: 1 } });
+    await tailReadStarted.promise;
+    const oldChainRefetch = client.refetchQueries({
+      queryKey: logQuery.queryKey,
+      exact: true,
+    });
+    await oldReadStarted.promise;
+    const cursorWrites = vi.spyOn(Map.prototype, "set");
+    onTestFinished(() => cursorWrites.mockRestore());
+
+    tailPage.resolve({ text: "fresh tail page\n", before: null, detail: null });
+    await waitFor(() =>
+      expect(client.getQueryData(logQuery.queryKey)).toEqual({
+        pages: [
+          {
+            text: "fresh tail page\n",
+            before: null,
+            detail: null,
+            index: 0,
+          },
+        ],
+        pageParams: [{ index: 0, before: null }],
+      }),
+    );
+
+    await act(async () => {
+      oldPage.resolve({
+        text: "late old page\n",
+        before: "late-old-cursor",
+        detail: null,
+      });
+      await oldPage.promise;
+      await oldPageReadFinished.promise;
+    });
+    await oldChainRefetch;
+    expect(client.getQueryData(logQuery.queryKey)).toEqual({
+      pages: [
+        {
+          text: "fresh tail page\n",
+          before: null,
+          detail: null,
+          index: 0,
+        },
+      ],
+      pageParams: [{ index: 0, before: null }],
+    });
+    expect(
+      cursorWrites.mock.calls.some(
+        ([key, value]) => key === 1 && value === "old-chain-cursor",
+      ),
+    ).toBe(false);
   });
 
   it("keeps an 8 MiB log line bounded while Open log can still reach its start", async () => {
