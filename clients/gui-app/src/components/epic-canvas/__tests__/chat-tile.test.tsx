@@ -109,10 +109,12 @@ const harnessCatalogTestState = vi.hoisted<{
   harnesses: ReadonlyArray<GuiHarnessCatalogEntry>;
   toolbarModelsReady: boolean;
   pendingModelsProfileId: string | null;
+  failedModelsProfileId: string | null;
 }>(() => ({
   harnesses: [],
   toolbarModelsReady: false,
   pendingModelsProfileId: null,
+  failedModelsProfileId: null,
 }));
 // The one host this suite runs on. The mocked binding/directory, the tile
 // fixtures, and the per-host run-settings buckets all key off it, so they
@@ -707,6 +709,18 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async (importOriginal) => {
           data: undefined,
           isPending: true,
           isError: false,
+          error: null,
+        };
+      }
+      if (
+        harnessCatalogTestState.failedModelsProfileId !== null &&
+        harnessCatalogTestState.failedModelsProfileId === activity.profileId
+      ) {
+        return {
+          ...query,
+          data: undefined,
+          isPending: false,
+          isError: true,
           error: null,
         };
       }
@@ -2386,6 +2400,7 @@ describe("<ChatTile />", () => {
     harnessCatalogTestState.harnesses = [];
     harnessCatalogTestState.toolbarModelsReady = false;
     harnessCatalogTestState.pendingModelsProfileId = null;
+    harnessCatalogTestState.failedModelsProfileId = null;
     composerProvidersTestState.providers = null;
     resetNegotiatedManifests();
   });
@@ -3287,6 +3302,49 @@ describe("<ChatTile />", () => {
     expect(await sendDraft()).toMatchObject({
       ...homeSettings,
     });
+    expect(workspaceRpcTestState.prestartSettings).toHaveLength(1);
+  });
+
+  it("pre-starts with the existing model when the selected account's catalog read failed", async () => {
+    installSignedOutCodexAccounts();
+    harnessCatalogTestState.failedModelsProfileId = "profile-home";
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordExplicitProfilePick("codex", "profile-home");
+    const settings: ChatRunSettings = {
+      ...QUEUED_SETTINGS,
+      profileId: "profile-home",
+    };
+    useComposerRunSettingsStore
+      .getState()
+      .setEpicRunSettings(EPIC_ID, HOST_ID, settings, 1);
+    recordNegotiatedHostMethods(HOST_ID, ["chat.prestartRuntime"]);
+    useComposerDraftStore.setState({ drafts: {} });
+    await openHydratedChat(BLANK_CHAT);
+
+    await waitFor(() =>
+      expect(getFocusedComposerControls()?.catalogSelection.profileId).toBe(
+        "profile-home",
+      ),
+    );
+    const editor = screen.getByTestId("composer-editor");
+    fireEvent.focus(editor);
+    fireEvent.paste(editor, {
+      clipboardData: {
+        files: [],
+        items: [],
+        types: ["text/plain"],
+        getData: (type: string) => (type === "text/plain" ? "first words" : ""),
+      },
+    });
+
+    await waitFor(() =>
+      expect(workspaceRpcTestState.prestartSettings.at(-1)).toMatchObject({
+        harnessId: "codex",
+        model: "queued-model",
+        profileId: "profile-home",
+      }),
+    );
     expect(workspaceRpcTestState.prestartSettings).toHaveLength(1);
   });
 

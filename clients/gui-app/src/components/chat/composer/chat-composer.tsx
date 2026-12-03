@@ -6,6 +6,7 @@ import {
   catalogSettledFor,
   settingsFromDerived,
   withoutDefaultAccount,
+  type ComposerToolbarState,
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
@@ -487,6 +488,22 @@ type ChatComposerToolbarInput = Pick<
   readonly resting: boolean;
 };
 
+function prestartCatalogReady(
+  toolbar: ComposerToolbarState,
+  hostId: string | null,
+): boolean {
+  const { catalog, selection } = toolbar;
+  return (
+    catalog.defaultsSignedOutAccount !== true ||
+    catalogSettledFor(toolbar, hostId) ||
+    (catalog.hostId === hostId &&
+      catalog.modelsFailed &&
+      catalog.modelsHarnessId === selection.harnessId &&
+      catalog.modelsProfileId === selection.profileId &&
+      selection.modelSlug.length > 0)
+  );
+}
+
 /**
  * Binds this chat's toolbar to its saved settings and target host. Reauth
  * consumes the same seed source; Ultracode interaction additionally requires
@@ -552,17 +569,23 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
       ? state.selection
       : null,
   );
+  const seedKey = useStore(toolbarStore, (state) => state.seedKey);
+  const previousSeedKey = useRef(seedKey);
   // The first settings edit makes a blank chat authoritative. Wait for the
   // account and its model catalog before turning a deferred edit into settings.
   useLayoutEffect(() => {
     accountReady.current = defaultAccountReady;
+    const toolbar = toolbarStore.getState();
+    if (previousSeedKey.current !== toolbar.seedKey) {
+      previousSeedKey.current = toolbar.seedKey;
+      deferredEdit.current = false;
+    }
     if (!deferredEdit.current) return;
     if (input.defaultsSignedOutAccount !== true) {
       deferredEdit.current = false;
       return;
     }
     if (!defaultAccountReady || confirmedSelection === null) return;
-    const toolbar = toolbarStore.getState();
     if (!toolbar.selectionCatalogConfirmed || toolbar.accountChosen) return;
     deferredEdit.current = false;
     toolbar.onSettingsChange?.(
@@ -572,13 +595,11 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     confirmedSelection,
     defaultAccountReady,
     input.defaultsSignedOutAccount,
+    seedKey,
     toolbarStore,
   ]);
-  const defaultCatalogReady = useStore(
-    toolbarStore,
-    (state) =>
-      input.defaultsSignedOutAccount !== true ||
-      catalogSettledFor(state, input.hostId),
+  const defaultCatalogReady = useStore(toolbarStore, (state) =>
+    prestartCatalogReady(state, input.hostId),
   );
   return {
     seedSource,
@@ -841,11 +862,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
         return;
       // The account can update in layout before the catalog observer renders.
       const toolbar = toolbarStore.getState();
-      if (
-        !prestartReady ||
-        (toolbar.catalog.defaultsSignedOutAccount === true &&
-          !catalogSettledFor(toolbar, tabHostId))
-      ) {
+      if (!prestartReady || !prestartCatalogReady(toolbar, tabHostId)) {
         deferredPrestartChatId.current = taskId;
         return;
       }

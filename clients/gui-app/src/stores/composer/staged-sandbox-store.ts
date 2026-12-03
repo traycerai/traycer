@@ -549,6 +549,9 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         set((state) => ({
           bySurface: withStage(state.bySurface, surfaceKey, (stage) => ({
             ...stage,
+            ...(patch.ownerId !== undefined && patch.ownerId !== stage.ownerId
+              ? { chatLaunch: null }
+              : {}),
             ...patch,
           })),
         })),
@@ -813,13 +816,13 @@ export function holdHandoffOwner(
     owner.stopWatching = null;
     const stage = readStagedSandbox(surfaceKey);
     if (stage !== null && stage.sendTaken && stage.ownerId === ownerId) {
-      if (stage.phase === "creating") {
+      if (stage.phase === "creating" || stage.phase === "staged") {
         useStagedSandboxStore.getState().report(surfaceKey, {
           sendTaken: false,
           ownerId: null,
           chatLaunch: null,
         });
-      } else if (stage.phase === "handoff" && stage.failure === null) {
+      } else if (stage.failure === null) {
         useStagedSandboxStore.getState().clear(surfaceKey);
       }
     }

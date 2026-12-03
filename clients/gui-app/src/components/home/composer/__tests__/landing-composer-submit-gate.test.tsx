@@ -1469,6 +1469,62 @@ describe("LandingComposer direct submit gate", () => {
         },
       });
     });
+
+    it("blocks a second Send while the captured chat waits for its sandbox handoff", async () => {
+      landingDrafts.drafts = [{ id: "pending-test", closed: false }];
+      onTestFinished(() => {
+        landingDrafts.drafts = [];
+      });
+      testState.placementAdmits = false;
+      testState.submit.mockReturnValueOnce(null);
+      testState.pickHarness = "codex";
+      testState.pickModel = "gpt-6.1-sol";
+      testState.displayedHarness = "codex";
+      testState.modelSlug = "gpt-6.1-sol";
+      useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
+
+      await sendFromComposerWithSetup(() => {
+        const sourceToolbar = testState.toolbarStore;
+        if (sourceToolbar === null) throw new Error("expected toolbar store");
+        sourceToolbar.setDefaultAccount({
+          harnessId: "codex",
+          profileId: "codex-named",
+        });
+      });
+
+      const captured = readStagedSandbox("landing:window-test")?.chatLaunch;
+      expect(captured?.settings).toMatchObject({
+        harnessId: "codex",
+        model: "gpt-6.1-sol",
+        profileId: "codex-named",
+      });
+      expect(testState.submit).not.toHaveBeenCalled();
+
+      // The sandbox is awake while the composer still points to the source.
+      // A second press cannot submit the source toolbar during the handoff.
+      act(() => {
+        testState.placementAdmits = true;
+        useStagedSandboxStore.getState().report("landing:window-test", {
+          phase: "handoff",
+          createdHostId: "sandbox-host",
+        });
+      });
+      await waitFor(() =>
+        expect(readStagedSandbox("landing:window-test")).toMatchObject({
+          phase: "handoff",
+          sendTaken: true,
+          chatLaunch: captured,
+        }),
+      );
+      const send = screen.getByRole("button", { name: "Submit landing" });
+      expect(send).toHaveProperty("disabled", true);
+      fireEvent.click(send);
+
+      expect(testState.submit).not.toHaveBeenCalled();
+      expect(readStagedSandbox("landing:window-test")?.chatLaunch).toEqual(
+        captured,
+      );
+    });
   });
 
   describe("refusals at Send", () => {

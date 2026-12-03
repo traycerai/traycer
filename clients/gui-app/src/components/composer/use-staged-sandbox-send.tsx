@@ -321,6 +321,8 @@ export function useStagedSandboxSend(input: {
    * gone draft's boot without its send.
    */
   readonly claimsSend: boolean;
+  /** Refresh a refused captured launch before retrying the handoff. */
+  readonly retryHandoff?: () => Promise<void> | null;
   /** What the line calls taking the stage off, for this surface's host. */
   readonly chooseAnotherHostLabel: string;
 }): StagedSandboxSend {
@@ -330,6 +332,7 @@ export function useStagedSandboxSend(input: {
     taskId,
     ownerId,
     claimsSend,
+    retryHandoff,
     chooseAnotherHostLabel,
   } = input;
   const stage = useStagedSandbox(surfaceKey ?? "");
@@ -358,7 +361,9 @@ export function useStagedSandboxSend(input: {
       if (current !== null && !handoffOwnerLive(surfaceKey, current.ownerId)) {
         useStagedSandboxStore.getState().report(surfaceKey, {
           ownerId,
-          sendTaken: current.sendTaken || (claimsSend && !current.openTerminal),
+          sendTaken:
+            (current.sendTaken && (current.chatLaunch ?? null) === null) ||
+            (claimsSend && !current.openTerminal),
         });
       }
       run(fresh);
@@ -372,7 +377,19 @@ export function useStagedSandboxSend(input: {
     const current = readStagedSandbox(surfaceKey);
     if (current === null) return;
     if (handoffOwnerLive(surfaceKey, current.ownerId)) {
-      useStagedSandboxStore.getState().report(surfaceKey, { failure: null });
+      const proceed = (): void => {
+        if (
+          readStagedSandbox(surfaceKey) !== current ||
+          !handoffOwnerLive(surfaceKey, current.ownerId)
+        ) {
+          return;
+        }
+        useStagedSandboxStore.getState().report(surfaceKey, { failure: null });
+      };
+      const retry =
+        current.ownerId === ownerId ? (retryHandoff?.() ?? null) : null;
+      if (retry === null) proceed();
+      else void retry.then(proceed, proceed);
     } else if (claimsSend) {
       useStagedSandboxStore
         .getState()
@@ -380,7 +397,7 @@ export function useStagedSandboxSend(input: {
     } else {
       useStagedSandboxStore.getState().clear(surfaceKey);
     }
-  }, [claimsSend, ownerId, surfaceKey]);
+  }, [claimsSend, ownerId, retryHandoff, surfaceKey]);
   const newHost = useNewHostActions(
     surfaceKey,
     stage?.createdHostId ?? null,

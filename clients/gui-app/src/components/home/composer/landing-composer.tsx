@@ -225,6 +225,26 @@ function landingSendRefusal(
     : hostRefusal;
 }
 
+function capturedChatSendPending(
+  stage: StagedSandbox | null,
+  ownerId: string | null,
+): boolean {
+  return (
+    stage !== null &&
+    stage.phase !== "staged" &&
+    stage.ownerId === ownerId &&
+    stage.failure === null &&
+    stage.sendTaken &&
+    (stage.chatLaunch ?? null) !== null
+  );
+}
+
+interface StagedLandingModelReadiness {
+  readonly settled: boolean;
+  readonly model: string | null;
+  readonly retryHandoff: () => Promise<void> | null;
+}
+
 /** Executable and model readiness for a captured Start Page send. */
 function useStagedLandingChatReadiness(input: {
   readonly launch: StagedChatLaunch | null;
@@ -232,10 +252,7 @@ function useStagedLandingChatReadiness(input: {
   readonly hostId: string | null;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly providers: ReadonlyArray<ProviderCliState> | undefined;
-}): {
-  readonly settled: boolean;
-  readonly model: string | null;
-} {
+}): StagedLandingModelReadiness {
   const { launch, toolbarStore, hostId, client, providers } = input;
   const harnesses = useStore(toolbarStore, (state) =>
     launch !== null && state.catalog.hostId === hostId
@@ -259,11 +276,16 @@ function useStagedLandingChatReadiness(input: {
     enabled: needsModel,
   });
   if (readiness !== "ready" || launch === null) {
-    return { settled: readiness !== "waiting", model: null };
+    return {
+      settled: readiness !== "waiting",
+      model: null,
+      retryHandoff: defaultModel.retryHandoff,
+    };
   }
   return {
     settled: !needsModel || defaultModel.settled,
     model: launch.settings.model || defaultModel.model,
+    retryHandoff: defaultModel.retryHandoff,
   };
 }
 
@@ -273,7 +295,7 @@ function useStagedLandingDefaultModel(input: {
   readonly harnessId: GuiHarnessId;
   readonly profileId: string | null;
   readonly enabled: boolean;
-}): { readonly settled: boolean; readonly model: string | null } {
+}): StagedLandingModelReadiness {
   const { client, harnessId, profileId, enabled } = input;
   const preferred = useGuiHarnessModelsQueryForClient(client, harnessId, null, {
     profileId,
@@ -297,11 +319,39 @@ function useStagedLandingDefaultModel(input: {
       subscribed: useHarnessDefault,
     },
   );
-  if (preferredModel !== null) return { settled: true, model: preferredModel };
-  if (!useHarnessDefault) return { settled: preferredSettled, model: null };
+  const { isError: preferredError, refetch: refetchPreferred } = preferred;
+  const { isError: harnessError, refetch: refetchHarness } = harnessModels;
+  const retryHandoff = useCallback((): Promise<void> | null => {
+    if (!enabled || preferredModel !== null) return null;
+    if (!preferredError && !harnessError) return null;
+    const reload = async (): Promise<void> => {
+      const answer = await refetchPreferred({ cancelRefetch: false }).catch(
+        () => null,
+      );
+      if (profileId !== null && !answer?.data?.models.length) {
+        await refetchHarness({ cancelRefetch: false });
+      }
+    };
+    return reload();
+  }, [
+    enabled,
+    harnessError,
+    preferredError,
+    preferredModel,
+    profileId,
+    refetchHarness,
+    refetchPreferred,
+  ]);
+  if (preferredModel !== null) {
+    return { settled: true, model: preferredModel, retryHandoff };
+  }
+  if (!useHarnessDefault) {
+    return { settled: preferredSettled, model: null, retryHandoff };
+  }
   return {
     settled: !harnessModels.isPending && !harnessModels.isFetching,
     model: harnessModels.data?.models.at(0)?.slug ?? null,
+    retryHandoff,
   };
 }
 
@@ -317,6 +367,7 @@ function useLandingStagedHandoffReadiness(input: {
   readonly chatLaunch: StagedChatLaunch | null;
   readonly model: string | null;
   readonly canSubmit: boolean;
+  readonly retryHandoff: () => Promise<void> | null;
 } {
   const { surfaceKey, ownerId, hostId, client, toolbarStore } = input;
   const chatLaunch = useStagedSandboxStore((state) => {
@@ -346,6 +397,7 @@ function useLandingStagedHandoffReadiness(input: {
   return {
     chatLaunch,
     model: chat.model,
+    retryHandoff: chat.retryHandoff,
     canSubmit:
       chatLaunch === null
         ? catalogSettled && input.canSubmit
@@ -838,6 +890,7 @@ export function LandingComposer(props: LandingComposerProps) {
       dismissHostNotice();
     },
   });
+  const stagedOwnerId = draftId ?? props.pendingCreateId;
   const stagedNow = readStagedSandbox(composerSurfaceKey);
   const stagedCatalogueNotice = stagedSandboxCheckingNotice(
     stagedNow,
@@ -860,7 +913,8 @@ export function LandingComposer(props: LandingComposerProps) {
   const canSubmit = landingComposerCanSubmit({
     isSubmitting,
     attachmentPending,
-    submitBlocked,
+    submitBlocked:
+      submitBlocked || capturedChatSendPending(stagedNow, stagedOwnerId),
     workspaceCanStart: workspaceCanStart && stagedCatalogueNotice === null,
     hasSubmittableContent,
   });
@@ -896,11 +950,11 @@ export function LandingComposer(props: LandingComposerProps) {
     (): StagedResubmit => stagedSubmitRef.current(),
     [],
   );
-  const stagedOwnerId = draftId ?? props.pendingCreateId;
   const {
     chatLaunch: stagedChatLaunch,
     model: stagedModel,
     canSubmit: canSubmitOnSandbox,
+    retryHandoff,
   } = useLandingStagedHandoffReadiness({
     surfaceKey: composerSurfaceKey,
     ownerId: stagedOwnerId,
@@ -942,6 +996,7 @@ export function LandingComposer(props: LandingComposerProps) {
     ownerId: stagedOwnerId,
     // Each draft is its own: a line action here never sends another's.
     claimsSend: false,
+    retryHandoff,
     chooseAnotherHostLabel,
   });
 
@@ -1127,6 +1182,8 @@ export function LandingComposer(props: LandingComposerProps) {
       const account = signedInUserId();
       const toolbar = toolbarStore.getState();
       const settings = stagedChatRunSettings(toolbar);
+      // A later automatic account update leaves this Send's account intact.
+      // Changes to the draft or the person's own pick supersede preparation.
       const settingsKey = JSON.stringify(pickedRunSettings(toolbar));
       const generation = captureComposerSubmitGeneration(
         () => runtimeStore.getState().contentRevision,
@@ -1227,12 +1284,17 @@ export function LandingComposer(props: LandingComposerProps) {
   /** Whether the submit went ahead. */
   const submitDraft = useCallback(
     (capturedToolbar: LandingSubmitToolbar | null) => {
-      if (capturedToolbar === null && !canSubmit) return false;
+      const staged = readStagedSandbox(composerSurfaceKey);
+      if (
+        capturedToolbar === null &&
+        (!canSubmit || capturedChatSendPending(staged, stagedOwnerId))
+      ) {
+        return false;
+      }
       // A staged sandbox takes the send: the task
       // opens at once and the message waits in it, behind the setup line,
       // until the agent the person picked is ready on the sandbox. It runs
       // on that agent and model, never one this host would swap in.
-      const staged = readStagedSandbox(composerSurfaceKey);
       if (staged !== null && staged.phase !== "handoff") {
         return capturedToolbar === null && submitStagedSandbox(staged);
       }
@@ -1299,6 +1361,7 @@ export function LandingComposer(props: LandingComposerProps) {
       raiseSendRefusal,
       sandboxAgentGate.notice,
       setComposerExpanded,
+      stagedOwnerId,
       submitStagedSandbox,
       teamSandboxHarnessBlockedFor,
       toolbarStore,
