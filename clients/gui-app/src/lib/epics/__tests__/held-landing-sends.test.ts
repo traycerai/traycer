@@ -1,7 +1,14 @@
 /// <reference types="node" />
 import "fake-indexeddb/auto";
 import { writeFileSync } from "node:fs";
-import { mkdir, readFile, rename, rmdir, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rmdir,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -856,6 +863,19 @@ describe("a landing Send on the desktop", () => {
     return original.directory;
   }
 
+  async function holdImportIndex(
+    directory: string,
+  ): Promise<() => Promise<void>> {
+    const index = join(directory, "import.json");
+    const savedIndex = (await readdir(directory)).includes("import.json");
+    if (savedIndex) await rename(index, `${index}.saved`);
+    await mkdir(index);
+    return async () => {
+      await rmdir(index);
+      if (savedIndex) await rename(`${index}.saved`, index);
+    };
+  }
+
   it("waits for the named host's endpoint even after its directory row is published", async () => {
     const host = new FakeHost();
     const main = await startMain(await stopWithOverdueSend(host));
@@ -998,6 +1018,92 @@ describe("a landing Send on the desktop", () => {
       expect(main.store.retiredState(DRAFT)).toBe("retired");
     },
   );
+
+  it("checks an overdue stamp revealed by the index after servicing fresh sends during the hold", async () => {
+    const host = new FakeHost();
+    const directory = await stopWithOverdueSend(host);
+    const restoreIndex = await holdImportIndex(directory);
+    const main = await startMain(directory);
+    const windowStartedAt = Date.now();
+    const window = await openWindow(main, {
+      id: "w1",
+      userId: ALICE,
+      host,
+      windowStartedAt,
+    });
+    expect(main.service.unreadIndexAllowsSends()).toBe(true);
+    expect(window.port.useLandingSendStamps.getState().view?.stamps).toEqual(
+      {},
+    );
+    window.drive();
+
+    const fresh = window.drafts.useLandingDraftStore
+      .getState()
+      .createDraft(null);
+    await writeDraft(window, fresh, "written during startup");
+    const sent = await pressSend(window, "fresh-epic", ALICE, fresh);
+    expect(sent.kind).toBe("send");
+    expect(stampShown(window, fresh)).toBe(true);
+    host.epics.add("fresh-epic");
+    await elapse(DEADLINE_MS + 1);
+    expect(host.asked).toEqual(["fresh-epic"]);
+    expect(stampShown(window, fresh)).toBe(false);
+
+    await restoreIndex();
+    await landed(main.service.flush());
+    await elapse(1);
+    expect(host.asked).toEqual(["fresh-epic", "epic-a"]);
+    expect(main.store.retiredState(DRAFT)).toBe("retired");
+    expect(main.draftIds("w1")).toEqual([]);
+  });
+
+  it("gives only hidden stamps a new lookup budget when the index recovers before mount", async () => {
+    const host = new FakeHost();
+    const directory = await stopWithOverdueSend(host);
+    const restoreIndex = await holdImportIndex(directory);
+    const main = await startMain(directory);
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const fresh = sender.drafts.useLandingDraftStore
+      .getState()
+      .createDraft(null);
+    await writeDraft(sender, fresh, "written during startup");
+    expect((await pressSend(sender, "fresh-epic", ALICE, fresh)).kind).toBe(
+      "send",
+    );
+    host.epics.add("fresh-epic");
+    await elapse(DEADLINE_MS + 1);
+
+    const windowStartedAt = Date.now();
+    const window = await openWindow(main, {
+      id: "w2",
+      userId: ALICE,
+      host,
+      windowStartedAt,
+    });
+    expect(stampShown(window, fresh)).toBe(true);
+    expect(stampShown(window, DRAFT)).toBe(false);
+    main.hold("w2");
+    main.openWindow("w3");
+    main.closeWindow("w3");
+    await elapse(11_000);
+    await restoreIndex();
+    await landed(main.service.flush());
+    window.port.readLandingSendStamps();
+    expect(stampShown(window, DRAFT)).toBe(true);
+    const delayedViews: string[] = [];
+    const stop = window.port.useLandingSendStamps.subscribe(({ view }) => {
+      if (view !== null) delayedViews.push(view.coverage);
+    });
+    main.deliver("w2");
+    stop();
+    expect(delayedViews).not.toContain("fresh-only");
+    window.drive();
+    await elapse(1);
+    expect(host.asked).toEqual(["epic-a"]);
+    expect(main.stamps()).toEqual({});
+    expect(main.store.retiredState(DRAFT)).toBe("retired");
+    expect(main.draftIds("w1")).toEqual([fresh]);
+  });
 
   it.each([
     { name: "sign-in late", authAt: 4_000, clientAt: 0 },
@@ -1335,6 +1441,7 @@ describe("a landing Send on the desktop", () => {
     relaunched.clock.advance(1_000);
     expect(heard).toEqual([
       {
+        coverage: "complete",
         stamps: {},
         clearedStamps: {},
         retiredDraftIds: [],
@@ -1619,7 +1726,12 @@ describe("a landing Send on the desktop", () => {
     },
   );
 
-  it.each(["with a mirror", "without a mirror", "client late"] as const)(
+  it.each([
+    "with a mirror",
+    "without a mirror",
+    "client late",
+    "index late",
+  ] as const)(
     "confirms three saved deliveries whose host rows are gone (%s)",
     async (routing) => {
       const ids = ["c64b05c8", "1db3501c", "790eab69"];
@@ -1638,6 +1750,8 @@ describe("a landing Send on the desktop", () => {
       await landed(main.close());
       mains.splice(mains.indexOf(main), 1);
 
+      const restoreIndex =
+        routing === "index late" ? await holdImportIndex(main.directory) : null;
       const relaunched = await startMain(main.directory);
       const hostClient =
         routing === "client late" ? heldHostClient() : undefined;
@@ -1662,6 +1776,13 @@ describe("a landing Send on the desktop", () => {
         expect(relaunched.view().deliveries).toHaveLength(ids.length);
         expect(host.deleteAttempts).toEqual([]);
         hostClient.open();
+      }
+      if (restoreIndex !== null) {
+        expect(relaunched.view().deliveries).toEqual([]);
+        await elapse(1_000);
+        expect(host.deleteAttempts).toEqual([]);
+        await restoreIndex();
+        await landed(relaunched.service.flush());
       }
       await vi.waitFor(() => expect(relaunched.view().deliveries).toEqual([]));
       expect(host.deleteAttempts).toEqual(ids);

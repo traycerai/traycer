@@ -418,7 +418,7 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
     const { bootstrapRead } = useLandingSendStamps.getState();
     if (
       deadline <= startedAt &&
-      typeof bootstrapRead === "object" &&
+      bootstrapRead.kind === "recovered" &&
       sameStamp(bootstrapRead.recoveredStamps[draftId] ?? null, stamp)
     ) {
       // Start the recovery budget when the driver can first act on this view.
@@ -431,7 +431,8 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   const reconcile = (): void => {
     if (driver.signal.aborted) return;
     const state = useLandingSendStamps.getState();
-    if (state.view !== null) followDeliveries(state.view);
+    // An acknowledgement covers every delivery up to the view's revision.
+    if (state.view?.coverage === "complete") followDeliveries(state.view);
     const stamps = { ...state.view?.clearedStamps, ...state.view?.stamps };
     for (const [draftId, entry] of waiting) {
       if (
