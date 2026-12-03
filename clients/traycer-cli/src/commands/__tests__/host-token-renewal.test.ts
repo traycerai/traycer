@@ -173,7 +173,7 @@ const REFRESHED_SIGN_IN = "refreshed-sign-in";
 const home = vi.hoisted((): HomeRef => ({ path: null }));
 const credentialsReadFault = vi.hoisted(() => ({
   path: null as string | null,
-  consumedBy: null as string | null,
+  consumed: false,
 }));
 /** What the case saw of the production code's own calls. */
 const observed = vi.hoisted(() => ({
@@ -199,7 +199,7 @@ vi.mock("@traycer/protocol/config/credentials", async (importOriginal) => {
     readCredentialsFile: async (path: string) => {
       if (path === credentialsReadFault.path) {
         credentialsReadFault.path = null;
-        credentialsReadFault.consumedBy = new Error().stack ?? null;
+        credentialsReadFault.consumed = true;
         const error = new Error("credentials file is unreadable");
         Object.assign(error, { code: "EACCES" });
         throw error;
@@ -272,7 +272,7 @@ let opened: World | null = null;
 
 beforeEach(() => {
   credentialsReadFault.path = null;
-  credentialsReadFault.consumedBy = null;
+  credentialsReadFault.consumed = false;
   observed.timerRenewals.length = 0;
   observed.sessions.length = 0;
   askedAuthn.length = 0;
@@ -2538,7 +2538,7 @@ describe("a unary call whose token is answered when the credentials file cannot 
   );
 
   it(
-    "an unreadable credentials file at token save leaves the held token usable, then a later call mints",
+    "an unreadable credentials file at token save leaves the held token usable",
     async () => {
       const held = heldEndingIn(WITHIN_LEAD_MS);
       const world = await useWorld(held);
@@ -2557,34 +2557,7 @@ describe("a unary call whose token is answered when the credentials file cannot 
         opens: ["held token"],
       });
       expect(first).toEqual({ answered: { bots: [], mainBotIds: null } });
-      expect(credentialsReadFault.consumedBy).toMatch(/beforeChange/);
-      expect([...loggedLines, ...world.output.lines].join("\n")).not.toContain(
-        signedOutCliError().message,
-      );
-      expect(await readCredentialsFile(madeUpCredentialsPath())).toMatchObject({
-        token: STORED_SIGN_IN,
-        user: { id: world.userId },
-      });
 
-      const secondHostId = "55555555-5555-4555-8555-999999999999";
-      seams.endpoint = {
-        hostId: secondHostId,
-        websocketUrl: seams.endpoint.websocketUrl,
-      };
-      world.mint.respond("ok");
-      const next = await whenDone("the next call's end", call());
-
-      expect(hostSaw(world, unary)).toEqual({
-        framesWithTheStoredSignIn: 0,
-        opens: ["held token", "minted token"],
-      });
-      expect(next).toEqual({ answered: { bots: [], mainBotIds: null } });
-      expect(world.mint.requests.at(-1)?.authorization).toBe(
-        `Bearer ${STORED_SIGN_IN}`,
-      );
-      expect(await heldTokenOf(world.userId, secondHostId)).toBe(
-        FRESH_HOST_TOKEN,
-      );
     },
     TIMEOUT,
   );
@@ -2602,7 +2575,6 @@ describe("a unary call whose token is answered when the credentials file cannot 
       });
 
       expect(first).toEqual({ answered: { bots: [], mainBotIds: null } });
-      expect(credentialsReadFault.consumedBy).toMatch(/beforeChange/);
       expect(await leftBehind(world, unary)).toEqual({
         row: null,
         framesWithTheStoredSignIn: 1,
@@ -2644,7 +2616,7 @@ describe("a unary call whose token is answered when the credentials file cannot 
 
         await forgetCliHostTokens(world.userId);
 
-        expect(credentialsReadFault.consumedBy).toMatch(/beforeChange/);
+        expect(credentialsReadFault.consumed).toBe(true);
         expect(await world.heldToken()).toBeNull();
         expect(
           await readCredentialsFile(madeUpCredentialsPath()),

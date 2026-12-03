@@ -29,7 +29,6 @@ import {
 import type { HostDoorObserver } from "../host-door-state";
 import type { RowConfirmationAttach } from "../row-confirmation";
 import {
-  hostTokenIssuedLater,
   isIssuedHostTokenEra,
   type HostTokenSource,
 } from "@traycer-clients/shared/auth/host-token-source";
@@ -311,13 +310,11 @@ export function createRemoteHostTransport<
       // A closed session's mints report nothing: its grant mint and its
       // fresh-mint recovery can answer after the last consumer has left.
       let sessionClosed = false;
-      // The host token this session presents in its person's era, in event
-      // order: the one it minted last, set when the mint returns and before
-      // its save is awaited, so the attach the pass was bought for opens with
-      // it whatever the save's outcome; the one the store announces for this
-      // host, unless the session's was issued later; and a usable one the
-      // store holds that was issued later, announced or not (another process
-      // can put one in this process's table with no change announced here).
+      // The host token this session most recently obtained or was told of,
+      // assigned in event order: the one a mint returns, before its save is
+      // awaited, so the attach the pass was bought for opens with it whatever
+      // the save's outcome; and the one a store announce for this host
+      // carries. Until either happens in the person's era, the store's.
       let latest: {
         readonly token: HostToken;
         readonly era: number;
@@ -327,16 +324,14 @@ export function createRemoteHostTransport<
         // announce of that clears the session's value.
         const era = options.hostTokens.era(options.userId);
         if (!isIssuedHostTokenEra(era)) return null;
-        const held = options.hostTokens.current(options.userId, options.hostId);
-        if (latest === null || latest.era !== era) return held?.token ?? null;
-        const now = Date.now();
-        if (
-          held !== null &&
-          isUsableHostToken(held, now) &&
-          hostTokenIssuedLater(held, latest.token)
-        )
-          latest = { token: held, era };
-        return isUsableHostToken(latest.token, now) ? latest.token.token : null;
+        if (latest === null || latest.era !== era)
+          return (
+            options.hostTokens.current(options.userId, options.hostId)?.token ??
+            null
+          );
+        return isUsableHostToken(latest.token, Date.now())
+          ? latest.token.token
+          : null;
       };
       const onState: HostTokenStateSink = (stateHostId, kind) => {
         if (!sessionClosed) options.onState(stateHostId, kind);
@@ -435,12 +430,10 @@ export function createRemoteHostTransport<
               stillAsked,
             )
             .catch(() => undefined);
-          // Pushed again unless a store announce for this host already was:
-          // the push at the mint may have carried a sign-in the session may
-          // no longer send, and the save can read in a later token another
-          // process saved, with no change announced here.
-          if (latest === own || hostToken() !== minted.hostToken.token)
-            created.notifyBearerRotated();
+          // A save that settles with no announce for this host is pushed
+          // here, as an announce is: the push at the mint may have carried a
+          // sign-in the session no longer sends.
+          if (latest === own) created.notifyBearerRotated();
           return { kind: "ok", grant: minted.grant };
         }
         if (minted.kind === "not-admitted" || minted.kind === "not-a-member")
@@ -508,12 +501,7 @@ export function createRemoteHostTransport<
             options.userId,
             options.hostId,
           );
-          if (
-            latest === null ||
-            held === null ||
-            !hostTokenIssuedLater(latest.token, held)
-          )
-            latest = held === null ? null : { token: held, era };
+          latest = held === null ? null : { token: held, era };
           created.notifyBearerRotated();
         }
       });

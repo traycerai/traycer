@@ -453,7 +453,7 @@ export function createHostTokenSource(deps: {
   readonly now: () => number;
   /**
    * Read in the step that writes a token: `false` drops it as an era move; a
-   * throw fails the write, as a busy lock does.
+   * throw fails the write.
    */
   readonly mayStore?: (userId: string) => boolean;
 }): IdentifyingHostTokenSource {
