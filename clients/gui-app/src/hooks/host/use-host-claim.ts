@@ -115,9 +115,12 @@ function claimedComputersOptions(
       const out = new AbortController();
       const abandon = (): void => out.abort();
       signal.addEventListener("abort", abandon, { once: true });
-      const stopWatching = subscribeSignInMoved(auth, () => {
-        if (auth.currentAuthEra().identity !== userId) abandon();
-      });
+      // Only a new sign-in or sign-out changes whose sign-in it is.
+      const stopWatching = auth
+        .getRequestContextProvider()
+        .onChange((_context, era) => {
+          if (era.identity !== userId) abandon();
+        });
       const read = auth.listClaimedComputers(environmentId, out.signal);
       const settled = (): void => {
         stopWatching();
