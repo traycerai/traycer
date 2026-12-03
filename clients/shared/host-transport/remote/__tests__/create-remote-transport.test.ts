@@ -1765,7 +1765,13 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       });
       const tokens: HostTokenSource = {
         ...baseTokens,
-        adopt: async (adoptingUserId, adoptingHostId, token, era, stillWanted) => {
+        adopt: async (
+          adoptingUserId,
+          adoptingHostId,
+          token,
+          era,
+          stillWanted,
+        ) => {
           if (token.token === laterToken.token && result === "refuses") {
             adoptStarted.resolve(undefined);
             await releaseAdopt.promise;
@@ -1920,8 +1926,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
             const next = new Map(change(current));
             if (
               mode === "silent" &&
-              next.get(userId)?.get(otherHostId)?.token ===
-                otherHostToken.token
+              next.get(userId)?.get(otherHostId)?.token === otherHostToken.token
             ) {
               const userTokens = new Map(next.get(userId) ?? []);
               userTokens.set(hostId, olderToken);
@@ -3045,8 +3050,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
           backing.update((current) => {
             const next = new Map(change(current));
             if (
-              next.get(userId)?.get(otherHostId)?.token ===
-              otherHostToken.token
+              next.get(userId)?.get(otherHostId)?.token === otherHostToken.token
             ) {
               const userTokens = new Map(next.get(userId) ?? []);
               userTokens.set(hostId, savedCopyToken);
@@ -3103,9 +3107,9 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
           ),
         ).resolves.toBe(true);
         expect(tokens.current(userId, hostId)).toEqual(savedCopyToken);
-        expect(
-          (await persistence.load()).get(userId)?.get(hostId),
-        ).toEqual(savedCopyToken);
+        expect((await persistence.load()).get(userId)?.get(hostId)).toEqual(
+          savedCopyToken,
+        );
 
         countWebCrypto();
         useUnissuedEra = true;
