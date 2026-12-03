@@ -6309,6 +6309,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       null,
       null,
     );
+    // Before its first open, a session waits for the records lane's verdict too.
+    fixture.candidate.state.onConnectionStatus(
+      "closed",
+      unauthorizedEpicClose(null),
+      null,
+      null,
+    );
     await waitFor(() => {
       expect(
         fixture.controller.readTabSnapshot(epicId, fixture.tabId).presentation
