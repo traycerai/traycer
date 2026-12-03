@@ -62,6 +62,11 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
+import {
+  isMainToWorkerFrame,
+  type BridgeCallResult,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type { BridgeMessageEventLike } from "@traycer-clients/shared/replica-runtime/worker/bridge-transports";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { OpenEpicSessionRegistry } from "@/stores/epics/open-epic/session-registry";
 
@@ -253,6 +258,57 @@ interface HoldSpy {
   readonly workers: InProcessEpicRuntimeWorker[];
 }
 
+/** How the read of the first session's confirmed state answers: as it does, with a rejection, or empty. */
+export type FirstSessionRead = "works" | "rejects" | "empty";
+
+/**
+ * The first session's worker, with the call that reads what it carried
+ * (`body/read-carry`) answered as `read()` says, and every other call passed
+ * on untouched.
+ */
+function breakingReads(
+  inner: RuntimeWorkerLike,
+  read: () => FirstSessionRead,
+): RuntimeWorkerLike {
+  const listeners = new Set<(event: BridgeMessageEventLike) => void>();
+  return {
+    postMessage(message, transfer) {
+      if (
+        isMainToWorkerFrame(message) &&
+        message.frame === "call" &&
+        message.call.kind === "body/read-carry" &&
+        read() !== "works"
+      ) {
+        const result: BridgeCallResult<unknown> =
+          read() === "rejects"
+            ? {
+                outcome: "error",
+                name: "Error",
+                message: "the first session could not be read",
+              }
+            : { outcome: "ok", value: { bodies: [], complete: true } };
+        const { callId } = message;
+        queueMicrotask(() => {
+          for (const listener of listeners)
+            listener({ data: { frame: "result", callId, result } });
+        });
+        return;
+      }
+      inner.postMessage(message, transfer);
+    },
+    addEventListener(type, listener) {
+      listeners.add(listener);
+      inner.addEventListener(type, listener);
+    },
+    removeEventListener(type, listener) {
+      listeners.delete(listener);
+      inner.removeEventListener(type, listener);
+    },
+    terminate: () => inner.terminate(),
+    onWorkerFault: (listener) => inner.onWorkerFault(listener),
+  };
+}
+
 type FrameSender = (
   frame: Record<string, unknown>,
   bytes: Uint8Array | null,
@@ -331,6 +387,7 @@ function scriptedStreams(
 function installHoldSpy(
   hostOfNextSession: () => string,
   minorOfHost: (hostId: string) => number,
+  firstSessionRead: { current: FirstSessionRead },
 ): HoldSpy {
   const spy: HoldSpy = { sessions: [], workers: [] };
   __setEpicRuntimeWorkerFactoryForTests(() => {
@@ -460,7 +517,10 @@ function installHoldSpy(
     };
     const worker = createInProcessEpicRuntimeWorker(factories);
     spy.workers.push(worker);
-    return worker.createWorker();
+    const created = worker.createWorker();
+    return spy.workers.length === 1
+      ? breakingReads(created, () => firstSessionRead.current)
+      : created;
   });
   return spy;
 }
@@ -613,6 +673,8 @@ export interface HoldRig {
   dropLane: (host: HoldHost) => void;
   /** The same lane reports itself open again, with no new session. */
   reopenLane: (host: HoldHost) => void;
+  /** The read of what the first session confirmed answers as `mode` says, from now on. */
+  readFirstSession: (mode: FirstSessionRead) => void;
   /** How many servers the window has opened a task on. */
   sessionCount: () => number;
   /** The server says the document is unavailable for the moment, not for good. */
@@ -703,7 +765,8 @@ export async function openHoldRig(options: {
   );
   const minorOfHost = (hostId: string) => minors.get(hostId) ?? CURRENT_MINOR;
   installHoldTransports(minorOfHost);
-  const spy = installHoldSpy(() => hostOf.next, minorOfHost);
+  const firstSessionRead: { current: FirstSessionRead } = { current: "works" };
+  const spy = installHoldSpy(() => hostOf.next, minorOfHost, firstSessionRead);
   setTestEffectiveHost(firstHostId, true);
   openTestEpicTab(`tab-${name}`, epicId, "Hold task");
   getEpicSessionController().attachSurface(epicId, `tab-${name}`);
@@ -974,6 +1037,9 @@ export async function openHoldRig(options: {
     dropLane: (host) => act(() => host.lane.setStatus("reconnecting")),
     serve,
     reopenLane: (host) => act(() => host.lane.setStatus("open")),
+    readFirstSession: (mode) => {
+      firstSessionRead.current = mode;
+    },
     sessionCount: () => spy.sessions.length,
     unavailable: async (host) => {
       await act(async () => {
