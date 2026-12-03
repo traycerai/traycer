@@ -651,13 +651,27 @@ describe("useScreencastSession input the browser abandons", () => {
     );
   }
 
+  /** Releases of keys held since before the dropped one, which say nothing of it. */
+  function releaseOthers(input: HTMLElement, code: string): void {
+    fireEvent.keyUp(input, { code: "ShiftLeft", key: "Shift" });
+    fireEvent.keyUp(input, { code, key: "b" });
+  }
+
   it.each([
     [
       "it has sent its text",
       "KeyA",
       (input: HTMLElement) => {
-        // Another key's release says nothing of this one.
-        fireEvent.keyUp(input, { code: "ShiftLeft", key: "Shift" });
+        releaseOthers(input, "KeyB");
+        commitA(input);
+      },
+      ["absent", null],
+    ],
+    [
+      "it has sent its text, with no code",
+      "",
+      (input: HTMLElement) => {
+        releaseOthers(input, "");
         commitA(input);
       },
       ["absent", null],
