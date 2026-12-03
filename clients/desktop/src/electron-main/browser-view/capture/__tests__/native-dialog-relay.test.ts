@@ -84,7 +84,7 @@ interface DialogHarness {
     answer: (answer: DialogAnswer) => void;
     reject: (cause: unknown) => void;
   }>;
-  readonly remoteHeld: boolean[];
+  readonly inputHeld: boolean[];
   readonly builtin: Listener;
   readonly builtinCalls: BuiltinDialogCall[];
   readonly electronCancel: Listener;
@@ -146,9 +146,9 @@ function setup(listenerCount: number): DialogHarness {
     answer: (answer: DialogAnswer) => void;
     reject: (cause: unknown) => void;
   }> = [];
-  const remoteHeld: boolean[] = [];
+  const inputHeld: boolean[] = [];
   const port: NativeDialogRelayPort = {
-    remoteHeldChanged: (held) => remoteHeld.push(held),
+    inputHeldChanged: (held) => inputHeld.push(held),
     opened: (dialog) => opened.push(dialog),
     closed: (dialogId, accepted, owner) =>
       closed.push({ dialogId, accepted, owner }),
@@ -177,7 +177,7 @@ function setup(listenerCount: number): DialogHarness {
     opened,
     closed,
     presentations,
-    remoteHeld,
+    inputHeld,
     builtin,
     builtinCalls,
     electronCancel,
@@ -499,16 +499,32 @@ describe("NativeDialogRelay", () => {
 
     h.relay.setOwner(dialogId, "remote");
     expect(card?.signal.aborted).toBe(true);
-    expect(h.remoteHeld).toEqual([true]);
+    expect(h.inputHeld).toEqual([true]);
 
     h.relay.setOwner(dialogId, "desktop");
     expect(h.presentations).toHaveLength(2);
-    expect(h.remoteHeld).toEqual([true, false]);
+    expect(h.inputHeld).toEqual([true]);
     h.relay.setOwner(dialogId, "remote");
     h.relay.answer(dialogId, true, "Grace");
 
+    expect(h.inputHeld).toEqual([true, false]);
     expect(answers).toEqual([[true, "Grace"]]);
     expect(h.closed).toEqual([{ dialogId, accepted: true, owner: "host" }]);
+  });
+
+  it("releases the keyboard hold after the desktop answers the prompt it took over", async () => {
+    const h = setup(1);
+    h.relay.engage();
+    const answers = emitDialog(h, "prompt", "Name?", PROMPT);
+    const dialogId = h.opened[0]?.dialogId ?? "";
+
+    h.relay.setOwner(dialogId, "remote");
+    h.relay.setOwner(dialogId, "desktop");
+    h.presentations[0]?.answer({ accepted: true, userInput: "Grace" });
+
+    await vi.waitFor(() => expect(answers).toEqual([[true, "Grace"]]));
+    expect(h.inputHeld).toEqual([true, false]);
+    expect(h.presentations[0]?.signal.aborted).toBe(true);
   });
 
   it("keeps a prompt on the desktop when an owner verdict comes after the capture ended", () => {
@@ -522,7 +538,7 @@ describe("NativeDialogRelay", () => {
     h.relay.setOwner(dialogId, "remote");
 
     expect(h.presentations[0]?.signal.aborted).toBe(false);
-    expect(h.remoteHeld).toEqual([]);
+    expect(h.inputHeld).toEqual([]);
   });
 
   it.each(["alert", "confirm"])(
@@ -537,11 +553,11 @@ describe("NativeDialogRelay", () => {
 
       h.relay.setOwner(dialogId, "remote");
       expect(box?.signal.aborted).toBe(true);
-      expect(h.remoteHeld).toEqual([true]);
+      expect(h.inputHeld).toEqual([true]);
 
       h.relay.setOwner(dialogId, "desktop");
       expect(h.presentations).toHaveLength(2);
-      expect(h.remoteHeld).toEqual([true, false]);
+      expect(h.inputHeld).toEqual([true, false]);
       h.presentations[1]?.resolve(true);
       await h.presentations[1]?.promise;
       expect(answers).toEqual([[true, ""]]);
@@ -556,7 +572,7 @@ describe("NativeDialogRelay", () => {
     const { answers } = await remoteTakesFallback(h);
 
     expect(h.builtinCalls[0]?.aborted).toBe(true);
-    expect(h.remoteHeld).toEqual([true]);
+    expect(h.inputHeld).toEqual([true]);
     expect(answers).toEqual([]);
     expect(h.closed).toEqual([]);
     h.builtinCalls[0]?.resolve();
@@ -564,7 +580,7 @@ describe("NativeDialogRelay", () => {
 
     h.relay.disengage();
 
-    expect(h.remoteHeld).toEqual([true, false]);
+    expect(h.inputHeld).toEqual([true, false]);
     expect(h.presentations).toHaveLength(2);
     h.presentations[1]?.resolve(true);
     await h.presentations[1]?.promise;
@@ -607,7 +623,7 @@ describe("NativeDialogRelay", () => {
     await vi.advanceTimersByTimeAsync(DIALOG_PRESENT_RETRY_MS);
 
     expect(h.presentations).toHaveLength(1);
-    expect(h.remoteHeld).toEqual([true]);
+    expect(h.inputHeld).toEqual([true]);
     h.relay.setOwner(dialogId, "desktop");
     await rejectDesktopPresentation(h, 1);
     expect(h.builtinCalls).toHaveLength(2);
@@ -1107,13 +1123,13 @@ describe("NativeDialogRelay", () => {
     h.relay.engage();
     emitDialog(h, "confirm", "Held?", undefined);
     const dialogId = h.opened[0]?.dialogId ?? "";
-    expect(h.remoteHeld).toEqual([]);
+    expect(h.inputHeld).toEqual([]);
 
     h.relay.setOwner(dialogId, "remote");
-    expect(h.remoteHeld).toEqual([true]);
+    expect(h.inputHeld).toEqual([true]);
 
     run(h, dialogId);
-    expect(h.remoteHeld).toEqual([true, false]);
+    expect(h.inputHeld).toEqual([true, false]);
   });
 
   it("reports a remote hold until the last of several dialogs leaves the remote owner", () => {
@@ -1129,10 +1145,10 @@ describe("NativeDialogRelay", () => {
     h.relay.setOwner(third, "desktop");
     h.relay.answer(first, true, null);
     h.presentations[0]?.resolve(true);
-    expect(h.remoteHeld).toEqual([true]);
+    expect(h.inputHeld).toEqual([true]);
 
     h.relay.setOwner(second, "desktop");
-    expect(h.remoteHeld).toEqual([true, false]);
+    expect(h.inputHeld).toEqual([true, false]);
   });
 
   it("reports nothing held remotely for a dialog the desktop owns from the start", () => {
@@ -1143,7 +1159,7 @@ describe("NativeDialogRelay", () => {
     h.relay.setOwner(h.opened[0]?.dialogId ?? "", "desktop");
     h.presentations[0]?.resolve(true);
 
-    expect(h.remoteHeld).toEqual([]);
+    expect(h.inputHeld).toEqual([]);
   });
 
   it("moves pending dialogs to desktop presentation when disengaged", () => {
@@ -1280,7 +1296,7 @@ describe("NativeDialogRelay", () => {
     expect(answers).toEqual([[false, ""]]);
     expect(h.closed).toEqual([{ dialogId, accepted: false, owner: "page" }]);
     expect(h.presentations.every(({ signal }) => signal.aborted)).toBe(true);
-    expect(h.remoteHeld.at(-1) ?? false).toBe(false);
+    expect(h.inputHeld.at(-1) ?? false).toBe(false);
   });
 
   it("closes Electron's box for a dialog dismissed by a navigation", async () => {

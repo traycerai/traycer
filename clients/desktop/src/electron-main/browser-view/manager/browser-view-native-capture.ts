@@ -61,10 +61,10 @@ export interface BrowserViewNativeCaptureOptions {
     signal: AbortSignal,
   ) => Promise<DialogAnswer>;
   /**
-   * A remote device holds one of the guest's dialogs, or none is held any
-   * more. While one is, Chromium drops every key and scroll at the guest.
+   * A remote dialog or its desktop prompt card keeps input in the app.
+   * Chromium drops keys and scrolls at the guest while the dialog is open.
    */
-  readonly remoteDialogHeldChanged: (
+  readonly dialogInputHeldChanged: (
     entry: BrowserViewEntry,
     held: boolean,
   ) => void;
@@ -377,8 +377,8 @@ export class BrowserViewNativeCapture {
         },
         present: (dialog, signal) =>
           this.options.presentDialog(entry, dialog, signal),
-        remoteHeldChanged: (held) => {
-          this.options.remoteDialogHeldChanged(entry, held);
+        inputHeldChanged: (held) => {
+          this.options.dialogInputHeldChanged(entry, held);
         },
       },
       () => entry.currentUrl,

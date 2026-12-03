@@ -375,7 +375,7 @@ export class BrowserViewManager {
       debugSessions: this.debugSessions,
       drawing: this.guestDrawing,
       drawSignal: options.nativeCaptureDrawSignal,
-      remoteDialogHeldChanged: (entry, held) => {
+      dialogInputHeldChanged: (entry, held) => {
         this.send(
           entry.identity.lifecycleWindowId,
           RunnerHostEvent.browserViewGuestInputHeld,

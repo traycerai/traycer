@@ -98,8 +98,8 @@ export interface NativeDialogRelayPort {
     dialog: RelayedDialog,
     signal: AbortSignal,
   ) => Promise<DialogAnswer>;
-  /** A remote owner holds a dialog, or no longer holds any. */
-  readonly remoteHeldChanged: (held: boolean) => void;
+  /** The dialog keeps guest input in the app, including a prompt handed to the desktop. */
+  readonly inputHeldChanged: (held: boolean) => void;
 }
 
 /**
@@ -118,10 +118,18 @@ export const DIALOG_PRESENT_RETRY_MS = 1_000;
 export const DIALOG_PRESENT_RETRY_MAX_MS = 30_000;
 
 /**
+ * `desktop-held-prompt`: the desktop card takes the keyboard from the
+ * remote dialog's catcher. Keep input there until the card is answered.
+ *
  * `unpresented`: the desktop owns it, but no box is up - no presentation
  * could be shown yet. It stays open and presentable.
  */
-type DialogStage = "awaiting-owner" | "remote" | "desktop" | "unpresented";
+type DialogStage =
+  | "awaiting-owner"
+  | "remote"
+  | "desktop"
+  | "desktop-held-prompt"
+  | "unpresented";
 
 interface HeldDialog {
   readonly dialog: RelayedDialog;
@@ -209,7 +217,7 @@ export class NativeDialogRelay {
   private abandonFence: ListenerTable = [];
   /** The guest's one Electron box slot (see `presentWithElectron`). */
   private electronBox: ElectronBox | null = null;
-  private remoteHeld = false;
+  private inputHeld = false;
   /** This relay is closing Electron's box itself, not the page cancelling. */
   private closingElectronBox = false;
   /** Every open dialog is being dismissed: none waits to be shown. */
@@ -340,7 +348,7 @@ export class NativeDialogRelay {
     held.presentation?.abort();
     held.presentation = null;
     held.stage = "remote";
-    this.syncRemoteHeld();
+    this.syncInputHold();
     if (this.showsElectronBox(held)) this.closeElectronBoxes();
   }
 
@@ -591,12 +599,20 @@ export class NativeDialogRelay {
   }
 
   private presentOnDesktop(held: HeldDialog): void {
-    if (held.stage === "desktop" || !this.held.has(held.dialog.dialogId)) {
+    if (
+      held.stage === "desktop" ||
+      held.stage === "desktop-held-prompt" ||
+      !this.held.has(held.dialog.dialogId)
+    ) {
       return;
     }
     this.clearTimer(held);
-    held.stage = "desktop";
-    this.syncRemoteHeld();
+    // Focusing the guest as the card opens can complete after the card takes focus.
+    held.stage =
+      held.stage === "remote" && held.dialog.type === "prompt"
+        ? "desktop-held-prompt"
+        : "desktop";
+    this.syncInputHold();
     const presentation = new AbortController();
     held.presentation = presentation;
     void this.port
@@ -636,6 +652,7 @@ export class NativeDialogRelay {
     if (this.held.get(held.dialog.dialogId) !== held) return;
     held.presentation = null;
     held.stage = "unpresented";
+    this.syncInputHold();
     const { builtin } = this;
     if (
       builtin === null ||
@@ -714,7 +731,7 @@ export class NativeDialogRelay {
     held.presentation = null;
     if (!this.source.isDestroyed()) held.answer(accepted, userInput);
     this.port.closed(held.dialog.dialogId, accepted, answeredBy);
-    this.syncRemoteHeld();
+    this.syncInputHold();
     // Only Electron's boxes answer to the `-cancel-dialogs` a remote answer
     // emits after this, and a waiter reaches Electron's box only once its own
     // fails, later, so waking the waiters here cannot put one in its way.
@@ -763,16 +780,16 @@ export class NativeDialogRelay {
       held.presentation = null;
       this.port.closed(held.dialog.dialogId, false, "page");
     }
-    this.syncRemoteHeld();
+    this.syncInputHold();
   }
 
-  private syncRemoteHeld(): void {
+  private syncInputHold(): void {
     const held = Array.from(this.held.values()).some(
-      ({ stage }) => stage === "remote",
+      ({ stage }) => stage === "remote" || stage === "desktop-held-prompt",
     );
-    if (held === this.remoteHeld) return;
-    this.remoteHeld = held;
-    this.port.remoteHeldChanged(held);
+    if (held === this.inputHeld) return;
+    this.inputHeld = held;
+    this.port.inputHeldChanged(held);
   }
 
   private clearTimer(held: HeldDialog): void {

@@ -113,9 +113,8 @@ export interface BrowserViewPagePromptAnswer {
 }
 
 /**
- * Whether this guest gets no keys or scrolls because a remote device holds
- * its page's dialog. While it does, the renderer takes the person's input
- * there itself.
+ * Whether the renderer takes the guest's keys and scrolls while a remote
+ * dialog or the desktop prompt card that took it over blocks the page.
  */
 export interface BrowserViewGuestInputHeld {
   readonly registrationId: string;
