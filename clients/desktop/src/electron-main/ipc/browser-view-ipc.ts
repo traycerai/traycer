@@ -838,6 +838,7 @@ export function registerBrowserViewIpc(
     openTransport: openBrowserTransport,
     userId: () => jarPlanePrincipal()?.userId ?? null,
     localHostId: () => bridge.options.host.getSnapshot()?.hostId ?? null,
+    localHostProcess: () => bridge.options.host.getSnapshot(),
     subscribeLocalHostChange: (listener) => {
       bridge.options.host.on("change", listener);
       return () => {
