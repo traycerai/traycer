@@ -1,11 +1,9 @@
 import { use, useCallback, useSyncExternalStore } from "react";
 import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
 import {
-  cloudEpicTasksQueryKeyMatchesScope,
-  currentTasksPinTailQueryKeyMatchesScope,
-  epicPinReadingQueryKeyMatchesScope,
   cloudTaskCachesIncludeTeamTask,
   readEpicOwningTeamIdFromCloudTaskCaches,
+  subscribeToCloudTaskListCaches,
   type CloudEpicTasksCacheScope,
 } from "@/lib/cloud-epic-tasks-query/cache";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -49,27 +47,11 @@ function useCloudTaskCacheRead<T extends string | boolean | null>(
   const subscribe = useCallback(
     (callback: () => void) => {
       if (queryClient === null || userId === null) return () => undefined;
-      const scope = { hostId: null, userId };
-      // Only the task lists this reads: every other query's events would
-      // otherwise re-scan them for nothing.
-      const cache = queryClient.getQueryCache();
-      return cache.subscribe((event) => {
-        // A removed query is no longer in the cache to look up, so any
-        // removal re-reads: removals are rare, and one may be a task list.
-        if (event.type === "removed") {
-          callback();
-          return;
-        }
-        // Looked up by hash for a typed key: the event's own query is `any`.
-        const key = cache.get(event.query.queryHash)?.queryKey ?? [];
-        if (
-          cloudEpicTasksQueryKeyMatchesScope(key, scope) ||
-          epicPinReadingQueryKeyMatchesScope(key, scope) ||
-          currentTasksPinTailQueryKeyMatchesScope(key, scope)
-        ) {
-          callback();
-        }
-      });
+      return subscribeToCloudTaskListCaches(
+        queryClient,
+        { hostId: null, userId },
+        callback,
+      );
     },
     [queryClient, userId],
   );
