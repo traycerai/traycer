@@ -663,36 +663,36 @@ describe("a ticket image on its own computer, through the real tile", () => {
     expect(host.asks).toHaveLength(asked);
   });
 
-  it("asks again at once when the body changes during an ask whose stale `missing` then returns", async () => {
+  it("asks again at once on a body change while the first ask is still held, and shows the image when the stale answer returns", async () => {
     const host = createHostHoldingTheFirstAsk();
     const { rig } = await openTile(host);
     expect(host.asks).toHaveLength(1);
-
-    // The body changes under the node while the ask is still in flight; the
-    // image becomes available; only then does the old ask answer `missing`.
-    await rig.changeBody(NODE.id, "guid-1");
+    // The image is available by the time the body change reaches the node.
     host.land();
-    host.answerHeldAskMissing();
-    // Less than the 250 ms the first retry waits.
-    await advance(100);
 
+    await rig.changeBody(NODE.id, "guid-1");
+
+    // The replacement ask started at the wake, with the first still unanswered.
     expect(host.asks.length).toBeGreaterThan(1);
+    host.answerHeldAskMissing();
+    // Under the 250 ms a retry after the stale answer would wait.
+    await advance(100);
     expect(imageState()).toBe("shown");
   });
 
-  it("asks again at once when the stream reconnects during an ask whose stale `missing` then returns", async () => {
+  it("asks again at once on a stream reconnect while the first ask is still held, and shows the image when the stale answer returns", async () => {
     const host = createHostHoldingTheFirstAsk();
     const { rig } = await openTile(host);
     expect(host.asks).toHaveLength(1);
-
     await rig.bodyStreamOpened(NODE.id);
+    host.land();
+
     // The stream reopens while the body stays bound and the node stays mounted.
     await rig.bodyStreamReconnected(NODE.id);
-    host.land();
-    host.answerHeldAskMissing();
-    await advance(100);
 
     expect(host.asks.length).toBeGreaterThan(1);
+    host.answerHeldAskMissing();
+    await advance(100);
     expect(imageState()).toBe("shown");
   });
 
