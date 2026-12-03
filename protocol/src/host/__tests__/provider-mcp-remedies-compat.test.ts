@@ -16,7 +16,7 @@ import {
   nativeMutationSchema,
 } from "@traycer/protocol/host/provider-native-schemas";
 import {
-  providersNativeMutateRequestSchema,
+  providersNativeMutateRequestSchemaV13,
   providersNativeMutateRequestSchemaV10Preimage,
   providersNativeMutateRequestSchemaV11,
 } from "@traycer/protocol/host/provider-schemas";
@@ -247,7 +247,7 @@ describe("applyRemedy action and capability", () => {
       }).success,
     ).toBe(true);
     expect(
-      providersNativeMutateRequestSchema.safeParse({
+      providersNativeMutateRequestSchemaV13.safeParse({
         providerId: "kimi",
         mutation: applyRemedy,
         executableWriteGrant: null,

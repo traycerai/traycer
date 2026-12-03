@@ -4,6 +4,12 @@ import {
   type EnvironmentChangedBy,
 } from "@traycer/protocol/framework/environment-stale-write";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import {
+  environmentOsSchema,
+  type EnvironmentOs,
+} from "@traycer/protocol/host/environment/environment-os";
+import { withSettingsSaveProposalId } from "@traycer/protocol/host/environment/settings-save-proposal-id";
+import { withSettingsShownCopy } from "@traycer/protocol/host/environment/settings-shown-copy";
 import { providerIdSchema } from "@traycer/protocol/host/provider-ids";
 import { releasedExecutableWriteGrantSchema } from "@traycer/protocol/host/released-executable-write-grant";
 import {
@@ -27,11 +33,7 @@ import {
 
 // ── Shared ──────────────────────────────────────────────────────────────────
 
-/** The OS axis of an item (`EnvironmentItem.os`). */
-export const environmentOsSchema = lazySchema(() =>
-  z.enum(["any", "linux", "macos", "windows"]),
-);
-export type EnvironmentOs = z.infer<typeof environmentOsSchema>;
+export { environmentOsSchema, type EnvironmentOs };
 
 /** An item's kind. Open: kinds may grow. */
 export const ENVIRONMENT_ITEM_KINDS = [
@@ -800,8 +802,15 @@ export type EnvironmentAgentDefinitionsListRequest = z.infer<
   typeof environmentAgentDefinitionsListRequestSchema
 >;
 
-export const environmentAgentDefinitionsListResponseSchema = lazySchema(() =>
+export const environmentAgentDefinitionsListResponseSchemaV10 = lazySchema(() =>
   z.object({ definitions: z.array(agentDefinitionSchema) }),
+);
+export type EnvironmentAgentDefinitionsListResponseV10 = z.infer<
+  typeof environmentAgentDefinitionsListResponseSchemaV10
+>;
+
+export const environmentAgentDefinitionsListResponseSchema = lazySchema(() =>
+  withSettingsShownCopy(environmentAgentDefinitionsListResponseSchemaV10),
 );
 export type EnvironmentAgentDefinitionsListResponse = z.infer<
   typeof environmentAgentDefinitionsListResponseSchema
@@ -812,7 +821,7 @@ export type EnvironmentAgentDefinitionsListResponse = z.infer<
  * `expectedRevision` (`null` for a new name). As released, with the inert
  * grant field.
  */
-export const environmentAgentDefinitionsPutRequestSchema = lazySchema(() =>
+export const environmentAgentDefinitionsPutRequestSchemaV11 = lazySchema(() =>
   z.object({
     name: z.string().min(1),
     text: z.string(),
@@ -820,15 +829,30 @@ export const environmentAgentDefinitionsPutRequestSchema = lazySchema(() =>
     executableWriteGrant: releasedExecutableWriteGrantSchema,
   }),
 );
+export type EnvironmentAgentDefinitionsPutRequestV11 = z.infer<
+  typeof environmentAgentDefinitionsPutRequestSchemaV11
+>;
+
+export const environmentAgentDefinitionsPutRequestSchema = lazySchema(() =>
+  withSettingsSaveProposalId(environmentAgentDefinitionsPutRequestSchemaV11),
+);
 export type EnvironmentAgentDefinitionsPutRequest = z.infer<
   typeof environmentAgentDefinitionsPutRequestSchema
 >;
 
+export const environmentAgentDefinitionsDeleteRequestSchemaV11 = lazySchema(
+  () =>
+    z.object({
+      name: z.string().min(1),
+      expectedRevision: z.number().int(),
+    }),
+);
+export type EnvironmentAgentDefinitionsDeleteRequestV11 = z.infer<
+  typeof environmentAgentDefinitionsDeleteRequestSchemaV11
+>;
+
 export const environmentAgentDefinitionsDeleteRequestSchema = lazySchema(() =>
-  z.object({
-    name: z.string().min(1),
-    expectedRevision: z.number().int(),
-  }),
+  withSettingsSaveProposalId(environmentAgentDefinitionsDeleteRequestSchemaV11),
 );
 export type EnvironmentAgentDefinitionsDeleteRequest = z.infer<
   typeof environmentAgentDefinitionsDeleteRequestSchema
@@ -851,21 +875,35 @@ export type EnvironmentSetupGetRequest = z.infer<
   typeof environmentSetupGetRequestSchema
 >;
 
-export const environmentSetupGetResponseSchema = lazySchema(() =>
+export const environmentSetupGetResponseSchemaV10 = lazySchema(() =>
   z.object({ scripts: z.array(setupScriptSchema) }),
+);
+export type EnvironmentSetupGetResponseV10 = z.infer<
+  typeof environmentSetupGetResponseSchemaV10
+>;
+
+export const environmentSetupGetResponseSchema = lazySchema(() =>
+  withSettingsShownCopy(environmentSetupGetResponseSchemaV10),
 );
 export type EnvironmentSetupGetResponse = z.infer<
   typeof environmentSetupGetResponseSchema
 >;
 
 /** `environment.setup.put@1.0`: one OS's script. As released, with the inert grant field. */
-export const environmentSetupPutRequestSchema = lazySchema(() =>
+export const environmentSetupPutRequestSchemaV11 = lazySchema(() =>
   z.object({
     os: environmentOsSchema,
     text: z.string(),
     expectedRevision: z.number().int().nullable(),
     executableWriteGrant: releasedExecutableWriteGrantSchema,
   }),
+);
+export type EnvironmentSetupPutRequestV11 = z.infer<
+  typeof environmentSetupPutRequestSchemaV11
+>;
+
+export const environmentSetupPutRequestSchema = lazySchema(() =>
+  withSettingsSaveProposalId(environmentSetupPutRequestSchemaV11),
 );
 export type EnvironmentSetupPutRequest = z.infer<
   typeof environmentSetupPutRequestSchema

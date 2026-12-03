@@ -720,7 +720,7 @@ export const fallbackPolicySourceSchema = lazySchema(() =>
 );
 export type FallbackPolicySource = z.infer<typeof fallbackPolicySourceSchema>;
 
-export const providersFallbackPolicyGetResponseSchema = lazySchema(() =>
+export const providersFallbackPolicyGetResponseSchemaV21 = lazySchema(() =>
   z.object({
     policy: fallbackPolicySchema,
     // Settings can render and offer an explicit repair when stored data is bad.
@@ -734,14 +734,28 @@ export const providersFallbackPolicyGetResponseSchema = lazySchema(() =>
     source: fallbackPolicySourceSchema,
   }),
 );
+export type ProvidersFallbackPolicyGetResponseV21 = z.infer<
+  typeof providersFallbackPolicyGetResponseSchemaV21
+>;
+
+export const providersFallbackPolicyGetResponseSchema = lazySchema(() =>
+  withSettingsShownCopy(providersFallbackPolicyGetResponseSchemaV21),
+);
 export type ProvidersFallbackPolicyGetResponse = z.infer<
   typeof providersFallbackPolicyGetResponseSchema
 >;
 
-export const providersFallbackPolicySetRequestSchema = lazySchema(() =>
+export const providersFallbackPolicySetRequestSchemaV20 = lazySchema(() =>
   z.object({
     policy: fallbackPolicySchema,
   }),
+);
+export type ProvidersFallbackPolicySetRequestV20 = z.infer<
+  typeof providersFallbackPolicySetRequestSchemaV20
+>;
+
+export const providersFallbackPolicySetRequestSchema = lazySchema(() =>
+  withSettingsSaveProposalId(providersFallbackPolicySetRequestSchemaV20),
 );
 export type ProvidersFallbackPolicySetRequest = z.infer<
   typeof providersFallbackPolicySetRequestSchema
@@ -968,7 +982,7 @@ export const providersFallbackPolicyGetV10 = defineRpcContract({
 export const providersFallbackPolicySetV10 = defineRpcContract({
   method: "providers.fallbackPolicy.set",
   schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: providersFallbackPolicySetRequestSchema,
+  requestSchema: providersFallbackPolicySetRequestSchemaV20,
   responseSchema: providersFallbackPolicySetResponseSchemaV10,
 });
 
@@ -1001,7 +1015,7 @@ export const providersFallbackPolicyGetUpgradeV10ToV11 = defineUpgradePath<
 export const providersFallbackPolicySetV11 = defineRpcContract({
   method: "providers.fallbackPolicy.set",
   schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: providersFallbackPolicySetRequestSchema,
+  requestSchema: providersFallbackPolicySetRequestSchemaV20,
   responseSchema: providersFallbackPolicySetResponseSchemaV10,
 });
 
@@ -1043,7 +1057,7 @@ export const providersFallbackPolicyGetV21 = defineRpcContract({
   method: "providers.fallbackPolicy.get",
   schemaVersion: { major: 2, minor: 1 } as const,
   requestSchema: providersFallbackPolicyGetRequestSchema,
-  responseSchema: providersFallbackPolicyGetResponseSchema,
+  responseSchema: providersFallbackPolicyGetResponseSchemaV21,
 });
 
 export const providersFallbackPolicyGetUpgradeV20ToV21 = defineUpgradePath<
@@ -1087,9 +1101,7 @@ export const providersFallbackPolicyGetV22 = defineRpcContract({
   method: "providers.fallbackPolicy.get",
   schemaVersion: { major: 2, minor: 2 } as const,
   requestSchema: providersFallbackPolicyGetRequestSchema,
-  responseSchema: lazySchema(() =>
-    withSettingsShownCopy(providersFallbackPolicyGetV21.responseSchema),
-  ),
+  responseSchema: providersFallbackPolicyGetResponseSchema,
 });
 
 export const providersFallbackPolicyGetUpgradeV21ToV22 = defineUpgradePath<
@@ -1117,7 +1129,7 @@ export const providersFallbackPolicyGetDowngradeV22ToV11 = defineDowngradePath<
 export const providersFallbackPolicySetV20 = defineRpcContract({
   method: "providers.fallbackPolicy.set",
   schemaVersion: { major: 2, minor: 0 } as const,
-  requestSchema: providersFallbackPolicySetRequestSchema,
+  requestSchema: providersFallbackPolicySetRequestSchemaV20,
   responseSchema: providersFallbackPolicySetResponseSchema,
 });
 
@@ -1152,9 +1164,7 @@ export const providersFallbackPolicySetDowngradeV20ToV11 = defineDowngradePath<
 export const providersFallbackPolicySetV21 = defineRpcContract({
   method: "providers.fallbackPolicy.set",
   schemaVersion: { major: 2, minor: 1 } as const,
-  requestSchema: lazySchema(() =>
-    withSettingsSaveProposalId(providersFallbackPolicySetV20.requestSchema),
-  ),
+  requestSchema: providersFallbackPolicySetRequestSchema,
   responseSchema: providersFallbackPolicySetV20.responseSchema,
 });
 

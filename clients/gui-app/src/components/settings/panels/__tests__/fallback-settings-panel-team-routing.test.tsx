@@ -186,6 +186,7 @@ function ownResponse(): ProvidersFallbackPolicyGetResponse {
     storedPolicyUnreadable: false,
     inFlightCount: 0,
     source: "own",
+    shownCopy: null,
   };
 }
 
@@ -195,6 +196,7 @@ function teamResponse(): ProvidersFallbackPolicyGetResponse {
     storedPolicyUnreadable: false,
     inFlightCount: 0,
     source: "team",
+    shownCopy: null,
   };
 }
 
@@ -213,6 +215,7 @@ function unreadableTeamResponse(): ProvidersFallbackPolicyGetResponse {
     storedPolicyUnreadable: true,
     inFlightCount: 0,
     source: "team",
+    shownCopy: null,
   };
 }
 

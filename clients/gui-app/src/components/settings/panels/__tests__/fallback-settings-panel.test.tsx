@@ -401,6 +401,7 @@ function respond(
     storedPolicyUnreadable: false,
     inFlightCount: 0,
     source: "own",
+    shownCopy: null,
   };
 }
 

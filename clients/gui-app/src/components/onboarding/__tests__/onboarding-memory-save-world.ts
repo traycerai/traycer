@@ -526,6 +526,7 @@ export async function runSave(
         enabled: received.value,
         revision: received.revision,
         environmentId: world.bound,
+        shownCopy: null,
       };
       lastRequest = { name: "get", receivedOn: received.value, rebound: false };
       reads.last = { answer, receivedOn: received.value };

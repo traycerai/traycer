@@ -16,7 +16,7 @@ import {
   providersAwaitLoginResponseSchemaV20,
   providersClearApiKeyRequestSchema,
   providersClearApiKeyResponseSchemaV20,
-  providersDeleteEnvOverrideRequestSchema,
+  providersDeleteEnvOverrideRequestSchemaV21,
   providersDeleteEnvOverrideResponseSchemaV20,
   providersListRequestSchema,
   providersListRequestSchemaBeforeV70,
@@ -32,14 +32,14 @@ import {
   providersRemoveCustomPathResponseSchemaV20,
   providersSetApiKeyRequestSchema,
   providersSetApiKeyResponseSchemaV20,
-  providersSetEnabledRequestSchema,
+  providersSetEnabledRequestSchemaV21,
   providersMcpAuthRequestSchema,
   providersMcpAuthResponseSchema,
   providersAwaitMcpAuthRequestSchema,
   providersAwaitMcpAuthResponseSchema,
   providersCancelMcpAuthRequestSchema,
   providersCancelMcpAuthResponseSchema,
-  providersNativeMutateRequestSchema,
+  providersNativeMutateRequestSchemaV13,
   providersNativeMutateResponseSchema,
   providersSetEnabledRequestSchemaV20,
   providersSetEnabledResponseSchema,
@@ -175,7 +175,7 @@ const MUTATION_V20_REQUEST_PARSER_BY_METHOD: Record<
   "providers.clearApiKey": providersClearApiKeyRequestSchema,
   "providers.setTerminalAgentArgs": providersSetTerminalAgentArgsRequestSchema,
   "providers.setEnvOverride": providersSetEnvOverrideRequestSchemaV21,
-  "providers.deleteEnvOverride": providersDeleteEnvOverrideRequestSchema,
+  "providers.deleteEnvOverride": providersDeleteEnvOverrideRequestSchemaV21,
   "providers.awaitLogin": providersAwaitLoginRequestSchemaV20,
 };
 
@@ -559,7 +559,7 @@ describe("carrier envelopes (object-preserving, no unions)", () => {
   // Native mutations live on `providers.nativeMutate@1.0` now.
   it("keeps setEnabled@2.1 at its released shape: enabled required, no native", () => {
     expect(
-      providersSetEnabledRequestSchema.safeParse({
+      providersSetEnabledRequestSchemaV21.safeParse({
         providerId: "claude-code",
         enabled: true,
       }).success,
@@ -567,12 +567,12 @@ describe("carrier envelopes (object-preserving, no unions)", () => {
     // Omitting `enabled` must FAIL. If this ever passes, this tree emits
     // payloads a released peer cannot parse.
     expect(
-      providersSetEnabledRequestSchema.safeParse({
+      providersSetEnabledRequestSchemaV21.safeParse({
         providerId: "claude-code",
       }).success,
     ).toBe(false);
     expect(
-      providersSetEnabledRequestSchema.safeParse({
+      providersSetEnabledRequestSchemaV21.safeParse({
         providerId: "claude-code",
         enabled: null,
       }).success,
@@ -580,7 +580,7 @@ describe("carrier envelopes (object-preserving, no unions)", () => {
     // `native` is not part of this carrier - a non-strict object ignores it
     // rather than rejecting, so assert it is dropped, not carried.
     expect(
-      providersSetEnabledRequestSchema.parse({
+      providersSetEnabledRequestSchemaV21.parse({
         providerId: "claude-code",
         enabled: true,
         native: {
@@ -804,7 +804,7 @@ describe("carrier envelopes (object-preserving, no unions)", () => {
     expect(cancelled.cancelled).toBe(true);
     expect(cancelled.result.kind).toBe("done");
     expect(
-      providersNativeMutateRequestSchema.parse({
+      providersNativeMutateRequestSchemaV13.parse({
         providerId: "claude-code",
         executableWriteGrant: null,
         mutation: {

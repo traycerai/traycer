@@ -159,6 +159,7 @@ function respond(value: FallbackPolicy): ProvidersFallbackPolicyGetResponse {
     storedPolicyUnreadable: false,
     inFlightCount: 0,
     source: "own",
+    shownCopy: null,
   };
 }
 

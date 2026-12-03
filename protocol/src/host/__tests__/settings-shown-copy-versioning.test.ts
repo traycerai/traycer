@@ -6,14 +6,14 @@ import {
 import { hostRpcRegistry } from "@traycer/protocol/host";
 import { createDefaultFallbackPolicy } from "@traycer/protocol/host/fallback-policy";
 import {
-  configAgentMemoriesResponseSchema,
-  configBrowserResponseSchema,
-  configEnvListResponseSchema,
-  configShellGetResponseSchema,
+  configAgentMemoriesResponseSchemaV10,
+  configBrowserResponseSchemaV10,
+  configEnvListResponseSchemaV10,
+  configShellGetResponseSchemaV10,
 } from "@traycer/protocol/host/config/schemas";
 import {
-  environmentAgentDefinitionsListResponseSchema,
-  environmentSetupGetResponseSchema,
+  environmentAgentDefinitionsListResponseSchemaV10,
+  environmentSetupGetResponseSchemaV10,
 } from "@traycer/protocol/host/environment-schemas";
 import { providersListResponseSchemaV1014Preimage } from "@traycer/protocol/host/provider-schemas";
 
@@ -44,7 +44,7 @@ function shownCopyCases(): readonly CopyVersionCase[] {
           hostRpcRegistry["config.shell.get"],
           source,
           { major: 1, minor: 2 },
-          configShellGetResponseSchema.parse({
+          configShellGetResponseSchemaV10.parse({
             path: "/bin/sh",
             args: [],
             synthesised: false,
@@ -60,7 +60,7 @@ function shownCopyCases(): readonly CopyVersionCase[] {
           hostRpcRegistry["config.env.list"],
           source,
           { major: 1, minor: 1 },
-          configEnvListResponseSchema.parse({ entries: [] }),
+          configEnvListResponseSchemaV10.parse({ entries: [] }),
         ),
       previousMinor: env.versions[0].contract.responseSchema,
     },
@@ -72,7 +72,7 @@ function shownCopyCases(): readonly CopyVersionCase[] {
           hostRpcRegistry["config.browser.get"],
           source,
           { major: 1, minor: 1 },
-          configBrowserResponseSchema.parse({ agentAccess: true }),
+          configBrowserResponseSchemaV10.parse({ agentAccess: true }),
         ),
       previousMinor: browser.versions[0].contract.responseSchema,
     },
@@ -84,7 +84,7 @@ function shownCopyCases(): readonly CopyVersionCase[] {
           hostRpcRegistry["config.agentMemories.get"],
           source,
           { major: 1, minor: 1 },
-          configAgentMemoriesResponseSchema.parse({
+          configAgentMemoriesResponseSchemaV10.parse({
             enabled: false,
             revision: null,
             environmentId: null,
@@ -134,7 +134,7 @@ function shownCopyCases(): readonly CopyVersionCase[] {
           hostRpcRegistry["environment.setup.get"],
           source,
           { major: 1, minor: 1 },
-          environmentSetupGetResponseSchema.parse({ scripts: [] }),
+          environmentSetupGetResponseSchemaV10.parse({ scripts: [] }),
         ),
       previousMinor: setup.versions[0].contract.responseSchema,
     },
@@ -146,7 +146,7 @@ function shownCopyCases(): readonly CopyVersionCase[] {
           hostRpcRegistry["environment.agentDefinitions.list"],
           source,
           { major: 1, minor: 1 },
-          environmentAgentDefinitionsListResponseSchema.parse({
+          environmentAgentDefinitionsListResponseSchemaV10.parse({
             definitions: [],
           }),
         ),

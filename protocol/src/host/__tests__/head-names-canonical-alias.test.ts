@@ -16,7 +16,42 @@ import {
   getChatRunSettingsResponseSchemaV42,
   getChatRunSettingsBatchResponseSchemaV22,
 } from "../epic/chat-records.js";
-import { providersListResponseSchema } from "../provider-schemas.js";
+import {
+  configAgentMemoriesResponseSchema,
+  configAgentMemoriesSetRequestSchema,
+  configBrowserResponseSchema,
+  configBrowserSetRequestSchema,
+  configEnvDeleteRequestSchema,
+  configEnvListResponseSchema,
+  configEnvSetRequestSchema,
+  configShellAddRequestSchema,
+  configShellGetResponseSchema,
+  configShellRemoveRequestSchema,
+  configShellResetRequestSchema,
+  configShellRevertArgsRequestSchema,
+  configShellSetRequestSchema,
+} from "../config/schemas.js";
+import {
+  environmentAgentDefinitionsDeleteRequestSchema,
+  environmentAgentDefinitionsListResponseSchema,
+  environmentAgentDefinitionsPutRequestSchema,
+  environmentSetupGetResponseSchema,
+  environmentSetupPutRequestSchema,
+} from "../environment-schemas.js";
+import { environmentProposalsResponseSchema } from "../environment/settings-proposals.js";
+import {
+  providersFallbackPolicyGetResponseSchema,
+  providersFallbackPolicySetRequestSchema,
+} from "../fallback-policy.js";
+import {
+  providersDeleteEnvOverrideRequestSchema,
+  providersListResponseSchema,
+  providersNativeMutateRequestSchema,
+  providersSetEnabledRequestSchema,
+  providersSetEnvOverrideRequestSchema,
+  providersSetPackPolicyRequestSchema,
+  providersUsePackVersionRequestSchema,
+} from "../provider-schemas.js";
 import { providersRefreshProfileStatusResponseSchema } from "../rate-limit/schemas.js";
 import { hostRpcRegistry } from "../registry.js";
 
@@ -97,6 +132,145 @@ const HEAD_NAMES_ITS_CANONICAL_ALIAS: readonly [
   ],
   ["autoJudge.get", "autoJudgeGetResponseSchema", autoJudgeGetResponseSchema],
   ["autoJudge.set", "autoJudgeSetResponseSchema", autoJudgeSetResponseSchema],
+  [
+    "config.agentMemories.get",
+    "configAgentMemoriesResponseSchema",
+    configAgentMemoriesResponseSchema,
+  ],
+  [
+    "config.browser.get",
+    "configBrowserResponseSchema",
+    configBrowserResponseSchema,
+  ],
+  [
+    "config.env.list",
+    "configEnvListResponseSchema",
+    configEnvListResponseSchema,
+  ],
+  [
+    "config.shell.get",
+    "configShellGetResponseSchema",
+    configShellGetResponseSchema,
+  ],
+  [
+    "environment.agentDefinitions.list",
+    "environmentAgentDefinitionsListResponseSchema",
+    environmentAgentDefinitionsListResponseSchema,
+  ],
+  [
+    "environment.setup.get",
+    "environmentSetupGetResponseSchema",
+    environmentSetupGetResponseSchema,
+  ],
+  [
+    "environment.proposals",
+    "environmentProposalsResponseSchema",
+    environmentProposalsResponseSchema,
+  ],
+  [
+    "providers.fallbackPolicy.get",
+    "providersFallbackPolicyGetResponseSchema",
+    providersFallbackPolicyGetResponseSchema,
+  ],
+];
+
+/** The same rule for the requests of the settings saves. */
+const HEAD_REQUEST_NAMES_ITS_CANONICAL_ALIAS: readonly [
+  method: keyof typeof hostRpcRegistry & string,
+  aliasName: string,
+  alias: unknown,
+][] = [
+  [
+    "config.agentMemories.set",
+    "configAgentMemoriesSetRequestSchema",
+    configAgentMemoriesSetRequestSchema,
+  ],
+  [
+    "config.browser.set",
+    "configBrowserSetRequestSchema",
+    configBrowserSetRequestSchema,
+  ],
+  [
+    "config.env.delete",
+    "configEnvDeleteRequestSchema",
+    configEnvDeleteRequestSchema,
+  ],
+  ["config.env.set", "configEnvSetRequestSchema", configEnvSetRequestSchema],
+  [
+    "config.shell.add",
+    "configShellAddRequestSchema",
+    configShellAddRequestSchema,
+  ],
+  [
+    "config.shell.remove",
+    "configShellRemoveRequestSchema",
+    configShellRemoveRequestSchema,
+  ],
+  [
+    "config.shell.reset",
+    "configShellResetRequestSchema",
+    configShellResetRequestSchema,
+  ],
+  [
+    "config.shell.revertArgs",
+    "configShellRevertArgsRequestSchema",
+    configShellRevertArgsRequestSchema,
+  ],
+  [
+    "config.shell.set",
+    "configShellSetRequestSchema",
+    configShellSetRequestSchema,
+  ],
+  [
+    "environment.agentDefinitions.delete",
+    "environmentAgentDefinitionsDeleteRequestSchema",
+    environmentAgentDefinitionsDeleteRequestSchema,
+  ],
+  [
+    "environment.agentDefinitions.put",
+    "environmentAgentDefinitionsPutRequestSchema",
+    environmentAgentDefinitionsPutRequestSchema,
+  ],
+  [
+    "environment.setup.put",
+    "environmentSetupPutRequestSchema",
+    environmentSetupPutRequestSchema,
+  ],
+  [
+    "providers.deleteEnvOverride",
+    "providersDeleteEnvOverrideRequestSchema",
+    providersDeleteEnvOverrideRequestSchema,
+  ],
+  [
+    "providers.fallbackPolicy.set",
+    "providersFallbackPolicySetRequestSchema",
+    providersFallbackPolicySetRequestSchema,
+  ],
+  [
+    "providers.nativeMutate",
+    "providersNativeMutateRequestSchema",
+    providersNativeMutateRequestSchema,
+  ],
+  [
+    "providers.setEnabled",
+    "providersSetEnabledRequestSchema",
+    providersSetEnabledRequestSchema,
+  ],
+  [
+    "providers.setEnvOverride",
+    "providersSetEnvOverrideRequestSchema",
+    providersSetEnvOverrideRequestSchema,
+  ],
+  [
+    "providers.setPackPolicy",
+    "providersSetPackPolicyRequestSchema",
+    providersSetPackPolicyRequestSchema,
+  ],
+  [
+    "providers.usePackVersion",
+    "providersUsePackVersionRequestSchema",
+    providersUsePackVersionRequestSchema,
+  ],
 ];
 
 describe("the head contract names the canonical live response schema", () => {
@@ -111,11 +285,20 @@ describe("the head contract names the canonical live response schema", () => {
     },
   );
 
+  it.each(HEAD_REQUEST_NAMES_ITS_CANONICAL_ALIAS)(
+    "%s's latest request IS %s (identity, not shape)",
+    (method, _aliasName, alias) => {
+      const head = getLatestContract(hostRpcRegistry[method], undefined);
+      expect(head.requestSchema).toBe(alias);
+    },
+  );
+
   it("covers every method whose head major this freeze opened, minus the one documented exclusion", () => {
     // A row silently deleted from the table would make this file pass while
     // checking less, so pin the count too. Raise it deliberately when a new
     // head major is opened - never lower it to make a red row go away.
-    expect(HEAD_NAMES_ITS_CANONICAL_ALIAS).toHaveLength(10);
+    expect(HEAD_NAMES_ITS_CANONICAL_ALIAS).toHaveLength(18);
+    expect(HEAD_REQUEST_NAMES_ITS_CANONICAL_ALIAS).toHaveLength(19);
     const methods = HEAD_NAMES_ITS_CANONICAL_ALIAS.map(([method]) => method);
     expect(new Set(methods).size).toBe(methods.length);
     for (const method of methods) {

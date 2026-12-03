@@ -2,20 +2,20 @@ import { describe, expect, it } from "vitest";
 import { upgradeRequestToVersion } from "@traycer/protocol/framework/versioned-rpc";
 import { hostAccountSettingsRefreshV10 } from "@traycer/protocol/host/account-settings/contracts";
 import {
-  configShellAddRequestSchema,
+  configShellAddRequestSchemaV11,
   configShellAddUpgradeV11ToV12,
   configShellAddV12,
-  configShellGetResponseSchema,
+  configShellGetResponseSchemaV10,
   configShellGetUpgradeV10ToV11,
   configShellGetV12,
   configShellGetV11,
-  configShellRemoveRequestSchema,
+  configShellRemoveRequestSchemaV11,
   configShellRemoveUpgradeV11ToV12,
   configShellRemoveV12,
-  configShellRevertArgsRequestSchema,
+  configShellRevertArgsRequestSchemaV11,
   configShellRevertArgsUpgradeV11ToV12,
   configShellRevertArgsV12,
-  configShellSetRequestSchema,
+  configShellSetRequestSchemaV11,
   configShellSetUpgradeV11ToV12,
   configShellSetV12,
   type ConfigShellSelection,
@@ -38,8 +38,8 @@ import {
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   providersSetEnabledRequestSchemaV21,
-  providersSetPackPolicyRequestSchema,
-  providersUsePackVersionRequestSchema,
+  providersSetPackPolicyRequestSchemaV10,
+  providersUsePackVersionRequestSchemaV11,
 } from "@traycer/protocol/host/provider-schemas";
 import {
   providersSetEnabledDowngradeV22ToV10,
@@ -1405,12 +1405,12 @@ describe("version bridges", () => {
     };
     const setUpgraded = configShellSetUpgradeV11ToV12.upgradeRequest(set);
     expect(setUpgraded).toEqual({ ...set, selection: { kind: "not_stated" } });
-    expect(configShellSetRequestSchema.parse(setUpgraded)).toEqual(set);
+    expect(configShellSetRequestSchemaV11.parse(setUpgraded)).toEqual(set);
 
     const add = { path: "/bin/zsh", executableWriteGrant: null };
     const addUpgraded = configShellAddUpgradeV11ToV12.upgradeRequest(add);
     expect(addUpgraded).toEqual({ ...add, selection: { kind: "not_stated" } });
-    expect(configShellAddRequestSchema.parse(addUpgraded)).toEqual(add);
+    expect(configShellAddRequestSchemaV11.parse(addUpgraded)).toEqual(add);
 
     const remove = { path: "/bin/zsh", executableWriteGrant: null };
     const removeUpgraded =
@@ -1419,7 +1419,7 @@ describe("version bridges", () => {
       ...remove,
       selection: { kind: "not_stated" },
     });
-    expect(configShellRemoveRequestSchema.parse(removeUpgraded)).toEqual(
+    expect(configShellRemoveRequestSchemaV11.parse(removeUpgraded)).toEqual(
       remove,
     );
 
@@ -1430,7 +1430,7 @@ describe("version bridges", () => {
       ...revert,
       selection: { kind: "not_stated" },
     });
-    expect(configShellRevertArgsRequestSchema.parse(revertUpgraded)).toEqual(
+    expect(configShellRevertArgsRequestSchemaV11.parse(revertUpgraded)).toEqual(
       revert,
     );
   });
@@ -1440,16 +1440,16 @@ describe("version bridges", () => {
     const usePackUpgraded =
       providersUsePackVersionUpgradeV11ToV12.upgradeRequest(usePack);
     expect(usePackUpgraded).toEqual({ ...usePack, policy: null });
-    expect(providersUsePackVersionRequestSchema.parse(usePackUpgraded)).toEqual(
-      usePack,
-    );
+    expect(
+      providersUsePackVersionRequestSchemaV11.parse(usePackUpgraded),
+    ).toEqual(usePack);
 
     const setPolicy = { packId: "traycer-cli", autoDownload: true };
     const setPolicyUpgraded =
       providersSetPackPolicyUpgradeV10ToV11.upgradeRequest(setPolicy);
     expect(setPolicyUpgraded).toEqual({ ...setPolicy, policy: null });
     expect(
-      providersSetPackPolicyRequestSchema.parse(setPolicyUpgraded),
+      providersSetPackPolicyRequestSchemaV10.parse(setPolicyUpgraded),
     ).toEqual(setPolicy);
   });
 
@@ -1457,7 +1457,7 @@ describe("version bridges", () => {
     const response = { path: "/bin/zsh", args: ["-l"], synthesised: false };
     const upgraded = configShellGetUpgradeV10ToV11.upgradeResponse(response);
     expect(upgraded).toEqual({ ...response, entries: [] });
-    expect(configShellGetResponseSchema.parse(upgraded)).toEqual(response);
+    expect(configShellGetResponseSchemaV10.parse(upgraded)).toEqual(response);
   });
 
   it("names no environment profile when a 2.1 profile action is read as 2.2", () => {

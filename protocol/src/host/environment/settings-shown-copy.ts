@@ -6,7 +6,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   environmentOsSchema,
   type EnvironmentOs,
-} from "../environment-schemas";
+} from "@traycer/protocol/host/environment/environment-os";
 
 /**
  * The computer's copy of the configuration that a read answered from: the
@@ -50,11 +50,17 @@ export function sameShownCopy(
   );
 }
 
-/** A read an editor shows at its next minor: the same fields, and the copy they came from. */
+/**
+ * A read an editor shows at its next minor: the same fields, and the copy they
+ * came from. Built from the definition, as `withSettingsSaveProposalId` is.
+ */
 export function withSettingsShownCopy<Shape extends z.ZodRawShape>(
   response: z.ZodObject<Shape>,
 ) {
-  return response.extend({ shownCopy: settingsShownCopySchema });
+  return z.object({
+    ...response._zod.def.shape,
+    shownCopy: settingsShownCopySchema,
+  });
 }
 
 /** An older computer's answer names no copy. */
@@ -82,7 +88,9 @@ export type SettingsShownRows = { key: string; os: EnvironmentOs }[] | null;
 export function withSettingsShownRows<Shape extends z.ZodRawShape>(
   response: z.ZodObject<Shape>,
 ) {
-  return withSettingsShownCopy(response).extend({
+  return z.object({
+    ...response._zod.def.shape,
+    shownCopy: settingsShownCopySchema,
     shownRows: settingsShownRowsSchema,
   });
 }

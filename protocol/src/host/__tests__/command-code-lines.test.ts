@@ -716,15 +716,13 @@ describe("parse-or-refuse bridges", () => {
           hostRpcRegistry["providers.fallbackPolicy.get"],
           2,
           1,
-          {
-            ...providersFallbackPolicyGetResponseSchema.parse({
-              policy: policyWithCandidate(representable ? "claude" : NEW_ID),
-              storedPolicyUnreadable: false,
-              inFlightCount: 0,
-              source: "own",
-            }),
+          providersFallbackPolicyGetResponseSchema.parse({
+            policy: policyWithCandidate(representable ? "claude" : NEW_ID),
+            storedPolicyUnreadable: false,
+            inFlightCount: 0,
+            source: "own",
             shownCopy: null,
-          },
+          }),
         ),
     },
     {
@@ -982,6 +980,7 @@ describe("every new frozen response schema rejects commandcode while its live co
         storedPolicyUnreadable: false,
         inFlightCount: 0,
         source: "own",
+        shownCopy: null,
       }),
     },
     {

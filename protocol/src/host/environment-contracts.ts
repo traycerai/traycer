@@ -1,10 +1,5 @@
 import { defineRpcContract, defineUpgradePath } from "../framework/index";
-import { lazySchema } from "../framework/lazy-schema";
-import { withSettingsSaveProposalId } from "./environment/settings-save-proposal-id";
-import {
-  withNoShownCopy,
-  withSettingsShownCopy,
-} from "./environment/settings-shown-copy";
+import { withNoShownCopy } from "./environment/settings-shown-copy";
 import * as schemas from "./environment-schemas";
 import {
   environmentProposalsUpgradeV10ToV11,
@@ -87,7 +82,7 @@ const environmentAgentDefinitionsListV10 = defineRpcContract({
   method: "environment.agentDefinitions.list",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: schemas.environmentAgentDefinitionsListRequestSchema,
-  responseSchema: schemas.environmentAgentDefinitionsListResponseSchema,
+  responseSchema: schemas.environmentAgentDefinitionsListResponseSchemaV10,
 });
 
 /** Names the copy its rows came from (`settings-shown-copy.ts`). */
@@ -95,11 +90,7 @@ const environmentAgentDefinitionsListV11 = defineRpcContract({
   method: "environment.agentDefinitions.list",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: schemas.environmentAgentDefinitionsListRequestSchema,
-  responseSchema: lazySchema(() =>
-    withSettingsShownCopy(
-      schemas.environmentAgentDefinitionsListResponseSchema,
-    ),
-  ),
+  responseSchema: schemas.environmentAgentDefinitionsListResponseSchema,
 });
 
 const environmentAgentDefinitionsListUpgradeV10ToV11 = defineUpgradePath<
@@ -116,7 +107,7 @@ const environmentSetupGetV10 = defineRpcContract({
   method: "environment.setup.get",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: schemas.environmentSetupGetRequestSchema,
-  responseSchema: schemas.environmentSetupGetResponseSchema,
+  responseSchema: schemas.environmentSetupGetResponseSchemaV10,
 });
 
 /** Names the copy its rows came from (`settings-shown-copy.ts`). */
@@ -124,9 +115,7 @@ const environmentSetupGetV11 = defineRpcContract({
   method: "environment.setup.get",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: schemas.environmentSetupGetRequestSchema,
-  responseSchema: lazySchema(() =>
-    withSettingsShownCopy(schemas.environmentSetupGetResponseSchema),
-  ),
+  responseSchema: schemas.environmentSetupGetResponseSchema,
 });
 
 const environmentSetupGetUpgradeV10ToV11 = defineUpgradePath<
@@ -572,13 +561,13 @@ export const environmentSecretsConsentUpgradeV10ToV11 = defineUpgradePath<
 export const environmentAgentDefinitionsPutV10 = defineRpcContract({
   method: "environment.agentDefinitions.put",
   schemaVersion: { major: 1, minor: 0 },
-  requestSchema: schemas.environmentAgentDefinitionsPutRequestSchema,
+  requestSchema: schemas.environmentAgentDefinitionsPutRequestSchemaV11,
   responseSchema: schemas.environmentWriteOutcomeSchema,
 });
 export const environmentAgentDefinitionsPutV11 = defineRpcContract({
   method: "environment.agentDefinitions.put",
   schemaVersion: { major: 1, minor: 1 },
-  requestSchema: schemas.environmentAgentDefinitionsPutRequestSchema,
+  requestSchema: schemas.environmentAgentDefinitionsPutRequestSchemaV11,
   responseSchema: schemas.environmentLocalWriteOutcomeSchema,
 });
 
@@ -586,9 +575,7 @@ export const environmentAgentDefinitionsPutV11 = defineRpcContract({
 export const environmentAgentDefinitionsPutV12 = defineRpcContract({
   method: "environment.agentDefinitions.put",
   schemaVersion: { major: 1, minor: 2 } as const,
-  requestSchema: lazySchema(() =>
-    withSettingsSaveProposalId(environmentAgentDefinitionsPutV11.requestSchema),
-  ),
+  requestSchema: schemas.environmentAgentDefinitionsPutRequestSchema,
   responseSchema: environmentAgentDefinitionsPutV11.responseSchema,
 });
 
@@ -614,13 +601,13 @@ export const environmentAgentDefinitionsPutUpgradeV10ToV11 = defineUpgradePath<
 export const environmentAgentDefinitionsDeleteV10 = defineRpcContract({
   method: "environment.agentDefinitions.delete",
   schemaVersion: { major: 1, minor: 0 },
-  requestSchema: schemas.environmentAgentDefinitionsDeleteRequestSchema,
+  requestSchema: schemas.environmentAgentDefinitionsDeleteRequestSchemaV11,
   responseSchema: schemas.environmentWriteOutcomeSchema,
 });
 export const environmentAgentDefinitionsDeleteV11 = defineRpcContract({
   method: "environment.agentDefinitions.delete",
   schemaVersion: { major: 1, minor: 1 },
-  requestSchema: schemas.environmentAgentDefinitionsDeleteRequestSchema,
+  requestSchema: schemas.environmentAgentDefinitionsDeleteRequestSchemaV11,
   responseSchema: schemas.environmentLocalWriteOutcomeSchema,
 });
 
@@ -628,11 +615,7 @@ export const environmentAgentDefinitionsDeleteV11 = defineRpcContract({
 export const environmentAgentDefinitionsDeleteV12 = defineRpcContract({
   method: "environment.agentDefinitions.delete",
   schemaVersion: { major: 1, minor: 2 } as const,
-  requestSchema: lazySchema(() =>
-    withSettingsSaveProposalId(
-      environmentAgentDefinitionsDeleteV11.requestSchema,
-    ),
-  ),
+  requestSchema: schemas.environmentAgentDefinitionsDeleteRequestSchema,
   responseSchema: environmentAgentDefinitionsDeleteV11.responseSchema,
 });
 
@@ -660,13 +643,13 @@ export const environmentAgentDefinitionsDeleteUpgradeV10ToV11 =
 export const environmentSetupPutV10 = defineRpcContract({
   method: "environment.setup.put",
   schemaVersion: { major: 1, minor: 0 },
-  requestSchema: schemas.environmentSetupPutRequestSchema,
+  requestSchema: schemas.environmentSetupPutRequestSchemaV11,
   responseSchema: schemas.environmentWriteOutcomeSchema,
 });
 export const environmentSetupPutV11 = defineRpcContract({
   method: "environment.setup.put",
   schemaVersion: { major: 1, minor: 1 },
-  requestSchema: schemas.environmentSetupPutRequestSchema,
+  requestSchema: schemas.environmentSetupPutRequestSchemaV11,
   responseSchema: schemas.environmentLocalWriteOutcomeSchema,
 });
 
@@ -674,9 +657,7 @@ export const environmentSetupPutV11 = defineRpcContract({
 export const environmentSetupPutV12 = defineRpcContract({
   method: "environment.setup.put",
   schemaVersion: { major: 1, minor: 2 } as const,
-  requestSchema: lazySchema(() =>
-    withSettingsSaveProposalId(environmentSetupPutV11.requestSchema),
-  ),
+  requestSchema: schemas.environmentSetupPutRequestSchema,
   responseSchema: environmentSetupPutV11.responseSchema,
 });
 

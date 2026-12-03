@@ -70,8 +70,6 @@ import {
   type DowngradeResult,
   type VersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
-import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
-import { withSettingsSaveProposalId } from "@traycer/protocol/host/environment/settings-save-proposal-id";
 import { withNoShownRows } from "@traycer/protocol/host/environment/settings-shown-copy";
 import {
   defineVersionedStreamRpcRegistry,
@@ -1693,6 +1691,7 @@ import {
   providersMcpAuthRequestSchema,
   providersMcpAuthResponseSchema,
   providersNativeMutateRequestSchema,
+  providersNativeMutateRequestSchemaV13,
   providersNativeMutateRequestSchemaV10Preimage,
   providersNativeMutateRequestSchemaV11,
   providersNativeMutateRequestSchemaV14,
@@ -1709,6 +1708,7 @@ import {
   providersClearApiKeyResponseSchemaV10,
   providersClearApiKeyResponseSchemaV20,
   providersDeleteEnvOverrideRequestSchema,
+  providersDeleteEnvOverrideRequestSchemaV21,
   providersDeleteEnvOverrideRequestSchemaV10,
   providersDeleteEnvOverrideResponseSchema,
   providersDeleteEnvOverrideResponseSchemaV10,
@@ -1789,10 +1789,12 @@ import {
   providersRemovePackVersionRequestSchema,
   providersRemovePackVersionResponseSchema,
   providersUsePackVersionRequestSchema,
+  providersUsePackVersionRequestSchemaV11,
   providersUsePackVersionRequestSchemaV12,
   providersUsePackVersionResponseSchema,
   providersUsePackVersionResponseSchemaV10,
   providersSetPackPolicyRequestSchema,
+  providersSetPackPolicyRequestSchemaV10,
   providersSetPackPolicyRequestSchemaV11,
   providersSetPackPolicyResponseSchema,
   providersClaudeAgentLaunchGetRequestSchema,
@@ -1823,6 +1825,7 @@ import {
   providersSetApiKeyResponseSchema,
   providersSetApiKeyResponseSchemaV10,
   providersSetApiKeyResponseSchemaV20,
+  providersSetEnabledRequestSchema,
   providersSetEnabledRequestSchemaV10,
   providersSetEnabledRequestSchemaV20,
   providersSetEnabledRequestSchemaV21,
@@ -1843,6 +1846,7 @@ import {
   providersAnswerProfileNameResponseSchema,
   providersSetProfileEnabledResponseSchema,
   providersSetEnvOverrideRequestSchema,
+  providersSetEnvOverrideRequestSchemaV22,
   providersSetEnvOverrideRequestSchemaV10,
   providersSetEnvOverrideRequestSchemaV21,
   providersSetEnvOverrideResponseSchema,
@@ -5622,7 +5626,7 @@ export const providersNativeMutateV12 = defineRpcContract({
 export const providersNativeMutateV13 = defineRpcContract({
   method: "providers.nativeMutate",
   schemaVersion: { major: 1, minor: 3 } as const,
-  requestSchema: providersNativeMutateRequestSchema,
+  requestSchema: providersNativeMutateRequestSchemaV13,
   responseSchema: providersNativeMutateResponseSchema,
 });
 
@@ -5693,9 +5697,7 @@ export const providersNativeMutateV15 = defineRpcContract({
 export const providersNativeMutateV16 = defineRpcContract({
   method: "providers.nativeMutate",
   schemaVersion: { major: 1, minor: 6 } as const,
-  requestSchema: lazySchema(() =>
-    withSettingsSaveProposalId(providersNativeMutateV15.requestSchema),
-  ),
+  requestSchema: providersNativeMutateRequestSchema,
   responseSchema: providersNativeMutateV15.responseSchema,
 });
 
@@ -5826,14 +5828,14 @@ export const providersRemovePackVersionV10 = defineRpcContract({
 export const providersUsePackVersionV10 = defineRpcContract({
   method: "providers.usePackVersion",
   schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: providersUsePackVersionRequestSchema,
+  requestSchema: providersUsePackVersionRequestSchemaV11,
   responseSchema: providersUsePackVersionResponseSchemaV10,
 });
 
 export const providersUsePackVersionV11 = defineRpcContract({
   method: "providers.usePackVersion",
   schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: providersUsePackVersionRequestSchema,
+  requestSchema: providersUsePackVersionRequestSchemaV11,
   responseSchema: providersUsePackVersionResponseSchema,
 });
 
@@ -5851,7 +5853,7 @@ export const providersUsePackVersionUpgradeV10ToV11 = defineUpgradePath<
 export const providersSetPackPolicyV10 = defineRpcContract({
   method: "providers.setPackPolicy",
   schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: providersSetPackPolicyRequestSchema,
+  requestSchema: providersSetPackPolicyRequestSchemaV10,
   responseSchema: providersSetPackPolicyResponseSchema,
 });
 
@@ -5869,9 +5871,7 @@ export const providersUsePackVersionV12 = defineRpcContract({
 export const providersUsePackVersionV13 = defineRpcContract({
   method: "providers.usePackVersion",
   schemaVersion: { major: 1, minor: 3 } as const,
-  requestSchema: lazySchema(() =>
-    withSettingsSaveProposalId(providersUsePackVersionV12.requestSchema),
-  ),
+  requestSchema: providersUsePackVersionRequestSchema,
   responseSchema: providersUsePackVersionV12.responseSchema,
 });
 
@@ -5906,9 +5906,7 @@ export const providersSetPackPolicyV11 = defineRpcContract({
 export const providersSetPackPolicyV12 = defineRpcContract({
   method: "providers.setPackPolicy",
   schemaVersion: { major: 1, minor: 2 } as const,
-  requestSchema: lazySchema(() =>
-    withSettingsSaveProposalId(providersSetPackPolicyV11.requestSchema),
-  ),
+  requestSchema: providersSetPackPolicyRequestSchema,
   responseSchema: providersSetPackPolicyV11.responseSchema,
 });
 
@@ -6429,9 +6427,7 @@ export const providersSetEnabledDowngradeV22ToV10 = defineDowngradePath<
 export const providersSetEnabledV23 = defineRpcContract({
   method: "providers.setEnabled",
   schemaVersion: { major: 2, minor: 3 } as const,
-  requestSchema: lazySchema(() =>
-    withSettingsSaveProposalId(providersSetEnabledV22.requestSchema),
-  ),
+  requestSchema: providersSetEnabledRequestSchema,
   responseSchema: providersSetEnabledV22.responseSchema,
 });
 
@@ -6813,7 +6809,7 @@ export const providersSetEnvOverrideDowngradeV21ToV20 = defineDowngradePath<
 export const providersSetEnvOverrideV22 = defineRpcContract({
   method: "providers.setEnvOverride",
   schemaVersion: { major: 2, minor: 2 } as const,
-  requestSchema: providersSetEnvOverrideRequestSchema,
+  requestSchema: providersSetEnvOverrideRequestSchemaV22,
   responseSchema: providersSetEnvOverrideResponseSchema,
 });
 
@@ -6855,9 +6851,7 @@ export const providersSetEnvOverrideDowngradeV22ToV10 = defineDowngradePath<
 export const providersSetEnvOverrideV23 = defineRpcContract({
   method: "providers.setEnvOverride",
   schemaVersion: { major: 2, minor: 3 } as const,
-  requestSchema: lazySchema(() =>
-    withSettingsSaveProposalId(providersSetEnvOverrideV22.requestSchema),
-  ),
+  requestSchema: providersSetEnvOverrideRequestSchema,
   responseSchema: providersSetEnvOverrideV22.responseSchema,
 });
 
@@ -6893,7 +6887,7 @@ export const providersDeleteEnvOverrideV10 = defineRpcContract({
 export const providersDeleteEnvOverrideV20 = defineRpcContract({
   method: "providers.deleteEnvOverride",
   schemaVersion: { major: 2, minor: 0 } as const,
-  requestSchema: providersDeleteEnvOverrideRequestSchema,
+  requestSchema: providersDeleteEnvOverrideRequestSchemaV21,
   responseSchema: providersDeleteEnvOverrideResponseSchemaV20,
 });
 
@@ -6912,7 +6906,7 @@ export const providersDeleteEnvOverrideUpgradeV1ToV2 = defineUpgradePath<
 export const providersDeleteEnvOverrideV21 = defineRpcContract({
   method: "providers.deleteEnvOverride",
   schemaVersion: { major: 2, minor: 1 } as const,
-  requestSchema: providersDeleteEnvOverrideRequestSchema,
+  requestSchema: providersDeleteEnvOverrideRequestSchemaV21,
   responseSchema: providersDeleteEnvOverrideResponseSchema,
 });
 
@@ -6977,9 +6971,7 @@ export const providersDeleteEnvOverrideDowngradeV21ToV10 = defineDowngradePath<
 export const providersDeleteEnvOverrideV22 = defineRpcContract({
   method: "providers.deleteEnvOverride",
   schemaVersion: { major: 2, minor: 2 } as const,
-  requestSchema: lazySchema(() =>
-    withSettingsSaveProposalId(providersDeleteEnvOverrideV21.requestSchema),
-  ),
+  requestSchema: providersDeleteEnvOverrideRequestSchema,
   responseSchema: providersDeleteEnvOverrideV21.responseSchema,
 });
 

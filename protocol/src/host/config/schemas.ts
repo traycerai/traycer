@@ -4,7 +4,11 @@ import { AGENT_WORKTREE_CREATE_POLICIES } from "@traycer/protocol/config/schema"
 import { SESSION_NAME_TEMPLATE_MAX_LENGTH } from "@traycer/protocol/config/session-name-template";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { releasedExecutableWriteGrantSchema } from "@traycer/protocol/host/released-executable-write-grant";
-import { settingsSaveProposalIdShape } from "@traycer/protocol/host/environment/settings-save-proposal-id";
+import { withSettingsSaveProposalId } from "@traycer/protocol/host/environment/settings-save-proposal-id";
+import {
+  withSettingsShownCopy,
+  withSettingsShownRows,
+} from "@traycer/protocol/host/environment/settings-shown-copy";
 
 /**
  * RPC payloads for the machine-user-global CLI config store.
@@ -26,25 +30,32 @@ const envKeySchema = lazySchema(() =>
 export const configShellGetRequestSchema = emptyRequestSchema;
 export type ConfigShellGetRequest = z.infer<typeof configShellGetRequestSchema>;
 
-export const configShellGetResponseSchema = lazySchema(() =>
+export const configShellGetResponseSchemaV10 = lazySchema(() =>
   z.object({
     path: shellPathSchema,
     args: z.array(z.string()),
     synthesised: z.boolean(),
   }),
 );
-export type ConfigShellGetResponse = z.infer<
-  typeof configShellGetResponseSchema
+export type ConfigShellGetResponseV10 = z.infer<
+  typeof configShellGetResponseSchemaV10
 >;
 
 /** `args: null`: none remembered, so the default applies. */
 export const configShellGetResponseSchemaV11 = lazySchema(() =>
-  configShellGetResponseSchema.extend({
+  configShellGetResponseSchemaV10.extend({
     entries: z.array(configShellEntrySchema),
   }),
 );
 export type ConfigShellGetResponseV11 = z.infer<
   typeof configShellGetResponseSchemaV11
+>;
+
+export const configShellGetResponseSchema = lazySchema(() =>
+  withSettingsShownRows(configShellGetResponseSchemaV11),
+);
+export type ConfigShellGetResponse = z.infer<
+  typeof configShellGetResponseSchema
 >;
 
 /**
@@ -81,7 +92,7 @@ export const configShellSetRequestSchemaV10 = lazySchema(() =>
  * v1.1 as released: each arm carries the inert grant field, `null` from every
  * current caller and never read by the host.
  */
-export const configShellSetRequestSchema = lazySchema(() =>
+export const configShellSetRequestSchemaV11 = lazySchema(() =>
   z.union([
     z.object({
       path: shellPathSchema,
@@ -95,7 +106,9 @@ export const configShellSetRequestSchema = lazySchema(() =>
     }),
   ]),
 );
-export type ConfigShellSetRequest = z.infer<typeof configShellSetRequestSchema>;
+export type ConfigShellSetRequestV11 = z.infer<
+  typeof configShellSetRequestSchemaV11
+>;
 
 /**
  * v1.2 adds `selection`. A switch that names no arguments takes the shell's
@@ -121,14 +134,17 @@ export const configShellSetRequestSchemaV12 = lazySchema(() =>
 export type ConfigShellSetRequestV12 = z.infer<
   typeof configShellSetRequestSchemaV12
 >;
+
 /** Each choice of `@1.2`, with the id the app chose for this save. */
-export const configShellSetRequestSchemaV13 = lazySchema(() => {
-  const [chosen, inherited] = configShellSetRequestSchemaV12.options;
+export const configShellSetRequestSchema = lazySchema(() => {
+  const [chosen, inherited] = configShellSetRequestSchemaV12._zod.def.options;
   return z.union([
-    chosen.extend(settingsSaveProposalIdShape()),
-    inherited.extend(settingsSaveProposalIdShape()),
+    withSettingsSaveProposalId(chosen),
+    withSettingsSaveProposalId(inherited),
   ]);
 });
+export type ConfigShellSetRequest = z.infer<typeof configShellSetRequestSchema>;
+
 /**
  * The shell choice the Settings editor produces and the local CLI bridge writes.
  */
@@ -150,8 +166,15 @@ export type ConfigShellSetResponse = z.infer<
 export const configShellResetRequestSchemaV10 = emptyRequestSchema;
 
 /** v1.1 as released, with the inert grant field. */
-export const configShellResetRequestSchema = lazySchema(() =>
+export const configShellResetRequestSchemaV11 = lazySchema(() =>
   z.object({ executableWriteGrant: releasedExecutableWriteGrantSchema }),
+);
+export type ConfigShellResetRequestV11 = z.infer<
+  typeof configShellResetRequestSchemaV11
+>;
+
+export const configShellResetRequestSchema = lazySchema(() =>
+  withSettingsSaveProposalId(configShellResetRequestSchemaV11),
 );
 export type ConfigShellResetRequest = z.infer<
   typeof configShellResetRequestSchema
@@ -172,21 +195,30 @@ export const configShellAddRequestSchemaV10 = lazySchema(() =>
 );
 
 /** v1.1 as released, with the inert grant field. */
-export const configShellAddRequestSchema = lazySchema(() =>
+export const configShellAddRequestSchemaV11 = lazySchema(() =>
   z.object({
     path: shellPathSchema,
     executableWriteGrant: releasedExecutableWriteGrantSchema,
   }),
 );
-export type ConfigShellAddRequest = z.infer<typeof configShellAddRequestSchema>;
+export type ConfigShellAddRequestV11 = z.infer<
+  typeof configShellAddRequestSchemaV11
+>;
 
 /** Add selects the shell, so the app states `{ path, args: defaultShellArgs(path) }`. */
 export const configShellAddRequestSchemaV12 = lazySchema(() =>
-  configShellAddRequestSchema.extend({ selection: configShellSelectionSchema }),
+  configShellAddRequestSchemaV11.extend({
+    selection: configShellSelectionSchema,
+  }),
 );
 export type ConfigShellAddRequestV12 = z.infer<
   typeof configShellAddRequestSchemaV12
 >;
+
+export const configShellAddRequestSchema = lazySchema(() =>
+  withSettingsSaveProposalId(configShellAddRequestSchemaV12),
+);
+export type ConfigShellAddRequest = z.infer<typeof configShellAddRequestSchema>;
 
 export const configShellEntrySchema = lazySchema(() =>
   z.object({
@@ -214,24 +246,31 @@ export const configShellRemoveRequestSchemaV10 = lazySchema(() =>
 );
 
 /** v1.1 as released, with the inert grant field. */
-export const configShellRemoveRequestSchema = lazySchema(() =>
+export const configShellRemoveRequestSchemaV11 = lazySchema(() =>
   z.object({
     path: shellPathSchema,
     executableWriteGrant: releasedExecutableWriteGrantSchema,
   }),
 );
-export type ConfigShellRemoveRequest = z.infer<
-  typeof configShellRemoveRequestSchema
+export type ConfigShellRemoveRequestV11 = z.infer<
+  typeof configShellRemoveRequestSchemaV11
 >;
 
 /** `system_default` when `path` is the current shell, else `not_stated`. */
 export const configShellRemoveRequestSchemaV12 = lazySchema(() =>
-  configShellRemoveRequestSchema.extend({
+  configShellRemoveRequestSchemaV11.extend({
     selection: configShellSelectionSchema,
   }),
 );
 export type ConfigShellRemoveRequestV12 = z.infer<
   typeof configShellRemoveRequestSchemaV12
+>;
+
+export const configShellRemoveRequestSchema = lazySchema(() =>
+  withSettingsSaveProposalId(configShellRemoveRequestSchemaV12),
+);
+export type ConfigShellRemoveRequest = z.infer<
+  typeof configShellRemoveRequestSchema
 >;
 
 export const configShellRemoveResponseSchema = lazySchema(() =>
@@ -252,24 +291,31 @@ export const configShellRevertArgsRequestSchemaV10 = lazySchema(() =>
 );
 
 /** v1.1 as released, with the inert grant field. */
-export const configShellRevertArgsRequestSchema = lazySchema(() =>
+export const configShellRevertArgsRequestSchemaV11 = lazySchema(() =>
   z.object({
     path: shellPathSchema,
     executableWriteGrant: releasedExecutableWriteGrantSchema,
   }),
 );
-export type ConfigShellRevertArgsRequest = z.infer<
-  typeof configShellRevertArgsRequestSchema
+export type ConfigShellRevertArgsRequestV11 = z.infer<
+  typeof configShellRevertArgsRequestSchemaV11
 >;
 
 /** `{ path, args: defaultShellArgs(path) }` when `path` is the current shell, else `not_stated`. */
 export const configShellRevertArgsRequestSchemaV12 = lazySchema(() =>
-  configShellRevertArgsRequestSchema.extend({
+  configShellRevertArgsRequestSchemaV11.extend({
     selection: configShellSelectionSchema,
   }),
 );
 export type ConfigShellRevertArgsRequestV12 = z.infer<
   typeof configShellRevertArgsRequestSchemaV12
+>;
+
+export const configShellRevertArgsRequestSchema = lazySchema(() =>
+  withSettingsSaveProposalId(configShellRevertArgsRequestSchemaV12),
+);
+export type ConfigShellRevertArgsRequest = z.infer<
+  typeof configShellRevertArgsRequestSchema
 >;
 
 export const configShellRevertArgsResponseSchema = lazySchema(() =>
@@ -363,10 +409,17 @@ export const configEnvEntrySchema = lazySchema(() =>
 );
 export type ConfigEnvEntry = z.infer<typeof configEnvEntrySchema>;
 
-export const configEnvListResponseSchema = lazySchema(() =>
+export const configEnvListResponseSchemaV10 = lazySchema(() =>
   z.object({
     entries: z.array(configEnvEntrySchema),
   }),
+);
+export type ConfigEnvListResponseV10 = z.infer<
+  typeof configEnvListResponseSchemaV10
+>;
+
+export const configEnvListResponseSchema = lazySchema(() =>
+  withSettingsShownRows(configEnvListResponseSchemaV10),
 );
 export type ConfigEnvListResponse = z.infer<typeof configEnvListResponseSchema>;
 
@@ -379,12 +432,19 @@ export const configEnvSetRequestSchemaV10 = lazySchema(() =>
 );
 
 /** v1.1 as released: sets or unsets a host-process variable, with the inert grant field. */
-export const configEnvSetRequestSchema = lazySchema(() =>
+export const configEnvSetRequestSchemaV11 = lazySchema(() =>
   z.object({
     key: envKeySchema,
     value: z.string().nullable(),
     executableWriteGrant: releasedExecutableWriteGrantSchema,
   }),
+);
+export type ConfigEnvSetRequestV11 = z.infer<
+  typeof configEnvSetRequestSchemaV11
+>;
+
+export const configEnvSetRequestSchema = lazySchema(() =>
+  withSettingsSaveProposalId(configEnvSetRequestSchemaV11),
 );
 export type ConfigEnvSetRequest = z.infer<typeof configEnvSetRequestSchema>;
 
@@ -396,10 +456,17 @@ export const configEnvSetResponseSchema = lazySchema(() =>
 );
 export type ConfigEnvSetResponse = z.infer<typeof configEnvSetResponseSchema>;
 
-export const configEnvDeleteRequestSchema = lazySchema(() =>
+export const configEnvDeleteRequestSchemaV10 = lazySchema(() =>
   z.object({
     key: z.string().min(1),
   }),
+);
+export type ConfigEnvDeleteRequestV10 = z.infer<
+  typeof configEnvDeleteRequestSchemaV10
+>;
+
+export const configEnvDeleteRequestSchema = lazySchema(() =>
+  withSettingsSaveProposalId(configEnvDeleteRequestSchemaV10),
 );
 export type ConfigEnvDeleteRequest = z.infer<
   typeof configEnvDeleteRequestSchema
@@ -473,24 +540,38 @@ export type ConfigBrowserGetRequest = z.infer<
   typeof configBrowserGetRequestSchema
 >;
 
-export const configBrowserResponseSchema = lazySchema(() =>
+export const configBrowserResponseSchemaV10 = lazySchema(() =>
   z.object({
     agentAccess: z.boolean(),
   }),
 );
+export type ConfigBrowserResponseV10 = z.infer<
+  typeof configBrowserResponseSchemaV10
+>;
+
+export const configBrowserResponseSchema = lazySchema(() =>
+  withSettingsShownCopy(configBrowserResponseSchemaV10),
+);
 export type ConfigBrowserResponse = z.infer<typeof configBrowserResponseSchema>;
 
 /** Flips the machine-user-global agent browser-access switch. */
-export const configBrowserSetRequestSchema = lazySchema(() =>
+export const configBrowserSetRequestSchemaV10 = lazySchema(() =>
   z.object({
     agentAccess: z.boolean(),
   }),
+);
+export type ConfigBrowserSetRequestV10 = z.infer<
+  typeof configBrowserSetRequestSchemaV10
+>;
+
+export const configBrowserSetRequestSchema = lazySchema(() =>
+  withSettingsSaveProposalId(configBrowserSetRequestSchemaV10),
 );
 export type ConfigBrowserSetRequest = z.infer<
   typeof configBrowserSetRequestSchema
 >;
 
-export const configBrowserSetResponseSchema = configBrowserResponseSchema;
+export const configBrowserSetResponseSchema = configBrowserResponseSchemaV10;
 export type ConfigBrowserSetResponse = z.infer<
   typeof configBrowserSetResponseSchema
 >;
@@ -515,7 +596,7 @@ export type ConfigAgentMemoriesGetRequest = z.infer<
  * what was asked for does not make it this write's. `null` before the host's
  * first read of the configuration, and for a host serving none.
  */
-export const configAgentMemoriesResponseSchema = lazySchema(() =>
+export const configAgentMemoriesResponseSchemaV10 = lazySchema(() =>
   z.object({
     enabled: z.boolean(),
     revision: z.number().int().nonnegative().nullable(),
@@ -530,6 +611,13 @@ export const configAgentMemoriesResponseSchema = lazySchema(() =>
     environmentId: z.string().min(1).nullable(),
   }),
 );
+export type ConfigAgentMemoriesResponseV10 = z.infer<
+  typeof configAgentMemoriesResponseSchemaV10
+>;
+
+export const configAgentMemoriesResponseSchema = lazySchema(() =>
+  withSettingsShownCopy(configAgentMemoriesResponseSchemaV10),
+);
 export type ConfigAgentMemoriesResponse = z.infer<
   typeof configAgentMemoriesResponseSchema
 >;
@@ -541,10 +629,17 @@ export type ConfigAgentMemoriesResponse = z.infer<
  * this computer only, from minor 1: no configuration holds it and none
  * authorizes it.
  */
-export const configAgentMemoriesSetRequestSchema = lazySchema(() =>
+export const configAgentMemoriesSetRequestSchemaV11 = lazySchema(() =>
   z.object({
     enabled: z.boolean(),
   }),
+);
+export type ConfigAgentMemoriesSetRequestV11 = z.infer<
+  typeof configAgentMemoriesSetRequestSchemaV11
+>;
+
+export const configAgentMemoriesSetRequestSchema = lazySchema(() =>
+  withSettingsSaveProposalId(configAgentMemoriesSetRequestSchemaV11),
 );
 export type ConfigAgentMemoriesSetRequest = z.infer<
   typeof configAgentMemoriesSetRequestSchema

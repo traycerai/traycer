@@ -79,6 +79,7 @@ import {
   type ProviderNativeCapabilitiesV70Preimage,
 } from "./provider-native-schemas";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { withSettingsSaveProposalId } from "@traycer/protocol/host/environment/settings-save-proposal-id";
 import {
   settingsShownCopySchema,
   settingsShownRowsSchema,
@@ -3760,31 +3761,12 @@ export type ProvidersSetEnabledRequestV20 = z.infer<
   typeof providersSetEnabledRequestSchemaV20
 >;
 
-/**
- * `providers.setEnabled@2.1` request (classic enable/disable).
- *
- * `enabled` is REQUIRED and stays required: 2.1 is a released line, and
- * demoting a required property to optional is a wire break in the dangerous
- * direction - this tree would start emitting payloads omitting `enabled` that
- * a released peer cannot parse. Native mutations therefore do NOT fold onto
- * this carrier; they ride the dedicated optional `providers.nativeMutate@1.0`
- * method instead (see `registry.ts`).
- */
-export const providersSetEnabledRequestSchema = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchema,
-    enabled: z.boolean(),
-  }),
-);
 export const providersSetEnabledRequestSchemaV10 = lazySchema(() =>
   z.strictObject({
     providerId: providerIdSchemaV10,
     enabled: z.boolean(),
   }),
 );
-export type ProvidersSetEnabledRequest = z.infer<
-  typeof providersSetEnabledRequestSchema
->;
 
 /**
  * `providers.setEnabled@2.1` response. Returns classic `state` only - 2.1 is
@@ -3815,15 +3797,20 @@ export type ProvidersSetEnabledResponse = z.infer<
  * existing method rather than new `providers.renameProfile` /
  * `removeProfile` / `recolorProfile` methods (see that contract in `registry.ts` for the full
  * rationale). `profileAction: null` is today's plain enable/disable request,
- * byte-identical to `providersSetEnabledRequestSchema` - old clients are
+ * byte-identical to `providersSetEnabledRequestSchemaV20` - old clients are
  * unaffected. The 2.1 response is the live shape
  * (`providersSetEnabledResponseSchema`, whose `state.profiles[]` reflects the
  * rename/removal/recolor); the released 2.0 response is frozen pre-profiles
  * (`providersSetEnabledResponseSchemaV20`) and the 2.0→2.1 upgrade fills
  * `profiles: []`.
+ *
+ * `enabled` is REQUIRED and stays required: demoting a released required
+ * property to optional would have this tree emit payloads a released peer
+ * cannot parse. Native mutations therefore do not fold onto this carrier; they
+ * ride the optional `providers.nativeMutate` method (see `registry.ts`).
  */
 export const providersSetEnabledRequestSchemaV21 = lazySchema(() =>
-  providersSetEnabledRequestSchema.extend({
+  providersSetEnabledRequestSchemaV20.extend({
     profileAction: providerProfileActionSchema.nullable().default(null),
   }),
 );
@@ -3832,12 +3819,19 @@ export type ProvidersSetEnabledRequestV21 = z.infer<
 >;
 
 export const providersSetEnabledRequestSchemaV22 = lazySchema(() =>
-  providersSetEnabledRequestSchema.extend({
+  providersSetEnabledRequestSchemaV20.extend({
     profileAction: providerProfileActionSchemaV22.nullable().default(null),
   }),
 );
 export type ProvidersSetEnabledRequestV22 = z.infer<
   typeof providersSetEnabledRequestSchemaV22
+>;
+
+export const providersSetEnabledRequestSchema = lazySchema(() =>
+  withSettingsSaveProposalId(providersSetEnabledRequestSchemaV22),
+);
+export type ProvidersSetEnabledRequest = z.infer<
+  typeof providersSetEnabledRequestSchema
 >;
 
 // No released `providers.setEnabled@2.2` carries a `mode`. One was opened to
@@ -4039,7 +4033,7 @@ export type ProvidersSetEnvOverrideRequestV21 = z.infer<
 >;
 
 /** `providers.setEnvOverride@2.2` as released, with the inert grant field. */
-export const providersSetEnvOverrideRequestSchema = lazySchema(() =>
+export const providersSetEnvOverrideRequestSchemaV22 = lazySchema(() =>
   z.object({
     providerId: providerIdSchema,
     key: z.string().min(1),
@@ -4054,6 +4048,13 @@ export const providersSetEnvOverrideRequestSchemaV10 = lazySchema(() =>
     key: z.string().min(1),
     value: z.string().nullable(),
   }),
+);
+export type ProvidersSetEnvOverrideRequestV22 = z.infer<
+  typeof providersSetEnvOverrideRequestSchemaV22
+>;
+
+export const providersSetEnvOverrideRequestSchema = lazySchema(() =>
+  withSettingsSaveProposalId(providersSetEnvOverrideRequestSchemaV22),
 );
 export type ProvidersSetEnvOverrideRequest = z.infer<
   typeof providersSetEnvOverrideRequestSchema
@@ -4078,7 +4079,7 @@ export type ProvidersSetEnvOverrideResponse = z.infer<
   typeof providersSetEnvOverrideResponseSchema
 >;
 
-export const providersDeleteEnvOverrideRequestSchema = lazySchema(() =>
+export const providersDeleteEnvOverrideRequestSchemaV21 = lazySchema(() =>
   z.object({
     providerId: providerIdSchema,
     key: z.string().min(1),
@@ -4089,6 +4090,13 @@ export const providersDeleteEnvOverrideRequestSchemaV10 = lazySchema(() =>
     providerId: providerIdSchemaV10,
     key: z.string().min(1),
   }),
+);
+export type ProvidersDeleteEnvOverrideRequestV21 = z.infer<
+  typeof providersDeleteEnvOverrideRequestSchemaV21
+>;
+
+export const providersDeleteEnvOverrideRequestSchema = lazySchema(() =>
+  withSettingsSaveProposalId(providersDeleteEnvOverrideRequestSchemaV21),
 );
 export type ProvidersDeleteEnvOverrideRequest = z.infer<
   typeof providersDeleteEnvOverrideRequestSchema
@@ -4879,7 +4887,7 @@ export type ProvidersNativeMutateRequestV11 = z.infer<
  * legacy body reaches the historical refusal. @1.5 keeps that field for
  * additive minor negotiation; current callers send null and no host reads it.
  */
-export const providersNativeMutateRequestSchema = lazySchema(() =>
+export const providersNativeMutateRequestSchemaV13 = lazySchema(() =>
   z.object({
     providerId: providerIdSchema,
     mutation: nativeMutationSchemaV12,
@@ -4892,8 +4900,8 @@ export const providersNativeMutateRequestSchemaV10Preimage = lazySchema(() =>
     mutation: nativeMutationSchemaV10Preimage,
   }),
 );
-export type ProvidersNativeMutateRequest = z.infer<
-  typeof providersNativeMutateRequestSchema
+export type ProvidersNativeMutateRequestV13 = z.infer<
+  typeof providersNativeMutateRequestSchemaV13
 >;
 
 /**
@@ -4903,7 +4911,7 @@ export type ProvidersNativeMutateRequest = z.infer<
  * serves that environment when it writes.
  */
 export const providersNativeMutateRequestSchemaV14 = lazySchema(() =>
-  providersNativeMutateRequestSchema.extend({
+  providersNativeMutateRequestSchemaV13.extend({
     expectedEnvironmentId: z.string().min(1).nullable().default(null),
   }),
 );
@@ -4919,6 +4927,13 @@ export const providersNativeMutateRequestSchemaV15 = lazySchema(() =>
 );
 export type ProvidersNativeMutateRequestV15 = z.infer<
   typeof providersNativeMutateRequestSchemaV15
+>;
+
+export const providersNativeMutateRequestSchema = lazySchema(() =>
+  withSettingsSaveProposalId(providersNativeMutateRequestSchemaV15),
+);
+export type ProvidersNativeMutateRequest = z.infer<
+  typeof providersNativeMutateRequestSchema
 >;
 
 /**
@@ -5535,15 +5550,15 @@ export type ProvidersRemovePackVersionResponse = z.infer<
  * between "your pin was refused" and "your pin was accepted and then undone" -
  * otherwise the panel shows a pin that silently is not in force.
  */
-export const providersUsePackVersionRequestSchema = lazySchema(() =>
+export const providersUsePackVersionRequestSchemaV11 = lazySchema(() =>
   z.object({
     packId: z.string().min(1),
     // Null clears the pin and returns the pack to auto.
     version: z.string().min(1).nullable(),
   }),
 );
-export type ProvidersUsePackVersionRequest = z.infer<
-  typeof providersUsePackVersionRequestSchema
+export type ProvidersUsePackVersionRequestV11 = z.infer<
+  typeof providersUsePackVersionRequestSchemaV11
 >;
 
 /**
@@ -5565,12 +5580,19 @@ export type ProvidersPackPolicyStatement = z.infer<
 
 /** v1.2 adds `policy`: `{ pinnedVersion: version, autoDownload }`. */
 export const providersUsePackVersionRequestSchemaV12 = lazySchema(() =>
-  providersUsePackVersionRequestSchema.extend({
+  providersUsePackVersionRequestSchemaV11.extend({
     policy: providersPackPolicyStatementSchema,
   }),
 );
 export type ProvidersUsePackVersionRequestV12 = z.infer<
   typeof providersUsePackVersionRequestSchemaV12
+>;
+
+export const providersUsePackVersionRequestSchema = lazySchema(() =>
+  withSettingsSaveProposalId(providersUsePackVersionRequestSchemaV12),
+);
+export type ProvidersUsePackVersionRequest = z.infer<
+  typeof providersUsePackVersionRequestSchema
 >;
 
 export const providersUsePackVersionResultSchemaV10 = lazySchema(() =>
@@ -5651,24 +5673,31 @@ export function projectUsePackVersionResultToV10(
  * policy either succeeds or the call throws (unknown pack, unwritable store),
  * which is the same division the block comment above draws.
  */
-export const providersSetPackPolicyRequestSchema = lazySchema(() =>
+export const providersSetPackPolicyRequestSchemaV10 = lazySchema(() =>
   z.object({
     packId: z.string().min(1),
     autoDownload: z.boolean(),
   }),
 );
-export type ProvidersSetPackPolicyRequest = z.infer<
-  typeof providersSetPackPolicyRequestSchema
+export type ProvidersSetPackPolicyRequestV10 = z.infer<
+  typeof providersSetPackPolicyRequestSchemaV10
 >;
 
 /** v1.1 adds `policy`: `{ pinnedVersion, autoDownload }`, the pin unchanged. */
 export const providersSetPackPolicyRequestSchemaV11 = lazySchema(() =>
-  providersSetPackPolicyRequestSchema.extend({
+  providersSetPackPolicyRequestSchemaV10.extend({
     policy: providersPackPolicyStatementSchema,
   }),
 );
 export type ProvidersSetPackPolicyRequestV11 = z.infer<
   typeof providersSetPackPolicyRequestSchemaV11
+>;
+
+export const providersSetPackPolicyRequestSchema = lazySchema(() =>
+  withSettingsSaveProposalId(providersSetPackPolicyRequestSchemaV11),
+);
+export type ProvidersSetPackPolicyRequest = z.infer<
+  typeof providersSetPackPolicyRequestSchema
 >;
 
 export const providersSetPackPolicyResponseSchema = lazySchema(() =>

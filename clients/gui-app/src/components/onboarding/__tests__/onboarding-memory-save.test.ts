@@ -451,6 +451,7 @@ describe("where Traycer memories stand in the configuration a read names", () =>
           enabled: each.enabled,
           revision: each.revision,
           environmentId: "env",
+          shownCopy: null,
         },
         each.entry,
       ),

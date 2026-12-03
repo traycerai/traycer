@@ -62,12 +62,12 @@ const OTHER_ENV = "env-b";
 const UPLOAD = "upload-memory";
 const CONFIRMATION_BOUND_MS = 60_000;
 
-/** The getter's answer as the host builds it: one snapshot, three fields. */
+/** The getter's answer as the host builds it: one snapshot, and no copy of it named. */
 function read(
   enabled: boolean,
   revision: number | null,
 ): ConfigAgentMemoriesResponse {
-  return { enabled, revision, environmentId: ENV };
+  return { enabled, revision, environmentId: ENV, shownCopy: null };
 }
 
 /** The same read, answered for a configuration this host has moved to. */
@@ -76,7 +76,7 @@ function readIn(
   enabled: boolean,
   revision: number | null,
 ): ConfigAgentMemoriesResponse {
-  return { enabled, revision, environmentId };
+  return { enabled, revision, environmentId, shownCopy: null };
 }
 
 function savedAnswer(input: {
@@ -1273,7 +1273,7 @@ describe("Memories ▸ the host row's write", () => {
   it("does not acknowledge a matching revision from an unavailable environment", async () => {
     script.reads = [
       read(false, 2),
-      { enabled: true, revision: 6, environmentId: null },
+      { enabled: true, revision: 6, environmentId: null, shownCopy: null },
     ];
     mount();
     await flipOn();
@@ -1659,7 +1659,14 @@ describe("Memories ▸ the host row's write", () => {
         .map((entry) => entry.state.data as ConfigAgentMemoriesResponse);
 
     it("takes the answer as the read of a row that read no configuration, settled, with no environment or revision of its own", async () => {
-      script.reads = [{ enabled: false, revision: null, environmentId: null }];
+      script.reads = [
+        {
+          enabled: false,
+          revision: null,
+          environmentId: null,
+          shownCopy: null,
+        },
+      ];
       script.set = () => localOnly(true);
       const harness = mount();
       await flipOn();

@@ -42,5 +42,7 @@ function definitionsOf(
       }
       return [{ name: item.key, text: value.text, revision: item.revision }];
     }),
+    // Answered from the configuration, not from a computer's copy of it.
+    shownCopy: null,
   };
 }

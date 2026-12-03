@@ -9,7 +9,7 @@ import type {
 /**
  * The effective shell, as either transport reports it.
  *
- * Structurally `ConfigShellGetResponse` with `args` widened to `readonly` — the
+ * Structurally `ConfigShellGetResponseV10` with `args` widened to `readonly` — the
  * wire type's array is mutable and the bridge's is not, and the panel only ever
  * reads it. Naming the read shape here is what lets one editor consume both
  * without a cast.

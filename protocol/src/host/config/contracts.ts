@@ -2,23 +2,23 @@ import {
   defineRpcContract,
   defineUpgradePath,
 } from "@traycer/protocol/framework/index";
-import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
-import { withSettingsSaveProposalId } from "@traycer/protocol/host/environment/settings-save-proposal-id";
 import {
   withNoShownCopy,
   withNoShownRows,
-  withSettingsShownCopy,
-  withSettingsShownRows,
 } from "@traycer/protocol/host/environment/settings-shown-copy";
 import {
   configAgentMemoriesGetRequestSchema,
   configAgentMemoriesResponseSchema,
+  configAgentMemoriesResponseSchemaV10,
   configAgentMemoriesSetRequestSchema,
+  configAgentMemoriesSetRequestSchemaV11,
   configAgentMemoriesSetResponseSchema,
   configAgentMemoriesSetResponseSchemaV10,
   configBrowserGetRequestSchema,
   configBrowserResponseSchema,
+  configBrowserResponseSchemaV10,
   configBrowserSetRequestSchema,
+  configBrowserSetRequestSchemaV10,
   configBrowserSetResponseSchema,
   configCatalogGetRequestSchema,
   configCatalogResponseSchema,
@@ -28,10 +28,13 @@ import {
   configCatalogSetResponseSchema,
   configCatalogSetResponseSchemaV10,
   configEnvDeleteRequestSchema,
+  configEnvDeleteRequestSchemaV10,
   configEnvDeleteResponseSchema,
   configEnvListRequestSchema,
   configEnvListResponseSchema,
+  configEnvListResponseSchemaV10,
   configEnvSetRequestSchema,
+  configEnvSetRequestSchemaV11,
   configEnvSetRequestSchemaV10,
   configEnvSetResponseSchema,
   configLogLevelsGetRequestSchema,
@@ -39,6 +42,7 @@ import {
   configLogLevelsSetRequestSchema,
   configLogLevelsSetResponseSchema,
   configShellAddRequestSchema,
+  configShellAddRequestSchemaV11,
   configShellAddRequestSchemaV10,
   configShellAddRequestSchemaV12,
   configWorktreesGetRequestSchema,
@@ -58,6 +62,7 @@ import {
   configShellAddResponseSchema,
   configShellGetRequestSchema,
   configShellGetResponseSchema,
+  configShellGetResponseSchemaV10,
   configShellGetResponseSchemaV11,
   configShellListDetectedRequestSchema,
   configShellListDetectedResponseSchema,
@@ -65,20 +70,23 @@ import {
   configShellProbeRequestSchema,
   configShellProbeResponseSchema,
   configShellRemoveRequestSchema,
+  configShellRemoveRequestSchemaV11,
   configShellRemoveRequestSchemaV10,
   configShellRemoveRequestSchemaV12,
   configShellRemoveResponseSchema,
   configShellResetRequestSchema,
+  configShellResetRequestSchemaV11,
   configShellResetRequestSchemaV10,
   configShellResetResponseSchema,
   configShellRevertArgsRequestSchema,
+  configShellRevertArgsRequestSchemaV11,
   configShellRevertArgsRequestSchemaV10,
   configShellRevertArgsRequestSchemaV12,
   configShellRevertArgsResponseSchema,
+  configShellSetRequestSchemaV11,
   configShellSetRequestSchema,
   configShellSetRequestSchemaV10,
   configShellSetRequestSchemaV12,
-  configShellSetRequestSchemaV13,
   configShellSetResponseSchema,
 } from "./schemas";
 
@@ -87,7 +95,7 @@ export const configShellGetV10 = defineRpcContract({
   method: "config.shell.get",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: configShellGetRequestSchema,
-  responseSchema: configShellGetResponseSchema,
+  responseSchema: configShellGetResponseSchemaV10,
 });
 
 export const configShellSetV10 = defineRpcContract({
@@ -175,7 +183,7 @@ export const configEnvListV10 = defineRpcContract({
   method: "config.env.list",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: configEnvListRequestSchema,
-  responseSchema: configEnvListResponseSchema,
+  responseSchema: configEnvListResponseSchemaV10,
 });
 
 /** Names the copy its values came from, and the row each item came from (`settings-shown-copy.ts`). */
@@ -183,9 +191,7 @@ export const configEnvListV11 = defineRpcContract({
   method: "config.env.list",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: configEnvListV10.requestSchema,
-  responseSchema: lazySchema(() =>
-    withSettingsShownRows(configEnvListV10.responseSchema),
-  ),
+  responseSchema: configEnvListResponseSchema,
 });
 
 export const configEnvListUpgradeV10ToV11 = defineUpgradePath<
@@ -208,7 +214,7 @@ export const configEnvSetV10 = defineRpcContract({
 export const configEnvDeleteV10 = defineRpcContract({
   method: "config.env.delete",
   schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: configEnvDeleteRequestSchema,
+  requestSchema: configEnvDeleteRequestSchemaV10,
   responseSchema: configEnvDeleteResponseSchema,
 });
 
@@ -216,9 +222,7 @@ export const configEnvDeleteV10 = defineRpcContract({
 export const configEnvDeleteV11 = defineRpcContract({
   method: "config.env.delete",
   schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: lazySchema(() =>
-    withSettingsSaveProposalId(configEnvDeleteV10.requestSchema),
-  ),
+  requestSchema: configEnvDeleteRequestSchema,
   responseSchema: configEnvDeleteV10.responseSchema,
 });
 
@@ -253,7 +257,7 @@ export const configBrowserGetV10 = defineRpcContract({
   method: "config.browser.get",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: configBrowserGetRequestSchema,
-  responseSchema: configBrowserResponseSchema,
+  responseSchema: configBrowserResponseSchemaV10,
 });
 
 /** Names the copy its values came from (`settings-shown-copy.ts`). */
@@ -261,9 +265,7 @@ export const configBrowserGetV11 = defineRpcContract({
   method: "config.browser.get",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: configBrowserGetV10.requestSchema,
-  responseSchema: lazySchema(() =>
-    withSettingsShownCopy(configBrowserGetV10.responseSchema),
-  ),
+  responseSchema: configBrowserResponseSchema,
 });
 
 export const configBrowserGetUpgradeV10ToV11 = defineUpgradePath<
@@ -280,7 +282,7 @@ export const configBrowserGetUpgradeV10ToV11 = defineUpgradePath<
 export const configBrowserSetV10 = defineRpcContract({
   method: "config.browser.set",
   schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: configBrowserSetRequestSchema,
+  requestSchema: configBrowserSetRequestSchemaV10,
   responseSchema: configBrowserSetResponseSchema,
 });
 
@@ -288,9 +290,7 @@ export const configBrowserSetV10 = defineRpcContract({
 export const configBrowserSetV11 = defineRpcContract({
   method: "config.browser.set",
   schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: lazySchema(() =>
-    withSettingsSaveProposalId(configBrowserSetV10.requestSchema),
-  ),
+  requestSchema: configBrowserSetRequestSchema,
   responseSchema: configBrowserSetV10.responseSchema,
 });
 
@@ -309,7 +309,7 @@ export const configAgentMemoriesGetV10 = defineRpcContract({
   method: "config.agentMemories.get",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: configAgentMemoriesGetRequestSchema,
-  responseSchema: configAgentMemoriesResponseSchema,
+  responseSchema: configAgentMemoriesResponseSchemaV10,
 });
 
 /** Names the copy its values came from (`settings-shown-copy.ts`). */
@@ -317,9 +317,7 @@ export const configAgentMemoriesGetV11 = defineRpcContract({
   method: "config.agentMemories.get",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: configAgentMemoriesGetV10.requestSchema,
-  responseSchema: lazySchema(() =>
-    withSettingsShownCopy(configAgentMemoriesGetV10.responseSchema),
-  ),
+  responseSchema: configAgentMemoriesResponseSchema,
 });
 
 export const configAgentMemoriesGetUpgradeV10ToV11 = defineUpgradePath<
@@ -336,14 +334,14 @@ export const configAgentMemoriesGetUpgradeV10ToV11 = defineUpgradePath<
 export const configAgentMemoriesSetV10 = defineRpcContract({
   method: "config.agentMemories.set",
   schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: configAgentMemoriesSetRequestSchema,
+  requestSchema: configAgentMemoriesSetRequestSchemaV11,
   responseSchema: configAgentMemoriesSetResponseSchemaV10,
 });
 
 export const configAgentMemoriesSetV11 = defineRpcContract({
   method: "config.agentMemories.set",
   schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: configAgentMemoriesSetRequestSchema,
+  requestSchema: configAgentMemoriesSetRequestSchemaV11,
   responseSchema: configAgentMemoriesSetResponseSchema,
 });
 
@@ -351,9 +349,7 @@ export const configAgentMemoriesSetV11 = defineRpcContract({
 export const configAgentMemoriesSetV12 = defineRpcContract({
   method: "config.agentMemories.set",
   schemaVersion: { major: 1, minor: 2 } as const,
-  requestSchema: lazySchema(() =>
-    withSettingsSaveProposalId(configAgentMemoriesSetV11.requestSchema),
-  ),
+  requestSchema: configAgentMemoriesSetRequestSchema,
   responseSchema: configAgentMemoriesSetV11.responseSchema,
 });
 
@@ -539,7 +535,7 @@ export const configCatalogSetUpgradeV10ToV11 = defineUpgradePath<
 export const configShellSetV11 = defineRpcContract({
   method: "config.shell.set",
   schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: configShellSetRequestSchema,
+  requestSchema: configShellSetRequestSchemaV11,
   responseSchema: configShellSetResponseSchema,
 });
 
@@ -556,7 +552,7 @@ export const configShellSetUpgradeV10ToV11 = defineUpgradePath<
 export const configShellResetV11 = defineRpcContract({
   method: "config.shell.reset",
   schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: configShellResetRequestSchema,
+  requestSchema: configShellResetRequestSchemaV11,
   responseSchema: configShellResetResponseSchema,
 });
 
@@ -564,9 +560,7 @@ export const configShellResetV11 = defineRpcContract({
 export const configShellResetV12 = defineRpcContract({
   method: "config.shell.reset",
   schemaVersion: { major: 1, minor: 2 } as const,
-  requestSchema: lazySchema(() =>
-    withSettingsSaveProposalId(configShellResetV11.requestSchema),
-  ),
+  requestSchema: configShellResetRequestSchema,
   responseSchema: configShellResetV11.responseSchema,
 });
 
@@ -593,7 +587,7 @@ export const configShellResetUpgradeV10ToV11 = defineUpgradePath<
 export const configShellAddV11 = defineRpcContract({
   method: "config.shell.add",
   schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: configShellAddRequestSchema,
+  requestSchema: configShellAddRequestSchemaV11,
   responseSchema: configShellAddResponseSchema,
 });
 
@@ -610,7 +604,7 @@ export const configShellAddUpgradeV10ToV11 = defineUpgradePath<
 export const configShellRemoveV11 = defineRpcContract({
   method: "config.shell.remove",
   schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: configShellRemoveRequestSchema,
+  requestSchema: configShellRemoveRequestSchemaV11,
   responseSchema: configShellRemoveResponseSchema,
 });
 
@@ -627,7 +621,7 @@ export const configShellRemoveUpgradeV10ToV11 = defineUpgradePath<
 export const configShellRevertArgsV11 = defineRpcContract({
   method: "config.shell.revertArgs",
   schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: configShellRevertArgsRequestSchema,
+  requestSchema: configShellRevertArgsRequestSchemaV11,
   responseSchema: configShellRevertArgsResponseSchema,
 });
 
@@ -644,7 +638,7 @@ export const configShellRevertArgsUpgradeV10ToV11 = defineUpgradePath<
 export const configEnvSetV11 = defineRpcContract({
   method: "config.env.set",
   schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: configEnvSetRequestSchema,
+  requestSchema: configEnvSetRequestSchemaV11,
   responseSchema: configEnvSetResponseSchema,
 });
 
@@ -652,9 +646,7 @@ export const configEnvSetV11 = defineRpcContract({
 export const configEnvSetV12 = defineRpcContract({
   method: "config.env.set",
   schemaVersion: { major: 1, minor: 2 } as const,
-  requestSchema: lazySchema(() =>
-    withSettingsSaveProposalId(configEnvSetV11.requestSchema),
-  ),
+  requestSchema: configEnvSetRequestSchema,
   responseSchema: configEnvSetV11.responseSchema,
 });
 
@@ -709,9 +701,7 @@ export const configShellGetV12 = defineRpcContract({
   method: "config.shell.get",
   schemaVersion: { major: 1, minor: 2 } as const,
   requestSchema: configShellGetV11.requestSchema,
-  responseSchema: lazySchema(() =>
-    withSettingsShownRows(configShellGetV11.responseSchema),
-  ),
+  responseSchema: configShellGetResponseSchema,
 });
 
 export const configShellGetUpgradeV11ToV12 = defineUpgradePath<
@@ -735,7 +725,7 @@ export const configShellSetV12 = defineRpcContract({
 export const configShellSetV13 = defineRpcContract({
   method: "config.shell.set",
   schemaVersion: { major: 1, minor: 3 } as const,
-  requestSchema: configShellSetRequestSchemaV13,
+  requestSchema: configShellSetRequestSchema,
   responseSchema: configShellSetV12.responseSchema,
 });
 
@@ -770,9 +760,7 @@ export const configShellAddV12 = defineRpcContract({
 export const configShellAddV13 = defineRpcContract({
   method: "config.shell.add",
   schemaVersion: { major: 1, minor: 3 } as const,
-  requestSchema: lazySchema(() =>
-    withSettingsSaveProposalId(configShellAddV12.requestSchema),
-  ),
+  requestSchema: configShellAddRequestSchema,
   responseSchema: configShellAddV12.responseSchema,
 });
 
@@ -807,9 +795,7 @@ export const configShellRemoveV12 = defineRpcContract({
 export const configShellRemoveV13 = defineRpcContract({
   method: "config.shell.remove",
   schemaVersion: { major: 1, minor: 3 } as const,
-  requestSchema: lazySchema(() =>
-    withSettingsSaveProposalId(configShellRemoveV12.requestSchema),
-  ),
+  requestSchema: configShellRemoveRequestSchema,
   responseSchema: configShellRemoveV12.responseSchema,
 });
 
@@ -844,9 +830,7 @@ export const configShellRevertArgsV12 = defineRpcContract({
 export const configShellRevertArgsV13 = defineRpcContract({
   method: "config.shell.revertArgs",
   schemaVersion: { major: 1, minor: 3 } as const,
-  requestSchema: lazySchema(() =>
-    withSettingsSaveProposalId(configShellRevertArgsV12.requestSchema),
-  ),
+  requestSchema: configShellRevertArgsRequestSchema,
   responseSchema: configShellRevertArgsV12.responseSchema,
 });
 

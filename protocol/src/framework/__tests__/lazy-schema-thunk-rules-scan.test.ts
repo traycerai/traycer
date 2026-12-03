@@ -220,30 +220,6 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
-    "method-on-non-schema withSettingsShownCopy.extend (protocol/src/host/environment/settings-shown-copy.ts)",
-    {
-      count: 1,
-      reason:
-        "the schema `withSettingsShownCopy` just returned from its own `.extend`; `.extend` clones it",
-    },
-  ],
-  [
-    "param-method request.extend (protocol/src/host/environment/settings-save-proposal-id.ts)",
-    {
-      count: 18,
-      reason:
-        "each call site passes a save method's previous-minor request schema; `.extend` clones it",
-    },
-  ],
-  [
-    "param-method response.extend (protocol/src/host/environment/settings-shown-copy.ts)",
-    {
-      count: 7,
-      reason:
-        "each call site passes a settings read's previous-minor response schema; `.extend` clones it",
-    },
-  ],
-  [
     "method-on-non-schema hostStatusV13.extend (protocol/src/host/status/contracts.ts)",
     {
       count: 1,

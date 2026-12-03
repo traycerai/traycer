@@ -26,9 +26,9 @@ import {
   providersRefreshPackDiscoveryResponseSchema,
   providersRemovePackVersionRequestSchema,
   providersRemovePackVersionResponseSchema,
-  providersSetPackPolicyRequestSchema,
+  providersSetPackPolicyRequestSchemaV10,
   providersSetPackPolicyResponseSchema,
-  providersUsePackVersionRequestSchema,
+  providersUsePackVersionRequestSchemaV11,
   providersUsePackVersionResponseSchema,
   providersUsePackVersionResponseSchemaV10,
 } from "@traycer/protocol/host/provider-schemas";
@@ -311,13 +311,13 @@ describe("per-pack RPC contracts", () => {
       // `policy` and 1.3 for the save's proposal id; 1.0 is frozen at the
       // three-code response and stays registered unchanged.
       latestMinor: 3,
-      requestSchema: providersUsePackVersionRequestSchema,
+      requestSchema: providersUsePackVersionRequestSchemaV11,
       responseSchema: providersUsePackVersionResponseSchemaV10,
     },
     {
       method: "providers.setPackPolicy",
       latestMinor: 2,
-      requestSchema: providersSetPackPolicyRequestSchema,
+      requestSchema: providersSetPackPolicyRequestSchemaV10,
       responseSchema: providersSetPackPolicyResponseSchema,
     },
     {
@@ -453,7 +453,7 @@ describe("per-pack RPC contracts", () => {
     ).toBe(false);
 
     expect(
-      providersUsePackVersionRequestSchema.safeParse({
+      providersUsePackVersionRequestSchemaV11.safeParse({
         packId: "pack-shared",
         version: null,
       }).success,
@@ -474,14 +474,14 @@ describe("per-pack RPC contracts", () => {
       expect(parsed.result).toEqual({ ok: false, code, detail: "refused" });
     }
     expect(
-      providersUsePackVersionRequestSchema.safeParse({
+      providersUsePackVersionRequestSchemaV11.safeParse({
         packId: "pack-shared",
         version: 123,
       }).success,
     ).toBe(false);
 
     expect(
-      providersSetPackPolicyRequestSchema.safeParse({
+      providersSetPackPolicyRequestSchemaV10.safeParse({
         packId: "pack-shared",
         autoDownload: false,
       }).success,
@@ -495,7 +495,7 @@ describe("per-pack RPC contracts", () => {
       }).success,
     ).toBe(false);
     expect(
-      providersSetPackPolicyRequestSchema.safeParse({
+      providersSetPackPolicyRequestSchemaV10.safeParse({
         packId: "pack-shared",
         autoDownload: "yes",
       }).success,

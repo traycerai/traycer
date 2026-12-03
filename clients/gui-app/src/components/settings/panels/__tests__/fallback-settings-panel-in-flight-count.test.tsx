@@ -218,6 +218,7 @@ function createFixture(initial: FallbackPolicyState): Fixture {
               storedPolicyUnreadable: state.storedPolicyUnreadable,
               inFlightCount: state.inFlightCount,
               source: "own",
+              shownCopy: null,
             };
           },
         "providers.fallbackPolicy.set": (
