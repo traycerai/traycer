@@ -179,7 +179,7 @@ describe.each([
     await rig.settle();
 
     await rig.reaches([BASE]);
-    expect(rig.snapshot().writes, "vda was not sent again").toBe(1);
+    expect(rig.snapshot().textWrites, "vda was not sent again").toBe(1);
   }, 20_000);
 
   it("guard: a word answered before the break reads synced after it", async () => {

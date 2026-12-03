@@ -112,6 +112,8 @@ export interface BlinkRigSnapshot {
   readonly unsynced: boolean;
   /** Batches the window has sent the computer, in all. */
   readonly writes: number;
+  /** Batches among them that carry text; a batch of only deletions does not. */
+  readonly textWrites: number;
   /** Words of this document the window still owes the computer. */
   readonly owedCuts: number;
   /** What the window waits for before it settles this document; null when nothing. */
@@ -398,6 +400,9 @@ export async function openConnectionBlinkRig(
       computer: paragraphTexts(bodyOf(computerDoc)),
       unsynced: registry.hasUnsyncedEdits(epicId),
       writes: lane.updates.length,
+      textWrites: lane.updates.filter(
+        ({ update }) => Y.decodeUpdate(update).structs.length > 0,
+      ).length,
       owedCuts: handle.readOwedBodyCuts?.(artifactId).length ?? 0,
       awaiting: registry.bodyProgressForTests(epicId, artifactId)?.awaiting ?? null,
     };
