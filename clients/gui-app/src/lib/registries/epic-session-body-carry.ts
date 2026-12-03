@@ -109,15 +109,12 @@ function heldRequirementReader({
 
 function holdMountedBodies(
   outgoing: OpenEpicStoreHandle,
-  alreadyHeld: ReadonlySet<string>,
+  mounted: readonly string[],
 ): HeldArtifactBody[] {
   const readRequirements = outgoing.readBodySeedRequirements;
   const retainMountedBody = outgoing.retainMountedBody;
   const binding = outgoing.getBodyWriteBinding?.();
   const ownsBinding = () => outgoing.getBodyWriteBinding?.() === binding;
-  const mounted = (outgoing.mountedBodyIds?.() ?? []).filter(
-    (id) => !alreadyHeld.has(id),
-  );
   if (readRequirements === undefined || retainMountedBody === undefined)
     return [];
 
@@ -150,6 +147,39 @@ function holdMountedBodies(
   return held;
 }
 
+/**
+ * The bodies of `outgoing` that stay shown until the next server's copy can
+ * take them. From one computer straight to another only one with unconfirmed
+ * work: the first computer may have it on its disk, and no other server has it.
+ */
+function bodiesToHold(
+  registry: OpenEpicSessionRegistry,
+  outgoing: OpenEpicStoreHandle,
+  crossesPool: boolean,
+): readonly string[] {
+  const alreadyHeld = new Set(
+    registry.heldArtifactBodies(outgoing.epicId).map((body) => body.artifactId),
+  );
+  return (outgoing.mountedBodyIds?.() ?? []).filter(
+    (artifactId) =>
+      !alreadyHeld.has(artifactId) &&
+      (crossesPool ||
+        outgoing.mountedBodyOwesUnacknowledgedWork?.(artifactId) === true),
+  );
+}
+
+/** Whether `outgoing` has work of a kind that this move carries. */
+function leavesWork(
+  outgoing: OpenEpicStoreHandle,
+  carries: { readonly unsynced: boolean; readonly confirmed: boolean },
+): boolean {
+  return (
+    (carries.unsynced &&
+      liveHandleHasUnsyncedEdits(outgoing.store.getState())) ||
+    (carries.confirmed && outgoing.hasAcknowledgedBodyCarry?.() === true)
+  );
+}
+
 export function reserveEpicSessionBodyCarry(
   registry: OpenEpicSessionRegistry,
   outgoing: OpenEpicStoreHandle | null,
@@ -164,20 +194,18 @@ export function reserveEpicSessionBodyCarry(
   const crossesPool =
     ownsOutgoing &&
     (outgoing.hostId === POOL_HOST_ID || successor.hostId === POOL_HOST_ID);
-  const heldBodies = crossesPool
-    ? holdMountedBodies(
-        outgoing,
-        new Set(
-          registry.heldArtifactBodies(epicId).map((body) => body.artifactId),
-        ),
-      )
+  const changesServer =
+    crossesPool || (ownsOutgoing && outgoing.hostId !== successor.hostId);
+  const heldBodies = changesServer
+    ? holdMountedBodies(outgoing, bodiesToHold(registry, outgoing, crossesPool))
     : [];
   const keepsOutgoing =
-    ownsOutgoing &&
-    (heldBodies.length > 0 ||
-      ((crossesPool || hasInheritedSources) &&
-        (liveHandleHasUnsyncedEdits(outgoing.store.getState()) ||
-          outgoing.hasAcknowledgedBodyCarry?.() === true)));
+    heldBodies.length > 0 ||
+    (ownsOutgoing &&
+      leavesWork(outgoing, {
+        unsynced: changesServer || hasInheritedSources,
+        confirmed: crossesPool || hasInheritedSources,
+      }));
   if (!keepsOutgoing && !hasInheritedSources) return null;
   return {
     keepsOutgoing,
