@@ -961,25 +961,43 @@ describe("a landing Send on the desktop", () => {
     expect(main.draftIds("w1")).toEqual([DRAFT]);
   });
 
-  it("checks an overdue send when an unreadable ledger first reveals it after startup", async () => {
-    const host = new FakeHost();
-    const directory = await stopWithOverdueSend(host);
-    const ledger = join(directory, "landing-sends.json");
-    await rename(ledger, `${ledger}.saved`);
-    await mkdir(ledger);
-    const main = await startMain(directory);
-    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
-    window.drive();
-    await elapse(11_000);
-    expect(host.asked).toEqual([]);
+  it.each([
+    { recovery: "before", recoveredAfter: 11_000 },
+    { recovery: "after", recoveredAfter: 11_000 },
+    { recovery: "after", recoveredAfter: 9_500 },
+  ])(
+    "checks an overdue send when the unreadable startup ledger recovers $recovery driver mount at launch+$recoveredAfter ms",
+    async ({ recovery, recoveredAfter }) => {
+      const host = new FakeHost();
+      const directory = await stopWithOverdueSend(host);
+      const ledger = join(directory, "landing-sends.json");
+      await rename(ledger, `${ledger}.saved`);
+      await mkdir(ledger);
+      const main = await startMain(directory);
+      const windowStartedAt = Date.now();
+      const window = await openWindow(main, {
+        id: "w1",
+        userId: ALICE,
+        host,
+        windowStartedAt,
+      });
+      if (recovery === "after") window.drive();
+      await elapse(recoveredAfter);
+      expect(host.asked).toEqual([]);
 
-    await rmdir(ledger);
-    await rename(`${ledger}.saved`, ledger);
-    main.clock.advance(1_000);
-    await elapse(1);
-    expect(host.asked).toEqual(["epic-a"]);
-    expect(main.store.retiredState(DRAFT)).toBe("retired");
-  });
+      await rmdir(ledger);
+      await rename(`${ledger}.saved`, ledger);
+      main.clock.advance(1_000);
+      if (recovery === "before") {
+        expect(stampShown(window, DRAFT)).toBe(true);
+        await elapse(1_500);
+        window.drive();
+      }
+      await elapse(1);
+      expect(host.asked).toEqual(["epic-a"]);
+      expect(main.store.retiredState(DRAFT)).toBe("retired");
+    },
+  );
 
   it.each([
     { name: "sign-in late", authAt: 4_000, clientAt: 0 },

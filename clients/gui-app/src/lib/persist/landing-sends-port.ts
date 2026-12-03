@@ -44,11 +44,18 @@ export interface LandingSendsBridge {
 interface LandingSendsMirror {
   /** Main's view as this window last heard it; `null` until read. */
   readonly view: LandingSendsView | null;
+  /** The initial read can recover before the app mounts the Send driver. */
+  readonly bootstrapRead:
+    | "reading"
+    | "held"
+    | "readable"
+    | { readonly recoveredStamps: LandingSendStamps };
 }
 
 /** This window's mirror of main's view. Only main writes a stamp. */
 export const useLandingSendStamps = create<LandingSendsMirror>()(() => ({
   view: null,
+  bootstrapRead: "reading",
 }));
 
 export interface LandingDraftRetirementMirror {
@@ -121,7 +128,7 @@ let appliedDraftClear = 0;
 export function installDesktopLandingSends(next: LandingSendsBridge): void {
   bridge = next;
   appliedDraftClear = 0;
-  useLandingSendStamps.setState({ view: null });
+  useLandingSendStamps.setState({ view: null, bootstrapRead: "reading" });
   useLandingDraftRetirements.setState(UNREAD_RETIREMENTS);
   next.onRetirementsChange((snapshot) => {
     if (bridge === next) hearRetirements(snapshot);
@@ -138,6 +145,8 @@ export function installDesktopLandingSends(next: LandingSendsBridge): void {
     if (bridge === next) hearView(view);
   });
   readLandingSendStamps();
+  if (useLandingSendStamps.getState().bootstrapRead === "reading")
+    useLandingSendStamps.setState({ bootstrapRead: "held" });
 }
 
 /** Whether this window keeps its landing Sends in main (the desktop). */
@@ -155,10 +164,19 @@ function hearView(view: LandingSendsView | null): void {
     useLandingSendStamps.setState({ view });
     return;
   }
-  const current = useLandingSendStamps.getState().view;
-  if (current !== null && view.deliveryRevision < current.deliveryRevision)
+  const current = useLandingSendStamps.getState();
+  if (
+    current.view !== null &&
+    view.deliveryRevision < current.view.deliveryRevision
+  )
     return;
-  useLandingSendStamps.setState({ view });
+  let bootstrapRead = current.bootstrapRead;
+  if (bootstrapRead === "held")
+    bootstrapRead = {
+      recoveredStamps: { ...view.clearedStamps, ...view.stamps },
+    };
+  else if (bootstrapRead === "reading") bootstrapRead = "readable";
+  useLandingSendStamps.setState({ view, bootstrapRead });
 }
 
 function callLandingRetirement(

@@ -338,7 +338,7 @@ function attemptDeliveryDelete(
  */
 export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   const startedAt = deps.windowStartedAt ?? Date.now();
-  let awaitingFirstRead = useLandingSendStamps.getState().view === null;
+  let recoveryReadyBy: number | null = null;
   const waiting = new Map<
     string,
     { readonly stamp: LandingSendStamp; readonly controller: AbortController }
@@ -409,14 +409,29 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
     scheduleDeletes();
   };
 
+  const readinessDeadline = (
+    draftId: string,
+    stamp: LandingSendStamp,
+  ): number => {
+    const deadline = deadlineOf(stamp);
+    const readyBy = deadlineReadinessUntil(deadline, startedAt);
+    const { bootstrapRead } = useLandingSendStamps.getState();
+    if (
+      deadline <= startedAt &&
+      typeof bootstrapRead === "object" &&
+      sameStamp(bootstrapRead.recoveredStamps[draftId] ?? null, stamp)
+    ) {
+      // Start the recovery budget when the driver can first act on this view.
+      recoveryReadyBy ??= lateReadinessUntil(readyBy);
+      return recoveryReadyBy;
+    }
+    return readyBy;
+  };
+
   const reconcile = (): void => {
     if (driver.signal.aborted) return;
     const state = useLandingSendStamps.getState();
-    const recoveredFirstRead = awaitingFirstRead && state.view !== null;
-    if (state.view !== null) {
-      awaitingFirstRead = false;
-      followDeliveries(state.view);
-    }
+    if (state.view !== null) followDeliveries(state.view);
     const stamps = { ...state.view?.clearedStamps, ...state.view?.stamps };
     for (const [draftId, entry] of waiting) {
       if (
@@ -433,13 +448,8 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
       if (waiting.has(draftId)) continue;
       const controller = new AbortController();
       waiting.set(draftId, { stamp, controller });
-      const deadline = deadlineOf(stamp);
-      const readyBy = deadlineReadinessUntil(deadline, startedAt);
       void settleAtDeadline(draftId, stamp, deps, {
-        readyBy:
-          recoveredFirstRead && deadline <= startedAt
-            ? lateReadinessUntil(readyBy)
-            : readyBy,
+        readyBy: readinessDeadline(draftId, stamp),
         waiting: controller.signal,
         driver: driver.signal,
       })
@@ -718,9 +728,7 @@ function deadlineReadinessUntil(deadline: number, startedAt: number): number {
 /** A handoff arriving late or a cold read fault can hide an overdue send. */
 function lateReadinessUntil(readyBy: number): number {
   const seenAt = Date.now();
-  return seenAt <= readyBy + DEADLINE_LOOKUP_MS
-    ? readyBy
-    : seenAt + RUNNING_DEADLINE_READINESS_MS;
+  return seenAt <= readyBy ? readyBy : seenAt + RUNNING_DEADLINE_READINESS_MS;
 }
 
 type DeadlineTarget = Pick<
