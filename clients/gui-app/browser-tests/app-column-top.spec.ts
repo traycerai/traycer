@@ -106,46 +106,58 @@ test("tabs at the top draw no soundtrack or music button, and the content starts
   expect((await boxOf(page.locator("main"))).y).toBe(header.y + header.height);
 });
 
+// The open tasks are the task list's rows, at the left: a desktop window draws
+// even a stored top placement there, and the header holds no tabs.
 for (const width of [1400, 1100, 900, 800, 768]) {
-  test(`with 12 real tabs at ${String(width)}px the window does not scroll sideways and New tab takes the pointer`, async ({
+  test(`with 12 open tasks at ${String(width)}px the window does not scroll sideways and the task list's New task takes the pointer`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 800 });
-    await open(page, "placement=top&account=1");
+    await open(page, "placement=left&account=1");
     await page.evaluate(() => window.__appColumnTopProbe?.openTabs(12));
     await page.getByTestId("header-tab-strip-scroll").waitFor();
     await expectHeaderControlsInWindow(page, width);
-    await expectTakesThePointer(page.getByTestId("tab-new"));
+    await expectTakesThePointer(
+      page
+        .getByTestId("side-tab-strip")
+        .getByRole("button", { name: "New task" }),
+    );
     expect(await page.evaluate(() => window.__appColumnTopErrors)).toEqual([]);
   });
 }
 
-// Windows and Linux keep the desktop header in a zoomed window narrower than
-// the phone header's breakpoint. The menu, the arrows and the account controls
-// already fill the row there, so the tabs may not reserve room of their own.
-test("in a zoomed Windows window the header's controls stay clear of the caption buttons", async ({
+// Windows and Linux keep their in-window menu in a zoomed window narrower than
+// the phone header's breakpoint: the title band above the task list holds it,
+// and nothing in the band may run under the caption buttons. The bell, History
+// and the account are the task list's, and stay on screen beside it.
+test("in a zoomed Windows window the title band's menu stays clear of the caption buttons, and the task list keeps the bell, History and the account", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 560, height: 800 });
-  await open(page, "placement=top&wco=win&account=1");
+  await open(page, "placement=left&wco=win&account=1");
   await page.evaluate(() => window.__appColumnTopProbe?.openTabs(12));
+  const band = page.getByTestId("app-title-band");
   await expect(
-    page
+    band
       .getByRole("menubar", { name: "Application menu" })
       .getByRole("menuitem"),
   ).toHaveCount(5);
-  await expect(page.getByTestId("notifications-bell")).toBeVisible();
-  await expect(page.getByTestId("user-menu-trigger")).toBeVisible();
-  const header = page.getByTestId("app-header");
-  const limit = await header.evaluate(
+  const list = page.getByTestId("side-tab-strip");
+  for (const control of [
+    "notifications-bell",
+    "history-button",
+    "user-menu-trigger",
+  ]) {
+    await expect(list.getByTestId(control)).toBeInViewport({ ratio: 1 });
+  }
+  const limit = await band.evaluate(
     (node) =>
       window.innerWidth - parseFloat(getComputedStyle(node).paddingRight),
   );
   await expect
     .poll(() =>
-      header
-        .locator("> :last-child")
-        .locator("button, a")
+      band
+        .locator("button, a, [role='menuitem']")
         .evaluateAll((nodes) =>
           Math.max(...nodes.map((node) => node.getBoundingClientRect().right)),
         ),
