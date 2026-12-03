@@ -550,54 +550,59 @@ function foldedProfileAnswers(ready: boolean): HostAnswers {
   };
 }
 
+function createNamedDefaultToolbar(hostId: string, profileId: string) {
+  const toolbar = createComposerToolbarStore({
+    purpose: "run",
+    reasoningFallback: "model-default",
+    seedKey: "staged-chat",
+    values: {
+      ultracode: false,
+      permission: "supervised",
+      selection: {
+        harnessId: "codex",
+        modelSlug: "",
+        profileId: null,
+      },
+      reasoning: "high",
+      serviceTier: "",
+    },
+    onSettingsChange: null,
+    chatLineCarriesAutoMode: null,
+    ultracodeCarried: false,
+    hostId,
+    defaultsSignedOutAccount: true,
+  });
+  toolbar.getState().setCatalog({
+    hostId,
+    chatLineCarriesAutoMode: null,
+    ultracodeCarried: false,
+    defaultsSignedOutAccount: true,
+    harnesses: [
+      harnessRow("codex", { available: true }),
+      harnessRow("traycer", { enabled: true }),
+    ],
+    modelsHarnessId: "codex",
+    modelsProfileId: null,
+    models: [],
+    modelsLoaded: false,
+    modelsFailed: false,
+    keepsUnavailablePick: false,
+  });
+  toolbar.getState().setDefaultAccount({
+    hostId,
+    harnessId: "codex",
+    profileId,
+  });
+  return toolbar;
+}
+
 describe("a send waiting for the requested agent on its sandbox", () => {
   it("captures the named default over Terminal and resolves that account's model while provider rows are unread", async () => {
     const sourceHostId = "source-host";
     const profileId = "codex-named";
     const terminalModel = "terminal-account-model";
     const namedModel = "named-account-model";
-    const toolbar = createComposerToolbarStore({
-      purpose: "run",
-      reasoningFallback: "model-default",
-      seedKey: "staged-chat",
-      values: {
-        ultracode: false,
-        permission: "supervised",
-        selection: {
-          harnessId: "codex",
-          modelSlug: "",
-          profileId: null,
-        },
-        reasoning: "high",
-        serviceTier: "",
-      },
-      onSettingsChange: null,
-      chatLineCarriesAutoMode: null,
-      ultracodeCarried: false,
-      hostId: sourceHostId,
-      defaultsSignedOutAccount: true,
-    });
-    toolbar.getState().setCatalog({
-      hostId: sourceHostId,
-      chatLineCarriesAutoMode: null,
-      ultracodeCarried: false,
-      defaultsSignedOutAccount: true,
-      harnesses: [
-        harnessRow("codex", { available: true }),
-        harnessRow("traycer", { enabled: true }),
-      ],
-      modelsHarnessId: "codex",
-      modelsProfileId: null,
-      models: [],
-      modelsLoaded: false,
-      modelsFailed: false,
-      keepsUnavailablePick: false,
-    });
-    toolbar.getState().setDefaultAccount({
-      hostId: sourceHostId,
-      harnessId: "codex",
-      profileId,
-    });
+    const toolbar = createNamedDefaultToolbar(sourceHostId, profileId);
 
     expect(toolbar.getState().values.selection.profileId).toBeNull();
     expect(toolbar.getState().selection.profileId).toBe(profileId);
@@ -638,6 +643,54 @@ describe("a send waiting for the requested agent on its sandbox", () => {
     expect(
       mocks.modelReads.some(
         (read) => read.hostId === SANDBOX_HOST && read.profileId === profileId,
+      ),
+    ).toBe(true);
+  });
+
+  it("uses the harness default when only the captured account's model read errors and keeps that account in both create settings", async () => {
+    const profileId = "codex-named";
+    const sourceHostId = "source-host-named-model-error";
+    const defaultModel = "harness-default-model";
+    const toolbar = createNamedDefaultToolbar(sourceHostId, profileId);
+    expect(toolbar.getState().values.selection.profileId).toBeNull();
+    expect(toolbar.getState().selection.profileId).toBe(profileId);
+    const capturedSettings = stagedChatRunSettings(toolbar.getState());
+    expect(capturedSettings).toMatchObject({ model: "", profileId });
+
+    seed({ ...SEEDED, send: { settings: capturedSettings } });
+    mocks.modelsByHost.set(SANDBOX_HOST, [{ slug: defaultModel }]);
+    mocks.modelReadErrorProfiles.set(SANDBOX_HOST, new Set([profileId]));
+    answerHost(SANDBOX_HOST, {
+      harnesses: [
+        harnessRow("codex", { available: true }),
+        harnessRow("traycer", { enabled: true }),
+      ],
+    });
+    mount();
+
+    await waitForCreateChats(1);
+    const defaultSettings = { ...capturedSettings, model: defaultModel };
+    expect(createChatCalls()[0]).toMatchObject({
+      clientHostId: SANDBOX_HOST,
+      input: {
+        hostId: SANDBOX_HOST,
+        settings: defaultSettings,
+        initialMessage: {
+          content: MESSAGE_CONTENT,
+          settings: defaultSettings,
+        },
+      },
+    });
+    expect(
+      mocks.modelRefetchRequests.some(
+        (request) =>
+          request.hostId === SANDBOX_HOST && request.profileId === profileId,
+      ),
+    ).toBe(true);
+    expect(
+      mocks.modelRefetchRequests.some(
+        (request) =>
+          request.hostId === SANDBOX_HOST && request.profileId === null,
       ),
     ).toBe(true);
   });

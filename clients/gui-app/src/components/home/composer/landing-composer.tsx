@@ -17,6 +17,7 @@ import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -251,22 +252,56 @@ function useStagedLandingChatReadiness(input: {
           null,
         ).kind;
   const needsModel = launch?.settings.model === "" && readiness === "ready";
-  const models = useGuiHarnessModelsQueryForClient(
-    needsModel ? client : null,
-    launch?.settings.harnessId ?? "traycer",
-    null,
-    {
-      profileId: launch === null ? null : launch.settings.profileId,
-      enabled: needsModel,
-      subscribed: needsModel,
-    },
-  );
+  const defaultModel = useStagedLandingDefaultModel({
+    client: needsModel ? client : null,
+    harnessId: launch?.settings.harnessId ?? "traycer",
+    profileId: launch === null ? null : launch.settings.profileId,
+    enabled: needsModel,
+  });
   if (readiness !== "ready" || launch === null) {
     return { settled: readiness !== "waiting", model: null };
   }
   return {
-    settled: !needsModel || !models.isPending,
-    model: launch.settings.model || models.data?.models.at(0)?.slug || null,
+    settled: !needsModel || defaultModel.settled,
+    model: launch.settings.model || defaultModel.model,
+  };
+}
+
+/** Resolve a concrete model while keeping the captured account for the send. */
+function useStagedLandingDefaultModel(input: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly harnessId: GuiHarnessId;
+  readonly profileId: string | null;
+  readonly enabled: boolean;
+}): { readonly settled: boolean; readonly model: string | null } {
+  const { client, harnessId, profileId, enabled } = input;
+  const preferred = useGuiHarnessModelsQueryForClient(client, harnessId, null, {
+    profileId,
+    enabled,
+    subscribed: enabled,
+  });
+  const preferredModel = preferred.data?.models.at(0)?.slug ?? null;
+  const preferredSettled = !preferred.isPending && !preferred.isFetching;
+  const useHarnessDefault =
+    enabled &&
+    profileId !== null &&
+    preferredModel === null &&
+    preferredSettled;
+  const harnessModels = useGuiHarnessModelsQueryForClient(
+    useHarnessDefault ? client : null,
+    harnessId,
+    null,
+    {
+      profileId: null,
+      enabled: useHarnessDefault,
+      subscribed: useHarnessDefault,
+    },
+  );
+  if (preferredModel !== null) return { settled: true, model: preferredModel };
+  if (!useHarnessDefault) return { settled: preferredSettled, model: null };
+  return {
+    settled: !harnessModels.isPending && !harnessModels.isFetching,
+    model: harnessModels.data?.models.at(0)?.slug ?? null,
   };
 }
 

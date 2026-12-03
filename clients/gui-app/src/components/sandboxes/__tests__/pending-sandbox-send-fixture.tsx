@@ -439,6 +439,8 @@ const mocks = vi.hoisted(() => ({
   >(),
   /** Hosts whose model observer reports a failed refresh (cached data may remain). */
   modelReadErrorHosts: new Set<string>(),
+  /** Per-account model reads that fail without affecting the host default. */
+  modelReadErrorProfiles: new Map<string, Set<string>>(),
   /** The catalog each host's query holds: its last answer, kept until a refetch. */
   modelCache: new Map<
     string,
@@ -449,6 +451,11 @@ const mocks = vi.hoisted(() => ({
   >(),
   /** Hosts whose model query was refetched explicitly. */
   modelRefetches: [] as string[],
+  /** Account identity used by each explicit model refetch. */
+  modelRefetchRequests: [] as Array<{
+    readonly hostId: string;
+    readonly profileId: string | null;
+  }>,
   /** Every readiness refetch of the harness catalog. */
   harnessRefetches: 0,
   /** Every model read made, with the activity it asked for. */
@@ -606,12 +613,25 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
         hostId === null || activity.profileId === null
           ? undefined
           : mocks.modelsByHostProfile.get(hostId)?.get(activity.profileId);
+      const isError =
+        hostId !== null &&
+        (mocks.modelReadErrorHosts.has(hostId) ||
+          (activity.profileId !== null &&
+            (mocks.modelReadErrorProfiles
+              .get(hostId)
+              ?.has(activity.profileId) ??
+              false)));
+      let data: ReadonlyArray<{ readonly slug: string }> | undefined;
+      if (hostId === null) {
+        data = undefined;
+      } else if (isError) {
+        data = previous;
+      } else {
+        data = accountModels ?? mocks.modelsByHost.get(hostId) ?? previous;
+      }
       return {
-        data:
-          hostId === null
-            ? undefined
-            : (accountModels ?? mocks.modelsByHost.get(hostId) ?? previous),
-        isError: hostId !== null && mocks.modelReadErrorHosts.has(hostId),
+        data,
+        isError,
       };
     };
     if (
@@ -631,8 +651,12 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
       isError: held?.isError ?? false,
       refetch: () => {
         if (hostId === null || cacheKey === null)
-          return Promise.resolve(undefined);
+          return Promise.resolve({ data: undefined, isError: false });
         mocks.modelRefetches.push(hostId);
+        mocks.modelRefetchRequests.push({
+          hostId,
+          profileId: activity.profileId,
+        });
         mocks.modelCache.set(
           cacheKey,
           answer(mocks.modelCache.get(cacheKey)?.data),
@@ -641,7 +665,12 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
         // effect that asked for it.
         return Promise.resolve().then(() => {
           notifyAnswerListeners();
-          return undefined;
+          const result = mocks.modelCache.get(cacheKey);
+          return {
+            data:
+              result?.data === undefined ? undefined : { models: result.data },
+            isError: result?.isError ?? false,
+          };
         });
       },
     };
@@ -1609,9 +1638,11 @@ beforeEach(() => {
   mocks.modelsByHost.clear();
   mocks.modelsByHostProfile.clear();
   mocks.modelReadErrorHosts.clear();
+  mocks.modelReadErrorProfiles.clear();
   mocks.modelReads.length = 0;
   mocks.modelCache.clear();
   mocks.modelRefetches.length = 0;
+  mocks.modelRefetchRequests.length = 0;
   mocks.harnessRefetches = 0;
   mocks.wake.mockReset();
   mocks.wake.mockResolvedValue({ kind: "awake" });
