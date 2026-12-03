@@ -579,37 +579,38 @@ it.each([
   },
 );
 
+const refusedAttachmentHash = "a".repeat(64);
+
 it.each([
-  "after showing the last-copy notice",
-  "after a displaced image is cleared",
-  "after a displaced file is cleared",
-  "after Clear",
-  "cleared while displaced",
-])(
-  "removes the refused prompt from the persisted send ledger %s",
-  async (outcome) => {
+  { outcome: "after showing the last-copy notice", attachment: null },
+  {
+    outcome: "after a displaced image is cleared",
+    attachment: {
+      type: "imageAttachment",
+      attrs: {
+        id: "image-1",
+        hash: refusedAttachmentHash,
+        fileName: "example.png",
+        size: 5,
+        mimeType: "image/png",
+      },
+    },
+  },
+  {
+    outcome: "after a displaced file is saved",
+    attachment: {
+      type: "fileAttachment",
+      attrs: { ...fileNodeAttrs({ hash: refusedAttachmentHash }) },
+    },
+  },
+  { outcome: "after Clear", attachment: null },
+  { outcome: "cleared while displaced", attachment: null },
+] satisfies { outcome: string; attachment: JsonContent | null }[])(
+  "removes the refused prompt from the persisted send ledger $outcome",
+  async ({ outcome, attachment }) => {
     const { main, ledger, renderer } = await start();
     const path = join(main.directory, "landing-sends.json");
     const store = renderer.session.handle.store;
-    const hash = "a".repeat(64);
-    let attachment: JsonContent | null = null;
-    if (outcome === "after a displaced image is cleared") {
-      attachment = {
-        type: "imageAttachment",
-        attrs: {
-          id: "image-1",
-          hash,
-          fileName: "example.png",
-          size: 5,
-          mimeType: "image/png",
-        },
-      };
-    } else if (outcome === "after a displaced file is cleared") {
-      attachment = {
-        type: "fileAttachment",
-        attrs: { ...fileNodeAttrs({ hash }) },
-      };
-    }
     const content =
       attachment === null
         ? MESSAGE_CONTENT
@@ -696,13 +697,43 @@ it.each([
         expect(
           store.getState().lastCopyPrompts[action.clientActionId]?.content,
         ).toEqual(content);
-        expect(ledger.store.chatDraftRootHashes().has(hash)).toBe(true);
-        expect(await readFile(path, "utf8")).toContain(hash);
+        expect(
+          ledger.store.chatDraftRootHashes().has(refusedAttachmentHash),
+        ).toBe(true);
+        expect(await readFile(path, "utf8")).toContain(refusedAttachmentHash);
         expect(ledger.view().deliveries).toEqual([]);
-        await main.service.clear({
-          requestId: "clear-after-attachment-refusal",
-        });
-        expect(ledger.store.chatDraftRootHashes().has(hash)).toBe(false);
+        if (outcome === "after a displaced file is saved") {
+          const landing = await import("@/stores/home/landing-draft-store");
+          const { createDesktopPerWindowProjectionBridge } =
+            await import("@/lib/windows/per-window-projection-debounce");
+          const window = ledger.openWindow("recovery");
+          const bridge = createDesktopPerWindowProjectionBridge({
+            update: window.updateWindowState,
+          });
+          landing.setLandingDraftDesktopProjectionBridge(bridge);
+          landing.applyLandingDraftDesktopProjection(window.firstSnapshot());
+          const saved = Promise.withResolvers<void>();
+          const notice = window.landingSends.onChange((view) => {
+            if (view?.deliveries.some((row) => row.draftId === draftId))
+              saved.resolve();
+          });
+          harness.cleanup.push(() => {
+            notice.dispose();
+            bridge.dispose();
+          });
+          renderer.session.handle.dispose();
+          await saved.promise;
+          expect(
+            JSON.stringify(window.firstSnapshot().landingDrafts),
+          ).toContain(refusedAttachmentHash);
+        } else {
+          await main.service.clear({
+            requestId: "clear-after-attachment-refusal",
+          });
+        }
+        expect(
+          ledger.store.chatDraftRootHashes().has(refusedAttachmentHash),
+        ).toBe(false);
       }
     } else if (outcome === "cleared while displaced") {
       expect(await readFile(path, "utf8")).toContain(messageId);
@@ -723,7 +754,10 @@ it.each([
     expect(file).not.toContain("fix the login bug");
     const fresh = await openRenderer(main, reopened, "w2");
     const draft = fresh.composer.readComposerDraftSnapshot(address);
-    if (outcome === "after showing the last-copy notice") {
+    if (
+      outcome === "after showing the last-copy notice" ||
+      outcome === "after a displaced file is saved"
+    ) {
       expect(draft.content).toEqual(newer);
     } else {
       expect(draft.draftId).toBeNull();
