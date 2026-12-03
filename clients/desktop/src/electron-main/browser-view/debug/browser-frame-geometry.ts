@@ -409,36 +409,46 @@ const WATCH_OWNER = `function (counted) {
 const HELD_INPUT_MS = 200;
 
 /**
- * Listens, passively, for input to a document that can scroll it or a
+ * Watches, passively, for input to a document that can scroll it or a
  * document holding it, from the call until `end(drawn)`, which answers
  * whether none came. A document that is `drawn` first waits for a frame past
  * {@link HELD_INPUT_MS}, so every input its renderer queued before the end
- * has reached the documents it is for. Its listeners go at the end, or once
- * {@link WATCH_LIMIT_MS} passes without one. `document.open()` drops every
- * listener on the window, so the end first sends one of its own an event of
- * a type no page uses, and answers that input may have come unless it hears
- * it.
+ * has reached the documents it is for. A watch that runs past
+ * {@link WATCH_LIMIT_MS} answers that input may have come.
+ *
+ * Run `counted`, in the world the guests' preloads run in, it reads the guest
+ * frame-watch preload's input count, whose listeners came before any page
+ * script's and so heard every one (a document without it may have had input).
+ * Otherwise it listens from the call on, after the page's own listeners,
+ * which {@link refuseHiddenListeners} checks, and drops its listeners at the
+ * end or the limit. `document.open()` drops every listener on the window, the
+ * preload's too, so the end first sends one of them an event of a type no
+ * page uses, and answers that input may have come unless it is heard.
  */
-const WATCH_INPUT = `(() => {
+const WATCH_INPUT = `(counted) => {
+  const counts = counted ? (globalThis[${JSON.stringify(GUEST_FRAME_WATCH_GLOBAL)}] ?? null) : null;
+  const since = counts === null ? 0 : counts.inputs();
   const own = "traycer-input-watch-" + Math.random().toString(36).slice(2);
-  const types = ["wheel", "touchstart", "touchmove", "pointerdown", "keydown"];
   const listening = { capture: true, passive: true };
-  let touched = false;
+  let touched = counted && counts === null;
   let heard = false;
   const touch = () => { touched = true; };
-  const hear = () => { heard = true; };
+  const listeners = counted ? [] : [
+    ...["wheel", "touchstart", "touchmove", "pointerdown", "keydown"].map((type) => [type, touch]),
+    [own, () => { heard = true; }],
+  ];
   const stop = () => {
-    for (const type of types) removeEventListener(type, touch, listening);
-    removeEventListener(own, hear, listening);
+    for (const [type, listener] of listeners) removeEventListener(type, listener, listening);
   };
-  for (const type of types) addEventListener(type, touch, listening);
-  addEventListener(own, hear, listening);
+  for (const [type, listener] of listeners) addEventListener(type, listener, listening);
   const expiry = setTimeout(() => { touched = true; stop(); }, ${String(WATCH_LIMIT_MS)});
   const finish = () => {
     clearTimeout(expiry);
-    dispatchEvent(new Event(own));
+    const still = counts === null
+      ? (dispatchEvent(new Event(own)), heard)
+      : counts.alive() && counts.inputs() === since;
     stop();
-    return heard && !touched;
+    return still && !touched;
   };
   return {
     end: (drawn) => {
@@ -450,7 +460,7 @@ const WATCH_INPUT = `(() => {
       });
     },
   };
-})()`;
+}`;
 
 const END_WATCH = `function (drawn) { return this.end(drawn); }`;
 
@@ -500,7 +510,7 @@ export interface FrameGeometryPort {
   ) => number | null;
   /**
    * The world the guests' preloads ran in for a document, null for one they
-   * did not run in: Electron runs them in a tab's main frame only.
+   * are not known to have run in.
    */
   readonly preloadWorldOf: (
     frameId: string,
@@ -1055,11 +1065,12 @@ async function watchOwner(
   { frameId, parentFrameId }: { frameId: string; parentFrameId: string },
 ): Promise<InPageEnd> {
   const sessionId = (await port.resolve(parentFrameId)).sessionId ?? undefined;
-  const preloadWorld = port.preloadWorldOf(parentFrameId, sessionId);
-  const [node, contextId] = await Promise.all([
+  const [node, countedIn] = await Promise.all([
     port.send("DOM.getFrameOwner", { frameId }, sessionId),
-    preloadWorld ?? isolatedWorld(port, parentFrameId, sessionId),
+    countingWorld(port, parentFrameId, sessionId),
   ]);
+  const contextId =
+    countedIn ?? (await isolatedWorld(port, parentFrameId, sessionId));
   const watch = new InPageWatch(port, sessionId);
   let started: InPageEnd;
   try {
@@ -1077,7 +1088,7 @@ async function watchOwner(
       await watch.call("Runtime.callFunctionOn", {
         objectId: ownerId,
         functionDeclaration: WATCH_OWNER,
-        arguments: [{ value: preloadWorld !== null }],
+        arguments: [{ value: countedIn !== null }],
       }),
       true,
     );
@@ -1085,7 +1096,7 @@ async function watchOwner(
     watch.release();
     throw error;
   }
-  if (preloadWorld !== null) return started;
+  if (countedIn !== null) return started;
   try {
     await refuseHiddenListeners(port, parentFrameId, sessionId, watch, {
       types: HIDDEN_SCROLL_TYPES,
@@ -1104,13 +1115,15 @@ async function watchInput(
   sessionId: string,
   drawn: boolean,
 ): Promise<InPageEnd> {
-  const contextId = await isolatedWorld(port, documentId, sessionId);
+  const countedIn = await countingWorld(port, documentId, sessionId);
+  const contextId =
+    countedIn ?? (await isolatedWorld(port, documentId, sessionId));
   const watch = new InPageWatch(port, sessionId);
   let started: InPageEnd;
   try {
     started = watch.started(
       await watch.call("Runtime.evaluate", {
-        expression: WATCH_INPUT,
+        expression: `(${WATCH_INPUT})(${String(countedIn !== null)})`,
         contextId,
         objectGroup: watch.objectGroup,
       }),
@@ -1120,6 +1133,7 @@ async function watchInput(
     watch.release();
     throw error;
   }
+  if (countedIn !== null) return started;
   try {
     await refuseHiddenListeners(port, documentId, sessionId, watch, {
       types: HIDDEN_INPUT_TYPES,
@@ -1130,6 +1144,35 @@ async function watchInput(
     throw error;
   }
   return started;
+}
+
+const COUNTING = `globalThis[${JSON.stringify(GUEST_FRAME_WATCH_GLOBAL)}]?.alive() === true`;
+
+/**
+ * The world in which the guest frame-watch preload counts a document's events
+ * from its start, or null for a document it provably does not count: one with
+ * no preloads' world reported, one where the preload did not run (Electron
+ * runs none in a subframe's initial empty document, which a page may write
+ * into), and one whose `document.open()` dropped its listeners.
+ */
+async function countingWorld(
+  port: FrameGeometryPort,
+  documentId: string,
+  sessionId: string | undefined,
+): Promise<number | null> {
+  const world = port.preloadWorldOf(documentId, sessionId);
+  if (world === null) return null;
+  const { result } = requireRecord(
+    await port.send(
+      "Runtime.evaluate",
+      { expression: COUNTING, contextId: world, returnByValue: true },
+      sessionId,
+    ),
+    "Runtime.evaluate",
+  );
+  return requireRecord(result, "Runtime.evaluate.result").value === true
+    ? world
+    : null;
 }
 
 /**

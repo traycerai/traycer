@@ -8057,14 +8057,20 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     scrolls: Map<string, (target: ScrollTarget) => void>;
     /**
      * Each scroll or scroll-end event an owner's document had, in order, as
-     * the guest's frame-watch preload counts them; by owner. Only the tab's
-     * main frame has the preload.
+     * the guest's frame-watch preload counts them; by owner.
      */
     scrollEvents: { key: string; target: ScrollTarget }[];
-    /** `document.open()` dropped the preload's listeners. */
-    preloadDropped: boolean;
-    /** The tab's main frame has the preloads' world but not this preload. */
-    preloadMissing: boolean;
+    /** Input each document's frame-watch preload counted, by `session:frameId`. */
+    inputCounts: Map<string, number>;
+    /** Documents, by `session:frameId`, the guests' preloads did not run in. */
+    unpreloaded: string[];
+    /** Documents, by `session:frameId`, whose `document.open()` dropped the preload's listeners. */
+    preloadDropped: string[];
+    /**
+     * Documents, by `session:frameId`, with the preloads' world but not this
+     * preload, as a subframe's initial empty document has.
+     */
+    preloadMissing: string[];
     /**
      * Raises a scroll or scroll-end event in an owner's document. The page's
      * own capture listener, added first, may stop it before the desktop's.
@@ -8075,6 +8081,11 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       type: "scroll" | "scrollend",
       stoppedByPage: boolean,
     ) => void;
+    /**
+     * Raises input on a document's window, by `session:frameId`. The page's
+     * own capture listener, added first, may stop it before the desktop's.
+     */
+    input: (world: string, type: string, stoppedByPage: boolean) => void;
     /** Input a renderer holds back until the first frame at or after `at`. */
     heldInput: { world: string; type: string; at: number } | null;
     /** Documents, by `session:frameId`, that navigated away from their reads. */
@@ -8364,15 +8375,13 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
    */
   type ScrollTarget = "document" | "holder" | "elsewhere";
 
-  /** The context of the world the guests' preloads run in, in the main frame. */
-  const PRELOAD_WORLD = 700;
-
+  /** `preloadedIn` is the document whose preload global the read sees, if any. */
   function runOwnerRead(
     frames: FrameFixture,
     key: string,
     functionDeclaration: string,
     args: readonly unknown[],
-    preloaded: boolean,
+    preloadedIn: string | null,
     objects: Map<string, unknown>,
   ): unknown {
     const still = {
@@ -8495,7 +8504,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
         frames.scrolls.delete(`${key} ${type}`);
       },
       {
-        ...(preloaded
+        ...(preloadedIn !== null
           ? {
               [GUEST_FRAME_WATCH_GLOBAL]: {
                 sequence: () => frames.scrollEvents.length,
@@ -8511,7 +8520,8 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
                             ? holder
                             : null) === target,
                     ),
-                alive: () => !frames.preloadDropped,
+                inputs: () => frames.inputCounts.get(preloadedIn) ?? 0,
+                alive: () => !frames.preloadDropped.includes(preloadedIn),
               },
             }
           : {}),
@@ -8524,11 +8534,15 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     return { result: { type: "object", objectId: id } };
   }
 
-  /** Runs a desktop read on a document's window, keeping its listeners. */
+  /**
+   * Runs a desktop read on a document's window, keeping its listeners; in the
+   * preloads' world when `preloaded`.
+   */
   function runDocumentRead(
     frames: FrameFixture,
     world: string,
     expression: string,
+    preloaded: boolean,
     objects: Map<string, unknown>,
   ): { result: { type: "object"; objectId: string } } {
     const listeners = new Map<string, () => void>();
@@ -8542,6 +8556,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       "clearTimeout",
       "requestAnimationFrame",
       "performance",
+      "globalThis",
       `return ${expression};`,
     )(
       (type: string, listener: () => void) => listeners.set(type, listener),
@@ -8558,6 +8573,14 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       (callback: (time: number) => void) =>
         frames.frameCallbacks.push(callback),
       { now: () => frames.clock },
+      preloaded
+        ? {
+            [GUEST_FRAME_WATCH_GLOBAL]: {
+              inputs: () => frames.inputCounts.get(world) ?? 0,
+              alive: () => !frames.preloadDropped.includes(world),
+            },
+          }
+        : {},
     );
     const id = `answer:${String(objects.size)}`;
     objects.set(id, answer);
@@ -8651,11 +8674,17 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       inputListeners: new Map(),
       scrolls: new Map(),
       scrollEvents: [],
-      preloadDropped: false,
-      preloadMissing: false,
+      inputCounts: new Map(),
+      unpreloaded: [],
+      preloadDropped: [],
+      preloadMissing: [],
       scroll: (key, target, type, stoppedByPage) => {
         frames.scrollEvents.push({ key, target });
         if (!stoppedByPage) frames.scrolls.get(`${key} ${type}`)?.(target);
+      },
+      input: (world, type, stoppedByPage) => {
+        frames.inputCounts.set(world, (frames.inputCounts.get(world) ?? 0) + 1);
+        if (!stoppedByPage) frames.inputListeners.get(world)?.get(type)?.();
       },
       heldInput: null,
       navigated: [],
@@ -8677,13 +8706,15 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     };
     // Each document's isolated world, by its execution context.
     const worlds = new Map<number, string>();
+    // Each document's world the guests' preloads ran in, likewise.
+    const preloadWorlds = new Map<number, string>();
     // Frame callbacks, then layout and resize observers, then where each
     // intersection observer's targets show, then the tasks after the frame.
     const drawFrame = (page: PageInFrame): void => {
       const held = frames.heldInput;
       if (held !== null && frames.clock >= held.at) {
         frames.heldInput = null;
-        frames.inputListeners.get(held.world)?.get(held.type)?.();
+        frames.input(held.world, held.type, false);
       }
       for (const callback of frames.frameCallbacks.splice(0)) {
         callback(frames.clock);
@@ -8738,6 +8769,11 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
         ),
       };
     };
+    // The document whose preload a read in its preloads' world sees, if any.
+    const preloadedDocument = (document: string | undefined): string | null =>
+      document === undefined || frames.preloadMissing.includes(document)
+        ? null
+        : document;
     const sendCommand = view.debugger.sendCommand.bind(view.debugger);
     vi.spyOn(view.debugger, "sendCommand").mockImplementation(
       (method, params, sessionId) => {
@@ -8764,20 +8800,17 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
                 : sessionId.slice("oopif:".length);
             for (const frameId of sessionDocuments(rootId)) {
               frames.announceMainWorld(frameId, sessionId);
-            }
-            // The guests' preloads run in the tab's main frame only.
-            if (sessionId === undefined) {
+              const document = `${session}:${frameId}`;
+              if (frames.unpreloaded.includes(document)) continue;
+              const id = 700 + preloadWorlds.size;
+              preloadWorlds.set(id, document);
               frames.emit(
                 "Runtime.executionContextCreated",
                 {
                   context: {
-                    id: PRELOAD_WORLD,
+                    id,
                     name: ELECTRON_ISOLATED_WORLD_NAME,
-                    auxData: {
-                      frameId: "FRAME-1",
-                      isDefault: false,
-                      type: "isolated",
-                    },
+                    auxData: { frameId, isDefault: false, type: "isolated" },
                   },
                 },
                 sessionId,
@@ -8856,13 +8889,37 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
                 },
               });
             }
+            const probed = preloadWorlds.get(Number(params.contextId));
+            // A read of the preload's watch, where the preload ran.
+            if (
+              probed !== undefined &&
+              expression.includes(GUEST_FRAME_WATCH_GLOBAL) &&
+              !expression.includes("addEventListener")
+            ) {
+              const value: unknown = new Function(
+                "globalThis",
+                `return ${expression};`,
+              )(
+                preloadedDocument(probed) === null
+                  ? {}
+                  : {
+                      [GUEST_FRAME_WATCH_GLOBAL]: {
+                        alive: () => !frames.preloadDropped.includes(probed),
+                      },
+                    },
+              );
+              return Promise.resolve({ result: { type: typeof value, value } });
+            }
             if (expression.includes("addEventListener")) {
-              const world = worlds.get(Number(params.contextId)) ?? "";
+              const contextId = Number(params.contextId);
+              const preloadWorld = preloadWorlds.get(contextId);
+              const world = worlds.get(contextId) ?? preloadWorld ?? "";
               frames.steps.push(`input:${world}`);
               const answered = runDocumentRead(
                 frames,
                 world,
                 expression,
+                preloadedDocument(preloadWorld) !== null,
                 objects,
               );
               objectWorlds.set(answered.result.objectId, world);
@@ -9005,7 +9062,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
                   key,
                   declaration,
                   args,
-                  nodeWorld === String(PRELOAD_WORLD) && !frames.preloadMissing,
+                  preloadedDocument(preloadWorlds.get(Number(nodeWorld))),
                   objects,
                 ),
               );
@@ -10378,7 +10435,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     const { result } = await screenshotCutFrame(WIDE_FRAME, (frames) => {
       frames.onFence = () => {
         frames.onFence = null;
-        frames.preloadDropped = true;
+        frames.preloadDropped = ["root:FRAME-1"];
       };
     });
 
@@ -10799,36 +10856,43 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
   } as const;
 
   it.each([
+    ...(["scroll", "scrollend"] as const).flatMap((type) => [
+      {
+        name: `a capture listener for ${type} on the window of the frame holding it`,
+        world: "root:FRAME-2",
+        listener: { type, useCapture: true },
+        preloaded: true,
+        result: CROPPED_SCREENSHOT,
+      },
+      {
+        name: `a capture listener for ${type} on the window of the frame holding it, which the preloads missed`,
+        world: "root:FRAME-2",
+        listener: { type, useCapture: true },
+        preloaded: false,
+        result: HIDDEN_SCROLL,
+      },
+    ]),
     {
-      name: "a capture listener for scroll on the window of the frame holding it",
-      world: "root:FRAME-2",
-      listener: { type: "scroll", useCapture: true },
-      result: HIDDEN_SCROLL,
-    },
-    {
-      name: "a capture listener for scrollend on the window of the frame holding it",
-      world: "root:FRAME-2",
-      listener: { type: "scrollend", useCapture: true },
-      result: HIDDEN_SCROLL,
-    },
-    {
-      name: "a bubbling listener for scroll on the window of the frame holding it",
+      name: "a bubbling listener for scroll on the window of the frame holding it, which the preloads missed",
       world: "root:FRAME-2",
       listener: { type: "scroll", useCapture: false },
+      preloaded: false,
       result: CROPPED_SCREENSHOT,
     },
     {
       name: "a capture listener for scroll on the tab's own window",
       world: "root:FRAME-1",
       listener: { type: "scroll", useCapture: true },
+      preloaded: true,
       result: CROPPED_SCREENSHOT,
     },
   ])(
     "answers a CDP screenshot of a frame in a same-site frame whose page has $name",
-    async ({ world, listener, result }) => {
+    async ({ world, listener, preloaded, result }) => {
       const { result: answered } = await screenshotNestedFrame((frames) => {
         nestInSameSiteFrame(frames);
         frames.pageListeners[world] = [listener];
+        if (!preloaded) frames.unpreloaded = [world];
       });
 
       expect(answered).toEqual(result);
@@ -10860,22 +10924,19 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     expect(result).toEqual(CROPPED_SCREENSHOT);
   });
 
-  it("refuses a CDP screenshot of a frame whose document has the preloads' world without the frame watch", async () => {
-    const { result } = await screenshotCutFrame(WIDE_FRAME, (frames) => {
-      frames.preloadMissing = true;
-    });
-
-    expect(result).toEqual(MOVED);
-  });
-
-  it.each(["scroll", "scrollend"] as const)(
-    "refuses a CDP screenshot of a frame in a same-site frame whose document gets a %s event while it is copied",
-    async (type) => {
+  it.each([
+    { type: "scroll", stoppedByPage: false },
+    { type: "scrollend", stoppedByPage: false },
+    { type: "scroll", stoppedByPage: true },
+  ] as const)(
+    "refuses a CDP screenshot of a frame in a same-site frame whose document gets a $type event while it is copied (the page stops it: $stoppedByPage)",
+    async ({ type, stoppedByPage }) => {
       const { result } = await screenshotNestedFrame((frames) => {
         nestInSameSiteFrame(frames);
+        frames.pageListeners["root:FRAME-2"] = [{ type, useCapture: true }];
         frames.onFence = () => {
           frames.onFence = null;
-          frames.scroll("root:FRAME-3", "document", type, false);
+          frames.scroll("root:FRAME-3", "document", type, stoppedByPage);
         };
       });
 
@@ -10901,21 +10962,36 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
         document: "the frame holding it",
         world: "oopif:FRAME-2:FRAME-2",
         type,
+        stoppedByPage: false,
       }),
     ),
     {
       document: "the frame itself",
       world: "oopif:FRAME-2:FRAME-3",
       type: "wheel",
+      stoppedByPage: false,
+    },
+    {
+      document: "the frame holding it",
+      world: "oopif:FRAME-2:FRAME-2",
+      type: "wheel",
+      stoppedByPage: true,
+    },
+    {
+      document: "the frame itself",
+      world: "oopif:FRAME-2:FRAME-3",
+      type: "touchmove",
+      stoppedByPage: true,
     },
   ])(
-    "refuses a CDP screenshot of a frame in a cross-site frame when $document gets a $type while it is copied",
-    async ({ world, type }) => {
+    "refuses a CDP screenshot of a frame in a cross-site frame when $document gets a $type while it is copied (the page stops it: $stoppedByPage)",
+    async ({ world, type, stoppedByPage }) => {
       const { result, view } = await screenshotNestedFrame((frames) => {
         nestInCrossSiteFrame(frames);
+        frames.pageListeners[world] = [{ type, useCapture: true }];
         frames.onFence = () => {
           frames.onFence = null;
-          frames.inputListeners.get(world)?.get(type)?.();
+          frames.input(world, type, stoppedByPage);
         };
       });
 
@@ -10942,9 +11018,11 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     expect(view.crops).toEqual([]);
   });
 
-  it("listens for input in a cross-site frame holding a frame, and in the frame, only while it is copied", async () => {
-    const { result, frames } =
-      await screenshotNestedFrame(nestInCrossSiteFrame);
+  it("listens for input in a cross-site frame holding a frame, and in the frame, that the preloads missed only while it is copied", async () => {
+    const { result, frames } = await screenshotNestedFrame((served) => {
+      nestInCrossSiteFrame(served);
+      served.unpreloaded = ["oopif:FRAME-2:FRAME-2", "oopif:FRAME-2:FRAME-3"];
+    });
 
     expect(result).toEqual(CROPPED_SCREENSHOT);
     // Each document was listened to, and nothing is left listening.
@@ -11061,37 +11139,51 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
   } as const;
 
   it.each([
-    ...["wheel", "touchstart", "touchmove", "pointerdown"].map((type) => ({
-      name: `a capture listener for ${type} on the window of the frame holding it`,
-      world: "oopif:FRAME-2:FRAME-2",
-      listener: { type, useCapture: true },
-      result: HIDDEN,
-    })),
+    ...["wheel", "touchstart", "touchmove", "pointerdown"].flatMap((type) => [
+      {
+        name: `a capture listener for ${type} on the window of the frame holding it`,
+        world: "oopif:FRAME-2:FRAME-2",
+        listener: { type, useCapture: true },
+        preloaded: true,
+        result: CROPPED_SCREENSHOT,
+      },
+      {
+        name: `a capture listener for ${type} on the window of the frame holding it, which the preloads missed`,
+        world: "oopif:FRAME-2:FRAME-2",
+        listener: { type, useCapture: true },
+        preloaded: false,
+        result: HIDDEN,
+      },
+    ]),
     {
-      name: "a capture listener for wheel on the window of the frame itself",
+      name: "a capture listener for wheel on the window of the frame itself, which the preloads missed",
       world: "oopif:FRAME-2:FRAME-3",
       listener: { type: "wheel", useCapture: true },
+      preloaded: false,
       result: HIDDEN,
     },
     {
-      name: "a bubbling listener for wheel on the window of the frame holding it",
+      name: "a bubbling listener for wheel on the window of the frame holding it, which the preloads missed",
       world: "oopif:FRAME-2:FRAME-2",
       listener: { type: "wheel", useCapture: false },
+      preloaded: false,
       result: CROPPED_SCREENSHOT,
     },
     {
-      name: "a capture listener for keydown on the window of the frame holding it",
+      name: "a capture listener for keydown on the window of the frame holding it, which the preloads missed",
       world: "oopif:FRAME-2:FRAME-2",
       listener: { type: "keydown", useCapture: true },
+      preloaded: false,
       result: CROPPED_SCREENSHOT,
     },
   ])(
     "answers a CDP screenshot of a frame in a cross-site frame whose page has $name",
-    async ({ world, listener, result }) => {
+    async ({ world, listener, preloaded, result }) => {
       const { result: answered, frames } = await screenshotNestedFrame(
         (served) => {
           nestInCrossSiteFrame(served);
           served.pageListeners[world] = [listener];
+          if (!preloaded) served.unpreloaded = [world];
         },
       );
 
@@ -11100,6 +11192,68 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       expect(
         [...frames.inputListeners.values()].map((types) => types.size),
       ).toEqual([0, 0]);
+    },
+  );
+
+  it.each([
+    {
+      name: "the same-site frame holding it, whose page has a capture listener for scroll",
+      nest: "same-site",
+      missed: { preloadMissing: ["root:FRAME-2"], preloadDropped: [] },
+      listener: { world: "root:FRAME-2", type: "scroll" },
+      result: HIDDEN_SCROLL,
+    },
+    {
+      name: "the same-site frame holding it",
+      nest: "same-site",
+      missed: { preloadMissing: ["root:FRAME-2"], preloadDropped: [] },
+      listener: null,
+      result: CROPPED_SCREENSHOT,
+    },
+    {
+      name: "the tab's own document",
+      nest: "same-site",
+      missed: { preloadMissing: ["root:FRAME-1"], preloadDropped: [] },
+      listener: null,
+      result: CROPPED_SCREENSHOT,
+    },
+    {
+      name: "the same-site frame holding it, reopened before, whose page has a capture listener for scroll",
+      nest: "same-site",
+      missed: { preloadMissing: [], preloadDropped: ["root:FRAME-2"] },
+      listener: { world: "root:FRAME-2", type: "scroll" },
+      result: HIDDEN_SCROLL,
+    },
+    {
+      name: "the frame itself, in a cross-site frame, whose page has a capture listener for wheel",
+      nest: "cross-site",
+      missed: { preloadMissing: ["oopif:FRAME-2:FRAME-3"], preloadDropped: [] },
+      listener: { world: "oopif:FRAME-2:FRAME-3", type: "wheel" },
+      result: HIDDEN,
+    },
+    {
+      name: "the frame itself, in a cross-site frame",
+      nest: "cross-site",
+      missed: { preloadMissing: ["oopif:FRAME-2:FRAME-3"], preloadDropped: [] },
+      listener: null,
+      result: CROPPED_SCREENSHOT,
+    },
+  ])(
+    "answers a CDP screenshot of a frame when the frame watch is not in $name, as the page's listeners allow",
+    async ({ nest, missed, listener, result }) => {
+      const { result: answered } = await screenshotNestedFrame((frames) => {
+        if (nest === "same-site") nestInSameSiteFrame(frames);
+        else nestInCrossSiteFrame(frames);
+        frames.preloadMissing = missed.preloadMissing;
+        frames.preloadDropped = missed.preloadDropped;
+        if (listener !== null) {
+          frames.pageListeners[listener.world] = [
+            { type: listener.type, useCapture: true },
+          ];
+        }
+      });
+
+      expect(answered).toEqual(result);
     },
   );
 
@@ -11117,12 +11271,14 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
   it.each([
     {
       name: "its contexts were cleared",
+      unpreloaded: [],
       forget: (frames: FrameFixture) => {
         frames.emit("Runtime.executionContextsCleared", {}, "oopif:FRAME-2");
       },
     },
     {
-      name: "its main world was destroyed",
+      name: "the preloads missed it and its main world was destroyed",
+      unpreloaded: ["oopif:FRAME-2:FRAME-2"],
       forget: (frames: FrameFixture) => {
         const id = frames.announceMainWorld("FRAME-2", "oopif:FRAME-2");
         frames.emit(
@@ -11134,11 +11290,11 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     },
   ])(
     "refuses a CDP screenshot of a frame in a cross-site frame once $name",
-    async ({ forget }) => {
-      const { result } = await screenshotNestedFrameOnceRead(
-        nestInCrossSiteFrame,
-        forget,
-      );
+    async ({ unpreloaded, forget }) => {
+      const { result } = await screenshotNestedFrameOnceRead((frames) => {
+        nestInCrossSiteFrame(frames);
+        frames.unpreloaded = unpreloaded;
+      }, forget);
 
       expect(result).toEqual(HIDDEN_SCROLL);
     },
@@ -11236,6 +11392,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
         frames.onFence = () => {
           frames.onFence = null;
           // `document.open()` drops every listener on the window.
+          frames.preloadDropped = [world];
           frames.inputListeners.get(world)?.clear();
         };
       });
@@ -11278,13 +11435,18 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     expect(view.crops).toEqual([]);
   });
 
-  it("stops listening in every document of a cross-site frame once one of them gets input", async () => {
+  it("stops listening in every document of a cross-site frame the preloads missed once one of them gets input", async () => {
     const { result, frames } = await screenshotNestedFrame((served) => {
       nestInCrossSiteFrame(served);
       served.subframes = { "FRAME-2": ["FRAME-3", "FRAME-4"] };
+      served.unpreloaded = [
+        "oopif:FRAME-2:FRAME-2",
+        "oopif:FRAME-2:FRAME-3",
+        "oopif:FRAME-2:FRAME-4",
+      ];
       served.onFence = () => {
         served.onFence = null;
-        served.inputListeners.get("oopif:FRAME-2:FRAME-2")?.get("wheel")?.();
+        served.input("oopif:FRAME-2:FRAME-2", "wheel", false);
       };
     });
 
@@ -11294,7 +11456,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     ).toEqual([0, 0, 0]);
   });
 
-  it("stops listening in a cross-site frame whose watch never ends once it is older than its limit", async () => {
+  it("stops listening in a cross-site frame the preloads missed whose watch never ends once it is older than its limit", async () => {
     vi.useFakeTimers();
     try {
       const harness = createHarness();
@@ -11302,6 +11464,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       const frames = serveFrameTree(view);
       frames.subframes["FRAME-2"] = ["FRAME-3"];
       nestInCrossSiteFrame(frames);
+      frames.unpreloaded = ["oopif:FRAME-2:FRAME-2", "oopif:FRAME-2:FRAME-3"];
       await readFrameTree(harness, capability, ROOT_TARGET);
       await readFrameTree(harness, capability, {
         kind: "frame",

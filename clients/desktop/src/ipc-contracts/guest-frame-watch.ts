@@ -1,7 +1,7 @@
 /**
  * What a browser guest's frame-watch preload leaves in Electron's isolated
- * world of each main-frame document, for the desktop to read over CDP when it
- * screenshots a frame. The page's own world cannot reach it.
+ * world of each document of the page, every frame's, for the desktop to read
+ * over CDP when it screenshots a frame. The page's own world cannot reach it.
  */
 export const GUEST_FRAME_WATCH_GLOBAL = "__traycerGuestFrameWatch";
 
@@ -13,6 +13,11 @@ export interface GuestFrameWatch {
   readonly sequence: () => number;
   /** Whether `target` had one after `sequence()` answered `since`. */
   readonly scrolledSince: (target: EventTarget, since: number) => boolean;
+  /**
+   * How many events of input that can scroll the document or one holding it
+   * (`wheel`, `touchstart`, `touchmove`, `pointerdown`, `keydown`) it had.
+   */
+  readonly inputs: () => number;
   /** Whether its listeners are still there: `document.open()` drops them. */
   readonly alive: () => boolean;
 }

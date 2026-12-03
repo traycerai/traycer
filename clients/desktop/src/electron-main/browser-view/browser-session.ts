@@ -442,7 +442,8 @@ function installBrowserViewSessionPolicy(
     type: "frame",
     filePath: join(__dirname, "..", "preload", "guest-prompt.js"),
   });
-  // Before any page script, so a frame screenshot hears every scroll.
+  // Before any page script, in every frame, so a frame screenshot hears every
+  // scroll and every input that can scroll.
   target.registerPreloadScript({
     type: "frame",
     filePath: join(__dirname, "..", "preload", "guest-frame-watch.js"),

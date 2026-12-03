@@ -20,7 +20,7 @@ function isGuestFrameWatch(value: unknown): value is GuestFrameWatch {
   return (
     typeof value === "object" &&
     value !== null &&
-    ["sequence", "scrolledSince", "alive"].every(
+    ["sequence", "scrolledSince", "inputs", "alive"].every(
       (name) => typeof Reflect.get(value, name) === "function",
     )
   );
@@ -52,6 +52,31 @@ describe("guest frame-watch preload", () => {
       expect(watch.scrolledSince(window, watch.sequence())).toBe(false);
     },
   );
+
+  it("counts every input that can scroll, the page's own capture listener stopping it, and nothing else", async () => {
+    const window = new EventTarget();
+    const watch = await startWatch(window);
+    const types = [
+      "wheel",
+      "touchstart",
+      "touchmove",
+      "pointerdown",
+      "keydown",
+    ];
+    for (const type of [...types, "click"]) {
+      window.addEventListener(
+        type,
+        (event) => event.stopImmediatePropagation(),
+        { capture: true },
+      );
+    }
+
+    for (const type of [...types, "click"]) {
+      window.dispatchEvent(new Event(type));
+    }
+
+    expect(watch.inputs()).toBe(types.length);
+  });
 
   it("answers that its listeners are gone once the document is reopened", async () => {
     const window = new EventTarget();
