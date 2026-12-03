@@ -4,13 +4,16 @@
  * before the pool is back. Servers are scripted
  * (`test-support/epic-session-wait-rig.ts`).
  */
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, waitFor } from "@testing-library/react";
+import * as Y from "yjs";
+import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   useWaitRigHooks,
   type WaitRig,
 } from "@/lib/registries/test-support/epic-session-wait-rig";
+import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import {
   expectNeverReadOnly,
   expectTypedWordsOnce,
@@ -31,6 +34,53 @@ function setTaskLanes(
     session.status?.onConnectionStatus(status, null, null, null);
     session.state?.onConnectionStatus(status, null, null, null);
   });
+}
+
+/**
+ * Hands the pool's worker a word over the window's own pipe, without an edit
+ * in the window: the worker sends it, and the window has no record of its own.
+ */
+async function workerAloneOffers(
+  rig: WaitRig,
+  artifactId: string,
+  word: string,
+): Promise<void> {
+  const worker = rig.spy.workers.at(POOL_SESSION);
+  const target = rig.poolHandle.getBodyTarget?.(artifactId);
+  const binding = rig.poolHandle.getBodyWriteBinding?.();
+  const document = rig.doc(artifactId);
+  const copy = new Y.Doc();
+  onTestFinished(() => copy.destroy());
+  Y.applyUpdate(copy, Y.encodeStateAsUpdate(document.poolDoc));
+  const before = Y.encodeStateVector(copy);
+  const [text] = copy
+    .getXmlFragment(artifactBodyFragmentName(artifactId))
+    .createTreeWalker((node) => node instanceof Y.XmlText);
+  assertTestFixture(worker, "expected the pool's worker");
+  assertTestFixture(target, "expected the pool's document");
+  assertTestFixture(binding, "expected the pool's write binding");
+  if (!(text instanceof Y.XmlText)) throw new Error("expected the line's text");
+  text.insert(text.length, word);
+  document.typed += word;
+  worker.createWorker().postMessage(
+    {
+      frame: "call",
+      callId: 9_870_001,
+      call: {
+        kind: "body/update",
+        request: {
+          docKey: artifactId,
+          docGuid: target.docGuid,
+          attachment: target.attachment,
+          binding,
+          localSequence: 31_001,
+          update: Y.encodeStateAsUpdate(copy, before),
+        },
+      },
+    },
+    [],
+  );
+  await rig.flush();
 }
 
 describe("a window whose connection to the pool is away when the computer is ready", () => {
@@ -94,6 +144,30 @@ describe("a window whose connection to the pool is away when the computer is rea
     await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
     expectTypedWordsOnce(rig, artifactId);
     expect(rig.hasUnsyncedEdits(), "reads synced").toBe(false);
+  });
+
+  it("waits for the answer to a batch that only the pool's worker holds", async () => {
+    const rig = await openAllOnPool("network-worker-only", 1);
+    const { artifactId } = rig.documents[0];
+    await workerAloneOffers(rig, artifactId, " w01");
+    expect(rig.poolHandle.readBodyDelivery?.(artifactId)).toMatchObject({
+      owed: false,
+      inFlight: true,
+    });
+    setTaskLanes(rig, POOL_SESSION, "reconnecting");
+    const computer = await rig.beginReturn({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    await rig.computerSeeds(computer, artifactId);
+    expect(rig.servingHostId(), "unanswered").toBe(POOL_HOST_ID);
+
+    setTaskLanes(rig, POOL_SESSION, "open");
+    await rig.poolSettles(artifactId);
+    await rig.computerTakesPoolSave(computer, artifactId);
+    await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
+    await rig.computerServes(computer, artifactId);
+    expectTypedWordsOnce(rig, artifactId);
   });
 
   it("moves at once when it has written nothing", async () => {

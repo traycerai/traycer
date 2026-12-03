@@ -162,7 +162,7 @@ export function createEpicSessionReturnWait({
     return outgoing.store.getState().hostTransportStatus === "open";
   }
 
-  /** Starts the time over whenever the pool is back or the computer is away. */
+  /** Starts the time over in a step that finds the pool back or the computer away. */
   function watchPoolAway(isAway: boolean): void {
     if (isAway === (poolAwayTimer !== null)) return;
     poolGivenUp = false;
@@ -538,11 +538,12 @@ export function createEpicSessionReturnWait({
   }
 
   /**
-   * Whether the document needs no pool any more: nothing is owed, and what the
-   * pool confirmed to this window has reached the computer's copy.
+   * Whether the document needs no pool any more: no batch is unanswered,
+   * nothing is owed, and what the pool confirmed to this window has reached the
+   * computer's copy.
    */
   function finishedWithPool(artifactId: string): boolean {
-    if (owesPool(artifactId)) return false;
+    if (!poolAnswered(artifactId) || owesPool(artifactId)) return false;
     if (confirmedRevision(artifactId) === null) return true;
     return computerServes(artifactId)
       ? servesReadOnly(artifactId) ||
