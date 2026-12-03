@@ -61,7 +61,7 @@ const mocks = vi.hoisted(() => ({
   resolveHostAuthMock: vi.fn(),
   provisionInstalledHostCredentialMock: vi.fn(),
   openCliHostSessionMock: vi.fn(),
-  forgetCliHostTokenMock: vi.fn(),
+  forgetCliTeamHostTokenMock: vi.fn(),
   callHostRpcMock: vi.fn(),
   callHostRpcAtResolvedEndpointMock: vi.fn(),
   resolveEndpointMock: vi.fn(),
@@ -109,9 +109,9 @@ vi.mock("../../internal/cli-host-tokens", async (importOriginal) => {
     openCliHostSession: (
       ...callArgs: Parameters<typeof actual.openCliHostSession>
     ) => mocks.openCliHostSessionMock(...callArgs),
-    forgetCliHostToken: (
-      ...callArgs: Parameters<typeof actual.forgetCliHostToken>
-    ) => mocks.forgetCliHostTokenMock(...callArgs),
+    forgetCliTeamHostToken: (
+      ...callArgs: Parameters<typeof actual.forgetCliTeamHostToken>
+    ) => mocks.forgetCliTeamHostTokenMock(...callArgs),
   };
 });
 
@@ -622,7 +622,7 @@ describe("install auth helpers", () => {
 
   beforeEach(async () => {
     vi.resetAllMocks();
-    mocks.forgetCliHostTokenMock.mockResolvedValue(undefined);
+    mocks.forgetCliTeamHostTokenMock.mockResolvedValue(undefined);
     mocks.legacyHost = null;
     mocks.refreshOutcome = "rotated";
     mocks.refreshedToken = "refreshed-bearer";
@@ -2196,7 +2196,7 @@ describe("install auth helpers", () => {
       minted: false,
     };
     mocks.resolveHostAuthMock.mockResolvedValue(auth);
-    mocks.forgetCliHostTokenMock.mockRejectedValue(
+    mocks.forgetCliTeamHostTokenMock.mockRejectedValue(
       new Error("token file busy"),
     );
     mocks.provisionInstalledHostCredentialMock.mockResolvedValue(outcome);
@@ -2204,9 +2204,77 @@ describe("install auth helpers", () => {
     await expect(
       confirmClaimedHostCredential(fakeCtx(), handoff),
     ).resolves.toEqual(outcome);
-    expect(mocks.forgetCliHostTokenMock).toHaveBeenCalledWith(
+    expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenCalledTimes(2);
+    expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenNthCalledWith(
+      1,
       auth.userId,
       TEST_HOST_ID,
+      2_000,
+    );
+    expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenNthCalledWith(
+      2,
+      auth.userId,
+      TEST_HOST_ID,
+      2_000,
+    );
+  });
+
+  it("starts host confirmation while the first token discard waits for its lock", async () => {
+    const auth = storedAuth();
+    const handoff = {
+      endpoint: {
+        hostId: TEST_HOST_ID,
+        websocketUrl: "ws://127.0.0.1:1/rpc",
+      },
+      beforeRelease: hostPidMetadata({ pid: 4100 }),
+      claimantUserId: auth.userId,
+    };
+    const outcome: HostCredentialProvisionOutcome = {
+      kind: "active",
+      minted: false,
+    };
+    const discard = Promise.withResolvers<void>();
+    const claimState = { settled: false };
+    mocks.resolveHostAuthMock.mockResolvedValue(auth);
+    mocks.forgetCliTeamHostTokenMock
+      .mockReturnValueOnce(discard.promise)
+      .mockResolvedValue(undefined);
+    mocks.provisionInstalledHostCredentialMock.mockImplementation(() =>
+      Promise.resolve(outcome),
+    );
+    mocks.openCliHostSessionMock.mockResolvedValue({
+      kind: "failed",
+      failure: { kind: "unavailable", detail: "authn unavailable" },
+    });
+
+    const claim = confirmClaimedHostCredential(fakeCtx(), handoff).then(
+      (result) => {
+        claimState.settled = true;
+        return result;
+      },
+    );
+    await vi.waitFor(() => {
+      expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenCalledTimes(1);
+      expect(mocks.provisionInstalledHostCredentialMock).toHaveBeenCalledTimes(
+        1,
+      );
+    });
+    expect(claimState.settled).toBe(false);
+
+    discard.resolve();
+    await expect(claim).resolves.toEqual(outcome);
+    expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenCalledTimes(2);
+    expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenNthCalledWith(
+      1,
+      auth.userId,
+      TEST_HOST_ID,
+      2_000,
+    );
+    expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenNthCalledWith(
+      2,
+      auth.userId,
+      TEST_HOST_ID,
+      2_000,
     );
   });
 

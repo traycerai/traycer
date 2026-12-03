@@ -57,6 +57,25 @@ export function readAccessTokenFamilyId(token: string): string | null {
 }
 
 /**
+ * Whether the host-only `token` was issued for a computer a team owned (its
+ * `team` claim, read without verifying it). `false` for one that is not a
+ * decodable JWT.
+ */
+export function hostTokenNamesTeam(token: string): boolean {
+  const segments = token.split(".");
+  if (segments.length < 2) {
+    return false;
+  }
+  const payload = decodeJwtSegment(segments[1]);
+  return (
+    typeof payload === "object" &&
+    payload !== null &&
+    "team" in payload &&
+    payload.team !== null
+  );
+}
+
+/**
  * Decodes one base64url JWT segment into its parsed JSON value, or `null` if
  * the segment is not valid base64url-encoded JSON.
  */

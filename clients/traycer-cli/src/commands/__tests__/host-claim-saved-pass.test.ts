@@ -28,9 +28,32 @@ const ENVIRONMENT_ID = "environment-claim";
 const AUTHN_URL = "https://authn.test";
 const HOST_URL = "ws://127.0.0.1:19001/rpc";
 const REPLACEMENT_URL = "ws://127.0.0.1:19002/rpc";
-const OLD_PASS = "saved-pass-before-claim";
-const OTHER_PASS = "saved-pass-for-other-computer";
-const NEW_PASS = "saved-pass-after-claim";
+
+function unsignedHostPass(payload: Readonly<Record<string, unknown>>): string {
+  const header = Buffer.from(
+    JSON.stringify({ alg: "none", typ: "JWT" }),
+  ).toString("base64url");
+  const claims = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  return `${header}.${claims}.`;
+}
+
+const OLD_PASS = unsignedHostPass({
+  hostId: HOST_ID,
+  team: { id: TEAM_ID, role: "editor", accessRevision: 1 },
+  sharingGeneration: 1,
+  iat: 1_700_000_000,
+});
+const OTHER_PASS = unsignedHostPass({
+  hostId: OTHER_HOST_ID,
+  team: { id: TEAM_ID, role: "editor", accessRevision: 1 },
+  sharingGeneration: 1,
+  iat: 1_700_000_000,
+});
+const NEW_PASS = unsignedHostPass({
+  hostId: HOST_ID,
+  sharingGeneration: 2,
+  iat: 1_700_000_001,
+});
 const WAIT = { timeout: 2_000, interval: 10 };
 
 type ClaimMode = "confirmed" | "not-confirmed";
@@ -98,8 +121,13 @@ const harness = vi.hoisted(() => {
     mode: ClaimMode;
     released: boolean;
     offline: boolean;
+    holdSignInAck: boolean;
     signIn: string;
     userId: string;
+    releaseSavedPass: {
+      readonly userId: string;
+      readonly token: string;
+    } | null;
     readonly opened: Array<{ readonly kind: string; readonly token: unknown }>;
     readonly requestedMethods: string[];
     rejectedPredatingPass: boolean;
@@ -107,8 +135,10 @@ const harness = vi.hoisted(() => {
     mode: "confirmed",
     released: false,
     offline: false,
+    holdSignInAck: false,
     signIn: "",
     userId: "",
+    releaseSavedPass: null,
     opened: [],
     requestedMethods: [],
     rejectedPredatingPass: false,
@@ -142,6 +172,7 @@ const harness = vi.hoisted(() => {
             return;
           }
           if (frame.token === state.signIn) {
+            if (state.holdSignInAck) return;
             socket.fireFrame({
               kind: "openAck",
               manifest: frame.manifest,
@@ -401,6 +432,9 @@ function installFetch(): void {
       }
       if (url.pathname === `/api/v3/hosts/${HOST_ID}/team-release`) {
         harness.state.released = true;
+        const savedPass = harness.state.releaseSavedPass;
+        if (savedPass !== null)
+          await saveHostPass(savedPass.userId, HOST_ID, savedPass.token);
         await publishHost(REPLACEMENT_URL, "2026-12-03T00:00:01.000Z");
         if (harness.state.mode === "not-confirmed") {
           vi.useFakeTimers({
@@ -464,6 +498,22 @@ async function tokenTable(): Promise<HostTokenTable> {
   }).load();
 }
 
+async function saveHostPass(
+  userId: string,
+  hostId: string,
+  token: string,
+): Promise<void> {
+  await createHostTokenFilePersistence({
+    environment: config.environment,
+    lockWaitMs: 1_000,
+    lockPollIntervalMs: 10,
+  }).update((latest) => {
+    const forUser = new Map(latest.get(userId) ?? []);
+    forUser.set(hostId, { token, expiresAtMs: Date.now() + 3_600_000 });
+    return new Map(latest).set(userId, forUser);
+  });
+}
+
 async function waitForSocket(
   index: number,
 ): Promise<InstanceType<typeof harness.ScriptSocket>> {
@@ -476,6 +526,25 @@ async function waitForSocket(
   return socket;
 }
 
+// Taken before any case fakes the clock.
+const realSetTimeout = globalThis.setTimeout;
+
+/**
+ * Runs the fake clock `stepMs` at a time until `work` ends. One jump would miss
+ * a wait it starts only after a file read that is still running at the jump.
+ */
+async function untilSettled<T>(work: Promise<T>, stepMs: number): Promise<T> {
+  const progress = { settled: false };
+  const settled = work.finally(() => {
+    progress.settled = true;
+  });
+  while (!progress.settled) {
+    await vi.advanceTimersByTimeAsync(stepMs);
+    await new Promise<void>((resolve) => realSetTimeout(resolve, 1));
+  }
+  return settled;
+}
+
 beforeEach(async () => {
   vi.stubEnv("TRAYCER_AGENT_ID", "");
   const person = nextCasePerson();
@@ -483,8 +552,10 @@ beforeEach(async () => {
   harness.state.mode = "confirmed";
   harness.state.released = false;
   harness.state.offline = false;
+  harness.state.holdSignInAck = false;
   harness.state.signIn = person.signIn;
   harness.state.userId = person.userId;
+  harness.state.releaseSavedPass = null;
   harness.state.opened.length = 0;
   harness.state.requestedMethods.length = 0;
   harness.state.rejectedPredatingPass = false;
@@ -571,8 +642,7 @@ describe("buildHostClaimCommand saved host pass", () => {
     const probe = await waitForSocket(2);
     await probe.waitForFrame((frame) => frame.kind === "open");
     await waitForSocket(3);
-    await vi.advanceTimersByTimeAsync(30_000);
-    await expect(claiming).resolves.toMatchObject({
+    await expect(untilSettled(claiming, 500)).resolves.toMatchObject({
       human:
         "This computer is yours.\nhost authorization not confirmed (the authorization did not complete) - run `traycer host doctor` to see how to fix it",
     });
@@ -607,5 +677,63 @@ describe("buildHostClaimCommand saved host pass", () => {
       harness.state.opened.findLast(({ kind }) => kind === "unary")?.token,
     ).toBe(NO_HOST_TOKEN_PROBE);
     expect(harness.state.rejectedPredatingPass).toBe(false);
+  });
+
+  it("keeps a newer personal pass saved by another process during release", async () => {
+    harness.state.mode = "not-confirmed";
+    const newerPass = unsignedHostPass({
+      hostId: HOST_ID,
+      sharingGeneration: 2,
+      iat: 1_700_000_002,
+    });
+    harness.state.releaseSavedPass = {
+      userId: harness.state.userId,
+      token: newerPass,
+    };
+    const claiming = buildHostClaimCommand({ yes: true })(commandContext());
+    await waitForSocket(3);
+    await expect(untilSettled(claiming, 500)).resolves.toMatchObject({
+      human:
+        "This computer is yours.\nhost authorization not confirmed (the authorization did not complete) - run `traycer host doctor` to see how to fix it",
+    });
+
+    expect(
+      (await tokenTable()).get(harness.state.userId)?.get(HOST_ID),
+    ).toMatchObject({ token: newerPass });
+  });
+
+  it("discards a team pass saved after the first claim cleanup", async () => {
+    harness.state.mode = "not-confirmed";
+    harness.state.holdSignInAck = true;
+    const claiming = buildHostClaimCommand({ yes: true })(commandContext());
+    const invited = await waitForSocket(3);
+    const open = await invited.waitForFrame((frame) => frame.kind === "open");
+
+    await vi.waitFor(async () => {
+      expect((await tokenTable()).get(harness.state.userId)?.has(HOST_ID)).toBe(
+        false,
+      );
+    }, WAIT);
+    // Small steps: the claim's own waits must not run out while this saves.
+    await untilSettled(
+      saveHostPass(harness.state.userId, HOST_ID, OLD_PASS),
+      2,
+    );
+    invited.fireFrame({
+      kind: "openAck",
+      manifest: open.manifest,
+      capabilities: [],
+      hostCredentialState: "missing",
+    });
+    await expect(untilSettled(claiming, 500)).resolves.toMatchObject({
+      human:
+        "This computer is yours.\nhost authorization not confirmed (the authorization did not complete) - run `traycer host doctor` to see how to fix it",
+    });
+
+    const currentTokens = await tokenTable();
+    expect(currentTokens.get(harness.state.userId)?.has(HOST_ID)).toBe(false);
+    expect(
+      currentTokens.get(harness.state.userId)?.get(OTHER_HOST_ID),
+    ).toMatchObject({ token: OTHER_PASS });
   });
 });

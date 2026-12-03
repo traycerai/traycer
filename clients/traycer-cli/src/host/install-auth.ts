@@ -60,7 +60,7 @@ import {
 } from "./pid-metadata";
 import { resolveHostAuth, type HostAuth } from "../internal/host-auth";
 import {
-  forgetCliHostToken,
+  forgetCliTeamHostToken,
   openCliHostSession,
 } from "../internal/cli-host-tokens";
 import { readRunningChatCount, runningChatsLine } from "./running-chat-count";
@@ -281,6 +281,8 @@ export async function runSignInPreflight(
 // ceiling only binds when the host never comes up - where the command has a
 // bigger problem than its credential.
 const CREDENTIAL_PROVISION_DEADLINE_MS = 30_000;
+// The claim's last discard follows that budget, so it waits only briefly.
+const DISCARD_LOCK_WAIT_MS = 2_000;
 
 export async function maybeProvisionCredential(
   ctx: CommandContext,
@@ -378,22 +380,36 @@ export async function confirmClaimedHostCredential(
   ctx: CommandContext,
   handoff: ClaimedHostHandoff,
 ): Promise<HostCredentialProvisionOutcome> {
-  // The release advanced this computer's ownership, so it refuses the token
-  // saved before it, whether or not the confirmation below succeeds.
-  await forgetCliHostToken(
-    handoff.claimantUserId,
-    handoff.endpoint.hostId,
-  ).catch((error: unknown) => {
-    ctx.runtime.logger.debug("Claim could not discard the saved host token", {
-      errorName: errorFromUnknown(error).name,
-    });
-  });
+  // The computer refuses the token saved while the team owned it, whether or
+  // not the confirmation succeeds. A busy token file delays neither.
+  const discarding = discardTeamHostToken(ctx, handoff);
   const outcome = await provisionWithStoredAuth(
     ctx,
     "authorizing the running host...",
     handoff,
   );
+  await discarding;
+  // A purchase another process sent before the release can be saved after the
+  // discard above.
+  await discardTeamHostToken(ctx, handoff);
   return outcome === "signed-out" ? { kind: "unauthorized" } : outcome;
+}
+
+async function discardTeamHostToken(
+  ctx: CommandContext,
+  handoff: ClaimedHostHandoff,
+): Promise<void> {
+  try {
+    await forgetCliTeamHostToken(
+      handoff.claimantUserId,
+      handoff.endpoint.hostId,
+      DISCARD_LOCK_WAIT_MS,
+    );
+  } catch (error) {
+    ctx.runtime.logger.debug("Claim could not discard the saved host token", {
+      errorName: errorFromUnknown(error).name,
+    });
+  }
 }
 
 async function provisionWithStoredAuth(
