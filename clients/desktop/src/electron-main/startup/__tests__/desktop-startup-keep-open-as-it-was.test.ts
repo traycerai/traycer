@@ -375,8 +375,10 @@ describe("a window close the person refuses at the last check", () => {
 // teardown: the person types in a window whose question is on screen, and
 // after Keep open, and the words are counted.
 describe("typing while the app asks, and after the person keeps it open", () => {
-  // GUARD (passes today): no fence while a question is on screen.
-  it("GUARD: words typed while the quit question is on screen are admitted and counted by the decision", async () => {
+  // No fence while a question is on screen, and a re-ask is put of the work
+  // as it is then: the words the person already approved are still unsynced,
+  // so they are named again beside the new ones.
+  it("words typed while the quit question is on screen are admitted, and the next question names all the work now held", async () => {
     const { b } = await bootTwoWindows([], [WORDS]);
     b.answer = "hold";
 
@@ -386,20 +388,26 @@ describe("typing while the app asks, and after the person keeps it open", () => 
     await b.answerHeld("userConfirmedDiscard");
     await held(b, 1);
 
-    expect(b.quitEpicIds).toEqual([["epic-words"], ["epic-other"]]);
+    expect(b.quitEpicIds).toEqual([
+      ["epic-words"],
+      ["epic-words", "epic-other"],
+    ]);
     await b.answerHeld("userCancelled");
     expect(await quitOutcome()).toBe("app stayed open");
   });
 
-  // GUARD (passes today): no fence while the host question is on screen.
-  it("GUARD: words typed while the host question is on screen are admitted and counted by the decision", async () => {
+  // The same for words typed while the host question is on screen.
+  it("words typed while the host question is on screen are admitted, and the last question names all the work now held", async () => {
     const { b } = await quitRefusedAtTheLastCheck(
       "keep",
       "the window that agreed",
       false,
     );
 
-    expect(b.quitEpicIds).toEqual([["epic-words"], ["epic-other"]]);
+    expect(b.quitEpicIds).toEqual([
+      ["epic-words"],
+      ["epic-words", "epic-other"],
+    ]);
   });
 
   // GUARD (passes today): no fence after Keep open.

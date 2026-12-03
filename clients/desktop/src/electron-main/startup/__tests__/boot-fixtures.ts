@@ -201,6 +201,22 @@ export class FakeRenderer {
    * every read after the answer finds these. Consumed by the one answer.
    */
   typeAfterAnswer: UnsyncedEditsSnapshot | null = null;
+  /**
+   * A renderer that takes part in the exit fence: it says so with every
+   * fresh-snapshot answer and, asked to seal, answers with the fence it holds.
+   */
+  fenceCapable = false;
+  /** Fences this renderer holds, until main releases them. */
+  readonly heldFences = new Set<string>();
+  /**
+   * Words delivered the instant after the answer that sealed the window (the
+   * fresh answer to a query that carried a fence): an update that was on its
+   * way - an active composition, an async editor action - and no fence on an
+   * input event stops. Consumed by the one answer.
+   */
+  typeAfterSealReply: UnsyncedEditsSnapshot | null = null;
+  /** A renderer that has stopped answering anything main sends it. */
+  wedged = false;
   private readonly held: string[] = [];
 
   constructor(
@@ -254,21 +270,38 @@ export class FakeRenderer {
   }
 
   private receive(message: SentToWindow): void {
+    if (this.wedged) return;
+    if (message.channel === RunnerHostEvent.releaseUnsyncedExitFence) {
+      if (typeof message.payload === "string") {
+        this.heldFences.delete(message.payload);
+      }
+      return;
+    }
     const payload = message.payload;
     if (payload === null || typeof payload !== "object") return;
     const requestId: unknown = Reflect.get(payload, "requestId");
     if (typeof requestId !== "string") return;
     if (message.channel === RunnerHostEvent.getFreshUnsyncedSnapshot) {
       if (this.suppressFreshReply) return;
+      const fenceId: unknown = Reflect.get(payload, "fenceId");
+      const sealing = this.fenceCapable && typeof fenceId === "string";
+      if (sealing) this.heldFences.add(fenceId);
       void Promise.resolve().then(async () => {
         const snapshot = this.rows;
-        const typed = this.typeAfterFreshReply;
-        this.typeAfterFreshReply = null;
+        const sealTyped = sealing ? this.typeAfterSealReply : null;
+        const typed = sealTyped ?? this.typeAfterFreshReply;
+        if (sealTyped !== null) this.typeAfterSealReply = null;
+        else this.typeAfterFreshReply = null;
         if (typed !== null) this.rows = typed;
         await this.invoke(
           RunnerHostInvoke.freshUnsyncedSnapshotResponse,
           this.window,
-          { requestId, snapshot },
+          {
+            requestId,
+            snapshot,
+            ...(this.fenceCapable ? { supportsExitFence: true } : {}),
+            ...(sealing ? { heldFenceId: fenceId } : {}),
+          },
         );
         if (typed !== null) await this.push(typed);
       });
