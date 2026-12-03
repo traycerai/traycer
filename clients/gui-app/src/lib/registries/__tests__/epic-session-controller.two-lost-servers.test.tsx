@@ -22,6 +22,7 @@ import {
   paragraphTexts,
   paragraphTextAt,
   POOL_HOST_ID,
+  receiptOf,
   resetHoldSuite,
   type HoldHost,
   type HoldRig,
@@ -71,6 +72,11 @@ interface Story {
   readonly once: readonly string[];
   /** Words that must be gone. */
   readonly absent: readonly string[];
+  /**
+   * Somebody wrote right beside the change. Without a receipt that line can
+   * stand twice (the accepted cost), so the end is recorded as full text.
+   */
+  readonly beside?: readonly string[];
 }
 
 const other = typeAtEnd(0, " other");
@@ -130,6 +136,10 @@ const STORIES: readonly Story[] = [
     other,
     once: ["vn2c", "other"],
     absent: [],
+    beside: [
+      "published words vn2b vn2c other",
+      "published words vn2b vn2c",
+    ],
   },
   {
     label: "word, word before",
@@ -138,6 +148,10 @@ const STORIES: readonly Story[] = [
     other: inParagraph(0, (text) => text.insert(SEED.length + 5, " other")),
     once: ["vn2c", "other"],
     absent: [],
+    beside: [
+      "published words vn2b other vn2c",
+      "published words vn2b vn2c",
+    ],
   },
   {
     label: "word, change in front",
@@ -162,6 +176,10 @@ const STORIES: readonly Story[] = [
     other,
     once: ["vn2c", "other"],
     absent: [],
+    beside: [
+      "published words vn2b vn2c other",
+      "published words vn2b vn2c",
+    ],
   },
   {
     label: "deletion, line changed",
@@ -170,6 +188,10 @@ const STORIES: readonly Story[] = [
     other,
     once: ["other"],
     absent: ["words"],
+    beside: [
+      "published vn2b other",
+      "published vn2b",
+    ],
   },
 ];
 
@@ -195,6 +217,9 @@ interface Moved {
   /** The computer's own copy: the confirmed word, and the person's change if it took it. */
   readonly journal: Y.Doc;
   readonly secondDoc: Y.Doc;
+  /** The document the lost computer served: the confirmed word, and nothing of the second change. */
+  readonly base: Y.Doc;
+  readonly computerGuid: string;
 }
 
 /**
@@ -256,7 +281,16 @@ async function twoServersLost(
     receipt: null,
     position: 74,
   });
-  return { rig, name, computer, second, journal, secondDoc };
+  return {
+    rig,
+    name,
+    computer,
+    second,
+    journal,
+    secondDoc,
+    base,
+    computerGuid: `${name}-computer-guid`,
+  };
 }
 
 describe("two servers lost, one after the other", () => {
@@ -291,13 +325,147 @@ describe("two servers lost, one after the other", () => {
       await waitFor(() => expect(rig.unsynced()).toBe(false));
       const shown = rig.shown();
       assertTestFixture(shown, "expected the window to show the document");
-      expect(timesIn(shown, "vn2b")).toBe(1);
-      for (const word of story.once) expect(timesIn(shown, word)).toBe(1);
-      for (const word of story.absent) expect(timesIn(shown, word)).toBe(0);
+      if (story.beside === undefined) {
+        expect(timesIn(shown, "vn2b")).toBe(1);
+        for (const word of story.once) expect(timesIn(shown, word)).toBe(1);
+        for (const word of story.absent) expect(timesIn(shown, word)).toBe(0);
+      } else {
+        // Without a receipt the line may stand twice: this is what stands.
+        expect(shown).toEqual(story.beside);
+      }
       expect(bodyOf(rig, returned)).toEqual(shown);
       expect(rig.held()).toBeNull();
     },
   );
+
+  // The lost computer names the document it had served and covers what it was
+  // sent. For the change it never took, the receipt does not cover it.
+  describe("with a receipt from the lost computer", () => {
+    it.each(STORIES.filter((story) => story.beside !== undefined))(
+      "$label: each thing is there once and the window reads synced",
+      async (story) => {
+        const name = `two-lost-receipt-${story.label.replaceAll(/[^a-z]+/gu, "-")}`;
+        const moved = await twoServersLost(name, story, false);
+        const { rig, second } = moved;
+        expect(second.addedTexts).toEqual([]);
+        const covered = rig.own(copyOf(moved.base, rig.clientIds.computer + 2));
+        if (story.taken)
+          for (const { update } of moved.computer.lane.updates)
+            Y.applyUpdate(covered, update);
+
+        rig.dropLane(second);
+        const back = await rig.openHost(COMPUTER_HOST_ID, `${name}-back-epoch`);
+        const returned = rig.own(
+          joinDocs(rig.clientIds.returned, moved.journal, moved.secondDoc),
+        );
+        const take = await rig.serve(back, {
+          docGuid: `${name}-back-guid`,
+          doc: returned,
+          receipt: receiptOf(moved.computerGuid, covered),
+          position: 74,
+        });
+        await take();
+        await waitFor(() => expect(rig.unsynced()).toBe(false));
+        const shown = rig.shown();
+        assertTestFixture(shown, "expected the window to show the document");
+        const reads = `the document reads ${JSON.stringify(shown)}`;
+        expect(timesIn(shown, "vn2b"), reads).toBe(1);
+        for (const word of story.once)
+          expect(timesIn(shown, word), reads).toBe(1);
+        for (const word of story.absent)
+          expect(timesIn(shown, word), reads).toBe(0);
+        expect(bodyOf(rig, returned)).toEqual(shown);
+        expect(rig.held()).toBeNull();
+      },
+    );
+  });
+
+  describe("the person types on while the second pool serves", () => {
+    const [first] = STORIES;
+    assertTestFixture(first, "expected the first story");
+    it.each([
+      {
+        where: "a word after the change",
+        typed: typeAtEnd(1, " vn2d"),
+      },
+      {
+        where: "a word in another paragraph",
+        typed: typeAtEnd(0, " vn2d"),
+      },
+    ])(
+      "$where: the second pool gets nothing of it, and when the computer is back everything is there once and the window reads synced",
+      async ({ where, typed }) => {
+        const name = `two-lost-typed-on-${where.replaceAll(/[^a-z]+/gu, "-")}`;
+        const moved = await twoServersLost(name, first, false);
+        const { rig, second } = moved;
+        rig.edit(typed);
+        await rig.flush();
+        expect({
+          sent: second.addedTexts,
+          held: rig.held() !== null,
+          unsynced: rig.unsynced(),
+        }).toEqual({ sent: [], held: true, unsynced: true });
+
+        rig.dropLane(second);
+        const back = await rig.openHost(COMPUTER_HOST_ID, `${name}-back-epoch`);
+        const returned = rig.own(
+          joinDocs(rig.clientIds.returned, moved.journal, moved.secondDoc),
+        );
+        const take = await rig.serve(back, {
+          docGuid: `${name}-back-guid`,
+          doc: returned,
+          receipt: null,
+          position: 74,
+        });
+        await take();
+        await waitFor(() => expect(rig.unsynced()).toBe(false));
+        const shown = rig.shown();
+        assertTestFixture(shown, "expected the window to show the document");
+        for (const word of ["vn2b", "new", "other", "vn2d"])
+          expect(timesIn(shown, word)).toBe(1);
+        expect(bodyOf(rig, returned)).toEqual(shown);
+        expect(second.addedTexts).toEqual([]);
+        expect(rig.held()).toBeNull();
+      },
+    );
+  });
+
+  describe("the second computer is not the one that was lost, and says synced", () => {
+    it.each(
+      STORIES.filter(
+        (story) =>
+          story.label === "paragraph, line changed" ||
+          story.label === "word, not taken",
+      ),
+    )(
+      "$label: each change is there once and the window reads synced",
+      async (story) => {
+        const name = `two-lost-other-computer-${story.label.replaceAll(/[^a-z]+/gu, "-")}`;
+        const moved = await twoServersLost(name, story, false);
+        const { rig, second } = moved;
+        expect(second.addedTexts).toEqual([]);
+
+        rig.dropLane(second);
+        const other = await rig.openHost("host-b", `${name}-other-epoch`);
+        // Its copy is the cloud's revision: what the lost computer saved, if it did.
+        const copy = rig.own(copyOf(moved.secondDoc, rig.clientIds.returned));
+        const take = await rig.serve(other, {
+          docGuid: `${name}-other-guid`,
+          doc: copy,
+          receipt: null,
+          bodySync: "synced",
+        });
+        await take();
+        await waitFor(() => expect(rig.unsynced()).toBe(false));
+        const shown = rig.shown();
+        assertTestFixture(shown, "expected the window to show the document");
+        expect(timesIn(shown, "vn2b")).toBe(1);
+        for (const word of story.once) expect(timesIn(shown, word)).toBe(1);
+        expect(bodyOf(rig, copy)).toEqual(shown);
+        expect(rig.held()).toBeNull();
+      },
+    );
+  });
 
   it("the computer had answered: there is no wait, the window moves to the second pool and reads synced", async () => {
     const [first] = STORIES;
