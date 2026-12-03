@@ -7,7 +7,7 @@ import { snapshotContainsBodyUpdate } from "./body-update-coverage";
 
 export interface SentBatchesInput {
   readonly artifactId: string;
-  /** The computer the batches were sent to, and the document it served. */
+  /** The server the batches were sent to, and the document it served. */
   readonly source: { readonly hostId: string; readonly docGuid: string };
   /** The text that computer confirmed, as a whole Yjs history. */
   readonly confirmedUpdate: Uint8Array;
@@ -79,6 +79,31 @@ function batchesShown(
   return 0;
 }
 
+/** The batches that a receipt, or the same document, says the copy took. */
+function batchesTaken(
+  taken: Y.Snapshot | null,
+  sentBatches: readonly Uint8Array[],
+): readonly Uint8Array[] {
+  return taken === null
+    ? []
+    : sentBatches.filter((batch) => snapshotContainsBodyUpdate(taken, batch));
+}
+
+/**
+ * The confirmed text with every batch, where the copy has them all, and null
+ * where it does not show that.
+ */
+export function creditSentBatches(input: SentBatchesInput): Uint8Array | null {
+  const { artifactId, confirmedUpdate, sentBatches, successor } = input;
+  const covered = batchesTaken(takenFromSource(input), sentBatches);
+  const before = [confirmedUpdate, ...covered];
+  const after = [confirmedUpdate, ...sentBatches];
+  return covered.length === sentBatches.length ||
+    copyShowsChange({ artifactId, before, after, copy: [successor.update] })
+    ? Y.mergeUpdates(after)
+    : null;
+}
+
 /**
  * Where batches sent to a computer that never answered stand in a new server's
  * copy. The computer may hold them on its disk, so no other server is given
@@ -94,10 +119,7 @@ function batchesShown(
 export function judgeSentBatches(input: SentBatchesInput): SentBatchesVerdict {
   const { source, successor, confirmedUpdate, sentBatches } = input;
   const taken = takenFromSource(input);
-  const covered =
-    taken === null
-      ? []
-      : sentBatches.filter((batch) => snapshotContainsBodyUpdate(taken, batch));
+  const covered = batchesTaken(taken, sentBatches);
   const open = sentBatches.filter((batch) => !covered.includes(batch));
   const settled = (
     batches: readonly Uint8Array[],

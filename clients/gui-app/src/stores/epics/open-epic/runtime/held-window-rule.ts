@@ -6,7 +6,11 @@ import {
   type ArtifactSeedRequirement,
 } from "./artifact-seed-coverage";
 import { copyShowsChange } from "./copy-shows-change";
-import { judgeSentBatches } from "./judge-sent-batches";
+import {
+  creditSentBatches,
+  judgeSentBatches,
+  type SentBatchesInput,
+} from "./judge-sent-batches";
 import {
   ARTIFACT_CHAIN_MINOR,
   judgeSuccessorBody,
@@ -45,7 +49,7 @@ export interface SuccessorCopy extends Pick<
  *   it was given more, the copy has settled that. What the window shows beyond
  *   `base` is placed once.
  * - `unanswered`: the old server was a pool and was given edits it never
- *   answered, so it may hold them. `covered` says whether the window may take
+ *   answered, so it may hold them, and the copy does not show them. `covered` says whether the window may take
  *   the copy; they are then placed with the rest, and can come out twice.
  * - `withheld`: the old server was a computer and may hold edits it never
  *   answered. This server is given none of them, nor what was typed after.
@@ -209,6 +213,44 @@ function ruleOnOwnEdits(
   return canLackForGood(input) ? "placed-again" : "behind";
 }
 
+/** The old server's document, and the text it confirmed. */
+interface ConfirmedSource {
+  readonly docGuid: string;
+  readonly confirmedUpdate: Uint8Array;
+}
+
+function sentBatchesInput(
+  { artifactId, outgoing, copy }: OutgoingBodyInput,
+  { docGuid, confirmedUpdate }: ConfirmedSource,
+): SentBatchesInput {
+  return {
+    artifactId,
+    source: { hostId: outgoing.hostId, docGuid },
+    confirmedUpdate,
+    sentBatches: outgoing.requirement.sentBatches,
+    successor: copy,
+  };
+}
+
+/**
+ * The rule where a pool was given batches it never answered. A copy that has
+ * them all, and what the pool had confirmed before, settles them. Any other
+ * copy says nothing of what the pool did with them.
+ */
+function ruleOnPoolBatches(
+  input: OutgoingBodyInput,
+  source: ConfirmedSource,
+): OutgoingBodyRuling {
+  const credited = creditSentBatches(sentBatchesInput(input, source));
+  return credited !== null && ruleOnOwnEdits(input, credited) === "holds"
+    ? {
+        kind: "proved",
+        placement: "by-word",
+        base: { kind: "credited", update: credited },
+      }
+    : { kind: "unanswered", covered: receiptCovers(input) };
+}
+
 /**
  * The rule where a computer was given batches it never answered. It may have
  * them on its disk, so a pool is given none of them, and a computer's copy
@@ -219,22 +261,9 @@ function ruleOnOwnEdits(
  */
 function ruleOnSentBatches(
   input: OutgoingBodyInput,
-  source: { readonly docGuid: string; readonly confirmedUpdate: Uint8Array },
+  source: ConfirmedSource,
 ): OutgoingBodyRuling {
-  const { artifactId, outgoing, copy } = input;
-  const batches = judgeSentBatches({
-    artifactId,
-    source: { hostId: outgoing.hostId, docGuid: source.docGuid },
-    confirmedUpdate: source.confirmedUpdate,
-    sentBatches: outgoing.requirement.sentBatches,
-    successor: {
-      hostId: copy.hostId,
-      docGuid: copy.docGuid,
-      update: copy.update,
-      receipt: copy.receipt,
-      reconciled: copy.reconciled,
-    },
-  });
+  const batches = judgeSentBatches(sentBatchesInput(input, source));
   if (batches.kind === "hold") return { kind: "withheld" };
   const verdict = ruleOnOwnEdits(input, batches.baseUpdate);
   if (verdict === "placed-again") return PLACED_AGAIN;
@@ -281,15 +310,17 @@ export function ruleOnOutgoingBody(
   const { outgoing } = input;
   const { hostId, requirement } = outgoing;
   const { coveredUpdate, sourceDocGuid } = requirement;
-  if (requirement.offered)
-    return hostId === POOL_HOST_ID ||
-      coveredUpdate === null ||
-      sourceDocGuid === null
-      ? { kind: "unanswered", covered: receiptCovers(input) }
-      : ruleOnSentBatches(input, {
-          docGuid: sourceDocGuid,
-          confirmedUpdate: coveredUpdate,
-        });
+  if (requirement.offered) {
+    if (coveredUpdate === null || sourceDocGuid === null)
+      return { kind: "unanswered", covered: receiptCovers(input) };
+    const source = {
+      docGuid: sourceDocGuid,
+      confirmedUpdate: coveredUpdate,
+    };
+    return hostId === POOL_HOST_ID
+      ? ruleOnPoolBatches(input, source)
+      : ruleOnSentBatches(input, source);
+  }
 
   const verdict = ruleOnConfirmed(input, {
     hostId,
