@@ -1,8 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { rmSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createInterface } from "node:readline";
 import {
   afterAll,
   afterEach,
@@ -229,6 +231,7 @@ async function buildRig(input: {
     // A desktop-started service run: the kind a desktop can own and stop.
     admission: "granted",
     initial: { adopted: input.initialAdopted, lastPresence: null },
+    republishOwnRecords: async () => undefined,
     publishRunState: async (facts) => {
       adopted.value = facts.adopted;
     },
@@ -366,6 +369,294 @@ describeUnlessWindows(
       expect(rig.adopted.value).toBe(false);
       expect(rig.seen.cooperative).toBe(0);
       expect(rig.seen.completes).toBe(0);
+    });
+  },
+);
+
+interface SupervisorWorker {
+  readonly pid: number;
+  readonly paths: { readonly runState: string; readonly record: string };
+  readonly command: (value: string) => Promise<string>;
+  readonly exited: Promise<void>;
+  readonly stop: () => Promise<void>;
+  readonly kill: () => Promise<void>;
+}
+
+async function startSupervisorWorker(
+  home: string,
+  admission: "unattended" | "foreground",
+): Promise<SupervisorWorker> {
+  const lifecyclePath = fileURLToPath(
+    new URL("../lifecycle-files.ts", import.meta.url),
+  );
+  const liveRunPath = fileURLToPath(
+    new URL("../live-supervisor-run.ts", import.meta.url),
+  );
+  const pathsModule = fileURLToPath(
+    new URL("../../store/paths.ts", import.meta.url),
+  );
+  const source = `
+    const { createInterface } = await import("node:readline");
+    const { hostHomeDir } = await import(${JSON.stringify(pathsModule)});
+    const lifecycle = await import(${JSON.stringify(lifecyclePath)});
+    const { readLiveSupervisorRun } = await import(${JSON.stringify(liveRunPath)});
+    const { readProcessStartIdentity } = await import(${JSON.stringify(fileURLToPath(new URL("../../store/process-identity.ts", import.meta.url)))});
+    const root = hostHomeDir("production");
+    if (!root.startsWith(${JSON.stringify(home)})) throw new Error(JSON.stringify({ escapedHostHome: root, privateHome: ${JSON.stringify(home)} }));
+    let writes = 0;
+    for await (const line of createInterface({ input: process.stdin })) {
+      if (line === "paths") {
+        console.log(JSON.stringify({ runState: lifecycle.supervisorRunStatePath("production"), record: root + "/supervisor.json" }));
+      } else if (line === "write") {
+        writes += 1;
+        const identity = await readProcessStartIdentity(process.pid);
+        if (identity === null) throw new Error("worker identity unavailable");
+        const at = "2026-12-03T00:00:" + String(writes).padStart(2, "0") + ".000Z";
+        await lifecycle.writeSupervisorRecords("production", {
+          record: { v: 1, pid: process.pid, cliVersion: "0.0.0-test", capabilities: ["lifecycle-policy-v1"], startedAt: at },
+          runState: { v: 1, supervisorPid: process.pid, supervisorStartIdentity: identity, admission: ${JSON.stringify(admission)}, origin: null, adopted: writes > 1, lastPresence: writes > 1 ? { pid: process.pid, onExit: "keep", liveness: "alive", observedAt: at } : null, updatedAt: at },
+        });
+        console.log("ok");
+      } else if (line === "tick") {
+        await lifecycle.republishSupervisorRecords("production");
+        console.log("ok");
+      } else if (line === "read") {
+        console.log(JSON.stringify(await readLiveSupervisorRun("production")));
+      } else if (line === "exit") {
+        await lifecycle.removeSupervisorRecords("production", process.pid, "all");
+        process.stdout.write("ok\\n", () => process.exit(0));
+      } else if (line === "exit-owed") {
+        await lifecycle.markSupervisorRunOwed("production", process.pid);
+        await lifecycle.removeSupervisorRecords("production", process.pid, "keep-run-state");
+        process.stdout.write("ok\\n", () => process.exit(0));
+      } else if (line === "inherit") {
+        console.log(JSON.stringify(await lifecycle.readInheritableRunOwnership("production")));
+      } else {
+        throw new Error("unknown worker command");
+      }
+    }
+  `;
+  const child = spawn("bun", ["-e", source], {
+    cwd: process.cwd(),
+    env: { ...process.env, HOME: home, USERPROFILE: home },
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const output = createInterface({ input: child.stdout });
+  const lines = output[Symbol.asyncIterator]();
+  const exited = new Promise<void>((resolve) =>
+    child.once("exit", () => resolve()),
+  );
+  await new Promise<void>((resolve, reject) => {
+    child.once("spawn", () => resolve());
+    child.once("error", reject);
+  });
+  if (child.pid === undefined) throw new Error("supervisor worker has no pid");
+  const kill = async (): Promise<void> => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.kill("SIGKILL");
+    await exited;
+  };
+  cleanups.push(kill);
+  // A write to a worker that exited: its closed stdout fails the command.
+  child.stdin.on("error", () => undefined);
+  const command = async (value: string): Promise<string> => {
+    child.stdin.write(`${value}\n`);
+    const next = await lines.next();
+    if (next.done) throw new Error(`supervisor worker exited during ${value}`);
+    return next.value;
+  };
+  const paths = JSON.parse(await command("paths")) as {
+    readonly runState: string;
+    readonly record: string;
+  };
+  const stop = async (): Promise<void> => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    await command("exit");
+    await exited;
+  };
+  return { pid: child.pid, paths, command, exited, stop, kill };
+}
+
+async function expectLiveWorker(
+  worker: SupervisorWorker,
+  admission: "unattended" | "foreground",
+): Promise<void> {
+  expect(JSON.parse(await worker.command("read"))).toEqual({
+    supervisorPid: worker.pid,
+    admission,
+  });
+}
+
+async function readWorkerRecords(
+  worker: SupervisorWorker,
+): Promise<[string, string]> {
+  return Promise.all([
+    readFile(worker.paths.runState, "utf8"),
+    readFile(worker.paths.record, "utf8"),
+  ]);
+}
+
+async function expectWorkerRecordsAbsent(
+  worker: SupervisorWorker,
+): Promise<void> {
+  await expect(access(worker.paths.runState)).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  await expect(access(worker.paths.record)).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+}
+
+const realProcessScenarios =
+  process.platform === "win32" ? describe.skip : describe;
+realProcessScenarios(
+  "supervisor record republishing between live processes",
+  () => {
+    async function testHome(): Promise<string> {
+      const home = await mkdtemp(join(tmpdir(), "traycer-two-supervisors-"));
+      cleanups.push(async () => rm(home, { recursive: true, force: true }));
+      return home;
+    }
+
+    it.each([
+      ["service survivor after terminal loses", "unattended", "foreground"],
+      ["service survivor after service loses", "unattended", "unattended"],
+      ["terminal survivor after service loses", "foreground", "unattended"],
+    ] as const)(
+      "restores the first supervisor after the second exits: %s",
+      async (_label, firstAdmission, secondAdmission) => {
+        const home = await testHome();
+        const first = await startSupervisorWorker(home, firstAdmission);
+        const second = await startSupervisorWorker(home, secondAdmission);
+        try {
+          await first.command("write");
+          await second.command("write");
+          await second.stop();
+          await first.command("tick");
+          await expectLiveWorker(first, firstAdmission);
+        } finally {
+          await first.stop();
+          await second.kill();
+        }
+      },
+    );
+
+    it("leaves the second supervisor's records untouched when the first exits without rewriting", async () => {
+      const home = await testHome();
+      const first = await startSupervisorWorker(home, "unattended");
+      const second = await startSupervisorWorker(home, "foreground");
+      try {
+        await first.command("write");
+        await second.command("write");
+        const before = await readWorkerRecords(second);
+        await first.stop();
+        await second.command("tick");
+        expect(await readWorkerRecords(second)).toEqual(before);
+        await expectLiveWorker(second, "foreground");
+      } finally {
+        await first.kill();
+        await second.stop();
+      }
+    });
+
+    it("restores the second after the first rewrites on a presence change and exits", async () => {
+      const home = await testHome();
+      const first = await startSupervisorWorker(home, "unattended");
+      const second = await startSupervisorWorker(home, "foreground");
+      try {
+        await first.command("write");
+        await second.command("write");
+        await first.command("write");
+        await expectLiveWorker(first, "unattended");
+        await first.stop();
+        await second.command("tick");
+        await expectLiveWorker(second, "foreground");
+      } finally {
+        await first.kill();
+        await second.stop();
+      }
+    });
+
+    it("restores the first after the second is killed with its records at the names", async () => {
+      const home = await testHome();
+      const first = await startSupervisorWorker(home, "unattended");
+      const second = await startSupervisorWorker(home, "foreground");
+      try {
+        await first.command("write");
+        await second.command("write");
+        await second.kill();
+        await first.command("tick");
+        await expectLiveWorker(first, "unattended");
+      } finally {
+        await first.stop();
+        await second.kill();
+      }
+    });
+
+    it("does not replace another live supervisor's records on a tick", async () => {
+      const home = await testHome();
+      const first = await startSupervisorWorker(home, "unattended");
+      const second = await startSupervisorWorker(home, "foreground");
+      try {
+        await first.command("write");
+        await second.command("write");
+        const before = await readWorkerRecords(second);
+        await first.command("tick");
+        expect(await readWorkerRecords(second)).toEqual(before);
+        await expectLiveWorker(second, "foreground");
+      } finally {
+        await first.stop();
+        await second.stop();
+      }
+    });
+
+    it("brings back a supervisor a Windows stop left behind once its replacement exits, and its own exit leaves both names vacant", async () => {
+      const home = await testHome();
+      const first = await startSupervisorWorker(home, "unattended");
+      const replacement = await startSupervisorWorker(home, "unattended");
+      try {
+        await first.command("write");
+        await replacement.command("write");
+        await replacement.stop();
+        await first.command("tick");
+        await expectLiveWorker(first, "unattended");
+        await first.stop();
+        await expectWorkerRecordsAbsent(first);
+      } finally {
+        await first.kill();
+        await replacement.kill();
+      }
+    });
+
+    it("never replaces a run state another supervisor's exit marked for its successor, which still inherits it", async () => {
+      const home = await testHome();
+      const first = await startSupervisorWorker(home, "unattended");
+      const second = await startSupervisorWorker(home, "unattended");
+      const successor = await startSupervisorWorker(home, "unattended");
+      try {
+        await first.command("write");
+        await second.command("write");
+        // A later write of the fixture's is desktop-owned, which is what a
+        // successor can inherit.
+        await second.command("write");
+        await second.command("exit-owed");
+        await second.exited;
+        const marked = await readFile(first.paths.runState, "utf8");
+
+        await first.command("tick");
+
+        expect(await readFile(first.paths.runState, "utf8")).toBe(marked);
+        await expect(access(first.paths.record)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+        expect(JSON.parse(await successor.command("inherit"))).toMatchObject({
+          adopted: true,
+        });
+      } finally {
+        await first.kill();
+        await second.kill();
+        await successor.kill();
+      }
     });
   },
 );
