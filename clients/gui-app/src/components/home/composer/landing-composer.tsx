@@ -311,8 +311,10 @@ function useStagedLandingDefaultModel(input: {
     profileId !== null &&
     preferredModel === null &&
     modelCatalogSettled(preferred);
+  // Keep the fallback bound while the named lookup refetches. Retry can read
+  // it before that result renders.
   const harnessModels = useGuiHarnessModelsQueryForClient(
-    useHarnessDefault ? client : null,
+    profileId === null ? null : client,
     harnessId,
     null,
     {

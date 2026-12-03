@@ -174,6 +174,13 @@ const testState = vi.hoisted(() => ({
   namedModels: [] as Array<ModelOption>,
   harnessModels: [] as Array<ModelOption>,
   modelRefetchProfiles: [] as Array<string | null>,
+  namedModelFetching: false,
+  namedModelFetchingRenders: 0,
+  namedModelRefetchGate: null as Promise<void> | null,
+  trackHarnessModelClient: false,
+  harnessModelClientBindings: [] as Array<boolean>,
+  currentHarnessModelClientBound: false,
+  refusedHarnessModelRefetches: 0,
   modelListeners: new Set<() => void>(),
   toolbarStore: null as {
     readonly setState: (patch: object) => void;
@@ -561,6 +568,14 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async (importOriginal) => {
         workingDirectory,
         { ...activity, enabled: false, subscribed: false },
       );
+      if (activity.profileId === null) {
+        testState.currentHarnessModelClientBound = client !== null;
+        if (testState.trackHarnessModelClient) {
+          testState.harnessModelClientBindings.push(client !== null);
+        }
+      } else if (testState.namedModelFetching) {
+        testState.namedModelFetchingRenders += 1;
+      }
       const models = React.useSyncExternalStore(
         (listener) => {
           testState.modelListeners.add(listener);
@@ -573,35 +588,65 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async (importOriginal) => {
             : testState.namedModels;
         },
       );
+      const isFetching = React.useSyncExternalStore(
+        (listener) => {
+          testState.modelListeners.add(listener);
+          return () => testState.modelListeners.delete(listener);
+        },
+        () => activity.profileId !== null && testState.namedModelFetching,
+      );
       const refetch: typeof query.refetch = (..._args) => {
         testState.modelRefetchProfiles.push(activity.profileId);
         if (activity.profileId === null) {
-          testState.harnessModels = [modelOption("codex", "sandbox-default")];
+          if (!testState.currentHarnessModelClientBound) {
+            testState.refusedHarnessModelRefetches += 1;
+            testState.harnessModels = [];
+          } else {
+            testState.harnessModels = [modelOption("codex", "sandbox-default")];
+          }
         }
-        for (const listener of testState.modelListeners) listener();
-        const data = {
-          harnessId,
-          models:
-            activity.profileId === null
-              ? testState.harnessModels
-              : testState.namedModels,
+        const notifyModelListeners = () => {
+          for (const listener of testState.modelListeners) listener();
         };
-        return Promise.resolve({
-          ...query,
-          data,
-          error: null,
-          isError: false,
-          isPending: false,
-          isSuccess: true,
-          isLoading: false,
-          isInitialLoading: false,
-          isLoadingError: false,
-          isRefetching: false,
-          isRefetchError: false,
-          isFetching: false,
-          status: "success",
-          fetchStatus: "idle",
-        });
+        const result = () =>
+          ({
+            ...query,
+            data: {
+              harnessId,
+              models:
+                activity.profileId === null
+                  ? testState.harnessModels
+                  : testState.namedModels,
+            },
+            error: null,
+            isError: false,
+            isPending: false,
+            isSuccess: true,
+            isLoading: false,
+            isInitialLoading: false,
+            isLoadingError: false,
+            isPlaceholderData: false,
+            isRefetching: false,
+            isRefetchError: false,
+            isFetching: false,
+            status: "success",
+            fetchStatus: "idle",
+          }) as const;
+        if (
+          activity.profileId !== null &&
+          testState.namedModelRefetchGate !== null
+        ) {
+          testState.namedModelFetching = true;
+          notifyModelListeners();
+          return testState.namedModelRefetchGate.then(() => {
+            testState.namedModelFetching = false;
+            testState.namedModelRefetchGate = null;
+            notifyModelListeners();
+            return result();
+          });
+        }
+        notifyModelListeners();
+        return Promise.resolve(result());
       };
       const settled = testState.modelCatalogEnabled;
       return {
@@ -616,9 +661,9 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async (importOriginal) => {
         isLoadingError: false,
         isRefetching: false,
         isRefetchError: false,
-        isFetching: false,
+        isFetching,
         status: settled ? "success" : "pending",
-        fetchStatus: "idle",
+        fetchStatus: isFetching ? "fetching" : "idle",
         refetch,
       };
     },
@@ -935,6 +980,13 @@ afterEach(() => {
   testState.namedModels = [];
   testState.harnessModels = [];
   testState.modelRefetchProfiles.length = 0;
+  testState.namedModelFetching = false;
+  testState.namedModelFetchingRenders = 0;
+  testState.namedModelRefetchGate = null;
+  testState.trackHarnessModelClient = false;
+  testState.harnessModelClientBindings.length = 0;
+  testState.currentHarnessModelClientBound = false;
+  testState.refusedHarnessModelRefetches = 0;
   testState.workspaceReady = true;
   testState.profileDisabled = false;
   testState.packBlocked = false;
@@ -1719,10 +1771,25 @@ describe("LandingComposer direct submit gate", () => {
         }),
       );
       expect(testState.modelRefetchProfiles).toEqual([]);
+      testState.trackHarnessModelClient = true;
+      testState.harnessModelClientBindings.length = 0;
+      const namedModelRefetch = Promise.withResolvers<void>();
+      testState.namedModelRefetchGate = namedModelRefetch.promise;
       fireEvent.click(screen.getByTestId("sandbox-refusal-send-again"));
+
+      await waitFor(() =>
+        expect(testState.namedModelFetchingRenders).toBeGreaterThan(0),
+      );
+      expect(testState.harnessModelClientBindings.length).toBeGreaterThan(0);
+      expect(testState.harnessModelClientBindings).not.toContain(false);
+      await act(async () => {
+        namedModelRefetch.resolve();
+        await namedModelRefetch.promise;
+      });
 
       await waitFor(() => expect(testState.submit).toHaveBeenCalledTimes(1));
       expect(testState.modelRefetchProfiles).toEqual(["codex-named", null]);
+      expect(testState.refusedHarnessModelRefetches).toBe(0);
       expect(testState.submit.mock.calls[0]?.[0]).toMatchObject({
         toolbar: {
           selection: {
