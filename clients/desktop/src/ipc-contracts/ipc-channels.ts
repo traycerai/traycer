@@ -473,6 +473,11 @@ export const RunnerHostInvoke = {
   browserViewGuestViewportResult: "runnerHost:browserView:guest:viewportResult",
   browserViewGuestDrawHoldApplied:
     "runnerHost:browserView:guest:drawHoldApplied",
+  browserViewGuestFrameRehideResult:
+    "runnerHost:browserView:guest:frameRehideResult",
+  browserViewPagePromptAnswer: "runnerHost:browserView:pagePrompt:answer",
+  browserViewGuestHeldInputReport:
+    "runnerHost:browserView:guest:heldInputReport",
   browserViewAgentFocusReport: "runnerHost:browserView:agentFocus:report",
   browserViewSetReservedChords: "runnerHost:browserView:setReservedChords",
   browserViewFindInPage: "runnerHost:browserView:findInPage",
@@ -637,6 +642,10 @@ export const RunnerHostEvent = {
     "runnerHost:event:browserView:guest:drawHoldRequested",
   browserViewGuestDrawHoldReleased:
     "runnerHost:event:browserView:guest:drawHoldReleased",
+  browserViewGuestFrameRehideRequested:
+    "runnerHost:event:browserView:guest:frameRehideRequested",
+  browserViewPagePromptChange: "runnerHost:event:browserView:pagePrompt:change",
+  browserViewGuestInputHeld: "runnerHost:event:browserView:guest:inputHeld",
   browserViewAgentFocusSignal: "runnerHost:event:browserView:agentFocus:signal",
   browserViewNativeTabStatusChange:
     "runnerHost:event:browserView:nativeTab:statusChange",
@@ -646,6 +655,7 @@ export const RunnerHostEvent = {
   browserViewOpenTileRequest: "runnerHost:event:browserView:openTileRequest",
   browserViewTileCommand: "runnerHost:event:browserView:tileCommand",
   browserViewTileFocused: "runnerHost:event:browserView:tileFocused",
+  browserViewTileInteracted: "runnerHost:event:browserView:tileInteracted",
   browserViewSnapshotInvalidated:
     "runnerHost:event:browserView:snapshotInvalidated",
   // Ticket 04 exit-edge handshake: fired once the un-parked native view's
@@ -705,6 +715,8 @@ export const RunnerHostSync = {
   // holds none; never the token: a window keeps a refused mint's record only
   // under the sign-in main holds.
   hostTokensSignIn: "runnerHost:sync:hostTokensSignIn",
+  // When the sign-in main holds for a person ends (wall-clock ms), or null.
+  hostTokensSignInEndsAt: "runnerHost:sync:hostTokensSignInEndsAt",
   // `"managed"` or `"none"`: whether this app instance runs the local-host
   // lanes, pinned at boot from the lifecycle policy (restart-to-apply).
   localHostCapability: "runnerHost:sync:localHostCapability",

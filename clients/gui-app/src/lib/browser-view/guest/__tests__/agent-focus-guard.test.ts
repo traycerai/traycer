@@ -10,6 +10,7 @@ import {
 import type { BrowserViewAgentFocusSignal } from "@traycer-clients/shared/platform/browser-view";
 import { FakeBrowserViewBridge } from "../../__tests__/fake-browser-view-bridge";
 import { startAgentFocusGuard } from "../agent-focus-guard";
+import { defineElectronWebview } from "./electron-webview-definition";
 
 const registrationId = "r1";
 const beginSignal = (bracketId: string): BrowserViewAgentFocusSignal => ({
@@ -116,6 +117,7 @@ describe("startAgentFocusGuard", () => {
     windowFocus.mockRestore();
     dispose?.();
     dispose = null;
+    vi.restoreAllMocks();
     if (activeElementWasOverridden) {
       if (activeElementDescriptor === undefined) {
         Reflect.deleteProperty(document, "activeElement");
@@ -151,6 +153,7 @@ describe("startAgentFocusGuard", () => {
     const input = document.createElement("input");
     const tile = document.createElement("div");
     tile.dataset.browserGuestRegistration = registrationId;
+    tile.dataset.browserGuestState = "presented";
     const webview = document.createElement("webview");
     webview.tabIndex = 0;
     tile.append(webview);
@@ -300,6 +303,266 @@ describe("startAgentFocusGuard", () => {
     } finally {
       hasFocus.mockRestore();
     }
+  });
+
+  /**
+   * A tile whose `<webview>` focuses as Electron's does: a `focus()` of its
+   * own moves focus into the guest, and while the window has focus the page's
+   * window blur fires inside the call.
+   */
+  function setupElectronWebview(windowFocused: boolean) {
+    const hasFocus = vi
+      .spyOn(document, "hasFocus")
+      .mockReturnValue(windowFocused);
+    const guard: { blur: EventListener | undefined } = { blur: undefined };
+    class ElectronWebview extends HTMLElement {
+      focus(): void {
+        setActiveElement(this);
+        if (windowFocused) {
+          guard.blur?.(trustedFocusEvent("blur", window).event);
+        }
+        this.dispatchEvent(new Event("focus"));
+      }
+    }
+    defineElectronWebview(ElectronWebview);
+    const fixture = setupWithGuardHandlers();
+    guard.blur = fixture.guardHandlers.get("blur");
+    Object.setPrototypeOf(fixture.webview, ElectronWebview.prototype);
+    return { ...fixture, hasFocus };
+  }
+
+  it("marks Electron webview focus as the person's before its synchronous blur", () => {
+    const { webview, bridge } = setupElectronWebview(true);
+    bridge.emitAgentFocusSignal(beginSignal("b-app-focus"));
+    let reportPrecededFocus = false;
+    webview.addEventListener("focus", () => {
+      reportPrecededFocus = bridge.agentFocusReports.some(
+        (report) =>
+          report.kind === "appFocusesTile" &&
+          report.registrationId === registrationId,
+      );
+    });
+
+    webview.focus();
+
+    expect(reportPrecededFocus).toBe(true);
+    expect(
+      bridge.agentFocusReports.some(
+        (report) => report.kind === "tileTookFocus",
+      ),
+    ).toBe(false);
+    bridge.emitAgentFocusSignal({ kind: "end", bracketId: "b-app-focus" });
+    expect(document.activeElement).toBe(webview);
+  });
+
+  it("counts no focus moved into a page off screen as the person's, and takes it back for the agent's input", async () => {
+    const { input, tile, webview, bridge } = setupElectronWebview(true);
+    tile.dataset.browserGuestState = "retained";
+    const putBack = vi.spyOn(input, "focus").mockImplementation(() => {
+      setActiveElement(input);
+    });
+    bridge.emitAgentFocusSignal(beginSignal("b-parked"));
+
+    webview.focus();
+
+    expect(
+      bridge.agentFocusReports.some(
+        (report) => report.kind === "appFocusesTile",
+      ),
+    ).toBe(false);
+    expect(bridge.agentFocusReports).toContainEqual({
+      kind: "tileTookFocus",
+      registrationId,
+    });
+    await Promise.resolve();
+    expect(putBack).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("keeps app-restored agent-tile focus when reclaim arrives after its window blur", () => {
+    const { webview, bridge } = setupElectronWebview(true);
+    bridge.emitAgentFocusSignal(beginSignal("b-reclaim-app-focus"));
+    const blur = vi.spyOn(webview, "blur");
+    webview.focus();
+
+    bridge.emitAgentFocusSignal({ kind: "reclaim", reclaimId: "r-app-focus" });
+
+    expect(document.activeElement).toBe(webview);
+    expect(blur).not.toHaveBeenCalled();
+    expect(
+      bridge.agentFocusReports.some(
+        (report) =>
+          report.kind === "reclaimStarting" &&
+          report.reclaimId === "r-app-focus",
+      ),
+    ).toBe(false);
+    expect(bridge.agentFocusReports.at(-1)).toEqual({
+      kind: "reclaimed",
+      reclaimId: "r-app-focus",
+      appFocused: true,
+    });
+
+    bridge.emitAgentFocusSignal({
+      kind: "end",
+      bracketId: "b-reclaim-app-focus",
+    });
+    bridge.emitAgentFocusSignal({ kind: "end", bracketId: "r-app-focus" });
+    expect(document.activeElement).toBe(webview);
+  });
+
+  it("keeps app-focused agent-tile focus when reclaim arrives without a window blur", () => {
+    const { webview, bridge } = setupElectronWebview(false);
+    bridge.emitAgentFocusSignal(beginSignal("b-reclaim-app-focus-no-blur"));
+    const blur = vi.spyOn(webview, "blur");
+    webview.focus();
+
+    bridge.emitAgentFocusSignal({
+      kind: "reclaim",
+      reclaimId: "r-app-focus-no-blur",
+    });
+
+    expect(document.activeElement).toBe(webview);
+    expect(blur).not.toHaveBeenCalled();
+    expect(bridge.agentFocusReports).not.toContainEqual({
+      kind: "reclaimStarting",
+      reclaimId: "r-app-focus-no-blur",
+    });
+    expect(bridge.agentFocusReports.at(-1)).toEqual({
+      kind: "reclaimed",
+      reclaimId: "r-app-focus-no-blur",
+      appFocused: true,
+    });
+
+    bridge.emitAgentFocusSignal({
+      kind: "end",
+      bracketId: "b-reclaim-app-focus-no-blur",
+    });
+    bridge.emitAgentFocusSignal({
+      kind: "end",
+      bracketId: "r-app-focus-no-blur",
+    });
+    expect(document.activeElement).toBe(webview);
+  });
+
+  it("keeps person-focused agent-tile focus when reclaim arrives after the window blur", () => {
+    const { webview, bridge, guardHandlers } = setupElectronWebview(true);
+    bridge.emitAgentFocusSignal(beginSignal("b-reclaim-person-focus"));
+    bridge.emitAgentFocusSignal({ kind: "personPress", registrationId });
+    setActiveElement(webview);
+    const blurHandler = guardHandlers.get("blur");
+    if (blurHandler === undefined) {
+      throw new Error("missing guard blur listener");
+    }
+    blurHandler(trustedFocusEvent("blur", window).event);
+    const blur = vi.spyOn(webview, "blur");
+
+    bridge.emitAgentFocusSignal({
+      kind: "reclaim",
+      reclaimId: "r-person-focus",
+    });
+
+    expect(document.activeElement).toBe(webview);
+    expect(blur).not.toHaveBeenCalled();
+    expect(bridge.agentFocusReports).not.toContainEqual({
+      kind: "reclaimStarting",
+      reclaimId: "r-person-focus",
+    });
+    expect(bridge.agentFocusReports.at(-1)).toEqual({
+      kind: "reclaimed",
+      reclaimId: "r-person-focus",
+      appFocused: true,
+    });
+
+    bridge.emitAgentFocusSignal({
+      kind: "end",
+      bracketId: "b-reclaim-person-focus",
+    });
+    bridge.emitAgentFocusSignal({ kind: "end", bracketId: "r-person-focus" });
+    expect(document.activeElement).toBe(webview);
+  });
+
+  it("takes focus back after a trusted webview blur", () => {
+    const { webview, bridge, guardHandlers } = setupElectronWebview(true);
+    bridge.emitAgentFocusSignal(beginSignal("b-reclaim-after-blur"));
+    webview.focus();
+    const blur = vi.spyOn(webview, "blur");
+    const blurHandler = guardHandlers.get("blur");
+    if (blurHandler === undefined) {
+      throw new Error("missing guard blur listener");
+    }
+    blurHandler(trustedFocusEvent("blur", webview).event);
+
+    bridge.emitAgentFocusSignal({
+      kind: "reclaim",
+      reclaimId: "r-after-webview-blur",
+    });
+
+    expect(bridge.agentFocusReports).toContainEqual({
+      kind: "reclaimStarting",
+      reclaimId: "r-after-webview-blur",
+    });
+    expect(blur).toHaveBeenCalledOnce();
+  });
+
+  /** The document as it parses: Electron defines `<webview>` once it has. */
+  function parseDocument(): () => void {
+    const readyState = vi
+      .spyOn(document, "readyState", "get")
+      .mockReturnValue("loading");
+    return () => {
+      readyState.mockReturnValue("interactive");
+      document.dispatchEvent(new Event("DOMContentLoaded"));
+    };
+  }
+
+  it("counts the webview's own focus as app code's once the document that defines it has parsed", () => {
+    const parsed = parseDocument();
+    class ElectronWebview extends HTMLElement {
+      focus(): void {}
+    }
+    const { webview, bridge } = setup();
+    defineElectronWebview(ElectronWebview);
+    parsed();
+    Object.setPrototypeOf(webview, ElectronWebview.prototype);
+    bridge.emitAgentFocusSignal(beginSignal("b-parsed"));
+
+    webview.focus();
+
+    expect(bridge.agentFocusReports).toContainEqual({
+      kind: "appFocusesTile",
+      registrationId,
+    });
+  });
+
+  it("leaves the webview's own focus alone when the guard stops before the document defines it", () => {
+    const parsed = parseDocument();
+    class ElectronWebview extends HTMLElement {
+      focus(): void {}
+    }
+    const ownFocus: unknown = Reflect.get(ElectronWebview.prototype, "focus");
+    setup();
+    dispose?.();
+    dispose = null;
+    defineElectronWebview(ElectronWebview);
+    parsed();
+    expect(Reflect.get(ElectronWebview.prototype, "focus")).toBe(ownFocus);
+  });
+
+  it("leaves app code's focus in a tile when the window returns after its bracket", () => {
+    const { input, webview, bridge, guardHandlers, hasFocus } =
+      setupElectronWebview(false);
+    const putBack = vi.spyOn(input, "focus");
+    bridge.emitAgentFocusSignal(beginSignal("b-behind"));
+    webview.focus();
+    bridge.emitAgentFocusSignal({ kind: "end", bracketId: "b-behind" });
+    hasFocus.mockReturnValue(true);
+    const focusWindow = guardHandlers.get("focus");
+    if (focusWindow === undefined) {
+      throw new Error("missing guard focus listener");
+    }
+    focusWindow(trustedFocusEvent("focus", window).event);
+    expect(putBack).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(webview);
   });
 
   it("does not leave a bracket open when end arrives before a composition-held begin", async () => {

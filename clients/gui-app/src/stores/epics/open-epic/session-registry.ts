@@ -171,12 +171,30 @@ export function trackEpicSessionTransportCloseAttribution(
   handleTransportCloseAttribution.set(handle, attribute);
 }
 
+/**
+ * The first trigger attributed to each handle, the one its transport closes
+ * with, kept readable for the controller's release log.
+ */
+const handleFirstCloseTrigger = new WeakMap<
+  OpenEpicStoreHandle,
+  EpicSessionTransportCloseTrigger
+>();
+
 /** Records the next close trigger without widening the store-handle API. */
 export function attributeEpicSessionTransportClose(
   handle: OpenEpicStoreHandle,
   trigger: EpicSessionTransportCloseTrigger,
 ): void {
+  if (!handleFirstCloseTrigger.has(handle)) {
+    handleFirstCloseTrigger.set(handle, trigger);
+  }
   handleTransportCloseAttribution.get(handle)?.(trigger);
+}
+
+export function readEpicSessionTransportCloseTrigger(
+  handle: OpenEpicStoreHandle,
+): EpicSessionTransportCloseTrigger | null {
+  return handleFirstCloseTrigger.get(handle) ?? null;
 }
 
 function transportCloseTriggerForCause(

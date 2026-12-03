@@ -3,6 +3,7 @@ import {
   normalizeCode,
   parseChordString,
   type ChordParts,
+  type ChordString,
 } from "@traycer-clients/shared/keybindings/chord-core";
 import type { BrowserViewReservedChord } from "@traycer-clients/shared/platform/browser-view";
 import { isTextHistoryShortcut } from "@traycer-clients/shared/keybindings/text-history-shortcut";
@@ -77,6 +78,7 @@ const BARE_MODIFIER_KEYS = new Set<string>([
   "control",
   "shift",
   "alt",
+  "altgraph",
   "os",
   "metaleft",
   "metaright",
@@ -87,6 +89,10 @@ const BARE_MODIFIER_KEYS = new Set<string>([
   "altleft",
   "altright",
 ]);
+
+export function isBareModifierKey(key: string): boolean {
+  return BARE_MODIFIER_KEYS.has(key.toLowerCase());
+}
 
 /**
  * Named keys forwardable to the host via `sendInputEvent`. This is Electron's
@@ -146,7 +152,7 @@ function chordKeyFromInput(input: BrowserViewKeyInput): string | null {
     if (normalized !== null) return normalized;
   }
   const key = input.key.trim().toLowerCase();
-  if (key.length === 0 || BARE_MODIFIER_KEYS.has(key)) return null;
+  if (key.length === 0 || isBareModifierKey(key)) return null;
   return key;
 }
 
@@ -188,6 +194,26 @@ function chordsEqual(a: ChordParts, b: ChordParts): boolean {
     a.shift === b.shift &&
     a.alt === b.alt
   );
+}
+
+/**
+ * Whether a key is `chord` on `platform`, read as the native menu reads its
+ * accelerators: a Latin letter by the letter it types, whatever the layout
+ * (`windowsKeyCode` in `held-key-events.ts`), and any other key as the guest
+ * seam reads it.
+ */
+export function keyTypesChord(
+  input: BrowserViewKeyInput,
+  chord: ChordString,
+  platform: HostPlatform,
+): boolean {
+  const wanted = parseChordString(chord);
+  const pressed = chordFromKeyEvent(input, platform);
+  if (wanted === null || pressed === null) return false;
+  const typed = /^[a-z]$/i.test(input.key)
+    ? { ...pressed, key: input.key.toLowerCase() }
+    : pressed;
+  return chordsEqual(resolveChordForPlatform(wanted, platform), typed);
 }
 
 /** A registered policy row, resolved for this platform. */

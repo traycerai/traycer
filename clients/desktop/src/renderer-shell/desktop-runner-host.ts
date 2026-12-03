@@ -19,6 +19,7 @@ import type {
   TeamChatAutoArchiveWriteResult,
 } from "@traycer-clients/shared/host-client/team-chat-auto-archive";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
+import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import type { WindowCaptureRect } from "../ipc-contracts/window-capture-types";
 import type { SandboxArtifactBridge } from "@traycer-clients/shared/platform/sandbox-artifacts";
 import type { NotificationFeedOccurrence } from "@traycer-clients/shared/notifications/feed-delivery";
@@ -1044,6 +1045,7 @@ export class DesktopRunnerHost implements IRunnerHost {
   readonly trackpadScrollPhase: DesktopTrackpadScrollPhaseBridge | null;
   readonly browserView: BrowserViewBridge;
   readonly sandboxArtifacts: SandboxArtifactBridge;
+  readonly hostPageView = null;
   readonly hostManagement: IHostManagement | null;
   readonly hostTray: IHostTray | null;
   // Present in every launch mode: in `none` it is the only way back.
@@ -1258,6 +1260,15 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   refreshHostFleet(): Promise<FleetRefreshOutcome> {
     return this.refreshSelectionFleet();
+  }
+
+  /**
+   * Never: main fetches every listing and the renderer receives a clone, so
+   * no listing object here is one main's fleet adopted.
+   */
+  fleetHoldsListing(listing: HostListResponse): boolean {
+    void listing;
+    return false;
   }
 
   /**
