@@ -18,32 +18,14 @@ const ACTIVE_AGENT_SOURCE: EpicCanvasActiveAgentDragData = {
     type: "chat",
     name: "Bound agent",
     hostId: "host-bound-to-agent",
-    harnessId: null,
   },
 };
 
 describe("active-agent canvas drag source", () => {
-  it("round-trips host-bound GUI and TUI agent identities", () => {
+  it("round-trips a host-bound chat identity", () => {
     expect(readEpicCanvasDragSourceData(ACTIVE_AGENT_SOURCE)).toEqual(
       ACTIVE_AGENT_SOURCE,
     );
-    expect(
-      readEpicCanvasDragSourceData({
-        ...ACTIVE_AGENT_SOURCE,
-        agent: {
-          ...ACTIVE_AGENT_SOURCE.agent,
-          type: "terminal-agent",
-          harnessId: "claude",
-        },
-      }),
-    ).toEqual({
-      ...ACTIVE_AGENT_SOURCE,
-      agent: {
-        ...ACTIVE_AGENT_SOURCE.agent,
-        type: "terminal-agent",
-        harnessId: "claude",
-      },
-    });
   });
 
   it("rejects an unknown agent kind or a missing host binding", () => {
@@ -57,16 +39,6 @@ describe("active-agent canvas drag source", () => {
       readEpicCanvasDragSourceData({
         ...ACTIVE_AGENT_SOURCE,
         agent: { ...ACTIVE_AGENT_SOURCE.agent, hostId: "" },
-      }),
-    ).toBeNull();
-    expect(
-      readEpicCanvasDragSourceData({
-        ...ACTIVE_AGENT_SOURCE,
-        agent: {
-          ...ACTIVE_AGENT_SOURCE.agent,
-          type: "terminal-agent",
-          harnessId: null,
-        },
       }),
     ).toBeNull();
   });

@@ -186,7 +186,7 @@ describe("WindowRegistry", () => {
     expect(created[0].closeCalls).toBe(1);
     expect(registry.getRecordById(windowId)).not.toBeNull();
 
-    await registry.forceCloseById(windowId);
+    await registry.forceCloseById(windowId, undefined);
     expect(created[0].destroyCalls).toBe(1);
     expect(registry.getRecordById(windowId)).toBeNull();
   });

@@ -2122,7 +2122,6 @@ describe("<LandingTerminalPanel />", () => {
       selection: null,
       lastTouchedAt: 1,
       settings: null,
-      composerMode: "chat",
       workspace: emptyLandingDraftWorkspaceSnapshot(),
       closed: false,
       returnedSandbox: null,

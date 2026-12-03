@@ -1,7 +1,13 @@
 import {
+  isManagedSignIn,
+  managedSignInRefusal,
+  managedAccountResult,
+} from "../internal/managed-host-auth";
+import {
   credentialsIdentityFromAuthenticatedUser,
   validateAuthTokenIdentityAccessOnly,
 } from "../../../shared/auth/auth-validation";
+import { processReleasedHosts } from "../../../shared/host-transport/released-sign-on";
 import { persistLoginCredentials, runDeviceAuthFlow } from "../auth/login-flow";
 import { config } from "../config";
 import {
@@ -32,6 +38,7 @@ import type { StoredCredentials } from "../store/credentials";
 // cannot deliver work to the user's other machines. A host that already holds
 // one is left alone, and with no host running nothing is dialed.
 export const loginCommand: CommandFn = async (ctx): Promise<CommandResult> => {
+  if (isManagedSignIn()) return managedAccountResult(ctx, false);
   ctx.runtime.logger.info("Interactive login command started", {
     environment: ctx.runtime.environment,
   });
@@ -55,10 +62,16 @@ export const loginCommand: CommandFn = async (ctx): Promise<CommandResult> => {
 
 async function mintHostTokenForNewSignIn(ctx: CommandContext): Promise<void> {
   try {
-    const auth = await resolveHostAuth();
+    const auth = await resolveHostAuth("optional");
     if (auth === null) return;
     const endpoint = await resolveEndpoint().catch(() => null);
     if (endpoint === null) return;
+    if (
+      processReleasedHosts
+        .currentInstance(endpoint.hostId)
+        .registrationFor(auth.userId)?.pending === true
+    )
+      return;
     const opened = await openCliHostSession(auth, endpoint.hostId, true, null);
     if (opened.kind === "ok") opened.session.dispose();
     ctx.runtime.logger.info("Login host-only token mint completed", {
@@ -110,6 +123,7 @@ export function buildLoginCommand(opts: {
 
 function loginWithToken(rawToken: string): CommandFn {
   return async (ctx): Promise<CommandResult> => {
+    if (isManagedSignIn()) throw managedSignInRefusal();
     ctx.runtime.logger.info("Token login command started", {
       environment: ctx.runtime.environment,
       tokenFlagUsesStdin: rawToken === "-",

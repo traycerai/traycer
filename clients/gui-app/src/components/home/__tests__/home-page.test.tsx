@@ -201,13 +201,6 @@ vi.mock("@/lib/host/runtime", () => ({
   }),
 }));
 
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgentForClient: () => ({
-    create: () => Promise.resolve(),
-    isPending: false,
-  }),
-}));
-
 vi.mock("@/components/home/home-hero", () => ({
   HomeHero: (props: {
     readonly workspaceFolders: ReadonlyArray<string> | null;
@@ -335,7 +328,7 @@ vi.mock("@/components/home/composer/landing-composer", () => ({
           serviceTier: "",
           permission: "supervised",
           accountChosen: false,
-          showsDefaultAccount: false,
+          profileIdForHistory: undefined,
         },
       });
     };

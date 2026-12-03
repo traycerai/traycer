@@ -93,7 +93,7 @@ const withArchivedAgent = params.get("archived") === "1";
 const localHost = {
   hostId: HOST_ID,
   websocketUrl: "ws://127.0.0.1:9/rpc",
-  version: "1.2.3",
+  version: "2.0.0",
   pid: 4545,
   systemHostName: "bot-activity-tab-fixture",
   displayName: "bot-activity-tab-fixture",
@@ -271,7 +271,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     handlers: {
       "host.status": () => ({
         ready: true,
-        hostVersion: "1.2.3",
+        hostVersion: "2.0.0",
         protocolVersion: { major: 1, minor: 2 },
         busy: false,
         busySessionCount: 0,
@@ -471,6 +471,7 @@ function openSession(
       hostId: HOST_ID,
       isTitleEditedByUser: false,
       docResident: false,
+      pendingMove: false,
       settings: null,
       archivedAt: agent.archivedAt,
     };

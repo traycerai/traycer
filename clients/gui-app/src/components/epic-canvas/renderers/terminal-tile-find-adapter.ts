@@ -11,10 +11,7 @@ import type {
   TileFindStateSnapshot,
 } from "@/stores/tile-find";
 
-export type TerminalTileFindKind = Extract<
-  TileKindId,
-  "terminal" | "terminal-agent"
->;
+export type TerminalTileFindKind = Extract<TileKindId, "terminal">;
 
 export type TerminalSearchResultSource = "legacy" | "tile";
 

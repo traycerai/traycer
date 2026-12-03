@@ -111,7 +111,6 @@ function runBootstrap(props: {
         scope: { kind: "epic", epicId: "epic-1" },
         sessionId: "term-signin",
         instanceId: "inst-signin",
-        sessionKind: "terminal",
         viewer: "presentation",
         enabled: props.enabled,
         adoptOnly: props.adoptOnly,

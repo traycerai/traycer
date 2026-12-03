@@ -23,7 +23,6 @@ export const providersMutationKeys = {
   // read as pending on another.
   setProfileApiKey: () => ["providers.setProfileApiKey"] as const,
   clearProfileApiKey: () => ["providers.clearProfileApiKey"] as const,
-  setTerminalAgentArgs: () => ["providers.setTerminalAgentArgs"] as const,
   setAutoJudge: () => ["providers.setAutoJudge"] as const,
   setNativeSubagents: () => ["providers.setNativeSubagents"] as const,
   setNativeMemory: () => ["providers.setNativeMemory"] as const,

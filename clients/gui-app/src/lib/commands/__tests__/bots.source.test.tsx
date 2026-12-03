@@ -150,7 +150,7 @@ function dialableEntry(hostId: string): HostDirectoryEntry {
     label: hostId,
     kind: "local",
     websocketUrl: `ws://127.0.0.1/${hostId}`,
-    version: "1.0.0",
+    version: "2.0.0",
     transportDialability: "dialable",
   };
 }
@@ -173,7 +173,7 @@ function remoteEntry(
         viewerReachability: "unknown",
         clientCloud: "ok",
         updateState: "current",
-        appVersion: "1.0.0",
+        appVersion: "2.0.0",
         lastSeenAt: null,
       },
     },

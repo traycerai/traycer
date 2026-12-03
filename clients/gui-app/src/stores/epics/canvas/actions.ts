@@ -593,7 +593,7 @@ export function openTile(
   // Fill-in-place: a permanent open while the active tab is a blank "New tab"
   // replaces that blank at its index rather than stacking a second tab (browser
   // new-tab semantics; mirrors `openTileInPane`). Without this, opening content
-  // over the placeholder blank an empty epic seeds - e.g. a terminal-agent tile
+  // over the placeholder blank an empty epic seeds - e.g. a terminal tile
   // landing after `EmptyEpicBlankRoot` runs - leaves a phantom "New tab" beside
   // it. Preview opens keep appending: a hover-preview must not consume a blank.
   const active = preview ? null : resolveActiveTabInstance(target);

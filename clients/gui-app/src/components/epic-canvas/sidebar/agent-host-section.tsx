@@ -100,10 +100,7 @@ function TaskHostSection(props: {
       : null;
   const others = useMaybeEpicStore(
     (state) =>
-      [
-        ...Object.values(state.chats.byId),
-        ...Object.values(state.tuiAgents.byId),
-      ]
+      Object.values(state.chats.byId)
         .filter(
           (agent) =>
             agent.hostId === props.host.hostId && agent.id !== props.nodeId,
@@ -287,10 +284,9 @@ function HostIdentityLine(props: {
   const creatorName = useMaybeEpicStore((state) => {
     const id = sandbox.createdByAgentId;
     if (id === null || sandbox.createdByTaskId !== props.epicId) return null;
-    if (Object.hasOwn(state.chats.byId, id)) return state.chats.byId[id].title;
-    if (Object.hasOwn(state.tuiAgents.byId, id))
-      return state.tuiAgents.byId[id].title;
-    return null;
+    return Object.hasOwn(state.chats.byId, id)
+      ? state.chats.byId[id].title
+      : null;
   }, null);
   const now = useSampledNow();
   const cost = costs.data?.sandboxes.find(

@@ -279,7 +279,6 @@ function mountRouteSync(handle: OpenedStoreForTest) {
         epicId: EPIC_ID,
         nodeId: CHAT_ID,
         name: "Created chat",
-        type: "chat",
       });
     },
     { initialProps: INTENT, wrapper },

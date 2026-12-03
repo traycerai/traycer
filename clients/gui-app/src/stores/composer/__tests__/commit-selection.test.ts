@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   createComposerToolbarStore,
   type ComposerToolbarCatalog,
+  type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
 import {
   commitProfileSelection,
@@ -69,7 +70,6 @@ function settledCatalog(
     models,
     modelsLoaded: true,
     modelsFailed: false,
-    tuiOnly: false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
     keepsUnavailablePick: false,
@@ -126,7 +126,6 @@ describe("commitProfileSelection", () => {
           reasoningEffort: settings.reasoningEffort,
           serviceTier: settings.serviceTier,
         }),
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       hostId: HOST_A,
@@ -210,7 +209,6 @@ describe("commitSelection - provider switch", () => {
           modelSlug: settings.model,
           profileId: settings.profileId,
         }),
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       hostId: HOST_A,
@@ -274,7 +272,6 @@ describe("commitSelection - host scoping", () => {
         serviceTier: "",
       },
       onSettingsChange: null,
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       hostId: HOST_B,
@@ -304,7 +301,6 @@ describe("commitSelection - host scoping", () => {
         serviceTier: "",
       },
       onSettingsChange: null,
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       hostId: HOST_A,
@@ -341,7 +337,6 @@ describe("commitSelection - host scoping", () => {
         serviceTier: "",
       },
       onSettingsChange: null,
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       hostId: null,
@@ -350,5 +345,83 @@ describe("commitSelection - host scoping", () => {
     commitSelection(store, "claude", "sonnet-4.5", "profile-a");
 
     expect(useComposerHarnessMemoryStore.getState().byHost).toEqual({});
+  });
+});
+
+function claudeStore(hostId: string | null): ComposerToolbarStore {
+  return createComposerToolbarStore({
+    purpose: "run",
+    reasoningFallback: "model-default",
+    seedKey: `seed-pick-${hostId}`,
+    values: {
+      ultracode: false,
+      permission: "supervised",
+      selection: {
+        harnessId: "claude",
+        modelSlug: "sonnet-4.5",
+        profileId: "profile-a",
+      },
+      reasoning: "high",
+      serviceTier: "",
+    },
+    onSettingsChange: (settings) =>
+      useComposerHarnessMemoryStore.getState().record(hostId, settings),
+    chatLineCarriesAutoMode: null,
+    ultracodeCarried: false,
+    hostId,
+  });
+}
+
+describe("the explicit account pick", () => {
+  beforeEach(resetMemory);
+
+  it("keeps the latest profile pick for the harness across hosts, the Terminal login included", () => {
+    commitProfileSelection(claudeStore(HOST_A), "profile-a");
+    commitProfileSelection(claudeStore(HOST_B), "profile-b");
+
+    expect(
+      useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness,
+    ).toEqual({ claude: "profile-b" });
+
+    commitProfileSelection(claudeStore(HOST_A), null);
+
+    expect(
+      useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness,
+    ).toEqual({ claude: null });
+  });
+
+  it("is not made by a store that keeps out of composer memory", () => {
+    // The judge and fallback-destination pickers carry no catalog host.
+    commitProfileSelection(claudeStore(null), "profile-b");
+
+    expect(
+      useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness,
+    ).toEqual({});
+  });
+
+  it("is not made by a model pick or a settings edit on the shown account", () => {
+    const store = claudeStore(HOST_A);
+    store
+      .getState()
+      .setCatalog(
+        settledCatalog("claude", "profile-a", [
+          model("claude", "sonnet-4.5"),
+          model("claude", "opus-4"),
+        ]),
+      );
+
+    commitSelection(store, "claude", "opus-4", "profile-a");
+    store.getState().setPermission("full_access");
+    store.getState().setReasoning("low");
+
+    // The edits reached the per-host settings memory.
+    expect(
+      useComposerHarnessMemoryStore
+        .getState()
+        .resolveModelSelection(HOST_A, "claude", "opus-4").reasoningEffort,
+    ).toBe("low");
+    expect(
+      useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness,
+    ).toEqual({});
   });
 });

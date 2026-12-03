@@ -104,6 +104,7 @@ export const UNARY_CAPABILITY_IDEMPOTENCY_KEY = "unary.idempotencyKey";
  * new name; this string must never be redefined in place.
  */
 export const UNARY_CAPABILITY_PERSISTENT_SESSION = "unary.persistentSession";
+export const UNARY_CAPABILITY_SHUTDOWN_REFUSAL = "unary.shutdownRefusal";
 
 /**
  * The invariant fragment of the sentence the host writes when its idempotency
@@ -170,6 +171,7 @@ export const SOCKET_KEEPALIVE_PONG = "relay-pong";
  * support transcript, or a client that never grew the payload reads.
  */
 export const HOST_RESTARTING_FATAL_CODE = "HOST_RESTARTING";
+export const HOST_SHUTTING_DOWN_CODE = "HOST_SHUTTING_DOWN";
 
 /**
  * The restart tombstone a host publishes to every client attached to it, at
@@ -207,9 +209,12 @@ export const HOST_RESTARTING_FATAL_CODE = "HOST_RESTARTING";
  * authority bounds the episode with its own ceiling, never with a peer's
  * clock.
  */
+export type HostRestartCause = "update";
+
 export type HostRestartIntent = {
   readonly tombstoneId: string;
   readonly expiresAt: number | null;
+  readonly cause?: HostRestartCause;
 };
 
 /**
@@ -399,6 +404,7 @@ export type HostResponseFrame = {
      * a permanent `UNAUTHORIZED` and any host that predates the field.
      */
     readonly retryable?: boolean;
+    readonly restartIntent?: HostRestartIntent;
     /** As {@link FatalErrorDetails.doorReason}; a malformed value fails the frame and ends the session. */
     readonly doorReason?: string;
   } | null;
@@ -478,6 +484,7 @@ export const hostRestartIntentSchema = z.object({
   // costs a wrong tooltip, never a wrong deadline. Nullable rather than
   // omitted-when-unknown: "the host did not say" is a real answer here.
   expiresAt: z.number().nullable(),
+  cause: z.literal("update").optional(),
 });
 
 /**
@@ -602,6 +609,13 @@ export const hostResponseErrorSchema = z.object({
   // a permanent `UNAUTHORIZED` and any host that predates the field.
   retryable: z.boolean().optional(),
   doorReason: doorReasonWireFieldSchema,
+  restartIntent: z
+    .unknown()
+    .transform((value) => {
+      const parsed = hostRestartIntentSchema.safeParse(value);
+      return parsed.success ? parsed.data : undefined;
+    })
+    .optional(),
 });
 
 /** Canonical schema for the host `response` frame. */

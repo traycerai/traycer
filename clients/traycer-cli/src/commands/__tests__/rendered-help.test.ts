@@ -441,6 +441,8 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
       { flags: "--no-linger", mandatory: false },
       { flags: "--no-progress", mandatory: false },
       { flags: "--quiet", mandatory: false },
+      { flags: "--run-as-administrator", mandatory: false },
+      { flags: "--start-at-boot", mandatory: false },
       { flags: "--takeover", mandatory: false },
     ],
     args: [],
@@ -979,7 +981,6 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
       { flags: "--reasoning-effort <effort>", mandatory: false },
       { flags: "--service-tier <id>", mandatory: false },
       { flags: "--host <name-or-id>", mandatory: false },
-      { flags: "--surface <surface>", mandatory: false },
       { flags: "--workspace-entry <workspace=path>", mandatory: false },
       { flags: "--workspace-path <path>", mandatory: false },
     ],
@@ -1160,17 +1161,6 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
     ],
     args: [],
   },
-  {
-    path: "agent inbox",
-    options: [
-      { flags: "--after <createdAt:eventId>", mandatory: false },
-      { flags: "--agent-id <id>", mandatory: false },
-      { flags: "--json", mandatory: false },
-      { flags: "--no-progress", mandatory: false },
-      { flags: "--quiet", mandatory: false },
-    ],
-    args: [],
-  },
   { path: "bot", options: [], args: [] },
   {
     path: "bot list",
@@ -1228,16 +1218,6 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
       { flags: "--task <id>", mandatory: false },
     ],
     args: [{ name: "bot", required: true, variadic: false }],
-  },
-  {
-    path: "monitor",
-    options: [
-      { flags: "--agent-id <id>", mandatory: false },
-      { flags: "--json", mandatory: false },
-      { flags: "--no-progress", mandatory: false },
-      { flags: "--quiet", mandatory: false },
-    ],
-    args: [],
   },
 ];
 
@@ -1382,6 +1362,25 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
       const cmd = findByPath(program, splitPath(entry.path));
       const label = pathLabel(splitPath(entry.path));
       const help = cmd.helpInformation();
+
+      if (entry.path === "host service install") {
+        const rows = renderHelp(cmd).matchAll(
+          /^ {2}(--start-at-boot|--run-as-administrator) {2,}(\S[^\n]*(?:\n {3,}\S[^\n]*)*)/gm,
+        );
+        expect(
+          Object.fromEntries(
+            [...rows].map((row) => [
+              row[1],
+              row[2]?.replace(/\s+/g, " ").trim(),
+            ]),
+          ),
+        ).toEqual({
+          "--start-at-boot":
+            "Start the host when Windows starts, with no one logged on to Windows. Run this from an administrator terminal.",
+          "--run-as-administrator":
+            "Run the host with administrator rights. Needs --start-at-boot.",
+        });
+      }
 
       // Full flags TERM (short alias included, e.g. "-a, --all"), not
       // reduced to the long flag - a deleted `-a` alias with `--all` still
@@ -1583,15 +1582,17 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
         "host adoption-nonce",
         "host maintenance-lease",
         "host update-verify",
+        // Desktop hands an exact installed generation to the idle updater
+        // or withdraws the same parked activation from Home.
+        "host activation-handoff",
+        "host activation-defer",
         // Diagnostic dump for support/debugging, not a user workflow step -
         // see commands/host-store-formats.ts.
         "host store-formats",
         "cli mark-source",
+        "cli identity",
+        "cli publish-desktop-slot",
         "cli finalize-upgrade",
-        "agent title-from-hook",
-        "agent activity-from-hook",
-        "agent turn-ended-from-hook",
-        "agent session-observed-from-hook",
       ].sort(),
     );
   });
@@ -1643,13 +1644,23 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
         // so an id alone cannot say which park was authorized.
         "traycer host update --expect-generation",
         "traycer host update --expect-sequence",
+        // Host identity for an automatic child launched by a guarded host.
+        "traycer host update --expect-origin-pid",
+        "traycer host update --expect-origin-start-identity",
+        // The host and Desktop poll send this on an unattended bound restart.
+        // A CLI that lacks the cooperative stop contract must refuse the argv.
+        "traycer host update --require-cooperative-stop",
+        "traycer host activation-handoff --require-cooperative-stop",
         "traycer host restart --if-idle",
         "traycer host install --if-idle",
+        "traycer host install --desktop-replace-park",
+        "traycer host service install --desktop-register-over-park",
         // Host lifecycle modes: the desktop's automatic quit-time stop in
         // Linked and Stop-if-idle modes. A person stops a host with plain
         // `host stop`.
         "traycer host stop --if-idle",
         "traycer host apply --expected-stage-fingerprint",
+        "traycer host apply --desktop-staged-target",
         "traycer host apply --no-service",
         // Implicit-apply hold check (version-hold design): the desktop's
         // launch-time apply passes this so a terminal downgrade that lands
@@ -1866,8 +1877,9 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
       expect(findByPath(program, ["host", "service"]).description()).toContain(
         "background registration that keeps the host running",
       );
-      expect(findByPath(program, ["cli"]).description()).toContain(
-        "Update the 'traycer' command itself",
+      expect(findByPath(program, ["cli"]).description()).toBe(
+        "Update the 'traycer' command itself, or point it at a binary you installed by hand. " +
+          "Installs from Homebrew, npm, winget, Scoop, apt or rpm are updated with that package manager instead.",
       );
       expect(findByPath(program, ["config"]).description()).toContain(
         "Read or change the Traycer settings stored on this machine",

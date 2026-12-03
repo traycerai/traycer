@@ -5,8 +5,6 @@ import {
 import {
   renameChatRequestSchema,
   renameChatResponseSchema,
-  renameTuiAgentRequestSchema,
-  renameTuiAgentResponseSchema,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { isLegacyHost } from "@traycer/protocol/persistence/epic/chat";
 import {
@@ -19,20 +17,13 @@ import { resolveEpicId, resolveSenderAgentId } from "../internal/agent-context";
 import { cliError, CliError, CLI_ERROR_CODES } from "../runner/errors";
 import type { CommandFn } from "../runner/runner";
 
-// The host raises this on the generic `RPC_ERROR` message rather than a typed
-// wire code when a terminal agent's record belongs to another host - see
-// `assertTuiAgentLocal` in `tui-agent-locality.ts`.
-const TARGET_NOT_LOCAL_PREFIX = "TARGET_NOT_LOCAL:";
-
 /**
- * `traycer agent rename <id> <name>` - set the display name of a GUI chat or
- * terminal agent. The name is marked user-authored, so automatic title
+ * `traycer agent rename <id> <name>` - set the display name of an agent
+ * (`epic.renameChat`). The name is marked user-authored, so automatic title
  * generation never overwrites it.
  *
- * The epic's `agent.list` says which kind of record the id names and whether
- * this host runs it: a GUI chat is renamed through `epic.renameChat`, a
- * terminal agent through `epic.renameTuiAgent`. An agent another host runs is
- * refused before anything is written (`E_AGENT_NOT_LOCAL`), the same refusal
+ * The epic's `agent.list` says whether this host runs the agent. An agent
+ * another host runs is refused before anything is written (`E_AGENT_NOT_LOCAL`), the same refusal
  * the `traycer_rename_agent` tool gives; rename it from its own host.
  *
  * `<id>` takes the full id as-is - no prefix resolution, same caveat as
@@ -86,13 +77,10 @@ export function buildAgentRenameCommand(opts: {
       throw notLocalError(opts.agentId);
     }
 
-    const updated = await renameRecord({
+    const updated = await renameChat({
       epicId,
       agentId: opts.agentId,
-      surface: target.surface,
       name,
-    }).catch((err: unknown) => {
-      throw remapRenameError(err, opts.agentId);
     });
     const human = updated
       ? `${opts.agentId} renamed to "${name}"`
@@ -109,38 +97,22 @@ function findAgent(listed: ListAgentsResponse, agentId: string) {
   return listed.agents.find((agent) => agent.id === agentId) ?? null;
 }
 
-async function renameRecord(opts: {
+async function renameChat(opts: {
   readonly epicId: string;
   readonly agentId: string;
-  readonly surface: "gui" | "tui";
   readonly name: string;
 }): Promise<boolean> {
-  if (opts.surface === "gui") {
-    const request = parseUserInput(renameChatRequestSchema, {
-      epicId: opts.epicId,
-      chatId: opts.agentId,
-      title: opts.name,
-    });
-    const result = await toAgentCliError(
-      callAgentHostRpc("epic.renameChat", request),
-    );
-    return parseCanonicalHostResponse(
-      "epic.renameChat",
-      renameChatResponseSchema,
-      result,
-    ).updated;
-  }
-  const request = parseUserInput(renameTuiAgentRequestSchema, {
+  const request = parseUserInput(renameChatRequestSchema, {
     epicId: opts.epicId,
-    tuiAgentId: opts.agentId,
+    chatId: opts.agentId,
     title: opts.name,
   });
   const result = await toAgentCliError(
-    callAgentHostRpc("epic.renameTuiAgent", request),
+    callAgentHostRpc("epic.renameChat", request),
   );
   return parseCanonicalHostResponse(
-    "epic.renameTuiAgent",
-    renameTuiAgentResponseSchema,
+    "epic.renameChat",
+    renameChatResponseSchema,
     result,
   ).updated;
 }
@@ -152,14 +124,4 @@ function notLocalError(agentId: string): CliError {
     details: null,
     exitCode: 1,
   });
-}
-
-function remapRenameError(err: unknown, agentId: string): unknown {
-  if (!(err instanceof CliError) || err.code !== CLI_ERROR_CODES.UNEXPECTED) {
-    return err;
-  }
-  if (err.message.startsWith(TARGET_NOT_LOCAL_PREFIX)) {
-    return notLocalError(agentId);
-  }
-  return err;
 }

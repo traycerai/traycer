@@ -4,6 +4,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
 import {
   useCanEditConfiguration,
@@ -54,6 +55,7 @@ export function cloudProviderRecordsQuery(
     ),
     enabled: authorized && scope.viewerId !== "" && scope.environmentId !== "",
     retry: false,
+    meta: signInReadMeta(scope.viewerId, null),
     queryFn: async ({ signal }) => {
       const chosen = auth.chosenSignIn();
       if (

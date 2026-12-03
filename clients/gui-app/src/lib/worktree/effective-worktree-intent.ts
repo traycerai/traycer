@@ -13,8 +13,7 @@ import { resolvePrimaryPath } from "./resolve-primary-path";
  * every entry's `isPrimary` is stamped from `resolvePrimaryPath(workspace.
  * folders, workspace.primaryPath)`, NOT from whatever the staged/seed entry's
  * own `isPrimary` bit says. This is the single canonicalizer shared by the
- * new-conversation modal and the seeded pre-create launchers (fork dialogs,
- * terminal-agent launcher) so a primary switch - even onto a folder with no
+ * new-conversation modal and the fork dialog so a primary switch - even onto a folder with no
  * staged entry (a non-git folder, never auto-seeded) - always reaches launch
  * correctly instead of silently producing a zero-primary intent.
  */

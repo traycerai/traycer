@@ -81,6 +81,16 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
 // The picker stages nothing of its own here and the send is never intercepted:
 // the stage is put straight into the store, where the modal reads it.
 vi.mock(
+  "@/hooks/sandboxes/use-task-sandbox-placement",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/sandboxes/use-task-sandbox-placement")
+    >()),
+    useTaskSandboxHost: () => null,
+  }),
+);
+
+vi.mock(
   "@/components/composer/use-sandbox-staging",
   async (importOriginal) => ({
     ...(await importOriginal<
@@ -116,9 +126,6 @@ vi.mock("@/components/home/composer/composer-body", async (importOriginal) => {
 });
 vi.mock("@/components/home/composer/composer-shell", () => ({
   ComposerShell: (props: { readonly editor: ReactNode }) => props.editor,
-}));
-vi.mock("@/components/home/composer/terminal-launch-panel", () => ({
-  TerminalLaunchPanel: () => null,
 }));
 
 vi.mock("@/hooks/host/use-composer-placement", () => ({
@@ -159,12 +166,6 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   useEpicCreateChatForHostClient: () => ({
     isPending: false,
     mutateAsync: () => Promise.resolve({ initialTurnStarted: false }),
-  }),
-}));
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgentForClient: () => ({
-    isPending: false,
-    create: () => Promise.resolve(null),
   }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
@@ -311,7 +312,6 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicPermissionRole: () => "owner",
   useEpicConnectionStatus: () => "open",
   useEpicNodeOwnerKind: () => "chat",
-  useEpicNodeWorkspaceFolders: () => [],
   useEpicTitle: () => "Epic",
 }));
 const stubHostClient = {
@@ -340,7 +340,6 @@ vi.mock("@/hooks/worktree/use-owner-workspace-inheritance-seed", () => ({
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: () => ({
     chats: { byId: {}, allIds: [] },
-    tuiAgents: { byId: {}, allIds: [] },
   }),
 }));
 vi.mock("@/providers/use-runner-host", () => ({
@@ -482,7 +481,6 @@ async function waitForDropToLand(): Promise<void> {
 
 beforeEach(() => {
   useNewConversationModalStore.getState().resetForTests();
-  useNewConversationModalStore.getState().setComposerMode("epic-1", "chat");
   testState.placementHostId = "host-a";
   testState.localHostId = "host-a";
   testState.client = putOnlyRequester(testState.putBlob);

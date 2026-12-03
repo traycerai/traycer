@@ -36,6 +36,7 @@ import type {
   HostAvailableSnapshot,
   HostAvailableVersionsInput,
   HostControllerStatus,
+  HostActivationDeferTarget,
   HostDoctorReport,
   HostInstalledRecord,
   HostLifecycleSetRequest,
@@ -179,6 +180,7 @@ import type {
   SandboxCostFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
+  SandboxVersionPolicyFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
   VoiceAvailabilityFetchResult,
@@ -357,6 +359,11 @@ export interface DesktopPreloadBridge {
     sandboxId: string,
     request: SandboxPatchRequest,
   ): Promise<SandboxVerbFetchResult>;
+  updateSandboxVersionPolicy(
+    bearerToken: string,
+    sandboxId: string,
+    input: UpdateHostVersionPolicyInput,
+  ): Promise<SandboxVersionPolicyFetchResult>;
   keepSandbox(
     bearerToken: string,
     sandboxId: string,
@@ -594,6 +601,12 @@ export interface DesktopHostManagementBridge {
     force: boolean,
   ): Promise<MutationOutcome<ApplyStagedOk>>;
   activateInstalled(
+    force: boolean,
+    retryWhenIdle: boolean,
+  ): Promise<MutationOutcome<ActivateInstalledOk>>;
+  deferIdleActivation?(target: HostActivationDeferTarget): Promise<boolean>;
+  activateIdleHandoff?(
+    target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
     force: boolean,
     retryWhenIdle: boolean,
   ): Promise<MutationOutcome<ActivateInstalledOk>>;
@@ -1559,6 +1572,18 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.bridge.patchSandbox(bearerToken, sandboxId, request);
   }
 
+  updateSandboxVersionPolicy(
+    bearerToken: string,
+    sandboxId: string,
+    input: UpdateHostVersionPolicyInput,
+  ): Promise<SandboxVersionPolicyFetchResult> {
+    return this.bridge.updateSandboxVersionPolicy(
+      bearerToken,
+      sandboxId,
+      input,
+    );
+  }
+
   keepSandbox(
     bearerToken: string,
     sandboxId: string,
@@ -1865,6 +1890,18 @@ function buildDesktopHostManagement(
       managementBridge.applyStaged(trigger, force),
     activateInstalled: (force, retryWhenIdle) =>
       managementBridge.activateInstalled(force, retryWhenIdle),
+    ...(managementBridge.deferIdleActivation === undefined
+      ? {}
+      : {
+          deferIdleActivation:
+            managementBridge.deferIdleActivation.bind(managementBridge),
+        }),
+    ...(managementBridge.activateIdleHandoff === undefined
+      ? {}
+      : {
+          activateIdleHandoff:
+            managementBridge.activateIdleHandoff.bind(managementBridge),
+        }),
     installVersion: (pin, force) => managementBridge.installVersion(pin, force),
     uninstallHost: (input) => managementBridge.uninstallHost(input),
     uninstallTraycer: () => managementBridge.uninstallTraycer(),

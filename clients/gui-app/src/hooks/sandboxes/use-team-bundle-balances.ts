@@ -12,6 +12,7 @@ import { useHostBinding } from "@/lib/host";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import type { TeamBalanceMc } from "@/lib/sandboxes/sandbox-stage-model";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 
 interface BalanceTeam {
   readonly id: string;
@@ -36,6 +37,7 @@ function useTeamBalanceOptions() {
     (slug: string) =>
       queryOptions({
         queryKey: sandboxQueryKeys.teamBalance(auth, userId, slug),
+        meta: signInReadMeta(userId, null),
         queryFn: async (): Promise<number | null> =>
           auth === null
             ? null

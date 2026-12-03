@@ -23,7 +23,7 @@ export function commitSelection(
   store: ComposerToolbarStore,
   harnessId: ProviderId,
   modelSlug: string | null,
-  profileId: string | null,
+  profileId: string | null | undefined,
 ): void {
   // The composer's target host keys every memory read/write below - the
   // toolbar store carries it in its catalog scope, so the picker and the
@@ -34,16 +34,23 @@ export function commitSelection(
   const accountChanged =
     harnessId !== state.selection.harnessId ||
     profileId !== state.selection.profileId;
-  if (accountChanged) state.setAccountChosen(true);
+  // A provider-only switch in a new composer supplies no account choice.
+  if (profileId === undefined) state.setAccountChosen(false);
+  else if (accountChanged) state.setAccountChosen(true);
   const committedProfileId =
     accountChanged || harnessId !== state.values.selection.harnessId
-      ? profileId
+      ? (profileId ?? null)
       : state.values.selection.profileId;
   const memory = useComposerHarnessMemoryStore.getState();
   // Profile memory is independent of model memory. Record the explicit choice
   // immediately so header usage previews can follow it even while the target
   // harness's model catalog is still resolving (and before a settings emit).
-  memory.recordProfileSelection(hostId, harnessId, committedProfileId);
+  if (
+    !state.catalog.defaultsSignedOutAccount ||
+    store.getState().accountChosen
+  ) {
+    memory.recordProfileSelection(hostId, harnessId, committedProfileId);
+  }
   const resolved =
     modelSlug === null
       ? memory.resolveHarnessSwitch(hostId, harnessId)
@@ -75,7 +82,21 @@ export function commitProfileSelection(
   store: ComposerToolbarStore,
   profileId: string | null,
 ): void {
-  // An account picked by a person, even the one already shown.
+  const state = store.getState();
+  applyProfileSelection(store, profileId);
+  if (state.catalog.hostId !== null) {
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordExplicitProfilePick(state.selection.harnessId, profileId);
+  }
+}
+
+/** The rail can adopt a browsed profile without making a new account pick. */
+export function applyProfileSelection(
+  store: ComposerToolbarStore,
+  profileId: string | null,
+): void {
+  // Preserve the selection when the automatic account default runs.
   store.getState().setAccountChosen(true);
   const state = store.getState();
   const selection = { ...state.selection, profileId };

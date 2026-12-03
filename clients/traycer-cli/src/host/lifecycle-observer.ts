@@ -27,6 +27,7 @@ import {
 } from "./lifecycle-files";
 import {
   LIFECYCLE_TEARDOWN_ADMISSION,
+  TEARDOWN_SUCCESSOR_EVIDENCE_UNAVAILABLE,
   type LifecycleTeardown,
   type TeardownAttemptResult,
 } from "./lifecycle-teardown";
@@ -400,6 +401,11 @@ export interface LifecycleObserverInput {
     readonly adopted: boolean;
     readonly lastPresence: ObservedDesktopPresence | null;
   }) => Promise<void>;
+  /**
+   * Put this run's records back when its names no longer hold them
+   * (`republishSupervisorRecords`), before each tick reads. Never throws.
+   */
+  readonly republishOwnRecords: () => Promise<void>;
   readonly teardown: LifecycleTeardown;
   /**
    * Called once, after the tick that completed the teardown has returned and
@@ -609,6 +615,11 @@ export function startLifecycleObserver(
         lastRetryReason = null;
         return;
       case "retry":
+        if (result.reason === TEARDOWN_SUCCESSOR_EVIDENCE_UNAVAILABLE) {
+          // The receipt refusal already logged the recovery guidance.
+          lastRetryReason = result.reason;
+          return;
+        }
         if (result.reason !== lastRetryReason) {
           logger.warn(
             "Host lifecycle teardown step could not complete; retrying on the next tick",
@@ -626,6 +637,7 @@ export function startLifecycleObserver(
 
   const tickOnce = async (): Promise<void> => {
     armWatcher();
+    await input.republishOwnRecords();
     // Committed: the host has been told to stop and the supervisor owes the
     // rest of the sequence whatever the records now say.
     if (input.teardown.committed()) {

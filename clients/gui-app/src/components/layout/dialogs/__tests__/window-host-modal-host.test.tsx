@@ -1929,6 +1929,7 @@ describe("<WindowHostModalHost />", () => {
         transport,
         DEFAULT_TRANSPORT_RETRY_POLICY,
         hostNobodySignedIn,
+        null,
       ),
     );
     const { hook: press, queryClient } = renderReadRefusal(

@@ -282,10 +282,11 @@ describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
     ).toThrow(/hook harness failed \(1\)/);
   });
 
-  it("takes the local path when CI is set without GITHUB_ACTIONS", () => {
+  it("runs local lint, format, and compile even with the lint lane and CI set", () => {
     const { result, calls, slotLockFiles } = runHook({
       ci: true,
       githubActions: false,
+      lane: "lint",
     });
 
     expect(result.status, result.stderr).toBe(0);
@@ -294,6 +295,16 @@ describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
     ).toBe(true);
     expect(hasArgs(calls, "run", "format")).toBe(true);
     expect(hasArgs(calls, "run", "format:check")).toBe(false);
+    expect(
+      hasArgs(
+        calls,
+        "x",
+        "nx",
+        "affected",
+        "--target=compile",
+        "--base=origin/main",
+      ),
+    ).toBe(true);
     expect(slotLockFiles).toContain("traycer-slot-commit-checks.0.lock");
   });
 });

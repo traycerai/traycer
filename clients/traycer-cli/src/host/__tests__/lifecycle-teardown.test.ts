@@ -142,9 +142,12 @@ interface Harness {
     killError: Error | null;
     removeResult: boolean;
     child: FakeChild | null;
-    onCooperative: () => void;
+    onCooperative: () => void | Promise<void>;
     onKill: () => void;
     onForce: () => void;
+    beforePurge: () => Promise<void>;
+    completeParkFence: () => Promise<void>;
+    enclosingStop: boolean;
   };
   readonly teardown: LifecycleTeardown;
 }
@@ -167,15 +170,29 @@ function harness(platformName: NodeJS.Platform): Harness {
     onCooperative: () => undefined,
     onKill: () => undefined,
     onForce: () => undefined,
+    beforePurge: async () => undefined,
+    completeParkFence: async () => undefined,
+    enclosingStop: false,
   };
   const platform: LifecycleTeardownPlatform = {
     platform: platformName,
     withLock: async (_env, run) => {
       seq.push("lock");
       if (state.lockError !== null) throw state.lockError;
-      return run(async () => {
-        seq.push("verify");
-      });
+      return run(
+        async () => {
+          seq.push("verify");
+        },
+        async (_child, _ended, _onGuardedStop, stopAndFinish) =>
+          stopAndFinish(async () => {
+            seq.push("completeParkFence");
+            await state.completeParkFence();
+          }),
+      );
+    },
+    enclosingStop: async () => {
+      seq.push("enclosingStop");
+      return state.enclosingStop;
     },
     readPidMetadata: async () => {
       seq.push("readPid");
@@ -187,7 +204,7 @@ function harness(platformName: NodeJS.Platform): Harness {
       intent: ShutdownClaimIntent,
     ) => {
       seq.push(`cooperative:${operation}:${intent}`);
-      state.onCooperative();
+      await state.onCooperative();
       return state.cooperative;
     },
     forceStopPublishedHost: async () => {
@@ -207,6 +224,7 @@ function harness(platformName: NodeJS.Platform): Harness {
     removePidMetadataIfUnchanged: async (_env, instance) => {
       seq.push("purge");
       removeCalls.push({ pid: instance.pid });
+      await state.beforePurge();
       return state.removeResult;
     },
   };
@@ -338,31 +356,63 @@ describe("createLifecycleTeardown: gates before commit", () => {
 });
 
 describe("createLifecycleTeardown: cooperative stop", () => {
-  it("runs lock, reconfirm, commit, cooperative, confirm, purge in order", async () => {
+  it("completes the park fence only after the owned child exits and its record is purged", async () => {
     const h = harness("linux");
     const child = fakeChild(5, h.seq, { endsOnSignal: null });
     h.state.child = child;
     h.state.record = record(5);
-    h.state.onCooperative = () => child.end();
+    const cooperativeEntered = Promise.withResolvers<void>();
+    const releaseCooperative = Promise.withResolvers<void>();
+    const purgeEntered = Promise.withResolvers<void>();
+    const releasePurge = Promise.withResolvers<void>();
+    const fenceEntered = Promise.withResolvers<void>();
+    const releaseFence = Promise.withResolvers<void>();
+    h.state.onCooperative = async () => {
+      cooperativeEntered.resolve();
+      await releaseCooperative.promise;
+      h.seq.push("exit");
+      child.end();
+    };
+    h.state.beforePurge = async () => {
+      purgeEntered.resolve();
+      await releasePurge.promise;
+    };
+    h.state.completeParkFence = async () => {
+      fenceEntered.resolve();
+      await releaseFence.promise;
+    };
     const reconfirm = vi.fn(async () => {
       h.seq.push("reconfirm");
       return true;
     });
-    expect(await h.teardown.attempt(reconfirm, no)).toEqual({
-      kind: "complete",
+    let settled = false;
+    const pending = h.teardown.attempt(reconfirm, no).then((result) => {
+      settled = true;
+      return result;
     });
+    await cooperativeEntered.promise;
+    expect(h.seq).not.toContain("exit");
+    expect(h.seq).not.toContain("purge");
+    expect(h.seq).not.toContain("completeParkFence");
+
+    releaseCooperative.resolve();
+    await purgeEntered.promise;
+    expect(h.seq).toContain("exit");
+    expect(h.seq).toContain("purge");
+    expect(h.seq).not.toContain("completeParkFence");
+
+    releasePurge.resolve();
+    await fenceEntered.promise;
+    expect(settled).toBe(false);
     expect(
-      h.seq.filter((s) => !s.startsWith("waitForEnd") && s !== "verify"),
-    ).toEqual([
-      "lock",
-      "reconfirm",
-      "commit",
-      "readPid",
-      "cooperative:lifecycle-presence-stop:shutdown",
-      "readPid",
-      "verifyInstance",
-      "purge",
-    ]);
+      h.seq.filter((event) =>
+        ["lock", "exit", "purge", "completeParkFence"].includes(event),
+      ),
+    ).toEqual(["lock", "exit", "purge", "completeParkFence"]);
+
+    releaseFence.resolve();
+    expect(await pending).toEqual({ kind: "complete" });
+    expect(reconfirm).toHaveBeenCalledTimes(1);
     expect(h.removeCalls).toEqual([{ pid: 5 }]);
     expect(h.seq).not.toContain("force");
   });
@@ -598,6 +648,34 @@ describe("createLifecycleTeardown: confirm and purge", () => {
 });
 
 describe("createLifecycleTeardown: resuming a committed teardown", () => {
+  it("retries a failed park-fence completion through the locked continuation", async () => {
+    const h = harness("linux");
+    const child = fakeChild(5, h.seq, { endsOnSignal: null });
+    child.end();
+    h.state.child = child;
+    h.state.record = record(5);
+    let completions = 0;
+    h.state.completeParkFence = async () => {
+      completions += 1;
+      if (completions === 1) throw new Error("park fence is temporarily held");
+    };
+    const reconfirm = vi.fn(async () => true);
+
+    expect(await h.teardown.attempt(reconfirm, no)).toEqual({
+      kind: "retry",
+      reason: "park-fence-unconfirmed",
+    });
+    expect(h.teardown.committed()).toBe(true);
+    expect(completions).toBe(1);
+
+    expect(await h.teardown.attempt(reconfirm, no)).toEqual({
+      kind: "complete",
+    });
+    expect(h.seq.filter((event) => event === "lock")).toHaveLength(2);
+    expect(completions).toBe(2);
+    expect(reconfirm).toHaveBeenCalledTimes(1);
+  });
+
   it("a committed teardown whose child already ended confirms and purges WITHOUT taking the lock", async () => {
     const h = harness("linux");
     const child = fakeChild(5, h.seq, { endsOnSignal: null });
@@ -616,8 +694,11 @@ describe("createLifecycleTeardown: resuming a committed teardown", () => {
     expect(h.teardown.committed()).toBe(true);
     const locksBefore = h.seq.filter((s) => s === "lock").length;
     child.end();
+    h.state.enclosingStop = true;
     expect(await attemptOnce(h)).toEqual({ kind: "complete" });
     expect(h.seq.filter((s) => s === "lock").length).toBe(locksBefore);
+    expect(h.seq).toContain("enclosingStop");
+    expect(h.seq).not.toContain("completeParkFence");
     expect(h.removeCalls).toEqual([{ pid: 5 }]);
   });
 
@@ -626,9 +707,14 @@ describe("createLifecycleTeardown: resuming a committed teardown", () => {
     h.state.child = null;
     await h.teardown.attempt(yes, no);
     const locks = h.seq.filter((s) => s === "lock").length;
+    const fenceCalls = h.seq.filter((s) => s === "completeParkFence").length;
     expect(locks).toBe(1);
+    h.state.enclosingStop = true;
     await attemptOnce(h);
     expect(h.seq.filter((s) => s === "lock").length).toBe(1);
+    expect(h.seq.filter((s) => s === "completeParkFence").length).toBe(
+      fenceCalls,
+    );
   });
 });
 

@@ -131,12 +131,12 @@ function dispatchWin32VerifierCommand(
   if (win32VerifierScenario === null) {
     throw new Error("win32 verifier scenario not configured for this test");
   }
-  if (command === "tasklist") {
+  if (command.endsWith("\\System32\\tasklist.exe")) {
     return win32VerifierScenario.livenessAlive
       ? `"tasklist.exe","${String(win32VerifierScenario.pid)}","Services","0","10,000 K"\r\n`
       : "";
   }
-  if (command !== "powershell") {
+  if (!command.endsWith("\\WindowsPowerShell\\v1.0\\powershell.exe")) {
     throw new Error(
       `unexpected command in win32 verifier scenario: ${command}`,
     );

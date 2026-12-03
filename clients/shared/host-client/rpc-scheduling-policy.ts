@@ -22,6 +22,11 @@ export interface RpcSchedulingPolicy<Registry extends VersionedRpcRegistry> {
     method: Method,
     params: RequestOfMethod<Registry, Method>,
   ): ReadonlyArray<unknown> | undefined;
+  /**
+   * Allow a fresh latest read after the final waiter cancels, even if the
+   * transport cannot recall the abandoned request.
+   */
+  releaseCancelledLatestRead?(method: keyof Registry & string): boolean;
   joinResponseTimeoutMs<Method extends keyof Registry & string>(
     method: Method,
   ): number | null;

@@ -130,6 +130,7 @@ describe("doorReason", () => {
       "session_revoked",
       "host_claimed",
       "owner_sign_in",
+      "registering",
       "not_provisioned",
     ]);
   });

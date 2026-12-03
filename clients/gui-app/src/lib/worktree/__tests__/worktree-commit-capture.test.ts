@@ -35,8 +35,6 @@ function capture(
     draft: draftA,
     revision: 1,
     binding: { entries: [] },
-    removedWorkspacePaths: [],
-    stopTargets: [],
     ...overrides,
   };
 }
@@ -61,20 +59,10 @@ describe("worktreeCommitCaptureIsStale", () => {
     ).toBe(true);
   });
 
-  it("is stale when a folder is removed after disclosure", () => {
-    expect(
-      worktreeCommitCaptureIsStale(
-        capture({ removedWorkspacePaths: [] }),
-        capture({ removedWorkspacePaths: ["/src/b"] }),
-      ),
-    ).toBe(true);
-  });
-
-  it("is current when draft, revision, binding, and removals match", () => {
+  it("is current when draft, revision, and binding match", () => {
     const value = capture({
       draft: draftA,
       revision: 4,
-      removedWorkspacePaths: ["/src/b"],
     });
     expect(worktreeCommitCaptureIsStale(value, { ...value })).toBe(false);
   });

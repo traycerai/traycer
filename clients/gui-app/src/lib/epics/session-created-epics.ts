@@ -1,19 +1,17 @@
 /**
  * Epic ids created from the start-page landing composer during the CURRENT app
- * session - both the GUI-chat flow and the terminal-agent flow - each with the
- * host the create was sent on. Written synchronously at create time (before
+ * session, each with the host the create was sent on. Written synchronously at create time (before
  * navigation, before the epic-tab existence reconciler can seed a run), so a
  * freshly-created epic is never force-closed during the window where
  * `epic.listTasks` still lags `epic.create`.
  *
  * An epic created this session is by definition NOT a stale persisted tab from
  * a prior session, which is the only thing the existence reconciler should
- * prune. The GUI-chat flow is also covered by its active initial-chat handoff,
- * but the terminal-agent flow registers no handoff and its live epic session
- * may not be in the registry yet when the reconcile close fires (the session
+ * prune. A create with a chat is also covered by its active initial-chat
+ * handoff, but one without registers no handoff and its live epic session may
+ * not be in the registry yet when the reconcile close fires (the session
  * acquire races the reconcile RPC, and on desktop waits on an async ownership
- * claim) - so this synchronous marker is the deterministic guard both flows
- * share.
+ * claim) - so this synchronous marker is the deterministic guard.
  *
  * The HOST is recorded because `epic.create` is local-first ON THAT HOST: the
  * create host seeds a warm in-memory slot and writes the cloud record only in
@@ -74,9 +72,9 @@ function isWithinCreateRaceWindow(entry: SessionCreatedEpicEntry): boolean {
  * create-race timings legible against each other.
  *
  * The TOTAL is what matters, and it is sized to outlast a create that is
- * STILL IN FLIGHT rather than to look tidy. The terminal-agent flow opens its
- * tab before the `epic.create` round-trip, so this schedule can be spent
- * while the create has not returned - and the host's own RPC deadline is 30s
+ * STILL IN FLIGHT rather than to look tidy. A sandbox send opens its tab before
+ * the `epic.create` round-trip, so this schedule can be spent while the create
+ * has not returned - and the host's own RPC deadline is 30s
  * (`ws-rpc-client.ts`), so a shorter schedule ejects a tab whose epic was
  * still legitimately being created, leaving it in history only: the very bug
  * the grace exists to prevent. 62s covers that deadline with margin.

@@ -210,7 +210,7 @@ export async function withLocalBotStream<T>(
     dial: LocalStreamDial,
   ) => Promise<T>,
 ): Promise<T> {
-  const auth = await resolveHostAuth();
+  const auth = await resolveHostAuth("required");
   if (auth === null) throw signedOutCliError();
   const endpoint = await resolveEndpoint();
   const hostId = endpoint.hostId;
@@ -279,7 +279,7 @@ export async function withLocalBotStream<T>(
   }
 }
 
-// Stream timing, as `traycer worktree delete` and `traycer monitor` set it.
+// Stream timing, as `traycer worktree delete` sets it.
 const STREAM_OPEN_ACK_TIMEOUT_MS = 10_000;
 const STREAM_PING_INTERVAL_MS = 25_000;
 const STREAM_PONG_TIMEOUT_MS = 60_000;

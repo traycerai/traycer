@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import type { AuthService } from "@/lib/auth/auth-service";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { authQueryKeys } from "@/lib/query-keys";
@@ -46,6 +47,7 @@ function registeredHostsQueryOptions(
   }
   return queryOptions<HostListResponse | null>({
     queryKey: authQueryKeys.registeredHosts(auth, userId),
+    meta: signInReadMeta(userId, null),
     // An ambient reader: this query runs on a poll, on focus, and on mount,
     // never from inside an auth transition, so the live era IS the era it is
     // asking about. Read at call time rather than closed over, so a refetch
