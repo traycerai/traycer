@@ -16,7 +16,10 @@ import type { MenuState } from "./menu-state";
 
 export interface MenuBuildActions {
   command(command: MenuCommandId, senderWindow: BaseWindow | null): void;
-  /** Whether a browser tab's page holds `senderWindow`'s keyboard focus. */
+  /**
+   * Whether a reload accelerator may run, given the tab that received the key
+   * and the page with focus now.
+   */
   reloadKeyAllowed(
     item: ViewReloadItem,
     senderWindow: BaseWindow | undefined,
