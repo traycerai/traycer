@@ -1005,51 +1005,58 @@ describe("runHostStart - supervisor home lock lifecycle", () => {
   });
 
   it.each([
-    [0, "all"],
-    [77, "keep-run-state"],
-  ] as const)(
-    "removes %s records before releasing the home lock",
-    async (code, removal) => {
-      const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
-      const lifecycle = deps.lifecycle;
-      if (lifecycle === undefined)
-        throw new Error("test lifecycle dependency missing");
-      const order: string[] = [];
-      const tracked: Partial<RunHostStartDeps> = {
-        ...deps,
-        lifecycle: {
-          ...lifecycle,
-          claimHome: async () => ({
-            kind: "ours",
-            lock: {
-              guarded: () => true,
-              ensure: async () => undefined,
-              release: async () => {
-                order.push("release");
-              },
-            },
-          }),
-          removeRecords: async (_environment, supervisorPid, scope) => {
-            order.push("remove");
-            recorded.lifecycleRecordRemovals.push(supervisorPid);
-            recorded.lifecycleRecordRemovalScopes.push(scope);
-          },
-        },
-      };
-
-      await runUntilExit(
-        () =>
-          runHostStart(
-            { environment: "production", cwd: null },
-            withChildExit(tracked, child, code, null),
-          ),
-        recorded,
-      );
-
-      expect(recorded.lifecycleRecordRemovalScopes).toContain(removal);
-      expect(order).toEqual(["remove", "release"]);
+    {
+      exit: "an ordinary exit removes its records, then releases the home lock",
+      code: 0,
+      removal: "all",
+      expected: ["remove", "release"],
     },
-  );
+    {
+      exit: "an exit that owes a successor leaves the home lock to the end of its process",
+      code: 77,
+      removal: "keep-run-state",
+      expected: ["remove"],
+    },
+  ] as const)("$exit", async ({ code, removal, expected }) => {
+    const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+    const lifecycle = deps.lifecycle;
+    if (lifecycle === undefined)
+      throw new Error("test lifecycle dependency missing");
+    const order: string[] = [];
+    const tracked: Partial<RunHostStartDeps> = {
+      ...deps,
+      lifecycle: {
+        ...lifecycle,
+        claimHome: async () => ({
+          kind: "ours",
+          lock: {
+            guarded: () => true,
+            ensure: async () => undefined,
+            release: async () => {
+              order.push("release");
+            },
+          },
+        }),
+        removeRecords: async (_environment, supervisorPid, scope) => {
+          order.push("remove");
+          recorded.lifecycleRecordRemovals.push(supervisorPid);
+          recorded.lifecycleRecordRemovalScopes.push(scope);
+        },
+      },
+    };
+
+    await runUntilExit(
+      () =>
+        runHostStart(
+          { environment: "production", cwd: null },
+          withChildExit(tracked, child, code, null),
+        ),
+      recorded,
+    );
+
+    expect(recorded.lifecycleRecordRemovalScopes).toContain(removal);
+    expect(order).toEqual(expected);
+  });
 
   it("ensures an unguarded lock before every relaunch", async () => {
     const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);

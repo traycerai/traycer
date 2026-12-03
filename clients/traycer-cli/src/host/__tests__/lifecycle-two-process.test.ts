@@ -9,7 +9,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import {
@@ -460,12 +460,14 @@ async function startSupervisorWorker(
       } else if (line === "mark-owed") {
         await lifecycle.markSupervisorRunOwed("production", process.pid);
         console.log("ok");
+      } else if (line === "remove-owed") {
+        await lifecycle.removeSupervisorRecords("production", process.pid, "keep-run-state");
+        console.log("ok");
       } else if (line === "exit-owed") {
         if (lockClaim?.kind !== "taken") {
           await lifecycle.markSupervisorRunOwed("production", process.pid);
           await lifecycle.removeSupervisorRecords("production", process.pid, "keep-run-state");
         }
-        if (lockClaim?.kind === "ours") await lockClaim.lock.release();
         process.stdout.write("ok\\n", () => process.exit(0));
       } else if (line === "inherit") {
         console.log(JSON.stringify(await lifecycle.readInheritableRunOwnership("production")));
@@ -753,7 +755,7 @@ realProcessScenarios(
       }
     }, 20_000);
 
-    it("ends with one holder and its own records after both ran without the lock", async () => {
+    it("gives the lock to one of two that ran without it, and its records are back once the other exits", async () => {
       const home = await testHome();
       const hostHome = join(home, ".traycer", "host");
       // A directory at the lock's name: it can be neither created nor read.
@@ -805,7 +807,6 @@ realProcessScenarios(
         await second.stop();
         await first.command("exit-owed");
         await first.exited;
-        expect((await readLockHolder(first.paths.lock)).kind).toBe("absent");
         await expect(access(first.paths.record)).rejects.toMatchObject({
           code: "ENOENT",
         });
@@ -831,6 +832,50 @@ realProcessScenarios(
         await second.kill();
       }
     });
+
+    it("a successor that waits for an owed exit gets the home once the process is gone, and inherits its run", async () => {
+      const home = await testHome();
+      const first = await startSupervisorWorker(home, "unattended", {
+        servedStopIntent: null,
+      });
+      try {
+        await first.command("write");
+        await first.command("write");
+        await first.command("mark-owed");
+        await first.command("remove-owed");
+        await writeFile(
+          join(dirname(first.paths.lock), "stop-intent.json"),
+          JSON.stringify({
+            v: 1,
+            requestedAt: new Date().toISOString(),
+            requestedByPid: 48125,
+            reason: "restart",
+          }),
+        );
+        let claimed = false;
+        const waiting = startSupervisorWorker(home, "unattended", {
+          servedStopIntent: null,
+        }).then((worker) => {
+          claimed = true;
+          return worker;
+        });
+        // Its records are gone and it is still alive, as while it reports a
+        // last crash. A start that got in now could not inherit.
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+        expect(claimed).toBe(false);
+
+        await first.command("exit-owed");
+        const successor = await waiting;
+        expect(successor.paths.claim).toBe("ours");
+        expect(successor.paths.guarded).toBe(true);
+        expect(JSON.parse(await successor.command("inherit"))).toMatchObject({
+          adopted: true,
+        });
+        await successor.stop();
+      } finally {
+        await first.kill();
+      }
+    }, 20_000);
 
     it("turns away a start that finds the owed mark and its supervisor still leaving", async () => {
       const home = await testHome();

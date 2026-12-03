@@ -1572,9 +1572,14 @@ export async function runHostStart(
         .removeRecords(opts.environment, supervisorPid, removal)
         .catch(() => undefined);
     }
-    // Last: whoever takes the home next must find these records gone, or
-    // marked for it.
-    await supervisorLock?.release();
+    // Last: whoever takes the home next should find these records gone. The
+    // removal is best-effort, and one that failed leaves records naming a
+    // process that is about to be gone.
+    //
+    // An exit that owes a successor keeps the lock, and the process's end
+    // frees it: the successor inherits the run only from a predecessor that is
+    // provably gone, which is also what breaks the lock.
+    if (removal === "all") await supervisorLock?.release();
     supervisorLock = null;
   };
 

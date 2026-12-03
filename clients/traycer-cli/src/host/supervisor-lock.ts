@@ -47,10 +47,15 @@ export interface SupervisorLock {
   readonly guarded: () => boolean;
   /**
    * Take the lock if this supervisor runs without it. One attempt, no wait,
-   * never throws. Called on every observer tick and before every spawn.
+   * never throws. Called on every observer tick and before every spawn. A
+   * supervisor that finds it taken goes on as it is: the lock decides who may
+   * start, and never ends a supervisor that already runs.
    */
   readonly ensure: () => Promise<void>;
-  /** Release it, after this supervisor's records are gone. Never throws. */
+  /**
+   * Release it, once this supervisor's records were removed. Not for an exit
+   * that owes a successor, whose end frees the lock. Never throws.
+   */
   readonly release: () => Promise<void>;
 }
 
