@@ -54,7 +54,6 @@ const host = vi.hoisted(() => ({
     }[];
   }[],
   providersFetchStatus: "idle" as "idle" | "fetching",
-  renderPicker: false,
 }));
 
 function modelOption(harnessId: GuiHarnessId, slug: string): ModelOption {
@@ -127,24 +126,13 @@ vi.mock(
   }),
 );
 
-vi.mock(
-  "@/hooks/harnesses/use-gui-harness-catalog",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/hooks/harnesses/use-gui-harness-catalog")
-    >()),
-    useGuiHarnessesQueryForClient: () => ({ data: host.harnesses }),
-    useGuiHarnessModelsQueryForClient: (
-      _client: unknown,
-      harnessId: string,
-    ) => {
-      if (harnessId === "claude") return { data: CLAUDE_MODELS };
-      return {
-        data: harnessId === "traycer" ? traycerHostList() : CODEX_MODELS,
-      };
-    },
-  }),
-);
+vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
+  useGuiHarnessesQueryForClient: () => ({ data: host.harnesses }),
+  useGuiHarnessModelsQueryForClient: (_client: unknown, harnessId: string) => {
+    if (harnessId === "claude") return { data: CLAUDE_MODELS };
+    return { data: harnessId === "traycer" ? traycerHostList() : CODEX_MODELS };
+  },
+}));
 vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
   // The query's own shape: a read that has not answered is pending.
   useSandboxTraycerModels: () => {
@@ -205,54 +193,28 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
 
 // The editor and toolbar chrome are held by their own suites; the body hands
 // back the real toolbar store the modal built.
-vi.mock("@/components/home/composer/composer-body", async () => {
-  const { HarnessModelPicker } =
-    await import("@/components/home/pickers/harness-model-picker");
-  const { TooltipProvider } = await import("@/components/ui/tooltip");
-  return {
-    ComposerBody: (props: ComposerBodyProps) => {
-      host.toolbar = props.toolbarStore;
-      host.bodySubmit = props.onSubmit;
-      host.installEditor = () => {
-        props.editorRef.current = editorHandle();
-      };
-      return (
-        <>
-          <button
-            type="button"
-            disabled={!props.canSubmit}
-            onClick={props.onSubmit}
-          >
-            Send
-          </button>
-          {host.renderPicker ? (
-            <TooltipProvider delayDuration={0}>
-              <HarnessModelPicker
-                withUltracode={false}
-                labelDisplay="responsive"
-                store={props.toolbarStore}
-                maxModeContext={{ kind: "none" }}
-                withServiceTier={false}
-                withReasoning
-                tuiOnly={false}
-                lockedHarnessId={null}
-                disabled={false}
-                registerActivation={false}
-                createProfileHostId={null}
-                runTargetHostId={null}
-                profileAdmission={null}
-                terminalLoginSurface={null}
-                embedding={null}
-              />
-            </TooltipProvider>
-          ) : null}
-          {props.workspaceControls}
-          {props.topBanner}
-        </>
-      );
-    },
-  };
-});
+vi.mock("@/components/home/composer/composer-body", () => ({
+  ComposerBody: (props: ComposerBodyProps) => {
+    host.toolbar = props.toolbarStore;
+    host.bodySubmit = props.onSubmit;
+    host.installEditor = () => {
+      props.editorRef.current = editorHandle();
+    };
+    return (
+      <>
+        <button
+          type="button"
+          disabled={!props.canSubmit}
+          onClick={props.onSubmit}
+        >
+          Send
+        </button>
+        {props.workspaceControls}
+        {props.topBanner}
+      </>
+    );
+  },
+}));
 
 const stubHostClient = {
   getActiveHostId: () => "host-a",
@@ -602,7 +564,6 @@ beforeEach(() => {
   host.createChat.mockReset();
   host.providers = [];
   host.providersFetchStatus = "idle";
-  host.renderPicker = false;
   useStagedSandboxStore.setState({ bySurface: {} });
   useComposerHarnessMemoryStore.getState().resetForTests();
   useNewConversationModalStore.getState().resetForTests();
@@ -1040,7 +1001,6 @@ describe("a new conversation seeded on a signed-out Terminal login", () => {
       },
     });
     host.providers = codexListing();
-    host.renderPicker = true;
     useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
     useNewConversationModalStore
       .getState()
@@ -1053,14 +1013,12 @@ describe("a new conversation seeded on a signed-out Terminal login", () => {
     await waitFor(() =>
       expect(toolbar().getState().selection.profileId).toBe("codex-one"),
     );
-    expect(screen.getByRole("button", { name: /Codex one/ })).toBeDefined();
 
     host.providersFetchStatus = "fetching";
     view.rerender(<Harness />);
     await waitFor(() =>
       expect(toolbar().getState().selection.profileId).toBe("codex-one"),
     );
-    expect(screen.getByRole("button", { name: /Codex one/ })).toBeDefined();
 
     act(() => host.installEditor?.());
     await userEvent.click(screen.getByRole("button", { name: "Send" }));

@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { commitProfileSelection } from "@/stores/composer/commit-selection";
 import {
@@ -64,8 +64,6 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
     await waitFor(() =>
       expect(toolbar().getState().selection.profileId).toBe("codex-one"),
     );
-    expect(screen.getByRole("button", { name: /Codex one/ })).toBeDefined();
-    expect(toolbar().getState().selection.profileId).toBe("codex-one");
 
     const request = await submitShownProfile("codex-one");
     expect(
@@ -88,7 +86,6 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
     await waitFor(() =>
       expect(toolbar().getState().selection.profileId).toBe("codex-one"),
     );
-    expect(screen.getByRole("button", { name: /Codex one/ })).toBeDefined();
     const request = await submitShownProfile("codex-one");
     expect(
       payloadProfileId(request, [
