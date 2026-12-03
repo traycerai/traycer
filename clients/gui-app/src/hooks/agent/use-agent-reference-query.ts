@@ -116,9 +116,12 @@ export function useReconfirmedAddressOwner(args: {
       retry: (_failureCount, error) => isTransientHostRpcFailure(error),
     },
   });
-  // A query that turned disabled keeps its last data; the owner it named is
-  // not this hook's answer once the conditions to ask no longer hold.
-  return enabled ? ownerIfSameAddress(entry, reask.data, address) : null;
+  // A query that cannot run now (disabled by the caller, or by the host
+  // losing readiness) or whose last read failed keeps its last data; the
+  // owner it named is not this hook's answer then.
+  return reask.isEnabled && !reask.isError
+    ? ownerIfSameAddress(entry, reask.data, address)
+    : null;
 }
 
 function ownerIfSameAddress(

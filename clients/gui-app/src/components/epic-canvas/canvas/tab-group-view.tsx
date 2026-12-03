@@ -921,10 +921,11 @@ function usePublishedChatFallbackRef(args: {
         cloudRowStandsForTab(chat, activeTab, addressEntry),
       ) ?? null)
     : null;
-  const liveArtifactOwnerUserId =
-    liveArtifact !== null && "userId" in liveArtifact
-      ? liveArtifact.userId
-      : null;
+  const liveArtifactOwnerUserId = liveOwnerForTab(
+    liveArtifact,
+    activeTab,
+    addressEntry,
+  );
   const addressOpen = useAddressOpenEvidence({
     activeTab,
     epicId,
@@ -1016,6 +1017,30 @@ function useTabAddressOpen(
     hostId: activeTab.hostId,
   });
   return activeTab.type === "chat" ? expectation : null;
+}
+
+/**
+ * The owner the task's live projection gives this tab's published copy. For an
+ * open by address, only a projection chat at the address's owner and host
+ * stands for it: a row for another owner under the same chat id, arriving
+ * while the tab is open, names a different chat, and the owner then comes
+ * from reconfirmation.
+ */
+function liveOwnerForTab(
+  liveArtifact:
+    | EpicArtifactProjection
+    | EpicChatProjection
+    | EpicTuiAgentProjection
+    | null,
+  activeTab: EpicCanvasTileRef,
+  addressEntry: ChatOpenExpectationEntry | null,
+): string | null {
+  if (liveArtifact === null || !("userId" in liveArtifact)) return null;
+  if (addressEntry === null) return liveArtifact.userId;
+  return liveArtifact.userId === addressEntry.expected.ownerUserId &&
+    liveArtifact.hostId === activeTab.hostId
+    ? liveArtifact.userId
+    : null;
 }
 
 /**

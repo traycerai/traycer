@@ -1,5 +1,5 @@
 import { Bot } from "lucide-react";
-import { useCallback, useEffect, useRef, type MouseEvent } from "react";
+import { useCallback, useLayoutEffect, useRef, type MouseEvent } from "react";
 import { toast } from "sonner";
 import {
   resolveAgentReference,
@@ -182,7 +182,9 @@ function ListedChatReferenceButton(props: {
   // nothing rather than being read either way.
   const roleClaimsEnabled = useAgentRolesEnabled();
   const roleSetting = useRef({ value: roleClaimsEnabled, changes: 0 });
-  useEffect(() => {
+  // Published in the layout phase, so a reply that settles after the commit
+  // that changed the setting, but before passive effects run, already sees it.
+  useLayoutEffect(() => {
     if (roleSetting.current.value === roleClaimsEnabled) return;
     roleSetting.current = {
       value: roleClaimsEnabled,

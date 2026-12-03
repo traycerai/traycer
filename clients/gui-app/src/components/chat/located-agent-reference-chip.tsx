@@ -3,8 +3,6 @@ import { useCallback, type MouseEvent, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import { useAgentReferenceQuery } from "@/hooks/agent/use-agent-reference-query";
-import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
-import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import type { HostRpcRegistry } from "@/lib/host";
 import { titleOrUntitled } from "@/markdown/components/agent-chip-label";
 import { TraycerReferenceChip } from "@/markdown/components/traycer-reference-chip";
@@ -34,14 +32,11 @@ export function LocatedAgentReferenceChip(props: {
     taskId,
     text: props.publicId,
   });
-  const supported =
-    useHostMethodSupport(
-      useReactiveHostReadiness(props.hostClient).hostId,
-      "agent.resolveReference",
-    ) === true;
-  // An answer kept from before the method went away, or from before a read
-  // that has since failed, is not drawn: the chip shows the fallback.
-  const result = supported && !lookup.isError ? lookup.data?.result : undefined;
+  // An answer kept from before the lookup could no longer run (the method
+  // gone, the host not ready, no cloud verdict), or from before a read that
+  // has since failed, is not drawn: the chip shows the fallback.
+  const result =
+    lookup.isEnabled && !lookup.isError ? lookup.data?.result : undefined;
   if (taskId === null || result === undefined || result.match !== "agent") {
     return props.fallback;
   }
