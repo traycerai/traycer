@@ -129,9 +129,6 @@ describe("TeamChatAutoArchiveRow", () => {
     expect(
       await screen.findByText("Include chats members started"),
     ).toBeTruthy();
-    expect(
-      screen.getByText("Terminal agent chats count as started by a member"),
-    ).toBeTruthy();
   });
 
   it("shows a reader who may not change it the saved value with every control greyed out", async () => {

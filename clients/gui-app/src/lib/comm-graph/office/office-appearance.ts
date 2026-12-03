@@ -47,7 +47,7 @@ export const HARNESS_ACCENT: Readonly<Record<GuiHarnessId, string>> = {
   commandcode: "#a8a29e",
 };
 
-/** A chat has no harness, so it carries the app's own accent instead. */
+/** An agent with no known harness carries the app's own accent instead. */
 export const OFFICE_CHAT_ACCENT = "#3b82f6";
 
 const SKIN_TONES: ReadonlyArray<string> = [

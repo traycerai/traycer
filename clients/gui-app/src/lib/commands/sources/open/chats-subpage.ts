@@ -51,7 +51,6 @@ import {
 } from "@/lib/chats/unified-chat-list";
 import { displayTitle } from "@/lib/display-title";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
-import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import {
   openerActionLeaf,
@@ -176,9 +175,6 @@ export function useChatsOpenerItems(ctx: CommandContext): ChatsOpenerItems {
       run: () => {
         if (ctx.activeEpicId === null || ctx.activeTabId === null) return;
         if (ctx.targetGroupId === null) return;
-        useNewConversationModalStore
-          .getState()
-          .setComposerMode(ctx.activeEpicId, "chat");
         useNewConversationModalOpenStore.getState().open({
           epicId: ctx.activeEpicId,
           tabId: ctx.activeTabId,

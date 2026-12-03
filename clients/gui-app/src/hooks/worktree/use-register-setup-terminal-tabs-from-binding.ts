@@ -19,7 +19,7 @@ import { tileIntent } from "@/lib/canvas/tile-open/intent";
  * restart. The host owns the setup session: a missing session must be retried
  * through the setup controls, never recreated by the terminal tile.
  *
- * Registration leaves the chat / terminal agent focused and uses the SAME
+ * Registration leaves the chat focused and uses the SAME
  * id as the setup card's "Open terminal", so both converge on one tab.
  *
  * The tab is auto-opened EXACTLY ONCE PER VIEW. Two guards together give that:
@@ -39,10 +39,7 @@ import { tileIntent } from "@/lib/canvas/tile-open/intent";
  * legitimately lives in an effect. Bound to the tab host, matching the setup
  * card / focus-terminal wiring.
  *
- * Callers differ only in how they source `binding`: a chat reads it from its
- * live `chat.subscribe` store; a terminal agent has no chat store and passes
- * the polled `worktree.getBinding`. Both delegate here so the registration
- * behavior stays in lockstep.
+ * `binding` comes from the chat's live `chat.subscribe` store.
  */
 export function useRegisterSetupTerminalTabsFromBinding(options: {
   binding: WorktreeBinding | null;

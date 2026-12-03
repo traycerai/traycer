@@ -40,6 +40,14 @@ import {
 // abandoned files land under it.
 const osHome = vi.hoisted(() => ({ current: "" }));
 const osTmp = vi.hoisted(() => ({ current: "" }));
+vi.mock("../../store/cli-binary-version", () => ({
+  readCliBinaryVersion: async (binaryPath: string) => {
+    if (!existsSync(binaryPath)) return null;
+    const contents = readFileSync(binaryPath, "utf8");
+    return /^staged-(?:new-)?bytes-(1\.5\.[01])$/.exec(contents)?.[1] ?? null;
+  },
+}));
+
 const directoryReadFailure = vi.hoisted(() => ({
   path: null as string | null,
   error: null as NodeJS.ErrnoException | null,
@@ -365,17 +373,17 @@ describe("scheduleFinalizationHelper", () => {
       const receipt = await exerciseWindowsRecoveryReceipt({
         powerShell: windowsReceiptTestPowerShell,
         home: workHome,
-        waitForExitMargin: mode === "readiness-timeout",
+        progressBeforeResult: mode === "readiness-timeout",
         expectedExitMarginMs: null,
-        elapsedAfterReadinessMs: 0,
+        elapsedAfterReadinessMs: mode === "readiness-timeout" ? 50 : -1,
+        hangAfterProgress: mode === "hang-after-swap",
         workerCode: [
           `const mode = ${JSON.stringify(mode)};`,
           'if (mode === "exit-before-swap") process.exit(3);',
           'const stagedAt = Buffer.from("2026-05-10T00:00:00Z", "utf8").toString("base64");',
           'console.log(JSON.stringify({ type: "progress", stage: "windows-finalize-swap-swapped", message: stagedAt }));',
-          'if (mode === "hang-after-swap") setInterval(() => {}, 10_000);',
-          'else setTimeout(() => console.log(JSON.stringify({ type: "result", status: "ok", data: { swapStatus: "swapped", serviceObservation: { status: "not-ready" }, pendingStagedAtBase64: stagedAt } })),',
-          "  Math.max(0, Number(process.env.PROOF_START_UNTIL) - Date.now() + 50));",
+          'if (mode === "hang-after-swap") process.stdin.resume();',
+          'else afterReadiness(() => console.log(JSON.stringify({ type: "result", status: "ok", data: { swapStatus: "swapped", serviceObservation: { status: "not-ready" }, pendingStagedAtBase64: stagedAt } })));',
         ].join("\n"),
       });
       expect(receipt).toMatchObject({
@@ -383,7 +391,7 @@ describe("scheduleFinalizationHelper", () => {
         serviceObservation: { status: observation },
       });
     },
-    20_000,
+    0,
   );
 
   it("refuses to arm with a staged digest and no current Windows runner", async () => {
@@ -1632,7 +1640,7 @@ describe("reconcilePostFinalizeMarker", () => {
     mkdirSync(join(workHome, "bin"), { recursive: true });
     // The real helper would have moved staged → live by now; mirror
     // that.
-    writeFileSync(liveBinaryPath, "staged-bytes");
+    writeFileSync(liveBinaryPath, "staged-bytes-1.5.0");
     const manifestPath = writeManifest({
       liveBinaryPath,
       stagedBinaryPath,

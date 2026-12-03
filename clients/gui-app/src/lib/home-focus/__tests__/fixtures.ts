@@ -87,7 +87,7 @@ export function makeEpicAgentActivity(
 }
 
 export function makeFocusAgentIdentity(
-  overrides: Partial<FocusAgentIdentity> & Pick<FocusAgentIdentity, "surface">,
+  overrides: Partial<FocusAgentIdentity>,
 ): FocusAgentIdentity {
   return {
     title: null,

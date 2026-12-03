@@ -72,7 +72,6 @@ import {
 
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 
 import {
   recordNegotiatedHostManifest,
@@ -509,6 +508,48 @@ describe("the empty task canvas while its first sandbox send waits", () => {
   });
 });
 
+const FOLDED_PROFILE_ID = "folded-profile";
+const CANONICAL_CODEX_PROFILE_ID = "codex-canonical";
+
+function foldedProfileAnswers(ready: boolean): HostAnswers {
+  const otherProfile = {
+    ...providerProfile({
+      profileId: "claude-canonical",
+      kind: "managed",
+      label: "Other provider",
+      authenticated: true,
+    }),
+    aliases: [FOLDED_PROFILE_ID],
+  };
+  const selectedProfile = {
+    ...providerProfile({
+      profileId: CANONICAL_CODEX_PROFILE_ID,
+      kind: "managed",
+      label: "Selected account",
+      authenticated: true,
+    }),
+    aliases: [FOLDED_PROFILE_ID],
+  };
+  return {
+    harnesses: [harnessRow("codex", { available: ready })],
+    providers: [
+      {
+        ...providerRow("claude-code", { status: "installed" }),
+        profiles: [otherProfile],
+      },
+      {
+        ...providerRow(
+          "codex",
+          ready
+            ? { status: "installed" }
+            : { status: "downloading", percent: 40 },
+        ),
+        profiles: [selectedProfile],
+      },
+    ],
+  };
+}
+
 describe("a send waiting for the requested agent on its sandbox", () => {
   it("captures the named default shown over Terminal and delivers it while provider rows are unread", async () => {
     const sourceHostId = "source-host";
@@ -529,7 +570,6 @@ describe("a send waiting for the requested agent on its sandbox", () => {
         serviceTier: "",
       },
       onSettingsChange: null,
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       hostId: sourceHostId,
@@ -540,13 +580,15 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       defaultsSignedOutAccount: true,
-      harnesses: [harnessRow("codex", { available: true })],
+      harnesses: [
+        harnessRow("codex", { available: true }),
+        harnessRow("traycer", { enabled: true }),
+      ],
       modelsHarnessId: "codex",
       modelsProfileId: null,
       models: [],
       modelsLoaded: false,
       modelsFailed: false,
-      tuiOnly: false,
       keepsUnavailablePick: false,
     });
     toolbar.getState().setDefaultAccount({
@@ -562,7 +604,10 @@ describe("a send waiting for the requested agent on its sandbox", () => {
 
     seed({ ...SEEDED, send: { settings: capturedSettings } });
     answerHost(SANDBOX_HOST, {
-      harnesses: [harnessRow("codex", { available: true })],
+      harnesses: [
+        harnessRow("codex", { available: true }),
+        harnessRow("traycer", { enabled: true }),
+      ],
     });
     mount();
 
@@ -581,53 +626,16 @@ describe("a send waiting for the requested agent on its sandbox", () => {
   });
 
   it("keeps the selected provider's folded account on a pending sandbox send", async () => {
-    const foldedProfileId = "folded-profile";
-    const canonicalProfileId = "codex-canonical";
-    const otherProfile: ProviderProfile = {
-      ...providerProfile({
-        profileId: "claude-canonical",
-        kind: "managed",
-        label: "Other provider",
-        authenticated: true,
-      }),
-      aliases: [foldedProfileId],
-    };
-    const selectedProfile: ProviderProfile = {
-      ...providerProfile({
-        profileId: canonicalProfileId,
-        kind: "managed",
-        label: "Selected account",
-        authenticated: true,
-      }),
-      aliases: [foldedProfileId],
-    };
-    const profilesForHost = (ready: boolean): HostAnswers => ({
-      harnesses: [harnessRow("codex", { available: ready })],
-      providers: [
-        {
-          ...providerRow("claude-code", { status: "installed" }),
-          profiles: [otherProfile],
-        },
-        {
-          ...providerRow(
-            "codex",
-            ready
-              ? { status: "installed" }
-              : { status: "downloading", percent: 40 },
-          ),
-          profiles: [selectedProfile],
-        },
-      ],
-    });
+    const foldedProfileId = FOLDED_PROFILE_ID;
     seed({
       ...SEEDED,
       send: { settings: { ...PICKED_SETTINGS, profileId: foldedProfileId } },
     });
-    answerHost(SANDBOX_HOST, profilesForHost(false));
+    answerHost(SANDBOX_HOST, foldedProfileAnswers(false));
     mount();
     expect(createChatCalls()).toEqual([]);
 
-    answerHost(SANDBOX_HOST, profilesForHost(true));
+    answerHost(SANDBOX_HOST, foldedProfileAnswers(true));
 
     await waitForCreateChats(1);
     expect(createChatCalls()[0]).toMatchObject({
@@ -641,6 +649,29 @@ describe("a send waiting for the requested agent on its sandbox", () => {
         },
       },
     });
+  });
+
+  it("keeps a new chat blocked when Codex is available but destination Traycer is off and provider rows are unread", async () => {
+    seed({
+      ...SEEDED,
+      send: { settings: { ...PICKED_SETTINGS, profileId: "codex-named" } },
+    });
+    answerHost(SANDBOX_HOST, {
+      harnesses: [
+        harnessRow("codex", { available: true }),
+        harnessRow("traycer", { enabled: false }),
+      ],
+    });
+    mount();
+
+    const line = await screen.findByTestId("sandbox-refusal-line");
+    expect(line.textContent).toContain(
+      "Traycer Inference is off on api-refactor, so agents can't run on it.",
+    );
+    expect(readStagedSandbox(SURFACE)?.failure).toEqual({
+      kind: "traycer-off",
+    });
+    expect(createChatCalls()).toEqual([]);
   });
 
   it.each(["chat", "fork"] as const)(
@@ -2514,7 +2545,6 @@ describe("a send recovered without its message going back to a task", () => {
       selection: null,
       lastTouchedAt: Date.now(),
       settings: PICKED_SETTINGS,
-      composerMode: "chat",
       workspace: emptyLandingDraftWorkspaceSnapshot(),
       closed: false,
       returnedSandbox: { target: NEW_TARGET, clientRequestId: null },
@@ -3250,6 +3280,42 @@ describe("a message for an existing chat whose sandbox rests", () => {
       expect(ids).toHaveLength(1);
       return ids.join("");
     }
+
+    it("resolves a folded account alias for a bound message before sending it through the chat session", async () => {
+      const settings = {
+        ...PICKED_SETTINGS,
+        profileId: FOLDED_PROFILE_ID,
+      };
+      seed({
+        ...SEEDED,
+        target: RESUME_TARGET,
+        send: { request: MESSAGE_REQUEST, settings },
+        phase: "handoff",
+        created: true,
+      });
+      mocks.wake.mockResolvedValue({ kind: "awake" });
+      mocks.listReadAt = FRESH;
+      mocks.sandboxes = [rowIn("awake")];
+      mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
+      answerHost(SANDBOX_HOST, foldedProfileAnswers(true));
+      session.openAsOwner();
+      mountInChat();
+
+      await waitFor(() => {
+        expect(sendFrames()).toHaveLength(1);
+      });
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch?.input
+          .settings.profileId,
+      ).toBe(CANONICAL_CODEX_PROFILE_ID);
+      expect(sendFrames()).toMatchObject([
+        {
+          kind: "send",
+          settings: { profileId: CANONICAL_CODEX_PROFILE_ID },
+        },
+      ]);
+      expect(createChatCalls()).toEqual([]);
+    });
 
     it("sends the one message through the chat's own session and keeps the record until the host accepts it", async () => {
       seedAwakeMessage();

@@ -2124,7 +2124,6 @@ describe("<SandboxesSettingsPanel />", () => {
       content: [{ type: "text", text: "Set up this environment." }],
     });
     expect(draft.settings).toBeNull();
-    expect(draft.composerMode).toBe("chat");
     expect(draft.sandboxSetupOrigin).toBeUndefined();
     expect(readStagedSandbox(landingDraftOwnSurfaceKey(draftId))).toMatchObject(
       {

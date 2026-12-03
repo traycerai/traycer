@@ -144,7 +144,6 @@ function renderToolbarStore() {
     useComposerToolbarStore("landing", { kind: "none" }, null, {
       hostClient: TEST_HOST_CLIENT,
       hostId: "host-a",
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       stagedSurfaceKey: null,
@@ -279,7 +278,6 @@ function renderComposer(defaultsSignedOutAccount: boolean | undefined) {
     const store = useComposerToolbarStore("landing", { kind: "none" }, null, {
       hostClient: TEST_HOST_CLIENT,
       hostId: "host-a",
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       stagedSurfaceKey: null,

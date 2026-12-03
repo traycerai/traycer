@@ -98,11 +98,11 @@ function formatCascadeSummary(counts: CascadeCounts): string | null {
   return `${parts.slice(0, -1).join(", ")}, and ${parts[parts.length - 1]}`;
 }
 
-/** Artifacts never nest under agents, so only the two agent kinds count. */
+/** Artifacts never nest under agents, so only chats count. */
 function isAgentNode(tree: TreeSlice, nodeId: string): boolean {
   if (!Object.hasOwn(tree.nodeById, nodeId)) return false;
   const { type } = tree.nodeById[nodeId];
-  return type === "chat" || type === "terminal-agent";
+  return type === "chat";
 }
 
 /**
@@ -175,7 +175,7 @@ export interface TreeDeleteDisclosure {
  * The two arms differ in their inputs because they differ in their SOURCE.
  * Deleting an AGENT keeps its nested agents by default; callers offering a
  * subtree delete can opt in to counting every descendant instead. Those rows
- * come from the chat/terminal-agent record planes, so whether they have all
+ * come from the chat record plane, so whether they have all
  * arrived is a real question. Deleting an ARTIFACT takes its subtree with it.
  * The projected tree is family-separated, so that subtree holds only
  * doc-sourced artifacts.
@@ -194,12 +194,11 @@ export type TreeDeleteDisclosureInput =
        * Whether every nested agent row is in the tree yet, read through
        * {@link selectNestedAgentsKnown}.
        *
-       * False until BOTH `epic.listChatRecords` and `epic.listTuiAgents` have
-       * answered - and a transient failure of either leaves it false - because
-       * until then a persisted child of that family can be absent from the
-       * tree, so a number read off it would be low. The sentence then names
-       * the consequence and states no number, which costs the reader the count
-       * and never tells them a child does not exist. This does not gate a
+       * False until `epic.listChatRecords` has answered - and a transient
+       * failure leaves it false - because until then a persisted child can be
+       * absent from the tree, so a number read off it would be low. The
+       * sentence then names the consequence and states no number, which costs
+       * the reader the count and never tells them a child does not exist. This does not gate a
        * single-agent deletion: a visible, selectable row with a working Delete
        * action must stay deletable.
        */
@@ -219,22 +218,13 @@ export type TreeDeleteDisclosureInput =
     };
 
 /**
- * Whether both record lists the agent tree is built from have answered, the
+ * Whether the chat record list the agent tree is built from has answered, the
  * one reading of {@link TreeDeleteDisclosureInput}'s `nestedAgentsKnown`.
- *
- * Takes the store state rather than two flags so the pair cannot be read
- * apart: a nested agent is a chat or a terminal agent, and either list alone
- * says nothing about the other family's rows.
  */
 export function selectNestedAgentsKnown(
-  state: Pick<
-    OpenEpicState,
-    "chatRecordListAuthoritative" | "tuiAgentRecordListAuthoritative"
-  >,
+  state: Pick<OpenEpicState, "chatRecordListAuthoritative">,
 ): boolean {
-  return (
-    state.chatRecordListAuthoritative && state.tuiAgentRecordListAuthoritative
-  );
+  return state.chatRecordListAuthoritative;
 }
 
 /**

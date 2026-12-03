@@ -176,7 +176,7 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
       onLaunch: launchOnce,
     });
   const handleLaunch = useCallback(() => {
-    if (stagedSend.intercept(null, null)) return;
+    if (stagedSend.intercept(null)) return;
     if (launchTarget !== null) launchOnce(launchTarget);
   }, [launchOnce, launchTarget, stagedSend]);
   usePrimaryActionShortcut(true, handleLaunch);

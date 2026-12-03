@@ -7,8 +7,7 @@ import {
 
 /**
  * The LIVE seeded-workspace snapshot (folders + primaryPath) for a
- * not-yet-created seeded picker (chat fork, terminal-agent fork, the
- * terminal-agent launcher) - mirrors `useHomeWorkspaceSource`'s
+ * not-yet-created seeded picker (chat fork) - mirrors `useHomeWorkspaceSource`'s
  * component-local `seededWorkspaceState` into an externally-readable slot,
  * keyed by the SAME `WorktreeStagingKey` the staged intent uses.
  *

@@ -369,11 +369,11 @@ describe("useEpicCreateForClient", () => {
     // variables - a mismatch would corrupt the task-creation funnel.
     expect(track).toHaveBeenCalledWith(AnalyticsEvent.TaskCreationStarted, {
       source: "direct_ui",
-      mode: "terminal_agent",
+      mode: "chat",
       workspace_count: 0,
     });
     expect(track).toHaveBeenCalledWith(AnalyticsEvent.TaskCreated, {
-      mode: "terminal_agent",
+      mode: "chat",
     });
     track.mockRestore();
 
@@ -801,7 +801,7 @@ describe("useEpicCreateForClient seed hold", () => {
       workspaces: [],
     };
 
-    const terminalAgentVariables: CapturedCreateVariables = {
+    const chatlessVariables: CapturedCreateVariables = {
       epic: { id: "epic-held" },
       chat: null,
       workspaces: [],
@@ -886,10 +886,10 @@ describe("useEpicCreateForClient seed hold", () => {
       expect(toast.error).not.toHaveBeenCalled();
     });
 
-    it("a terminal-agent create (chat: null) keeps the immediate notice even for an ambiguous drop - a found epic does not mean the launch succeeded", () => {
+    it("a create with chat: null keeps the immediate notice even for an ambiguous drop - a found epic does not mean the launch succeeded", () => {
       const options = renderOptions();
 
-      options.onError(ambiguousDrop, terminalAgentVariables, {
+      options.onError(ambiguousDrop, chatlessVariables, {
         hostId: "host-1",
         userId: "user-1",
       });

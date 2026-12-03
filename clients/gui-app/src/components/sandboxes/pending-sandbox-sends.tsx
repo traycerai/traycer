@@ -835,6 +835,15 @@ function preparePendingReadySend(input: {
   const settings = {
     ...send.settings,
     model: input.model ?? send.settings.model,
+    profileId:
+      send.request.kind === "chat"
+        ? send.settings.profileId
+        : resolveSeededProfileId(
+            send.settings.profileId,
+            input.profiles,
+            input.removedProfiles,
+            true,
+          ),
   };
   const hostId = stage.createdHostId;
   if (hostId === null) return;
@@ -844,15 +853,7 @@ function preparePendingReadySend(input: {
       request: send.request,
       stage,
       hostId,
-      settings: {
-        ...settings,
-        profileId: resolveSeededProfileId(
-          settings.profileId,
-          input.profiles,
-          input.removedProfiles,
-          true,
-        ),
-      },
+      settings,
       opencodeLine: input.opencodeLine,
     });
   else if (client !== null)
@@ -934,8 +935,8 @@ function usePendingDeliveryReadiness(
 }
 
 /**
- * The agent's setup readiness on the sandbox. Forks also resolve an inherited
- * profile here. Requests start once the sandbox is active.
+ * The agent's setup readiness on the sandbox. Requests with an inherited
+ * profile also resolve it here. Requests start once the sandbox is active.
  */
 function useRequestedAgentOnHost(
   client: HostClient<HostRpcRegistry> | null,
@@ -948,10 +949,10 @@ function useRequestedAgentOnHost(
   const harnesses = useGuiHarnessesQueryForClient(client, activity);
   const providers = useProvidersListForClient(client, activity);
   const providerRows = providers.data?.providers;
-  const isFork = send.request.kind === "fork";
-  const launchReadiness = isFork
-    ? requestedAgentReadiness
-    : stagedChatAgentReadiness;
+  const isNewChat = send.request.kind === "chat";
+  const launchReadiness = isNewChat
+    ? stagedChatAgentReadiness
+    : requestedAgentReadiness;
   const readiness = active
     ? launchReadiness(
         harnessId,
@@ -960,7 +961,7 @@ function useRequestedAgentOnHost(
         opencodeLine,
       )
     : null;
-  const providerId = isFork ? guiHarnessIdToProviderId(harnessId) : null;
+  const providerId = isNewChat ? null : guiHarnessIdToProviderId(harnessId);
   const profiles = useMemo(
     () =>
       providerId === null

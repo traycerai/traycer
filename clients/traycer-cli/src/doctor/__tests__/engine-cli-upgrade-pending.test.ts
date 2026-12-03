@@ -25,6 +25,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // `store/paths` binds its home root from `os.homedir()` at module load.
 // Keep the environment mutation below, but redirect `homedir()` too.
 const osHome = vi.hoisted(() => ({ current: "" }));
+vi.mock("../../store/cli-binary-version", () => ({
+  readCliBinaryVersion: async (binaryPath: string) => {
+    if (!existsSync(binaryPath)) return null;
+    return (
+      /^version: (1\.5\.[01])$/.exec(readFileSync(binaryPath, "utf8"))?.[1] ??
+      null
+    );
+  },
+}));
+
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
@@ -383,6 +393,7 @@ describe("runDoctor pending CLI upgrade surface", () => {
       stagedExists: true,
       allowDowngrade: false,
     });
+    writeFileSync(liveBinaryPath, "version: 1.5.1");
     writeFileSync(
       join(workHome, ".traycer", "cli", "post-finalize.json"),
       JSON.stringify({
@@ -504,6 +515,7 @@ describe("runDoctor pending CLI upgrade surface", () => {
       stagedExists: true,
       allowDowngrade: false,
     });
+    writeFileSync(liveBinaryPath, "version: 1.5.0");
     // Helper marker written by a previous detached run.
     const markerPath = join(workHome, ".traycer", "cli", "post-finalize.json");
     const markerBody = JSON.stringify({
@@ -608,6 +620,7 @@ describe("runDoctor pending CLI upgrade surface", () => {
       stagedExists: true,
       allowDowngrade: false,
     });
+    writeFileSync(liveBinaryPath, "version: 1.5.0");
     const markerPath = join(workHome, ".traycer", "cli", "post-finalize.json");
     const markerBody = JSON.stringify({
       status: "swapped",

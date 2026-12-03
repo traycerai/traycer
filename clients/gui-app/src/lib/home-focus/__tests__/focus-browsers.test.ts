@@ -65,7 +65,7 @@ function epic(overrides: Partial<FocusBrowserEpic>): FocusBrowserEpic {
 }
 
 function identity(title: string): FocusAgentIdentity {
-  return { title, surface: "chat", parentId: null, hostId: "host-a" };
+  return { title, parentId: null, hostId: "host-a" };
 }
 
 /** No default parameters (repo rule): every caller states its identities and

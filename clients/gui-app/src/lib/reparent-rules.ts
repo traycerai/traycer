@@ -2,7 +2,6 @@ import * as Y from "yjs";
 import {
   getArtifactsMap,
   getChatsMap,
-  getTerminalAgentsMap,
 } from "@/stores/epics/open-epic/projection-helpers";
 
 export type NodeFamily = "artifact" | "agent";
@@ -22,10 +21,9 @@ export interface ReparentNode {
  * Where a node's parent pointer LIVES in the epic Y.Doc.
  *
  * This module used to own a doc-based reparent EVALUATOR too, and task 4.3
- * retired it. Resolving nodes out of the doc's `artifacts` / `chats` /
- * `tuiAgents` maps was the whole truth once; it stopped being true at
- * chats-off-YJS and again at the TUI eviction, because a registry-backed chat
- * or terminal agent has no doc entry at all - so the doc evaluator answered
+ * retired it. Resolving nodes out of the doc's `artifacts` / `chats` maps was
+ * the whole truth once; it stopped being true at chats-off-YJS, because a
+ * registry-backed chat has no doc entry at all - so the doc evaluator answered
  * `missing-node` for a row the user was plainly dragging, and threw.
  *
  * Every reparent decision - DnD preview, DnD commit, and the store's write
@@ -44,14 +42,12 @@ export interface ReparentNode {
 interface EpicNodeMaps {
   readonly artifacts: Y.Map<unknown> | null;
   readonly chats: Y.Map<unknown> | null;
-  readonly tuiAgents: Y.Map<unknown> | null;
 }
 
 function resolveEpicNodeMaps(doc: Y.Doc): EpicNodeMaps {
   return {
     artifacts: getArtifactsMap(doc),
     chats: getChatsMap(doc),
-    tuiAgents: getTerminalAgentsMap(doc),
   };
 }
 
@@ -76,10 +72,6 @@ function resolveNodeInMaps(
   const chatEntry = mapEntry(maps.chats, nodeId);
   if (chatEntry !== null) {
     return { id: nodeId, family: "agent", entry: chatEntry };
-  }
-  const terminalAgentEntry = mapEntry(maps.tuiAgents, nodeId);
-  if (terminalAgentEntry !== null) {
-    return { id: nodeId, family: "agent", entry: terminalAgentEntry };
   }
   return null;
 }

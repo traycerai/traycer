@@ -57,25 +57,18 @@ import {
   getDeletedArtifactEntry,
   getDeletedArtifactsMap,
   getEpicMap,
-  getTerminalAgentEntry,
-  getTerminalAgentsMap,
-  isTerminalAgentVisibleToUser,
   projectArtifact,
   projectAgentRolesSlice,
   projectChat,
   projectDeletedArtifact,
   projectFullState,
-  projectTerminalAgent,
   projectTreeSlice,
   readMaybeNumber,
   readMaybeString,
-  terminalAgentProjectionsEq,
-  terminalAgentSlicesEq,
   treeNodesEq,
   composeEpicProjection,
   readEpicRawProjectionSources,
   unionChatsForConnection,
-  unionTuiAgentsForConnection,
 } from "../projection-helpers";
 import type {
   EpicDocRecordArms,
@@ -94,8 +87,6 @@ import type {
   DeletedArtifactsSlice,
   EpicHeader,
   EpicProjectedSlices,
-  TuiAgentProjection,
-  TerminalAgentsSlice,
   TreeNode,
   TreeSlice,
 } from "../types";
@@ -138,9 +129,6 @@ interface ProjectorPatches {
   chatsChanged: Set<string>;
   chatsRemoved: Set<string>;
   chatsCreated: Set<string>;
-  terminalAgentsChanged: Set<string>;
-  terminalAgentsRemoved: Set<string>;
-  terminalAgentsCreated: Set<string>;
   titleChanged: boolean;
   updatedAtChanged: boolean;
   structuralTreeDirty: boolean;
@@ -155,7 +143,6 @@ interface ProjectorPatches {
   artifactsContainerReseeded: boolean;
   deletedArtifactsContainerReseeded: boolean;
   chatsContainerReseeded: boolean;
-  terminalAgentsContainerReseeded: boolean;
   roleClaimsChanged: boolean;
 }
 
@@ -169,16 +156,12 @@ function emptyPatches(): ProjectorPatches {
     chatsChanged: new Set(),
     chatsRemoved: new Set(),
     chatsCreated: new Set(),
-    terminalAgentsChanged: new Set(),
-    terminalAgentsRemoved: new Set(),
-    terminalAgentsCreated: new Set(),
     titleChanged: false,
     updatedAtChanged: false,
     structuralTreeDirty: false,
     artifactsContainerReseeded: false,
     deletedArtifactsContainerReseeded: false,
     chatsContainerReseeded: false,
-    terminalAgentsContainerReseeded: false,
     roleClaimsChanged: false,
   };
 }
@@ -192,10 +175,7 @@ function patchSetsEmpty(p: ProjectorPatches): boolean {
     p.deletedArtifactsRemoved.size === 0 &&
     p.chatsChanged.size === 0 &&
     p.chatsRemoved.size === 0 &&
-    p.chatsCreated.size === 0 &&
-    p.terminalAgentsChanged.size === 0 &&
-    p.terminalAgentsRemoved.size === 0 &&
-    p.terminalAgentsCreated.size === 0
+    p.chatsCreated.size === 0
   );
 }
 
@@ -207,7 +187,6 @@ function patchFlagsEmpty(p: ProjectorPatches): boolean {
     !p.artifactsContainerReseeded &&
     !p.deletedArtifactsContainerReseeded &&
     !p.chatsContainerReseeded &&
-    !p.terminalAgentsContainerReseeded &&
     !p.roleClaimsChanged
   );
 }
@@ -266,8 +245,8 @@ export interface EpicProjector {
  */
 export interface EpicProjectorSources {
   /**
-   * The signed-in user's id, so the projector can hide chats and terminal
-   * agents owned by a different user. A getter so a session that projects
+   * The signed-in user's id, so the projector can hide chats owned by a
+   * different user. A getter so a session that projects
    * before the auth profile has hydrated picks up the real id on the next
    * projection, without threading it through every `createOpenEpicStore`
    * caller.
@@ -282,15 +261,9 @@ export interface EpicProjectorSources {
    */
   readonly getChatRecords: () => ChatsSlice;
   /**
-   * The host's registry-backed terminal-agent rows (`epic.listTuiAgents`),
-   * with exactly the chat records' rationale and doc-only contract.
-   */
-  readonly getTuiAgentRecords: () => TerminalAgentsSlice;
-  /**
-   * Whether the doc is still a record SOURCE, per population - read at
-   * projection time like everything else here, because it is settled by what
-   * the host ANSWERED to the two list methods and those answers arrive on their
-   * own schedule. See `EpicDocRecordArms`.
+   * Whether the doc is still a chat record SOURCE - read at projection time
+   * like everything else here, because it is settled by what the host ANSWERED
+   * to the list method and that answer arrives on its own schedule. See `EpicDocRecordArms`.
    */
   readonly getDocArm: () => EpicDocRecordArms;
   /**
@@ -311,7 +284,7 @@ export interface EpicProjectorSources {
 export function createEpicProjector(
   sources: EpicProjectorSources,
 ): EpicProjector {
-  const { getCurrentUserId, getChatRecords, getTuiAgentRecords } = sources;
+  const { getCurrentUserId, getChatRecords } = sources;
   const { getDocArm, getPendingOverlay, onDeadMutations } = sources;
   let attached: AttachedConfig | null = null;
   let ingesting = false;
@@ -319,7 +292,6 @@ export function createEpicProjector(
   function currentInputs(): ProjectionInputs {
     return {
       chatRecords: getChatRecords(),
-      tuiAgentRecords: getTuiAgentRecords(),
       pendingOverlay: getPendingOverlay(),
       reportDeadMutations: onDeadMutations,
       docArm: getDocArm(),
@@ -398,7 +370,6 @@ export function createEpicProjector(
           patches,
           currentUserId: getCurrentUserId(),
           chatRecords: getChatRecords(),
-          tuiAgentRecords: getTuiAgentRecords(),
           docArm: getDocArm(),
         }),
       });
@@ -555,18 +526,6 @@ const CHAT_TREE_KEYS: ReadonlySet<string> = new Set([
   "createdAt",
 ]);
 
-/**
- * Keys on a terminal-agent entry whose change forces a tree rebuild. Ownership
- * changes are handled after projection by comparing visible terminal-agent
- * membership, so `userId` does not need to broadly dirty the tree for visible
- * -> visible backfills.
- */
-const TERMINAL_AGENT_TREE_KEYS: ReadonlySet<string> = new Set([
-  "parentId",
-  "title",
-  "createdAt",
-]);
-
 function classifyEpicRoot(
   event: Y.YMapEvent<unknown>,
   patches: ProjectorPatches,
@@ -584,9 +543,6 @@ function classifyEpicRoot(
       patches.deletedArtifactsContainerReseeded = true;
     } else if (key === "chats") {
       patches.chatsContainerReseeded = true;
-      patches.structuralTreeDirty = true;
-    } else if (key === "tuiAgents") {
-      patches.terminalAgentsContainerReseeded = true;
       patches.structuralTreeDirty = true;
     } else if (key === "roleClaims") {
       patches.roleClaimsChanged = true;
@@ -640,25 +596,6 @@ function classifyChatsContainer(
       patches.chatsChanged.add(key);
     } else {
       patches.chatsChanged.add(key);
-    }
-  }
-  if (event.changes.keys.size > 0) {
-    patches.structuralTreeDirty = true;
-  }
-}
-
-function classifyTerminalAgentsContainer(
-  event: Y.YMapEvent<unknown>,
-  patches: ProjectorPatches,
-): void {
-  for (const [key, change] of event.changes.keys) {
-    if (change.action === "delete") {
-      patches.terminalAgentsRemoved.add(key);
-    } else if (change.action === "add") {
-      patches.terminalAgentsCreated.add(key);
-      patches.terminalAgentsChanged.add(key);
-    } else {
-      patches.terminalAgentsChanged.add(key);
     }
   }
   if (event.changes.keys.size > 0) {
@@ -724,22 +661,6 @@ function classifyChatEntry(
   }
 }
 
-function classifyTerminalAgentEntry(
-  agentId: string,
-  path: readonly string[],
-  event: Y.YEvent<Y.AbstractType<unknown>>,
-  patches: ProjectorPatches,
-): void {
-  if (path.length === 2 && event instanceof Y.YMapEvent) {
-    patches.terminalAgentsChanged.add(agentId);
-    for (const key of keysChangedAsStrings(event)) {
-      if (TERMINAL_AGENT_TREE_KEYS.has(key)) {
-        patches.structuralTreeDirty = true;
-      }
-    }
-  }
-}
-
 // Flat event-routing table (Y path -> handler). The branch count is the routing
 // table itself; collapsing it would scatter the dispatch and hurt readability.
 // eslint-disable-next-line complexity
@@ -774,10 +695,6 @@ function classifyEvent(
       classifyChatsContainer(event, patches);
       return;
     }
-    if (path[0] === "tuiAgents") {
-      classifyTerminalAgentsContainer(event, patches);
-      return;
-    }
   }
 
   if (path.length >= 2 && path[0] === "artifacts") {
@@ -792,11 +709,6 @@ function classifyEvent(
 
   if (path.length >= 2 && path[0] === "chats") {
     classifyChatEntry(path[1], path, event, patches);
-    return;
-  }
-
-  if (path.length >= 2 && path[0] === "tuiAgents") {
-    classifyTerminalAgentEntry(path[1], path, event, patches);
   }
 }
 
@@ -829,8 +741,6 @@ type MutableProjectedPatch = {
   deletedArtifacts?: DeletedArtifactsSlice;
   docChats?: ChatsSlice;
   chats?: ChatsSlice;
-  docTuiAgents?: TerminalAgentsSlice;
-  tuiAgents?: TerminalAgentsSlice;
   agentRoles?: AgentRolesSlice;
   tree?: TreeSlice;
 };
@@ -858,21 +768,13 @@ function applyAgentRolesSlice(args: {
   readonly doc: Y.Doc;
   readonly patches: ProjectorPatches;
   readonly chats: ChatsSlice;
-  readonly tuiAgents: TerminalAgentsSlice;
   readonly currentUserId: string | null;
   readonly next: MutableProjectedPatch;
 }): void {
-  const { state, doc, patches, chats, tuiAgents, currentUserId, next } = args;
-  const liveMembershipChanged =
-    chats.allIds !== state.chats.allIds ||
-    tuiAgents.allIds !== state.tuiAgents.allIds;
+  const { state, doc, patches, chats, currentUserId, next } = args;
+  const liveMembershipChanged = chats.allIds !== state.chats.allIds;
   if (!patches.roleClaimsChanged && !liveMembershipChanged) return;
-  const projected = projectAgentRolesSlice(
-    doc,
-    currentUserId,
-    chats,
-    tuiAgents,
-  );
+  const projected = projectAgentRolesSlice(doc, currentUserId, chats);
   const byAgentId: Record<string, readonly RoleClaim[]> = {};
   const nextAgentIds = Object.keys(projected.byAgentId);
   let identical =
@@ -1180,144 +1082,11 @@ function unionInto(args: {
   return union;
 }
 
-interface ApplyTerminalAgentsArgs {
-  readonly state: EpicProjectedSlices;
-  readonly doc: Y.Doc;
-  readonly patches: ProjectorPatches;
-  readonly next: MutableProjectedPatch;
-  readonly currentUserId: string | null;
-  readonly tuiAgentRecords: TerminalAgentsSlice;
-  readonly docArm: EpicDocRecordArms;
-}
-
-/**
- * Reconciles the DOC terminal-agent slice from this transaction's patches,
- * then unions the host's registry rows over it - the terminal twin of
- * {@link applyChatsSlice}, with the same split for the same reason: the doc
- * reconcile has to run against the doc's own previous projection
- * (`docTuiAgents`), because a doc-side removal (a migrated host sweeping its
- * own entries) applied to the union would take the live registry-backed row
- * with it. The display ownership filter stays on THIS arm only; the record
- * arm's rows are owner-selected at the store's ingest.
- */
-// Mirror of applyMapSlice for the terminal-agents slice, with the extra
-// per-agent membership transitions; same rationale for keeping it flat.
-// eslint-disable-next-line complexity
-function applyTerminalAgentsSlice(
-  args: ApplyTerminalAgentsArgs,
-): TerminalAgentsSlice {
-  const { state, doc, patches, next, currentUserId, tuiAgentRecords, docArm } =
-    args;
-  if (patches.terminalAgentsContainerReseeded) {
-    reseedFromContainer(
-      doc,
-      getTerminalAgentsMap,
-      patches.terminalAgentsChanged,
-    );
-  }
-  if (
-    patches.terminalAgentsChanged.size === 0 &&
-    patches.terminalAgentsRemoved.size === 0 &&
-    patches.terminalAgentsCreated.size === 0
-  ) {
-    // Nothing doc-side moved, and the record slice can only change through a
-    // full re-projection (see `createEpicProjector`'s `getTuiAgentRecords`),
-    // so the union already in the store is still the union.
-    return state.tuiAgents;
-  }
-  const byId: Record<string, TuiAgentProjection> = {
-    ...state.docTuiAgents.byId,
-  };
-  let mutated = false;
-  for (const id of patches.terminalAgentsRemoved) {
-    if (Object.hasOwn(byId, id)) {
-      delete byId[id];
-      mutated = true;
-    }
-  }
-  for (const id of patches.terminalAgentsChanged) {
-    if (patches.terminalAgentsRemoved.has(id)) continue;
-    const entry = getTerminalAgentEntry(doc, id);
-    const projected = entry === null ? null : projectTerminalAgent(id, entry);
-    if (projected === null) {
-      if (Object.hasOwn(byId, id)) {
-        delete byId[id];
-        mutated = true;
-      }
-      continue;
-    }
-    // A terminal agent owned by a different user follows the same display
-    // ownership gate as GUI chats. Treat not-visible like a removal so live
-    // collaborator-created agents never enter `tuiAgents` or the tree.
-    if (!isTerminalAgentVisibleToUser(projected.userId, currentUserId)) {
-      if (Object.hasOwn(byId, id)) {
-        delete byId[id];
-        mutated = true;
-      }
-      continue;
-    }
-    if (
-      !Object.hasOwn(byId, id) ||
-      !terminalAgentProjectionsEq(byId[id], projected)
-    ) {
-      byId[id] = projected;
-      mutated = true;
-    }
-  }
-  if (!mutated) {
-    return unionTerminalAgentsInto({
-      state,
-      next,
-      docTuiAgents: state.docTuiAgents,
-      tuiAgentRecords,
-      docArm,
-    });
-  }
-  const allIds = computeIdsFromMap(byId);
-  const allIdsRef = pickStableIds(allIds, state.docTuiAgents.allIds);
-  const nextDocTuiAgents: TerminalAgentsSlice = { byId, allIds: allIdsRef };
-  next.docTuiAgents = nextDocTuiAgents;
-  return unionTerminalAgentsInto({
-    state,
-    next,
-    docTuiAgents: nextDocTuiAgents,
-    tuiAgentRecords,
-    docArm,
-  });
-}
-
-/**
- * Publishes the union of the doc terminal-agent slice and the record slice,
- * writing `tuiAgents` only when the result differs from what the store already
- * holds. Structural gate ({@link terminalAgentSlicesEq}) for the same reason
- * {@link unionInto} uses one: an agent present in both sources whose frozen doc
- * entry differs from its row holds a fresh object on every recompute, so a
- * reference gate could never say "unchanged" for it.
- */
-function unionTerminalAgentsInto(args: {
-  readonly state: EpicProjectedSlices;
-  readonly next: MutableProjectedPatch;
-  readonly docTuiAgents: TerminalAgentsSlice;
-  readonly tuiAgentRecords: TerminalAgentsSlice;
-  readonly docArm: EpicDocRecordArms;
-}): TerminalAgentsSlice {
-  const { state, next, docTuiAgents, tuiAgentRecords, docArm } = args;
-  const union = unionTuiAgentsForConnection(
-    docTuiAgents,
-    tuiAgentRecords,
-    docArm,
-  );
-  if (terminalAgentSlicesEq(union, state.tuiAgents)) return state.tuiAgents;
-  next.tuiAgents = union;
-  return union;
-}
-
 interface ApplyTreeArgs {
   readonly state: EpicProjectedSlices;
   readonly patches: ProjectorPatches;
   readonly nextArtifacts: ArtifactsSlice;
   readonly nextChats: ChatsSlice;
-  readonly nextTerminalAgents: TerminalAgentsSlice;
   readonly next: MutableProjectedPatch;
 }
 
@@ -1328,10 +1097,9 @@ interface ApplyTreeArgs {
  * one node leaves every other node's TreeNode ref intact).
  */
 function applyTreeSlice(args: ApplyTreeArgs): void {
-  const { state, patches, nextArtifacts, nextChats, nextTerminalAgents, next } =
-    args;
+  const { state, patches, nextArtifacts, nextChats, next } = args;
   if (!patches.structuralTreeDirty) return;
-  const tree = projectTreeSlice(nextArtifacts, nextChats, nextTerminalAgents);
+  const tree = projectTreeSlice(nextArtifacts, nextChats);
   const rootIds = arrayShallowEq(tree.rootIds, state.tree.rootIds)
     ? state.tree.rootIds
     : tree.rootIds;
@@ -1520,22 +1288,6 @@ function stabilizeProjectedSlices(
   if (next.chats !== next.docChats && chats === docChats) {
     chats = { byId: chats.byId, allIds: chats.allIds };
   }
-  const docTuiAgents = spliceIdSlice(
-    next.docTuiAgents,
-    prev.docTuiAgents,
-    terminalAgentProjectionsEq,
-  );
-  let tuiAgents =
-    next.tuiAgents === next.docTuiAgents
-      ? docTuiAgents
-      : spliceIdSlice(
-          next.tuiAgents,
-          prev.tuiAgents,
-          terminalAgentProjectionsEq,
-        );
-  if (next.tuiAgents !== next.docTuiAgents && tuiAgents === docTuiAgents) {
-    tuiAgents = { byId: tuiAgents.byId, allIds: tuiAgents.allIds };
-  }
   return {
     epic,
     artifacts: spliceIdSlice(
@@ -1550,8 +1302,6 @@ function stabilizeProjectedSlices(
     ),
     docChats,
     chats,
-    docTuiAgents,
-    tuiAgents,
     agentRoles: spliceAgentRoles(next.agentRoles, prev.agentRoles),
     tree: stabilizeTree(next.tree, prev.tree),
   };
@@ -1564,13 +1314,11 @@ interface ApplyPatchesArgs {
   readonly patches: ProjectorPatches;
   readonly currentUserId: string | null;
   readonly chatRecords: ChatsSlice;
-  readonly tuiAgentRecords: TerminalAgentsSlice;
   readonly docArm: EpicDocRecordArms;
 }
 
 function applyPatches(args: ApplyPatchesArgs): Partial<EpicProjectedSlices> {
-  const { state, doc, patches, currentUserId, chatRecords, tuiAgentRecords } =
-    args;
+  const { state, doc, patches, currentUserId, chatRecords } = args;
   const docArm = args.docArm;
   const next: MutableProjectedPatch = {};
   applyEpicHeader(state, doc, patches, next);
@@ -1588,24 +1336,11 @@ function applyPatches(args: ApplyPatchesArgs): Partial<EpicProjectedSlices> {
   if (nextChats.allIds !== state.chats.allIds) {
     patches.structuralTreeDirty = true;
   }
-  const nextTerminalAgents = applyTerminalAgentsSlice({
-    state,
-    doc,
-    patches,
-    next,
-    currentUserId,
-    tuiAgentRecords,
-    docArm,
-  });
-  if (nextTerminalAgents.allIds !== state.tuiAgents.allIds) {
-    patches.structuralTreeDirty = true;
-  }
   applyAgentRolesSlice({
     state,
     doc,
     patches,
     chats: nextChats,
-    tuiAgents: nextTerminalAgents,
     currentUserId,
     next,
   });
@@ -1614,7 +1349,6 @@ function applyPatches(args: ApplyPatchesArgs): Partial<EpicProjectedSlices> {
     patches,
     nextArtifacts,
     nextChats,
-    nextTerminalAgents,
     next,
   });
   return next;
