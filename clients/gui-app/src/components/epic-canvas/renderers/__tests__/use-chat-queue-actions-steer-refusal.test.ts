@@ -138,6 +138,7 @@ function tileInput(
     setEpicRunSettings: () => undefined,
     persistChatRunSettings: () => undefined,
     onEditedRowLeftQueue: () => undefined,
+    personWriteRefusal: () => null,
   };
 }
 

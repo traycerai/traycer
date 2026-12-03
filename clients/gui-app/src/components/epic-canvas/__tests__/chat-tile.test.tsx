@@ -685,6 +685,7 @@ import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-sett
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { toast } from "sonner";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import {
   censusOf,
@@ -4759,6 +4760,232 @@ describe("<ChatTile />", () => {
       expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
       // The same tile, not one opened anew.
       expect(screen.getByTestId("chat-tile")).toBe(tile);
+    });
+
+    function toastTexts(): string[] {
+      return toast
+        .getToasts()
+        .flatMap((entry) =>
+          "title" in entry && typeof entry.title === "string"
+            ? [entry.title]
+            : [],
+        );
+    }
+
+    it.each([
+      ["a next-step suggestion", "/implementation-validation all"],
+      ["Implement", "Implement"],
+    ] as const)(
+      "offers no %s to send, and a click sends nothing",
+      async (_name, label) => {
+        setCourierDetailedView(CHAT_ARTIFACT.id, true);
+        renderChatTile();
+        await waitForChatTileLoaded();
+        publishRows("agent", 3);
+        act(() => {
+          emitChatSnapshotWithMessages({
+            callbacks: chatHarness.callbacks(),
+            access: "owner",
+            queueItems: [],
+            settings: SESSION_SETTINGS,
+            messages: [
+              hostUserMessage(),
+              label === "Implement"
+                ? planAssistantMessage()
+                : nextStepsAssistantMessage(),
+            ],
+            activeTurn: null,
+          });
+        });
+
+        const button =
+          label === "Implement"
+            ? screen.getByRole("button", { name: "Implement" })
+            : getButtonContainingText(label);
+        if (!(button instanceof HTMLButtonElement)) {
+          throw new Error("expected a button");
+        }
+        expect(button.disabled).toBe(true);
+        fireEvent.click(button);
+        expect(chatHarness.sent).toHaveLength(0);
+      },
+    );
+
+    it("sends nothing from a folder dialog armed before the label, and says why", async () => {
+      stageChatWorktreeDraft("/wt/a");
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      renderChatTile();
+      await waitForChatTileLoaded();
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [],
+          settings: SESSION_SETTINGS,
+          messages: [hostUserMessage(), nextStepsAssistantMessage()],
+          activeTurn: null,
+          managedCommands: [runningShellOnProject()],
+        });
+      });
+      fireEvent.click(
+        getButtonContainingText("/implementation-validation all"),
+      );
+      expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
+
+      publishRows("agent", 3);
+      const toastsBefore = toastTexts().length;
+      fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+      expect(chatHarness.sent).toHaveLength(0);
+      // Answered as a lost permission is: the dialog stays, with its reason.
+      expect(screen.getByTestId("teardown-commit-dialog")).toBeTruthy();
+      expect(toastTexts().slice(toastsBefore)).toContain(AGENT_NOTICE);
+    });
+
+    it("sends no steer from the restart question armed before the label, and says why", async () => {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
+      });
+      harnessCatalogTestState.harnesses = [
+        harnessCatalogRow({
+          id: "claude",
+          supportedPermissionModes: [
+            "supervised",
+            "auto_accept_edits",
+            "full_access",
+          ],
+        }),
+      ];
+      chatHarness.teardown();
+      chatHarness.installWithSettings(
+        "owner",
+        [
+          {
+            kind: "prompt" as const,
+            queueItemId: "queue-next-turn",
+            messageId: "message-next-turn",
+            message: {
+              kind: "user",
+              content: QUEUED_CONTENT,
+              browserAnnotations: [],
+            },
+            sender: { type: "user", userId: "owner-1" },
+            settings: AUTO_SESSION_SETTINGS,
+            accountContext: { type: "PERSONAL" as const },
+            sentFromHostId: null,
+            delivery: "next_turn",
+            status: "fallback",
+            targetTurnId: null,
+            steerRequest: null,
+            fallbackReason: "This input cannot be safely steered.",
+            createdAt: 3,
+            updatedAt: 3,
+          },
+        ],
+        AUTO_SESSION_SETTINGS,
+      );
+
+      renderChatTile();
+
+      await waitForChatTileLoaded();
+
+      // Matches `AUTO_SESSION_SETTINGS` on every field `decideSteerSettings`
+      // compares, so the decision is `silent_inject` and the send fires on one
+      // click - `permissionMode` is deliberately excluded from that comparison
+      // (it applies live, no restart needed), which is exactly why an
+      // unclamped `"auto"` on this frame would be the queue-steer regression.
+      act(() => {
+        chatHarness.callbacks().onTurnStateChanged({
+          kind: "turnStateChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          runStatus: "running",
+          activeTurn: {
+            agentMode: "regular",
+            sameTurnSteeringSupported: false,
+            turnId: "turn-1",
+            status: "running",
+            harnessId: AUTO_SESSION_SETTINGS.harnessId,
+            model: AUTO_SESSION_SETTINGS.model,
+            profileId: AUTO_SESSION_SETTINGS.profileId,
+            userMessageId: "message-active",
+            startedAt: 4,
+            updatedAt: 4,
+            reasoningEffort: AUTO_SESSION_SETTINGS.reasoningEffort,
+            serviceTier: AUTO_SESSION_SETTINGS.serviceTier,
+          },
+        });
+      });
+
+      const row = screen.getAllByTestId("queued-message-row").at(0);
+      if (row === undefined) throw new Error("Expected a queued row");
+      const steerButton = row.querySelector(
+        'button[aria-label="Steer queued message now"]',
+      );
+      if (!(steerButton instanceof HTMLButtonElement)) {
+        throw new Error("Expected steer action to render as a button");
+      }
+      expect(steerButton.disabled).toBe(false);
+
+      fireEvent.click(steerButton);
+
+      // Sent unconfirmed: nothing here says the turn must end.
+      const first = chatHarness.sent.at(-1);
+      if (first === undefined || first.kind !== "queueSteerNow") {
+        throw new Error("expected queueSteerNow frame");
+      }
+      expect(first.restartConfirmed).toBe(false);
+      expect(screen.queryByTestId("steer-settings-conflict-dialog")).toBeNull();
+
+      // The host refuses it: steering would end the turn, for the images.
+      act(() => {
+        chatHarness.callbacks().onActionAck({
+          kind: "actionAck",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          clientActionId: first.clientActionId,
+          action: "queueSteerNow",
+          status: "rejected",
+          reason: "Steering this message now would end the current turn.",
+          code: "QUEUE_STEER_RESTART_UNCONFIRMED",
+          backgroundStopTaskIds: [],
+          token: null,
+          steerRestartReasons: ["images"],
+        });
+      });
+
+      const dialog = await screen.findByTestId(
+        "steer-settings-conflict-dialog",
+      );
+      expect(dialog.textContent).toContain(
+        "This agent can't take images while its turn is running.",
+      );
+      expect(chatHarness.sent.at(-1)).toBe(first);
+
+      publishRows("agent", 3);
+      const toastsBefore = toastTexts().length;
+      fireEvent.click(screen.getByTestId("steer-settings-conflict-confirm"));
+
+      expect(chatHarness.sent.at(-1)).toBe(first);
+      expect(screen.getByTestId("steer-settings-conflict-dialog")).toBeTruthy();
+      expect(toastTexts().slice(toastsBefore)).toContain(AGENT_NOTICE);
+    });
+
+    it("closes an edit open in the Detailed view when the label arrives", async () => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      renderChatTile();
+      await waitForChatTileLoaded();
+      await chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
+      expect(getButtonByAriaLabel("Send edit")).not.toBeNull();
+
+      publishRows("agent", 3);
+
+      await waitFor(() => {
+        expect(queryButtonByAriaLabel("Send edit")).toBeNull();
+      });
+      expect(chatHarness.sent).toHaveLength(0);
     });
   });
 

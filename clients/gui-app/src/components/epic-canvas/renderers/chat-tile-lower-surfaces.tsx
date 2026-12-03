@@ -201,7 +201,7 @@ export interface ChatLowerAccessState {
 }
 
 /** What stands where an agent's message box would be. */
-const AGENT_CHAT_NOTICE =
+export const AGENT_CHAT_NOTICE =
   "Agents take their work from their bot. Message the bot instead.";
 
 /**

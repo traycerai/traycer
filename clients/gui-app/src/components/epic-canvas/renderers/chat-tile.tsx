@@ -432,9 +432,11 @@ import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transp
 import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
 import type { TraycerNextStepOption } from "@/markdown/traycer-next-steps";
 import {
+  AGENT_CHAT_NOTICE,
   ChatDockWorkspaceControls,
   ChatLowerInteractionSurfaces,
 } from "./chat-tile-lower-surfaces";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { FallbackRetryRow } from "@/components/chat/fallback/fallback-retry-row";
 import type { ChatProviderFallbackState } from "@/components/chat/fallback/fallback-state";
 import {
@@ -447,6 +449,7 @@ import {
   createInitialChatTileUiState,
   normalizeInlineEditForSession,
   canModifyChatMessages,
+  refusingPersonWrites,
   shouldGenerateChatTitleForSubmittedMessage,
   userMessageSenderForProfile,
   composerTurnStatus,
@@ -2429,6 +2432,20 @@ function useChatTileSessionViewModel(
     (state) => chatRow(state.chats.byId, node.id)?.chatKind === "agent",
     false,
   );
+  // The same, read from the record at the moment of a dispatch: what every
+  // person's write checks, so a dialog armed before the label cannot send.
+  const openEpic = useMaybeOpenEpicHandle();
+  const statedAgentNow = useCallback(
+    (): boolean =>
+      openEpic !== null &&
+      chatRow(openEpic.store.getState().chats.byId, node.id)?.chatKind ===
+        "agent",
+    [node.id, openEpic],
+  );
+  const personWriteRefusal = useCallback(
+    (): string | null => (statedAgentNow() ? AGENT_CHAT_NOTICE : null),
+    [statedAgentNow],
+  );
   const viewModelHostId = useTabHostId();
   const projectedChatTitle = useEpicLiveArtifactTitle(node.id);
   // Surface visibility for the stream-flush coordinator's tiered flush rate:
@@ -3096,7 +3113,11 @@ function useChatTileSessionViewModel(
   );
   const turnStopBusy = stopPending || composerActiveTurnStatus === "stopping";
   const stopDisabled = !canAct || turnStopBusy;
-  const chatActions = useChatActions(handle);
+  const sessionChatActions = useChatActions(handle);
+  const chatActions = useMemo(
+    () => refusingPersonWrites(sessionChatActions, statedAgentNow),
+    [sessionChatActions, statedAgentNow],
+  );
   // The queued-drain missing-hash arm. Mounted here because this is where the
   // three things it needs already meet: the chat's durable `events`, its
   // `queue`, and `resumeQueue`. Scoped to the TAB's host - the chat is bound to
@@ -3558,6 +3579,7 @@ function useChatTileSessionViewModel(
       worktreeBinding: state.worktreeBinding,
       revertOnEditOpen: uiState.revertOnEditOpen,
       revertOnEditRevertArtifacts: uiState.revertOnEditRevertArtifacts,
+      messageInput: !statedAgent,
       queuedCount: state.queue.items.length,
       // The same getter the composer's submit and the handoff driver take, and
       // for the same reason: an edit's image preparation is asynchronous, so the
@@ -4199,6 +4221,7 @@ function useChatTileSessionViewModel(
   );
   const canSendNextStep =
     canAct &&
+    !statedAgent &&
     !turnStopBusy &&
     !composerHasBlockingApprovals(
       state.pendingApprovals,
@@ -4516,6 +4539,7 @@ function useChatTileSessionViewModel(
     setEpicRunSettings,
     persistChatRunSettings,
     onEditedRowLeftQueue: closeTeardownForDepartedRow,
+    personWriteRefusal,
   });
   const handleForkOpenChange = useCallback(
     (open: boolean): void => {
@@ -5058,6 +5082,13 @@ function useChatTileSessionViewModel(
         }
         if (profile === null) {
           toast("Sign in to send this message.");
+          return;
+        }
+        // Labelled an agent's chat while the dialog sat open: it takes no
+        // person's message, and is answered as a lost permission is above.
+        const agentRefusal = personWriteRefusal();
+        if (agentRefusal !== null) {
+          toast(agentRefusal);
           return;
         }
         // The armed path's OWN eligibility, re-read from live state: a

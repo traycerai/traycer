@@ -48,9 +48,11 @@ vi.mock("sonner", () => ({
   },
 }));
 
+import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import {
   canModifyChatMessages,
   chatActivityIndicator,
+  refusingPersonWrites,
   chatMessageEditingForInlineEdit,
   chatTileUiReducer,
   createInitialChatTileUiState,
@@ -167,6 +169,101 @@ function renderInlineEdit(dirty: boolean) {
   }
   return editing;
 }
+
+describe("refusingPersonWrites", () => {
+  /** Every action answers its own name, so a call through is visible. */
+  function namedActions(): ChatActions {
+    const sent = { clientActionId: "sent", messageId: "m" };
+    return {
+      sendMessage: () => sent,
+      deleteMessageSuffix: () => "deleteMessageSuffix",
+      editUserMessage: () => sent,
+      revertFileChanges: () => "revertFileChanges",
+      stopTurn: () => "stopTurn",
+      stopBackgroundItem: () => "stopBackgroundItem",
+      stopAllBackgroundItems: () => "stopAllBackgroundItems",
+      stopBackgroundSession: () => "stopBackgroundSession",
+      pauseQueue: () => "pauseQueue",
+      resumeQueue: () => "resumeQueue",
+      queueEdit: () => "queueEdit",
+      queueSettingsUpdate: () => "queueSettingsUpdate",
+      submitQueueEdit: () => "submitQueueEdit",
+      checkSendDelivery: () => undefined,
+      restampQueuedItemSettings: () => undefined,
+      updateActivePermissionMode: () => "updateActivePermissionMode",
+      updateActiveProfile: () => "updateActiveProfile",
+      queueCancel: () => "queueCancel",
+      queueReorder: () => "queueReorder",
+      queueSteerNow: () => "queueSteerNow",
+      queueAbortSteer: () => "queueAbortSteer",
+      approvalDecision: () => "approvalDecision",
+      fileEditApprovalDecision: () => "fileEditApprovalDecision",
+      restoreCheckpoint: () => "restoreCheckpoint",
+      interviewAnswer: () => "interviewAnswer",
+      interviewSkip: () => "interviewSkip",
+      interviewDeliveryRetry: () => "interviewDeliveryRetry",
+      ackFailedSendRestoration: () => undefined,
+      ackAcceptedAction: () => undefined,
+      takeSetupFailedRestoration: () => null,
+      messageDeliveryRestored: () => null,
+    };
+  }
+
+  function personWrites(actions: ChatActions): unknown[] {
+    const content: JsonContent = { type: "doc", content: [] };
+    const restore = { content, browserAnnotations: [] };
+    return [
+      actions.sendMessage({
+        content,
+        sender: { type: "user", userId: "u" },
+        settings: SETTINGS,
+        attachments: [],
+        deliveryPolicy: "auto",
+        restore,
+      }),
+      actions.editUserMessage({
+        targetMessageId: "m",
+        content,
+        sender: { type: "user", userId: "u" },
+        settings: SETTINGS,
+        revertFileChanges: false,
+        revertArtifacts: false,
+      }),
+      actions.deleteMessageSuffix("m"),
+      actions.queueEdit("q", content),
+      actions.submitQueueEdit({
+        queueItemId: "q",
+        editSessionId: "e",
+        content,
+        restore,
+        settings: SETTINGS,
+        intent: "save",
+        steerRestartConfirmed: false,
+        steerInitiatorId: "tile",
+      }),
+      actions.queueSteerNow("q", null, false, {
+        initiatorId: "tile",
+        editSettings: null,
+      }),
+    ];
+  }
+
+  it("refuses every write a person makes to the chat while it is an agent's, read at each call", () => {
+    let agent = true;
+    const actions = refusingPersonWrites(namedActions(), () => agent);
+
+    expect(personWrites(actions)).toEqual([null, null, null, null, null, null]);
+    // Stop, approvals, answers and the queue's own controls go as ever.
+    expect(actions.stopTurn()).toBe("stopTurn");
+    expect(actions.approvalDecision("a", { approved: true })).toBe(
+      "approvalDecision",
+    );
+    expect(actions.queueCancel("q")).toBe("queueCancel");
+
+    agent = false;
+    expect(personWrites(actions)).not.toContain(null);
+  });
+});
 
 describe("chatMessageEditingForInlineEdit", () => {
   it("allows resubmitting unchanged non-empty content", () => {

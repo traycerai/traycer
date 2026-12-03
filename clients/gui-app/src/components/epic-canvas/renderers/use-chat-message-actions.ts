@@ -255,6 +255,11 @@ export interface ChatMessageActionsInput {
   /** The revert question's "Also revert artifacts" choice. */
   readonly revertOnEditRevertArtifacts: boolean;
   /**
+   * Whether a person may write to this chat at all: false for an agent's.
+   * An edit open when it turns false closes, with its revert question.
+   */
+  readonly messageInput: boolean;
+  /**
    * Items currently parked in the message queue. They survive a history edit
    * untouched and send after the replacement turn; the revert-on-edit dialog
    * surfaces the count so that isn't a surprise.
@@ -443,6 +448,8 @@ export function useChatMessageActions(
     setForkTarget,
     worktreeBinding,
     getDraftBlobBridgeSupported,
+    messageInput,
+    revertOnEditOpen,
   } = input;
 
   /**
@@ -472,6 +479,16 @@ export function useChatMessageActions(
 
   /** See `LiveInlineEdit`: the authority for what a send would carry. */
   const liveInlineEditRef = useRef<LiveInlineEdit | null>(null);
+  // An agent's chat takes no person's edit: one open when the chat was
+  // labelled closes, and so does its revert question. Neither could send.
+  const agentClosesOpenEdit =
+    !messageInput && (activeInlineEdit !== null || revertOnEditOpen);
+  useEffect(() => {
+    if (!agentClosesOpenEdit) return;
+    liveInlineEditRef.current = null;
+    dispatchUi({ type: "clearInlineEdit" });
+    dispatchUi({ type: "setRevertOnEditOpen", open: false });
+  }, [agentClosesOpenEdit, dispatchUi]);
   /**
    * The last COMMITTED edit, and its ONLY job is to re-seed the live record.
    *

@@ -1,4 +1,5 @@
 import { toast } from "sonner";
+import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatPendingInterviewState,
@@ -343,6 +344,40 @@ export function normalizeInlineEditForSession(
     ...inlineEdit,
     pendingClientActionId: null,
     pendingMessageId: null,
+  };
+}
+
+/**
+ * `actions` with every write a person makes to the chat's conversation (a
+ * send, an edit or deletion of messages, a queued edit or steer) refused
+ * while `refused()` holds, read at the moment of each dispatch: what an agent's
+ * chat takes from no person. One place, so no armed dialog or button can get
+ * past it; each answers `null`, as any action the store refuses.
+ */
+export function refusingPersonWrites(
+  actions: ChatActions,
+  refused: () => boolean,
+): ChatActions {
+  return {
+    ...actions,
+    sendMessage: (input) => (refused() ? null : actions.sendMessage(input)),
+    editUserMessage: (input) =>
+      refused() ? null : actions.editUserMessage(input),
+    deleteMessageSuffix: (fromMessageId) =>
+      refused() ? null : actions.deleteMessageSuffix(fromMessageId),
+    queueEdit: (queueItemId, content) =>
+      refused() ? null : actions.queueEdit(queueItemId, content),
+    submitQueueEdit: (input) =>
+      refused() ? null : actions.submitQueueEdit(input),
+    queueSteerNow: (queueItemId, newSettings, restartConfirmed, origin) =>
+      refused()
+        ? null
+        : actions.queueSteerNow(
+            queueItemId,
+            newSettings,
+            restartConfirmed,
+            origin,
+          ),
   };
 }
 
