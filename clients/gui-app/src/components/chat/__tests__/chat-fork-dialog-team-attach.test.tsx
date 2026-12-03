@@ -804,7 +804,7 @@ describe("ChatForkDialog continuing a personal task on a team host", () => {
   });
 
   afterEach(() => {
-    publishEnvironmentArmScope(null);
+    publishEnvironmentArmScope(null, false);
     resetNegotiatedManifests();
     resetHostConnectionRegistryForTest();
     useWorktreeIntentStagingStore.getState().resetForTests();
@@ -1121,14 +1121,17 @@ describe("ChatForkDialog continuing a personal task on a team host", () => {
 
   it("reopens the team environment's chat arm the pool ended before the attachment", async () => {
     const pool = new PoolArmClient();
-    publishEnvironmentArmScope({
-      poolHostId: "pool-host-id",
-      client: pool,
-      viewerId: "viewer-1",
-      environmentIds: [TEAM_ENVIRONMENT_ID],
-      environmentIdByTeamId: new Map([[TEAM_ID, TEAM_ENVIRONMENT_ID]]),
-      supported: new Set(["environment.chats.subscribe"]),
-    });
+    publishEnvironmentArmScope(
+      {
+        poolHostId: "pool-host-id",
+        client: pool,
+        viewerId: "viewer-1",
+        environmentIds: [TEAM_ENVIRONMENT_ID],
+        environmentIdByTeamId: new Map([[TEAM_ID, TEAM_ENVIRONMENT_ID]]),
+        supported: new Set(["environment.chats.subscribe"]),
+      },
+      false,
+    );
     const arm = renderHook(() => useEnvironmentArmChats("epic-test"));
     expect(pool.armSessions).toHaveLength(1);
     // The task is not attached to the team yet: the pool ends its arm.
@@ -1165,14 +1168,17 @@ describe("ChatForkDialog continuing a personal task on a team host", () => {
 
   it("reopens the team environment's chat arm when the pool's refusal arrives after the attachment answered", async () => {
     const pool = new PoolArmClient();
-    publishEnvironmentArmScope({
-      poolHostId: "pool-host-id",
-      client: pool,
-      viewerId: "viewer-1",
-      environmentIds: [TEAM_ENVIRONMENT_ID],
-      environmentIdByTeamId: new Map([[TEAM_ID, TEAM_ENVIRONMENT_ID]]),
-      supported: new Set(["environment.chats.subscribe"]),
-    });
+    publishEnvironmentArmScope(
+      {
+        poolHostId: "pool-host-id",
+        client: pool,
+        viewerId: "viewer-1",
+        environmentIds: [TEAM_ENVIRONMENT_ID],
+        environmentIdByTeamId: new Map([[TEAM_ID, TEAM_ENVIRONMENT_ID]]),
+        supported: new Set(["environment.chats.subscribe"]),
+      },
+      false,
+    );
     const arm = renderHook(() => useEnvironmentArmChats("epic-test"));
     expect(pool.armSessions).toHaveLength(1);
 

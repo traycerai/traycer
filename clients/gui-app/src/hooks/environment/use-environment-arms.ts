@@ -56,15 +56,14 @@ const scopeListeners = new Set<() => void>();
 
 export function publishEnvironmentArmScope(
   scope: EnvironmentArmScope | null,
-  chatsPending?: boolean,
+  chatsPending: boolean,
 ): void {
-  const pending = chatsPending === true;
   if (
     publishedArmState.scope === scope &&
-    publishedArmState.chatsPending === pending
+    publishedArmState.chatsPending === chatsPending
   )
     return;
-  publishedArmState = { scope, chatsPending: pending };
+  publishedArmState = { scope, chatsPending };
   for (const listener of [...scopeListeners]) listener();
 }
 

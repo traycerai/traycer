@@ -110,6 +110,6 @@ function PoolEnvironmentArmScope(): null {
   useEffect(() => {
     publishEnvironmentArmScope(scope, chatsPending);
   }, [scope, chatsPending]);
-  useEffect(() => () => publishEnvironmentArmScope(null), []);
+  useEffect(() => () => publishEnvironmentArmScope(null, false), []);
   return null;
 }
