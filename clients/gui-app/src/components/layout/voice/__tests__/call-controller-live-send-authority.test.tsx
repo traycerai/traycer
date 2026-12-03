@@ -41,7 +41,7 @@ import { appLogger } from "@/lib/logger";
 import { callFailureLine } from "@/lib/voice/call";
 import { OUTPUT_HANGOVER_WITHOUT_LEVEL_MS } from "@/lib/voice/scheduler";
 import type { VoiceEngineEvents } from "@/lib/voice/engine";
-import { botMutationKeys } from "@/lib/query-keys";
+import { botMutationKeys, voiceMutationKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import {
@@ -384,6 +384,10 @@ let queryClient: QueryClient;
 // waiting on storage.
 let heldGates: Deferred<void>[] = [];
 let pendingSignOuts: Promise<boolean>[] = [];
+// Mutation-cache observations the teardown registered. Each removes itself
+// once it resolves; one left by a teardown that did not finish is removed
+// before the next test starts.
+const teardownObservations = new Set<() => void>();
 
 function engine(): FakeEngine {
   const found = fake.engines.at(-1);
@@ -445,6 +449,8 @@ function holdCallSends(): Deferred<void> {
 }
 
 beforeEach(async () => {
+  for (const unsubscribe of teardownObservations) unsubscribe();
+  teardownObservations.clear();
   vi.useFakeTimers();
   fake.engines.length = 0;
   fake.dispatched.length = 0;
@@ -552,6 +558,35 @@ function mutationsSettled(): Promise<void> {
   });
 }
 
+/**
+ * Resolves once a mutation under `key` that was not in the cache when this was
+ * called has settled, answered or refused. Called before the action that
+ * starts the mutation, so it observes that action's mutation and never an
+ * earlier one.
+ */
+function nextMutationSettled(key: readonly unknown[]): Promise<void> {
+  const cache = queryClient.getMutationCache();
+  const before = new Set(cache.getAll());
+  const settled = (): boolean =>
+    cache
+      .findAll({ mutationKey: key, exact: true })
+      .some(
+        (mutation) =>
+          !before.has(mutation) &&
+          (mutation.state.status === "success" ||
+            mutation.state.status === "error"),
+      );
+  return new Promise<void>((resolve) => {
+    const unsubscribe = cache.subscribe(() => {
+      if (!settled()) return;
+      unsubscribe();
+      teardownObservations.delete(unsubscribe);
+      resolve();
+    });
+    teardownObservations.add(unsubscribe);
+  });
+}
+
 afterEach(async () => {
   // Before any disposal: release every hold, then wait for what they held.
   fake.hold.current = null;
@@ -562,25 +597,20 @@ afterEach(async () => {
   });
   expect(queryClient.isMutating()).toBe(0);
   // The unmount ends a call still live: the shell's live flag goes off, then
-  // the vendor's close and the end route. Both reach their doubles, and their
-  // mutations settle, before auth is disposed and the doubles are restored.
-  const callLive = useVoiceSessionStore.getState().phase === "live";
-  const shellOff = deferred<void>();
-  const endAsked = deferred<void>();
-  if (callLive) {
-    fake.shellLive.mockImplementation((live) => {
-      if (!live) shellOff.resolve();
-      return Promise.resolve();
-    });
-    vi.spyOn(host, "endVoiceSession").mockImplementation(() => {
-      endAsked.resolve();
-      return Promise.resolve({ kind: "ok", closedAt: 1 });
-    });
-  }
+  // the vendor's close and the end route. Both mutations settle, answered or
+  // refused (a suspended sign-in refuses the end before the host), before
+  // auth is disposed and the doubles are restored.
+  const unmountSettled =
+    useVoiceSessionStore.getState().phase === "live"
+      ? Promise.all([
+          nextMutationSettled(voiceMutationKeys.shellLive()),
+          nextMutationSettled(voiceMutationKeys.end()),
+        ])
+      : null;
   cleanup();
-  if (callLive) {
+  if (unmountSettled !== null) {
     await act(async () => {
-      await Promise.all([shellOff.promise, endAsked.promise]);
+      await unmountSettled;
       await mutationsSettled();
     });
   }
