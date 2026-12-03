@@ -28,7 +28,10 @@ import {
 } from "../service/registration-disabled";
 import { withServiceInstallReport } from "../service/registration-repair";
 import { isServiceTaskNotOwnedError } from "../service/platforms/windows-task-gate";
-import { releasedHostUpdateShutdown } from "../service/platforms/required-cooperative-stop";
+import {
+  releasedHostUpdateShutdown,
+  updateShutdownDeferred,
+} from "../service/platforms/required-cooperative-stop";
 import {
   createBytesOnlyInstallLifecycle,
   createServiceInstallLifecycle,
@@ -772,6 +775,13 @@ async function restartServiceOverStalledSupervisor(
             totalBytes: null,
             workUnits: null,
           });
+          if (
+            !opts.force &&
+            (await releasedHostUpdateShutdown(opts.runtime.environment)) !==
+              undefined
+          ) {
+            throw updateShutdownDeferred();
+          }
           await restartHostServiceWithAttempt(
             capability,
             contenderOptions,
@@ -1374,6 +1384,7 @@ async function commitInstall(
       : createBytesOnlyInstallLifecycle(
           controller,
           label,
+          opts.force,
           NO_INSTALL_PHASE_HOOKS,
         );
   opts.runtime.logger.debug("Host provisioning install lifecycle prepared", {
@@ -1500,6 +1511,12 @@ async function runServiceRegister(
       allowSelfInvocation: opts.allowSelfInvocation,
     },
   );
+  if (
+    !opts.force &&
+    (await releasedHostUpdateShutdown(opts.runtime.environment)) !== undefined
+  ) {
+    throw updateShutdownDeferred();
+  }
   await installHostServiceWithAttempt(
     capability,
     contenderOptions,
@@ -1675,6 +1692,12 @@ async function runStart(
       override: null,
       allowSelfInvocation: opts.allowSelfInvocation,
     });
+    if (
+      !opts.force &&
+      (await releasedHostUpdateShutdown(opts.runtime.environment)) !== undefined
+    ) {
+      throw updateShutdownDeferred();
+    }
     let rewriteError: unknown = null;
     let rewriteKeptDisabled = false;
     try {

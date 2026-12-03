@@ -25,6 +25,7 @@ import { hostPidMetadataPath } from "../../store/paths";
 import { probeHostHealth } from "../health-probe";
 import { tryCooperativeServiceStop } from "./posix-cooperative-stop";
 import {
+  releasedHostUpdateShutdown,
   requireCooperativeShutdown,
   updateShutdownDeferred,
 } from "./required-cooperative-stop";
@@ -446,6 +447,12 @@ async function takeoverDesktopRegistration(
             : `pid ${outcome.pid} outlived the shutdown grace`,
       },
     );
+  }
+  if (
+    claimHere &&
+    (await releasedHostUpdateShutdown(label.environment)) !== undefined
+  ) {
+    throw updateShutdownDeferred();
   }
   const agentTarget = `${guiTarget}/${desktopAgent.agentLabelId}`;
   // The wait (`bootoutAndWait`) is load-bearing here for the same reason it is in
@@ -1022,6 +1029,9 @@ async function standDownLiveCliLabelHost(
     cliProbe.ownership.kind !== "cli-or-other"
   ) {
     return { kind: "not-applicable" };
+  }
+  if ((await releasedHostUpdateShutdown(label.environment)) !== undefined) {
+    throw updateShutdownDeferred();
   }
   const { pid } = cliProbe;
   const logger = createCliLogger(label.environment);

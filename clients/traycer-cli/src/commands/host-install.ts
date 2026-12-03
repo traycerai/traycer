@@ -335,6 +335,7 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
               : createBytesOnlyInstallLifecycle(
                   createServiceController(),
                   serviceLabelFor(ctx.runtime.environment),
+                  args.force,
                   NO_INSTALL_PHASE_HOOKS,
                 );
         ctx.runtime.logger.debug("Host install command lifecycle created", {

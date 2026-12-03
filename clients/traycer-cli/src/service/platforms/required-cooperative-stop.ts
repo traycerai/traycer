@@ -9,7 +9,7 @@ import type { Environment } from "../../runner/environment";
 import { CLI_ERROR_CODES, cliError, type CliError } from "../../runner/errors";
 import { requestStrictCooperativeShutdown } from "./desktop-agent-shutdown";
 
-/** Keep a released host's busy decision in the swap path for apply and ensure. */
+/** Keep the shutdown decision with a running host below the compatibility floor. */
 export async function releasedHostUpdateShutdown(
   environment: Environment,
 ): Promise<UpdateShutdownOptions | undefined> {
