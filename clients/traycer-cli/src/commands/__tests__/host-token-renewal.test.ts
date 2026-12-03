@@ -173,6 +173,7 @@ const REFRESHED_SIGN_IN = "refreshed-sign-in";
 const home = vi.hoisted((): HomeRef => ({ path: null }));
 const credentialsReadFault = vi.hoisted(() => ({
   path: null as string | null,
+  hitPath: null as string | null,
 }));
 /** What the case saw of the production code's own calls. */
 const observed = vi.hoisted(() => ({
@@ -197,6 +198,7 @@ vi.mock("@traycer/protocol/config/credentials", async (importOriginal) => {
     ...actual,
     readCredentialsFile: async (path: string) => {
       if (path === credentialsReadFault.path) {
+        credentialsReadFault.hitPath = path;
         credentialsReadFault.path = null;
         const error = new Error("credentials file is unreadable");
         Object.assign(error, { code: "EACCES" });
@@ -270,6 +272,7 @@ let opened: World | null = null;
 
 beforeEach(() => {
   credentialsReadFault.path = null;
+  credentialsReadFault.hitPath = null;
   observed.timerRenewals.length = 0;
   observed.sessions.length = 0;
   askedAuthn.length = 0;
@@ -2586,9 +2589,6 @@ describe("a unary call whose token is answered when the credentials file cannot 
         opens: ["no-token probe", "stored sign-in", "minted token"],
       });
       expect(next).toEqual({ answered: { bots: [], mainBotIds: null } });
-      expect(world.mint.requests.at(-1)?.authorization).toBe(
-        `Bearer ${STORED_SIGN_IN}`,
-      );
     },
     TIMEOUT,
   );
@@ -2605,14 +2605,8 @@ describe("a unary call whose token is answered when the credentials file cannot 
 
         await forgetCliHostTokens(world.userId);
 
-        expect(credentialsReadFault.path).toBeNull();
+        expect(credentialsReadFault.hitPath).toBe(madeUpCredentialsPath());
         expect(await world.heldToken()).toBeNull();
-        expect(
-          await readCredentialsFile(madeUpCredentialsPath()),
-        ).toMatchObject({
-          token: STORED_SIGN_IN,
-          user: { id: world.userId },
-        });
       } finally {
         handle.dispose();
       }

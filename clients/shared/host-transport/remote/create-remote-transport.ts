@@ -311,10 +311,9 @@ export function createRemoteHostTransport<
       // fresh-mint recovery can answer after the last consumer has left.
       let sessionClosed = false;
       // The host token this session most recently obtained or was told of,
-      // assigned in event order: the one a mint returns, before its save is
-      // awaited, so the attach the pass was bought for opens with it whatever
-      // the save's outcome; and the one a store announce for this host
-      // carries. A value from an earlier era of the person's is none.
+      // assigned in event order: the one a mint returns, as it returns, and
+      // the one a store announce for this host carries. A save's outcome
+      // assigns nothing. A value from an earlier era of the person's is none.
       let latest: {
         readonly token: HostToken;
         readonly era: number;
@@ -334,16 +333,37 @@ export function createRemoteHostTransport<
         if (!sessionClosed) options.onState(stateHostId, kind);
       };
       // `null` when the person signed out or was replaced while authn answered.
+      // A host token it brings while the attach still asks is the session's
+      // the moment it returns, pushed then, and only then saved.
       const mintInEra = async (
         signInToken: string,
         era: number,
+        stillAsked: () => boolean,
       ): Promise<RelayPassMintOutcome | null> => {
         const outcome = await mintRelayPassWithHostTokenViaHttp(
           options.authnBaseUrl,
           options.hostId,
           signInToken,
         );
-        return options.hostTokens.era(options.userId) === era ? outcome : null;
+        if (options.hostTokens.era(options.userId) !== era) return null;
+        if (outcome.kind !== "ok" || !stillAsked()) return outcome;
+        const own = { token: outcome.hostToken, era };
+        latest = own;
+        created.notifyBearerRotated();
+        await options.hostTokens
+          .adopt(
+            options.userId,
+            options.hostId,
+            outcome.hostToken,
+            era,
+            stillAsked,
+          )
+          .catch(() => undefined);
+        // A save that settles with no announce for this host is pushed here,
+        // as an announce is: the push at the mint may have carried a sign-in
+        // the session no longer sends.
+        if (latest === own) created.notifyBearerRotated();
+        return outcome;
       };
       // authn refused the sign-in: refresh, unless the dial sequence this
       // attach belongs to has spent its one or the attach is past, and mint
@@ -364,7 +384,7 @@ export function createRemoteHostTransport<
         if (refreshed !== "rotated" && refreshed !== "adopted") return refused;
         if (!stillAsked()) return refused;
         const signIn = signInNow();
-        return signIn === null ? null : mintInEra(signIn, era);
+        return signIn === null ? null : mintInEra(signIn, era, stillAsked);
       };
       const grantProvider: SignInBudgetedGrantProvider = async (
         sequence,
@@ -397,7 +417,7 @@ export function createRemoteHostTransport<
             detail: "the attach was retired before the relay pass was minted",
             context: "",
           };
-        const first = await mintInEra(signInToken, era);
+        const first = await mintInEra(signInToken, era, stillAsked);
         const minted =
           first?.kind === "sign-in-rejected" && stillAsked()
             ? await mintAfterSignInRefresh(first, era, sequence, stillAsked)
@@ -413,26 +433,7 @@ export function createRemoteHostTransport<
           return minted.kind === "ok"
             ? { kind: "ok", grant: minted.grant }
             : minted.provision;
-        if (minted.kind === "ok") {
-          const own = { token: minted.hostToken, era };
-          latest = own;
-          // An open session takes it now, however long its save takes.
-          created.notifyBearerRotated();
-          await options.hostTokens
-            .adopt(
-              options.userId,
-              options.hostId,
-              minted.hostToken,
-              era,
-              stillAsked,
-            )
-            .catch(() => undefined);
-          // A save that settles with no announce for this host is pushed
-          // here, as an announce is: the push at the mint may have carried a
-          // sign-in the session no longer sends.
-          if (latest === own) created.notifyBearerRotated();
-          return { kind: "ok", grant: minted.grant };
-        }
+        if (minted.kind === "ok") return { kind: "ok", grant: minted.grant };
         if (minted.kind === "not-admitted" || minted.kind === "not-a-member")
           onState(options.hostId, minted.kind);
         else if (minted.kind === "unreachable")
