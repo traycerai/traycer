@@ -1,10 +1,17 @@
 import { describeLogError, log } from "../../app/logger";
 import type { BrowserViewCapturedImage } from "../browser-view-port";
-import { FRAME_FENCE_SCRIPT } from "../frame-fence";
 import type { BrowserViewDrawHolds } from "./browser-view-draw-holds";
 import type { BrowserViewEntry } from "./browser-view-entry";
 import type { BrowserViewGuestRest } from "./browser-view-guest-rest";
 import type { BrowserViewGuestThrottling } from "./browser-view-guest-throttling";
+
+/**
+ * Settles on the second animation frame after it starts: by then the document
+ * it runs in has committed a frame that includes every change made before the
+ * fence.
+ */
+const FRAME_FENCE_SCRIPT =
+  "new Promise(function(resolve){requestAnimationFrame(function(){requestAnimationFrame(function(){resolve(true);});});})";
 
 /**
  * How long one command may keep an unshown guest drawing. A frame that has
@@ -88,18 +95,8 @@ export class BrowserViewGuestDrawingHolds {
    * and it leaves a hidden guest hidden: a copy that never gets a frame keeps
    * nothing awake.
    * `null` when no frame came (the machine is asleep, or the guest is wedged).
-   * `around.beforeCopy` runs immediately before the copy, after every wait,
-   * with the guest still held drawing; a throw from it rejects the read and
-   * copies nothing. `around.afterCopy` runs once the copy is made, with the
-   * guest still held drawing; a throw from it rejects the read.
    */
-  readFrame(
-    entry: BrowserViewEntry,
-    around: {
-      readonly beforeCopy: () => Promise<void>;
-      readonly afterCopy: () => Promise<void>;
-    } | null,
-  ): Promise<BrowserViewCapturedImage | null> {
+  readFrame(entry: BrowserViewEntry): Promise<BrowserViewCapturedImage | null> {
     return this.drawWhile(entry, async (drawing) => {
       let timer: NodeJS.Timeout | undefined;
       const abandoned = new Promise<null>((resolve) => {
@@ -116,13 +113,9 @@ export class BrowserViewGuestDrawingHolds {
           false,
         );
         if (!drawing.isHeld()) return abandoned;
-        await around?.beforeCopy();
-        if (!drawing.isHeld()) return abandoned;
-        const image = await entry.webContents.capturePage(undefined, {
+        return entry.webContents.capturePage(undefined, {
           stayHidden: true,
         });
-        await around?.afterCopy();
-        return image;
       })();
       // A copy the abandon time outran may still reject; nobody is waiting.
       copy.catch(() => undefined);

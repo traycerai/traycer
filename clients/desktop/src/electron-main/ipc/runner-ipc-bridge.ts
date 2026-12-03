@@ -1311,13 +1311,11 @@ export class RunnerIpcBridge {
   /**
    * Answers a browser guest's own preload, so it is not a trusted sender: the
    * answer says only whether that guest's prompts have a relay. The preload
-   * runs in every frame of the page, and only its main frame's prompts are
-   * relayed, so a subframe is told no.
+   * runs in the main frame.
    */
   private answerGuestPromptChecks(): void {
     const listener = (event: IpcMainEvent): void => {
-      event.returnValue =
-        event.senderFrame?.parent === null && relaysPagePrompts(event.sender);
+      event.returnValue = relaysPagePrompts(event.sender);
     };
     ipcMain.on(GUEST_PROMPT_RELAYED_CHANNEL, listener);
     this.syncListeners.push({
