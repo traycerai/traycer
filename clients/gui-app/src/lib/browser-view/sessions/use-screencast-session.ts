@@ -215,6 +215,17 @@ interface ScreencastRenderState {
   readonly navigationsEnded: number;
 }
 
+const CONNECTING_PRESENTATION = {
+  captureMode: "jpeg",
+  hostSilent: false,
+  image: null,
+  lifecycle: "connecting",
+  heldPresentation: null,
+  details: null,
+  frameSize: null,
+  logicalViewport: null,
+} as const;
+
 /** A partial, or a function of the client-reset base state, per `patchStreamState`. */
 type ScreencastStatePatch =
   | Partial<ScreencastRenderState>
@@ -249,8 +260,15 @@ export interface ScreencastSessionOptions {
   ) => void;
   /** A new subscription or a fresh transport open. */
   readonly onStreamStarted: () => void;
-  /** The current viewer has no stream that can resume. */
-  readonly onStreamStopped: () => void;
+  /**
+   * The viewer has no stream that can resume. Only an application failure has
+   * a reason here. A true result requests a return to first-open presentation.
+   */
+  readonly onStreamStopped: (failure: string | null) => boolean | void;
+  /** When supplied, consumed by the first fresh displayed JPEG or video. */
+  readonly onFreshPixels?: (() => void) | undefined;
+  /** Guard a pending replacement at subscribe time. */
+  readonly deferRetryOpen?: ((owner: Document) => boolean) | undefined;
   /**
    * What `mod+t` means on the surface hosting this tile, or `null` where it
    * means nothing and the chord belongs to the remote page. See
@@ -403,6 +421,13 @@ export function useScreencastSession(
    * would tear down and re-register it at that rate.
    */
   const presentedImageRef = useRef<ScreencastImage | null>(null);
+  // A newer receipt can arrive while the committed JPEG is still decoding.
+  const freshJpegReceipts = useRef<WeakSet<ScreencastImage> | null>(null);
+  const freshPixelsCallbackRef = useRef(options.onFreshPixels);
+  useLayoutEffect(() => {
+    freshPixelsCallbackRef.current = options.onFreshPixels;
+    if (options.onFreshPixels === undefined) freshJpegReceipts.current = null;
+  }, [options.onFreshPixels]);
   const hostSilenceRef = useRef<HostSilenceWatch | null>(null);
   const videoRecovery = useRef<{
     readonly owner: VideoPlaneSession;
@@ -425,15 +450,8 @@ export function useScreencastSession(
   const [videoFrameSize, setVideoFrameSize] =
     useState<ScreencastFrameSize | null>(null);
   const [streamState, setStreamState] = useState<ScreencastRenderState>(() => ({
-    captureMode: "jpeg",
-    hostSilent: false,
+    ...CONNECTING_PRESENTATION,
     client,
-    image: null,
-    lifecycle: "connecting",
-    heldPresentation: null,
-    details: null,
-    frameSize: null,
-    logicalViewport: null,
     navState: EMPTY_SCREENCAST_NAV_STATE,
     navigationsEnded: 0,
   }));
@@ -540,6 +558,13 @@ export function useScreencastSession(
     [client],
   );
 
+  const notifyFreshPixels = useCallback(() => {
+    const notify = freshPixelsCallbackRef.current;
+    if (notify === undefined) return;
+    freshPixelsCallbackRef.current = undefined;
+    freshJpegReceipts.current = null;
+    notify();
+  }, []);
   const notePresented = useCallback(
     (image: ScreencastImage) => {
       if (
@@ -549,6 +574,12 @@ export function useScreencastSession(
       ) {
         return;
       }
+      if (
+        overlayButtonRef.current?.hidden === false &&
+        freshJpegReceipts.current?.delete(image) === true
+      ) {
+        notifyFreshPixels();
+      }
       hostSilenceRef.current?.noteJpegPresented(image);
       patchStreamState((base) =>
         base.heldPresentation?.jpegAtHold === image
@@ -556,7 +587,7 @@ export function useScreencastSession(
           : withLivePixels(base, "jpeg"),
       );
     },
-    [controller, patchStreamState],
+    [controller, patchStreamState, notifyFreshPixels],
   );
 
   // Input held for a stream that has not opened outlives a replaced
@@ -569,11 +600,21 @@ export function useScreencastSession(
   );
 
   const onStreamStarted = useEffectEvent(() => options.onStreamStarted());
-  const onStreamStopped = useEffectEvent(() => options.onStreamStopped());
+  const onStreamStopped = useEffectEvent((failure: string | null) =>
+    options.onStreamStopped(failure),
+  );
+  const shouldDeferRetryOpen = useEffectEvent((clientAvailable: boolean) => {
+    const guard = options.deferRetryOpen;
+    return (
+      guard !== undefined &&
+      (!clientAvailable || guard(tileRef.current?.ownerDocument ?? document))
+    );
+  });
   useEffect(() => {
+    if (visible && shouldDeferRetryOpen(client !== null)) return;
     if (client === null || !visible) {
       streamRef.current = null;
-      onStreamStopped();
+      onStreamStopped(null);
       return;
     }
     onStreamStarted();
@@ -692,6 +733,7 @@ export function useScreencastSession(
       continuity: StreamContinuity,
     ): void => {
       if (stream !== null && !isCurrent()) return;
+      if (status !== "open") freshJpegReceipts.current = null;
       if (status !== "open" && continuity !== "held") {
         videoPlane.resetAttachment();
         attemptedVideo = false;
@@ -701,7 +743,7 @@ export function useScreencastSession(
         controller.noteViewportEpoch(null);
         controller.setCaptureMode("jpeg");
         controller.noteStreamLost(status !== "closed");
-        if (status === "closed") onStreamStopped();
+        if (status === "closed") onStreamStopped(null);
       } else if (status === "open" && continuity !== "continued") {
         onStreamStarted();
         // Restate the measured geometry for THIS round - see `lastViewportRef`.
@@ -771,6 +813,12 @@ export function useScreencastSession(
         sequence: frame.sequence,
         run,
       };
+      if (freshPixelsCallbackRef.current !== undefined) {
+        if (freshJpegReceipts.current === null) {
+          freshJpegReceipts.current = new WeakSet<ScreencastImage>();
+        }
+        freshJpegReceipts.current.add(image);
+      }
       hostSilence.noteJpegReceived(image);
       patchStreamState({ image });
     };
@@ -821,6 +869,7 @@ export function useScreencastSession(
       // sequence resets so the ended plane's stale one cannot linger.
       if (PRESENTED_SEQUENCE_RESET_KINDS.has(frame.kind)) {
         controller.retirePresentedFrame();
+        freshJpegReceipts.current = null;
       }
       if (frame.kind === "frame") {
         onJpegFrame(frame, binaryPayload);
@@ -869,10 +918,15 @@ export function useScreencastSession(
         }
       }
       videoPlane.handleServerFrame(frame);
-      handleScreencastFrame(frame, patchStreamState, hostSilence.stop);
-      if (frame.kind === "failed" || frame.kind === "complete") {
-        onStreamStopped();
-      }
+      handleScreencastFrame(frame, patchStreamState, (failure) => {
+        hostSilence.stop();
+        if (onStreamStopped(failure) === true) {
+          videoModeAwaitingCommitRef.current = false;
+          controller.clearLocalArm(false);
+          setAgentCursorState(null);
+          patchStreamState(CONNECTING_PRESENTATION);
+        }
+      });
       if (frame.kind === "navState") {
         controller.noteNavState(frame.url, frame.loading);
         patchStreamState((base) => ({
@@ -948,6 +1002,7 @@ export function useScreencastSession(
       hostSilence.stop();
       if (hostSilenceRef.current === hostSilence) hostSilenceRef.current = null;
       if (streamRef.current === opened) streamRef.current = null;
+      freshJpegReceipts.current = null;
       controller.retirePresentedFrame();
       controller.noteViewportEpoch(null);
       controller.setCaptureMode("jpeg");
@@ -1018,6 +1073,13 @@ export function useScreencastSession(
     requestCloseTabRef.current = options.onRequestCloseTab;
     const watchdog = hostSilenceRef.current;
     if (videoView.active) {
+      if (
+        freshPixelsCallbackRef.current !== undefined &&
+        canPresentPixels(planeView.lifecycle) &&
+        overlayButtonRef.current?.hidden === false
+      ) {
+        notifyFreshPixels();
+      }
       videoModeAwaitingCommitRef.current = false;
       if (watchdog?.isSilent() === true) {
         queueMicrotask(watchdog.presentationCommitted);
@@ -1413,15 +1475,9 @@ function resetScreencastStateForClient(
 ): ScreencastRenderState {
   if (current.client === client) return current;
   return {
-    captureMode: "jpeg",
-    hostSilent: false,
+    ...CONNECTING_PRESENTATION,
     client,
-    image: null,
-    lifecycle: "connecting",
-    heldPresentation: null,
     details: clientlessDetails(client === null),
-    frameSize: null,
-    logicalViewport: null,
     navState: EMPTY_SCREENCAST_NAV_STATE,
     navigationsEnded: 0,
   };
@@ -1490,7 +1546,7 @@ function withLivePixels(
 function handleScreencastFrame(
   frame: BrowserScreencastServerFrame,
   patch: (patch: ScreencastStatePatch) => void,
-  stopHostSilence: () => void,
+  onEnd: (failure: string | null) => void,
 ): void {
   if (frame.kind === "started" || frame.kind === "resized") {
     patch({
@@ -1502,23 +1558,23 @@ function handleScreencastFrame(
     return;
   }
   if (frame.kind === "failed") {
-    stopHostSilence();
     patch({
       lifecycle: "failed",
       hostSilent: false,
       details: frame.reason,
       heldPresentation: null,
     });
+    onEnd(frame.reason);
     return;
   }
   if (frame.kind === "complete") {
-    stopHostSilence();
     patch({
       lifecycle: "complete",
       hostSilent: false,
       details: "Screencast ended.",
       heldPresentation: null,
     });
+    onEnd(null);
   }
 }
 

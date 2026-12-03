@@ -2573,6 +2573,406 @@ describe("BrowserPeekTile", () => {
   });
 });
 
+describe("BrowserPeekTile capture recovery", () => {
+  const scope = { kind: "epic", epicId: "epic-1" } as const;
+  const nativeFailure = "Couldn't open the tab. Try again.";
+  let client: FakeStreamClient;
+
+  function tile(visible: boolean, runtimeRevision: number): ReactElement {
+    return (
+      <BrowserPeekTile
+        scope={scope}
+        visible={visible}
+        onConvertToPip={null}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={{ ...PEEK_NODE, runtimeRevision }}
+        completeMeans="ended"
+      />
+    );
+  }
+
+  function failCapture(reason: string): void {
+    act(() => {
+      liveStream().emit(
+        { kind: "failed", hasBinaryPayload: false, reason },
+        null,
+      );
+    });
+  }
+
+  function advance(ms: number): void {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  }
+
+  function emitJpeg(sequence: number): void {
+    liveStream().emit(
+      {
+        kind: "frame",
+        hasBinaryPayload: true,
+        sequence,
+        metadata: {
+          offsetTop: 0,
+          pageScaleFactor: 1,
+          deviceWidth: 800,
+          deviceHeight: 600,
+          scrollOffsetX: 0,
+          scrollOffsetY: 0,
+          timestamp: 1,
+        },
+      },
+      new Uint8Array([sequence]),
+    );
+  }
+
+  function receiveJpeg(): void {
+    act(() => {
+      liveStream().emit(
+        {
+          kind: "started",
+          hasBinaryPayload: false,
+          frameWidth: 800,
+          frameHeight: 600,
+          deviceScaleFactor: 1,
+        },
+        null,
+      );
+      emitJpeg(7);
+    });
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    client = new FakeStreamClient(true);
+    hookState.streamClient = client;
+    hookState.streamClientFactory = null;
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it("replaces a failed subscription after 2 seconds on the same runtime revision", () => {
+    renderPeekTile(tile(true, 1));
+    const failed = liveStream();
+    failCapture(nativeFailure);
+
+    act(() => {
+      failed.emitContinuityStatus("reconnecting", "held");
+      failed.emitContinuityStatus("open", "continued");
+    });
+    advance(1_999);
+    expect(client.subscribes).toHaveLength(1);
+    advance(1);
+    expect(client.subscribes).toHaveLength(2);
+    expect(failed.closed).toBe(true);
+    expect(screen.getByTestId("screencast-connecting")).toBeTruthy();
+    receiveJpeg();
+    fireEvent.load(screen.getByAltText("Browser screencast"));
+    expect(screen.getByText("Live")).toBeTruthy();
+  });
+
+  it("shows the first-open presentation during the retry delay", () => {
+    renderPeekTile(tile(true, 1));
+    receiveJpeg();
+    fireEvent.load(screen.getByAltText("Browser screencast"));
+    failCapture(nativeFailure);
+
+    expect(screen.getByTestId("screencast-connecting")).toBeTruthy();
+    expect(screen.queryByAltText("Browser screencast")).toBeNull();
+    expect(screen.queryByText(nativeFailure)).toBeNull();
+  });
+
+  it("doubles the delay across failed replacements and caps it at 30 seconds", () => {
+    renderPeekTile(tile(true, 1));
+    const delays = [2_000, 4_000, 8_000, 16_000, 30_000, 30_000];
+    for (const [attempt, delay] of delays.entries()) {
+      failCapture(
+        attempt === 0
+          ? "Screencast CDP session did not open in time"
+          : "Screencast CDP command timed out",
+      );
+      advance(delay - 1);
+      expect(client.subscribes).toHaveLength(attempt + 1);
+      advance(1);
+      expect(client.subscribes).toHaveLength(attempt + 2);
+    }
+  });
+
+  it.each(["unshown JPEG", "displayed JPEG", "replayed JPEG"] as const)(
+    "uses the expected delay after a replacement with %s",
+    (outcome) => {
+      renderPeekTile(tile(true, 1));
+      failCapture(nativeFailure);
+      advance(2_000);
+      expect(client.subscribes).toHaveLength(2);
+
+      receiveJpeg();
+      if (outcome === "replayed JPEG") {
+        const stream = liveStream();
+        act(() => {
+          stream.emitContinuityStatus("reconnecting", "held");
+          stream.emitContinuityStatus("open", "continued");
+        });
+      }
+      if (outcome !== "unshown JPEG") {
+        fireEvent.load(screen.getByAltText("Browser screencast"));
+      }
+
+      failCapture(nativeFailure);
+      const delay = outcome === "displayed JPEG" ? 2_000 : 4_000;
+      advance(delay - 1);
+      expect(client.subscribes).toHaveLength(2);
+      advance(1);
+      expect(client.subscribes).toHaveLength(3);
+    },
+  );
+
+  it("resets the delay when the committed JPEG loads after the next frame arrives", () => {
+    renderPeekTile(tile(true, 1));
+    failCapture(nativeFailure);
+    advance(2_000);
+    expect(client.subscribes).toHaveLength(2);
+    receiveJpeg();
+    const image = screen.getByAltText("Browser screencast");
+
+    act(() => {
+      emitJpeg(8);
+      expect(image.getAttribute("src")).toBe("data:image/jpeg;base64,Bw==");
+      fireEvent.load(image);
+    });
+    expect(image.getAttribute("src")).toBe("data:image/jpeg;base64,CA==");
+    expect(screen.getByText("Live")).toBeTruthy();
+
+    failCapture(nativeFailure);
+    advance(1_999);
+    expect(client.subscribes).toHaveLength(2);
+    advance(1);
+    expect(client.subscribes).toHaveLength(3);
+  });
+
+  it("replaces immediately when the runtime revision changes and restarts the backoff", () => {
+    const rendered = renderPeekTile(tile(true, 1));
+    failCapture(nativeFailure);
+    advance(2_000);
+    expect(client.subscribes).toHaveLength(2);
+
+    failCapture(nativeFailure);
+    advance(1_000);
+    rendered.rerender(tile(true, 2));
+    expect(client.subscribes).toHaveLength(3);
+    failCapture(nativeFailure);
+    advance(1_999);
+    expect(client.subscribes).toHaveLength(3);
+    advance(1);
+    expect(client.subscribes).toHaveLength(4);
+    advance(4_000);
+    expect(client.subscribes).toHaveLength(4);
+  });
+
+  it("tracks presentation receipts only until a replacement displays fresh pixels", () => {
+    renderPeekTile(tile(true, 1));
+    const trackReceipt = vi.spyOn(WeakSet.prototype, "add");
+    const jpegReceipts = (): number =>
+      trackReceipt.mock.calls.filter(
+        ([value]) =>
+          typeof value === "object" &&
+          "src" in value &&
+          typeof value.src === "string" &&
+          value.src.startsWith("data:image/jpeg;"),
+      ).length;
+    try {
+      receiveJpeg();
+      fireEvent.load(screen.getByAltText("Browser screencast"));
+      expect(jpegReceipts()).toBe(0);
+      failCapture(nativeFailure);
+      advance(2_000);
+      const replacement = liveStream();
+      receiveJpeg();
+      expect(jpegReceipts()).toBe(1);
+      fireEvent.load(screen.getByAltText("Browser screencast"));
+      act(() => emitJpeg(8));
+      fireEvent.load(screen.getByAltText("Browser screencast"));
+      expect(jpegReceipts()).toBe(1);
+      expect(liveStream()).toBe(replacement);
+    } finally {
+      trackReceipt.mockRestore();
+    }
+  });
+
+  it.each([true, false])(
+    "parks recovery in a hidden document (visibility event before deadline: %s)",
+    (notified) => {
+      const visibility = vi.spyOn(document, "visibilityState", "get");
+      try {
+        renderPeekTile(tile(true, 1));
+        const original = liveStream();
+        failCapture(nativeFailure);
+        advance(1_000);
+        visibility.mockReturnValue("hidden");
+        if (notified) {
+          fireEvent(document, new Event("visibilitychange"));
+        }
+        advance(30_000);
+        expect(original.closed).toBe(true);
+        expect(client.subscribes).toHaveLength(1);
+
+        visibility.mockReturnValue("visible");
+        fireEvent(document, new Event("visibilitychange"));
+        advance(1_999);
+        expect(client.subscribes).toHaveLength(1);
+        advance(1);
+        expect(client.subscribes).toHaveLength(2);
+
+        visibility.mockReturnValue("hidden");
+        fireEvent(document, new Event("visibilitychange"));
+        advance(30_000);
+        expect(liveStream().closed).toBe(false);
+        expect(client.subscribes).toHaveLength(2);
+      } finally {
+        visibility.mockRestore();
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "rechecks the document before opening after the deadline (pane also hides: %s)",
+    (hidePane) => {
+      const visibility = vi.spyOn(document, "visibilityState", "get");
+      try {
+        const rendered = renderPeekTile(tile(true, 1));
+        failCapture(nativeFailure);
+        act(() => {
+          vi.advanceTimersByTime(2_000);
+          visibility.mockReturnValue("hidden");
+          if (hidePane) rendered.rerender(tile(false, 1));
+        });
+        expect(client.subscribes).toHaveLength(1);
+        if (hidePane) {
+          rendered.rerender(tile(true, 1));
+          expect(client.subscribes).toHaveLength(1);
+        }
+
+        visibility.mockReturnValue("visible");
+        fireEvent(document, new Event("visibilitychange"));
+        advance(2_000);
+        expect(client.subscribes).toHaveLength(2);
+      } finally {
+        visibility.mockRestore();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "retains the document guard while the retry has no client (pane resumes: %s)",
+    (resuming) => {
+      const visibility = vi.spyOn(document, "visibilityState", "get");
+      try {
+        const rendered = renderPeekTile(tile(true, 1));
+        const original = liveStream();
+        failCapture(nativeFailure);
+        if (resuming) rendered.rerender(tile(false, 1));
+
+        hookState.streamClient = null;
+        rendered.rerender(tile(true, 1));
+        if (!resuming) advance(2_000);
+        expect(original.closed).toBe(true);
+        expect(client.subscribes).toHaveLength(1);
+
+        visibility.mockReturnValue("hidden");
+        fireEvent(document, new Event("visibilitychange"));
+        hookState.streamClient = client;
+        rendered.rerender(tile(true, 1));
+        advance(30_000);
+        expect(client.subscribes).toHaveLength(1);
+
+        visibility.mockReturnValue("visible");
+        fireEvent(document, new Event("visibilitychange"));
+        advance(1_999);
+        expect(client.subscribes).toHaveLength(1);
+        advance(1);
+        expect(client.subscribes).toHaveLength(2);
+        advance(30_000);
+        expect(client.subscribes).toHaveLength(2);
+      } finally {
+        visibility.mockRestore();
+      }
+    },
+  );
+
+  it("keeps the focused address input and unsent draft through capture recovery", () => {
+    renderPeekTile(tile(true, 1));
+    const original = liveStream();
+    const address = screen.getByRole("textbox", { name: "Browser address" });
+    act(() => address.focus());
+    fireEvent.change(address, { target: { value: "https://unsent.example" } });
+
+    failCapture(nativeFailure);
+    expect(original.closed).toBe(true);
+    expect(client.subscribes).toHaveLength(1);
+    expect(screen.getByRole("textbox", { name: "Browser address" })).toBe(
+      address,
+    );
+    expect(document.activeElement).toBe(address);
+    expect(address).toHaveProperty("value", "https://unsent.example");
+
+    advance(2_000);
+    expect(client.subscribes).toHaveLength(2);
+    expect(screen.getByRole("textbox", { name: "Browser address" })).toBe(
+      address,
+    );
+    expect(document.activeElement).toBe(address);
+    expect(address).toHaveProperty("value", "https://unsent.example");
+  });
+
+  it("cancels the retry while hidden and subscribes immediately when shown", () => {
+    const rendered = renderPeekTile(tile(true, 1));
+    failCapture(nativeFailure);
+    advance(1_000);
+    rendered.rerender(tile(false, 1));
+    advance(30_000);
+    expect(client.subscribes).toHaveLength(1);
+    rendered.rerender(tile(true, 1));
+    expect(client.subscribes).toHaveLength(2);
+    advance(30_000);
+    expect(client.subscribes).toHaveLength(2);
+  });
+
+  it("cancels the retry when the closed tab's viewer unmounts", () => {
+    const rendered = renderPeekTile(tile(true, 1));
+    failCapture(nativeFailure);
+    rendered.unmount();
+    advance(30_000);
+    expect(client.subscribes).toHaveLength(1);
+  });
+
+  it.each([
+    "refused viewer",
+    "lost session",
+    "ambiguous capture failure",
+  ] as const)("keeps %s terminal", (end) => {
+    renderPeekTile(tile(true, 1));
+    if (end === "refused viewer") {
+      act(() => liveStream().emitFatal("Viewer refused."));
+    } else if (end === "lost session") {
+      act(() =>
+        liveStream().emit({ kind: "complete", hasBinaryPayload: false }, null),
+      );
+    } else {
+      failCapture("Screencast CDP command timed out: session closed");
+    }
+
+    advance(30_000);
+    expect(client.subscribes).toHaveLength(1);
+    expect(
+      screen.getByText(end === "lost session" ? "Ended" : "Disconnected"),
+    ).toBeTruthy();
+  });
+});
+
 /**
  * The viewer-side half of the RTT probe: the tile answers every
  * `rttProbe` the host sends with exactly one `rttProbeAck` carrying the same

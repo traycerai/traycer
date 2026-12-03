@@ -533,6 +533,47 @@ describe("BrowserPeekTile video plane", () => {
     expect(screen.getByText("Live")).toBeTruthy();
   });
 
+  it.each([false, true])(
+    "resets the capture retry delay only after video is displayed (%s)",
+    async (displayed) => {
+      vi.useFakeTimers();
+      renderTile();
+      const failCapture = (): void => {
+        act(() => {
+          liveStream().emit(
+            {
+              kind: "failed",
+              hasBinaryPayload: false,
+              reason: "Couldn't open the tab. Try again.",
+            },
+            null,
+          );
+        });
+      };
+      const advance = (ms: number): void => {
+        act(() => {
+          vi.advanceTimersByTime(ms);
+        });
+      };
+
+      const initial = liveStream();
+      failCapture();
+      advance(2_000);
+      const replacement = liveStream();
+      expect(replacement).not.toBe(initial);
+      await offer(1, "video");
+      const video = attachTrack(0);
+      if (displayed) decodeFrame(video);
+
+      failCapture();
+      const delay = displayed ? 2_000 : 4_000;
+      advance(delay - 1);
+      expect(liveStream()).toBe(replacement);
+      advance(1);
+      expect(liveStream()).not.toBe(replacement);
+    },
+  );
+
   it("uses loadeddata as first decoded-frame evidence when presentation callbacks are paused", async () => {
     renderTile();
     const stream = liveStream();

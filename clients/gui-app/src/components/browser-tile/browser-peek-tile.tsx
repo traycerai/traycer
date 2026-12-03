@@ -1,7 +1,21 @@
 import { useBrowserViewport } from "./use-browser-viewport";
 import { BrowserViewportToolbar } from "./browser-viewport-toolbar";
 import { BrowserViewportFrame } from "./browser-viewport-frame";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
+import {
+  isDocumentVisible,
+  subscribeDocumentVisibility,
+} from "@/lib/dom/document-visibility";
+import { backoffFor } from "@traycer/protocol/host-transport/backoff";
 import { AlertTriangle, Monitor, Pause, Radio, WifiOff } from "lucide-react";
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
 import { BROWSER_DIALOG_MESSAGE_MAX_CHARS } from "@traycer/protocol/host/browser/contracts";
@@ -134,51 +148,208 @@ interface BrowserPeekTileProps {
   readonly completeMeans: BrowserPeekCompleteMeaning;
 }
 
-/**
- * A wake can change the revision while the host is still serving this viewer.
- * Remount only after both a revision change and the end of the stream, in
- * either order, so a replacement starts with fresh tile state.
- */
+// The application stream reports only a reason string. These reasons are
+// emitted by native open failures and the CDP capture pump's deadlines.
+const RETRYABLE_CAPTURE_FAILURES = new Set([
+  "Couldn't open the tab. Try again.",
+  "Screencast CDP session did not open in time",
+  "Screencast CDP command timed out",
+]);
+
+interface BrowserPeekViewerState {
+  readonly generation: number;
+  readonly openedAtRevision: number;
+  readonly observedRevision: number;
+  readonly end: "stopped" | "waiting" | "retrying" | "resuming" | null;
+  readonly attempt: number;
+}
+
+function reconcileViewer(
+  viewer: BrowserPeekViewerState,
+  revision: number,
+  visible: boolean,
+): BrowserPeekViewerState {
+  // The runtime can change before or after the stream ends.
+  if (viewer.end !== null && viewer.openedAtRevision !== revision) {
+    return {
+      generation: viewer.generation + 1,
+      openedAtRevision: revision,
+      observedRevision: revision,
+      end: viewer.end === "stopped" ? null : "resuming",
+      attempt: 0,
+    };
+  }
+  const current =
+    viewer.observedRevision === revision
+      ? viewer
+      : { ...viewer, observedRevision: revision, attempt: 0 };
+  if (!visible && (current.end === "waiting" || current.end === "retrying")) {
+    return { ...current, end: "resuming" };
+  }
+  return current;
+}
+
 export function BrowserPeekTile(props: BrowserPeekTileProps) {
   const { runtimeRevision } = props.node;
-  const [viewer, setViewer] = useState({
+  const { visible } = props;
+  const [viewer, setViewer] = useState<BrowserPeekViewerState>({
     generation: 0,
-    revision: runtimeRevision,
-    stopped: false,
+    openedAtRevision: runtimeRevision,
+    observedRevision: runtimeRevision,
+    end: null,
+    attempt: 0,
   });
-  if (viewer.stopped && viewer.revision !== runtimeRevision) {
-    setViewer({
-      generation: viewer.generation + 1,
-      revision: runtimeRevision,
-      stopped: false,
-    });
-  }
+
+  const currentViewer = reconcileViewer(viewer, runtimeRevision, visible);
+  if (currentViewer !== viewer) setViewer(currentViewer);
+
+  const { generation, attempt } = viewer;
+  const waitingToRetry = viewer.end === "waiting";
+  const streamVisible = visible && !waitingToRetry;
+  const retryDelay = waitingToRetry ? backoffFor(attempt, 2_000, 30_000) : null;
+
+  const onRetry = (): void => {
+    setViewer((current) =>
+      current.generation === generation && current.end === "waiting"
+        ? { ...current, end: "retrying" }
+        : current,
+    );
+  };
+  const deferRetryOpen = (owner: Document): boolean => {
+    if (retryDocumentVisible(owner)) return false;
+    setViewer((current) =>
+      current.generation === generation
+        ? { ...current, end: "waiting" }
+        : current,
+    );
+    return true;
+  };
   const onStreamStarted = (): void => {
-    // Subscribing again to a replacement client can report the same revision.
     setViewer((current) =>
-      !current.stopped && current.revision === runtimeRevision
+      current.generation !== generation ||
+      (current.end === null && current.openedAtRevision === runtimeRevision)
         ? current
-        : { ...current, revision: runtimeRevision, stopped: false },
+        : {
+            ...current,
+            openedAtRevision: runtimeRevision,
+            end: null,
+            attempt: current.attempt + (current.end === "retrying" ? 1 : 0),
+          },
     );
   };
-  const onStreamStopped = (): void => {
+  const onStreamStopped = (failure: string | null): boolean => {
+    const retry =
+      visible && failure !== null && RETRYABLE_CAPTURE_FAILURES.has(failure);
+    setViewer((current) => {
+      if (
+        current.generation !== generation ||
+        current.end === "waiting" ||
+        (!visible && current.end === "resuming")
+      ) {
+        return current;
+      }
+      if (retry) return { ...current, end: "waiting" };
+      return current.end === "stopped"
+        ? current
+        : { ...current, end: "stopped" };
+    });
+    return retry;
+  };
+  const resetRetryDelay = useCallback(() => {
     setViewer((current) =>
-      current.stopped ? current : { ...current, stopped: true },
+      current.end === null && current.attempt !== 0
+        ? { ...current, attempt: 0 }
+        : current,
     );
-  };
+  }, []);
+  const onFreshPixels =
+    !waitingToRetry && (attempt !== 0 || viewer.end === "retrying")
+      ? resetRetryDelay
+      : undefined;
+  const guardRetryOpen =
+    viewer.end === "retrying" || viewer.end === "resuming"
+      ? deferRetryOpen
+      : undefined;
+
   return (
     <BrowserPeekViewer
-      key={viewer.generation}
+      key={generation}
       {...props}
+      streamVisible={streamVisible}
+      retryDelay={retryDelay}
+      onRetry={onRetry}
+      deferRetryOpen={guardRetryOpen}
       onStreamStarted={onStreamStarted}
       onStreamStopped={onStreamStopped}
+      onFreshPixels={onFreshPixels}
     />
   );
 }
 
 interface BrowserPeekViewerProps extends BrowserPeekTileProps {
+  readonly streamVisible: boolean;
+  readonly retryDelay: number | null;
+  readonly onRetry: () => void;
+  readonly deferRetryOpen: ((owner: Document) => boolean) | undefined;
   readonly onStreamStarted: () => void;
-  readonly onStreamStopped: () => void;
+  readonly onStreamStopped: (failure: string | null) => boolean;
+  readonly onFreshPixels: (() => void) | undefined;
+}
+
+function retryDocumentVisible(owner: Document): boolean {
+  return owner === document
+    ? isDocumentVisible()
+    : owner.visibilityState !== "hidden";
+}
+
+function scheduleBrowserPeekRetry(
+  owner: Document,
+  delay: number,
+  retry: () => void,
+): () => void {
+  let timer: number | null = null;
+  const cancel = (): void => {
+    if (timer === null) return;
+    window.clearTimeout(timer);
+    timer = null;
+  };
+  const schedule = (): void => {
+    if (!retryDocumentVisible(owner)) {
+      cancel();
+    } else if (timer === null) {
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (retryDocumentVisible(owner)) retry();
+      }, delay);
+    }
+  };
+  const unsubscribe =
+    owner === document ? subscribeDocumentVisibility(schedule) : null;
+  if (unsubscribe === null)
+    owner.addEventListener("visibilitychange", schedule);
+  schedule();
+  return () => {
+    if (unsubscribe === null)
+      owner.removeEventListener("visibilitychange", schedule);
+    else unsubscribe();
+    cancel();
+  };
+}
+
+function useBrowserPeekRetryTimer(
+  tileRef: RefObject<HTMLDivElement | null>,
+  visible: boolean,
+  delay: number | null,
+  onRetry: () => void,
+): void {
+  const retryIfSelected = useEffectEvent(() => {
+    if (visible && delay !== null) onRetry();
+  });
+  useEffect(() => {
+    const owner = tileRef.current?.ownerDocument;
+    if (owner === undefined || !visible || delay === null) return;
+    return scheduleBrowserPeekRetry(owner, delay, () => retryIfSelected());
+  }, [delay, tileRef, visible]);
 }
 
 /**
@@ -211,12 +382,14 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     hostId: node.hostId,
     sessionId: node.sessionId,
     tabId: node.tabId,
-    visible,
+    visible: props.streamVisible,
     captureDormantSnapshot: (video, wasActivePlane) => {
       snapshotVideoFrameIntoPeekCache(frameCacheKey, video, wasActivePlane);
     },
     onStreamStarted: props.onStreamStarted,
     onStreamStopped: props.onStreamStopped,
+    onFreshPixels: props.onFreshPixels,
+    deferRetryOpen: props.deferRetryOpen,
   });
   // A peeked session can be isolated too; the toolbar has to say so rather
   // than describe saved logins that this session never had.
@@ -246,6 +419,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     registrationId: null,
   });
   const { tileRef, viewportRef } = session.refs;
+  useBrowserPeekRetryTimer(tileRef, visible, props.retryDelay, props.onRetry);
   useRetainLastBrowserPeekFrame(frameCacheKey, image);
   const inputOwnerId =
     armedEpoch === null
