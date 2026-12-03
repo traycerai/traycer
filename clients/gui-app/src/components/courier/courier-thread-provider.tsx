@@ -117,17 +117,21 @@ interface PullRequestAnchor {
   readonly key: string;
 }
 
-/** The bot turns the list draws, and the bubbles they draw. */
+/** The rows the list draws, the bot turns among them, and the bubbles they draw. */
 interface DrawnTurns {
+  readonly rows: ReadonlySet<string>;
   readonly turns: ReadonlySet<string>;
   readonly bubbles: ReadonlySet<string>;
 }
 
 function drawnTurns(rows: ReadonlyArray<TranscriptListRow>): DrawnTurns {
+  const drawnRows = new Set<string>();
   const turns = new Set<string>();
   const bubbles = new Set<string>();
   for (const row of rows) {
-    if (row.kind === "placeholder" || row.model.role !== "assistant") continue;
+    if (row.kind === "placeholder") continue;
+    drawnRows.add(row.model.id);
+    if (row.model.role !== "assistant") continue;
     turns.add(row.model.id);
     for (const segment of row.model.segments) {
       if (segment.kind === "text" && segment.browserSession === undefined) {
@@ -135,40 +139,58 @@ function drawnTurns(rows: ReadonlyArray<TranscriptListRow>): DrawnTurns {
       }
     }
   }
-  return { turns, bubbles };
+  return { rows: drawnRows, turns, bubbles };
+}
+
+/** A call no bubble has followed yet. */
+interface WaitingCall {
+  /** The first drawn turn at or after the call's own, once there is one. */
+  readonly turn: string | null;
+  /** The last row drawn before the call: the person's message, most often. */
+  readonly before: string | null;
 }
 
 /**
  * One place per call that opened a pull request, in order: the first drawn
  * bubble after the call, or, when no bubble follows it, the end of the first
- * drawn turn at or after its own. A call no drawn turn follows has none.
+ * drawn turn at or after its own. A call no drawn turn follows, which a turn
+ * that ends on the agent's own prose leaves undrawn, goes after the last row
+ * drawn before it; a call with no drawn row before it either has none.
  */
 function callAnchors(
   sourceRows: ReadonlyArray<ChatMessage>,
   drawn: DrawnTurns,
 ): PullRequestAnchor[] {
   const anchors: PullRequestAnchor[] = [];
-  // Calls no bubble has followed yet, each with the first drawn turn at or after it.
-  const waiting: Array<string | null> = [];
+  let waiting: WaitingCall[] = [];
+  let lastDrawn: string | null = null;
   for (const message of sourceRows) {
-    if (message.role !== "assistant") continue;
+    if (message.role !== "assistant") {
+      if (drawn.rows.has(message.id)) lastDrawn = message.id;
+      continue;
+    }
     const shown = drawn.turns.has(message.id);
     for (const segment of message.segments) {
       if (opensPullRequest(segment)) {
-        waiting.push(shown ? message.id : null);
+        waiting.push({ turn: shown ? message.id : null, before: lastDrawn });
         continue;
       }
       const key = courierSegmentKey(message.id, segment.id);
       if (waiting.length === 0 || !drawn.bubbles.has(key)) continue;
       const bubble: PullRequestAnchor = { under: "bubble", key };
       anchors.push(...waiting.map(() => bubble));
-      waiting.length = 0;
+      waiting = [];
     }
     if (!shown) continue;
-    for (let i = 0; i < waiting.length; i += 1) waiting[i] ??= message.id;
+    waiting = waiting.map((call) => ({
+      ...call,
+      turn: call.turn ?? message.id,
+    }));
+    lastDrawn = message.id;
   }
-  for (const turn of waiting) {
-    if (turn !== null) anchors.push({ under: "turn", key: turn });
+  for (const call of waiting) {
+    const key = call.turn ?? call.before;
+    if (key !== null) anchors.push({ under: "turn", key });
   }
   return anchors;
 }
@@ -178,7 +200,9 @@ function callAnchors(
  * that opened it, matching calls to pull requests in order of their numbers.
  * A pull request with no such call loaded, or more than there are calls, goes
  * where the newest call's card does, or at the end of the newest drawn bot
- * turn when none of the loaded turns opened one.
+ * turn when none of the loaded turns opened one, or of the newest drawn row
+ * when no bot turn is drawn. A card never depends on the agent's prose being
+ * drawn.
  */
 function pullRequestAnchors(
   sourceRows: ReadonlyArray<ChatMessage>,
@@ -187,9 +211,10 @@ function pullRequestAnchors(
 ): PullRequestPlacement {
   if (pullRequests.length === 0) return NO_PULL_REQUEST_CARDS;
   const drawn = drawnTurns(rows);
-  const newest = sourceRows.findLast(
-    (message) => message.role === "assistant" && drawn.turns.has(message.id),
-  );
+  const newest =
+    sourceRows.findLast(
+      (message) => message.role === "assistant" && drawn.turns.has(message.id),
+    ) ?? sourceRows.findLast((message) => drawn.rows.has(message.id));
   if (newest === undefined) return NO_PULL_REQUEST_CARDS;
   const anchors = callAnchors(sourceRows, drawn);
   const fallback: PullRequestAnchor = { under: "turn", key: newest.id };
