@@ -1,5 +1,5 @@
 /**
- * Docs: see ../SETTINGS.md (Providers ▸ General ▸ Claude artifacts).
+ * Docs: see ../SETTINGS.md (Providers ▸ CLI & Args ▸ Claude artifacts).
  * Update that file whenever this settings surface changes.
  */
 import type { ReactNode } from "react";

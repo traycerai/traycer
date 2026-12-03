@@ -3438,22 +3438,26 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     turns so the next one relaunches with the new config. Holds a local echo
     of a flip until the host's read-back lands, like the switch above.
 
-  - **Claude artifacts** (`claude-artifacts-group.tsx`), Claude Code only: one
-    switch, "Allow Claude artifacts", off by default. On gives agents Claude's
-    own artifacts on top of Traycer's, never in place of them; off leaves them
-    Traycer artifacts only. Off puts
-    `CLAUDE_CODE_DISABLE_ARTIFACT=1` last in the spawn environment of every
-    Claude Code chat session the host starts, so neither the shell nor the
-    provider's env overrides can undo it; on adds nothing. The auto-mode judge
-    needs no switch: it already runs with no tools and no MCP servers. Traycer launches
-    Claude with the `traycer-agents` entrypoint, which turns Claude's
-    artifacts on, and their tools ride every request. Persisted as
-    `claudeArtifacts` on the `claude-code` row of `provider-overrides.json`
-    over `providers.claudeArtifacts.get` / `set` (optional methods; a host
-    without them draws nothing). The switch shows the person's flip while the
-    write is in flight and settles on `set`'s echo. A change applies when the
-    session next starts: the variable is part of the spawn env, so the next
-    turn restarts the kept-alive query.
+  - **Claude artifacts** (`claude-artifacts-group.tsx`), in CLI & Args, Claude
+    Code only: one switch, "Allow Claude artifacts", off by default. On gives
+    agents Claude's own artifacts on top of Traycer's, never in place of them;
+    off leaves them Traycer artifacts only. Traycer launches Claude with the
+    `traycer-agents` entrypoint, which turns Claude's artifacts on. Off removes
+    them by name from every Claude Code chat session the host starts: the
+    built-in `Artifact`, `ArtifactComments` and `ArtifactData` tools and the
+    `claude-artifacts` MCP server through `disallowedTools`, and the
+    `artifact-design`, `artifact-diagramming`, `artifact-capabilities`,
+    `slides` and `whiteboard` skills through `skillOverrides`. Everything else
+    in the session stays, the scratchpad included, which is why this is not
+    `CLAUDE_CODE_DISABLE_ARTIFACT`: that variable takes the scratchpad too. On
+    removes nothing. The auto-mode judge needs no switch: it already runs with
+    no tools and no MCP servers. Persisted as `claudeArtifacts` on the
+    `claude-code` row of `provider-overrides.json` over
+    `providers.claudeArtifacts.get` / `set` (optional methods; a host without
+    them draws nothing). The switch shows the person's flip while the write is
+    in flight and settles on `set`'s echo. A change applies from the chat's
+    next message: the deny list and settings are part of the options
+    signature, so the next turn restarts the kept-alive query.
   - **Chats started by agents** (Claude Code only). Use memories in chats
     started by agents defaults off and applies when provider memories are on.
     Use a shorter skill list defaults on and shows fewer skill descriptions

@@ -171,7 +171,7 @@ export const PROVIDERS = defineSettingsSection("providers", {
     availableWhen: alwaysAvailable,
     keywords: ["memory", "memories", "recall", "save"],
   },
-  // Claude Code's General tab only. Host-gated (`providers.claudeArtifacts.*`).
+  // Claude Code's CLI & Args tab only. Host-gated (`providers.claudeArtifacts.*`).
   claudeArtifacts: {
     kind: "group",
     search: { anchor: null },
