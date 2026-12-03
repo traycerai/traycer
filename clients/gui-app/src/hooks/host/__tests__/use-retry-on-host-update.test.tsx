@@ -88,6 +88,8 @@ function BrowserTile(): ReactNode {
     onRequestNewTab: null,
     onRequestCloseTab: null,
     captureDormantSnapshot: ignore,
+    onStreamStarted: ignore,
+    onStreamStopped: ignore,
   });
   return null;
 }

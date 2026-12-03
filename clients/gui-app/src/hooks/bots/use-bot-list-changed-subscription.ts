@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
+import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { botListChangedServerFrameSchema } from "@traycer/protocol/host/bot/schemas";
 import {
@@ -59,8 +60,8 @@ export function useBotListChangedSubscriptionForHost(
  *
  * Admitted once the client reports the method `supported`, and kept through
  * a transient `unknown` - the client forgets support while it redials, and
- * closing then would leave nothing to bring the session back. Only
- * `unsupported`, `enabled` going false or unmount ends it.
+ * closing then would leave nothing to bring the session back. A version
+ * change allows a refused client to try once when its verdict clears.
  *
  * A reconnect or a hand-off needs no refetch of its own: every open of the
  * stream is a new subscription on the host, which sends one `changed` once
@@ -75,24 +76,37 @@ export function useBotListChangedSubscription(
 ): void {
   const queryClient = useQueryClient();
   const support = useStreamMethodSupportFor(client, "bot.listChanged");
-  // The client this hook has seen report `supported`, held through `unknown`.
-  const [supportedClient, setSupportedClient] = useState<StreamClient | null>(
-    null,
-  );
-  if (support === "supported" && supportedClient !== client) {
-    setSupportedClient(client);
-  }
-  if (support === "unsupported" && supportedClient !== null) {
-    setSupportedClient(null);
+  const [observation, setObservation] = useState<{
+    readonly client: StreamClient | null;
+    readonly support: StreamMethodSupport | null;
+    readonly verdict: {
+      readonly support: "supported" | "unsupported";
+      readonly retries: number;
+    } | null;
+  } | null>(null);
+  const current = observation?.client === client ? observation : null;
+  const lastVerdict = current?.verdict ?? null;
+  const hostUpdateRetries = useRetryOnHostUpdate(hostId, () => {
+    if (hostId === null) return false;
+    const entry = sessionsByHost.get(hostId);
+    // When every holder was refused, the support gate released the entry.
+    return entry === undefined
+      ? lastVerdict?.support === "unsupported"
+      : entry.live === null;
+  });
+  if (current?.support !== support) {
+    let verdict = lastVerdict;
+    if (support === "supported" || support === "unsupported") {
+      verdict = { support, retries: hostUpdateRetries };
+    }
+    setObservation({ client, support, verdict });
   }
   const admitted =
     support === "supported" ||
-    (support === "unknown" && supportedClient === client);
-
-  const hostUpdateRetries = useRetryOnHostUpdate(
-    hostId,
-    () => hostId !== null && sessionsByHost.get(hostId)?.live === null,
-  );
+    (support === "unknown" &&
+      lastVerdict !== null &&
+      (lastVerdict.support === "supported" ||
+        hostUpdateRetries !== lastVerdict.retries));
   useEffect(() => {
     void hostUpdateRetries;
     if (!enabled || !admitted || hostId === null || client === null) return;
