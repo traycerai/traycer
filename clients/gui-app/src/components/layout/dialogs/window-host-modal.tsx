@@ -256,7 +256,8 @@ export function WindowHostStartupCard(props: WindowHostModalProps): ReactNode {
   // progressing or slow. A SETTLED failure gets the titled face below even on
   // the cold-start cause - a crash report under no heading reads as debris.
   const offlineColdStart =
-    props.cause === "cold-start" && props.variant.kind === "offline";
+    (props.cause === "cold-start" || props.cause === "local-record-stalled") &&
+    props.variant.kind === "offline";
   const bareColdStart = offlineColdStart && !props.showReportIssue;
   return (
     <div
@@ -680,7 +681,7 @@ function modalCopy(
       },
     };
   }
-  if (cause === "cold-start") {
+  if (cause === "cold-start" || cause === "local-record-stalled") {
     return {
       title: "Setting up Traycer",
       description:

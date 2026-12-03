@@ -3,6 +3,8 @@ import {
   HOST_DOOR_STATE_POLICY,
   doorStateRefusesForGood,
   hostDoorStateOfRefusal,
+  isClearingRestartRefusal,
+  isLocalProvisioningAnswer,
   type DoorAdmissionRelease,
   type HostDoorObserver,
   type HostDoorStateKind,
@@ -86,6 +88,13 @@ function admit(instance: HostInstance): DoorAdmissionRelease {
 
 function noteRefusal(hostId: string, details: FatalErrorDetails): void {
   if (hostAdmittedNow(hostId)) return;
+  if (
+    isLocalProvisioningAnswer(details) ||
+    (details.doorReason === undefined && isClearingRestartRefusal(details))
+  ) {
+    clearHostDoorStateOfKind(hostId, "local-record-stalled");
+    return;
+  }
   const kind = hostDoorStateOfRefusal(details);
   if (kind === null) return;
   noteHostDoorState({
@@ -126,12 +135,16 @@ export function noteHostTokenRefusal(
   hostId: string,
   kind: HostDoorStateKind,
 ): void {
-  if (hostAdmittedNow(hostId)) return;
+  if (
+    hostAdmittedNow(hostId) ||
+    hostDoorStateFor(hostId)?.kind === "local-record-stalled"
+  )
+    return;
   noteHostDoorState({ hostId, kind, detail: null });
 }
 
 export function noteHostTokenRenewal(hostId: string, delayed: boolean): void {
-  if (delayed)
+  if (!delayed) clearHostDoorStateOfKind(hostId, "access-check-delayed");
+  else if (hostDoorStateFor(hostId)?.kind !== "local-record-stalled")
     noteHostDoorState({ hostId, kind: "access-check-delayed", detail: null });
-  else clearHostDoorStateOfKind(hostId, "access-check-delayed");
 }

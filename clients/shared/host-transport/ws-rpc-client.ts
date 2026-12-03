@@ -1,5 +1,8 @@
 import { createLocalOpenAuth } from "./create-local-open-auth";
-import { HOST_RESTARTING_FATAL_CODE } from "@traycer/protocol/framework/ws-protocol";
+import {
+  CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
+  HOST_RESTARTING_FATAL_CODE,
+} from "@traycer/protocol/framework/ws-protocol";
 import {
   localShutdownRefusalSource,
   localShutdownResponseRefusal,
@@ -72,6 +75,8 @@ import {
   type ResponseOfMethod,
 } from "./host-messenger";
 import {
+  isClearingRestartRefusal,
+  isLocalProvisioningAnswer,
   asHostAnswer,
   instanceDoor,
   type HostDoorObserver,
@@ -213,6 +218,7 @@ export type HostEndpointProvider = () => HostTransportEndpoint | null;
 export type RequestIdProvider = () => string;
 
 export interface WsRpcClientOptions<Registry extends VersionedRpcRegistry> {
+  readonly showsLocalRecordStalled?: boolean;
   readonly registry: Registry;
   readonly requestId: RequestIdProvider;
   readonly webSocketFactory: IWebSocketFactory;
@@ -483,6 +489,8 @@ export class WsRpcClient<
    * per-request sockets would allocate an identical object per RPC.
    */
   private readonly clientIdentity: ClientHandshakeIdentity;
+  private readonly openCapabilities: readonly string[];
+  private readonly oneShotCapabilities: readonly string[];
   private readonly sessions = new LocalUnarySessionDirectory<Registry>();
   private readonly previousAccountAuth: WsRpcClientOptions<Registry>["previousAccountAuth"];
   private readonly previousAccountAuthnBaseUrl: string | undefined;
@@ -573,6 +581,12 @@ export class WsRpcClient<
     this.evidence = options.evidence;
     this.liveness = new LocalHostLiveness(options.evidence);
     this.clientIdentity = toClientHandshakeIdentity(options.clientIdentity);
+    const extra =
+      options.showsLocalRecordStalled === true
+        ? [CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1]
+        : [];
+    this.openCapabilities = [...LOCAL_UNARY_OPEN_CAPABILITIES, ...extra];
+    this.oneShotCapabilities = [...LOCAL_UNARY_ONE_SHOT_CAPABILITIES, ...extra];
   }
 
   /**
@@ -931,7 +945,11 @@ export class WsRpcClient<
         ) {
           // Only a refusal naming its reason is a current host's answer; a
           // transport failure or any other answer leaves the next call to probe again.
-          if (cause.fatalDetails === null) throw cause;
+          if (
+            cause.fatalDetails === null ||
+            isClearingRestartRefusal(cause.fatalDetails)
+          )
+            throw cause;
           const reason = readDoorReason(cause.fatalDetails.doorReason);
           if (reason === "absent") throw cause;
           const hostId = options.authority.endpoint.hostId;
@@ -1639,9 +1657,7 @@ export class WsRpcClient<
         manifest: clientManifest.manifest,
         optionalManifest: clientManifest.optionalManifest,
         capabilities:
-          publish === null
-            ? LOCAL_UNARY_ONE_SHOT_CAPABILITIES
-            : LOCAL_UNARY_OPEN_CAPABILITIES,
+          publish === null ? this.oneShotCapabilities : this.openCapabilities,
         clientIdentity: this.clientIdentity,
         // Additive and needs no negotiation to send: an older host's copy of
         // the open-frame schema strips the key (zod objects are non-strict) and
@@ -1685,7 +1701,8 @@ export class WsRpcClient<
           this.signInAuthorities.has(authority);
         const probe = this.probeAuthorities.has(authority);
         const reason = readDoorReason(ackFrame.details.doorReason);
-        const named = reason !== "absent";
+        const clearing = isClearingRestartRefusal(ackFrame.details);
+        const named = reason !== "absent" && !clearing;
         if (named)
           this.releasedHosts.refusedNamingReason(
             instance,
@@ -1719,12 +1736,14 @@ export class WsRpcClient<
         // Reported once the sign-in, or its refresh, cannot answer it; never
         // for the probe, which carried no credential of the person's.
         if (
-          !releasedWay &&
-          !signInRefused &&
-          !probe &&
-          !ownerSignInRefused &&
-          !invitedSignInRefusedBare &&
-          !heldRefused
+          clearing ||
+          (probe && isLocalProvisioningAnswer(ackFrame.details)) ||
+          (!releasedWay &&
+            !signInRefused &&
+            !probe &&
+            !ownerSignInRefused &&
+            !invitedSignInRefusedBare &&
+            !heldRefused)
         )
           this.door?.refused(ackFrame.details, instance);
         if (

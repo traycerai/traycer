@@ -22,6 +22,7 @@ import {
 } from "@traycer-clients/shared/test-fixtures/dial-gate-harness";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
 import {
+  CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
   defineRpcContract,
   defineVersionedRpcRegistry,
   UNARY_CAPABILITY_PERSISTENT_SESSION,
@@ -316,6 +317,34 @@ describe("a unary call's reports to the app's door", () => {
     entryFor(hostId, { kind: "user", id: USER_A });
   const team = (hostId: string): HostDirectoryEntry =>
     entryFor(hostId, { kind: "team", id: "team-a", name: "Alpha" });
+
+  it("declares the stopped-record reason on a local unary OPEN and reports it", async () => {
+    const hostId = "local-unary-stopped-record";
+    const driven = begin(personal(hostId), await heldTokenSource(hostId), null);
+    await answerDial(
+      0,
+      JSON.stringify({
+        kind: "fatalError",
+        details: {
+          code: "HOST_RESTARTING",
+          reason: "The host is restarting and expects to be back shortly",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          retryable: true,
+          doorReason: "local_record_stalled",
+        },
+      }),
+    );
+
+    const open = FakeNativeWebSocket.instances[0]?.sent[0];
+    if (typeof open !== "string")
+      throw new Error("local unary OPEN was not sent");
+    expect(fieldOf(frameOf(open), "capabilities")).toContain(
+      CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
+    );
+    expect(await driven.call).toMatchObject({ kind: "rejected" });
+    expect(hostDoorStateFor(hostId)?.kind).toBe("local-record-stalled");
+  });
 
   describe("with a released personal host that refuses the sign-in too", () => {
     it("raises no 'Host update needed' state when the resend after a refresh that changed nothing is refused bare again", async () => {

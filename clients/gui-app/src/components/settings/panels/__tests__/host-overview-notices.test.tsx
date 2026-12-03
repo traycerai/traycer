@@ -2102,7 +2102,6 @@ describe("a second computer that still holds the previous account's settings", (
       "1 sign-in",
       "Changes made only on this computer by the previous account",
       "Your projects and their files",
-      "Settings Traycer didn't add",
     ]);
     expect(removes).toBe(0);
 

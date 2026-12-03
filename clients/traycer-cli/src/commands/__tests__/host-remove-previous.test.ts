@@ -148,7 +148,7 @@ describe("traycer host remove-previous", () => {
     });
     expect(vi.mocked(ctx.output.humanRequired).mock.calls).toEqual([
       [
-        "Removes: 4 settings in Claude Code; 1 sign-in; changes made only on this computer by the previous account.\nKeeps: your projects and their files; settings Traycer didn't add.",
+        "Removes: 4 settings in Claude Code; 1 sign-in; changes made only on this computer by the previous account.\nKeeps: your projects and their files.",
       ],
     ]);
     expect(mocks.question.mock.calls).toEqual([["Remove? [y/N] "]]);

@@ -1,4 +1,7 @@
-import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
+import {
+  HOST_RESTARTING_FATAL_CODE,
+  type FatalErrorDetails,
+} from "@traycer/protocol/framework/ws-protocol";
 import type { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   readDoorReason,
@@ -27,6 +30,7 @@ export type HostDoorStateKind =
   | "host-claimed"
   /** A computer's remote door, while nobody is signed in on that computer. */
   | "nobody-signed-in"
+  | "local-record-stalled"
   /** A host-only token refused with no `doorReason` and not retryable: an older host. */
   | "older-host"
   /** A newer host, never an older one. */
@@ -188,6 +192,12 @@ export const HOST_DOOR_STATE_POLICY: Readonly<
     retry: "none",
     clears: "someone-signs-in",
   },
+  "local-record-stalled": {
+    raisedBy: ["host"],
+    blocks: true,
+    retry: "backoff",
+    clears: "host-connects-once",
+  },
   "older-host": {
     raisedBy: ["host"],
     blocks: true,
@@ -236,7 +246,27 @@ const DOOR_REASON_STATES: Readonly<
   // only to an open that declares CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1, which no
   // local open does, and the probe reports to no door.
   not_provisioned: "nobody-signed-in",
+  local_record_stalled: "local-record-stalled",
 };
+
+/** Availability can be reported even when the open carried only a probe. */
+export function isClearingRestartRefusal(details: FatalErrorDetails): boolean {
+  return (
+    details.code === HOST_RESTARTING_FATAL_CODE &&
+    details.retryable === true &&
+    details.restartIntent === undefined &&
+    (details.doorReason === undefined ||
+      details.doorReason === "local_record_stalled")
+  );
+}
+
+/** A local probe can also establish that a staged install no longer blocks this door. */
+export function isLocalProvisioningAnswer(details: FatalErrorDetails): boolean {
+  return (
+    details.doorReason === "owner_sign_in" ||
+    (details.doorReason === "not_provisioned" && details.retryable !== true)
+  );
+}
 
 export function hostRefusalOf(error: HostRpcError): FatalErrorDetails | null {
   return error.fatalDetails ?? error.doorRefusal;

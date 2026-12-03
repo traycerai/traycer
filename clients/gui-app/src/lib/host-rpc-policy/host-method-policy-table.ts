@@ -2,6 +2,8 @@ import type {
   RequestOfMethod,
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { hostRefusalOf } from "@traycer-clients/shared/host-transport/host-door-state";
 import type {
   RpcSchedulingMode,
   RpcSchedulingPolicy,
@@ -11,6 +13,7 @@ import {
   type ClientHostUnaryRpcMethod,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
+import { HOST_RESTARTING_FATAL_CODE } from "@traycer/protocol/framework/ws-protocol";
 import type {
   ProviderManagedInstallState,
   ProviderManagedVersions,
@@ -47,6 +50,7 @@ export type ErasedConditionPollPolicy<
   readonly kind: "condition";
   readonly method: Method;
   classify(data: unknown): ConditionPollLane | false;
+  readonly pollOnError?: (error: unknown) => boolean;
   readonly initialErrorLane: ConditionPollLane;
   readonly staleDataErrorLane: ConditionPollLane;
   readonly resetLaneIds: ReadonlySet<string>;
@@ -83,6 +87,7 @@ type ConditionPolicyDefinition<Method extends keyof HostRpcRegistry & string> =
     readonly classify: (
       data: ResponseOfMethod<HostRpcRegistry, Method> | undefined,
     ) => ConditionPollLane | false;
+    readonly pollOnError?: (error: unknown) => boolean;
     readonly initialErrorLane: ConditionPollLane;
     readonly staleDataErrorLane: ConditionPollLane;
     readonly resetLaneIds: ReadonlySet<string>;
@@ -98,6 +103,7 @@ export function defineConditionPolicy<
     kind: "condition",
     method,
     classify: entry.classify,
+    ...("pollOnError" in entry ? { pollOnError: entry.pollOnError } : {}),
     initialErrorLane: entry.initialErrorLane,
     staleDataErrorLane: entry.staleDataErrorLane,
     resetLaneIds: entry.resetLaneIds,
@@ -162,6 +168,11 @@ export const PROVIDERS_RETRY_SCHEDULED_POLL_LANE: ConditionPollLane = {
   id: "providers.retry-scheduled",
   initialDelayMs: 5 * SECOND_MS,
   maxDelayMs: 30 * SECOND_MS,
+};
+
+const PREVIOUS_ACCOUNT_RESTART_POLL_LANE: ConditionPollLane = {
+  ...PROVIDERS_RETRY_SCHEDULED_POLL_LANE,
+  id: "previous-account.restarting",
 };
 
 /**
@@ -661,7 +672,24 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "host.accountSettings.refresh": { ...LATEST_SCHEDULING, poll: null },
-  "host.previousAccount.read": { ...LATEST_SCHEDULING, poll: null },
+  "host.previousAccount.read": {
+    ...LATEST_SCHEDULING,
+    poll: defineConditionPolicy("host.previousAccount.read", {
+      classify: () => false,
+      pollOnError: (error) => {
+        if (!(error instanceof HostRpcError)) return false;
+        const refusal = hostRefusalOf(error);
+        return (
+          refusal?.code === HOST_RESTARTING_FATAL_CODE &&
+          refusal.retryable === true &&
+          refusal.restartIntent === undefined
+        );
+      },
+      initialErrorLane: PREVIOUS_ACCOUNT_RESTART_POLL_LANE,
+      staleDataErrorLane: PREVIOUS_ACCOUNT_RESTART_POLL_LANE,
+      resetLaneIds: new Set(),
+    }),
+  },
   // Removing the previous account's settings clears and restarts the host.
   "host.previousAccount.remove": {
     mode: "fifo",

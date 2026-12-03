@@ -474,6 +474,10 @@ export class ConditionPollEpisodeCoordinator {
   ): void {
     if (query.state.error === null) return;
     if (isExpectedControlFlowError(query.state.error)) return;
+    if (policy.pollOnError?.(query.state.error) === false) {
+      this.clearEpisodeCounters(episode);
+      return;
+    }
 
     const lane =
       query.state.data === undefined
@@ -507,6 +511,19 @@ export class ConditionPollEpisodeCoordinator {
     this.clearEpisodeCounters(episode);
     episode.lastDataUpdateCount = query.state.dataUpdateCount;
     episode.lastErrorUpdateCount = query.state.errorUpdateCount;
+
+    const error: unknown = query.state.error;
+    if (policy.pollOnError !== undefined && error !== null) {
+      if (!isExpectedControlFlowError(error) && policy.pollOnError(error)) {
+        this.primeLane(
+          episode,
+          query.state.data === undefined
+            ? policy.initialErrorLane
+            : policy.staleDataErrorLane,
+        );
+      }
+      return;
+    }
 
     if (query.state.data !== undefined) {
       const lane = policy.classify(query.state.data);

@@ -316,6 +316,8 @@ function NarratingWindowHostModal(props: {
   if (blocking) {
     return <WindowHostStartupCard {...narrationProps} />;
   }
+  if (narration.cause === "local-record-stalled")
+    return <WindowHostStartupCard {...narrationProps} />;
   if (narration.cause === "cold-start") {
     // Post-latch cold start: the app is mounted and interactive, and its own
     // surfaces (tiles' bounded loading, the chip) tell the connecting story.
@@ -392,7 +394,8 @@ function hasSettledFailure(
   cause: WindowNarrationCause,
   presentation: DefaultHostReadinessPresentation,
 ): SettledFailure {
-  if (cause === "no-usable-host") return { failed: true, slow: false };
+  if (cause === "no-usable-host" || cause === "local-record-stalled")
+    return { failed: true, slow: false };
   if (cause === "door-state") return { failed: false, slow: false };
   return {
     // `provisioningError` is read ONLY under this cause. Its own contract warns

@@ -218,7 +218,7 @@ export function previousAccountRemoveLines(
 ): string {
   return [
     `Removes: ${settingsInAgentsWords(counts)}; ${signInsCountWords(counts.signIns)}; changes made only on this computer by the previous account.`,
-    "Keeps: your projects and their files; settings Traycer didn't add.",
+    "Keeps: your projects and their files.",
   ].join("\n");
 }
 

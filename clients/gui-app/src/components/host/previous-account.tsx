@@ -36,7 +36,7 @@ function PreviousAccountRemovesKeeps(props: {
         signInsCountWords(counts.signIns),
         "Changes made only on this computer by the previous account",
       ]}
-      keeps={["Your projects and their files", "Settings Traycer didn't add"]}
+      keeps={["Your projects and their files"]}
     />
   );
 }

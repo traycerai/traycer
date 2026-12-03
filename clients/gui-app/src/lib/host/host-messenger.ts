@@ -216,6 +216,7 @@ export function buildRawHostMessengerForTarget<
       // The same as `buildHostStreamClient`: the first builder of this
       // `(hostId, userId)` session sets it for every consumer.
       showsNobodySignedIn: true,
+      showsLocalRecordStalled: true,
       onState: noteHostTokenRefusal,
       cloudAuthorized: params.cloudAuthorized,
       auth: params.auth,
@@ -268,6 +269,7 @@ export function buildRawHostMessengerForTarget<
       hostAttestationWindowMs: HOST_POST_OPEN_ATTESTATION_WINDOW_MS,
       clientIdentity: getGuiClientIdentity(),
       doorFor: appHostDoorObserver,
+      showsLocalRecordStalled: true,
       ...localDoorBearers(
         localDoorHostTokens(params.hostTokens),
         () => params.target,
@@ -528,6 +530,7 @@ class RuntimeHostMessenger<
       hostAttestationWindowMs: HOST_POST_OPEN_ATTESTATION_WINDOW_MS,
       clientIdentity: getGuiClientIdentity(),
       doorFor: appHostDoorObserver,
+      showsLocalRecordStalled: true,
       ...localDoorBearers(
         localDoorHostTokens(this.hostTokens),
         this.resolveTarget,

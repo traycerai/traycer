@@ -54,6 +54,7 @@ import {
 export type WindowNarrationCause =
   | "no-usable-host"
   | "cold-start"
+  | "local-record-stalled"
   | "door-state";
 
 type DoorCoverKind =
@@ -516,22 +517,34 @@ export function hostUpdateActionApplies(
   );
 }
 
-function doorStateCover(input: WindowNarrationInput): {
-  readonly cause: WindowNarrationCause;
-  readonly variant: WindowNarrationVariant;
-} | null {
-  // Ahead of every other state: the held host serves this account nothing
-  // else, and it answers, so no lease or door state says so.
+type DoorNarration = Pick<
+  Extract<WindowNarrationState, { kind: "narrating" }>,
+  "cause" | "variant"
+>;
+
+function previousAccountCover(
+  input: WindowNarrationInput,
+): DoorNarration | null {
   const held = input.previousAccount ?? null;
-  const heldHostId = input.effectiveHostId ?? input.targetHostId;
-  if (held !== null && heldHostId !== null) {
-    return {
-      cause: "door-state",
-      variant: { kind: "previous-account", hostId: heldHostId, held },
-    };
-  }
+  const hostId = input.effectiveHostId ?? input.targetHostId;
+  if (held === null || hostId === null) return null;
+  return {
+    cause: "door-state",
+    variant: { kind: "previous-account", hostId, held },
+  };
+}
+
+function doorStateCover(input: WindowNarrationInput): DoorNarration | null {
+  // The held Read supplies stronger evidence than any cached refusal.
+  const heldCover = previousAccountCover(input);
+  if (heldCover !== null) return heldCover;
   const state = input.doorState ?? null;
   if (state === null || !HOST_DOOR_STATE_POLICY[state.kind].blocks) return null;
+  if (state.kind === "local-record-stalled") {
+    return input.hasBeenServed
+      ? null
+      : { cause: "local-record-stalled", variant: { kind: "offline" } };
+  }
   const alreadyServing =
     input.hasBeenServed &&
     isServingLease(findLease(input.leases, input.effectiveHostId));

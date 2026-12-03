@@ -1,3 +1,4 @@
+import { CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1 } from "@traycer/protocol/framework/ws-protocol";
 import { schemaVersionSchema } from "@traycer/protocol/framework/ws-protocol";
 import type { HostTransportEndpoint } from "./host-messenger";
 import {
@@ -102,6 +103,8 @@ import type { ReconnectAllOptions } from "./host-stream-client";
 import type { AvailabilityRecoveryKind } from "./availability-recovery-kind";
 import { backoffFor } from "./backoff";
 import {
+  isClearingRestartRefusal,
+  isLocalProvisioningAnswer,
   instanceDoor,
   type DoorAdmissionRelease,
   type InstanceDoor,
@@ -174,6 +177,7 @@ export interface WsStreamClientOptions<
   readonly bearer: HostBearerSourceProvider;
   readonly localOpenAuth?: LocalOpenAuth;
   readonly door?: StreamDoorObserver;
+  readonly showsLocalRecordStalled?: boolean;
   /** Told the refused socket's host instance when a bare refusal of the host-only token plans the person's sign-in (the released way). */
   readonly releasedWayTaken?: (instance: HostInstance) => void;
   /**
@@ -723,6 +727,10 @@ export class WsStreamClient<
       initialBackoffMs: this.options.initialBackoffMs,
       maxBackoffMs: this.options.maxBackoffMs,
       clientIdentity: this.clientIdentity,
+      capabilities:
+        this.options.showsLocalRecordStalled === true
+          ? [CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1]
+          : undefined,
       onDispose: () => removeSession(),
       onManifest: (manifest, subscribedMethod, support, handshakeHostId) =>
         this.applyHostManifest(
@@ -1778,6 +1786,7 @@ interface StreamSessionOptions<Registry extends VersionedStreamRpcRegistry> {
    * once rather than per session and per redial.
    */
   readonly clientIdentity: ClientHandshakeIdentity;
+  readonly capabilities: readonly string[] | undefined;
   readonly onDispose: () => void;
   readonly onManifest: (
     manifest: ConnectionManifest,
@@ -2873,6 +2882,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       token,
       manifest,
       clientIdentity: this.config.clientIdentity,
+      capabilities: this.config.capabilities,
       // READ AT DIAL TIME, per redial, not captured at construction: a session
       // that reconnects after a demotion must assert the verdict it holds NOW,
       // otherwise every reconnect would silently re-authorize it. Sending
@@ -3583,7 +3593,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       details.code === STREAM_SUBSCRIBE_TIMEOUT_FATAL_CODE ||
       isRetryableSessionLifecycleFatal(this.config.method, details);
     const reason = readDoorReason(details.doorReason);
-    const namedReason = reason !== "absent";
+    const clearing = isClearingRestartRefusal(details);
+    const namedReason = reason !== "absent" && !clearing;
     const released = this.config.releasedSignOn;
     const releasedWay = this.answersReleasedWay(details);
     if (namedReason && owner !== null)
@@ -3606,6 +3617,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // meanwhile) the next dial presents the token. Any other answer goes on as
     // with no token, and that host is not probed again.
     if (this.probing && !releasedWay && namedReason) {
+      if (isLocalProvisioningAnswer(details))
+        this.reportRefusal(details, owner);
       if (
         reason === "owner_sign_in" &&
         released !== null &&
@@ -3638,7 +3651,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // A refusal the sign-in answers is not reported, nor is a refusal of the
     // sign-in itself; a host-only token refused bare where no sign-in can
     // follow reaches the door here.
-    if (!releasedWay && !this.probing) this.reportRefusal(details, owner);
+    if (clearing || (!releasedWay && !this.probing))
+      this.reportRefusal(details, owner);
     const localAuth = this.config.localOpenAuth;
     if (localAuth !== undefined && this.openFrameHostId !== null) {
       if (this.openFrameBearer !== null) {

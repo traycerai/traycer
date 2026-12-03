@@ -29,6 +29,7 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
 import {
   CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1,
+  CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
   type FatalErrorDetails,
 } from "@traycer/protocol/framework/ws-protocol";
 import type { StreamCloseReason } from "@traycer/protocol/host-transport/stream-session";
@@ -66,7 +67,11 @@ import {
 import type { ITraycerCli } from "@traycer-clients/shared/platform/runner-host";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { HostDoorState } from "@traycer-clients/shared/host-transport/host-door-state";
-import type { IHostMessenger } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRpcError,
+  RetryableTransportError,
+  type IHostMessenger,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   hasReadyRemoteSession,
   retireAllRemoteSessions,
@@ -78,9 +83,11 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   HELD_PREVIOUS_ACCOUNT,
+  previousAccountDialFailure,
   previousAccountRestartRefusal,
 } from "@traycer-clients/shared/test-fixtures/previous-account";
 import { previousAccountReadFailed } from "@/components/host/__tests__/previous-account-read-support";
+import { useHostPreviousAccount } from "@/hooks/host/use-host-previous-account";
 import type {
   IStreamWebSocketFactory,
   StreamWebSocketLike,
@@ -116,6 +123,7 @@ import {
 } from "@/stores/host/host-door-state-store";
 import {
   createDoorAwareRetryingMessenger,
+  createRetryingMessenger,
   DEFAULT_TRANSPORT_RETRY_POLICY,
 } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
@@ -935,6 +943,19 @@ describe("<WindowHostModalHost />", () => {
     "Host is not provisioned - run `traycer login` on the host machine to authorize it";
   const HOST_ONLY_TOKEN = "host-only-token";
   const SIGN_IN_TOKEN_OF_PERSON = "sign-in-token";
+  const CLEARING_RESTART: FatalErrorDetails = {
+    code: "HOST_RESTARTING",
+    retryable: true,
+    reason: "The host is restarting and expects to be back shortly",
+    incompatibleMethods: null,
+    upgradeGuidance: null,
+  };
+  const RECORD_STALL: FatalErrorDetails = {
+    ...CLEARING_RESTART,
+    doorReason: "local_record_stalled",
+  };
+  const START_FAILED = "Traycer Host didn't start";
+
   const bareRefusalFrame = JSON.stringify({
     kind: "fatalError",
     details: {
@@ -1036,6 +1057,27 @@ describe("<WindowHostModalHost />", () => {
       },
     };
   }
+
+  it("declares the stopped-record capability on the local stream and renders the received refusal", async () => {
+    const { socket, close } = await openLocalStreamOnHostOnlyToken(
+      LOCAL_HOST_ID,
+      null,
+    );
+    onTestFinished(close);
+    expect(sentFramesOfKind(socket, "open")[0]?.capabilities).toEqual([
+      CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
+    ]);
+
+    act(() =>
+      socket.fireMessage(
+        JSON.stringify({ kind: "fatalError", details: RECORD_STALL }),
+      ),
+    );
+
+    expect(
+      screen.getByTestId("window-host-startup-card-title").textContent,
+    ).toBe(START_FAILED);
+  });
 
   interface RemoteDoorCase {
     readonly doorReason: FatalErrorDetails["doorReason"];
@@ -2079,14 +2121,17 @@ describe("<WindowHostModalHost />", () => {
     expect(statusOf()?.errorUpdateCount).toBe(failuresBefore + 1);
   });
 
-  it("lists the nobody-signed-in capability on the open a tile's remote stream sends", async () => {
+  it("lists the supported door-reason capabilities on the open a tile's remote stream sends", async () => {
     const { peer, log, reached } = await startRemoteTileStream([]);
 
     await reached(log.opened.nth(1));
 
     expect(peer.opens).toHaveLength(1);
     expect(peer.opens[0]?.capabilities).toEqual(
-      expect.arrayContaining([CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1]),
+      expect.arrayContaining([
+        CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1,
+        CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
+      ]),
     );
   });
 
@@ -4281,7 +4326,7 @@ describe("<WindowHostModalHost />", () => {
      */
     async function launchOnHeldComputer(
       methods: readonly string[] | null,
-      leaseStatus: Exclude<HostLeaseSnapshot["status"], "dead">,
+      leaseStatus: Exclude<HostLeaseSnapshot["status"], "dead"> | null,
       handlers: MockHandlerMap<HostRpcRegistry>,
     ) {
       const fixture = await createModalHostRuntimeFixture(
@@ -4301,17 +4346,95 @@ describe("<WindowHostModalHost />", () => {
       if (methods !== null) {
         recordNegotiatedHostMethods(REMOTE_HOST_ID, methods);
       }
-      applyComputerLease(leaseStatus);
+      if (leaseStatus === null) {
+        applySnapshot({
+          attached: true,
+          effectiveHostId: null,
+          targetHostId: null,
+          leases: [],
+        });
+      } else {
+        applyComputerLease(leaseStatus);
+      }
+      const binding = bindingOver(
+        fixture,
+        createRetryingMessenger(messenger, {
+          ...DEFAULT_TRANSPORT_RETRY_POLICY,
+          sleep: () => Promise.resolve(),
+        }),
+      );
       const queryClient = renderHostWithRuntime(
-        { ...fixture, binding: bindingOver(fixture, messenger) },
+        { ...fixture, binding },
         { ...EMPTY_PRESENTATION, targetKind: "remote" },
         false,
         GATE_BLOCKING,
       );
       const sent = (method: keyof HostRpcRegistry) =>
         messenger.calls.filter((call) => call.method === method);
-      return { fixture, messenger, queryClient, sent };
+      return { fixture, binding, messenger, queryClient, sent };
     }
+
+    it("reports a stopped record at once and keeps the report through restart until the door answers differently", async () => {
+      const door = appHostDoorObserver(REMOTE_HOST_ID);
+      await launchOnHeldComputer(HELD_METHODS, "connecting", {
+        "host.previousAccount.read": () => {
+          throw previousAccountRestartRefusal();
+        },
+      });
+      expect(screen.getByTestId("local-host-loading-stage").textContent).toBe(
+        "Starting Traycer…",
+      );
+
+      act(() => door.refused(RECORD_STALL));
+
+      const card = screen.getByTestId("window-host-startup-card");
+      expect(within(card).getByRole("heading").textContent).toBe(START_FAILED);
+      expect(buttonsOf(card)).toEqual([
+        "Retry",
+        "Open settings",
+        "Report issue",
+      ]);
+
+      applyComputerLease("restarting-expected");
+      expect(within(card).getByRole("heading").textContent).toBe(START_FAILED);
+
+      act(() => door.refused(CLEARING_RESTART));
+      expect(screen.queryByRole("heading", { name: START_FAILED })).toBeNull();
+      expect(screen.getByTestId("local-host-loading-stage").textContent).toBe(
+        "Starting Traycer…",
+      );
+
+      act(() => door.refused(RECORD_STALL));
+      expect(within(card).getByRole("heading").textContent).toBe(START_FAILED);
+      act(() => door.admitted()());
+      expect(screen.queryByRole("heading", { name: START_FAILED })).toBeNull();
+    });
+
+    it("gives a successful held Read precedence over the stopped report", async () => {
+      const door = appHostDoorObserver(REMOTE_HOST_ID);
+      const read = Promise.withResolvers<typeof HELD_PREVIOUS_ACCOUNT>();
+      await launchOnHeldComputer(HELD_METHODS, "connecting", {
+        "host.previousAccount.read": () => read.promise,
+      });
+      act(() => door.refused(RECORD_STALL));
+      expect(screen.getByRole("heading", { name: START_FAILED })).toBeTruthy();
+
+      read.resolve(HELD_PREVIOUS_ACCOUNT);
+
+      await screen.findByTestId("previous-account-card-line");
+      expect(screen.queryByRole("heading", { name: START_FAILED })).toBeNull();
+    });
+
+    it("shows no stopped-record report after a window has been served", async () => {
+      await launchOnHeldComputer(HELD_METHODS, "ready", {
+        "host.previousAccount.read": () => ({ held: false }),
+      });
+      applyComputerLease("restarting-expected");
+
+      act(() => appHostDoorObserver(REMOTE_HOST_ID).refused(RECORD_STALL));
+
+      expect(screen.queryByRole("heading", { name: START_FAILED })).toBeNull();
+    });
 
     it("draws its card in place of the starting one, with the counts, Sign out and Remove…", async () => {
       await launchOnHeldComputer(HELD_METHODS, "connecting", {});
@@ -4327,6 +4450,120 @@ describe("<WindowHostModalHost />", () => {
       );
       expect(screen.queryByText("Starting Traycer…")).toBeNull();
     });
+
+    it("shares the read and shows the card after the host can answer again without a lease change", async () => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      let ready = false;
+      const { binding, queryClient, sent } = await launchOnHeldComputer(
+        HELD_METHODS,
+        "connecting",
+        {
+          "host.previousAccount.read": () => {
+            if (ready) return HELD_PREVIOUS_ACCOUNT;
+            const refusal = previousAccountRestartRefusal();
+            throw new RetryableTransportError({
+              code: refusal.code,
+              message: refusal.message,
+              method: refusal.method,
+              requestId: refusal.requestId,
+              fatalDetails: RECORD_STALL,
+              replaySafetyFromKey: false,
+            });
+          },
+        },
+      );
+      const settings = renderHook(
+        () => useHostPreviousAccount(REMOTE_HOST_ID),
+        {
+          wrapper: ({ children }: { readonly children: ReactNode }) => (
+            <QueryClientProvider client={queryClient}>
+              <HostRuntimeContext.Provider value={binding}>
+                {children}
+              </HostRuntimeContext.Provider>
+            </QueryClientProvider>
+          ),
+        },
+      );
+
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(sent("host.previousAccount.read")).toHaveLength(
+        DEFAULT_TRANSPORT_RETRY_POLICY.maxRetries + 1,
+      );
+      expect(screen.getByText("Starting Traycer…")).toBeTruthy();
+
+      ready = true;
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      expect(
+        screen.getByRole("heading", {
+          name: "Previous account's settings are still here",
+        }),
+      ).toBeTruthy();
+      expect(settings.result.current).toEqual(HELD_PREVIOUS_ACCOUNT);
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(sent("host.previousAccount.read")).toHaveLength(
+        DEFAULT_TRANSPORT_RETRY_POLICY.maxRetries + 2,
+      );
+    });
+
+    it.each([
+      { name: "a serving host", host: "connecting", reads: 1 },
+      { name: "no host", host: null, reads: 0 },
+    ] as const)("does not poll $name", async ({ host, reads }) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const { sent } = await launchOnHeldComputer(HELD_METHODS, host, {
+        "host.previousAccount.read": () => ({ held: false }),
+      });
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(sent("host.previousAccount.read")).toHaveLength(reads);
+    });
+
+    it.each([
+      { name: "an older host", failure: predatesTheRead, attempts: 1 },
+      {
+        name: "an authorization refusal",
+        failure: () =>
+          new HostRpcError({
+            code: "UNAUTHORIZED",
+            message: "Unauthorized",
+            requestId: "previous-account-unauthorized",
+            method: "host.previousAccount.read",
+            fatalDetails: null,
+          }),
+        attempts: 1,
+      },
+      {
+        name: "a missing host",
+        failure: previousAccountDialFailure,
+        attempts: DEFAULT_TRANSPORT_RETRY_POLICY.maxRetries + 1,
+      },
+    ])(
+      "stops polling after $name replaces a temporary refusal",
+      async ({ failure, attempts }) => {
+        vi.useFakeTimers();
+        onTestFinished(() => {
+          vi.useRealTimers();
+        });
+        let temporarilyRefused = true;
+        const { sent } = await launchOnHeldComputer(null, "connecting", {
+          "host.previousAccount.read": () => {
+            throw temporarilyRefused
+              ? previousAccountRestartRefusal()
+              : failure();
+          },
+        });
+        await act(() => vi.advanceTimersByTimeAsync(1_000));
+        expect(sent("host.previousAccount.read")).toHaveLength(1);
+        temporarilyRefused = false;
+        await act(() => vi.advanceTimersByTimeAsync(60_000));
+        expect(sent("host.previousAccount.read")).toHaveLength(1 + attempts);
+      },
+    );
 
     it("asks once before removing, and keeps the card until a serving computer holds nothing", async () => {
       const afterRestart = Promise.withResolvers<{ readonly held: false }>();
@@ -4366,7 +4603,7 @@ describe("<WindowHostModalHost />", () => {
           "1 sign-in",
           "Changes made only on this computer by the previous account",
         ],
-        ["Your projects and their files", "Settings Traycer didn't add"],
+        ["Your projects and their files"],
       ]);
       expect(buttonsOf(card)).toEqual(["Cancel", "Remove"]);
 
