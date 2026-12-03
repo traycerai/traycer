@@ -214,13 +214,13 @@ export async function openFocusRig(
     act(() => root.focus());
     const start = textNodeAt(line, from);
     const end = textNodeAt(line, to);
-    await act(async () => {
+    await act(() => {
       const selection = window.getSelection();
       if (selection === null) throw new Error("expected the DOM selection");
       selection.setBaseAndExtent(start.node, start.offset, end.node, end.offset);
       // Deliver the user's DOM selection before jsdom's deferred event races
       // with the editor's focus synchronization.
-      document.dispatchEvent(new Event("selectionchange"));
+      return document.dispatchEvent(new Event("selectionchange"));
     });
   };
 
