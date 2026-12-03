@@ -1,4 +1,4 @@
-import { takeTabReloadKey } from "../../../menu/tab-reload-key";
+import { tabForReloadKey } from "../../../menu/tab-reload-key";
 import { describe, expect, it, vi } from "vitest";
 import type { Input, InputEvent, MouseInputEvent } from "electron";
 import { BrowserViewDrawHolds } from "../browser-view-draw-holds";
@@ -169,13 +169,13 @@ describe("BrowserViewEntryFactory", () => {
       ...debuggerKey("R", "KeyR"),
       ...modifiers,
     });
-    expect(takeTabReloadKey("view.forceReload")).toBeUndefined();
+    expect(tabForReloadKey("view.forceReload")).toBeUndefined();
 
     contents.emit("before-input-event", event, {
       ...personKey("R", "KeyR"),
       ...modifiers,
     });
-    expect(takeTabReloadKey("view.forceReload")).toBe(
+    expect(tabForReloadKey("view.forceReload")).toBe(
       process.platform === "darwin" ? undefined : contents.id,
     );
   });

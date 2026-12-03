@@ -1,3 +1,7 @@
+import {
+  recordTabReloadKey,
+  tabForReloadKey,
+} from "../../../menu/tab-reload-key";
 import { describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
 import type { Input, InputEvent, MouseInputEvent } from "electron";
@@ -1661,15 +1665,15 @@ describe("BrowserViewAgentFocus", () => {
     expect(h.window.menuShortcutsIgnored).toEqual([true, false]);
   });
 
-  it("notes a held key of the person's it sends on to the app page as theirs", async () => {
+  it("allows a held key replayed to the app page and clears the tab reload record", async () => {
     const h = new FocusHarness();
     h.holdDeliveries = true;
     h.holdMouseAnswers = true;
     const pending = h.dispatch(PRESS);
     await untilQueued(h, "app");
-    expect(h.focus.redirectStrayKey(h.entry, personKey("a", "KeyA"))).toBe(
-      true,
-    );
+    const reloadKey = { ...personKey("R", "KeyR"), control: true, shift: true };
+    recordTabReloadKey(reloadKey, h.entry.webContents.id, process.platform);
+    expect(h.focus.redirectStrayKey(h.entry, reloadKey)).toBe(true);
     expect(h.emitAppKey(personKey("b", "KeyB"))).toBe(true);
     const sendCommand = vi.mocked(h.window.debugger.sendCommand);
     const answer = sendCommand.getMockImplementation();
@@ -1678,7 +1682,11 @@ describe("BrowserViewAgentFocus", () => {
     // `before-input-event` before it answers.
     sendCommand.mockImplementation((method, params, sessionId) => {
       if (method === "Input.dispatchKeyEvent" && params.type === "rawKeyDown") {
-        h.emitAppKey(debuggerKey(String(params.key), String(params.code)));
+        h.emitAppKey({
+          ...debuggerKey(String(params.key), String(params.code)),
+          control: (Number(params.modifiers) & 2) !== 0,
+          shift: (Number(params.modifiers) & 8) !== 0,
+        });
       }
       return answer(method, params, sessionId);
     });
@@ -1692,6 +1700,7 @@ describe("BrowserViewAgentFocus", () => {
     ]);
     h.releaseMouseAnswers();
     await pending;
+    expect(tabForReloadKey("view.forceReload")).toBeUndefined();
   });
 
   it("lets a re-park press through after a reclaim while the window is behind and the app has a frame", async () => {

@@ -1292,21 +1292,25 @@ describe("MenuController", () => {
     controller.dispose();
   });
 
-  it("drops a tab's late Force Reload after focus moves to the app page", () => {
-    const { window, guest, controller, focusAppPage } = focusedTile("linux");
-    recordTabReloadKey(
-      keyDown("R", "KeyR", ["control", "shift"]),
-      guest.id,
-      "linux",
-    );
-    focusAppPage();
+  it.each([1, 2])(
+    "drops %s late Force Reload callbacks after focus moves from the receiving tab to the app page",
+    (presses) => {
+      const { window, guest, controller, focusAppPage } = focusedTile("linux");
+      const key = keyDown("R", "KeyR", ["control", "shift"]);
+      for (let press = 0; press < presses; press++) {
+        recordTabReloadKey(key, guest.id, "linux");
+      }
+      focusAppPage();
 
-    fireAccelerator("View", "Force Reload", window);
+      for (let press = 0; press < presses; press++) {
+        fireAccelerator("View", "Force Reload", window);
+      }
 
-    expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
-    expect(guest.reloadIgnoringCache).not.toHaveBeenCalled();
-    controller.dispose();
-  });
+      expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
+      expect(guest.reloadIgnoringCache).not.toHaveBeenCalled();
+      controller.dispose();
+    },
+  );
 
   it("runs Reload for a tab's Ctrl+R its page left", () => {
     const { window, guest, controller } = focusedTile("linux");

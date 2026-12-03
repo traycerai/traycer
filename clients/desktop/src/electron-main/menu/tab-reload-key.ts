@@ -3,7 +3,6 @@ import {
   hostPlatformFromProcessPlatform,
   keyTypesChord,
 } from "../browser-view/manager/browser-view-chords";
-import { isFromDebugger } from "../browser-view/manager/browser-view-agent-focus";
 import { viewReloadItems, type ViewReloadItem } from "./menu-builder";
 
 const receivingTabs = new Map<ViewReloadItem["command"], number>();
@@ -23,16 +22,18 @@ export function recordTabReloadKey(
   else receivingTabs.set(item.command, tabId);
 }
 
-export function takeTabReloadKey(
+/** More than one callback can arrive before the next reload key is recorded. */
+export function tabForReloadKey(
   command: ViewReloadItem["command"],
 ): number | undefined {
-  const tabId = receivingTabs.get(command);
-  receivingTabs.delete(command);
-  return tabId;
+  return receivingTabs.get(command);
 }
 
 /** App pages, native popups and inspectors can type the same accelerators. */
-export function watchNonTabReloadKeys(platform: NodeJS.Platform): () => void {
+export function watchNonTabReloadKeys(
+  platform: NodeJS.Platform,
+  isFromDebugger: (input: Input) => boolean,
+): () => void {
   const watched = new Set<WebContents>();
   const onKey = (_event: Electron.Event, input: Input): void => {
     if (!isFromDebugger(input)) recordTabReloadKey(input, undefined, platform);
