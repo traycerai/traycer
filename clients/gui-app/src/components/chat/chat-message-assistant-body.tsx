@@ -80,6 +80,7 @@ import {
 } from "@/components/courier/courier-transcript-projection";
 import {
   CourierBubbleActions,
+  type CourierBubbleMoreContent,
   CourierBubbleLine,
 } from "@/components/courier/courier-bubble-actions";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
@@ -113,6 +114,9 @@ import { distinctRenderKeys } from "./segment-render-keys";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 
 const COPIED_RESET_MS = 1600;
+
+/** A bot's bubble: More copies the bubble's text. */
+const COPY_ANCHOR_TEXT: CourierBubbleMoreContent = { kind: "copy-anchor-text" };
 
 const handleCopyError = (): void => {
   reportableErrorToast("Couldn't copy to clipboard.", undefined, {
@@ -639,7 +643,7 @@ function CourierTextItem({
       <CourierBubbleActions
         scope={scope}
         author={scope.botName}
-        moreItems={null}
+        more={COPY_ANCHOR_TEXT}
         anchor={{
           messageId: segment.id,
           at: courierSegmentTime(segment) ?? sentAt,

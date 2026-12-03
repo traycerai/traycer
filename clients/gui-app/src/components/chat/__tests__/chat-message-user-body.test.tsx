@@ -23,6 +23,12 @@ import { CHAT_TIMELINE_SCROLLER_MOVED_EVENT } from "@/components/chat/chat-timel
 import type { SetupWorkspaceState } from "@/components/chat/segments/setup-card-segment";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { createStore } from "zustand/vanilla";
+import {
+  CourierChatScopeContext,
+  type CourierChatScope,
+} from "@/components/courier/courier-chat-scope";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
@@ -2728,5 +2734,186 @@ describe("<UserMessageBody /> inline edit, a file dropped from the desktop", () 
       expect(editor.textContent).toContain(REPORT_PATH);
     });
     expect(reportableErrorToastMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("<UserMessageBody /> in a bot's conversation, with the Detailed view off", () => {
+  const SCOPE: CourierChatScope = {
+    taskId: "task-1",
+    chatId: "bot-1",
+    hostId: TAB_HOST_ID,
+    botChatId: "bot-1",
+    botName: "Deploy bot",
+    canCreateThread: false,
+  };
+
+  beforeEach(() => {
+    openEpicHandleMocks.handle = {
+      store: createStore(() => ({
+        chats: { byId: {}, allIds: [] },
+        hasAttachmentBytes: openEpicHandleMocks.hasAttachmentBytes,
+        readAttachmentBytes: openEpicHandleMocks.readAttachmentBytes,
+      })),
+    };
+  });
+
+  afterEach(() => {
+    cleanup();
+    openEpicHandleMocks.handle = null;
+  });
+
+  /** The message in a bot's conversation, the bubble view on or off. */
+  function Conversation(props: {
+    readonly bubbles: boolean;
+    readonly children: ReactNode;
+  }): ReactNode {
+    return (
+      <CourierSkinContext value={props.bubbles}>
+        <CourierChatScopeContext value={SCOPE}>
+          {props.children}
+        </CourierChatScopeContext>
+      </CourierSkinContext>
+    );
+  }
+
+  function openMore(): void {
+    // Radix's DropdownMenuTrigger opens on pointerdown, not the click event.
+    fireEvent.pointerDown(screen.getByRole("button", { name: "More" }), {
+      button: 0,
+    });
+  }
+
+  function menuItemNames(): ReadonlyArray<string> {
+    return screen.queryAllByRole("menuitem").map((item) => item.textContent);
+  }
+
+  it("offers Copy text and no Edit or Delete under More, even while the message can be changed", () => {
+    render(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={displayUserActions({
+            onEdit: () => undefined,
+            onDeleteRequest: () => undefined,
+          })}
+          message={plainUserMessage("Investigate this failure.")}
+        />
+      </Conversation>,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "Message actions" }),
+    ).toBeNull();
+    screen.getByRole("button", { name: "Reply" });
+    openMore();
+    expect(menuItemNames()).toEqual(["Copy text"]);
+  });
+
+  it("draws no More for a message with nothing to copy", () => {
+    // Attachments only, with no text and no structured content: its copy
+    // text is empty. (A structured image is copied under its chip's label.)
+    render(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={displayUserActions({
+            onEdit: () => undefined,
+            onDeleteRequest: () => undefined,
+          })}
+          message={{
+            ...plainUserMessage(""),
+            structuredContent: null,
+            attachments: [imageAttachment("screenshot.png")],
+          }}
+        />
+      </Conversation>,
+    );
+
+    screen.getByRole("button", { name: "Reply" });
+    expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+  });
+
+  it("offers a message the host has not accepted yet no Edit or Delete", () => {
+    render(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={displayUserActions({
+            onEdit: () => undefined,
+            onDeleteRequest: () => undefined,
+          })}
+          message={{
+            ...plainUserMessage("Investigate this failure."),
+            statusLabel: "Pending",
+          }}
+        />
+      </Conversation>,
+    );
+
+    screen.getByText("Sending…");
+    openMore();
+    expect(menuItemNames()).toEqual(["Copy text"]);
+  });
+
+  it("shows no confirm or edit for a delete the Detailed view left waiting, and the Detailed view still has it", () => {
+    const onDeleteConfirm = vi.fn();
+    const actions: ChatMessageUserActions = {
+      ...displayUserActions({
+        onEdit: () => undefined,
+        onDeleteRequest: () => undefined,
+      }),
+      confirmingDelete: true,
+      onDeleteConfirm,
+    };
+    const message = plainUserMessage("Investigate this failure.");
+    const { rerender } = render(
+      <Conversation bubbles={false}>
+        <UserMessageBody actions={actions} message={message} />
+      </Conversation>,
+    );
+    screen.getByRole("button", { name: "Confirm delete" });
+
+    const wrap = (bubbles: boolean): ReactNode => (
+      <ChatExpansionTestProviders tileInstanceId="user-body-test-tile">
+        <TabHostProvider hostId={TAB_HOST_ID}>
+          <Conversation bubbles={bubbles}>
+            <UserMessageBody actions={actions} message={message} />
+          </Conversation>
+        </TabHostProvider>
+      </ChatExpansionTestProviders>
+    );
+    rerender(wrap(true));
+    expect(screen.queryByRole("button", { name: "Confirm delete" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel delete" })).toBeNull();
+    openMore();
+    expect(menuItemNames()).toEqual(["Copy text"]);
+
+    rerender(wrap(false));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
+    expect(onDeleteConfirm).toHaveBeenCalledTimes(1);
+    screen.getByRole("button", { name: "Cancel delete" });
+  });
+
+  it("still offers Edit and Delete for the same message in the Detailed view", () => {
+    const onEdit = vi.fn();
+    render(
+      <Conversation bubbles={false}>
+        <UserMessageBody
+          actions={displayUserActions({
+            onEdit,
+            onDeleteRequest: () => undefined,
+          })}
+          message={plainUserMessage("Investigate this failure.")}
+        />
+      </Conversation>,
+    );
+
+    expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Message actions" }),
+      { button: 0 },
+    );
+    screen.getByRole("menuitem", { name: "Delete" });
+    fireEvent.keyDown(screen.getByRole("menuitem", { name: "Edit" }), {
+      key: "Enter",
+    });
+    expect(onEdit).toHaveBeenCalledTimes(1);
   });
 });

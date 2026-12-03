@@ -176,15 +176,24 @@ function CourierBubbleLineContent(props: {
 }
 
 /**
+ * What a bubble's More holds: its own items, copying the anchor's text, or
+ * nothing, in which case the bubble draws no More at all.
+ */
+export type CourierBubbleMoreContent =
+  | { readonly kind: "items"; readonly items: ReactNode }
+  | { readonly kind: "copy-anchor-text" }
+  | { readonly kind: "none" };
+
+/**
  * The actions on a bubble, the bot's or the person's, for the line under it:
  * reply with a quote that names `author`, start a thread from it or open the
- * one it has, and More: `moreItems`, or copying its text when that is `null`.
+ * one it has, and More as `more` says.
  */
 export function CourierBubbleActions(props: {
   readonly scope: CourierChatScope;
   readonly author: string;
   readonly anchor: BotThreadAnchor;
-  readonly moreItems: ReactNode;
+  readonly more: CourierBubbleMoreContent;
 }): ReactNode {
   const { scope, anchor } = props;
   const size = useIsMobileViewport() ? "icon" : "icon-xs";
@@ -223,19 +232,23 @@ export function CourierBubbleActions(props: {
           <MessagesSquare className="size-3.5" aria-hidden />
         </BubbleActionButton>
       ) : null}
-      <CourierBubbleMore
-        items={
-          props.moreItems ?? (
-            <DropdownMenuItem
-              onSelect={() => {
-                copy(anchor.text);
-              }}
-            >
-              Copy text
-            </DropdownMenuItem>
-          )
-        }
-      />
+      {props.more.kind === "none" ? null : (
+        <CourierBubbleMore
+          items={
+            props.more.kind === "items" ? (
+              props.more.items
+            ) : (
+              <DropdownMenuItem
+                onSelect={() => {
+                  copy(anchor.text);
+                }}
+              >
+                Copy text
+              </DropdownMenuItem>
+            )
+          }
+        />
+      )}
     </>
   );
 }
