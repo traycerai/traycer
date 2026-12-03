@@ -30,7 +30,11 @@ import type {
   StatusChangeHandler,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
-import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
+import {
+  artifactSubscribeSeedOfferSchema,
+  type ArtifactSeedCoverage,
+  type ArtifactSubscribeSeedOffer,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -75,6 +79,8 @@ export interface ProofBodyLane {
     readonly update: Uint8Array;
   }>;
   closed: boolean;
+  /** What the app said it holds when it opened this stream, if anything. */
+  offer: ArtifactSubscribeSeedOffer | null;
   /** The seed. `publishedSeq` reaches the app only at a minor that has it. */
   doc(
     docGuid: string,
@@ -82,6 +88,8 @@ export interface ProofBodyLane {
     extras: {
       readonly publishedSeq?: number;
       readonly seedCoverage?: ArtifactSeedCoverage;
+      /** The state vector the app holds: only what it lacks is sent. */
+      readonly since?: Uint8Array;
     },
   ): void;
   docUpdate(
@@ -126,6 +134,7 @@ function scriptedStreams(
   session: { readonly minor: number },
   wire: {
     readonly sent: ProofBodyLane["updates"];
+    readonly onOffer: (offer: ArtifactSubscribeSeedOffer | null) => void;
     readonly onOpen: (
       send: FrameSender,
       setStatus: (status: ConnectionStatus) => void,
@@ -134,7 +143,15 @@ function scriptedStreams(
   },
 ): IStreamClient<HostStreamRpcRegistry> {
   const version = () => ({ major: 1, minor: session.minor });
-  const openSession = (): IStreamSession => {
+  const openSession = (
+    paramsProvider: (onWireVersion: null) => unknown,
+  ): IStreamSession => {
+    const params = paramsProvider(null);
+    const offered =
+      typeof params === "object" && params !== null && "seedOffer" in params
+        ? artifactSubscribeSeedOfferSchema.safeParse(params.seedOffer)
+        : null;
+    wire.onOffer(offered?.success === true ? offered.data : null);
     let handler: ServerFrameHandler | null = null;
     let statusHandler: StatusChangeHandler | null = null;
     let reconnecting = false;
@@ -180,7 +197,8 @@ function scriptedStreams(
     subscribe: () => {
       throw new Error("the body stream subscribes with a params provider");
     },
-    subscribeWithParamsProvider: openSession,
+    subscribeWithParamsProvider: (_method, paramsProvider) =>
+      openSession(paramsProvider),
     getMethodSchemaVersion: version,
   };
 }
@@ -240,6 +258,7 @@ function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
           minor: session.minor,
           updates: [],
           closed: false,
+          offer: null,
           doc: (docGuid, doc, extras) =>
             send(
               {
@@ -252,7 +271,7 @@ function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
                   ? {}
                   : { seedCoverage: extras.seedCoverage }),
               },
-              Y.encodeStateAsUpdate(doc),
+              Y.encodeStateAsUpdate(doc, extras.since),
             ),
           docUpdate: (docGuid, update, extras) =>
             send(
@@ -281,6 +300,9 @@ function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
           ...request,
           wsStreamClient: scriptedStreams(session, {
             sent: lane.updates,
+            onOffer: (offer) => {
+              lane.offer = offer;
+            },
             onOpen: (next, setStatus) => {
               wire.send = next;
               wire.setStatus = setStatus;
@@ -531,6 +553,8 @@ export interface MoveOptions {
   readonly sameAs?: ProofServer;
   /** The seed carries a receipt: a snapshot of this server's copy as it is now. */
   readonly receiptFrom?: ProofServer;
+  /** The seed carries a receipt that names its own document: a snapshot of its copy. */
+  readonly ownReceipt?: boolean;
 }
 
 export interface ProofScenario {
@@ -676,6 +700,7 @@ export async function openProofScenario(
     readonly seedPosition: number | undefined;
     readonly sameAs: ProofServer | undefined;
     readonly receiptFrom: ProofServer | undefined;
+    readonly ownReceipt: boolean;
   }
   interface ServerRecord {
     readonly server: ProofServer;
@@ -689,6 +714,8 @@ export async function openProofScenario(
     taken: number;
   }
   const records: ServerRecord[] = [];
+  // A server gives its copy on every document stream the app opens.
+  const seededStreams = new WeakSet<ProofBodyLane>();
   const flushAll = async (): Promise<void> => {
     for (let pass = 0; pass < 6; pass += 1)
       await act(async () => {
@@ -696,10 +723,11 @@ export async function openProofScenario(
       });
     followTile();
   };
+  // The newest stream the app has open on this server.
   const streamOf = (record: ServerRecord): ProofBodyLane | null =>
     spy.sessions
       .at(record.sessionIndex)
-      ?.bodyLanes.find(
+      ?.bodyLanes.findLast(
         (lane) => lane.authorityEpoch === record.epoch && !lane.closed,
       ) ?? null;
   // A server seeds a stream once the app opens one, takes the batches it is
@@ -709,12 +737,21 @@ export async function openProofScenario(
       const { server } = record;
       const lane = streamOf(record);
       if (lane === null) continue;
-      if (!record.seeded) {
+      if (!record.seeded || !seededStreams.has(lane)) {
         record.seeded = true;
+        seededStreams.add(lane);
+        // An app that holds this very document is sent what it lacks.
+        const since =
+          lane.offer?.knownDocGuid === record.guid
+            ? Uint8Array.from(atob(lane.offer.stateVectorBase64), (c) =>
+                c.charCodeAt(0),
+              )
+            : undefined;
         await act(async () => {
           lane.doc(record.guid, record.doc, {
             publishedSeq: record.seedPosition,
             seedCoverage: record.seedCoverage,
+            since,
           });
           await spy.workers[record.sessionIndex]?.flush();
         });
@@ -755,6 +792,7 @@ export async function openProofScenario(
         seedPosition: copy.seedPosition,
         sameAs: undefined,
         receiptFrom: undefined,
+        ownReceipt: false,
       });
     }
   };
@@ -777,12 +815,13 @@ export async function openProofScenario(
     seedPosition: move.seedPosition,
     sameAs: move.sameAs,
     receiptFrom: move.receiptFrom,
+    ownReceipt: move.ownReceipt === true,
   });
 
   // The session for the next server is open and has had its snapshots.
   const openSession = async (
     index: number,
-    { seed, seedPosition, sameAs, receiptFrom }: SessionSeed,
+    { seed, seedPosition, sameAs, receiptFrom, ownReceipt }: SessionSeed,
   ): Promise<ServerRecord> => {
     const host = hosts[index];
     assertTestFixture(host, "expected a host for this server");
@@ -808,16 +847,19 @@ export async function openProofScenario(
     doc.clientID = 6002 + index * 10;
     onTestFinished(() => doc.destroy());
     Y.applyUpdate(doc, Y.encodeStateAsUpdate(seed));
+    const guid = earlier?.guid ?? `${epoch}-guid`;
+    const coverageOf = (): ArtifactSeedCoverage | undefined => {
+      if (ownReceipt) return snapshotCoverage(guid, doc);
+      if (receiptFrom === undefined) return undefined;
+      return snapshotCoverage(receiptFrom.guid, receiptFrom.doc);
+    };
     const record: ServerRecord = {
       sessionIndex: index,
       epoch,
-      guid: earlier?.guid ?? `${epoch}-guid`,
+      guid,
       doc,
       seedPosition,
-      seedCoverage:
-        receiptFrom === undefined
-          ? undefined
-          : snapshotCoverage(receiptFrom.guid, receiptFrom.doc),
+      seedCoverage: coverageOf(),
       seeded: false,
       taken: 0,
       server: {
@@ -857,6 +899,7 @@ export async function openProofScenario(
     seedPosition: options.seedPosition,
     sameAs: undefined,
     receiptFrom: undefined,
+    ownReceipt: false,
   });
   await waitFor(() => expect(registry.peek(epicId)).not.toBeNull());
   followTile();
