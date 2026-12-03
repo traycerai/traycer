@@ -29,10 +29,7 @@ import {
   hostAgnosticStagingId,
   isPersistableStagingKey,
   jsonValuesEqual,
-  PENDING_CHILD_TERMINAL_AGENT_OWNER_PREFIX,
   PENDING_FORK_CHAT_OWNER_ID,
-  PENDING_FORK_TERMINAL_AGENT_OWNER_ID,
-  PENDING_TERMINAL_AGENT_OWNER_ID,
   QUEUE_EDIT_OWNER_PREFIX,
   serializedStagingKeyHostSegment,
   stagingContentsOfRecordState,
@@ -51,9 +48,9 @@ import {
  * Persisted to localStorage (bucketed by the signed-in user's account ID) so a
  * pending pick survives a mid-setup reload before send - otherwise the row would
  * revert to the binding's mode. Cleared on send (the binding then owns it). The
- * transient launcher / fork scratch slots are NOT persisted: they back one-shot
- * dialogs that are closed on reload, so a restored stale pick there would be
- * confusing - they re-seed fresh on reopen. Client-local only; intent carries
+ * transient fork scratch slot is NOT persisted: it backs a one-shot
+ * dialog that is closed on reload, so a restored stale pick there would be
+ * confusing - it re-seeds fresh on reopen. Client-local only; intent carries
  * local paths and never enters the cloud-synced Chat Y.Doc.
  *
  * Every slot carries the HOST it stages for. A staged intent is a list of
@@ -132,52 +129,9 @@ export function newConversationModalStagingKey(
 }
 
 /**
- * Scratch slot for the pre-create terminal-agent launcher dropdown. The
- * launcher has no owner id yet (the agent does not exist until launch), so the
- * key is scoped by the epic it launches into - opening the launcher in epic A
- * then epic B must not bleed A's seeded picks into B. Only one launcher is open
- * at a time per epic, so the epic id alone disambiguates.
- */
-export function pendingTerminalAgentStagingKey(
-  hostId: string | null,
-  epicId: string,
-): WorktreeStagingKey {
-  return {
-    surface: "owner",
-    hostId,
-    epicId,
-    ownerKind: "terminal-agent",
-    ownerId: PENDING_TERMINAL_AGENT_OWNER_ID,
-  };
-}
-
-/**
- * Scratch slot for a chat / terminal-agent ROW's "+" terminal-agent submenu,
- * scoped to the spawning PARENT (`parentId`) on top of the epic. A per-parent
- * key (distinct owner id from the shared `__pending_terminal_agent__` launcher
- * and the fork slot) keeps two rows' open submenus from clobbering each other's
- * staged folder picks, and is seeded from the parent's `workspaceFolders` so the
- * picker defaults to the parent's workspace. Transient like the launcher slot:
- * never persisted (see `isPersistableStagingKey`).
- */
-export function pendingChildTerminalAgentStagingKey(
-  hostId: string | null,
-  epicId: string,
-  parentId: string,
-): WorktreeStagingKey {
-  return {
-    surface: "owner",
-    hostId,
-    epicId,
-    ownerKind: "terminal-agent",
-    ownerId: `${PENDING_CHILD_TERMINAL_AGENT_OWNER_PREFIX}${parentId}`,
-  };
-}
-
-/**
  * Scratch slot for the fork-chat dialog, which configures a worktree for a chat
  * that does not exist yet (its id is minted on submit). Scoped by the epic the
- * fork lands in for the same cross-epic isolation reason as the launcher above.
+ * fork lands in, so folders staged for one epic never show in another.
  *
  * This is the one `owner` slot whose host segment is NOT redundant. The type's
  * own doc notes that an `ownerId` usually implies one host for life — true of
@@ -263,7 +217,7 @@ export function forkChatStagingKeysForEpic(
  * belongs to that queued message alone, so it must never ride the chat's next
  * send, and cancelling the edit must leave whatever the chat had staged before
  * it untouched. Saving the edit takes it; ending the edit any other way clears
- * it. Transient like the launcher slots: an edit does not survive a reload.
+ * it. Transient like the fork slot: an edit does not survive a reload.
  *
  * One slot per editing SESSION, not per row: two panes editing the same row
  * each pick for their own edit, and one pane ending its edit leaves the other's
@@ -376,19 +330,6 @@ function refusesQueueEditWrite(key: WorktreeStagingKey): boolean {
     key.ownerId.startsWith(QUEUE_EDIT_OWNER_PREFIX) &&
     !queueEditStagingIsOpen(key)
   );
-}
-
-export function pendingForkTerminalAgentStagingKey(
-  hostId: string | null,
-  epicId: string,
-): WorktreeStagingKey {
-  return {
-    surface: "owner",
-    hostId,
-    epicId,
-    ownerKind: "terminal-agent",
-    ownerId: PENDING_FORK_TERMINAL_AGENT_OWNER_ID,
-  };
 }
 
 interface WorktreeIntentStagingStore {

@@ -21,10 +21,6 @@ import {
 } from "@/lib/persist/desktop-drafts";
 import { deserializedEntries } from "@/lib/persist/serialized-entries";
 
-import {
-  isComposerMode,
-  type ComposerMode,
-} from "@/components/home/data/landing-options";
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
 import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
@@ -64,7 +60,6 @@ export const createEmptyNewConversationContent = (): JsonContent => ({
 export interface NewConversationModalSeed {
   readonly content: JsonContent;
   readonly settings: ChatRunSettings | null;
-  readonly composerMode: ComposerMode;
   readonly workspace: LandingDraftWorkspaceSnapshot;
 }
 
@@ -77,7 +72,6 @@ export interface NewConversationModalDraftPatch {
   // prompt bytes (the body reseeds `initialSelection` from here on mount).
   readonly selection: { readonly from: number; readonly to: number } | null;
   readonly settings: ChatRunSettings | null;
-  readonly composerMode: ComposerMode | null;
   readonly workspace: LandingDraftWorkspaceSnapshot | null;
   /**
    * Bumped on every real `setContent` change. A compare-and-swap token for an
@@ -128,8 +122,7 @@ export function isNewConversationDraftOccupied(
     draft !== undefined &&
     ((draft.content !== null && !isEmptyLandingDraftContent(draft.content)) ||
       draft.settings !== null ||
-      draft.workspace !== null ||
-      draft.composerMode !== null)
+      draft.workspace !== null)
   );
 }
 
@@ -157,7 +150,6 @@ interface NewConversationModalStore {
     epicId: string,
     settings: ChatRunSettings | null,
   ) => void;
-  readonly setComposerMode: (epicId: string, mode: ComposerMode) => void;
   /**
    * Record the drafts-list display snapshot for an EXISTING patch. Non-
    * dirtying by construction, like `setComposerDraftTitles`: it compares
@@ -219,7 +211,6 @@ const EMPTY_DRAFT_PATCH: NewConversationModalDraftPatch = {
   content: null,
   selection: null,
   settings: null,
-  composerMode: null,
   workspace: null,
   revision: 0,
   draftId: null,
@@ -340,13 +331,6 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
         if (sameNullableChatRunSettings(current.settings, settings)) return;
         notifyDraftLocalEdit(
           applyNewChatLocalPatch(epicId, { settings }, false),
-        );
-      },
-      setComposerMode: (epicId, mode) => {
-        const current = get().draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
-        if (current.composerMode === mode) return;
-        notifyDraftLocalEdit(
-          applyNewChatLocalPatch(epicId, { composerMode: mode }, false),
         );
       },
       setNewChatEpicTitle: (epicId, epicTitle) => {
@@ -542,7 +526,6 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
             content: raw.content,
             selection: parseNewChatSelection(raw.selection),
             settings: parseChatRunSettings(raw.settings),
-            composerMode: parsePersistedComposerMode(raw.composerMode),
             workspace: parsePersistedWorkspace(raw.workspace),
             revision: nonNegativeNumber(raw.revision),
             draftId: parseNullableId(raw.draftId),
@@ -674,13 +657,6 @@ function parseNewChatSelection(
     return null;
   }
   return { from, to };
-}
-
-// `null` is this patch's "the modal has not chosen a mode", so an absent or
-// unrecognized value restores as null rather than as a default the user never
-// picked (the body seeds its own).
-function parsePersistedComposerMode(value: unknown): ComposerMode | null {
-  return typeof value === "string" && isComposerMode(value) ? value : null;
 }
 
 // `null` is meaningful here - "this modal has no workspace of its own yet, use
@@ -845,7 +821,6 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
         content: document.portable.content,
         selection: document.portable.selection,
         settings,
-        composerMode: document.portable.composerMode,
         workspace: document.workspace,
         lastTouchedAt: document.lastTouchedAt,
         revision: current.revision + 1,
@@ -891,7 +866,6 @@ function sameNewChatHostContent(
     sameJsonContent(current.content, portable.content) &&
     sameNewChatSelection(current.selection, portable.selection) &&
     sameNullableChatRunSettings(current.settings, settings) &&
-    current.composerMode === portable.composerMode &&
     sameWorkspace &&
     current.lastTouchedAt === lastTouchedAt
   );

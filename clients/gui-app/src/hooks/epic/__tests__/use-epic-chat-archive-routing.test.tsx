@@ -25,7 +25,7 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import type { ChatRecordSummaryV14 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type {
@@ -37,7 +37,6 @@ import {
   useEpicArchiveChats,
   useEpicDeleteChat,
 } from "@/hooks/epic/use-epic-chat-mutations";
-import { useEpicDeleteTuiAgent } from "@/hooks/epic/use-epic-tui-agent-mutations";
 import { useEpicBatchDelete } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
@@ -119,17 +118,12 @@ const DIRECTORY: readonly HostDirectoryEntry[] = [LOCAL, REMOTE, OTHER, MOVED];
 const standIn: {
   answer: "applied" | "requested" | "lost";
   readonly batchDeleteCalls: string[];
-  /** The terminal agents and Tasks OTHER holds: what a delete commits. */
-  readonly tuiAgents: Set<string>;
+  /** The Tasks OTHER holds: what a delete commits. */
   readonly tasks: Set<string>;
-  /** Holds OTHER's terminal-agent delete until it settles, when set. */
-  holdTuiDelete: Promise<void> | null;
 } = {
   answer: "applied",
   batchDeleteCalls: [],
-  tuiAgents: new Set(),
   tasks: new Set(),
-  holdTuiDelete: null,
 };
 
 function lostAnswer(method: string): HostRpcError {
@@ -186,11 +180,11 @@ interface RoutingFixture {
   readonly queryClient: QueryClient;
   readonly handle: OpenedStoreForTest;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
-  readonly localRecords: ChatRecordSummaryV14[];
-  readonly remoteRecords: ChatRecordSummaryV14[];
+  readonly localRecords: ChatRecordSummaryV17[];
+  readonly remoteRecords: ChatRecordSummaryV17[];
   /** The records OTHER holds; it enacts a write on these and only these. */
-  readonly otherRecords: ChatRecordSummaryV14[];
-  readonly viewerForeign: ChatRecordSummaryV14[];
+  readonly otherRecords: ChatRecordSummaryV17[];
+  readonly viewerForeign: ChatRecordSummaryV17[];
   readonly archiveCalls: MutationCall[];
   readonly deleteCalls: MutationCall[];
   readonly listCallsByHost: Record<string, number>;
@@ -205,8 +199,8 @@ interface RoutingFixture {
 }
 
 function record(
-  overrides: Partial<ChatRecordSummaryV14>,
-): ChatRecordSummaryV14 {
+  overrides: Partial<ChatRecordSummaryV17>,
+): ChatRecordSummaryV17 {
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
@@ -224,6 +218,7 @@ function record(
     origin: "own",
     docResident: false,
     evicted: false,
+    pendingMove: false,
     ...overrides,
   };
 }
@@ -304,7 +299,7 @@ function withHostId(
   };
 }
 
-function staleViewerReplica(): ChatRecordSummaryV14 {
+function staleViewerReplica(): ChatRecordSummaryV17 {
   return record({
     chatId: REMOTE_CHAT_ID,
     originHostId: REMOTE.hostId,
@@ -315,7 +310,7 @@ function staleViewerReplica(): ChatRecordSummaryV14 {
 
 function deliverStaleList(
   handle: OpenedStoreForTest,
-  rows: readonly ChatRecordSummaryV14[],
+  rows: readonly ChatRecordSummaryV17[],
 ): void {
   const issuedAtSeq = handle.store.getState().peekChatIngestSeq();
   handle.store.getState().applyChatRecords(rows, issuedAtSeq);
@@ -368,7 +363,7 @@ function lastCallHost(messenger: MockHostMessenger<HostRpcRegistry>): string {
 }
 
 function bumpArchived(
-  rows: ChatRecordSummaryV14[],
+  rows: ChatRecordSummaryV17[],
   chatId: string,
   archived: boolean,
 ): void {
@@ -389,10 +384,10 @@ function createRoutingFixture(): RoutingFixture {
       mutations: { retry: false },
     },
   });
-  const localRecords: ChatRecordSummaryV14[] = [];
-  const remoteRecords: ChatRecordSummaryV14[] = [];
-  const otherRecords: ChatRecordSummaryV14[] = [];
-  const viewerForeign: ChatRecordSummaryV14[] = [];
+  const localRecords: ChatRecordSummaryV17[] = [];
+  const remoteRecords: ChatRecordSummaryV17[] = [];
+  const otherRecords: ChatRecordSummaryV17[] = [];
+  const viewerForeign: ChatRecordSummaryV17[] = [];
   const archiveCalls: MutationCall[] = [];
   const deleteCalls: MutationCall[] = [];
   const listCallsByHost: Record<string, number> = {};
@@ -550,31 +545,6 @@ function createRoutingFixture(): RoutingFixture {
           publicationChatId: null,
           outcome: "applied" as const,
         };
-      },
-      "epic.deleteTuiAgent": (request: { readonly tuiAgentId: string }) => {
-        const hostId = lastCallHost(messengerRef.current ?? messenger);
-        if (hostId !== OTHER.hostId) {
-          return { deleted: true, outcome: "applied" as const };
-        }
-        const answer = () => {
-          if (standIn.answer === "requested") {
-            return {
-              deleted: true,
-              outcome: "requested" as const,
-              ownerHostId: MOVED.hostId,
-            };
-          }
-          // OTHER holds the agent: the delete commits, whatever happens to
-          // its answer.
-          standIn.tuiAgents.delete(request.tuiAgentId);
-          if (standIn.answer === "lost") {
-            throw lostAnswer("epic.deleteTuiAgent");
-          }
-          return { deleted: true, outcome: "applied" as const };
-        };
-        return standIn.holdTuiDelete === null
-          ? answer()
-          : standIn.holdTuiDelete.then(answer);
       },
       "epic.batchDelete": (request: { readonly ids: readonly string[] }) => {
         const hostId = lastCallHost(messengerRef.current ?? messenger);
@@ -1512,7 +1482,6 @@ describe("replaceMounted during a delayed ACK", () => {
 // is down; OTHER stands in. Every step's refreshes are observed on keys
 // seeded fresh before it, so no step is credited with another's.
 describe("a write enacted by a stand-in", () => {
-  const TUI_ID = "tui-moved";
   const TASK_ID = "task-moved";
   const SETTINGS: ChatRunSettings = {
     ultracode: false,
@@ -1528,11 +1497,8 @@ describe("a write enacted by a stand-in", () => {
   beforeEach(() => {
     standIn.answer = "applied";
     standIn.batchDeleteCalls.length = 0;
-    standIn.tuiAgents.clear();
-    standIn.tuiAgents.add(TUI_ID);
     standIn.tasks.clear();
     standIn.tasks.add(TASK_ID);
-    standIn.holdTuiDelete = null;
     vi.mocked(toast.success).mockClear();
     useCloudChatDeletions.setState({
       pending: new Map(),
@@ -1558,7 +1524,6 @@ describe("a write enacted by a stand-in", () => {
     recordNegotiatedHostManifest(OTHER.hostId, {
       "epic.setChatArchived": { major: 1, minor: 1, supportedMajors: [1] },
       "epic.deleteChat": { major: 1, minor: 2, supportedMajors: [1] },
-      "epic.deleteTuiAgent": { major: 1, minor: 1, supportedMajors: [1] },
     });
     fixture.otherRecords.push(
       record({
@@ -1587,10 +1552,6 @@ describe("a write enacted by a stand-in", () => {
     for (const { hostId } of DIRECTORY) {
       keys.set(`${hostId} chats`, [
         ...hostQueryKeys.methodScope(hostId, "epic.listChatRecords"),
-        { epicId: EPIC_ID },
-      ]);
-      keys.set(`${hostId} terminal agents`, [
-        ...hostQueryKeys.methodScope(hostId, "epic.listTuiAgents"),
         { epicId: EPIC_ID },
       ]);
       keys.set(
@@ -1649,10 +1610,6 @@ describe("a write enacted by a stand-in", () => {
     };
   }
 
-  const otherTuiAgentList = [
-    ...hostQueryKeys.methodScope(OTHER.hostId, "epic.listTuiAgents"),
-    { epicId: EPIC_ID },
-  ];
   const otherTaskList = [...hostQueryKeys.scope(OTHER.hostId), "tasks"];
 
   /** Each lifecycle mutation, mounted once and driven by the steps below. */
@@ -1664,9 +1621,6 @@ describe("a write enacted by a stand-in", () => {
       wrapper: fixture.wrapper,
     });
     const deleteChat = renderHook(() => useEpicDeleteChat(), {
-      wrapper: fixture.wrapper,
-    });
-    const deleteTuiAgent = renderHook(() => useEpicDeleteTuiAgent(), {
       wrapper: fixture.wrapper,
     });
     const deleteTasks = renderHook(() => useEpicBatchDelete(), {
@@ -1710,42 +1664,6 @@ describe("a write enacted by a stand-in", () => {
             hostId: REMOTE.hostId,
           }),
         ),
-      deleteTuiAgent: () =>
-        settle(() =>
-          deleteTuiAgent.result.current.mutateAsync({
-            epicId: EPIC_ID,
-            tuiAgentId: TUI_ID,
-            hostId: REMOTE.hostId,
-          }),
-        ),
-      /**
-       * The terminal-agent delete held at OTHER while the visible session is
-       * replaced onto MOVED, whose list is read before the delete commits.
-       */
-      deleteTuiAgentAcrossReplacement: async (): Promise<void> => {
-        let release: () => void = () => {
-          throw new Error("the held delete has no release");
-        };
-        standIn.holdTuiDelete = new Promise((resolve) => {
-          release = resolve;
-        });
-        let pending: Promise<unknown> = Promise.resolve();
-        act(() => {
-          pending = deleteTuiAgent.result.current
-            .mutateAsync({
-              epicId: EPIC_ID,
-              tuiAgentId: TUI_ID,
-              hostId: REMOTE.hostId,
-            })
-            .catch(() => undefined);
-        });
-        fixture.replaceMountedOnto(MOVED.hostId);
-        release();
-        await act(async () => {
-          await pending;
-        });
-        standIn.holdTuiDelete = null;
-      },
       deleteTasks: () =>
         settle(() =>
           deleteTasks.result.current.mutateAsync({
@@ -1816,28 +1734,19 @@ describe("a write enacted by a stand-in", () => {
         fixture.handle.store.getState().chats.byId[REMOTE_CHAT_ID]?.hostId,
       ).toBe(OTHER.hostId);
       expect(refreshed()).toEqual(
-        expect.arrayContaining([
-          `${OTHER.hostId} chats`,
-          `${OTHER.hostId} terminal agents`,
-        ]),
+        expect.arrayContaining([`${OTHER.hostId} chats`]),
       );
 
       refreshed = observeRefreshes();
       await writes.archive(false);
       expect(refreshed()).toEqual(
-        expect.arrayContaining([
-          `${OTHER.hostId} chats`,
-          `${OTHER.hostId} terminal agents`,
-        ]),
+        expect.arrayContaining([`${OTHER.hostId} chats`]),
       );
 
       refreshed = observeRefreshes();
       await writes.archiveMany();
       expect(refreshed()).toEqual(
-        expect.arrayContaining([
-          `${OTHER.hostId} chats`,
-          `${OTHER.hostId} terminal agents`,
-        ]),
+        expect.arrayContaining([`${OTHER.hostId} chats`]),
       );
       expect(fixture.archiveCalls.map((call) => call.hostId)).toEqual([
         OTHER.hostId,
@@ -1869,21 +1778,8 @@ describe("a write enacted by a stand-in", () => {
           REMOTE_CHAT_ID,
         ),
       ).toBe(false);
-
-      // Terminal-agent delete, held while the visible session is replaced
-      // onto MOVED, whose list was read before the delete committed.
-      refreshed = observeRefreshes();
-      await writes.deleteTuiAgentAcrossReplacement();
-      expect(standIn.tuiAgents.has(TUI_ID)).toBe(false);
-      expect(refreshed()).toEqual(
-        expect.arrayContaining([
-          `${OTHER.hostId} terminal agents`,
-          `${MOVED.hostId} terminal agents`,
-        ]),
-      );
       expect(spies.closeTiles.mock.calls).toEqual([
-        [EPIC_ID, REMOTE_CHAT_ID, OTHER.hostId, "chat"],
-        [EPIC_ID, TUI_ID, OTHER.hostId, "terminal-agent"],
+        [EPIC_ID, REMOTE_CHAT_ID, OTHER.hostId],
       ]);
 
       // Task delete: OTHER deleted ITS local-homed copy. This window holds
@@ -1931,28 +1827,19 @@ describe("a write enacted by a stand-in", () => {
       let refreshed = observeRefreshes();
       await writes.archive(true);
       expect(refreshed()).toEqual(
-        expect.arrayContaining([
-          `${MOVED.hostId} chats`,
-          `${MOVED.hostId} terminal agents`,
-        ]),
+        expect.arrayContaining([`${MOVED.hostId} chats`]),
       );
 
       refreshed = observeRefreshes();
       await writes.archive(false);
       expect(refreshed()).toEqual(
-        expect.arrayContaining([
-          `${MOVED.hostId} chats`,
-          `${MOVED.hostId} terminal agents`,
-        ]),
+        expect.arrayContaining([`${MOVED.hostId} chats`]),
       );
 
       refreshed = observeRefreshes();
       await writes.archiveMany();
       expect(refreshed()).toEqual(
-        expect.arrayContaining([
-          `${MOVED.hostId} chats`,
-          `${MOVED.hostId} terminal agents`,
-        ]),
+        expect.arrayContaining([`${MOVED.hostId} chats`]),
       );
 
       refreshed = observeRefreshes();
@@ -1975,15 +1862,8 @@ describe("a write enacted by a stand-in", () => {
           REMOTE_CHAT_ID,
         ),
       ).toBe(false);
-
-      refreshed = observeRefreshes();
-      await writes.deleteTuiAgent();
-      expect(refreshed()).toEqual(
-        expect.arrayContaining([`${MOVED.hostId} terminal agents`]),
-      );
       expect(spies.closeTiles.mock.calls).toEqual([
-        [EPIC_ID, REMOTE_CHAT_ID, MOVED.hostId, "chat"],
-        [EPIC_ID, TUI_ID, MOVED.hostId, "terminal-agent"],
+        [EPIC_ID, REMOTE_CHAT_ID, MOVED.hostId],
       ]);
       // The requested notices name the owner the stand-in reports.
       expect(successToasts()).toEqual(
@@ -1991,7 +1871,6 @@ describe("a write enacted by a stand-in", () => {
           "Archived. Moved Host will finish when it is back",
           "Unarchived. Moved Host will finish when it is back",
           "Removed. Files on Moved Host are untouched",
-          "Removed. The agent may keep running on Moved Host until that host reconnects. Its files are untouched",
         ]),
       );
       expect(
@@ -2012,19 +1891,13 @@ describe("a write enacted by a stand-in", () => {
     let refreshed = observeRefreshes();
     await writes.archive(true);
     expect(refreshed()).toEqual(
-      expect.arrayContaining([
-        `${OTHER.hostId} chats`,
-        `${OTHER.hostId} terminal agents`,
-      ]),
+      expect.arrayContaining([`${OTHER.hostId} chats`]),
     );
 
     refreshed = observeRefreshes();
     await writes.archive(false);
     expect(refreshed()).toEqual(
-      expect.arrayContaining([
-        `${OTHER.hostId} chats`,
-        `${OTHER.hostId} terminal agents`,
-      ]),
+      expect.arrayContaining([`${OTHER.hostId} chats`]),
     );
 
     refreshed = observeRefreshes();
@@ -2032,10 +1905,7 @@ describe("a write enacted by a stand-in", () => {
     for (const notice of notices) vi.mocked(notice).mockClear();
     await writes.archiveMany();
     expect(refreshed()).toEqual(
-      expect.arrayContaining([
-        `${OTHER.hostId} chats`,
-        `${OTHER.hostId} terminal agents`,
-      ]),
+      expect.arrayContaining([`${OTHER.hostId} chats`]),
     );
     // The row's failure is reported once, by the batch, not by the row too.
     expect(
@@ -2057,22 +1927,9 @@ describe("a write enacted by a stand-in", () => {
     expect(useCloudChatDeletions.getState().confirmed.size).toBe(0);
     expect(useCloudChatDeletions.getState().pending.size).toBe(0);
 
-    // The terminal-agent delete commits on OTHER, then its answer is lost,
-    // while the visible session is replaced onto MOVED.
-    refreshed = observeRefreshes();
-    let reread = await readStandInList(otherTuiAgentList, standIn.tuiAgents);
-    await writes.deleteTuiAgentAcrossReplacement();
-    expect(refreshed()).toEqual(
-      expect.arrayContaining([
-        `${OTHER.hostId} terminal agents`,
-        `${MOVED.hostId} terminal agents`,
-      ]),
-    );
-    expect(await reread()).toEqual([]);
-
     // The purge commits on OTHER, then its answer is lost.
     refreshed = observeRefreshes();
-    reread = await readStandInList(otherTaskList, standIn.tasks);
+    const reread = await readStandInList(otherTaskList, standIn.tasks);
     await writes.deleteTasks();
     expect(standIn.batchDeleteCalls).toEqual([OTHER.hostId]);
     expect(refreshed()).toEqual(

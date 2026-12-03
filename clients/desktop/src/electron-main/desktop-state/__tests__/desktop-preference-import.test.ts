@@ -45,6 +45,8 @@ function deviceKey(leaf: string): string {
 
 const SETTINGS_KEY = deviceKey("settings");
 const LAYOUT_KEY = deviceKey("layout");
+const LEFT_PANEL_KEY = deviceKey("left-panel");
+const STAGING_KEY = "traycer-gui-app:worktree-intent-staging";
 const THEME_KEY = deviceKey("theme-library");
 const HISTORY_KEY = deviceKey("history-search");
 const SEEN_KEY = deviceKey("team-host-disclosure-seen");
@@ -1045,6 +1047,83 @@ describe("desktop preference import", () => {
     expect(bodyHasTheme(await fileBody(fs, "theme-library"), THEME_ID)).toBe(
       true,
     );
+  });
+
+  it("imports a 1.5.x profile that used terminal agents without what only they kept", async () => {
+    window.localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({
+        version: 1,
+        state: { theme: "dark", composerMode: "terminal" },
+      }),
+    );
+    window.localStorage.setItem(
+      LEFT_PANEL_KEY,
+      JSON.stringify({
+        version: 3,
+        state: {
+          chatFilterByEpicId: {
+            terminals: { origin: "tui", ownership: "all" },
+            mine: { origin: "tui", ownership: "mine" },
+          },
+        },
+      }),
+    );
+    const fs = new MemoryFs();
+    const service = createService(fs, new FakeClock());
+    await openWindow(service, new SaveGate());
+
+    const { useSettingsStore } =
+      await import("@/stores/settings/settings-store");
+    const { useLeftPanelStore } =
+      await import("@/stores/epics/left-panel-store");
+    await useSettingsStore.persist.rehydrate();
+    await useLeftPanelStore.persist.rehydrate();
+    expect(useSettingsStore.getState().theme).toBe("dark");
+    expect(useLeftPanelStore.getState().chatFilterByEpicId).toEqual({
+      mine: { ownership: "mine" },
+    });
+    expect(recordState(await fileBody(fs, "settings"))).toEqual({
+      theme: "dark",
+    });
+    expect(recordState(await fileBody(fs, "left-panel"))).toEqual({
+      chatFilterByEpicId: { mine: { ownership: "mine" } },
+    });
+
+    const intent = {
+      entries: [
+        {
+          kind: "local",
+          workspacePath: "/repo",
+          repoIdentifier: null,
+          isPrimary: true,
+        },
+      ],
+    };
+    const account = await service.loadAccount({
+      requestId: "load",
+      accountId: "alice",
+      importReport: {
+        kind: "complete",
+        values: {
+          [STAGING_KEY]: JSON.stringify({
+            version: 2,
+            state: {
+              intentByKey: {
+                "owner:host:epic:chat:chat-1": intent,
+                "owner:host:epic:terminal-agent:agent-1": intent,
+              },
+            },
+          }),
+        },
+      },
+      emailImport: null,
+      admit: () => true,
+      stillAdmitted: () => true,
+    });
+    expect(recordState(account?.records[STAGING_KEY]?.value)).toEqual({
+      intentByKey: { "owner:host:epic:chat:chat-1": intent },
+    });
   });
 
   it("serves the same records from files when local storage is cleared", async () => {

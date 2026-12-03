@@ -176,7 +176,7 @@ export interface WorktreeOwnerMetadata {
 }
 
 /**
- * Resolves one chat/terminal-agent's binding, then enriches only the worktree
+ * Resolves one chat's binding, then enriches only the worktree
  * paths that owner actually runs in. Supplying `binding` skips the binding RPC
  * (chat status lines already receive it from `chat.subscribe`); `undefined`
  * lets navigator hover resolve it lazily from the owner-scoped host.

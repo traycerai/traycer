@@ -41,7 +41,6 @@ function oldDraft(id: string): PerWindowLandingDraft {
     selection: null,
     lastTouchedAt: 1,
     settings: settings(`${id}-old`),
-    composerMode: "chat",
     workspace: null,
     closed: false,
   };

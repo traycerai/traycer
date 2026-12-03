@@ -34,7 +34,7 @@ it.each(["window file", "records"] as const)(
       quit,
     });
 
-    gate.release(Promise.resolve());
+    gate.release();
     const reachLimit = await limit.promise;
     expect(windows.flush).toHaveBeenCalledTimes(1);
     expect(service.flush).toHaveBeenCalledTimes(1);

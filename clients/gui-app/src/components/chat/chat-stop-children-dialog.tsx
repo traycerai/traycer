@@ -55,9 +55,6 @@ export function StopChildrenDialog(props: {
               <span className="block min-w-0 flex-1 truncate text-foreground/85">
                 {agent.title}
               </span>
-              <span className="shrink-0 rounded bg-foreground/8 px-1.5 py-0.5 text-ui-xs uppercase text-muted-foreground">
-                {agent.surface}
-              </span>
             </li>
           ))}
         </ul>

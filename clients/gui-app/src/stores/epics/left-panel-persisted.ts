@@ -6,14 +6,6 @@ import { type PersistMigration } from "@/lib/persist/migrate-on-read";
 // chrome. Only active filters are written back; an inactive ("all"/empty)
 // filter restores as the frozen EMPTY_* constant so a reload shows everything
 // by default.
-export const CHAT_ORIGIN = {
-  All: "all",
-  Gui: "gui",
-  Tui: "tui",
-} as const;
-
-export type ChatOriginFilter = (typeof CHAT_ORIGIN)[keyof typeof CHAT_ORIGIN];
-
 export const CHAT_OWNERSHIP = {
   All: "all",
   Mine: "mine",
@@ -44,23 +36,15 @@ export function isChatArchiveVisibility(
 }
 
 export interface ChatFilter {
-  readonly origin: ChatOriginFilter;
   readonly ownership: ChatOwnershipFilter;
 }
 
 export const EMPTY_CHAT_FILTER: ChatFilter = Object.freeze({
-  origin: CHAT_ORIGIN.All,
   ownership: CHAT_OWNERSHIP.All,
 });
 
 export function isChatFilterActive(filter: ChatFilter): boolean {
-  return (
-    filter.origin !== CHAT_ORIGIN.All || filter.ownership !== CHAT_OWNERSHIP.All
-  );
-}
-
-function isChatOriginFilter(value: unknown): value is ChatOriginFilter {
-  return Object.values(CHAT_ORIGIN).some((origin) => origin === value);
+  return filter.ownership !== CHAT_OWNERSHIP.All;
 }
 
 function isChatOwnershipFilter(value: unknown): value is ChatOwnershipFilter {
@@ -70,11 +54,21 @@ function isChatOwnershipFilter(value: unknown): value is ChatOwnershipFilter {
 export function normalizeChatFilter(value: unknown): ChatFilter {
   if (!isRecord(value)) return EMPTY_CHAT_FILTER;
   return {
-    origin: isChatOriginFilter(value.origin) ? value.origin : CHAT_ORIGIN.All,
     ownership: isChatOwnershipFilter(value.ownership)
       ? value.ownership
       : CHAT_OWNERSHIP.All,
   };
+}
+
+/** The filters that narrow a list, each in the shape kept today. */
+export function activeChatFilters(value: unknown): Record<string, ChatFilter> {
+  const active: Record<string, ChatFilter> = {};
+  if (!isRecord(value)) return active;
+  for (const [epicId, persisted] of Object.entries(value)) {
+    const filter = normalizeChatFilter(persisted);
+    if (isChatFilterActive(filter)) active[epicId] = filter;
+  }
+  return active;
 }
 
 /**
@@ -82,20 +76,11 @@ export function normalizeChatFilter(value: unknown): ChatFilter {
  * three-state archive visibility model. A legacy `true` meant exactly what
  * `All` means now; absent/false remains the default unarchived-only view.
  *
- * v3 adds ownership to each chat filter. Older origin-only filters retain
- * their origin and default ownership to All.
+ * v3 adds ownership to each chat filter. An older filter without it defaults
+ * to All.
  */
 export function migrateLeftPanelPersistedState(persisted: unknown): unknown {
   if (!isRecord(persisted)) return persisted;
-  const chatFilterByEpicId: Record<string, ChatFilter> = {};
-  if (isRecord(persisted.chatFilterByEpicId)) {
-    for (const [epicId, value] of Object.entries(
-      persisted.chatFilterByEpicId,
-    )) {
-      const filter = normalizeChatFilter(value);
-      if (isChatFilterActive(filter)) chatFilterByEpicId[epicId] = filter;
-    }
-  }
   const archiveVisibilityByEpicId: Record<string, ChatArchiveVisibility> = {};
   if (isRecord(persisted.chatArchiveVisibilityByEpicId)) {
     for (const [epicId, visibility] of Object.entries(
@@ -119,7 +104,7 @@ export function migrateLeftPanelPersistedState(persisted: unknown): unknown {
   }
   const migrated = { ...persisted };
   delete migrated.chatShowArchivedByEpicId;
-  migrated.chatFilterByEpicId = chatFilterByEpicId;
+  migrated.chatFilterByEpicId = activeChatFilters(persisted.chatFilterByEpicId);
   migrated.chatArchiveVisibilityByEpicId = archiveVisibilityByEpicId;
   return migrated;
 }

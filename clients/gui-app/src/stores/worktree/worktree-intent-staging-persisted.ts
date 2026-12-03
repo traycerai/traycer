@@ -56,29 +56,16 @@ export const EMPTY_STAGING_CONTENTS: StagingContents = {
   consumeIdBySlot: {},
 };
 
-export const PENDING_TERMINAL_AGENT_OWNER_ID = "__pending_terminal_agent__";
 export const PENDING_FORK_CHAT_OWNER_ID = "__pending_fork_chat__";
-// Per-parent child-launcher owner-id prefix. Each chat / terminal-agent row's
-// "+" submenu stages under `<prefix><parentId>` so concurrent rows never share
-// the single `__pending_terminal_agent__` slot (nor the panel-header root
-// create).
-export const PENDING_CHILD_TERMINAL_AGENT_OWNER_PREFIX =
-  "__pending_child_terminal_agent__:";
-export const PENDING_FORK_TERMINAL_AGENT_OWNER_ID =
-  "__pending_fork_terminal_agent__";
 // Per-row slot for the folders picked while one queued message is edited:
 // `<prefix><chatId>:<queueItemId>`.
 export const QUEUE_EDIT_OWNER_PREFIX = "__queue_edit__:";
 
 // "This owner id backs a one-shot scratch slot and must never persist": the
-// fixed launcher/fork ids (exact) plus any per-parent child slot or
-// queued-message edit slot (prefix).
+// fixed fork id (exact) plus any queued-message edit slot (prefix).
 function isTransientStagingOwnerId(ownerId: string): boolean {
   return (
-    ownerId === PENDING_TERMINAL_AGENT_OWNER_ID ||
     ownerId === PENDING_FORK_CHAT_OWNER_ID ||
-    ownerId === PENDING_FORK_TERMINAL_AGENT_OWNER_ID ||
-    ownerId.startsWith(PENDING_CHILD_TERMINAL_AGENT_OWNER_PREFIX) ||
     ownerId.startsWith(QUEUE_EDIT_OWNER_PREFIX)
   );
 }
@@ -96,6 +83,12 @@ export function isPersistableStagingKey(serializedKey: string): boolean {
   const parts = serializedKey.split(":");
   if (parts[0] !== "owner") return true;
   return !isTransientStagingOwnerId(parts.slice(4).join(":"));
+}
+
+/** A slot an older build kept for a terminal agent, which nothing reads now. */
+export function isTerminalAgentStagingKey(serializedKey: string): boolean {
+  const [surface, , , ownerKind] = serializedKey.split(":");
+  return surface === "owner" && ownerKind === "terminal-agent";
 }
 
 // The host segment of a serialized key, compared in ENCODED form so no key is

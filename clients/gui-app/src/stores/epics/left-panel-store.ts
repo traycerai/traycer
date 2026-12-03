@@ -1,8 +1,6 @@
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { create } from "zustand";
 import {
-  CHAT_ORIGIN,
-  type ChatOriginFilter,
   CHAT_OWNERSHIP,
   type ChatOwnershipFilter,
   type ChatArchiveVisibility,
@@ -15,8 +13,6 @@ import {
   LEFT_PANEL_MIGRATION,
 } from "./left-panel-persisted";
 export {
-  CHAT_ORIGIN,
-  type ChatOriginFilter,
   CHAT_OWNERSHIP,
   type ChatOwnershipFilter,
   CHAT_ARCHIVE_VISIBILITY,
@@ -109,10 +105,7 @@ export const EMPTY_ARTIFACT_FILTER: ArtifactFilter = Object.freeze({
 });
 
 export function chatFilterCount(filter: ChatFilter): number {
-  return (
-    (filter.origin === CHAT_ORIGIN.All ? 0 : 1) +
-    (filter.ownership === CHAT_OWNERSHIP.All ? 0 : 1)
-  );
+  return filter.ownership === CHAT_OWNERSHIP.All ? 0 : 1;
 }
 
 export function matchesChatOwnershipFilter(
@@ -311,7 +304,6 @@ interface LeftPanelStore {
     panelId: RootCreatePanelId,
   ) => void;
 
-  readonly setChatOrigin: (epicId: string, origin: ChatOriginFilter) => void;
   readonly setChatOwnership: (
     epicId: string,
     ownership: ChatOwnershipFilter,
@@ -803,26 +795,6 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
         });
       },
 
-      setChatOrigin: (epicId, origin) => {
-        set((state) => {
-          const current = normalizeChatFilter(
-            getFilterOrEmpty(
-              state.chatFilterByEpicId,
-              epicId,
-              EMPTY_CHAT_FILTER,
-            ),
-          );
-          if (current.origin === origin) return state;
-          const nextFilter = { ...current, origin };
-          const next = { ...state.chatFilterByEpicId };
-          if (isChatFilterActive(nextFilter)) next[epicId] = nextFilter;
-          else delete next[epicId];
-          return {
-            chatFilterByEpicId: next,
-          };
-        });
-      },
-
       setChatOwnership: (epicId, ownership) => {
         set((state) => {
           const current = normalizeChatFilter(
@@ -833,7 +805,7 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
             ),
           );
           if (current.ownership === ownership) return state;
-          const nextFilter = { ...current, ownership };
+          const nextFilter: ChatFilter = { ownership };
           const next = { ...state.chatFilterByEpicId };
           if (isChatFilterActive(nextFilter)) next[epicId] = nextFilter;
           else delete next[epicId];

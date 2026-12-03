@@ -423,7 +423,6 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", () => {
 vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
   useLandingComposerActions: () => ({
     submit: vi.fn(),
-    selectTerminalAgent: vi.fn(),
     attachmentUpload: null,
   }),
 }));
@@ -531,9 +530,6 @@ vi.mock("@/hooks/epic/use-epic-create-mutation", () => ({
   useEpicCreateForClient: () => ({ isPending: false }),
 }));
 
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgentForClient: () => ({ isPending: false }),
-}));
 // The composer resolves its placement (pin ?? effective) through this
 // one hook. These suites are about paste/gating/banner behaviour, not
 // selection derivation, so it is stubbed at that single boundary - the same
@@ -571,10 +567,6 @@ vi.mock("@/components/home/toolbar/composer-toolbar", () => ({
       <span data-testid="lifecycle-can-submit">{String(props.canSubmit)}</span>
     </div>
   ),
-}));
-
-vi.mock("@/components/home/composer/terminal-launch-panel", () => ({
-  TerminalLaunchPanel: () => null,
 }));
 
 vi.mock("@/components/home/composer/composer-workspace-mode-row", () => ({
@@ -1329,7 +1321,6 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
           selection: null,
           lastTouchedAt: 1,
           settings: null,
-          composerMode: "chat",
           workspace: emptyLandingDraftWorkspaceSnapshot(),
           ...freshLandingMirrorState(),
         },

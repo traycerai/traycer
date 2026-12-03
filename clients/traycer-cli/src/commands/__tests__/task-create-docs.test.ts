@@ -50,9 +50,10 @@ describe("cli/commands.mdx: traycer task create", () => {
     ).toEqual([]);
   });
 
-  it("lists task create among the commands a read-only agent is refused", () => {
-    const readOnly = /### Read-Only Agents\n\n([^\n]+)/.exec(COMMANDS_MDX);
-    expect(readOnly?.[1]).toContain("`task create`");
+  it("documents that task create is refused inside an agent session", () => {
+    expect(COMMANDS_MDX).toMatch(
+      /\| Neither, and refused when either is set \| `task create` \|/,
+    );
   });
 
   it("documents the host option for listing a harness's models", () => {

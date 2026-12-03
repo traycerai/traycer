@@ -141,7 +141,6 @@ function mountSubmit(
       serviceTier: "auto",
     },
     onSettingsChange: null,
-    tuiOnly: false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
     hostId: null,

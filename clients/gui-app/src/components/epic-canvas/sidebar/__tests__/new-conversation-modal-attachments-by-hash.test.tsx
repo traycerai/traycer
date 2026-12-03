@@ -406,13 +406,6 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   }),
 }));
 
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgentForClient: () => ({
-    isPending: false,
-    create: () => Promise.resolve(null),
-  }),
-}));
-
 // The agent gates read the placement host's own lists; nothing here stages a
 // sandbox or sits on one, so none of them holds or refuses a send.
 vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
@@ -566,7 +559,6 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicPermissionRole: () => "owner",
   useEpicConnectionStatus: () => "open",
   useEpicNodeOwnerKind: () => "chat",
-  useEpicNodeWorkspaceFolders: () => [],
   useEpicTitle: () => "Epic",
 }));
 
@@ -604,7 +596,6 @@ vi.mock("@/hooks/worktree/use-owner-workspace-inheritance-seed", () => ({
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: () => ({
     chats: { byId: {}, allIds: [] },
-    tuiAgents: { byId: {}, allIds: [] },
   }),
 }));
 vi.mock("@/providers/use-runner-host", () => ({
@@ -789,7 +780,6 @@ beforeEach(() => {
   });
   useNewConversationModalStore.getState().resetForTests();
   useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
-  useNewConversationModalStore.getState().setComposerMode(EPIC_ID, "chat");
   useInitialChatHandoffStore.getState().resetForTests();
   testState.createRequests.length = 0;
   testState.createChat.mockReset();
@@ -1280,9 +1270,8 @@ describe("new-conversation modal: the unheld seed mark", () => {
     expect(seed?.seedRows).toBe(false);
     expect(seed?.heldForDeferredCreate).toBe(false);
     expect(seed?.seededMessageId).not.toBeNull();
-    // Filed under the chat this create is FOR. `null` is the terminal-agent
-    // landing slot - the one other key this epic's map can hold, and one the
-    // modal must never file under.
+    // Filed under the chat this create is FOR. A create with no chat files
+    // under the null key, and this modal create must not.
     expect(readEpicCreateSeed(EPIC_ID, null)).toBeNull();
 
     // A closure that invalidates SOMETHING is half the claim; the key is the

@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import type { CreditOffer } from "@traycer/protocol/auth/credit-offers";
 import type { AuthService } from "@/lib/auth/auth-service";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useAuthService } from "@/lib/host";
 import { authQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -23,6 +24,7 @@ function creditOffersQueryOptions(
   }
   return queryOptions<ReadonlyArray<CreditOffer>>({
     queryKey: authQueryKeys.creditOffers(auth, userId),
+    meta: signInReadMeta(userId, null),
     queryFn: async ({ signal }) => {
       const result = await auth.listCreditOffers(signal);
       if (result.kind !== "ok") {

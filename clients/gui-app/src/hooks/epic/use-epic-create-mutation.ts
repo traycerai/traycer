@@ -88,12 +88,6 @@ interface CreateEpicMutationContext {
   readonly teamSlug: string | null;
 }
 
-function taskCreationMode(
-  chat: RequestOfMethod<HostRpcRegistry, "epic.create">["chat"],
-): "chat" | "terminal_agent" {
-  return chat === null ? "terminal_agent" : "chat";
-}
-
 /**
  * `epic.create` on an explicit client.
  *
@@ -208,7 +202,7 @@ export function useEpicCreateForClient(
       onMutate: (variables) => {
         Analytics.getInstance().track(AnalyticsEvent.TaskCreationStarted, {
           source: "direct_ui",
-          mode: taskCreationMode(variables.chat),
+          mode: "chat",
           workspace_count: variables.workspaces.length,
         });
         return {
@@ -231,14 +225,14 @@ export function useEpicCreateForClient(
         if (response.refusal !== undefined) {
           Analytics.getInstance().track(AnalyticsEvent.TaskCreationFailed, {
             source: "direct_ui",
-            mode: taskCreationMode(variables.chat),
+            mode: "chat",
             blocker: `refused:${response.refusal.kind}`,
           });
           reportEpicCreateRefusal(response.refusal, ctx.hostId);
           return;
         }
         Analytics.getInstance().track(AnalyticsEvent.TaskCreated, {
-          mode: taskCreationMode(variables.chat),
+          mode: "chat",
         });
         // ARM THE BACKSTOP BEFORE THE `ctx.hostId === null` RETURN BELOW, and
         // per PAIR rather than per epic. A no-op unless this exact create
@@ -255,8 +249,8 @@ export function useEpicCreateForClient(
         // warm-slot create context by `epic.create`, but the just-mounted
         // chat tile's `worktree.listBindingsForEpic` may have fetched before that
         // seed landed (and the chat flow has no follow-up worktree RPC to
-        // refresh it, unlike the terminal-agent flow). Refetch now that the
-        // epic exists so the workspace chip reflects the attached folders.
+        // refresh it). Refetch now that the epic exists so the workspace chip
+        // reflects the attached folders.
         //
         // Through the shared helper, which skips an epic a DEFERRED create is
         // still holding on this host: on that path the host has no binding row
@@ -277,7 +271,7 @@ export function useEpicCreateForClient(
       onError: (error, variables, ctx) => {
         Analytics.getInstance().track(AnalyticsEvent.TaskCreationFailed, {
           source: "direct_ui",
-          mode: taskCreationMode(variables.chat),
+          mode: "chat",
           blocker: analyticsBlockerFromError(error),
         });
         // A team create's own refusals say what they are: the host below
@@ -322,13 +316,10 @@ export function useEpicCreateForClient(
         // callbacks, so awaiting a 60s poll here would hold `isPending` - and
         // with it the composer's `canSubmit` - for the whole budget.
         //
-        // AND ONLY FOR A CHAT CREATE. For `chat: null` - the terminal-agent
-        // flow - a found epic does not mean the gesture succeeded: that flow
-        // chains `agent.tui.prepareLaunch` and `epic.createTuiAgent` after this
-        // call, and none of them ran. Its rejection arm drops the create marker
-        // and leaves the user on a tile with no agent, so the notice is still
-        // the honest thing to say and suppressing it would be silence over a
-        // half-finished launch.
+        // AND ONLY FOR A CHAT CREATE. For `chat: null` a found epic does not
+        // mean the gesture succeeded: that flow starts its agent in calls it
+        // makes after this one, and none of them ran, so the notice is still
+        // the honest thing to say.
         if (
           (variables.chat ?? null) === null ||
           !createOutcomeIsDecidable(error)

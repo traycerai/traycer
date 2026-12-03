@@ -202,7 +202,6 @@ describe("draft images the draft records name", () => {
                 lastTouchedAt: 0,
                 settings: null,
                 runSettingsKey: null,
-                composerMode: null,
                 workspace: null,
                 closed: null,
               },

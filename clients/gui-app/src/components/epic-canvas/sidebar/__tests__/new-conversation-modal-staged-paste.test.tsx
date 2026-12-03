@@ -125,7 +125,6 @@ async function waitForDropToLand(): Promise<void> {
 
 beforeEach(() => {
   useNewConversationModalStore.getState().resetForTests();
-  useNewConversationModalStore.getState().setComposerMode("epic-1", "chat");
   testState.placementHostId = "host-a";
   testState.localHostId = "host-a";
   testState.client = putOnlyRequester(testState.putBlob);

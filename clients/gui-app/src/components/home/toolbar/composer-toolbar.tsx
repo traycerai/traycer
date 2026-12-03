@@ -36,7 +36,7 @@ interface ComposerToolbarProps {
   onStopTurn: (() => void) | null;
   /**
    * When non-null, the composer can't create an epic (e.g. no workspace
-   * folder selected): the send button and terminal-agent launchers render
+   * folder selected): the send button renders
    * disabled with this string as their tooltip. `null` means enabled.
    */
   composerDisabledHint: string | null;

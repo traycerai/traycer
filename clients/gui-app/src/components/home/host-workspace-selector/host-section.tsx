@@ -62,7 +62,6 @@ interface HostSectionProps {
 
 interface WorkspaceHostSwitcherProps extends HostSectionProps {
   readonly surface: Extract<HostSwitcherSurface, "field" | "inline">;
-  readonly keepFocusableWhenDisabled?: boolean;
 }
 
 export function WorkspaceHostSwitcher(
@@ -105,7 +104,6 @@ export function WorkspaceHostSwitcher(
       composer={props.composer}
       environmentLabelForHost={null}
       disabled={props.disabled}
-      keepFocusableWhenDisabled={props.keepFocusableWhenDisabled}
     />
   );
 }

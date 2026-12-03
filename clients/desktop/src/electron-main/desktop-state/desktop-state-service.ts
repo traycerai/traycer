@@ -28,7 +28,10 @@ import {
   isFieldRecord,
   type StagingCutoffs,
 } from "@traycer-clients/shared/preference-field-edits";
-import { migratePreferenceState } from "@/lib/persist/preference-migrations";
+import {
+  migratePreferenceState,
+  withoutTerminalAgentState,
+} from "@/lib/persist/preference-migrations";
 import {
   accountPreferenceOperationRoute,
   isAccountPreferenceOperation,
@@ -6035,7 +6038,12 @@ function parseRecordText(
   route: DesktopStateRoute,
   raw: string,
 ): DesktopStateRecordValue | null {
-  return asRouteRecord(route, parseJsonText(raw));
+  const record = asRouteRecord(route, parseJsonText(raw));
+  const state = asRecordValue(record?.state ?? null);
+  if (record === null || state === null || route.record === "object")
+    return record;
+  const kept = parseJsonValue(withoutTerminalAgentState(route.file, state));
+  return { ...record, state: kept ?? state };
 }
 
 /**

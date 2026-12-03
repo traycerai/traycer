@@ -8,8 +8,8 @@ import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 /**
  * Names a managed profile for the Fallback settings panel.
  *
- * Takes a NON-NULL id, unlike the chat surfaces' resolver. There, `null` is a
- * terminal agent's tuple and is named "Terminal account"; here it means the
+ * Takes a NON-NULL id, unlike the chat surfaces' resolver. There, `null` is
+ * the ambient account and is named "Terminal account"; here it means the
  * preview has no particular account to report, and the panel omits the clause
  * entirely rather than naming one. Same wire field, different question - which
  * is why this is a narrower signature rather than a reuse of the other.

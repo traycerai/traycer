@@ -58,7 +58,6 @@ export async function openModalWindow(
     await import("@/lib/composer/tiptap-json-content");
   const { persistKey, STORE_KEYS } = await import("@/lib/persist");
   const box = await import("@/components/bots/__tests__/bot-box-test-support");
-  useNewConversationModalStore.getState().setComposerMode("epic-1", "chat");
 
   const Modal: ComponentType = () => {
     const [transient] = React.useState(() => ({

@@ -59,7 +59,6 @@ it("drops the queued modal write when another window Clears before the host is a
                   content: patch.content,
                   selection: patch.selection,
                   runSettings: patch.settings,
-                  composerMode: patch.composerMode,
                   workspace: patch.workspace,
                   closed: false,
                   supersedes: null,

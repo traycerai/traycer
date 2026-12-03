@@ -1,14 +1,14 @@
 import { appLogger } from "@/lib/logger";
 
 /**
- * First-time load instrumentation for terminal and TUI (terminal-agent) tiles.
+ * First-time load instrumentation for terminal tiles.
  *
  * Measures the wall-clock path a tile travels from mounting to its first
  * painted frame of content, broken into the phases that actually cost time:
  *
  *   mount         tile component mounted (user opened the tab)
  *   list-ready    `terminal.list` resolved (host-has-session predicate known)
- *   prepare-done  per-tile launch payload built (TUI: `prepareLaunch` RPC done)
+ *   prepare-done  per-tile launch payload built
  *   create-done   `terminal.create` RPC succeeded (skipped when reattaching)
  *   session-handle session store acquired + stream opening
  *   snapshot      first host frame (scrollback) arrived
@@ -47,10 +47,8 @@ const PHASE_ORDER = [
 ] as const;
 
 export type TerminalLoadPhase = (typeof PHASE_ORDER)[number];
-export type TerminalLoadKind = "terminal" | "terminal-agent";
 
 interface TerminalLoadTimeline {
-  readonly kind: TerminalLoadKind;
   readonly startedAt: number;
   readonly marks: Map<TerminalLoadPhase, number>;
 }
@@ -84,16 +82,12 @@ function markName(sessionId: string, phase: TerminalLoadPhase): string {
  * later calls (re-mounts, the sibling reachability gate) are ignored, and a
  * session that has already completed is never re-measured.
  */
-export function beginTerminalLoad(
-  sessionId: string,
-  kind: TerminalLoadKind,
-): void {
+export function beginTerminalLoad(sessionId: string): void {
   if (!instrumentationEnabled()) return;
   if (completed.has(sessionId)) return;
   if (timelines.has(sessionId)) return;
   const startedAt = performance.now();
   timelines.set(sessionId, {
-    kind,
     startedAt,
     marks: new Map([["mount", startedAt]]),
   });
@@ -160,7 +154,6 @@ function finishTerminalLoad(
   const totalMs = roundMs(previous - timeline.startedAt);
   appLogger.debug("[terminal-perf] first paint measured", {
     sessionId,
-    kind: timeline.kind,
     totalMs,
     phases: table,
   });

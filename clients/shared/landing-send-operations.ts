@@ -351,7 +351,6 @@ export function mirroredDraftFingerprint(
     row.answers,
     row.workspace,
     row.settings,
-    row.composerMode,
   ]);
 }
 

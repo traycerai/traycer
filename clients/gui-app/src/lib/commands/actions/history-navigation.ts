@@ -214,8 +214,6 @@ export function preservedTileRecordIsLive(
   const recordState = epicHandle?.store.getState();
   const recordListAuthorizesChatAbsence =
     recordState?.chatRecordListAuthoritative ?? false;
-  const recordListAuthorizesTuiAgentAbsence =
-    recordState?.tuiAgentRecordListAuthoritative ?? false;
   return isTileRefRecordLive(
     preserved.node,
     pendingCreateArtifactIds,
@@ -223,7 +221,6 @@ export function preservedTileRecordIsLive(
       hasLiveRecord,
       isCloudKnown: cloudKnownPredicate(activeHostId, epicId),
       recordListAuthorizesChatAbsence,
-      recordListAuthorizesTuiAgentAbsence,
     },
     activeHostId,
   );

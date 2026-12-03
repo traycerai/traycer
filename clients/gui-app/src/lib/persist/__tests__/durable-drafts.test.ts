@@ -301,7 +301,6 @@ const BEFORE_CLEAR: DesktopPerWindowLandingDraft = {
   selection: null,
   lastTouchedAt: 1,
   settings: null,
-  composerMode: null,
   workspace: null,
   closed: false,
 };
@@ -795,6 +794,52 @@ describe("durable interview and new-agent drafts", () => {
         ?.draftId,
     ).toBe("iv-1");
   });
+
+  it.each(["chat", "terminal"])(
+    "imports a 1.5.x new-agent draft kept in %s mode as the draft the window shows",
+    async (composerMode) => {
+      window.localStorage.setItem(
+        "traycer-gui-app:new-conversation-drafts",
+        JSON.stringify({
+          state: {
+            draftPatchesByEpicId: {
+              [ADDRESS.epicId]: {
+                content: doc("from 1.5.x"),
+                selection: null,
+                settings: null,
+                composerMode,
+                workspace: null,
+                draftId: "nc-1",
+              },
+            },
+          },
+          version: 1,
+        }),
+      );
+      const main = await launchMain();
+      const { newConversations } = await openDraftWindow(main, "w1");
+      const store = newConversations.useNewConversationModalStore;
+      const shown = store.getState().draftPatchesByEpicId[ADDRESS.epicId];
+      if (shown === undefined) throw new Error("the draft was not imported");
+      expect(shown.content).toEqual(doc("from 1.5.x"));
+      // Main knows the version the window would send.
+      expect(
+        main.service.mirroredDraftRevision(
+          "nc-1",
+          newConversations.newChatDraftFingerprint(shown),
+        ).revision,
+      ).not.toBeNull();
+
+      store.getState().setContent(ADDRESS.epicId, doc("edited"));
+      await main.flush();
+      const saved = await readFile(
+        join(main.directory, "new-conversation-drafts.json"),
+        "utf8",
+      );
+      expect(saved).toContain("edited");
+      expect(saved).not.toContain("composerMode");
+    },
+  );
 
   it("removes a new-agent draft only when it is cleared", async () => {
     const main = await launchMain();

@@ -1,5 +1,3 @@
-import { log } from "../app/logger";
-
 /** How long a quit waits for the desktop-state flush before it goes ahead anyway. */
 export const QUIT_STATE_FLUSH_TIMEOUT_MS = 5_000;
 
@@ -27,6 +25,9 @@ export interface QuitGateDeps {
  * `flushTimeoutMs`, so a hung disk under it never keeps the app open. A pass
  * that arrives while the wait runs is prevented, and the quit fires once it
  * has finished.
+ *
+ * A release is final: the flushes stop state from being written for the rest
+ * of the process. Only a quit that nothing can cancel any more calls it.
  */
 export class QuitGate {
   private readonly deps: QuitGateDeps;
@@ -42,14 +43,11 @@ export class QuitGate {
     return this.authorized;
   }
 
-  /** Await `work` and the state flushes, then let the quit through. */
-  release(work: Promise<unknown>): void {
+  /** Await the state flushes, then let the quit through. */
+  release(): void {
     if (this.authorized || this.releasing) return;
     this.releasing = true;
     void Promise.all([
-      work.catch((error: unknown) => {
-        log.warn("[desktop] quit work failed - quitting anyway", error);
-      }),
       this.deps.flushState(),
       this.boundedDesktopStateFlush(),
     ]).then(() => {

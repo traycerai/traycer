@@ -970,7 +970,6 @@ describe("<WindowsBridgeProvider />", () => {
           selection: null,
           lastTouchedAt: 1,
           settings: null,
-          composerMode: null,
           workspace: null,
           closed: null,
         },

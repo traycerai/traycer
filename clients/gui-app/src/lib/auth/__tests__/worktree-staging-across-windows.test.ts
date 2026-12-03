@@ -240,7 +240,6 @@ async function mountStagingComposer(
       serviceTier: "",
     },
     onSettingsChange: null,
-    tuiOnly: false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
     hostId,
@@ -454,7 +453,6 @@ describe("worktree staging across windows on main's record", () => {
               selection: null,
               lastTouchedAt: 0,
               settings: null,
-              composerMode: null,
               workspace: null,
               closed: false,
               ...(windowId === "staging-pinned" && namedHostId !== undefined
@@ -1088,7 +1086,6 @@ describe("worktree staging across windows on main's record", () => {
                   selection: null,
                   lastTouchedAt: 0,
                   settings: null,
-                  composerMode: null,
                   workspace: null,
                   closed: false,
                 },

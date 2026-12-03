@@ -1,3 +1,4 @@
+import { remoteTerminalRpcErrorCode } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
@@ -1014,7 +1015,7 @@ class RuntimeHostMessenger<
     }
     return Promise.reject(
       new HostTransportFailureError({
-        code: "RPC_ERROR",
+        code: remoteTerminalRpcErrorCode(verdict.fatal.code),
         message: `Remote session for host '${hostId}' closed terminally: ${verdict.fatal.code}: ${verdict.fatal.reason}`,
         requestId: this.requestId(),
         method,

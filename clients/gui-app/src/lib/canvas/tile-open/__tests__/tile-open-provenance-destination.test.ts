@@ -6,11 +6,6 @@
  * fresh id is the one the caller built; the resolved one is the tile the user
  * is about to be looking at. Only the second is a tile anything will read the
  * mark from.
- *
- * It matters because the mark is what tells a terminal-agent tile that its
- * sleeping agent may be started: a restored tile holds `adoptOnly` until
- * somebody asks for it, and an explicit Open that marked only the discarded id
- * left the agent asleep under copy promising the opposite.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
@@ -55,10 +50,10 @@ const EXISTING_INSTANCE = "inst-already-mounted";
 function intentForFreshInstance(instanceId: string): TileOpenIntent {
   return tileIntent(
     {
-      id: "agent-1",
+      id: "chat-1",
       instanceId,
-      type: "terminal-agent",
-      name: "claude",
+      type: "chat",
+      name: "Chat",
       hostId: "host-1",
     },
     { tabId: "tab-1" },

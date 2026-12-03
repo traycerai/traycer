@@ -20,6 +20,7 @@ import {
 } from "@/hooks/environment/use-environment-cloud";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { compareAscending } from "@/lib/home-focus/focus-identity";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { environmentCloudHostError } from "@/lib/environment/environment-cloud-calls";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
@@ -84,7 +85,10 @@ export function useEnvironmentListQuery(
         viewerId,
         teamsRead,
       ],
-      meta: stampHostRpcMethod(undefined, METHOD),
+      meta: {
+        ...stampHostRpcMethod(undefined, METHOD),
+        ...signInReadMeta(viewerId, null),
+      },
       queryFn: () =>
         withHostQueryErrorBoundary(METHOD, async () => {
           cloudVerdictPreflight(METHOD)();

@@ -159,7 +159,6 @@ function seedDoc(): Uint8Array {
   chats.set("chat-1", chat);
   epic.set("title", "Task hosts refusal");
   epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("tuiAgents", new Y.Map<unknown>());
   epic.set("chats", chats);
   return Y.encodeStateAsUpdate(donor);
 }

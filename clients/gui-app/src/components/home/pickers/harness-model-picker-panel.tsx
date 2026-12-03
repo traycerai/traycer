@@ -100,7 +100,6 @@ export interface HarnessModelPickerPanelBodyProps {
    *  the account dropdown is not (`profileDropdownShown`). `null` when
    *  `providers.list` hasn't resolved it. */
   readonly activeProviderState: ProviderCliState | null;
-  readonly lockedHarnessId: ProviderId | null;
   readonly degradedHarnessIds: ReadonlySet<GuiHarnessId>;
   readonly preparingByHarnessId: ReadonlyMap<
     GuiHarnessId,
@@ -295,7 +294,6 @@ export function HarnessModelPickerPanelBody(
     activeProviderProfiles,
     profileEnablementPending,
     activeProviderState,
-    lockedHarnessId,
     degradedHarnessIds,
     preparingByHarnessId,
     catalogHarnessesLoading,
@@ -379,7 +377,6 @@ export function HarnessModelPickerPanelBody(
           removedProfilesByHarnessId={removedProfilesByHarnessId}
           activeProviderId={resolvedActiveProviderId}
           activeProfileIdByHarnessId={activeProfileIdByHarnessId}
-          lockedHarnessId={lockedHarnessId}
           degradedHarnessIds={degradedHarnessIds}
           preparingByHarnessId={preparingByHarnessId}
           pending={catalogHarnessesLoading}

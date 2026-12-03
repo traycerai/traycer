@@ -90,11 +90,8 @@ async function openModalWindow(served: UndeliveredSendsTestMain) {
     await import("../new-conversation-modal");
   const { NewConversationTransientContext } =
     await import("../new-conversation-transient-context");
-  const { useNewConversationModalStore } =
-    await import("@/stores/epics/new-conversation-modal-store");
   const handoffs = await import("@/stores/epics/initial-chat-handoff-store");
   const box = await import("@/components/bots/__tests__/bot-box-test-support");
-  useNewConversationModalStore.getState().setComposerMode(EPIC, "chat");
 
   const Modal: ComponentType = () => {
     const [transient] = React.useState(() => ({

@@ -78,7 +78,6 @@ it("drops the queued modal write even while both notifications of an accepted Cl
                   content: patch.content,
                   selection: patch.selection,
                   runSettings: patch.settings,
-                  composerMode: patch.composerMode,
                   workspace: patch.workspace,
                   closed: false,
                   supersedes: null,

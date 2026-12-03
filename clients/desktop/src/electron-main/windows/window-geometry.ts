@@ -53,6 +53,7 @@ export interface WindowGeometryPersistence {
   install(
     window: PersistedGeometryWindow,
     onPersist: ((state: WindowGeometryState) => void) | null,
+    allowCloseSave: () => boolean,
   ): () => void;
   flushLatest(): Promise<void>;
 }
@@ -161,8 +162,9 @@ export function installPrimaryWindowGeometryPersistence(
   window: PersistedGeometryWindow,
   persistence: WindowGeometryPersistence,
   onPersist: ((state: WindowGeometryState) => void) | null,
+  allowCloseSave: () => boolean,
 ): () => void {
-  return persistence.install(window, onPersist);
+  return persistence.install(window, onPersist, allowCloseSave);
 }
 
 class CoalescingWindowGeometryPersistence implements WindowGeometryPersistence {
@@ -177,6 +179,7 @@ class CoalescingWindowGeometryPersistence implements WindowGeometryPersistence {
   install(
     window: PersistedGeometryWindow,
     onPersist: ((state: WindowGeometryState) => void) | null,
+    allowCloseSave: () => boolean,
   ): () => void {
     const persistSoon = (): void => {
       const state = this.captureState(window, onPersist);
@@ -199,14 +202,17 @@ class CoalescingWindowGeometryPersistence implements WindowGeometryPersistence {
     window.on("resize", persistSoon);
     window.on("maximize", persistNow);
     window.on("unmaximize", persistNow);
-    window.on("close", persistNow);
+    const persistAuthorizedClose = (): void => {
+      if (allowCloseSave()) persistNow();
+    };
+    window.on("close", persistAuthorizedClose);
 
     return () => {
       window.off("move", persistSoon);
       window.off("resize", persistSoon);
       window.off("maximize", persistNow);
       window.off("unmaximize", persistNow);
-      window.off("close", persistNow);
+      window.off("close", persistAuthorizedClose);
     };
   }
 

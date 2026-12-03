@@ -390,15 +390,16 @@ async function openDraftInNewWindow(
     if (move.pending !== null) {
       move.transfer = await move.pending;
       if (move.transfer === null) {
-        const target = bridge.perWindowState.get(destinationWindowId);
         if (
-          target.landingDrafts.length === 0 &&
-          target.epicTabs.length === 0 &&
+          windowHoldsNoTabs(bridge, destinationWindowId) &&
           bridge.windowRegistry
             .records()
             .some(({ windowId }) => windowId === destinationWindowId)
         )
-          await bridge.windowRegistry.forceCloseById(destinationWindowId);
+          await bridge.windowRegistry.forceCloseById(
+            destinationWindowId,
+            undefined,
+          );
         return refused;
       }
       await move.transfer.accepted;
@@ -420,13 +421,13 @@ async function openDraftInNewWindow(
           // Main has accepted the rollback even if its first write failed.
           // Queue the removal with the owed snapshot and recheck the live
           // destination, which could have received work during that write.
-          const destination = bridge.perWindowState.get(move.windowId);
-          if (
-            destination.landingDrafts.length === 0 &&
-            destination.epicTabs.length === 0
-          ) {
-            bridge.perWindowState.clear(move.windowId);
-            await bridge.windowRegistry.forceCloseById(move.windowId);
+          // It is checked again once its close is let through.
+          const windowId = move.windowId;
+          if (windowHoldsNoTabs(bridge, windowId)) {
+            await bridge.windowRegistry.forceCloseById(windowId, () => {
+              if (windowHoldsNoTabs(bridge, windowId))
+                bridge.perWindowState.clear(windowId);
+            });
           }
         }
       }
@@ -439,6 +440,11 @@ async function openDraftInNewWindow(
   }
 }
 
+function windowHoldsNoTabs(bridge: RunnerIpcBridge, windowId: string): boolean {
+  const { landingDrafts, epicTabs } = bridge.perWindowState.get(windowId);
+  return landingDrafts.length === 0 && epicTabs.length === 0;
+}
+
 async function rollbackFailedEpicMove(
   bridge: RunnerIpcBridge,
   tabId: string,
@@ -447,13 +453,14 @@ async function rollbackFailedEpicMove(
   destinationWindowId: string | null,
 ): Promise<void> {
   if (destinationWindowId === null) return;
-  if (bridge.ownership.getOwner(tabId) === destinationWindowId) {
-    if (previousOwner === sourceWindowId) {
-      bridge.ownership.transfer(tabId, destinationWindowId, sourceWindowId);
-    } else {
-      bridge.ownership.release(tabId, destinationWindowId);
+  await bridge.windowRegistry.forceCloseById(destinationWindowId, () => {
+    if (bridge.ownership.getOwner(tabId) === destinationWindowId) {
+      if (previousOwner === sourceWindowId) {
+        bridge.ownership.transfer(tabId, destinationWindowId, sourceWindowId);
+      } else {
+        bridge.ownership.release(tabId, destinationWindowId);
+      }
     }
-  }
-  bridge.perWindowState.clear(destinationWindowId);
-  await bridge.windowRegistry.forceCloseById(destinationWindowId);
+    bridge.perWindowState.clear(destinationWindowId);
+  });
 }

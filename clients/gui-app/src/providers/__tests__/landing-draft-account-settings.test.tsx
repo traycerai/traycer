@@ -158,7 +158,6 @@ function oldWindowDraft(draftId: string): DesktopPerWindowLandingDraft {
     settings: { ...TERRA },
     selection: null,
     workspace: null,
-    composerMode: "chat",
     lastTouchedAt: 1,
     closed: false,
   };
@@ -572,7 +571,6 @@ describe("landing draft settings", () => {
           settings: { ...TERRA },
           selection: null,
           workspace: null,
-          composerMode: "chat",
           lastTouchedAt: 1,
           closed: false,
         })),

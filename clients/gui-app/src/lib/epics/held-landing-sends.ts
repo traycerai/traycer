@@ -647,7 +647,6 @@ async function restoreImportedHandoffDraft(
       selection: null,
       lastTouchedAt: Date.now(),
       settings: handoff.settings,
-      composerMode: "chat",
       workspace: emptyLandingDraftWorkspaceSnapshot(),
       closed: true,
       returnedSandbox: null,

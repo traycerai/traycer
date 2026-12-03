@@ -52,7 +52,7 @@ describe("QuitGate", () => {
     });
 
     expect(gate.isAuthorized()).toBe(false);
-    gate.release(Promise.resolve());
+    gate.release();
     await turn();
     expect(quit).not.toHaveBeenCalled();
     expect(onFlushTimeout).not.toHaveBeenCalled();
@@ -63,7 +63,7 @@ describe("QuitGate", () => {
     expect(timer.delayMs).toBe(QUIT_STATE_FLUSH_TIMEOUT_MS);
     expect(timer.cancelled).toBe(true);
 
-    gate.release(Promise.resolve());
+    gate.release();
     await turn();
     expect(quit).not.toHaveBeenCalled();
     expect(timers).toHaveLength(1);
@@ -93,7 +93,7 @@ describe("QuitGate", () => {
     });
 
     expect(QUIT_STATE_FLUSH_TIMEOUT_MS).toBe(5_000);
-    gate.release(Promise.resolve());
+    gate.release();
     await turn();
     expect(quit).not.toHaveBeenCalled();
     expect(onFlushTimeout).not.toHaveBeenCalled();
@@ -110,7 +110,7 @@ describe("QuitGate", () => {
     expect(quit).toHaveBeenCalledTimes(1);
     expect(gate.isAuthorized()).toBe(true);
 
-    gate.release(Promise.resolve());
+    gate.release();
     await turn();
     expect(onFlushTimeout).toHaveBeenCalledTimes(1);
     expect(quit).toHaveBeenCalledTimes(1);
@@ -135,7 +135,7 @@ describe("QuitGate", () => {
       quit,
     });
 
-    gate.release(Promise.resolve());
+    gate.release();
     await turn();
     expect(quit).not.toHaveBeenCalled();
     expect(onFlushTimeout).not.toHaveBeenCalled();

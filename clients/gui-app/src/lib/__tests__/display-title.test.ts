@@ -14,9 +14,6 @@ describe("displayTitle", () => {
   it("falls back to the per-kind label when empty", () => {
     expect(displayTitle("", "epic")).toBe("Untitled task");
     expect(displayTitle("", "chat")).toBe("Untitled chat");
-    expect(displayTitle("", "terminal-agent")).toBe("Untitled terminal agent");
-    // The interface-agnostic durable-Agent fallback, used for both Chat- and
-    // Terminal-interface Agent rows on durable surfaces.
     expect(displayTitle("", "agent")).toBe("Untitled agent");
   });
 
