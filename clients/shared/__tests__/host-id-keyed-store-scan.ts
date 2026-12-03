@@ -562,6 +562,11 @@ interface HeldCollection {
   readonly kind: "map" | "set";
   readonly keys: readonly ts.Expression[];
   readonly values: readonly ts.Expression[];
+  /**
+   * The construction whose entries `keys` and `values` already count, else
+   * the declaration the collection is: its items may lead back to it.
+   */
+  readonly at: ts.Node;
 }
 
 /**
@@ -607,10 +612,9 @@ function collectionOf(
         holder.initializer !== undefined
       ? withoutWrappers(holder.initializer)
       : undefined;
-  const constructorName =
-    built !== undefined && ts.isNewExpression(built)
-      ? built.expression.getText()
-      : "";
+  const construction =
+    built !== undefined && ts.isNewExpression(built) ? built : undefined;
+  const constructorName = construction?.expression.getText() ?? "";
   const typeName =
     typeArguments(holder?.type)?.name ??
     (STORE_CONSTRUCTORS.has(constructorName) ? constructorName : null);
@@ -628,6 +632,7 @@ function collectionOf(
       ...(seeded?.values ?? []),
       ...writes.flatMap(({ value }) => (value === undefined ? [] : [value])),
     ],
+    at: construction ?? holder ?? read,
   };
 }
 
@@ -893,27 +898,22 @@ interface WrittenKey {
   readonly values: string[];
 }
 
-/** Whether `declaration` is followed with `path` for the first time for this key; marks it. */
+/**
+ * Whether `node`'s sources, or its items when it is a collection, are
+ * followed with `path` for the first time for this key; marks them.
+ */
 function firstVisit(
   seen: Map<ts.Node, Set<string>>,
-  declaration: ts.Node,
+  node: ts.Node,
+  what: "sources" | "items",
   path: readonly Step[],
 ): boolean {
-  const paths = seen.get(declaration) ?? new Set<string>();
-  const at = path.join(".");
+  const paths = seen.get(node) ?? new Set<string>();
+  const at = `${what}:${path.join(".")}`;
   if (paths.has(at)) return false;
   paths.add(at);
-  seen.set(declaration, paths);
+  seen.set(node, paths);
   return true;
-}
-
-/** A `new Map` or `new Set`: its entries are counted where the store is held. */
-function isStoreConstruction(expression: ts.Expression): boolean {
-  const built = withoutWrappers(expression);
-  return (
-    ts.isNewExpression(built) &&
-    STORE_CONSTRUCTORS.has(built.expression.getText())
-  );
 }
 
 /**
@@ -1016,10 +1016,12 @@ function enter(
     return false;
   }
   const held = step === undefined ? null : collectionOf(read, index);
-  const picked = held === null ? null : heldAt(held, path);
-  if (picked !== null) {
-    for (const item of picked.items) {
-      follow(item, picked.rest, index, seen, key, whole);
+  if (held !== null) {
+    const picked = heldAt(held, path);
+    if (picked !== null && firstVisit(seen, held.at, "items", path)) {
+      for (const item of picked.items) {
+        follow(item, picked.rest, index, seen, key, whole);
+      }
     }
   }
   // An object is its own identity, whatever its fields read.
@@ -1040,7 +1042,10 @@ function enter(
     return false;
   }
   const declaration = declarationAt(name, index.checker);
-  if (declaration === undefined || !firstVisit(seen, declaration, path)) {
+  if (
+    declaration === undefined ||
+    !firstVisit(seen, declaration, "sources", path)
+  ) {
     return false;
   }
   let open = false;
@@ -1073,7 +1078,7 @@ function enter(
     }
   }
   for (const source of sources) {
-    if (held === null || !isStoreConstruction(source.expression)) {
+    if (held === null || withoutWrappers(source.expression) !== held.at) {
       follow(source.expression, source.path, index, seen, key, whole);
     }
   }

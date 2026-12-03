@@ -1057,15 +1057,36 @@ describe("host-id-keyed stores of host and mint answers", () => {
             visits.set(row.hostId, 1);
             return new F(visits);
           }
+          const inlineCopied = new Set<string>();
+          function copyInline(entries: Map<string, number>) { for (const id of entries.keys()) inlineCopied.add(id); }
+          function note(row: Row) { copyInline(new Map<string, number>([[row.hostId, 1]])); }
+          const builtCopied = new Set<string>();
+          class G {
+            private readonly entries: Set<string>;
+            constructor(row: Row) { this.entries = new Set([row.hostId]); }
+            copy() { for (const id of this.entries.values()) builtCopied.add(id); }
+          }
         `).sort(),
       ).toEqual([
+        "builtCopied",
         "copied",
         "counts",
+        "entries",
         "fieldCopied",
+        "inlineCopied",
         "viaFrom",
         "viaSpread",
         "visits",
       ]);
+    });
+
+    it("stops at a collection whose items read the collection itself", () => {
+      expect(
+        scan(`
+          const source = new Set<string>();
+          source.add([...source][0]);
+        `),
+      ).toEqual([]);
     });
 
     it("lists a store whose owner-key position another caller gives a host id or a value the scan cannot see", () => {
