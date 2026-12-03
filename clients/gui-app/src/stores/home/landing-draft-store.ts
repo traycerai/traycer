@@ -487,7 +487,16 @@ function splitDeviceOnlyDrafts(value: string): {
   };
 }
 
-/** The drafts' payload with the device-only rows put back in its list. */
+function rowId(row: unknown): string | null {
+  return isRecord(row) && typeof row.id === "string" ? row.id : null;
+}
+
+/**
+ * The drafts' payload with the device-only rows put back in its list. A draft
+ * in both keys (a write that stopped half way) is a device-only one: its
+ * private copy wins and the shared copy is dropped, so it is never offered to
+ * the mirror.
+ */
 function joinDeviceOnlyDrafts(
   shared: string | null,
   deviceOnly: string | null,
@@ -496,6 +505,7 @@ function joinDeviceOnlyDrafts(
   const parsedRows: unknown = JSON.parse(deviceOnly);
   if (!Array.isArray(parsedRows)) return shared;
   const rows: readonly unknown[] = parsedRows;
+  const privateIds = new Set(rows.map(rowId));
   const parsed: unknown = shared === null ? null : JSON.parse(shared);
   const payload = isRecord(parsed)
     ? parsed
@@ -506,7 +516,16 @@ function joinDeviceOnlyDrafts(
     : [];
   return JSON.stringify({
     ...payload,
-    state: { ...state, drafts: [...held, ...rows] },
+    state: {
+      ...state,
+      drafts: [
+        ...held.filter((row) => {
+          const id = rowId(row);
+          return id === null || !privateIds.has(id);
+        }),
+        ...rows,
+      ],
+    },
   });
 }
 
@@ -516,15 +535,26 @@ const landingDraftStorage: StateStorage = {
       window.localStorage.getItem(name),
       window.localStorage.getItem(deviceOnlyDraftsKey(name)),
     ),
+  // Ordered to fail toward privacy and toward keeping text. Device-only rows
+  // are written to their own key FIRST, and only then the shared key without
+  // them: a failed private write leaves both keys as they were, so nothing
+  // typed under a marker reaches the shared key. As every failed persist
+  // write does, it throws out of the store's `set`, whose state is already in
+  // memory, and the next change writes the whole payload again. With none
+  // left, the shared key is written first and the private key removed after;
+  // a failed removal leaves rows that `joinDeviceOnlyDrafts` still reads as
+  // private. A row leaves the private key only as its task lands, and that
+  // landing deletes the row next.
   setItem: (name, value) => {
     if (!localPersistenceEnabled) return;
     const { shared, deviceOnly } = splitDeviceOnlyDrafts(value);
-    window.localStorage.setItem(name, shared);
-    if (deviceOnly === null) {
-      window.localStorage.removeItem(deviceOnlyDraftsKey(name));
-    } else {
+    if (deviceOnly !== null) {
       window.localStorage.setItem(deviceOnlyDraftsKey(name), deviceOnly);
+      window.localStorage.setItem(name, shared);
+      return;
     }
+    window.localStorage.setItem(name, shared);
+    window.localStorage.removeItem(deviceOnlyDraftsKey(name));
   },
   removeItem: (name) => {
     window.localStorage.removeItem(name);

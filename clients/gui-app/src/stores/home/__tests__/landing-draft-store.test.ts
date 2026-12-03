@@ -353,6 +353,57 @@ describe("useLandingDraftStore", () => {
         : null;
     }
 
+    const DEVICE_ONLY_KEY = `${LANDING_DRAFT_PERSIST_KEY}:device-only`;
+
+    function contentOf(draftId: string): JsonContent | undefined {
+      return useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId)?.content;
+    }
+
+    /** Storage that refuses `method` for `failingKey` only, until restored. */
+    function failStorage(
+      method: "setItem" | "removeItem",
+      failingKey: string,
+    ): () => void {
+      const refuse = (): never => {
+        throw new DOMException("Storage quota exceeded", "QuotaExceededError");
+      };
+      if (method === "setItem") {
+        const setItem = Storage.prototype.setItem.bind(window.localStorage);
+        const spy = vi
+          .spyOn(Storage.prototype, "setItem")
+          .mockImplementation((key, value) => {
+            if (key === failingKey) refuse();
+            setItem(key, value);
+          });
+        return () => spy.mockRestore();
+      }
+      const removeItem = Storage.prototype.removeItem.bind(window.localStorage);
+      const spy = vi
+        .spyOn(Storage.prototype, "removeItem")
+        .mockImplementation((key) => {
+          if (key === failingKey) refuse();
+          removeItem(key);
+        });
+      return () => spy.mockRestore();
+    }
+
+    /** A reload: the store emptied in memory only, then read back from both keys. */
+    async function reload(): Promise<void> {
+      const shared = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+      const deviceOnly = window.localStorage.getItem(DEVICE_ONLY_KEY);
+      useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+      for (const [key, value] of [
+        [LANDING_DRAFT_PERSIST_KEY, shared],
+        [DEVICE_ONLY_KEY, deviceOnly],
+      ] as const) {
+        if (value === null) window.localStorage.removeItem(key);
+        else window.localStorage.setItem(key, value);
+      }
+      await useLandingDraftStore.persist.rehydrate();
+    }
+
     it("is persisted under a key of its own, which an older build never reads, and never adopted by the mirror", () => {
       const marked = useLandingDraftStore.getState().createDraft(null);
       useLandingDraftStore.getState().setDraftContent(marked, TYPED, null);
@@ -445,6 +496,143 @@ describe("useLandingDraftStore", () => {
       expect(
         useLandingDraftStore.getState().drafts.map((draft) => draft.id),
       ).toEqual(expect.arrayContaining([plain, marked]));
+    });
+
+    it("when its own key cannot be written, stays in memory, puts nothing typed under its marker in the drafts' key, and is saved by the next write", async () => {
+      const id = useLandingDraftStore.getState().createDraft(null);
+      const sharedBefore = window.localStorage.getItem(
+        LANDING_DRAFT_PERSIST_KEY,
+      );
+      const restore = failStorage("setItem", DEVICE_ONLY_KEY);
+      try {
+        // As any refused persist write does, the store's change throws with
+        // the change already made in memory.
+        expect(() =>
+          useLandingDraftStore.getState().setDraftIntro(id, INTRO),
+        ).toThrow("Storage quota exceeded");
+        expect(() =>
+          useLandingDraftStore.getState().setDraftContent(id, TYPED, null),
+        ).toThrow("Storage quota exceeded");
+      } finally {
+        restore();
+      }
+      expect(introOf(id)).toEqual(INTRO);
+      expect(contentOf(id)).toEqual(TYPED);
+      // Neither key moved: the draft still reads back as it was last saved.
+      expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).toBe(
+        sharedBefore,
+      );
+      expect(window.localStorage.getItem(DEVICE_ONLY_KEY)).toBeNull();
+
+      // The next change writes it all again.
+      useLandingDraftStore.getState().createDraft(null);
+      expect(storedIds(DEVICE_ONLY_KEY)).toEqual([id]);
+      expect(storedIds(LANDING_DRAFT_PERSIST_KEY)).not.toContain(id);
+      await reload();
+      expect(introOf(id)).toEqual(INTRO);
+      expect(contentOf(id)).toEqual(TYPED);
+    });
+
+    it("when the drafts' key cannot be written after its own was, reads back from its own key and is never offered to the mirror", async () => {
+      const id = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.getState().setDraftContent(id, TYPED, null);
+      expect(storedIds(LANDING_DRAFT_PERSIST_KEY)).toContain(id);
+      const restore = failStorage("setItem", LANDING_DRAFT_PERSIST_KEY);
+      try {
+        expect(() =>
+          useLandingDraftStore.getState().setDraftIntro(id, INTRO),
+        ).toThrow("Storage quota exceeded");
+      } finally {
+        restore();
+      }
+      // Its own key has it; the drafts' key still holds the copy from before
+      // it was marked.
+      expect(storedIds(DEVICE_ONLY_KEY)).toEqual([id]);
+      expect(storedIds(LANDING_DRAFT_PERSIST_KEY)).toContain(id);
+
+      await reload();
+
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.filter((draft) => draft.id === id),
+      ).toHaveLength(1);
+      expect(introOf(id)).toEqual(INTRO);
+      expect(
+        collectUnadoptedLandingDrafts().map((draft) => draft.id),
+      ).not.toContain(id);
+    });
+
+    it("when its own key cannot be removed as its marker clears, reads back from that key, marked, and is never offered to the mirror", async () => {
+      const id = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.getState().setDraftIntro(id, INTRO);
+      useLandingDraftStore.getState().setDraftContent(id, TYPED, null);
+      const restore = failStorage("removeItem", DEVICE_ONLY_KEY);
+      try {
+        expect(() =>
+          useLandingDraftStore.getState().setDraftIntro(id, null),
+        ).toThrow("Storage quota exceeded");
+      } finally {
+        restore();
+      }
+      // A copy in each key: the drafts' key without its marker, its own with.
+      expect(storedIds(LANDING_DRAFT_PERSIST_KEY)).toContain(id);
+      expect(storedIds(DEVICE_ONLY_KEY)).toEqual([id]);
+
+      await reload();
+
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.filter((draft) => draft.id === id),
+      ).toHaveLength(1);
+      expect(introOf(id)).toEqual(INTRO);
+      expect(contentOf(id)).toEqual(TYPED);
+      expect(
+        collectUnadoptedLandingDrafts().map((draft) => draft.id),
+      ).not.toContain(id);
+    });
+
+    it("read from both keys, is the copy in its own key, whatever the drafts' key says", async () => {
+      const row = {
+        id: "both",
+        selection: null,
+        lastTouchedAt: 1,
+        settings: null,
+        composerMode: "chat",
+      };
+      const older: JsonContent = {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "Older" }] },
+        ],
+      };
+      window.localStorage.setItem(
+        LANDING_DRAFT_PERSIST_KEY,
+        JSON.stringify({
+          state: {
+            drafts: [{ ...row, content: older }],
+            activeDraftId: null,
+          },
+          version: 1,
+        }),
+      );
+      window.localStorage.setItem(
+        DEVICE_ONLY_KEY,
+        JSON.stringify([{ ...row, content: TYPED, intro: INTRO }]),
+      );
+
+      await useLandingDraftStore.persist.rehydrate();
+
+      const read = useLandingDraftStore
+        .getState()
+        .drafts.filter((draft) => draft.id === "both");
+      expect(read).toHaveLength(1);
+      expect(read.at(0)?.intro).toEqual(INTRO);
+      expect(read.at(0)?.content).toEqual(TYPED);
+      expect(
+        collectUnadoptedLandingDrafts().map((draft) => draft.id),
+      ).not.toContain("both");
     });
 
     it("comes back after a reload with its marker; a marker that does not read as one is dropped and its draft kept", async () => {
