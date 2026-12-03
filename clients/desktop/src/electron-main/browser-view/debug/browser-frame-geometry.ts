@@ -440,6 +440,20 @@ const WATCH_INPUT = `(() => {
 
 const END_WATCH = `function (drawn) { return this.end(drawn); }`;
 
+/**
+ * Input the compositor scrolls on before the page has handled it. A key's
+ * scroll waits for the page, so the watch's reads see it.
+ */
+const HIDDEN_INPUT_TYPES = new Set([
+  "wheel",
+  "touchstart",
+  "touchmove",
+  "pointerdown",
+]);
+
+const HIDDEN_INPUT_MESSAGE =
+  "The frame cannot be captured: a page in the cross-site frame that holds it can keep its input from the desktop.";
+
 const UNWATCHED_FRAME_MESSAGE =
   "The frame cannot be captured: it is in a cross-site frame that holds another one.";
 
@@ -452,13 +466,18 @@ export interface FrameGeometryPort {
     params: Record<string, unknown>,
     sessionId: string | undefined,
   ) => Promise<unknown>;
+  /** How many frames have been attached so far. */
+  readonly framesAttached: () => number;
   /**
-   * Calls the listener with the parent of each frame attached from now on,
-   * until the returned stop is called.
+   * The parent of each frame attached since `framesAttached` answered
+   * `count`, or null once too many have been for the routes to remember.
    */
-  readonly onFrameAttached: (
-    listener: (parentFrameId: string) => void,
-  ) => () => void;
+  readonly parentsAttachedSince: (count: number) => readonly string[] | null;
+  /** A document's main world in a session, null until one is reported. */
+  readonly mainWorldOf: (
+    frameId: string,
+    sessionId: string | undefined,
+  ) => number | null;
 }
 
 /**
@@ -870,20 +889,13 @@ export async function watchFrameOwners(
   // not be, and its renderer hands it input in the frames they draw.
   const drawn = new Set([frameId, ...documents]);
   // A frame attached to a listened document, even one gone by the end, may
-  // have had input no listener heard.
-  const parents: string[] = [];
-  const stopAttached = port.onFrameAttached((parent) => parents.push(parent));
-  let listened: string[];
-  try {
-    listened = await inputDocuments(frameId, documents, port);
-  } catch (error) {
-    stopAttached();
-    throw error;
-  }
+  // have had input no listener heard; counted from before they are found.
+  const attached = port.framesAttached();
+  const listened = await inputDocuments(frameId, documents, port);
   const watches = await Promise.allSettled([
     ...owners.map((owner) => watchOwner(port, owner)),
-    ...listened.map((documentId) =>
-      watchInput(port, documentId, drawn.has(documentId)),
+    ...[...listened].map(([documentId, sessionId]) =>
+      watchInput(port, documentId, sessionId, drawn.has(documentId)),
     ),
   ]);
   const started = watches.flatMap((watch) =>
@@ -891,7 +903,6 @@ export async function watchFrameOwners(
   );
   const failure = watches.find((watch) => watch.status === "rejected");
   if (failure !== undefined) {
-    stopAttached();
     await Promise.all(started.map(({ end }) => end().catch(() => false)));
     throw failure.reason;
   }
@@ -902,7 +913,7 @@ export async function watchFrameOwners(
   return {
     end: async () => {
       // A frame attached past the second fence had no input before it.
-      stopAttached();
+      const parents = port.parentsAttachedSince(attached);
       // Every watch ends, the drawn ones first: their last frame hands the
       // other documents in their renderer the input it queued for them.
       const ended = [
@@ -912,7 +923,8 @@ export async function watchFrameOwners(
       const failed = ended.find((watch) => watch.status === "rejected");
       if (failed !== undefined) throw failed.reason;
       if (
-        parents.some((id) => listened.includes(id)) ||
+        parents === null ||
+        parents.some((id) => listened.has(id)) ||
         !ended.every((watch) => watch.status === "fulfilled" && watch.value)
       ) {
         return false;
@@ -921,7 +933,7 @@ export async function watchFrameOwners(
       const now = await inputDocuments(frameId, documents, port).catch(
         () => null,
       );
-      return now !== null && now.every((id) => listened.includes(id));
+      return now !== null && [...now.keys()].every((id) => listened.has(id));
     },
   };
 }
@@ -936,12 +948,13 @@ export async function watchFrameOwners(
  * input, so another out-of-process frame held by one of those documents
  * throws {@link UNWATCHED_FRAME_MESSAGE}. Chromium's frame tree leaves those
  * frames out, so they are found among the tab's frame targets by parent.
+ * Each document comes with the session it is read in.
  */
 async function inputDocuments(
   frameId: string,
   documents: readonly string[],
   port: FrameGeometryPort,
-): Promise<string[]> {
+): Promise<Map<string, string>> {
   const ids = [frameId, ...documents];
   // Each out-of-process frame is the root of its own session's documents.
   const roots = new Map<string, string>();
@@ -950,7 +963,7 @@ async function inputDocuments(
     if (childTargetId === id && sessionId !== null) roots.set(sessionId, id);
   }
   const rooted = new Set(roots.values());
-  if (!documents.some((id) => rooted.has(id))) return [];
+  if (!documents.some((id) => rooted.has(id))) return new Map();
   const targets = requireRecord(
     await port.send("Target.getTargets", {}, undefined),
     "Target.getTargets",
@@ -968,7 +981,8 @@ async function inputDocuments(
       : [];
   });
   const remote = new Set(frames.map(({ id }) => id));
-  const local = new Set<string>();
+  // Each document in those renderers, with the session it is in.
+  const local = new Map<string, string>();
   await Promise.all(
     [...roots].map(async ([sessionId, root]) => {
       const visit = (tree: unknown): void => {
@@ -977,7 +991,7 @@ async function inputDocuments(
           requireRecord(node.frame, "frameTree.frame").id,
           "frameTree.frame.id",
         );
-        if (id === root || !remote.has(id)) local.add(id);
+        if (id === root || !remote.has(id)) local.set(id, sessionId);
         const children = node.childFrames ?? [];
         if (!Array.isArray(children)) throw invalidCdpResponse("childFrames");
         children.forEach(visit);
@@ -999,7 +1013,7 @@ async function inputDocuments(
   ) {
     throw new Error(UNWATCHED_FRAME_MESSAGE);
   }
-  return [...local];
+  return local;
 }
 
 /** A watch's end, and whether its document is drawn. */
@@ -1045,13 +1059,14 @@ async function watchOwner(
 async function watchInput(
   port: FrameGeometryPort,
   documentId: string,
+  sessionId: string,
   drawn: boolean,
 ): Promise<InPageEnd> {
-  const sessionId = (await port.resolve(documentId)).sessionId ?? undefined;
   const contextId = await isolatedWorld(port, documentId, sessionId);
   const watch = new InPageWatch(port, sessionId);
+  let started: InPageEnd;
   try {
-    return watch.started(
+    started = watch.started(
       await watch.call("Runtime.evaluate", {
         expression: WATCH_INPUT,
         contextId,
@@ -1062,6 +1077,63 @@ async function watchInput(
   } catch (error) {
     watch.release();
     throw error;
+  }
+  try {
+    await refuseHiddenInput(port, documentId, sessionId, watch);
+  } catch (error) {
+    await started.end().catch(() => false);
+    throw error;
+  }
+  return started;
+}
+
+/**
+ * Listeners on one target run in the order they were added, and one may stop
+ * the rest. So a document whose page listens on its window, in the capture
+ * phase, for input the compositor scrolls on without waiting for the page,
+ * with a listener added before the watch's, can keep that input from it:
+ * that throws {@link HIDDEN_INPUT_MESSAGE}. The page's listeners are read on
+ * its main world's `window`, which a page cannot redefine; one it adds later
+ * runs after the watch's.
+ */
+async function refuseHiddenInput(
+  port: FrameGeometryPort,
+  documentId: string,
+  sessionId: string,
+  watch: InPageWatch,
+): Promise<void> {
+  const contextId = port.mainWorldOf(documentId, sessionId);
+  if (contextId === null) throw new Error(HIDDEN_INPUT_MESSAGE);
+  const window = requireString(
+    (
+      await watch.call("Runtime.evaluate", {
+        expression: "window",
+        contextId,
+        objectGroup: watch.objectGroup,
+      })
+    ).objectId,
+    "result.objectId",
+  );
+  const { listeners } = requireRecord(
+    await port.send(
+      "DOMDebugger.getEventListeners",
+      { objectId: window },
+      sessionId,
+    ),
+    "DOMDebugger.getEventListeners",
+  );
+  if (!Array.isArray(listeners)) throw invalidCdpResponse("listeners");
+  if (
+    listeners.some((listener: unknown) => {
+      const { type, useCapture } = requireRecord(listener, "listeners[]");
+      return (
+        useCapture === true &&
+        typeof type === "string" &&
+        HIDDEN_INPUT_TYPES.has(type)
+      );
+    })
+  ) {
+    throw new Error(HIDDEN_INPUT_MESSAGE);
   }
 }
 

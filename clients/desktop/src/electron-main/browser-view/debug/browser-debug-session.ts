@@ -704,6 +704,18 @@ export class BrowserDebugSession {
       this.frameRoutes.handleFrameNavigated(event.params, event.sessionId);
     } else if (event.method === "Page.frameDetached") {
       this.frameRoutes.handleFrameDetached(event.params, event.sessionId);
+    } else if (event.method === "Runtime.executionContextCreated") {
+      this.frameRoutes.handleExecutionContextCreated(
+        event.params,
+        event.sessionId,
+      );
+    } else if (event.method === "Runtime.executionContextDestroyed") {
+      this.frameRoutes.handleExecutionContextDestroyed(
+        event.params,
+        event.sessionId,
+      );
+    } else if (event.method === "Runtime.executionContextsCleared") {
+      this.frameRoutes.handleExecutionContextsCleared(event.sessionId);
     }
     if (event.method === "Runtime.bindingCalled") {
       for (const listener of this.bindingCalledListeners) {

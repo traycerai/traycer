@@ -24,6 +24,7 @@ import {
   FRAME_READ_DEADLINE_MS,
 } from "../browser-view-manager";
 import { WATCH_LIMIT_MS, type CssRect } from "../debug/browser-frame-geometry";
+import { FRAME_ATTACH_LOG_SIZE } from "../debug/browser-frame-routes";
 import type { BrowserViewNativeDialogEvent } from "../manager/browser-view-native-capture";
 import { BrowserSessionsRegistry } from "../../browser-sessions/browser-sessions-owner";
 import { createRegistryHarness } from "../../browser-sessions/__tests__/browser-sessions-stream-fixture";
@@ -8016,6 +8017,18 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     heldInput: { world: string; type: string; at: number } | null;
     /** Documents, by `session:frameId`, that navigated away from their reads. */
     navigated: string[];
+    /**
+     * The page's own listeners on a document's window, by `session:frameId`,
+     * as `DOMDebugger.getEventListeners` lists them.
+     */
+    pageListeners: Record<string, { type: string; useCapture: boolean }[]>;
+    /** Run when a session's frame tree is read, before it answers. */
+    onFrameTree: ((sessionId: string | undefined) => void) | null;
+    /** Reports a document's main world, as `Runtime.enable` does. */
+    announceMainWorld: (
+      frameId: string,
+      sessionId: string | undefined,
+    ) => number;
     /** Sends the desktop a CDP event, from a session or the tab's own. */
     emit: (
       method: string,
@@ -8509,6 +8522,8 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
    * at twice that, which is the fake's 320x180 copy.
    */
   function serveFrameTree(view: FakeWebContents): FrameFixture {
+    // Each document's main world, by its execution context.
+    const mainWorlds = new Map<number, string>();
     const frames: FrameFixture = {
       children: ["FRAME-2"],
       outOfProcess: [],
@@ -8545,8 +8560,20 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       scrolls: new Map(),
       heldInput: null,
       navigated: [],
+      pageListeners: {},
+      onFrameTree: null,
       emit: (method, params, sessionId) => {
         view.debugger.emitMessage(method, params, sessionId);
+      },
+      announceMainWorld: (frameId, sessionId) => {
+        const id = 500 + mainWorlds.size;
+        mainWorlds.set(id, `${sessionId ?? "root"}:${frameId}`);
+        view.debugger.emitMessage(
+          "Runtime.executionContextCreated",
+          { context: { id, auxData: { frameId, isDefault: true } } },
+          sessionId,
+        );
+        return id;
       },
     };
     // Each document's isolated world, by its execution context.
@@ -8573,6 +8600,16 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       for (const observer of of("intersection")) observer.deliver();
     };
     const objects = new Map<string, unknown>();
+    // A session's documents: its own and the in-process ones under it.
+    const sessionDocuments = (rootId: string): string[] => [
+      rootId,
+      ...(rootId === "FRAME-1"
+        ? frames.children
+        : (frames.subframes[rootId] ?? [])
+      )
+        .filter((child) => !frames.outOfProcess.includes(child))
+        .flatMap((child) => sessionDocuments(child)),
+    ];
     // The document each read answered in, by the object it answered.
     const objectWorlds = new Map<string, string>();
     const owners: string[] = [];
@@ -8621,6 +8658,24 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
           return true;
         };
         switch (method) {
+          case "Runtime.enable": {
+            const rootId =
+              sessionId === undefined
+                ? "FRAME-1"
+                : sessionId.slice("oopif:".length);
+            for (const frameId of sessionDocuments(rootId)) {
+              frames.announceMainWorld(frameId, sessionId);
+            }
+            return sent;
+          }
+          case "DOMDebugger.getEventListeners": {
+            const world = String(params.objectId).slice("window:".length);
+            return Promise.resolve({
+              listeners: (frames.pageListeners[world] ?? []).map(
+                (listener) => ({ ...listener, passive: true, once: false }),
+              ),
+            });
+          }
           case "Target.getTargets":
             return Promise.resolve({
               targetInfos: frames.outOfProcess.map((targetId) => ({
@@ -8645,6 +8700,12 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
           case "Runtime.evaluate": {
             if (params.contextId === undefined) return sent;
             const expression = String(params.expression);
+            const mainWorld = mainWorlds.get(Number(params.contextId));
+            if (mainWorld !== undefined && expression === "window") {
+              return Promise.resolve({
+                result: { type: "object", objectId: `window:${mainWorld}` },
+              });
+            }
             if (expression.includes("addEventListener")) {
               const world = worlds.get(Number(params.contextId)) ?? "";
               frames.steps.push(`input:${world}`);
@@ -8857,6 +8918,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
             });
           }
           case "Page.getFrameTree": {
+            frames.onFrameTree?.(sessionId);
             const rootId =
               sessionId === undefined
                 ? "FRAME-1"
@@ -10431,8 +10493,20 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
   const ZOOMED_TAB = 200;
 
   /** FRAME-3's screenshot, in FRAME-2, after `setup`. */
-  async function screenshotNestedFrame(
+  function screenshotNestedFrame(
     setup: (frames: FrameFixture) => void,
+  ): Promise<{
+    result: BrowserCdpResult;
+    view: FakeWebContents;
+    frames: FrameFixture;
+  }> {
+    return screenshotNestedFrameOnceRead(setup, () => undefined);
+  }
+
+  /** As {@link screenshotNestedFrame}, with `read` run once the agent read the frames. */
+  async function screenshotNestedFrameOnceRead(
+    setup: (frames: FrameFixture) => void,
+    read: (frames: FrameFixture) => void,
   ): Promise<{
     result: BrowserCdpResult;
     view: FakeWebContents;
@@ -10451,6 +10525,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
         parentFrameId: "FRAME-1",
       });
     }
+    read(frames);
     const result = await harness.manager.dispatchElectronTabCdp(
       frameScreenshotDispatch(capability, "FRAME-3", "FRAME-2"),
     );
@@ -10671,6 +10746,169 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       expect(answered).toEqual(result);
     },
   );
+
+  const HIDDEN = {
+    kind: "cdpCaptureScreenshot",
+    ok: false,
+    error: {
+      kind: "cdp_error",
+      message:
+        "The frame cannot be captured: a page in the cross-site frame that holds it can keep its input from the desktop.",
+      code: null,
+    },
+  } as const;
+
+  it.each([
+    ...["wheel", "touchstart", "touchmove", "pointerdown"].map((type) => ({
+      name: `a capture listener for ${type} on the window of the frame holding it`,
+      world: "oopif:FRAME-2:FRAME-2",
+      listener: { type, useCapture: true },
+      result: HIDDEN,
+    })),
+    {
+      name: "a capture listener for wheel on the window of the frame itself",
+      world: "oopif:FRAME-2:FRAME-3",
+      listener: { type: "wheel", useCapture: true },
+      result: HIDDEN,
+    },
+    {
+      name: "a bubbling listener for wheel on the window of the frame holding it",
+      world: "oopif:FRAME-2:FRAME-2",
+      listener: { type: "wheel", useCapture: false },
+      result: CROPPED_SCREENSHOT,
+    },
+    {
+      name: "a capture listener for keydown on the window of the frame holding it",
+      world: "oopif:FRAME-2:FRAME-2",
+      listener: { type: "keydown", useCapture: true },
+      result: CROPPED_SCREENSHOT,
+    },
+  ])(
+    "answers a CDP screenshot of a frame in a cross-site frame whose page has $name",
+    async ({ world, listener, result }) => {
+      const { result: answered, frames } = await screenshotNestedFrame(
+        (served) => {
+          nestInCrossSiteFrame(served);
+          served.pageListeners[world] = [listener];
+        },
+      );
+
+      expect(answered).toEqual(result);
+      // Nothing is left listening either way.
+      expect(
+        [...frames.inputListeners.values()].map((types) => types.size),
+      ).toEqual([0, 0]);
+    },
+  );
+
+  it("refuses a CDP screenshot of a frame in a cross-site frame holding a document whose main world it has not seen", async () => {
+    const { result } = await screenshotNestedFrameOnceRead(
+      nestInCrossSiteFrame,
+      (frames) => {
+        frames.subframes = { "FRAME-2": ["FRAME-3", "FRAME-4"] };
+      },
+    );
+
+    expect(result).toEqual(HIDDEN);
+  });
+
+  it.each([
+    {
+      name: "its contexts were cleared",
+      forget: (frames: FrameFixture) => {
+        frames.emit("Runtime.executionContextsCleared", {}, "oopif:FRAME-2");
+      },
+    },
+    {
+      name: "its main world was destroyed",
+      forget: (frames: FrameFixture) => {
+        const id = frames.announceMainWorld("FRAME-2", "oopif:FRAME-2");
+        frames.emit(
+          "Runtime.executionContextDestroyed",
+          { executionContextId: id },
+          "oopif:FRAME-2",
+        );
+      },
+    },
+  ])(
+    "refuses a CDP screenshot of a frame in a cross-site frame once $name",
+    async ({ forget }) => {
+      const { result } = await screenshotNestedFrameOnceRead(
+        nestInCrossSiteFrame,
+        forget,
+      );
+
+      expect(result).toEqual(HIDDEN);
+    },
+  );
+
+  it("refuses a CDP screenshot of a frame in a cross-site frame that adds a frame and removes it while its documents are being found", async () => {
+    const { result } = await screenshotNestedFrameOnceRead(
+      nestInCrossSiteFrame,
+      (frames) => {
+        frames.onFrameTree = (sessionId) => {
+          if (sessionId !== "oopif:FRAME-2") return;
+          frames.onFrameTree = null;
+          frames.emit(
+            "Page.frameAttached",
+            { frameId: "FRAME-4", parentFrameId: "FRAME-2" },
+            sessionId,
+          );
+          frames.emit("Page.frameDetached", { frameId: "FRAME-4" }, sessionId);
+        };
+      },
+    );
+
+    expect(result).toEqual(MOVED);
+  });
+
+  it("refuses a CDP screenshot of a frame in a cross-site frame when a document there no agent has read adds a frame and removes it while it is copied", async () => {
+    const { result } = await screenshotNestedFrameOnceRead(
+      nestInCrossSiteFrame,
+      (frames) => {
+        frames.subframes = { "FRAME-2": ["FRAME-3", "FRAME-4"] };
+        frames.announceMainWorld("FRAME-4", "oopif:FRAME-2");
+        frames.onFence = () => {
+          frames.onFence = null;
+          frames.emit(
+            "Page.frameAttached",
+            { frameId: "FRAME-5", parentFrameId: "FRAME-4" },
+            "oopif:FRAME-2",
+          );
+          frames.emit(
+            "Page.frameDetached",
+            { frameId: "FRAME-5" },
+            "oopif:FRAME-2",
+          );
+        };
+      },
+    );
+
+    expect(result).toEqual(MOVED);
+  });
+
+  it("refuses a CDP screenshot of a frame in a cross-site frame when more frames come and go in the tab while it is copied than the desktop keeps", async () => {
+    const { result } = await screenshotNestedFrame((frames) => {
+      nestInCrossSiteFrame(frames);
+      frames.onFence = () => {
+        frames.onFence = null;
+        for (let index = 0; index <= FRAME_ATTACH_LOG_SIZE; index += 1) {
+          frames.emit(
+            "Page.frameAttached",
+            { frameId: `AD-${String(index)}`, parentFrameId: "FRAME-1" },
+            undefined,
+          );
+          frames.emit(
+            "Page.frameDetached",
+            { frameId: `AD-${String(index)}` },
+            undefined,
+          );
+        }
+      };
+    });
+
+    expect(result).toEqual(MOVED);
+  });
 
   it.each([
     { document: "the frame holding it", world: "oopif:FRAME-2:FRAME-2" },
