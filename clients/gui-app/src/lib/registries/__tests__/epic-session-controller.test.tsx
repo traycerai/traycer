@@ -10789,7 +10789,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await act(async () => {
       await sourceWorker.flush();
     });
-    const retained = rig.sourceHandle.retainMountedBody?.(rig.artifactId);
+    const retained = rig.sourceHandle.retainMountedBody?.(
+      rig.artifactId,
+      false,
+    );
     const retainable = retained !== null && retained !== undefined;
     retained?.release();
     const poolEpoch = `${name}-pool-epoch`;

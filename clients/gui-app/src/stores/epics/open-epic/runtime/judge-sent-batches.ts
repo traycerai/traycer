@@ -5,6 +5,12 @@ import { decodeReceiptSnapshot } from "./artifact-seed-coverage";
 import { copyShowsChange } from "./copy-shows-change";
 import { snapshotContainsBodyUpdate } from "./body-update-coverage";
 
+/** A batch, in the history it was typed in and as the server was sent it. */
+export interface SentBatch {
+  readonly edit: Uint8Array;
+  readonly sent: Uint8Array;
+}
+
 export interface SentBatchesInput {
   readonly artifactId: string;
   /** The server the batches were sent to, and the document it served. */
@@ -12,7 +18,7 @@ export interface SentBatchesInput {
   /** The text that computer confirmed, as a whole Yjs history. */
   readonly confirmedUpdate: Uint8Array;
   /** The batches it was given and never answered, oldest first. */
-  readonly sentBatches: readonly Uint8Array[];
+  readonly sentBatches: readonly SentBatch[];
   readonly successor: {
     readonly hostId: string;
     readonly docGuid: string;
@@ -37,6 +43,10 @@ export type SentBatchesVerdict =
       readonly baseUpdate: Uint8Array;
       readonly certain: boolean;
     };
+
+function editsOf(batches: readonly SentBatch[]): readonly Uint8Array[] {
+  return batches.map(({ edit }) => edit);
+}
 
 /** What the copy's receipt says it took from the old server's document. */
 function receiptSnapshot({
@@ -71,10 +81,10 @@ function sameDocumentSnapshot({
 function batchesShown(
   { artifactId, successor }: SentBatchesInput,
   base: readonly Uint8Array[],
-  batches: readonly Uint8Array[],
+  batches: readonly SentBatch[],
 ): number {
   for (let count = batches.length; count > 0; count -= 1) {
-    const after = [...base, ...batches.slice(0, count)];
+    const after = [...base, ...editsOf(batches.slice(0, count))];
     const copy = [successor.update];
     if (copyShowsChange({ artifactId, before: base, after, copy }))
       return count;
@@ -87,12 +97,12 @@ function batchesShown(
  * same document can have the others too: a server writes a window's words in a
  * room under its own ids.
  */
-function batchesTaken(input: SentBatchesInput): readonly Uint8Array[] {
+function batchesTaken(input: SentBatchesInput): readonly SentBatch[] {
   const taken = [receiptSnapshot(input), sameDocumentSnapshot(input)].filter(
     (snapshot) => snapshot !== null,
   );
   return input.sentBatches.filter((batch) =>
-    taken.some((snapshot) => snapshotContainsBodyUpdate(snapshot, batch)),
+    taken.some((snapshot) => snapshotContainsBodyUpdate(snapshot, batch.sent)),
   );
 }
 
@@ -103,8 +113,8 @@ function batchesTaken(input: SentBatchesInput): readonly Uint8Array[] {
 export function creditSentBatches(input: SentBatchesInput): Uint8Array | null {
   const { artifactId, confirmedUpdate, sentBatches, successor } = input;
   const covered = batchesTaken(input);
-  const before = [confirmedUpdate, ...covered];
-  const after = [confirmedUpdate, ...sentBatches];
+  const before = [confirmedUpdate, ...editsOf(covered)];
+  const after = [confirmedUpdate, ...editsOf(sentBatches)];
   return covered.length === sentBatches.length ||
     copyShowsChange({ artifactId, before, after, copy: [successor.update] })
     ? Y.mergeUpdates(after)
@@ -128,18 +138,19 @@ export function judgeSentBatches(input: SentBatchesInput): SentBatchesVerdict {
   const covered = batchesTaken(input);
   const open = sentBatches.filter((batch) => !covered.includes(batch));
   const settled = (
-    batches: readonly Uint8Array[],
+    batches: readonly SentBatch[],
     certain: boolean,
   ): SentBatchesVerdict => ({
     kind: "settled",
-    baseUpdate: Y.mergeUpdates([confirmedUpdate, ...batches]),
+    baseUpdate: Y.mergeUpdates([confirmedUpdate, ...editsOf(batches)]),
     certain,
   });
   if (open.length === 0) return settled(covered, true);
   if (successor.hostId === POOL_HOST_ID) return { kind: "hold" };
   if (successor.hostId === source.hostId && receiptSnapshot(input) !== null)
     return settled(covered, true);
-  const shown = batchesShown(input, [confirmedUpdate, ...covered], open);
+  const base = [confirmedUpdate, ...editsOf(covered)];
+  const shown = batchesShown(input, base, open);
   if (shown === open.length) return settled([...covered, ...open], true);
   if (successor.hostId !== source.hostId && !successor.reconciled)
     return { kind: "hold" };

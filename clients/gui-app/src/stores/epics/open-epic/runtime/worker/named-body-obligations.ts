@@ -1289,15 +1289,17 @@ export function createNamedBodyObligations(options: Options) {
     acquire,
     retainMountedBody(
       key: string,
+      awaitsAnswer: boolean,
     ): { target: BodyTarget; release: () => void } | null {
       if (!workerAlive) return null;
       const room = rooms.get(key);
       if (room === undefined) return null;
       // A display that owes work keeps what it shows, even while its host is
-      // gone: the acknowledged words and the words typed since live in it.
+      // gone: the acknowledged words and the words typed since live in it. So
+      // does one whose host was given an older session's words, unanswered.
       const target =
         (active && attached ? usableDisplay(room) : null) ??
-        (displayOwesWork(room) ? room.displayed : null);
+        (awaitsAnswer || displayOwesWork(room) ? room.displayed : null);
       if (target === null) return null;
       // Takeover must retain the grant that produced the visible fragment.
       // Acquiring demand can instead start a different attachment.

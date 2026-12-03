@@ -128,9 +128,11 @@ import {
 import type { ProvedBodyPlacement } from "@/lib/editor/place-uncovered-body-changes";
 import {
   forgetOtherCopies,
+  hasOpenBodyWrite,
   notePlacedBodyEdits,
   noteProvedBodySource,
   noteSettledBodyEdits,
+  openBodyWrite,
   provedBodySource,
   readUnplacedBodyEdits,
 } from "./runtime/worker/proved-body-sources";
@@ -1498,8 +1500,10 @@ export interface OpenEpicStoreHandle {
   ) => () => void;
   readonly observeMountedBody?: (artifactId: string) => () => void;
   readonly mountedBodyIds?: () => readonly string[];
+  /** `awaitsAnswer`: its host was given another session's edits, unanswered. */
   readonly retainMountedBody?: (
     artifactId: string,
+    awaitsAnswer: boolean,
   ) => { readonly target: BodyTarget; readonly release: () => void } | null;
   /** Whether the body this window shows for the artifact owes work. */
   readonly mountedBodyOwesWork?: (artifactId: string) => boolean;
@@ -3169,6 +3173,7 @@ export function createOpenEpicStore(
     }): HeldBodyFollow | null {
       if (
         held === null ||
+        readSuccessions(held, seed.docGuid).some(hasOpenBodyWrite) ||
         !positionProvesHeldDisplay(held, owedCuts, archived, seed) ||
         !proveArchivedSources(archived, seed, new Map(), () => false)
       )
@@ -3197,20 +3202,27 @@ export function createOpenEpicStore(
       "docGuid" | "update" | "receipt" | "publishedSeq"
     >;
 
+    /** The sources edits are placed from, each with this session's document. */
+    function readSuccessions(
+      held: HeldArtifactBody | null,
+      successorDocGuid: string,
+    ) {
+      const sources = new Set(heldContext.readCarrySources());
+      if (held !== null) sources.add(held.source);
+      return [...sources].map((source) => ({
+        source,
+        artifactId,
+        successorDocGuid,
+      }));
+    }
+
     /** Leaves nothing in force that was seen in another copy than this one. */
     function judgeFromTheStart(
       held: HeldArtifactBody | null,
       target: BodyTarget,
     ): void {
-      const sources = new Set(heldContext.readCarrySources());
-      if (held !== null) sources.add(held.source);
       const resident = bodyDocs.fragment(artifactId, artifactId)?.doc ?? null;
-      for (const source of sources) {
-        const succession = {
-          source,
-          artifactId,
-          successorDocGuid: target.docGuid,
-        };
+      for (const succession of readSuccessions(held, target.docGuid)) {
         // What was staged on it goes too.
         if (forgetOtherCopies(succession, resident)) stagedCarry = null;
       }
@@ -3226,6 +3238,16 @@ export function createOpenEpicStore(
       requirement: ArtifactSeedRequirement,
       copy: ServedCopy,
     ): OutgoingBodyRuling {
+      const { sourceDocGuid } = requirement;
+      const succession =
+        sourceDocGuid === null
+          ? null
+          : {
+              source: origin,
+              artifactId,
+              sourceDocGuid,
+              successorDocGuid: copy.docGuid,
+            };
       const ruling = ruleOnOutgoingBody({
         artifactId,
         onChain: bodiesOnChain().has(artifactId),
@@ -3233,6 +3255,7 @@ export function createOpenEpicStore(
           hostId: origin.hostId,
           requirement,
           confirmed: origin.readAcknowledgedBodyCarry?.(artifactId) ?? [],
+          written: succession === null ? null : openBodyWrite(succession),
         },
         copy: {
           ...copy,
@@ -3241,14 +3264,7 @@ export function createOpenEpicStore(
           reconciled: isReconciledWithCloud(artifactId),
         },
       });
-      const { sourceDocGuid } = requirement;
-      if (ruling.kind === "unanswered" || sourceDocGuid === null) return ruling;
-      const succession = {
-        source: origin,
-        artifactId,
-        sourceDocGuid,
-        successorDocGuid: copy.docGuid,
-      };
+      if (ruling.kind === "unanswered" || succession === null) return ruling;
       if (ruling.kind === "proved") noteProvedBodySource(succession, ruling);
       const proved = provedBodySource(succession);
       return proved === null ? ruling : { kind: "proved", ...proved };
@@ -3257,11 +3273,13 @@ export function createOpenEpicStore(
     /** The held display, when it has no acknowledged archive and owes nothing. */
     function heldDisplayToFollow(
       held: HeldArtifactBody | null,
+      target: BodyTarget,
       archived: number,
       owedCuts: number,
     ): HeldArtifactBody | null {
       return held !== null &&
         archived === 0 &&
+        !readSuccessions(held, target.docGuid).some(hasOpenBodyWrite) &&
         heldDisplayOwesNothing(held, owedCuts)
         ? held
         : null;
@@ -3367,7 +3385,12 @@ export function createOpenEpicStore(
       if (!isFresh()) return { kind: "wait", for: "proof" };
       // Nothing to place and nothing to prove: the display takes the seed as
       // served, whatever it holds.
-      const following = heldDisplayToFollow(held, archived.length, owedCuts);
+      const following = heldDisplayToFollow(
+        held,
+        target,
+        archived.length,
+        owedCuts,
+      );
       if (following !== null)
         return {
           kind: "follow",
@@ -4122,6 +4145,7 @@ export function createOpenEpicStore(
             const succession = successionOf(carry);
             if (carry.proved === undefined || succession === null) continue;
             notePlacedBodyEdits(succession, {
+              hostId,
               localUpdate: carry.source.localUpdate,
               update: staged.update,
               seedSnapshot: staged.seedSnapshot,
@@ -5836,8 +5860,8 @@ export function createOpenEpicStore(
     registerBodyWriter,
     observeMountedBody,
     mountedBodyIds: () => Array.from(viewedBodies.keys()),
-    retainMountedBody: (artifactId) =>
-      namedBodies.retainMountedBody(artifactId),
+    retainMountedBody: (artifactId, awaitsAnswer) =>
+      namedBodies.retainMountedBody(artifactId, awaitsAnswer),
     mountedBodyOwesWork: (artifactId) =>
       namedBodies.mountedBodyOwesWork(artifactId),
     mountedBodyOwesUnacknowledgedWork: (artifactId) =>

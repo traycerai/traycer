@@ -1,4 +1,5 @@
 import type { ProvedBodyPlacement } from "@/lib/editor/place-uncovered-body-changes";
+import * as Y from "yjs";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { ArtifactBodyTakeoverSeed } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
@@ -18,7 +19,10 @@ import {
   type SuccessorBodyInput,
   type SuccessorBodyVerdict,
 } from "./judge-successor-body";
-import type { ProvedBodyBase } from "./worker/proved-body-sources";
+import type {
+  OpenBodyWrite,
+  ProvedBodyBase,
+} from "./worker/proved-body-sources";
 import type { AcknowledgedBodyCarry } from "./worker/named-body-obligations";
 
 const CONFIRMED_BASE: ProvedBodyBase = { kind: "confirmed" };
@@ -30,6 +34,8 @@ export interface OutgoingBody {
   readonly requirement: ArtifactSeedRequirement;
   /** The edits of this window that its server confirmed. */
   readonly confirmed: readonly AcknowledgedBodyCarry[];
+  /** What was placed on a computer since, which was lost in its turn. */
+  readonly written: OpenBodyWrite | null;
 }
 
 /** The new server's copy of the same document. */
@@ -213,24 +219,11 @@ function ruleOnOwnEdits(
   return canLackForGood(input) ? "placed-again" : "behind";
 }
 
-/** The old server's document, and the text it confirmed. */
-interface ConfirmedSource {
-  readonly docGuid: string;
-  readonly confirmedUpdate: Uint8Array;
-}
-
-function sentBatchesInput(
-  { artifactId, outgoing, copy }: OutgoingBodyInput,
-  { docGuid, confirmedUpdate }: ConfirmedSource,
-): SentBatchesInput {
-  return {
-    artifactId,
-    source: { hostId: outgoing.hostId, docGuid },
-    confirmedUpdate,
-    sentBatches: outgoing.requirement.sentBatches,
-    successor: copy,
-  };
-}
+/** The text that is confirmed, and what a lost server was given beyond it. */
+type LostBatches = Pick<
+  SentBatchesInput,
+  "source" | "confirmedUpdate" | "sentBatches"
+>;
 
 /**
  * The rule where a pool was given batches it never answered. A copy that has
@@ -239,9 +232,10 @@ function sentBatchesInput(
  */
 function ruleOnPoolBatches(
   input: OutgoingBodyInput,
-  source: ConfirmedSource,
+  lost: LostBatches,
 ): OutgoingBodyRuling {
-  const credited = creditSentBatches(sentBatchesInput(input, source));
+  const { artifactId, copy: successor } = input;
+  const credited = creditSentBatches({ artifactId, successor, ...lost });
   return credited !== null && ruleOnOwnEdits(input, credited) === "holds"
     ? {
         kind: "proved",
@@ -261,9 +255,10 @@ function ruleOnPoolBatches(
  */
 function ruleOnSentBatches(
   input: OutgoingBodyInput,
-  source: ConfirmedSource,
+  lost: LostBatches,
 ): OutgoingBodyRuling {
-  const batches = judgeSentBatches(sentBatchesInput(input, source));
+  const { artifactId, copy: successor } = input;
+  const batches = judgeSentBatches({ artifactId, successor, ...lost });
   if (batches.kind === "hold") return { kind: "withheld" };
   const verdict = ruleOnOwnEdits(input, batches.baseUpdate);
   if (verdict === "placed-again") return PLACED_AGAIN;
@@ -304,6 +299,20 @@ function ruleOnUnshownEdits(
     : { kind: "unproved" };
 }
 
+function readWritten(
+  { hostId, docGuid, update, localUpdate, settledUpdate }: OpenBodyWrite,
+  coveredUpdate: Uint8Array,
+): LostBatches {
+  return {
+    source: { hostId, docGuid },
+    confirmedUpdate:
+      settledUpdate === null
+        ? coveredUpdate
+        : Y.mergeUpdates([coveredUpdate, settledUpdate]),
+    sentBatches: [{ edit: localUpdate, sent: update }],
+  };
+}
+
 /**
  * What a window may do with the new server's copy of one document, for one
  * outgoing session. Asked before anything of it is placed.
@@ -314,16 +323,25 @@ export function ruleOnOutgoingBody(
   const { outgoing } = input;
   const { hostId, requirement } = outgoing;
   const { coveredUpdate, sourceDocGuid } = requirement;
+  if (outgoing.written !== null && coveredUpdate !== null)
+    return ruleOnSentBatches(
+      input,
+      readWritten(outgoing.written, coveredUpdate),
+    );
   if (requirement.offered) {
     if (coveredUpdate === null || sourceDocGuid === null)
       return { kind: "unanswered", covered: receiptCovers(input) };
-    const source = {
-      docGuid: sourceDocGuid,
+    const lost = {
+      source: { hostId, docGuid: sourceDocGuid },
       confirmedUpdate: coveredUpdate,
+      sentBatches: requirement.sentBatches.map((batch) => ({
+        edit: batch,
+        sent: batch,
+      })),
     };
     return hostId === POOL_HOST_ID
-      ? ruleOnPoolBatches(input, source)
-      : ruleOnSentBatches(input, source);
+      ? ruleOnPoolBatches(input, lost)
+      : ruleOnSentBatches(input, lost);
   }
 
   const verdict = ruleOnConfirmed(input, {

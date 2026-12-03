@@ -1,3 +1,4 @@
+import { hasOpenBodyWrite } from "@/stores/epics/open-epic/runtime/worker/proved-body-sources";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   ArtifactBodyCarryManifest,
@@ -107,7 +108,21 @@ function heldRequirementReader({
   };
 }
 
+/** Whether a computer was given edits of an older session, and never answered. */
+function awaitsAnswer(
+  registry: OpenEpicSessionRegistry,
+  epicId: string,
+  artifactId: string,
+): boolean {
+  return registry
+    .bodyCarrySources(epicId)
+    .some((source) =>
+      hasOpenBodyWrite({ source, artifactId, successorDocGuid: null }),
+    );
+}
+
 function holdMountedBodies(
+  registry: OpenEpicSessionRegistry,
   outgoing: OpenEpicStoreHandle,
   mounted: readonly string[],
 ): HeldArtifactBody[] {
@@ -123,7 +138,10 @@ function holdMountedBodies(
   const state = outgoing.store.getState();
   for (const artifactId of mounted) {
     if (state.getArtifactFragment(artifactId) === null) continue;
-    const lease = retainMountedBody(artifactId);
+    const lease = retainMountedBody(
+      artifactId,
+      awaitsAnswer(registry, outgoing.epicId, artifactId),
+    );
     if (lease === null) continue;
     // Capture after replacement detaches the old transport.
     requirements ??= Promise.resolve().then(() =>
@@ -164,7 +182,8 @@ function bodiesToHold(
     (artifactId) =>
       !alreadyHeld.has(artifactId) &&
       (crossesPool ||
-        outgoing.mountedBodyOwesUnacknowledgedWork?.(artifactId) === true),
+        outgoing.mountedBodyOwesUnacknowledgedWork?.(artifactId) === true ||
+        awaitsAnswer(registry, outgoing.epicId, artifactId)),
   );
 }
 
@@ -197,7 +216,11 @@ export function reserveEpicSessionBodyCarry(
   const changesServer =
     crossesPool || (ownsOutgoing && outgoing.hostId !== successor.hostId);
   const heldBodies = changesServer
-    ? holdMountedBodies(outgoing, bodiesToHold(registry, outgoing, crossesPool))
+    ? holdMountedBodies(
+        registry,
+        outgoing,
+        bodiesToHold(registry, outgoing, crossesPool),
+      )
     : [];
   const keepsOutgoing =
     heldBodies.length > 0 ||

@@ -1,5 +1,6 @@
 import type { ProvedBodyPlacement } from "@/lib/editor/place-uncovered-body-changes";
 import type { ArtifactBodyReplaySource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import * as Y from "yjs";
 
 /** One document that an outgoing session served. */
@@ -34,6 +35,7 @@ interface ProvedSource {
 }
 
 interface PlacedEdits {
+  readonly hostId: string;
   /** The source's whole state, with every edit placed so far. */
   readonly localUpdate: Uint8Array;
   /** What was written to the successor's document for them, if anything. */
@@ -121,13 +123,17 @@ export function forgetOtherCopies(
   let forgotten = false;
   for (const record of records.get(source)?.get(artifactId)?.values() ?? []) {
     const base = record.proved.get(successorDocGuid)?.base;
-    if (base === undefined || base.kind === "confirmed") continue;
-    const here = record.placed.get(successorDocGuid);
-    if (
-      here !== undefined &&
-      (resident === null || hasCopy(resident, here.seedSnapshot))
-    )
-      continue;
+    if (base === undefined) continue;
+    // A computer was given more since. That is settled first.
+    if (openWriteOf(record, successorDocGuid) === null) {
+      if (base.kind === "confirmed") continue;
+      const here = record.placed.get(successorDocGuid);
+      if (
+        here !== undefined &&
+        (resident === null || hasCopy(resident, here.seedSnapshot))
+      )
+        continue;
+    }
     record.placed.delete(successorDocGuid);
     record.proved.delete(successorDocGuid);
     forgotten = true;
@@ -146,7 +152,74 @@ export function notePlacedBodyEdits(
   succession: BodySuccession,
   placed: PlacedEdits,
 ): void {
-  recordOf(succession).placed.set(succession.successorDocGuid, placed);
+  const record = recordOf(succession);
+  // The last entry is the newest write.
+  record.placed.delete(succession.successorDocGuid);
+  record.placed.set(succession.successorDocGuid, placed);
+}
+
+/** Edits of a source that a lost computer was given, and never answered. */
+export interface OpenBodyWrite {
+  readonly hostId: string;
+  readonly docGuid: string;
+  /** What that computer was sent for them. */
+  readonly update: Uint8Array;
+  /** The source's whole state with them, and what it was without them. */
+  readonly localUpdate: Uint8Array;
+  readonly settledUpdate: Uint8Array | null;
+}
+
+/**
+ * The edits of a source that were last written to a computer's document, where
+ * it never answered and the successor serves another document.
+ */
+export function openBodyWrite(
+  succession: BodySuccession,
+): OpenBodyWrite | null {
+  return openWriteOf(recordOf(succession), succession.successorDocGuid);
+}
+
+function openWriteOf(
+  { placed, settledUpdate }: SourceRecord,
+  successorDocGuid: string | null,
+): OpenBodyWrite | null {
+  const last = [...placed].at(-1);
+  if (last === undefined) return null;
+  const [docGuid, { hostId, update, localUpdate }] = last;
+  return docGuid === successorDocGuid ||
+    hostId === POOL_HOST_ID ||
+    update === null ||
+    (settledUpdate !== null && hasUpdate(settledUpdate, localUpdate))
+    ? null
+    : { hostId, docGuid, update, localUpdate, settledUpdate };
+}
+
+function hasUpdate(state: Uint8Array, update: Uint8Array): boolean {
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, state);
+    return Y.snapshotContainsUpdate(Y.snapshot(doc), update);
+  } finally {
+    doc.destroy();
+  }
+}
+
+/**
+ * Whether a computer may hold edits of `source` that it never answered. One
+ * that serves the successor's document is not lost; null leaves none out.
+ */
+export function hasOpenBodyWrite({
+  source,
+  artifactId,
+  successorDocGuid,
+}: {
+  readonly source: object;
+  readonly artifactId: string;
+  readonly successorDocGuid: string | null;
+}): boolean {
+  return [...(records.get(source)?.get(artifactId)?.values() ?? [])].some(
+    (record) => openWriteOf(record, successorDocGuid) !== null,
+  );
 }
 
 /** Records that a later server confirmed every edit in `localUpdate`. */
