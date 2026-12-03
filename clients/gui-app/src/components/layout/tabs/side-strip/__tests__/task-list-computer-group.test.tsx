@@ -37,6 +37,7 @@ import {
   type TaskListGroupInput,
 } from "../task-list-grouping";
 import { useTaskListRows } from "../task-list-tab-rows";
+import { useNewConversationTargets } from "@/components/task-bots/intro-draft-list";
 import { useTaskListEnvironments } from "../use-task-list-environments";
 
 /**
@@ -250,6 +251,10 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", async () => {
     },
   };
 });
+// The app is on host B.
+vi.mock("@/hooks/host/use-effective-host-id", () => ({
+  useEffectiveHostId: () => HOST_B,
+}));
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({ data: { environments: DIRECTORY } }),
 }));
@@ -327,9 +332,20 @@ function TaskListGroups(props: {
     tickedIds,
     openTaskId: null,
   });
+  const newTargets = useNewConversationTargets({
+    model,
+    environments,
+    tickedIds,
+  });
   return (
     <>
       <TaskListEnvironmentSwitcher rowRef={ROW_REF} />
+      <output
+        data-testid="new-task-target"
+        data-host-id={newTargets.task.environment.hostId ?? ""}
+      >
+        {newTargets.task.environment.id}
+      </output>
       {model.categories
         .flatMap((category) => category.sections)
         .map((section) => (
@@ -519,6 +535,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     expect(switcherEntries()).toEqual([
       "Personal",
       "acme",
+      "Bo's PC",
       "Mac mini",
       "Mac mini",
     ]);
@@ -703,9 +720,12 @@ describe("which computers the list shows", () => {
   });
 
   it("never unticks the last group: a computer left alone stays ticked, and every group unticked in storage shows them all", async () => {
-    useSideTabStripStore.setState({
-      excludedEnvironmentIds: ["personal", TEAM.environmentId],
-    });
+    const othersThanA = [
+      "personal",
+      TEAM.environmentId,
+      localEnvironmentId(HOST_B),
+    ];
+    useSideTabStripStore.setState({ excludedEnvironmentIds: othersThanA });
     connect(HOST_A, "Ada's Mac").keeps.add("epic-a1");
     renderList([{ epicId: "epic-a1", hostId: HOST_A }]);
     // The one group ticked: the list draws no heading over it.
@@ -718,22 +738,68 @@ describe("which computers the list shows", () => {
       screen.getByRole("menuitemcheckbox", { name: "Ada's Mac" }),
     );
 
-    expect(useSideTabStripStore.getState().excludedEnvironmentIds).toEqual([
-      "personal",
-      TEAM.environmentId,
-    ]);
+    expect(useSideTabStripStore.getState().excludedEnvironmentIds).toEqual(
+      othersThanA,
+    );
     expect(filedGroups()).toEqual([["", ["epic-a1"]]]);
 
     useSideTabStripStore.setState({
-      excludedEnvironmentIds: [
-        "personal",
-        TEAM.environmentId,
-        localEnvironmentId(HOST_A),
-      ],
+      excludedEnvironmentIds: [...othersThanA, localEnvironmentId(HOST_A)],
     });
     await waitFor(() => {
       expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1"]]]);
     });
+  });
+});
+
+describe("the app's own computer", () => {
+  it("has its group offered with no computer-only task open, and New task can start one there", async () => {
+    renderList([]);
+    openSwitcher();
+    expect(switcherEntries()).toEqual(["Personal", "acme", "Bo's PC"]);
+    // Everything ticked: New task starts under Personal, as before.
+    expect(screen.getByTestId("new-task-target").textContent).toBe("personal");
+
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Personal" }));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "acme" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("new-task-target").textContent).toBe(
+        localEnvironmentId(HOST_B),
+      );
+    });
+    expect(
+      screen.getByTestId("new-task-target").getAttribute("data-host-id"),
+    ).toBe(HOST_B);
+  });
+});
+
+describe("what the list reports it files under", () => {
+  it("is cleared when the list unmounts, and one list going leaves another's", async () => {
+    connect(HOST_A, "Ada's Mac").keeps.add("epic-a1");
+    const first = render(
+      <QueryClientProvider client={queryClient}>
+        <TaskListGroups open={[{ epicId: "epic-a1", hostId: HOST_A }]} />
+      </QueryClientProvider>,
+    );
+    const second = render(
+      <QueryClientProvider client={queryClient}>
+        <TaskListGroups open={[{ epicId: "epic-a1", hostId: HOST_A }]} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      expect(useHostLocalTasksStore.getState().localGroupHostIds).toEqual([
+        HOST_A,
+      ]);
+    });
+
+    first.unmount();
+    expect(useHostLocalTasksStore.getState().localGroupHostIds).toEqual([
+      HOST_A,
+    ]);
+
+    second.unmount();
+    expect(useHostLocalTasksStore.getState().localGroupHostIds).toEqual([]);
   });
 });
 
@@ -821,6 +887,11 @@ describe("a computer's group, as the list lays it out", () => {
       expect(filedGroups()).toEqual([["The host", ["epic-a1"]]]);
     });
     openSwitcher();
-    expect(switcherEntries()).toEqual(["Personal", "acme", "The host"]);
+    expect(switcherEntries()).toEqual([
+      "Personal",
+      "acme",
+      "Bo's PC",
+      "The host",
+    ]);
   });
 });

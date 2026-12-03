@@ -2,6 +2,7 @@ import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import { subscribeHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostBinding } from "@/lib/host";
 import {
   hostLabelAtSentenceStart,
@@ -19,7 +20,9 @@ const EMPTY_DIRECTORY: readonly EnvironmentDescriptorV11[] = [];
 
 /**
  * The list's environments: Personal, each team, and a group for each computer
- * the list files tasks kept only on it under. Each computer's group goes by
+ * that keeps tasks only on itself. The app's host has its group always, so a
+ * computer-only task can be started there with none open; any other computer
+ * has one while the list files a task under it. Each computer's group goes by
  * that host's directory label, as the host pickers name it, and as a host's
  * heading does "The host" while it has none; two computers of one name are
  * still two groups.
@@ -27,7 +30,17 @@ const EMPTY_DIRECTORY: readonly EnvironmentDescriptorV11[] = [];
 export function useTaskListEnvironments(): readonly TaskListEnvironmentOption[] {
   const query = useEnvironmentListQuery(true);
   const directory = query.data?.environments ?? EMPTY_DIRECTORY;
-  const hostIds = useHostLocalTasksStore((state) => state.localGroupHostIds);
+  const appHostId = useEffectiveHostId();
+  const filedHostIds = useHostLocalTasksStore(
+    (state) => state.localGroupHostIds,
+  );
+  const hostIds = useMemo(
+    () =>
+      appHostId === null
+        ? filedHostIds
+        : [appHostId, ...filedHostIds.filter((id) => id !== appHostId)],
+    [appHostId, filedHostIds],
+  );
   const localHosts = useHostNames(hostIds);
   return useMemo(
     () => taskListEnvironments(directory, localHosts),

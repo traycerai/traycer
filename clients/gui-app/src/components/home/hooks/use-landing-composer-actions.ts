@@ -1800,6 +1800,7 @@ export function useLandingComposerActions(
             owner === null || placement.kind === "refused"
               ? null
               : {
+                  hostId: placement.hostId,
                   owner,
                   isThisComputer: placement.hostId === localHostId,
                   makesFactories: readHostMethodSupport(

@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useId, useMemo } from "react";
 import type { IntroDraft } from "@/components/task-bots/intro-drafts";
 import {
   useEpicGetTaskContexts,
@@ -292,7 +292,7 @@ export function useTaskListRows(input: {
 
 /**
  * Tells the environment switcher which computers the list files tasks kept
- * only on them under, so it lists a group for each.
+ * only on them under, so it lists a group for each, until the list unmounts.
  */
 function useLocalGroupHosts(rows: ReadonlyArray<TaskListGroupInput>): void {
   const hostIds = useMemo(
@@ -306,12 +306,19 @@ function useLocalGroupHosts(rows: ReadonlyArray<TaskListGroupInput>): void {
       ].sort(),
     [rows],
   );
-  const setLocalGroupHostIds = useHostLocalTasksStore(
-    (state) => state.setLocalGroupHostIds,
-  );
+  const listId = useId();
+  const report = useHostLocalTasksStore((state) => state.reportLocalGroupHosts);
+  const forget = useHostLocalTasksStore((state) => state.forgetLocalGroupHosts);
   useEffect(() => {
-    setLocalGroupHostIds(hostIds);
-  }, [hostIds, setLocalGroupHostIds]);
+    report(listId, hostIds);
+  }, [hostIds, listId, report]);
+  // A list that is gone files nothing.
+  useEffect(
+    () => () => {
+      forget(listId);
+    },
+    [forget, listId],
+  );
 }
 
 /**

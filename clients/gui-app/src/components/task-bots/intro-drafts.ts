@@ -2,11 +2,13 @@ import { useMemo } from "react";
 import { create } from "zustand";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
+import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { LandingOwnerTeam } from "@/components/home/composer/landing-owner-model";
 import type {
   TaskListBadgeColor,
   TaskListBucket,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
+import { hostNameFromLabel } from "@/lib/host/host-name";
 import { isMobileApp } from "@/lib/mobile-app";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
 import {
@@ -129,6 +131,7 @@ export type IntroHostOwner = HostOwnerPrincipal | { readonly kind: "unknown" };
 
 /** The computer a marked draft's task would be created on. */
 export interface IntroAdmissionHost {
+  readonly hostId: string;
   readonly owner: IntroHostOwner;
   /** Whether it is this device's own computer. */
   readonly isThisComputer: boolean;
@@ -182,7 +185,9 @@ export function introDraftAdmission(input: {
     if (refused !== null) return refused;
   }
   const environment = intro.environment;
-  if (environment.bucket === "local") return localAdmission(host, sandbox);
+  if (environment.bucket === "local") {
+    return localAdmission(environment.hostId, host, sandbox);
+  }
   if (host?.owner.kind === "unknown") return COMPUTER_OWNER_UNKNOWN;
   if (environment.bucket === "personal") {
     return personalAdmission(host, sandbox, auth.profile?.userId ?? null);
@@ -205,18 +210,30 @@ function factoryAdmission(
   return COMPUTER_CONNECTING;
 }
 
-/** A Local draft's task is kept on this computer, never on a sandbox. */
+/**
+ * A computer-only draft's task is kept on its group's computer, `groupHostId`,
+ * so it is created there and never on a sandbox. That computer is named as its
+ * group names it. A group with no computer recorded is this computer's.
+ */
 function localAdmission(
+  groupHostId: string | null,
   host: IntroAdmissionHost | null,
   sandbox: IntroAdmissionSandbox | null,
 ): string | null {
+  const keeper =
+    groupHostId === null
+      ? "this computer"
+      : hostNameFromLabel(
+          readHostDirectoryEntry(groupHostId)?.label ?? null,
+          groupHostId,
+        );
   if (sandbox !== null) {
-    return "This task is kept on this computer, so it can't run on a sandbox.";
+    return `This task is kept on ${keeper}, so it can't run on a sandbox.`;
   }
-  if (host !== null && !host.isThisComputer) {
-    return "This task is kept on this computer. Pick this computer.";
-  }
-  return null;
+  if (host === null) return null;
+  const elsewhere =
+    groupHostId === null ? !host.isThisComputer : host.hostId !== groupHostId;
+  return elsewhere ? `This task is kept on ${keeper}. Pick ${keeper}.` : null;
 }
 
 /** A Personal draft's task runs on the person's own computers and sandboxes. */
