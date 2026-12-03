@@ -341,12 +341,13 @@ describe("the wait before a pool returns to a computer", () => {
         : computer;
     if (latest !== computer) await rig.computerSeeds(latest, artifactId);
     rig.type(artifactId, word());
-    await rig.flush();
-    if (rig.poolTakes(artifactId) > 0) await rig.poolAnswers(artifactId);
+    await rig.poolSettles(artifactId);
     await rig.computerTakesPoolSave(latest, artifactId);
     rig.type(artifactId, word());
-    await rig.flush();
-    if (rig.poolTakes(artifactId) > 0) await rig.poolAnswers(artifactId);
+    await rig.poolSettles(artifactId);
+    // Each answer lets the next batch out, so the computer takes in the pool's
+    // save once more after the last one.
+    await rig.computerTakesPoolSave(latest, artifactId);
     await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
     await rig.computerServes(latest, artifactId);
     expectKeysOnce(rig, artifactId);
@@ -397,86 +398,51 @@ describe("the wait before a pool returns to a computer", () => {
     expect(rig.hasUnsyncedEdits()).toBe(false);
   });
 
-  it("a document that moves from its room to the chain during the return keeps every key once", async () => {
-    const rig = await open("to-the-chain", 1);
+  // Row 43, the part that is wait's: the pool keeps serving its own copy, with
+  // the answered word in it. Only the computer's copy lacks the word, and never
+  // gets it.
+  it("a computer that never holds a word the pool answered: the window does not move, shows the word once, and goes on sending and saving on the pool", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const rig = await open("computer-lacks-word", 1);
     const { artifactId } = rig.documents[0];
     const word = keyWords();
     await sendFirstBatch(rig, word);
-    // The pool applied the first batch and answered it. The second batch is
-    // sent, and the pool never applies it.
-    await rig.poolAnswers(artifactId);
-    rig.type(artifactId, word());
-    await rig.flush();
-    expect(rig.poolLaneOf(artifactId).updates, "the second batch").toHaveLength(
-      2,
-    );
-    keyAll(rig, word);
-
-    const computer = await rig.beginReturn({
-      sessionIndex: 2,
-      explicit: false,
-    });
-    keyAll(rig, word);
-    // The pool serves the document again under a new identity, with the
-    // answered batch in it and the unapplied one neither answered nor in it.
-    await rig.poolReseeds(artifactId, null);
-    expect(rig.servingHostId(), "the window is still on the pool").toBe(
-      POOL_HOST_ID,
-    );
-    keyAll(rig, word);
-    await rig.poolSettles(artifactId);
-    await rig.computerSeeds(computer, artifactId);
-    keyAll(rig, word);
-    await rig.poolSettles(artifactId);
-    await rig.computerTakesPoolSave(computer, artifactId);
-    await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
-    await rig.computerServes(computer, artifactId);
-    expectKeysOnce(rig, artifactId);
-    const d = rig.doc(artifactId);
-    expect(
-      `${WAIT_RIG_BASE_TEXT}${d.typed}`.startsWith(
-        documentParagraphs(artifactId, d.poolDoc)[0],
-      ),
-      "the pool holds a part of it, once",
-    ).toBe(true);
-    expect(rig.hasUnsyncedEdits()).toBe(false);
-  });
-
-  // A known open gap (row 43): the pool's new copy lacks a word it answered.
-  // Whether the window repairs that is not asked here.
-  it("a chain copy that lacks a word the pool had answered: the window does not move, drops nothing and goes on sending to the pool", async () => {
-    const rig = await open("chain-lacks-word", 1);
-    const { artifactId } = rig.documents[0];
-    const word = keyWords();
-    await sendFirstBatch(rig, word);
-    const answered = rig.doc(artifactId).typed;
     await rig.poolAnswers(artifactId);
     const computer = await rig.beginReturn({
       sessionIndex: 2,
       explicit: false,
     });
-    await rig.poolReseeds(artifactId, answered);
-    rig.type(artifactId, word());
-    await rig.poolSettles(artifactId);
     await rig.computerSeeds(computer, artifactId);
-    rig.type(artifactId, word());
-    await rig.poolSettles(artifactId);
-    await rig.computerTakesPoolSave(computer, artifactId);
+
+    // Past every time limit, a key every ten seconds; the computer never gets
+    // the word, and the pool takes and answers every batch it is sent.
+    for (
+      let elapsed = 0;
+      elapsed < ESTABLISHING_DEADLINE_MS * 6;
+      elapsed += 10_000
+    ) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      rig.type(artifactId, word());
+      await rig.poolSettles(artifactId);
+      expect(rig.servingHostId(), `${String(elapsed)} ms`).toBe(POOL_HOST_ID);
+    }
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS * 4);
+    });
     await rig.poolSettles(artifactId);
 
     const d = rig.doc(artifactId);
     expect(rig.servingHostId(), "the computer never holds the word").toBe(
       POOL_HOST_ID,
     );
-    const shown = rig.shown(artifactId).join("\n");
-    expect(shown.split(answered).length - 1, "the word, once").toBe(1);
-    const poolText = documentParagraphs(artifactId, d.poolDoc).join("\n");
-    expect(poolText, "sent to the pool after the new copy").toContain(
-      d.typed.slice(answered.length, answered.length + 4),
+    const everything = [`${WAIT_RIG_BASE_TEXT}${d.typed}`];
+    expect(rig.shown(artifactId), "the word, once").toEqual(everything);
+    expect(documentParagraphs(artifactId, d.poolDoc), "the pool").toEqual(
+      everything,
     );
-    expect(rig.hasUnsyncedEdits(), "the save state tells the truth").toBe(
-      poolText !== `${WAIT_RIG_BASE_TEXT}${d.typed}`,
-    );
+    expect(rig.hasUnsyncedEdits(), "the pool has everything").toBe(false);
     expectNeverReadOnly(rig);
   });
 
@@ -547,10 +513,9 @@ describe("the wait before a pool returns to a computer", () => {
     ]);
     // After the move the window opens the closed document on the computer to
     // see that its confirmed word is there; the computer serves it and takes
-    // in the pool's save, and the window reads synced.
+    // in the pool's save, and the window reads synced and lets the stream go.
     await rig.computerSeeds(computer, b.artifactId);
     await rig.computerTakesPoolSave(computer, b.artifactId);
-    await rig.computerServes(computer, b.artifactId);
     await waitFor(() => expect(rig.hasUnsyncedEdits()).toBe(false));
   });
 

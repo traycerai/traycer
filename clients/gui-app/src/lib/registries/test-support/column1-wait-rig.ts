@@ -274,12 +274,6 @@ export interface Column1WaitRig {
     computer: WaitRigComputer,
     artifactId: string,
   ): Promise<void>;
-  /**
-   * The pool serves a document again under a new document identity, holding
-   * every answered batch and none of the unanswered ones. `without` is a word
-   * the new copy lacks although the pool answered it (a known gap), or null.
-   */
-  poolReseeds(artifactId: string, without: string | null): Promise<void>;
   /** Drives the pool until it has nothing more to take: it takes and answers. */
   poolSettles(artifactId: string): Promise<void>;
   /** The computer's runtime dies. */
@@ -675,35 +669,6 @@ export async function openColumn1WaitRig(options: {
       return openCandidate(sessionIndex);
     },
     openCandidate,
-    poolReseeds: async (artifactId, without) => {
-      const d = document(artifactId);
-      const lane = poolLaneOf(artifactId);
-      // The pool never applied what is still unconsumed: it is neither
-      // answered nor in the new copy.
-      d.poolTook = lane.updates.length;
-      const fresh = new Y.Doc();
-      fresh.clientID = 8500 + documents.indexOf(d);
-      onTestFinished(() => fresh.destroy());
-      const fragment = bodyOf(artifactId, fresh);
-      for (const text of documentParagraphs(artifactId, d.poolDoc)) {
-        const kept = without === null ? text : text.replace(without, "");
-        const paragraph = new Y.XmlElement("paragraph");
-        paragraph.insert(0, [new Y.XmlText(kept)]);
-        fragment.insert(fragment.length, [paragraph]);
-      }
-      const onChain = new Y.Doc();
-      onTestFinished(() => onChain.destroy());
-      Y.applyUpdate(onChain, Y.encodeStateAsUpdate(fresh));
-      onChain.clientID = 9500 + documents.indexOf(d);
-      d.poolDoc = fresh;
-      d.computerDoc = onChain;
-      d.poolGuid = `${poolEpoch}-chain-${artifactId}`;
-      await act(async () => {
-        deliverDoc(lane, poolEpoch, d.poolGuid, fresh);
-        await Promise.resolve();
-      });
-      await flush();
-    },
     poolSettles: async (artifactId) => {
       for (let pass = 0; pass < 20; pass += 1) {
         await flush();
