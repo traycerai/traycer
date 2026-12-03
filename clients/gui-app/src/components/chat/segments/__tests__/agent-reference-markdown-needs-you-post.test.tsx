@@ -315,6 +315,7 @@ function liveChat(id: string, title: string): ChatProjection {
     hostId: "host-a",
     isTitleEditedByUser: false,
     docResident: false,
+    pendingMove: false,
     archivedAt: null,
     settings: null,
   };

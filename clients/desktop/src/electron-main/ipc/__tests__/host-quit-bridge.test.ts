@@ -475,10 +475,16 @@ function transactionsOver(fixture: Fixture): {
     publishState: (event) => {
       fixture.bridge.publishHostQuitState(event);
     },
-    unsyncedEditsGate: async () => "proceed",
+    createUnsyncedEditsGate: () => ({
+      check: async () => true,
+      seal: async () => () => undefined,
+      restorePresentation: () => undefined,
+    }),
     runUpdateInstallSequence: async () => undefined,
-    authorizeQuitAfterFlush: () => {
+    authorizeQuitAfterFlush: async (commit) => {
+      if (!commit()) return false;
       authorized += 1;
+      return true;
     },
     authorizeQuitNow: () => undefined,
     stayOpen: () => undefined,
@@ -1120,7 +1126,13 @@ describe("requestQuitDecision shows and focuses a hidden MRU window", () => {
   it("w1 hidden and MRU, app-lifecycle ready: show, focus, THEN send quitRequested", async () => {
     const fixture = await newFixture(false);
     fixture.bridge.appLifecycleReadyWindowIds.add("window-1");
-    fixture.bridge.requestQuitDecision([]).catch(() => undefined);
+    fixture.bridge
+      .requestQuitDecision(
+        fixture.bridge.windowRegistry.getRecordById("window-1"),
+        "quit",
+        [],
+      )
+      .catch(() => undefined);
     expect(
       fixture.order.filter(
         (entry) =>
@@ -1190,7 +1202,11 @@ describe("an ack/respond must match window AND requestId", () => {
     vi.useFakeTimers();
     const fixture = await newFixture(true);
     fixture.bridge.appLifecycleReadyWindowIds.add("window-1");
-    const decision = fixture.bridge.requestQuitDecision([]);
+    const decision = fixture.bridge.requestQuitDecision(
+      fixture.bridge.windowRegistry.getRecordById("window-1"),
+      "quit",
+      [],
+    );
     const requestId = requestIdOfQuit(fixture.w1);
     const rejection = expect(decision).rejects.toThrow(
       /did not acknowledge servicing/,
@@ -1204,7 +1220,11 @@ describe("an ack/respond must match window AND requestId", () => {
     vi.useFakeTimers();
     const fixture = await newFixture(true);
     fixture.bridge.appLifecycleReadyWindowIds.add("window-1");
-    const decision = fixture.bridge.requestQuitDecision([]);
+    const decision = fixture.bridge.requestQuitDecision(
+      fixture.bridge.windowRegistry.getRecordById("window-1"),
+      "quit",
+      [],
+    );
     const rejection = expect(decision).rejects.toThrow(
       /did not acknowledge servicing/,
     );
@@ -1220,7 +1240,11 @@ describe("an ack/respond must match window AND requestId", () => {
   it("unsynced-edits prompt: a respond from the wrong window leaves the request pending", async () => {
     const fixture = await newFixture(true);
     fixture.bridge.appLifecycleReadyWindowIds.add("window-1");
-    const decision = fixture.bridge.requestQuitDecision([]);
+    const decision = fixture.bridge.requestQuitDecision(
+      fixture.bridge.windowRegistry.getRecordById("window-1"),
+      "quit",
+      [],
+    );
     const requestId = requestIdOfQuit(fixture.w1);
     fixture.invoke(RunnerHostInvoke.acknowledgeQuitRequest, 101, requestId);
     fixture.invoke(RunnerHostInvoke.respondToQuitRequest, 102, {

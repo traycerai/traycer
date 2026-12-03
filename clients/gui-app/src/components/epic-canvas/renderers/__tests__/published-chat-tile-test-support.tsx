@@ -1828,6 +1828,7 @@ export function mountPublishedChatCanvas() {
       hostId,
       isTitleEditedByUser: false,
       docResident: null,
+      pendingMove: false,
       settings: null,
       archivedAt: null,
     };

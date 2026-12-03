@@ -30,8 +30,6 @@ import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
 import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import type {
   EpicCanvasTileRef,
   EpicNodeRef,
@@ -126,10 +124,6 @@ const terminalAuthorityState = vi.hoisted((): TerminalAuthorityTestState => ({
   close: vi.fn<(request: { readonly terminalId: string }) => void>(),
 }));
 
-const docRenameHarness = vi.hoisted(() => ({
-  enabled: false,
-}));
-
 const consumeNotificationEntity = vi.hoisted(() => vi.fn());
 
 vi.mock("@dnd-kit/core", () => ({
@@ -164,7 +158,6 @@ vi.mock("@/lib/epic-selectors", () => {
     useRegisteredEpicNodeArchived: () => false,
     useRegisteredEpicFileArtifactViewer: () => null,
     useRegisteredEpicActiveAgentIds: () => new Set<string>(),
-    useMaybeEpicTuiAgentHarnessId: () => null,
   };
 });
 
@@ -216,10 +209,6 @@ vi.mock("@/hooks/terminal/use-epic-terminal-authority", () => ({
   }),
 }));
 
-vi.mock("@/hooks/epic/use-terminal-agent-doc-rename", () => ({
-  useTerminalAgentDocRename: () => docRenameHarness.enabled,
-}));
-
 const VIEW_TAB_ID = "view-tab-1";
 
 const TAB: EpicNodeRef = {
@@ -262,14 +251,6 @@ const CHAT_TAB: EpicNodeRef = {
   instanceId: "inst-chat-1",
   type: "chat",
   name: "Agent chat",
-  hostId: "host-B",
-};
-
-const TERMINAL_AGENT_TAB: EpicNodeRef = {
-  id: "terminal-agent-tab",
-  instanceId: "inst-terminal-agent-tab",
-  type: "terminal-agent",
-  name: "Registry agent",
   hostId: "host-B",
 };
 
@@ -520,7 +501,6 @@ async function openOccupiedArtifactTabSession(): Promise<OpenedStoreForTest> {
   }
   epic.set("title", "Tab strip fixture");
   epic.set("artifacts", artifacts);
-  epic.set("tuiAgents", new Y.Map<unknown>());
   epic.set("chats", new Y.Map<unknown>());
   const meta: SnapshotMetaEpic = {
     schemaVersion: "1.0",
@@ -574,7 +554,6 @@ describe("<TabStrip />", () => {
     cleanup();
     for (const handle of openedTestSessions.splice(0)) handle.dispose();
     terminalDirectory.clear();
-    docRenameHarness.enabled = false;
     vi.unstubAllGlobals();
     testState.draggableInputs = [];
     testState.droppableInputs = [];
@@ -587,7 +566,6 @@ describe("<TabStrip />", () => {
     terminalAuthorityState.close.mockReset();
     consumeNotificationEntity.mockReset();
     liveTitlesById.clear();
-    useSelectionAuthorityStore.getState().reset();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useEpicDndStore.setState(useEpicDndStore.getInitialState(), true);
   });
@@ -1080,51 +1058,6 @@ describe("<TabStrip />", () => {
     expect(screen.getByRole("menuitem", { name: "Edit Title" })).not.toBeNull();
   });
 
-  it("keeps registry-backed Rename unavailable on the pool until its owner serves", () => {
-    const authority = mountTestSelectionAuthority({
-      hosts: [
-        {
-          hostId: "host-B",
-          kind: "remote",
-          teamOwned: false,
-          route: "relay" as const,
-        },
-      ],
-    });
-    renderTabStripForTab(
-      TERMINAL_AGENT_TAB,
-      {
-        onClose: () => undefined,
-        onPromotePreview: () => undefined,
-        onOpenBlankTab: () => undefined,
-        onSplit: undefined,
-      },
-      [],
-    );
-
-    const tabItem = screen.getByTestId(
-      `tab-item-${TERMINAL_AGENT_TAB.instanceId}`,
-    );
-    fireEvent.contextMenu(tabItem);
-    const unavailableEditTitle = screen.getByRole("menuitem", {
-      name: "Edit Title",
-    });
-    expect(unavailableEditTitle.getAttribute("aria-disabled")).toBe("true");
-    fireEvent.click(unavailableEditTitle);
-    fireEvent.keyDown(unavailableEditTitle, { key: "Enter", code: "Enter" });
-    expect(screen.queryByRole("textbox")).toBeNull();
-
-    act(() => {
-      authority.connectComputer("host-B");
-      authority.finishReturnDamping();
-    });
-    fireEvent.contextMenu(tabItem);
-    const editTitle = screen.getByRole("menuitem", { name: "Edit Title" });
-    expect(editTitle.getAttribute("aria-disabled")).not.toBe("true");
-    fireEvent.click(editTitle);
-    expect(screen.getByRole("textbox")).toBeTruthy();
-  });
-
   it("keeps occupied artifact Edit Title visible-disabled while a sibling can still enter rename", async () => {
     const session = await openOccupiedArtifactTabSession();
     const [occupiedTab, siblingTab] = occupiedArtifactTabs;
@@ -1168,31 +1101,6 @@ describe("<TabStrip />", () => {
     fireEvent.click(siblingEdit);
     expect(
       await screen.findByTestId(`tab-title-input-${siblingTab.instanceId}`),
-    ).toBeTruthy();
-  });
-
-  it("keeps doc-resident terminal-agent Rename available on the pool", () => {
-    docRenameHarness.enabled = true;
-    mountTestSelectionAuthority({ hosts: [] });
-    renderTabStripForTab(
-      TERMINAL_AGENT_TAB,
-      {
-        onClose: () => undefined,
-        onPromotePreview: () => undefined,
-        onOpenBlankTab: () => undefined,
-        onSplit: undefined,
-      },
-      [],
-    );
-
-    fireEvent.contextMenu(
-      screen.getByTestId(`tab-item-${TERMINAL_AGENT_TAB.instanceId}`),
-    );
-    const editTitle = screen.getByRole("menuitem", { name: "Edit Title" });
-    expect(editTitle.getAttribute("aria-disabled")).not.toBe("true");
-    fireEvent.click(editTitle);
-    expect(
-      screen.getByTestId(`tab-title-input-${TERMINAL_AGENT_TAB.instanceId}`),
     ).toBeTruthy();
   });
 

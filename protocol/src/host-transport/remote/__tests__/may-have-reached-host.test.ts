@@ -4,6 +4,7 @@ import {
   HostRpcError,
   HostTransportFailureError,
   markMayHaveReachedHost,
+  markNeverSent,
   mayHaveReachedHost,
   RetryableTransportError,
 } from "../rpc-types";
@@ -106,6 +107,21 @@ describe("mayHaveReachedHost", () => {
           fatalDetails: null,
         }),
       expected: true,
+    },
+    {
+      name: "a transport failure marked never sent",
+      error: () => {
+        const error = new HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: "Remote session is closed",
+          requestId: "req",
+          method: "host.echo",
+          fatalDetails: null,
+        });
+        markNeverSent(error);
+        return error;
+      },
+      expected: false,
     },
     {
       name: "a transport failure the host attested",

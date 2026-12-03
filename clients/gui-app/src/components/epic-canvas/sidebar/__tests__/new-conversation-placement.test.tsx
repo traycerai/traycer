@@ -30,7 +30,6 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
-import type { TerminalAgentLaunch } from "@/components/home/hooks/use-landing-composer-actions";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { emptyLandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
@@ -207,14 +206,9 @@ const testState = vi.hoisted(() => ({
     }>
   >(() => Promise.resolve({ initialTurnStarted: false })),
   createChatClientHostIds: [] as Array<string | null>,
-  createTerminalAgent: vi.fn(() => Promise.resolve(null)),
   onSubmitted: vi.fn(),
   bodySubmit: null as (() => void) | null,
-  bodyStartTerminal: null as
-    | ((launch: TerminalAgentLaunch, assembledFor: string | null) => void)
-    | null,
   bodySnapshots: [] as Array<{
-    readonly composerMode: ComposerBodyProps["composerMode"];
     readonly initialContent: ComposerBodyProps["initialContent"];
   }>,
   installEditor: null as (() => void) | null,
@@ -300,11 +294,7 @@ vi.mock("@/components/home/composer/composer-body", async () => {
   return {
     ComposerBody: (props: ComposerBodyProps) => {
       testState.bodySubmit = props.onSubmit;
-      testState.bodyStartTerminal = props.onStartTerminal;
-      testState.bodySnapshots.push({
-        composerMode: props.composerMode,
-        initialContent: props.initialContent,
-      });
+      testState.bodySnapshots.push({ initialContent: props.initialContent });
       testState.workspaceControlsElements.push(props.workspaceControls);
       testState.installEditor = () => {
         props.editorRef.current = editorHandle();
@@ -465,13 +455,6 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   }),
 }));
 
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgentForClient: () => ({
-    isPending: false,
-    create: testState.createTerminalAgent,
-  }),
-}));
-
 // The agent gates read the placement host's own lists; nothing here stages a
 // sandbox or sits on one, so none of them holds or refuses a send.
 vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
@@ -620,7 +603,6 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicPermissionRole: () => "owner",
   useEpicConnectionStatus: () => "open",
   useEpicNodeOwnerKind: () => "chat",
-  useEpicNodeWorkspaceFolders: () => [],
   useEpicTitle: () => "Epic",
 }));
 
@@ -846,7 +828,6 @@ vi.mock("@/hooks/use-epic-store", async (importOriginal) => {
     ...actual,
     useEpicStore: () => ({
       chats: { byId: {}, allIds: [] },
-      tuiAgents: { byId: {}, allIds: [] },
     }),
   };
 });
@@ -1168,7 +1149,6 @@ beforeEach(() => {
   useNewConversationModalOpenStore.getState().close();
   useNewConversationModalStore.getState().resetForTests();
   useNewConversationModalStore.getState().setContent("epic-1", DIRTY_CONTENT);
-  useNewConversationModalStore.getState().setComposerMode("epic-1", "chat");
   useWorktreeIntentStagingStore.getState().clear(STAGING_KEY);
   testState.placement.current = {
     resolvedHostId: "host-a",
@@ -1217,10 +1197,8 @@ afterEach(() => {
     .setSelection(newConversationSurfaceKey("epic-1"), null);
   testState.createChat.mockClear();
   testState.createChat.mockResolvedValue({ initialTurnStarted: false });
-  testState.createTerminalAgent.mockClear();
   testState.onSubmitted.mockClear();
   testState.bodySubmit = null;
-  testState.bodyStartTerminal = null;
   testState.installEditor = null;
   testState.poolActionsEnabled = false;
   testState.poolEntry = null;
@@ -1635,7 +1613,7 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     },
   );
 
-  it("rehydrates Terminal mode and workspace into a fresh store through the pool controls, then returns to Chat with the same text", async () => {
+  it("rehydrates the text and workspace into a fresh store through the pool controls, then returns to the composer with both", async () => {
     const folder: WorkspaceFolderInfo = {
       path: "/repo",
       name: "repo",
@@ -1643,9 +1621,6 @@ describe("new-conversation modal shares the composer's placement semantics", () 
       hostId: "host-a",
     };
     useNewConversationModalStore.getState().setContent("epic-1", DIRTY_CONTENT);
-    useNewConversationModalStore
-      .getState()
-      .setComposerMode("epic-1", "terminal");
     useNewConversationModalStore
       .getState()
       .addResolvedFolders("epic-1", emptyLandingDraftWorkspaceSnapshot(), [
@@ -1688,7 +1663,6 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     if (freshRestored === undefined)
       throw new Error("new-chat draft did not reload into a fresh store");
     expect(freshRestored.content).toEqual(DIRTY_CONTENT);
-    expect(freshRestored.composerMode).toBe("terminal");
     expect(freshRestored.workspace?.folders).toEqual(["/repo"]);
     expect(
       screen.getByRole("button", { name: "Connect a computer" }),
@@ -1706,7 +1680,6 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     if (restored === undefined)
       throw new Error("new-chat draft did not reload");
     expect(restored.content).toEqual(DIRTY_CONTENT);
-    expect(restored.composerMode).toBe("terminal");
     expect(restored.workspace?.folders).toEqual(["/repo"]);
 
     act(() => {
@@ -1719,19 +1692,6 @@ describe("new-conversation modal shares the composer's placement semantics", () 
       screen.queryByRole("button", { name: "Connect a computer" }),
     ).toBeNull();
     expect(testState.bodySnapshots.at(-1)).toEqual({
-      composerMode: "terminal",
-      initialContent: DIRTY_CONTENT,
-    });
-    expect(
-      workspaceControlsSeed(testState.workspaceControlsElements.at(-1)),
-    ).toEqual(restored.workspace);
-
-    act(() =>
-      useNewConversationModalStore.getState().setComposerMode("epic-1", "chat"),
-    );
-
-    expect(testState.bodySnapshots.at(-1)).toEqual({
-      composerMode: "chat",
       initialContent: DIRTY_CONTENT,
     });
     expect(
@@ -1898,7 +1858,6 @@ describe("new-conversation modal shares the composer's placement semantics", () 
       screen.queryByRole("button", { name: "Connect a computer" }),
     ).toBeNull();
     expect(testState.bodySnapshots.at(-1)).toEqual({
-      composerMode: "chat",
       initialContent: quotedContent,
     });
     expect(restoredPatch.workspace.folders).toEqual([folder.path]);
@@ -2038,18 +1997,12 @@ describe("new-conversation modal shares the composer's placement semantics", () 
       hasTeam: false,
       deadComputers: [namedHostId],
     });
-    act(() =>
-      useNewConversationModalStore
-        .getState()
-        .setComposerMode("epic-1", "terminal"),
-    );
 
     renderModalHost({ hostId: namedHostId, requiresNamedHost: true });
     expect(useNewConversationModalOpenStore.getState().request).toMatchObject({
       parentId: null,
       hostId: namedHostId,
     });
-    expect(testState.bodySnapshots.at(-1)?.composerMode).toBe("terminal");
     expect(readPoolComputerUnavailable(namedHostId)).toBe(true);
     expect(testState.realPlacementResults.at(-1)).toMatchObject({
       resolvedHostId: namedHostId,
@@ -2063,18 +2016,8 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     expect(
       screen.queryByRole("button", { name: "Connect a computer" }),
     ).toBeNull();
-    act(() => {
-      testState.bodyStartTerminal?.(
-        {
-          harnessId: "claude",
-          model: null,
-          reasoningEffort: null,
-          terminalAgentArgs: null,
-          profileId: null,
-        },
-        namedHostId,
-      );
-    });
+    act(() => testState.installEditor?.());
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() =>
       expect(noticeText()).toBe(
@@ -2082,7 +2025,6 @@ describe("new-conversation modal shares the composer's placement semantics", () 
       ),
     );
     expect(testState.createChat).not.toHaveBeenCalled();
-    expect(testState.createTerminalAgent).not.toHaveBeenCalled();
     expect(useNewConversationModalOpenStore.getState().request).toMatchObject({
       hostId: namedHostId,
       requiresNamedHost: true,
@@ -2355,36 +2297,6 @@ describe("new-conversation modal shares the composer's placement semantics", () 
       view.rerender(<Harness />);
     });
     expect(screen.queryByTestId("composer-host-notice")).toBeNull();
-  });
-
-  it("refuses the TERMINAL path on the same verdict, creating nothing", () => {
-    useNewConversationModalStore
-      .getState()
-      .setComposerMode("epic-1", "terminal");
-    testState.placement.current = {
-      resolvedHostId: "host-b",
-      client: null,
-      hostLabel: "Build Box",
-      isPinned: false,
-      namedHostDead: false,
-    };
-    renderModal();
-    act(() => {
-      testState.bodyStartTerminal?.(
-        {
-          harnessId: "claude",
-          model: null,
-          reasoningEffort: null,
-          terminalAgentArgs: null,
-          profileId: null,
-        },
-        "host-b",
-      );
-    });
-
-    expect(testState.createTerminalAgent).not.toHaveBeenCalled();
-    expect(draftSurvived()).toBe(true);
-    expect(testState.onSubmitted).not.toHaveBeenCalled();
   });
 
   it("G4: a FOLLOWING modal clears its staged intent and toasts when something was staged", () => {

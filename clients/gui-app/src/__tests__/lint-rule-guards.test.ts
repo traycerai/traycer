@@ -950,8 +950,7 @@ describe("eslint config fences the Epic canvas subtree and hooks/epic behind rea
     "src/components/epic-canvas/hooks/use-canvas-host-id.ts";
   // NOT exempt, and a sibling of an exempt file - a directory glob would have
   // covered it; a file list does not.
-  const SIBLING_OF_EXEMPT_HOOK =
-    "src/hooks/epic/use-epic-tui-agent-mutations.ts";
+  const SIBLING_OF_EXEMPT_HOOK = "src/hooks/epic/use-epic-node-mutations.ts";
   // The selector surface over the Epic session's handle: allowlisted as
   // "canvas-serving, not tab-pinned" (the two-role premise),
   // where its one app-wide read stamped every projected record with the

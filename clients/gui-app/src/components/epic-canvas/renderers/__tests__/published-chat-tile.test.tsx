@@ -1498,6 +1498,7 @@ describe("PublishedChatTile - conversion to the live tile", () => {
       hostId,
       isTitleEditedByUser: false,
       docResident: null,
+      pendingMove: false,
       settings: null,
       archivedAt: null,
     };

@@ -373,6 +373,11 @@ interface EpicRegistrySession {
   pendingPark: boolean;
 }
 
+function countPendingWriteCommands(state: OpenEpicState): number {
+  return state.writeCommands.filter((command) => command.state === "pending")
+    .length;
+}
+
 function eligibilityKeyFor(
   epicId: string,
   handle: OpenEpicStoreHandle,
@@ -391,7 +396,7 @@ function eligibilityKeyFor(
   // session that just became evictable would wait for an unrelated write.
   // The separate unknown-episode timestamp detects changes in fleet reach
   // and stale turn evidence even when the terms below stay unchanged.
-  return `${holdsNothingToLose(state) ? 1 : 0}:${agentActivityPlaneAnswers() ? 1 : 0}:${agentActivityPlaneCoversHost(handle.hostId) ? 1 : 0}:${agentActivityPlaneReportsEpicTurn(epicId) ? 1 : 0}:${state.isDirty ? 1 : 0}:${state.unsyncedQueueSize}:${state.writeCommands.length}:${metaTitle}:${liveTitle}`;
+  return `${holdsNothingToLose(state) ? 1 : 0}:${agentActivityPlaneAnswers() ? 1 : 0}:${agentActivityPlaneCoversHost(handle.hostId) ? 1 : 0}:${agentActivityPlaneReportsEpicTurn(epicId) ? 1 : 0}:${state.isDirty ? 1 : 0}:${state.unsyncedQueueSize}:${state.writeCommands.length}:${liveWorkRevision(state)}:${metaTitle}:${liveTitle}`;
 }
 
 /**
@@ -599,7 +604,7 @@ function epicCapExemptionReason(
  * load last round. The downstream module registers the probe instead.
  *
  * Absent probe answers "no chat state", which is the correct reading anywhere
- * the chat plane is not wired up at all (tests, the TUI shell).
+ * the chat plane is not wired up at all (tests).
  */
 export interface EpicChatWorkProbe {
   (epicId: string): {
@@ -664,7 +669,25 @@ export interface UnsyncedEditsEntry {
  * wire does not need, and because a name for "the row before it is narrowed"
  * is what keeps `toWireEntry` an explicit projection rather than a spread.
  */
-type UnsyncedRow = UnsyncedEditsEntry;
+interface UnsyncedExitRow extends UnsyncedEditsEntry {
+  readonly workRevision: string;
+}
+
+type UnsyncedRow = UnsyncedExitRow;
+
+const rendererWorkIdentity = globalThis.crypto.randomUUID();
+
+function liveWorkRevision(state: OpenEpicState): string {
+  return JSON.stringify([
+    rendererWorkIdentity,
+    state.ingestFenceIdentity,
+    state.localRootEditRevision,
+    state.localBodyEditRevision,
+    state.writeCommands.flatMap((command) =>
+      command.state === "pending" ? [command.commandId] : [],
+    ),
+  ]);
+}
 
 function toWireEntry(row: UnsyncedRow): UnsyncedEditsEntry {
   return {
@@ -791,11 +814,7 @@ function carryIntoSuccessor(
     successorState.carryPendingChatCreations(read.creations);
   }
   const shown = previous.store.getState();
-  successorState.carryProvisionalRecords(
-    shown.chats,
-    shown.tuiAgents,
-    shown.recordStandIns,
-  );
+  successorState.carryProvisionalRecords(shown.chats, shown.recordStandIns);
 }
 
 /**
@@ -912,6 +931,12 @@ export class OpenEpicSessionRegistry {
     RendererBodyCutRef,
     OpenEpicStoreHandle
   >();
+  /**
+   * How many owed cuts each Epic has ever added. The revision of work only a
+   * cut still holds: it moves with new words and never as they are covered, so
+   * an exit answer does not go stale while the work drains.
+   */
+  private readonly bodyCutRevisions = new Map<string, number>();
   private readonly bodyProgressFences = new Set<string>();
   private readonly bodyProgressObservers = new Map<
     string,
@@ -1176,6 +1201,10 @@ export class OpenEpicSessionRegistry {
       return;
     const live = this.peek(epicId);
     if (live !== null && live.userId !== userId) return;
+    this.bodyCutRevisions.set(
+      epicId,
+      (this.bodyCutRevisions.get(epicId) ?? 0) + 1,
+    );
     const rooms =
       this.bodyProgress.get(epicId) ?? new Map<string, RegistryBodyProgress>();
     const room = rooms.get(artifactId);
@@ -2529,6 +2558,7 @@ export class OpenEpicSessionRegistry {
       const retainedBucket = this.retained.get(session.epicId) ?? [];
       const retainedQueueSize = sumRetainedQueueSize(retainedBucket);
       const bodyIsDirty = this.bodyProgress.has(session.epicId);
+      const pendingWriteCount = countPendingWriteCommands(state);
       seen.add(session.epicId);
       // The row's EXISTENCE condition, not just its content: a clean live
       // session beside a dirty retained buffer must still produce a row.
@@ -2536,7 +2566,14 @@ export class OpenEpicSessionRegistry {
       // leaves behind - new session established and clean, retained buffer
       // holding everything unsynced - so the first moment this matters is the
       // first moment F10 does.
-      if (!bodyIsDirty && !liveIsDirty && retainedBucket.length === 0) continue;
+      if (
+        !bodyIsDirty &&
+        !liveIsDirty &&
+        pendingWriteCount === 0 &&
+        retainedBucket.length === 0
+      ) {
+        continue;
+      }
       out.push({
         epicId: session.epicId,
         title: resolveUnsyncedTitle(
@@ -2545,8 +2582,15 @@ export class OpenEpicSessionRegistry {
           ),
           session.epicId,
         ),
-        queueSize: state.unsyncedQueueSize + retainedQueueSize,
-        isDirty: bodyIsDirty || liveIsDirty || retainedBucket.length > 0,
+        queueSize:
+          state.unsyncedQueueSize + retainedQueueSize + pendingWriteCount,
+        isDirty: true,
+        workRevision: JSON.stringify([
+          liveWorkRevision(state),
+          ...retainedBucket.map((buffer) =>
+            liveWorkRevision(buffer.handle.store.getState()),
+          ),
+        ]),
         // Keyed on the RETENTION alone, never on the live session's state: the
         // live half's dirtiness is a different question and must not enter.
         // An epic can hold both at once, and the retained half is destroyed
@@ -2565,6 +2609,11 @@ export class OpenEpicSessionRegistry {
         title: resolveUnsyncedTitle(retainedTitleCandidates(bucket), epicId),
         queueSize: sumRetainedQueueSize(bucket),
         isDirty: true,
+        workRevision: JSON.stringify(
+          bucket.map((buffer) =>
+            liveWorkRevision(buffer.handle.store.getState()),
+          ),
+        ),
         // This loop IS the retained-only arm, so every row it emits is
         // unsyncable by construction.
         unsyncable: true,
@@ -2577,6 +2626,10 @@ export class OpenEpicSessionRegistry {
         title: resolveUnsyncedTitle([], epicId),
         queueSize: 0,
         isDirty: true,
+        workRevision: JSON.stringify([
+          rendererWorkIdentity,
+          this.bodyCutRevisions.get(epicId) ?? 0,
+        ]),
         unsyncable: true,
       });
     }
@@ -2613,6 +2666,10 @@ export class OpenEpicSessionRegistry {
    * title, falling back to snapshot-meta epicLight). Empty array means
    * every tab is either fully synced or has no unresolved local dirty state.
    */
+  getUnsyncedExitSnapshot(): ReadonlyArray<UnsyncedExitRow> {
+    return this.collectUnsyncedRows();
+  }
+
   getUnsyncedEdits(): ReadonlyArray<UnsyncedEditsEntry> {
     // Mapped rather than returned as-is: `UnsyncedRow` is structurally
     // assignable to `UnsyncedEditsEntry`, so handing the walk's rows straight

@@ -17,20 +17,21 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import { ownValue } from "@/lib/own-value";
 import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 
-type ReparentRoute = ChatWriteRoute | "doc";
+type ReparentRoute = ChatWriteRoute | "artifact";
 
-/** A doc-resident terminal agent has no registry row for the owner RPC to update. */
+/**
+ * Where a reparent goes. An agent's parent pointer lives on its owner host's
+ * record plane: the RPC, or nowhere. A chat that plane will not address has NO
+ * route, because a local write would lose to the next record answer. See
+ * `chat-write-routing.ts`. An artifact moves through the write-command queue.
+ */
 export function agentReparentRoute(
   state: OpenEpicState,
   node: ProjectedReparentNode,
   ownerHostId: string | null,
 ): ReparentRoute {
   if (isProvisionalRecordRow(state, node.id)) return "unavailable";
-  if (node.type === "terminal-agent") {
-    const agent = ownValue(state.tuiAgents.byId, node.id);
-    return agent === undefined || agent.docResident ? "doc" : "registry-rpc";
-  }
-  if (node.type !== "chat") return "doc";
+  if (node.family !== "agent") return "artifact";
   return routeChatWrite({
     chat: ownValue(state.chats.byId, node.id),
     docArm: readEpicDocRecordArms(ownerHostId),
@@ -43,11 +44,7 @@ export function reparentOwnerHostId(
   sessionHostId: string | null,
 ): string | null {
   if (node.family !== "agent") return sessionHostId;
-  const record =
-    node.type === "terminal-agent"
-      ? ownValue(state.tuiAgents.byId, node.id)
-      : ownValue(state.chats.byId, node.id);
-  return record?.hostId ?? sessionHostId;
+  return ownValue(state.chats.byId, node.id)?.hostId ?? sessionHostId;
 }
 
 export function readPoolAgentReparentBlocked(
@@ -55,7 +52,7 @@ export function readPoolAgentReparentBlocked(
   ownerHostId: string | null,
 ): boolean {
   return (
-    route !== "doc" &&
+    route !== "artifact" &&
     readPoolComputerUnavailable(route === "unavailable" ? null : ownerHostId)
   );
 }

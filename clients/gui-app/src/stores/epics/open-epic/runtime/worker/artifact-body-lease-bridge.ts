@@ -19,6 +19,7 @@
  * only by an opaque `docKey`. Splitting it that way is what makes the
  * lifecycle testable without standing up a document tier.
  */
+import { deferUntilUnsyncedExitFenceReleased } from "@/lib/windows/unsynced-exit-fence";
 import { BridgeDisposedError } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
 import type { RuntimeWorkerPort } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
 import {
@@ -568,6 +569,12 @@ export function createArtifactBodyLeaseBridge(options: {
 
   function postDemote(docKey: string, generation: number): void {
     const entry = entries.get(docKey);
+    if (entry?.demotingGeneration !== generation) return;
+    // A full encode would include local edits that have not crossed admission.
+    if (
+      deferUntilUnsyncedExitFenceReleased(() => postDemote(docKey, generation))
+    )
+      return;
     // FORWARD-ONLY bodies are never DEMOTED. `body/demote` names an identity
     // and the tier decides its refusal on one, so an entry with no guid has
     // nothing to settle back TO - `settleColdState` would answer
@@ -577,7 +584,6 @@ export function createArtifactBodyLeaseBridge(options: {
     //
     // It does NOT mean nothing happens. See the branch below: they release
     // instead, which is a different operation rather than a weaker demote.
-    if (entry === undefined) return;
     const docGuid = entry.docGuid;
     if (docGuid === null) {
       // FORWARD-ONLY: it does not SETTLE, and for a long time this line read

@@ -101,6 +101,7 @@ function chat(id: string, hostId: string | null): ChatProjection {
     settings: null,
     archivedAt: null,
     docResident: false,
+    pendingMove: false,
   };
 }
 

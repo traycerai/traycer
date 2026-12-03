@@ -71,6 +71,7 @@ import {
   markUpdateRestartRefusedBeforeEntry,
   markTargetAnswer,
   negotiatedVersionMeetsRequirement,
+  remoteTerminalRpcErrorCode,
   selectUnaryPeerVersion,
   transportFailureBeforeSend,
   RetryableTransportError,
@@ -2191,14 +2192,15 @@ export class RemoteSession<
     requestId: string,
     method: string,
   ): HostTransportFailureError {
+    const fatalDetails = this.isClosed() ? this.terminalFatalDetails : null;
     const notReady = {
-      code: "RPC_ERROR" as const,
+      code: remoteTerminalRpcErrorCode(fatalDetails?.code),
       message: this.isClosed()
         ? "Remote session is closed"
         : "Remote session is not ready",
       requestId,
       method,
-      fatalDetails: this.isClosed() ? this.terminalFatalDetails : null,
+      fatalDetails,
     };
     return markRequestNotSent(
       this.isClosed()

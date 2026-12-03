@@ -14,7 +14,7 @@ import {
   clearPendingChatCreation,
   type PendingChatCreation,
 } from "@/lib/chats/pending-chat-creations";
-import { useEpicChatRecords, useEpicTerminalAgent } from "@/lib/epic-selectors";
+import { useEpicChatRecords } from "@/lib/epic-selectors";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
@@ -25,7 +25,6 @@ import {
   openLoadedEpicSessionAtHost,
   replaceMountedEpicSession,
   replaceMountedEpicSessionCarryingChats,
-  tuiAgentListRow,
 } from "@/lib/registries/test-support/epic-session-swap-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -52,10 +51,6 @@ function chatIds(handle: OpenedStoreForTest): string[] {
   return [...handle.store.getState().chats.allIds].sort();
 }
 
-function agentIds(handle: OpenedStoreForTest): string[] {
-  return [...handle.store.getState().tuiAgents.allIds].sort();
-}
-
 function pending(chatId: string): PendingChatCreation {
   return {
     chatId,
@@ -66,28 +61,19 @@ function pending(chatId: string): PendingChatCreation {
   };
 }
 
-/** A session whose host has answered both lists with these rows, mounted. */
-async function mountedWithRows(
+/** A session whose host has answered its list with these chats, mounted. */
+async function mountedWithChats(
   hostId: string,
-  rows: {
-    readonly chats: readonly string[];
-    readonly agents: readonly string[];
-  },
+  chats: readonly string[],
 ): Promise<OpenedStoreForTest> {
   const session = openLoadedEpicSessionAtHost(EPIC_ID, hostId);
-  const { applyChatRecords, applyTuiAgentRecords } = session.store.getState();
-  applyChatRecords(
-    rows.chats.map((id) => chatListRow(id, `Chat ${id}`, 1)),
-    null,
-  );
-  applyTuiAgentRecords(
-    rows.agents.map((id) => tuiAgentListRow(id, `Agent ${id}`)),
+  session.store.getState().applyChatRecords(
+    chats.map((id) => chatListRow(id, `Chat ${id}`, 1)),
     null,
   );
   mountEpicSession(session);
   await waitFor(() => {
-    expect(chatIds(session)).toEqual([...rows.chats].sort());
-    expect(agentIds(session)).toEqual([...rows.agents].sort());
+    expect(chatIds(session)).toEqual([...chats].sort());
   });
   return session;
 }
@@ -105,26 +91,15 @@ function FollowMountedSession(props: { readonly children: ReactNode }) {
   });
 }
 
-interface Frame {
-  readonly chats: readonly string[];
-  readonly agents: readonly string[];
-}
-
-/** Every committed frame of what the sidebar reads, oldest first. */
-function watchSidebar(agentIds: readonly [string, string]): readonly Frame[] {
-  const frames: Frame[] = [];
+/** The chats in every committed frame of what the sidebar reads, oldest first. */
+function watchSidebar(): readonly (readonly string[])[] {
+  const frames: (readonly string[])[] = [];
   renderHook(
     () => {
       const chats = useEpicChatRecords();
-      const first = useEpicTerminalAgent(agentIds[0]);
-      const second = useEpicTerminalAgent(agentIds[1]);
       const ids = chats.map((chat) => chat.id).sort();
-      const shown = [
-        ...(first === null ? [] : [first.id]),
-        ...(second === null ? [] : [second.id]),
-      ].sort();
       useEffect(() => {
-        frames.push({ chats: ids, agents: shown });
+        frames.push(ids);
       });
     },
     { wrapper: FollowMountedSession },
@@ -145,16 +120,10 @@ describe("the agents list across an in-place session swap", () => {
     useAuthStore.getState().setSignedOut();
   });
 
-  it("keeps every chat and terminal agent in every frame through the swap, until the successor's own lists answer", async () => {
-    const outgoing = await mountedWithRows(COMPUTER, {
-      chats: ["chat-1", "chat-2"],
-      agents: ["agent-1", "agent-2"],
-    });
-    const frames = watchSidebar(["agent-1", "agent-2"]);
-    expect(frames.at(-1)).toEqual({
-      chats: ["chat-1", "chat-2"],
-      agents: ["agent-1", "agent-2"],
-    });
+  it("keeps every chat in every frame through the swap, until the successor's own list answers", async () => {
+    const outgoing = await mountedWithChats(COMPUTER, ["chat-1", "chat-2"]);
+    const frames = watchSidebar();
+    expect(frames.at(-1)).toEqual(["chat-1", "chat-2"]);
     const before = frames.length;
     const successor = openLoadedEpicSessionAtHost(EPIC_ID, POOL);
 
@@ -163,67 +132,41 @@ describe("the agents list across an in-place session swap", () => {
     });
     await waitFor(() => {
       expect(chatIds(successor)).toEqual(["chat-1", "chat-2"]);
-      expect(agentIds(successor)).toEqual(["agent-1", "agent-2"]);
     });
 
     const swapFrames = frames.slice(before);
     expect(swapFrames.length).toBeGreaterThan(0);
     expect(
-      swapFrames.filter(
-        (frame) =>
-          frame.chats.join() !== "chat-1,chat-2" ||
-          frame.agents.join() !== "agent-1,agent-2",
-      ),
+      swapFrames.filter((frame) => frame.join() !== "chat-1,chat-2"),
     ).toEqual([]);
 
-    // The successor's own answers decide the list: chat-2 and agent-2 are not
-    // served there, chat-1 and agent-1 are.
+    // The successor's own answer decides the list: chat-2 is not served there.
     act(() => {
       successor.store
         .getState()
         .applyChatRecords([chatListRow("chat-1", "Chat chat-1", 1)], null);
-      successor.store
-        .getState()
-        .applyTuiAgentRecords(
-          [tuiAgentListRow("agent-1", "Agent agent-1")],
-          null,
-        );
     });
     await waitFor(() => {
       expect(chatIds(successor)).toEqual(["chat-1"]);
-      expect(agentIds(successor)).toEqual(["agent-1"]);
     });
   });
 
   it("empties the list when the successor's first answer is an empty one", async () => {
-    const outgoing = await mountedWithRows(COMPUTER, {
-      chats: ["chat-1"],
-      agents: ["agent-1"],
-    });
+    const outgoing = await mountedWithChats(COMPUTER, ["chat-1"]);
     const successor = openLoadedEpicSessionAtHost(EPIC_ID, POOL);
     act(() => {
       replaceMountedEpicSession(outgoing, successor);
     });
-    // Both planes hold the carried rows before either is answered.
+    // The carried row is held before the answer.
     await waitFor(() => {
       expect(chatIds(successor)).toEqual(["chat-1"]);
-      expect(agentIds(successor)).toEqual(["agent-1"]);
     });
 
-    // Each plane is decided by its own answer.
     act(() => {
       successor.store.getState().applyChatRecords([], null);
     });
     await waitFor(() => {
       expect(chatIds(successor)).toEqual([]);
-    });
-    expect(agentIds(successor)).toEqual(["agent-1"]);
-
-    act(() => {
-      successor.store.getState().applyTuiAgentRecords([], null);
-    });
-    await waitFor(() => {
-      expect(agentIds(successor)).toEqual([]);
     });
   });
 
@@ -239,10 +182,7 @@ describe("the agents list across an in-place session swap", () => {
   ])(
     "keeps a chat whose creation is still pending exactly once, and still pending, across the swap, $title",
     async ({ carried }) => {
-      const outgoing = await mountedWithRows(COMPUTER, {
-        chats: carried,
-        agents: [],
-      });
+      const outgoing = await mountedWithChats(COMPUTER, carried);
       beginPendingChatCreation(EPIC_ID, pending("chat-new"));
       await waitFor(() => {
         expect(chatIds(outgoing)).toEqual([...carried, "chat-new"].sort());
@@ -291,10 +231,7 @@ describe("the agents list across an in-place session swap", () => {
     // last pending creation goes, so this does not pin the table's own
     // metadata-only publication; the case below does.
     vi.spyOn(Date, "now").mockReturnValue(PENDING_AT);
-    const outgoing = await mountedWithRows(COMPUTER, {
-      chats: [],
-      agents: [],
-    });
+    const outgoing = await mountedWithChats(COMPUTER, []);
     beginPendingChatCreation(EPIC_ID, pending("chat-new"));
     await waitFor(() => {
       expect(outgoing.store.getState().recordStandIns.pendingChatIds).toEqual([
@@ -339,10 +276,7 @@ describe("the agents list across an in-place session swap", () => {
   });
 
   it("publishes a changed stand-in list on its own, when a second carry brings the same rows from another host", async () => {
-    const first = await mountedWithRows(COMPUTER, {
-      chats: ["chat-1"],
-      agents: [],
-    });
+    const first = await mountedWithChats(COMPUTER, ["chat-1"]);
     const second = openLoadedEpicSessionAtHost(EPIC_ID, POOL);
     act(() => {
       replaceMountedEpicSession(first, second);
@@ -357,11 +291,7 @@ describe("the agents list across an in-place session swap", () => {
     const shown = second.store.getState();
     third.store
       .getState()
-      .carryProvisionalRecords(
-        shown.chats,
-        shown.tuiAgents,
-        shown.recordStandIns,
-      );
+      .carryProvisionalRecords(shown.chats, shown.recordStandIns);
     await waitFor(() => {
       expect(
         third.store.getState().recordStandIns.provisionalChatSourceHosts,

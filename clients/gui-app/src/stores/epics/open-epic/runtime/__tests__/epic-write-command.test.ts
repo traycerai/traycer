@@ -11,6 +11,7 @@ import {
 } from "@traycer-clients/shared/replica-runtime";
 import {
   HostRpcError,
+  HostTransportFailureError,
   RetryableTransportError,
   type IHostMessenger,
   type RequiredHostMethodVersion,
@@ -28,6 +29,8 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   isTargetAnswer,
+  markMayHaveReachedHost,
+  markNeverSent,
   markTargetAnswer,
   transportFailureBeforeSend,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
@@ -650,6 +653,98 @@ describe("classifyEpicWriteCommandFailure", () => {
       kind: "queued",
       boundedRetry: false,
       retryAfterMs: null,
+    });
+  });
+
+  function closedBeforeSend(
+    fatalDetails: HostTransportFailureError["fatalDetails"],
+  ): HostTransportFailureError {
+    const error = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "Remote session is closed",
+      requestId: "request-1",
+      method: "epic.updateTitle",
+      fatalDetails,
+    });
+    markNeverSent(error);
+    return error;
+  }
+
+  it("queues a session closed before the write left, null details, on the dial timer", () => {
+    expect(classifyEpicWriteCommandFailure(closedBeforeSend(null))).toEqual({
+      kind: "queued",
+      reason: "Remote session is closed",
+      boundedRetry: true,
+      retryAfterMs: 2_000,
+    });
+  });
+
+  it("queues a session closed before the write left even when it carries a verdict", () => {
+    expect(
+      classifyEpicWriteCommandFailure(
+        closedBeforeSend({
+          code: "UNAUTHORIZED",
+          reason: "Host access was revoked",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        }),
+      ),
+    ).toEqual({
+      kind: "queued",
+      reason: "Remote session is closed",
+      boundedRetry: true,
+      retryAfterMs: 2_000,
+    });
+  });
+
+  it("classifies an unmarked post-send drop as unknown-outcome", () => {
+    expect(
+      classifyEpicWriteCommandFailure(
+        new HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: "socket closed",
+          requestId: "request-1",
+          method: "epic.updateTitle",
+          fatalDetails: null,
+        }),
+      ),
+    ).toEqual({ kind: "unknown-outcome", reason: "socket closed" });
+  });
+
+  it("classifies a plain error marked as sent as unknown-outcome", () => {
+    const error = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "the session ended with the request pending",
+      requestId: "request-1",
+      method: "epic.updateTitle",
+      fatalDetails: null,
+    });
+    markMayHaveReachedHost(error);
+    expect(classifyEpicWriteCommandFailure(error)).toEqual({
+      kind: "unknown-outcome",
+      reason: "the session ended with the request pending",
+    });
+  });
+
+  it("rejects an ordinary plain refusal", () => {
+    expect(
+      classifyEpicWriteCommandFailure(
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message: "host refused",
+          requestId: "request-1",
+          method: "epic.updateTitle",
+          fatalDetails: null,
+        }),
+      ),
+    ).toEqual({
+      kind: "rejected",
+      resolution: {
+        kind: "rejected",
+        code: "RPC_ERROR",
+        reason: "host refused",
+        retryable: false,
+      },
     });
   });
 });

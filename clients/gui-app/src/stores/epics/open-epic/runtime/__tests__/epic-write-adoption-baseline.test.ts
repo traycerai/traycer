@@ -165,7 +165,7 @@ function rigWithState(
     session,
     sink,
     getCurrentUserId: () => "viewer",
-    getDocArm: () => ({ chats: false, tuiAgents: false }),
+    getDocArm: () => ({ chats: false }),
     send: () => undefined,
     hasRoomDivergence: () => false,
     isDisposed: () => false,

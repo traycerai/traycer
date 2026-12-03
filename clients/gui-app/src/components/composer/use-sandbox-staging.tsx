@@ -828,9 +828,6 @@ function agentTitleIn(state: OpenEpicState, agentId: string): string {
   if (Object.hasOwn(state.chats.byId, agentId)) {
     return state.chats.byId[agentId].title;
   }
-  if (Object.hasOwn(state.tuiAgents.byId, agentId)) {
-    return state.tuiAgents.byId[agentId].title;
-  }
   return "";
 }
 

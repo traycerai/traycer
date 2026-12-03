@@ -9,9 +9,5 @@ export function isProvisionalRecordRow(
   state: OpenEpicState,
   id: string,
 ): boolean {
-  const standIns = state.recordStandIns;
-  return (
-    Object.hasOwn(standIns.provisionalChatSourceHosts, id) ||
-    standIns.provisionalTuiAgentIds.includes(id)
-  );
+  return Object.hasOwn(state.recordStandIns.provisionalChatSourceHosts, id);
 }

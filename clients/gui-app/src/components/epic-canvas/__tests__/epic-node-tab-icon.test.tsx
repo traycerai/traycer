@@ -1,9 +1,5 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  publishAgentActivity,
-  resetAgentActivity,
-} from "@/__tests__/agent-activity-harness";
 import { EpicNodeTabIcon } from "@/components/epic-canvas/epic-node-tab-icon";
 import { ComposerMentionDecorator } from "@/components/chat/composer/nodes/composer-mention-decorator";
 import { DEFAULT_EPIC_NODE_ICON_COLORS } from "@/lib/artifacts/node-display";
@@ -33,15 +29,6 @@ const TERMINAL_NODE: EpicTerminalRef = {
   titleSource: "default",
   hostId: "host-1",
   cwd: "/repo",
-};
-
-const COMPLETED_TUI_AGENT_NODE: EpicArtifactRef = {
-  id: "tui-agent-1",
-  instanceId: "tui-agent-instance-1",
-  type: "terminal-agent",
-  name: "Enable Claude Model Versions",
-  hostId: "host-1",
-  pendingTuiHarnessId: "claude",
 };
 
 describe("<EpicNodeTabIcon /> terminal indicators", () => {
@@ -92,81 +79,6 @@ describe("<EpicNodeTabIcon /> terminal indicators", () => {
       screen.queryByRole("status", { name: "Task needs attention" }),
     ).toBeNull();
   });
-
-  it("shows the message-style done icon for a completed TUI agent", () => {
-    render(
-      <NotificationIndicatorsProvider
-        indicators={{
-          epics: {},
-          chats: {
-            [COMPLETED_TUI_AGENT_NODE.id]: {
-              pendingApproval: false,
-              pendingInterview: false,
-              unreadFailure: false,
-              unreadDone: true,
-              pendingFork: false,
-              unreadCount: 1,
-            },
-          },
-        }}
-      >
-        <EpicNodeTabIcon
-          node={COMPLETED_TUI_AGENT_NODE}
-          epicId="epic-1"
-          variant="live"
-          className="size-3.5 shrink-0"
-          defaultIcon={undefined}
-        />
-      </NotificationIndicatorsProvider>,
-    );
-
-    const completedIndicator = screen.getByRole("status", {
-      name: "Task completed",
-    });
-    const glyph = completedIndicator.querySelector(
-      '[data-status-glyph="done"]',
-    );
-    expect(glyph).not.toBeNull();
-    expect(glyph?.getAttribute("class")).toContain("text-success-foreground");
-  });
-
-  it("shows the terminal failure glyph for a failed TUI agent", () => {
-    render(
-      <NotificationIndicatorsProvider
-        indicators={{
-          epics: {},
-          chats: {
-            [COMPLETED_TUI_AGENT_NODE.id]: {
-              pendingApproval: false,
-              pendingInterview: false,
-              unreadFailure: true,
-              unreadDone: false,
-              pendingFork: false,
-              unreadCount: 1,
-            },
-          },
-        }}
-      >
-        <EpicNodeTabIcon
-          node={COMPLETED_TUI_AGENT_NODE}
-          epicId="epic-1"
-          variant="live"
-          className="size-3.5 shrink-0"
-          defaultIcon={undefined}
-        />
-      </NotificationIndicatorsProvider>,
-    );
-
-    const failure = screen.getByRole("status", {
-      name: "Task needs attention",
-    });
-    // The host's unreadFailure bit represents a terminal outcome for a chat.
-    const glyph = failure.querySelector('[data-status-glyph="failure"]');
-    expect(glyph?.getAttribute("class")).toContain("lucide-square-terminal");
-    expect(glyph?.getAttribute("class")).not.toContain(
-      "lucide-message-square-x",
-    );
-  });
 });
 
 function renderTerminalTabIcon(): void {
@@ -182,69 +94,6 @@ function renderTerminalTabIcon(): void {
     </NotificationIndicatorsProvider>,
   );
 }
-
-const TUI_AGENT_NODE: EpicArtifactRef = {
-  id: "agent-1",
-  instanceId: "agent-instance-1",
-  type: "terminal-agent",
-  name: "Plan Critic",
-  hostId: "host-1",
-};
-
-const SPINNER_LABEL = "Agent in progress";
-
-describe("<EpicNodeTabIcon /> terminal-agent activity", () => {
-  afterEach(() => {
-    cleanup();
-    __getOpenEpicRegistryForTests().disposeAll();
-    resetAgentActivity();
-    __resetAppLocalNotificationsStoreForTests();
-  });
-
-  // Regression: the TUI-agent tab used to hardcode `running={false}`, so a
-  // working agent spun in the sidebar but never in its own tab.
-  it("swaps the idle icon for the spinner while the agent is working", () => {
-    registerEpicSession("epic-1");
-
-    renderTuiAgentTabIcon();
-
-    expect(screen.queryByRole("status", { name: SPINNER_LABEL })).toBeNull();
-
-    act(() => {
-      publishWorking([TUI_AGENT_NODE.id]);
-    });
-
-    expect(screen.getByRole("status", { name: SPINNER_LABEL })).toBeTruthy();
-
-    act(() => {
-      publishWorking([]);
-    });
-
-    expect(screen.queryByRole("status", { name: SPINNER_LABEL })).toBeNull();
-  });
-
-  // The shared icon renders outside an open-epic session too (drag previews,
-  // mount-lifecycle tests); an Epic with no presence must read as idle, not
-  // throw.
-  it("renders the idle icon with no registered Epic session", () => {
-    renderTuiAgentTabIcon();
-
-    expect(screen.queryByRole("status", { name: SPINNER_LABEL })).toBeNull();
-  });
-
-  // The defect this whole signal move fixes: activity for an Epic this window
-  // has NEVER opened. There is no session and no per-epic room here, so the
-  // spinner can only come from the host-selected activity view.
-  it("spins for an Epic that was never opened in this window", () => {
-    renderTuiAgentTabIcon();
-
-    act(() => {
-      publishWorking([TUI_AGENT_NODE.id]);
-    });
-
-    expect(screen.getByRole("status", { name: SPINNER_LABEL })).toBeTruthy();
-  });
-});
 
 function fileNode(id: string, name: string): EpicArtifactRef {
   return {
@@ -442,15 +291,6 @@ describe("artifact glyphs on mention surfaces", () => {
   });
 });
 
-function publishWorking(agentIds: readonly string[]): void {
-  publishAgentActivity([
-    {
-      hostId: "host-1",
-      byEpic: { "epic-1": { working: agentIds, turn: agentIds } },
-    },
-  ]);
-}
-
 // Returns what the REGISTRY returns, which is the production handle type -
 // the registry narrows whatever it is handed. The only caller discards it, so
 // nothing here needs the harness's extra members.
@@ -468,20 +308,6 @@ function registerEpicSession(epicId: string): OpenEpicStoreHandle {
       },
       writeCommand: null,
     }),
-  );
-}
-
-function renderTuiAgentTabIcon(): void {
-  render(
-    <NotificationIndicatorsProvider indicators={{ epics: {}, chats: {} }}>
-      <EpicNodeTabIcon
-        node={TUI_AGENT_NODE}
-        epicId="epic-1"
-        variant="live"
-        className="size-3.5 shrink-0"
-        defaultIcon={undefined}
-      />
-    </NotificationIndicatorsProvider>,
   );
 }
 

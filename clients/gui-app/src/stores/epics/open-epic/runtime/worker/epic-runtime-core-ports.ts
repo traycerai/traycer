@@ -22,13 +22,9 @@ import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runt
  * copy.
  */
 import type { SendOutcome } from "@traycer-clients/shared/replica-runtime/adapter";
-import type { ChatRecordSummaryV11 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
-import type { TuiAgentRecordSummaryV13 } from "@traycer/protocol/host/epic/tui-agent-records";
-import type {
-  ChatRecordDelta,
-  TuiAgentRecordDelta,
-} from "@traycer-clients/shared/host-transport/chat-records-stream-client";
+import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type { ArtifactRoomColdState } from "../artifact-room-tier";
 import type {
   PendingChatCreation,
@@ -38,12 +34,9 @@ import type {
 import {
   EMPTY_CHATS_SLICE,
   EMPTY_RECORD_STAND_INS,
-  EMPTY_TERMINAL_AGENTS_SLICE,
   type ChatsSlice,
   type RecordStandIns,
-  type TerminalAgentsSlice,
 } from "../../types";
-import type { ProvisionalRecordPlane } from "../provisional-record-rows";
 import type {
   Admission,
   AttachmentId,
@@ -205,31 +198,19 @@ export interface EpicRuntimeCorePortSource {
    */
   readWriteCommandIntent(intent: unknown): EpicWriteCommandIntent | null;
   applyChatRecords(
-    records: readonly ChatRecordSummaryV11[],
+    records: readonly ChatRecordSummaryV17[],
     issuedAtSeq: number | null,
   ): void;
   applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
   applyChatRecordDelta(delta: ChatRecordDelta): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
-  applyTuiAgentRecords(
-    records: readonly TuiAgentRecordSummaryV13[],
-    issuedAtSeq: number | null,
-  ): void;
-  applyTuiAgentRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
-  applyTuiAgentRecordDelta(delta: TuiAgentRecordDelta): void;
   markChatRecordListAuthoritative(): void;
   markChatRecordListNotAuthoritative(): void;
-  markTuiAgentRecordListAuthoritative(): void;
-  markTuiAgentRecordListNotAuthoritative(): void;
   beginPendingChatCreation(pending: PendingChatCreation): void;
   carryPendingChatCreations(creations: readonly RetainedChatCreation[]): void;
   readPendingChatCreations(): readonly RetainedChatCreation[];
-  carryProvisionalRecords(
-    chats: ChatsSlice,
-    tuiAgents: TerminalAgentsSlice,
-    standIns: RecordStandIns,
-  ): void;
-  retireProvisionalRecords(plane: ProvisionalRecordPlane): void;
+  carryProvisionalRecords(chats: ChatsSlice, standIns: RecordStandIns): void;
+  retireProvisionalRecords(): void;
   clearPendingChatCreation(chatId: string): void;
   expirePendingChatCreationForCloudRow(row: PendingChatCreationCloudRow): void;
   republishRecordsForCurrentUser(): void;
@@ -295,10 +276,10 @@ function readRetainedChatCreations(value: unknown): RetainedChatCreation[] {
 }
 
 /**
- * The narrowing for `carry-provisional-records`' slices: the envelope only,
- * as for a projection patch. Main sends them from its own projected store.
+ * The narrowing for `carry-provisional-records`' chats: the envelope only, as
+ * for a projection patch. Main sends them from its own projected store.
  */
-function hasSliceEnvelope(value: unknown): boolean {
+function isChatsSlice(value: unknown): value is ChatsSlice {
   if (typeof value !== "object" || value === null) return false;
   const byId: unknown = Reflect.get(value, "byId");
   const allIds: unknown = Reflect.get(value, "allIds");
@@ -308,14 +289,6 @@ function hasSliceEnvelope(value: unknown): boolean {
     Array.isArray(allIds) &&
     allIds.every((id) => typeof id === "string" && Object.hasOwn(byId, id))
   );
-}
-
-function isChatsSlice(value: unknown): value is ChatsSlice {
-  return hasSliceEnvelope(value);
-}
-
-function isTerminalAgentsSlice(value: unknown): value is TerminalAgentsSlice {
-  return hasSliceEnvelope(value);
 }
 
 function isStringArray(value: unknown): value is readonly string[] {
@@ -333,12 +306,7 @@ function readRecordStandIns(value: unknown): RecordStandIns | null {
   if (typeof value !== "object" || value === null) return null;
   const pendingChatIds: unknown = Reflect.get(value, "pendingChatIds");
   const sourceHosts: unknown = Reflect.get(value, "provisionalChatSourceHosts");
-  const provisionalTuiAgentIds: unknown = Reflect.get(
-    value,
-    "provisionalTuiAgentIds",
-  );
-  if (!isStringArray(pendingChatIds) || !isStringArray(provisionalTuiAgentIds))
-    return null;
+  if (!isStringArray(pendingChatIds)) return null;
   if (typeof sourceHosts !== "object" || sourceHosts === null) return null;
   const provisionalChatSourceHosts: Record<string, string | null> = {};
   for (const chatId of Object.keys(sourceHosts)) {
@@ -346,7 +314,7 @@ function readRecordStandIns(value: unknown): RecordStandIns | null {
     if (hostId !== null && typeof hostId !== "string") return null;
     provisionalChatSourceHosts[chatId] = hostId;
   }
-  return { pendingChatIds, provisionalChatSourceHosts, provisionalTuiAgentIds };
+  return { pendingChatIds, provisionalChatSourceHosts };
 }
 
 /**
@@ -1175,13 +1143,8 @@ type RecordPlaneCommand = Extract<
       | "apply-chat-record-touches"
       | "apply-chat-record-delta"
       | "apply-confirmed-chat-mutation"
-      | "apply-tui-agent-records"
-      | "apply-tui-agent-record-touches"
-      | "apply-tui-agent-record-delta"
       | "mark-chat-records-authoritative"
-      | "mark-chat-records-not-authoritative"
-      | "mark-tui-agent-records-authoritative"
-      | "mark-tui-agent-records-not-authoritative";
+      | "mark-chat-records-not-authoritative";
   }
 >;
 
@@ -1220,13 +1183,8 @@ function isRecordPlaneCommand(
     case "apply-chat-record-touches":
     case "apply-confirmed-chat-mutation":
     case "apply-chat-record-delta":
-    case "apply-tui-agent-records":
-    case "apply-tui-agent-record-touches":
-    case "apply-tui-agent-record-delta":
     case "mark-chat-records-authoritative":
     case "mark-chat-records-not-authoritative":
-    case "mark-tui-agent-records-authoritative":
-    case "mark-tui-agent-records-not-authoritative":
       return true;
     default:
       return false;
@@ -1265,29 +1223,11 @@ function applyRecordPlaneCommand(
     case "apply-chat-record-delta":
       source.applyChatRecordDelta(command.payload.delta);
       return;
-    case "apply-tui-agent-records":
-      source.applyTuiAgentRecords(
-        command.payload.records,
-        command.payload.issuedAtSeq,
-      );
-      return;
-    case "apply-tui-agent-record-touches":
-      source.applyTuiAgentRecordTouches(command.payload.touched);
-      return;
-    case "apply-tui-agent-record-delta":
-      source.applyTuiAgentRecordDelta(command.payload.delta);
-      return;
     case "mark-chat-records-authoritative":
       source.markChatRecordListAuthoritative();
       return;
     case "mark-chat-records-not-authoritative":
       source.markChatRecordListNotAuthoritative();
-      return;
-    case "mark-tui-agent-records-authoritative":
-      source.markTuiAgentRecordListAuthoritative();
-      return;
-    case "mark-tui-agent-records-not-authoritative":
-      source.markTuiAgentRecordListNotAuthoritative();
       return;
   }
 }
@@ -1334,7 +1274,6 @@ function applyArgumentCommand(
       if (standIns === null) {
         source.carryProvisionalRecords(
           EMPTY_CHATS_SLICE,
-          EMPTY_TERMINAL_AGENTS_SLICE,
           EMPTY_RECORD_STAND_INS,
         );
         return;
@@ -1343,15 +1282,12 @@ function applyArgumentCommand(
         isChatsSlice(command.payload.chats)
           ? command.payload.chats
           : EMPTY_CHATS_SLICE,
-        isTerminalAgentsSlice(command.payload.tuiAgents)
-          ? command.payload.tuiAgents
-          : EMPTY_TERMINAL_AGENTS_SLICE,
         standIns,
       );
       return;
     }
     case "retire-provisional-records":
-      source.retireProvisionalRecords(command.payload.plane);
+      source.retireProvisionalRecords();
       return;
     case "clear-pending-chat-creation":
       source.clearPendingChatCreation(command.payload.chatId);

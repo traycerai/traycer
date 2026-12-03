@@ -120,9 +120,9 @@ interface UseChatComposerSubmitArgs {
   readonly hasPendingApprovals: boolean;
   readonly sendDisabled: boolean | undefined;
   /**
-   * The composer's own reason for `sendDisabled`, the same text its tooltip
-   * and status line carry. A submit refused because send is disabled says it
-   * once, so Enter is never silent. `null` when there is nothing to say.
+   * The reason shown in the composer's tooltip or status line. An attempted
+   * send blocked by `sendDisabled` or `workspaceBlocked` shows it once.
+   * `null` when there is no hint.
    */
   readonly sendDisabledHint: string | null;
   /**
@@ -268,21 +268,22 @@ export function useChatComposerSubmit(
     connectionStatus,
     sendDisabled,
     sendDisabledHint,
+    workspaceBlocked,
   });
   useLayoutEffect(() => {
     liveSendBlockRef.current = {
       connectionStatus,
       sendDisabled,
       sendDisabledHint,
+      workspaceBlocked,
     };
-  }, [connectionStatus, sendDisabled, sendDisabledHint]);
+  }, [connectionStatus, sendDisabled, sendDisabledHint, workspaceBlocked]);
   // When the last refused-submit line was written, for the window above.
   const lastRefusedSubmitLogAt = useRef<number | null>(null);
-  // Whether a refusal now would write a line: send is disabled and the window
-  // from the last line has passed. Asked BEFORE any work done for the log's
-  // sake, so a refused submit that would not log reads nothing.
+  // Check the live block and throttle before reading the draft for a refusal.
   const refusedSubmitLogDue = useCallback((): boolean => {
-    if (liveSendBlockRef.current.sendDisabled !== true) return false;
+    const { sendDisabled, workspaceBlocked } = liveSendBlockRef.current;
+    if (sendDisabled !== true && !workspaceBlocked) return false;
     const last = lastRefusedSubmitLogAt.current;
     return last === null || Date.now() - last >= REFUSED_SUBMIT_LOG_WINDOW_MS;
   }, []);
@@ -291,8 +292,6 @@ export function useChatComposerSubmit(
       if (!refusedSubmitLogDue()) return;
       lastRefusedSubmitLogAt.current = Date.now();
       const live = liveSendBlockRef.current;
-      // `sendDisabled` folds viewer role, profile and stream state, so the
-      // message is neutral and `connectionStatus` + `reason` discriminate.
       // Ids and a status only - never the draft, and no account identifier.
       appLogger.info("[composer] submit refused: send disabled", {
         chatId: taskId,
@@ -513,9 +512,7 @@ export function useChatComposerSubmit(
   const submitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
       // The checks that decide whether there is a message to send at all. A
-      // blocked submit runs them too, for the log's sake only: a refusal is
-      // worth a line when a sendable message was refused, not when Enter was
-      // pressed on an empty composer.
+      // blocked submit runs them too, so an empty composer raises no notice.
       //
       // Split from the model gate below: an unresolved model slug (catalog
       // not answered yet, which a fresh tab on a reconnecting host is) says

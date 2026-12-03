@@ -208,6 +208,17 @@ export function createEpicRoomsReplica(
   let bindingBumpScheduled = false;
   let observedAtMs: number | null = null;
 
+  /** Every artifact assigned to one of `rooms`. */
+  function trueByArtifactId(rooms: Iterable<string>): Record<string, true> {
+    const byArtifactId: Record<string, true> = {};
+    for (const artifactRoomId of rooms) {
+      for (const artifactId of artifactIdsForRoom(artifactRoomId)) {
+        byArtifactId[artifactId] = true;
+      }
+    }
+    return byArtifactId;
+  }
+
   /**
    * Derive the artifact-keyed slice from the room-keyed truth and publish it.
    *
@@ -234,24 +245,7 @@ export function createEpicRoomsReplica(
           bodyGenerationByArtifactId[artifactId] = generation;
       }
     }
-    const bodySyncingByArtifactId: Record<string, true> = {};
-    for (const artifactRoomId of bodySyncingByRoom) {
-      for (const artifactId of artifactIdsForRoom(artifactRoomId)) {
-        bodySyncingByArtifactId[artifactId] = true;
-      }
-    }
-    const readOnlyByArtifactId: Record<string, true> = {};
-    for (const roomId of readOnlyByRoom) {
-      for (const artifactId of artifactIdsForRoom(roomId)) {
-        readOnlyByArtifactId[artifactId] = true;
-      }
-    }
-    const reconnectingByArtifactId: Record<string, true> = {};
-    for (const artifactRoomId of reconnectingByRoom) {
-      for (const artifactId of artifactIdsForRoom(artifactRoomId)) {
-        reconnectingByArtifactId[artifactId] = true;
-      }
-    }
+    const readOnlyByArtifactId = trueByArtifactId(readOnlyByRoom);
     const reconnectsByArtifactId: Record<string, number> = {};
     for (const [artifactRoomId, reconnects] of reconnectsByRoom) {
       for (const artifactId of artifactIdsForRoom(artifactRoomId)) {
@@ -260,7 +254,7 @@ export function createEpicRoomsReplica(
     }
     return {
       stateByArtifactId,
-      bodySyncingByArtifactId,
+      bodySyncingByArtifactId: trueByArtifactId(bodySyncingByRoom),
       ...(Object.keys(readOnlyByArtifactId).length > 0
         ? { readOnlyByArtifactId }
         : {}),
@@ -269,7 +263,7 @@ export function createEpicRoomsReplica(
         ? {}
         : { attachmentByArtifactId }),
       bodyGenerationByArtifactId,
-      reconnectingByArtifactId,
+      reconnectingByArtifactId: trueByArtifactId(reconnectingByRoom),
       ...(Object.keys(reconnectsByArtifactId).length === 0
         ? {}
         : { reconnectsByArtifactId }),

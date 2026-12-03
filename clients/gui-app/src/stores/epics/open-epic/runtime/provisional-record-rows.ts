@@ -11,9 +11,6 @@
  * act on one: the store publishes which rows they are (`RecordStandIns`).
  */
 
-/** The record table a provisional-row command addresses. */
-export type ProvisionalRecordPlane = "chats" | "tui-agents";
-
 export interface SliceOf<TRow> {
   readonly byId: Readonly<Record<string, TRow>>;
   readonly allIds: readonly string[];

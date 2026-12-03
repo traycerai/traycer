@@ -146,13 +146,10 @@ export function WorkspaceFolderSummaryControl(props: {
   readonly addFolderDisabled: boolean;
   readonly addFolderDisabledReason: string | null;
   readonly onAddFolder: AddFolderHandler;
-  readonly onUpdate: (() => void) | null;
-  readonly updateEnabled: boolean;
-  readonly updatePending: boolean;
   /** Uncommitted workspace draft on the summary chip. */
   readonly draftPending?: boolean;
   readonly onDiscardStaged: (() => void) | null;
-  /** True while a captured Update/teardown run is in flight. */
+  /** True while a captured teardown run is in flight. */
   readonly discardDisabled: boolean;
   readonly onEditEnvironment: (workspacePath: string) => void;
   /** Why repository settings are unavailable, or `null` while they are. */
@@ -245,12 +242,6 @@ export function WorkspaceFolderSummaryControl(props: {
       return false;
     }
   };
-  const handleUpdate = (): void => {
-    if (props.onUpdate === null) return;
-    props.onUpdate();
-    setPopoverOpen(false);
-  };
-
   if (props.readOnly) {
     return (
       <WorkspaceSummaryTrigger
@@ -346,9 +337,6 @@ export function WorkspaceFolderSummaryControl(props: {
         addFolderDisabled={props.addFolderDisabled}
         addFolderDisabledReason={props.addFolderDisabledReason}
         onAddFolder={props.onAddFolder}
-        onUpdate={props.onUpdate === null ? null : handleUpdate}
-        updateEnabled={props.updateEnabled}
-        updatePending={props.updatePending}
         onDiscardStaged={props.onDiscardStaged}
         discardDisabled={props.discardDisabled}
         draftPending={props.draftPending === true}

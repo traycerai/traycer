@@ -197,7 +197,6 @@ describe("History routes its loader, hook, and retained pages through one answer
       );
       epic.set("artifacts", artifacts);
       epic.set("chats", new Y.Map<unknown>());
-      epic.set("tuiAgents", new Y.Map<unknown>());
 
       const callbacksRef: { current: EpicStreamCallbacks | null } = {
         current: null,

@@ -224,7 +224,6 @@ vi.mock("../object-artifact-tile", () => ({ ObjectArtifactTile: () => null }));
 vi.mock("../review-tile", () => ({ ReviewTile: () => null }));
 vi.mock("../story-tile", () => ({ StoryTile: () => null }));
 vi.mock("../terminal-tile", () => ({ TerminalTile: () => null }));
-vi.mock("../tui-agent-tile", () => ({ TuiAgentTile: () => null }));
 vi.mock("../ticket-tile", () => ({ TicketTile: () => null }));
 vi.mock("../workspace-file-tile", () => ({ WorkspaceFileTile: () => null }));
 vi.mock("../git-diff-tile", () => ({ GitDiffTile: () => null }));

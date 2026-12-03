@@ -23,7 +23,7 @@ import * as Y from "yjs";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { TuiAgentRecordSummaryV13 } from "@traycer/protocol/host/epic/tui-agent-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import {
   EpicSessionContext,
@@ -314,7 +314,7 @@ const TAB_ID = "tab-first-use";
 const USER_ID = "user-1";
 const ROW_A = "chat-a";
 const ROW_B = "chat-b";
-const REGISTRY_AGENT_ROW = "terminal-agent-a";
+const REGISTRY_AGENT_ROW = "registry-chat-a";
 const TITLE_A = "Alpha chat";
 const TITLE_B = "Beta chat";
 const POINTER = { clientX: 142, clientY: 87 } as const;
@@ -417,34 +417,25 @@ function chatEntryOnHost(
   return entry;
 }
 
-function registryAgentRow(hostId: string): TuiAgentRecordSummaryV13 {
+function registryAgentRow(hostId: string): ChatRecordSummaryV17 {
   return {
-    tuiAgentId: REGISTRY_AGENT_ROW,
+    chatId: REGISTRY_AGENT_ROW,
     ownerUserId: USER_ID,
-    hostId,
-    harnessId: "claude",
-    harnessSessionId: null,
-    parentId: null,
+    originHostId: hostId,
     title: "Registry agent",
     isTitleEditedByUser: false,
+    parentChatId: null,
     createdAt: 1,
     updatedAt: 2,
     archived: false,
     archivedAt: null,
-    workspaceFolders: [],
-    workspaceMode: null,
-    model: null,
-    reasoningEffort: null,
-    agentMode: "regular",
-    profileId: null,
-    terminalAgentArgs: null,
-    terminalShellCommand: null,
-    terminalShellArgs: null,
+    runSettingsSummary: "claude",
     revision: 1,
+    visibility: "private",
+    origin: "own",
     docResident: false,
-    origin: "registry",
-    sessionState: null,
-    lastExit: null,
+    evicted: false,
+    pendingMove: false,
   };
 }
 
@@ -456,7 +447,6 @@ function seedDoc(): Uint8Array {
   chats.set(ROW_B, chatEntry(ROW_B, TITLE_B));
   epic.set("title", "First-use overlays");
   epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("tuiAgents", new Y.Map<unknown>());
   epic.set("chats", chats);
   return Y.encodeStateAsUpdate(donor);
 }
@@ -489,7 +479,6 @@ function seedArtifactDoc(ticketStatus: number): Uint8Array {
   artifacts.set(ART_B, artifactEntry(ART_B, "spec", "Beta spec", null));
   epic.set("title", "First-use overlays");
   epic.set("artifacts", artifacts);
-  epic.set("tuiAgents", new Y.Map<unknown>());
   epic.set("chats", new Y.Map<unknown>());
   return Y.encodeStateAsUpdate(donor);
 }
@@ -557,7 +546,6 @@ function seedMixedOwnersDoc(): Uint8Array {
   chats.set(ROW_D, chatEntryOnHost(ROW_D, TITLE_D, "host-b"));
   epic.set("title", "First-use overlays");
   epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("tuiAgents", new Y.Map<unknown>());
   epic.set("chats", chats);
   return Y.encodeStateAsUpdate(donor);
 }
@@ -1338,7 +1326,7 @@ describe("sidebar row first-use overlays", () => {
     opened.push(handle);
     handle.store
       .getState()
-      .applyTuiAgentRecords([registryAgentRow("host-agent")], null);
+      .applyChatRecords([registryAgentRow("host-agent")], null);
     const authority = mountTestSelectionAuthority({
       hosts: [
         {

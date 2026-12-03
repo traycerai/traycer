@@ -1,9 +1,4 @@
 import {
-  readPoolComputerUnavailable,
-  usePoolComputerUnavailable,
-} from "@/hooks/host/use-pool-computer-unavailable";
-import { useTerminalAgentDocRename } from "@/hooks/epic/use-terminal-agent-doc-rename";
-import {
   readWriteFieldBusy,
   useWriteFieldBusy,
 } from "@/hooks/epic/use-write-field-busy";
@@ -41,7 +36,6 @@ import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic
 import { useEpicDeleteChat } from "@/hooks/epic/use-epic-chat-mutations";
 import { useChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
 import { CHAT_NOT_ADOPTED_COPY } from "@/stores/epics/open-epic/chat-write-routing";
-import { useEpicDeleteTuiAgent } from "@/hooks/epic/use-epic-tui-agent-mutations";
 import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 import { hasNestedMarkdownArtifacts } from "@/lib/artifacts/artifact-export-selection";
 import { useEpicDeleteArtifact } from "@/hooks/epic/use-epic-node-mutations";
@@ -62,14 +56,13 @@ interface SwitcherRowActionsProps {
   readonly epicId: string;
   readonly tabId: string;
   readonly kind: SwitcherRowKind;
-  /** Content id: the node id for agents/artifacts, the session id for a PTY. */
+  /** Content id: the node id for chats/artifacts, the session id for a PTY. */
   readonly nodeId: string;
   readonly name: string;
 }
 
 const RENAME_TITLE: Record<SwitcherRowKind, string> = {
   chat: "Rename agent",
-  "terminal-agent": "Rename agent",
   artifact: "Rename artifact",
   terminal: "Rename terminal",
 };
@@ -89,8 +82,7 @@ interface RowMenuInput {
   readonly kind: SwitcherRowKind;
   readonly canMutate: boolean;
   readonly chatWriteUnavailable: boolean;
-  readonly renameUnavailable: boolean;
-  readonly deleteUnavailable: boolean;
+  readonly renameBusy: boolean;
   readonly canExport: boolean;
   readonly canExportNested: boolean;
   readonly exportPending: boolean;
@@ -147,7 +139,7 @@ function rowMenuEntries(
       id: "rename",
       label: "Rename",
       icon: <Pencil className="size-3.5" />,
-      disabled: !canMutate || chatWriteUnavailable || input.renameUnavailable,
+      disabled: !canMutate || chatWriteUnavailable || input.renameBusy,
       disabledTooltip,
       variant: "default",
       testIds: {
@@ -163,9 +155,7 @@ function rowMenuEntries(
       label: isTerminal ? "Close" : "Delete",
       icon: <Trash2 className="size-3.5" />,
       disabled:
-        !canMutate ||
-        input.deleteUnavailable ||
-        (isTerminal ? input.closePending : chatWriteUnavailable),
+        !canMutate || (isTerminal ? input.closePending : chatWriteUnavailable),
       disabledTooltip,
       variant: "destructive",
       testIds: {
@@ -278,17 +268,10 @@ function SwitcherRowActionsBody(
   const ownerHostId = useEpicNodeHostId(nodeId);
   const sessionHostId = useEpicSessionHostId();
   const mutationHostId = ownerHostId ?? sessionHostId;
-  const terminalOwnerUnavailable =
-    usePoolComputerUnavailable(mutationHostId) && kind === "terminal-agent";
-  const terminalDocRename = useTerminalAgentDocRename(
-    kind === "terminal-agent" ? nodeId : null,
-    mutationHostId,
-  );
   const rename = useSwitcherRename(epicId, mutationHostId);
   const epicHandle = useOpenEpicHandle();
   const artifactRenameId = kind === "artifact" ? nodeId : null;
   const renameBusy = useWriteFieldBusy(epicHandle, "rename", artifactRenameId);
-  const deleteTuiAgent = useEpicDeleteTuiAgent();
   const deleteArtifact = useEpicDeleteArtifact(nodeId);
   const exportArtifacts = useEpicExportArtifacts();
   const artifact = useArtifactById(nodeId);
@@ -376,19 +359,8 @@ function SwitcherRowActionsBody(
   );
 
   const confirmDelete = useCallback(() => {
-    if (
-      kind === "terminal-agent" &&
-      readPoolComputerUnavailable(mutationHostId)
-    )
-      return;
     if (kind === "chat")
       deleteChat.mutate({ epicId, chatId: nodeId, hostId: mutationHostId });
-    else if (kind === "terminal-agent")
-      deleteTuiAgent.mutate({
-        epicId,
-        tuiAgentId: nodeId,
-        hostId: mutationHostId,
-      });
     else if (kind === "artifact")
       deleteArtifact.mutate(
         {
@@ -408,7 +380,6 @@ function SwitcherRowActionsBody(
     confirmedArtifacts,
     deleteArtifact,
     deleteChat,
-    deleteTuiAgent,
     epicId,
     kind,
     nodeId,
@@ -424,19 +395,14 @@ function SwitcherRowActionsBody(
   }, [closeOpenTile, killTerminal, nodeId]);
 
   const isTerminal = kind === "terminal";
-  const deletePending =
-    deleteChat.isPending ||
-    deleteTuiAgent.isPending ||
-    deleteArtifact.isPending;
+  const deletePending = deleteChat.isPending || deleteArtifact.isPending;
 
   const entries = rowMenuEntries({
     nodeId,
     kind,
     canMutate,
     chatWriteUnavailable,
-    renameUnavailable:
-      renameBusy || (terminalOwnerUnavailable && !terminalDocRename),
-    deleteUnavailable: terminalOwnerUnavailable,
+    renameBusy,
     canExport,
     canExportNested,
     exportPending: exportArtifacts.isPending,

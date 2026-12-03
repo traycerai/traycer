@@ -323,7 +323,8 @@ const censusRows: ReadonlyArray<{
       {
         name: "Root/sidebar drag reparent",
         source: "src/components/epic-canvas/dnd/root-dnd-commits.ts",
-        evidence: ".reparentArtifact(input.sourceNodeId, input.newParentId);",
+        evidence:
+          'kind: "reparent-artifact",\n      artifactId: input.sourceNodeId,',
         relatedEvidence: ["submitWriteCommand({"],
       },
     ],
@@ -643,8 +644,8 @@ const methodCensus: readonly (readonly [
     "Mention: names methods for failure labels",
     { "epic.deleteArtifact": 2 },
     [
-      '): "epic.deleteArtifact" | "epic.deleteChat" | "epic.deleteTuiAgent" {',
-      'case "artifact":\n      return "epic.deleteArtifact";',
+      '): "epic.deleteArtifact" | "epic.deleteChat" {',
+      'return kind === "artifact" ? "epic.deleteArtifact" : "epic.deleteChat";',
     ],
   ],
   [

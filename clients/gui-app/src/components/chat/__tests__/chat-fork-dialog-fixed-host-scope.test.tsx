@@ -18,8 +18,8 @@ import type { HostWorkspaceControlsHostScope } from "@/components/home/host-work
  * "different" host from a fork dialog must never move the tab, or any other
  * tab, onto that host. The fix passes
  * `buildFixedHostWorkspaceControlsScope({ hostId: tabHostId, hostClient:
- * tabHostClient })` instead, matching `terminal-agent-fork-dialog.tsx` and
- * `new-conversation-modal.tsx`'s tab-bound pickers.
+ * tabHostClient })` instead, matching `new-conversation-modal.tsx`'s
+ * tab-bound pickers.
  *
  * `host-workspace-selector.tsx`'s `handleSelectHost` only ever reaches
  * `binding.directory.selectById` when `hostScope.kind !== "fixed"` - so

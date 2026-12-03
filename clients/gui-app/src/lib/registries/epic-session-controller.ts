@@ -2086,11 +2086,7 @@ function createEpicSessionController(): EpicSessionController {
       const shown = current.handle.store.getState();
       nextHandle.store
         .getState()
-        .carryProvisionalRecords(
-          shown.chats,
-          shown.tuiAgents,
-          shown.recordStandIns,
-        );
+        .carryProvisionalRecords(shown.chats, shown.recordStandIns);
     }
     const disposeRepointCandidate = (): void => {
       attributeEpicSessionTransportClose(nextHandle, "repoint");

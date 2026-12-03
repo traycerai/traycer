@@ -3,8 +3,6 @@ import {
   readWriteFieldBusy,
   useWriteFieldBusy,
 } from "@/hooks/epic/use-write-field-busy";
-import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
-import { useTerminalAgentDocRename } from "@/hooks/epic/use-terminal-agent-doc-rename";
 import { useBrowserAttention } from "@/hooks/notifications/use-browser-attention";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { NOTIFICATION_STATUS_TONES } from "@/components/notifications/notification-indicator-tones";
@@ -286,10 +284,6 @@ export function TabStrip(props: TabStripProps) {
   // Displacement is an explicit per-tile x offset resolved by the drag model,
   // not a provisional CSS `order`. Empty map => every tile sits at x 0.
   const tileOffsets = useTileStripOffsets(groupId);
-  // Terminal-agent tabs are chat-scoped notification entities too: a TUI
-  // agent's `agent.stopped` row is keyed by its agent id, and the tab icon
-  // already reads `chats[tab.id]`.
-  //
   // Grouped by the tab's OWN bound host, not asked of the app-wide active one.
   // A strip can hold a retained cross-host tab beside a local one, and
   // `indicatorState` only ever answers about the rows its own host holds: the
@@ -299,15 +293,12 @@ export function TabStrip(props: TabStripProps) {
     () =>
       chatIndicatorHostScopes(
         tabs.flatMap((tab) =>
-          tab.type === "chat" || tab.type === "terminal-agent"
-            ? [{ hostId: tab.hostId, chatId: tab.id }]
-            : [],
+          tab.type === "chat" ? [{ hostId: tab.hostId, chatId: tab.id }] : [],
         ),
       ),
     [tabs],
   );
-  // Every chat and terminal-agent tab on this strip belongs to the strip's
-  // epic; naming the owner lets each host layer ask for its exact
+  // Every chat tab on this strip belongs to the strip's epic; naming the owner lets each host layer ask for its exact
   // `home: local` partition in mixed mode instead of the pendingFork-only
   // import a whole-origin answer permits.
   const chatEpicIds = useMemo<Readonly<Record<string, string>>>(
@@ -591,22 +582,10 @@ function TerminalTabItem(
 function useTabRenameAvailability(tab: EpicCanvasTileRef) {
   const handle = useMaybeOpenEpicHandle();
   const artifactId =
-    isOpenableEpicNodeKind(tab.type) &&
-    tab.type !== "chat" &&
-    tab.type !== "terminal-agent"
-      ? tab.id
-      : null;
+    isOpenableEpicNodeKind(tab.type) && tab.type !== "chat" ? tab.id : null;
   const titleBusy = useWriteFieldBusy(handle, "rename", artifactId);
-  const agentHostId = tab.type === "terminal-agent" ? tab.hostId : null;
-  const hostUnavailable = usePoolComputerUnavailable(agentHostId);
-  const usesDocRename = useTerminalAgentDocRename(
-    agentHostId === null ? null : tab.id,
-    agentHostId,
-  );
   return {
-    renameBlocked:
-      titleBusy ||
-      (tab.type === "terminal-agent" && hostUnavailable && !usesDocRename),
+    renameBlocked: titleBusy,
     isBusyNow: () => readWriteFieldBusy(handle, "rename", artifactId),
   };
 }
@@ -863,9 +842,7 @@ function TabItemBody(
     onSelect(groupId, tab.instanceId);
     if (
       consumeNotificationEntity !== null &&
-      (tab.type === "chat" ||
-        tab.type === "terminal" ||
-        tab.type === "terminal-agent")
+      (tab.type === "chat" || tab.type === "terminal")
     ) {
       consumeNotificationEntity({
         originHostId: tab.hostId,

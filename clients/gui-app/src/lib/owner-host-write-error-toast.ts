@@ -1,6 +1,7 @@
 import {
   HostRequestAbortedError,
-  RetryableTransportError,
+  HostTransportFailureError,
+  mayHaveReachedHost,
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { toast } from "sonner";
@@ -11,7 +12,6 @@ import {
 import {
   isHostTransportFailure,
   isSilentHostError,
-  isUnknownOutcomeTransportFailure,
   toastFromHostError,
   toastFromHostRefusalsInBatch,
 } from "@/lib/host-error-toast";
@@ -40,43 +40,22 @@ const OWNER_HOST_UNREACHABLE_BATCH_HOSTS_NOTICE =
 /**
  * Whether this failure proves the request never reached the host.
  *
- * A `RetryableTransportError` with no `fatalDetails` and
- * `replaySafetyFromKey: false` is the pre-send class - the session was not
- * ready, the host was detached from the relay, the dial failed - which is the
+ * A transport failure with no `fatalDetails` that {@link mayHaveReachedHost}
+ * answers false for never left the app - the session was not ready or was
+ * closed, the host was detached from the relay, the dial failed - which is the
  * guarantee that makes "nothing on it was changed" true. It says nothing about
  * WHY the host could not be reached (it may be off, or this machine's network
- * or the relay may be what is down), so the notice names only the symptom. It
- * is deliberately not the broader transport class: a post-send drop may have
- * been executed (the ordinary notice says so), a retryable error carrying
- * `fatalDetails` is the host's own attestation that it WAS reached, and one
- * with `replaySafetyFromKey: true` is the timeout or drop of a keyed request
- * that was already sent, which the host may have run.
+ * or the relay may be what is down), so the notice names only the symptom. A
+ * failure carrying `fatalDetails` is a verdict or the host's own attestation
+ * that it WAS reached, and an abort is the caller's own cancellation.
  */
 export function isOwnerHostUnreachableFailure(error: HostRpcError): boolean {
   return (
-    error instanceof RetryableTransportError &&
+    error instanceof HostTransportFailureError &&
+    !(error instanceof HostRequestAbortedError) &&
     error.fatalDetails === null &&
-    !error.replaySafetyFromKey
+    !mayHaveReachedHost(error)
   );
-}
-
-/**
- * An abort after the request may have reached its host: the caller stopped
- * waiting, but the host may still have run the write.
- */
-function isDispatchedAbort(error: HostRpcError): boolean {
-  return error instanceof HostRequestAbortedError && error.mayHaveDispatched;
-}
-
-/**
- * Whether a failed write may still have applied: it was sent and its answer
- * was lost, unkeyed (`isUnknownOutcomeTransportFailure`) or keyed
- * (`replaySafetyFromKey`), or it was aborted after it was sent.
- */
-function writeMayHaveApplied(error: HostRpcError): boolean {
-  // `isUnknownOutcomeTransportFailure` covers the keyed sent-and-dropped
-  // `RetryableTransportError` too, attested or not.
-  return isUnknownOutcomeTransportFailure(error) || isDispatchedAbort(error);
 }
 
 /**
@@ -96,7 +75,7 @@ export function toastFromOwnerHostWriteError(
   error: HostRpcError,
   fallback: string,
 ): void {
-  if (writeMayHaveApplied(error)) {
+  if (mayHaveReachedHost(error)) {
     toastIndeterminateHostWrite();
     return;
   }
@@ -144,7 +123,7 @@ export interface OwnerHostBatchWriteCopy {
  * after the send is NOT left out - the host may have run it.
  */
 function isLeftOutOfBatch(error: HostRpcError): boolean {
-  return isSilentHostError(error) && !isDispatchedAbort(error);
+  return isSilentHostError(error) && !mayHaveReachedHost(error);
 }
 
 function selectedRowsOf(
@@ -228,7 +207,7 @@ export function toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
   const refusals = failures.filter(
     (failure) => !isHostTransportFailure(failure),
   );
-  if (unconfirmedRows > 0 || failures.some(writeMayHaveApplied)) {
+  if (unconfirmedRows > 0 || failures.some(mayHaveReachedHost)) {
     const lead = unconfirmedBatchSummary(
       { attempted, unconfirmed, allFailuresWereUnreachable, counted, failures },
       copy,
@@ -303,7 +282,7 @@ function toastSingleBatchFailure(
       id: toastId,
       description: poolReplacementWriteFailureDetail() ?? undefined,
     });
-  } else if (writeMayHaveApplied(error)) {
+  } else if (mayHaveReachedHost(error)) {
     toastHostUnknownOutcome(toastId);
   } else {
     toastFromOwnerHostWriteError(error, copy);

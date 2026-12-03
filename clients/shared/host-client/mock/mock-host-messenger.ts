@@ -3,22 +3,20 @@ import type {
   SchemaVersion,
   VersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
-import type {
-  RequestOfMethodVersion,
-  ResponseOfMethodVersion,
-} from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   isTargetAnswer,
   markMayHaveReachedHost,
   markRequestNotSent,
   markTargetAnswer,
+  mayHaveReachedHost,
   wasRequestNotSent,
+  type RequestOfMethodVersion,
+  type ResponseOfMethodVersion,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   HostRpcError,
   HostRequestAbortedError,
   HostTransportFailureError,
-  mayHaveReachedHost,
   RetryableTransportError,
   type HostRequestAuthority,
   type HostRequestOptions,
@@ -351,6 +349,10 @@ function restampHostRpcError(
   };
   let error: HostRpcError;
   if (cause instanceof RetryableTransportError) {
+    // Carried from the cause, not re-decided: the whole point of this restamp
+    // is to preserve the contract the caller's error already states, and
+    // `replaySafetyFromKey` is the part of it that decides whether a retry of
+    // this call may go out unkeyed.
     error = new RetryableTransportError({
       ...details,
       replaySafetyFromKey: cause.replaySafetyFromKey,

@@ -191,7 +191,10 @@ describe("the bridge vocabulary and its version", () => {
     // to its successor.
     // 21 carries the rows an outgoing session showed into its successor until
     // the successor's first list answer.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(21);
+    // 22 since every chat record row carries `pendingMove` and the worker takes
+    // no terminal-agent record commands. A v21 worker would project a row the
+    // host is still converting as an openable chat.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(22);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",

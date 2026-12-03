@@ -18,6 +18,11 @@ import type {
   UseComposerPasteResult,
 } from "@/hooks/composer/use-composer-paste";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import {
+  isUnsyncedExitFenceHeld,
+  rollbackAdmittedBodyWrite,
+  runEpicWrite,
+} from "@/lib/windows/unsynced-exit-fence";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import {
   authorizesCloudCapability,
@@ -202,7 +207,7 @@ export function useArtifactImagePaste(
       },
       onSettled: async (accepted, converted) => {
         const acceptedIds = new Set(accepted.map((image) => image.operationId));
-        await Promise.allSettled(
+        const abortUninserted = Promise.allSettled(
           converted
             .filter((image) => !acceptedIds.has(image.operationId))
             .map(async (image) => {
@@ -210,38 +215,51 @@ export function useArtifactImagePaste(
               image.abortPending = false;
             }),
         );
-        const userId = client?.getRequestContextUserId() ?? null;
-        const results = await Promise.allSettled(
-          accepted.map((image) => commitOperation(image.operationId)),
-        );
-        const failures = await Promise.all(
-          results.map(async (result, index): Promise<Error | null> => {
-            const image = accepted[index];
-            image.abortPending = false;
-            if (result.status === "fulfilled") return null;
+        if (accepted.length === 0) {
+          await abortUninserted;
+          return;
+        }
+        // Insertion and settlement start in the same turn. Register the
+        // dependent commit and any rollback before a seal can be requested.
+        await runEpicWrite(async () => {
+          await abortUninserted;
+          const userId = client?.getRequestContextUserId() ?? null;
+          const results = await Promise.allSettled(
+            accepted.map((image) => commitOperation(image.operationId)),
+          );
+          const failures = await Promise.all(
+            results.map(async (result, index): Promise<Error | null> => {
+              const image = accepted[index];
+              image.abortPending = false;
+              if (result.status === "fulfilled") return null;
 
-            const cause: unknown = result.reason;
-            if (
-              hostId === POOL_HOST_ID &&
-              cause instanceof HostRpcError &&
-              hostWriteFailureOutcome(cause, hostId) === "unknown"
-            ) {
-              // Verify the bytes through the requester that sent Finish.
-              if (await verifyPoolAttachment(image.attachmentHash, userId))
-                return null;
-              removeArtifactImage(editor, image);
-              return new Error("The artifact image could not be committed.");
-            }
+              const cause: unknown = result.reason;
+              if (
+                hostId === POOL_HOST_ID &&
+                cause instanceof HostRpcError &&
+                hostWriteFailureOutcome(cause, hostId) === "unknown"
+              ) {
+                // Verify the bytes through the requester that sent Finish.
+                if (await verifyPoolAttachment(image.attachmentHash, userId))
+                  return null;
+                rollbackAdmittedBodyWrite(() =>
+                  removeArtifactImage(editor, image),
+                );
+                return new Error("The artifact image could not be committed.");
+              }
 
-            void abortOperation(image.operationId).catch(() => {});
-            removeArtifactImage(editor, image);
-            return cause instanceof Error
-              ? cause
-              : new Error("The artifact image could not be committed.");
-          }),
-        );
-        const failure = failures.find((error) => error !== null);
-        if (failure !== undefined) throw failure;
+              void abortOperation(image.operationId).catch(() => {});
+              rollbackAdmittedBodyWrite(() =>
+                removeArtifactImage(editor, image),
+              );
+              return cause instanceof Error
+                ? cause
+                : new Error("The artifact image could not be committed.");
+            }),
+          );
+          const failure = failures.find((error) => error !== null);
+          if (failure !== undefined) throw failure;
+        });
       },
       onRejected: (error, aborted) => {
         if (
@@ -281,7 +299,13 @@ export function useArtifactImagePaste(
 
   const insertAttrs = useCallback(
     (images: ReadonlyArray<PreparedArtifactImage>): number => {
-      if (editor === null || editor.isDestroyed || !editor.isEditable) return 0;
+      if (
+        isUnsyncedExitFenceHeld() ||
+        editor === null ||
+        editor.isDestroyed ||
+        !editor.isEditable
+      )
+        return 0;
       const fragment = collaborationFragment(editor);
       const existingImages =
         fragment === null
@@ -346,7 +370,11 @@ export function useArtifactImagePaste(
       };
       return {
         insert: (images) => {
-          if (editor.isDestroyed || !editor.isEditable) {
+          if (
+            isUnsyncedExitFenceHeld() ||
+            editor.isDestroyed ||
+            !editor.isEditable
+          ) {
             release();
             return 0;
           }

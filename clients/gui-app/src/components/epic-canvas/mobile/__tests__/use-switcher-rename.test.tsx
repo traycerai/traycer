@@ -4,8 +4,9 @@
  * so this pins that `useSwitcherRename` now stamps + retires it exactly like
  * the desktop tab-strip rename does.
  *
- * Mocks ONLY the network layer (the three rename mutation hooks, the raw
- * terminal rename mutation, and the session host client); `useOpenEpicHandle`
+ * Mocks ONLY the network layer (the chat and artifact rename mutation hooks,
+ * the raw terminal rename mutation, and the session host client);
+ * `useOpenEpicHandle`
  * is backed by a REAL `createOpenEpicStore` session so `beginRenameMutation` /
  * `retirePendingMutation` run for real against a real Y.Doc.
  *
@@ -41,11 +42,6 @@ const mocks = vi.hoisted(() => ({
   handle: { current: null as OpenedStoreForTest | null },
   chatCalls: [] as {
     readonly chatId: string;
-    readonly title: string;
-    readonly hostId: string | null;
-  }[],
-  tuiCalls: [] as {
-    readonly tuiAgentId: string;
     readonly title: string;
     readonly hostId: string | null;
   }[],
@@ -108,24 +104,6 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
       }) => {
         mocks.chatCalls.push({
           chatId: variables.chatId,
-          title: variables.title,
-          hostId: variables.hostId,
-        });
-      },
-    ),
-  }),
-}));
-
-vi.mock("@/hooks/epic/use-epic-tui-agent-mutations", () => ({
-  useEpicRenameTuiAgent: () => ({
-    mutateAsync: makeMutateAsync(
-      (variables: {
-        readonly tuiAgentId: string;
-        readonly title: string;
-        readonly hostId: string | null;
-      }) => {
-        mocks.tuiCalls.push({
-          tuiAgentId: variables.tuiAgentId,
           title: variables.title,
           hostId: variables.hostId,
         });
@@ -206,7 +184,7 @@ function makeMeta(): SnapshotMetaEpic {
  * of the `mutateAsync` control the retired `use-epic-node-mutations` mock
  * used to hand tests. `epic.renameArtifact` is the one handler these suites
  * drive - `pendingSettles` and `artifactCalls` are the SAME hoisted queues
- * the chat/tui-agent mocks still push into, so a test that mixes tile types
+ * the chat mock still pushes into, so a test that mixes tile types
  * sees one call-order queue regardless of which path produced each entry.
  */
 function buildCommandRequester(): HostRequester<HostRpcRegistry> {
@@ -293,7 +271,6 @@ function newSession(): OpenedStoreForTest {
 describe("useSwitcherRename", () => {
   afterEach(() => {
     mocks.chatCalls = [];
-    mocks.tuiCalls = [];
     mocks.artifactCalls = [];
     mocks.terminalCalls = [];
     mocks.recordMutationClientCalls = [];
@@ -460,64 +437,6 @@ describe("useSwitcherRename", () => {
       { chatId, title: "New chat name", hostId: HOST_ID },
     ]);
     expect(mocks.artifactCalls).toEqual([]);
-    expect(mocks.tuiCalls).toEqual([]);
-    unmount();
-  });
-
-  it("a REGISTRY-backed terminal-agent rename routes through beginRenameMutation and the tui-agent mutation", async () => {
-    const handle = newSession();
-    mocks.handle.current = handle;
-    // A registry row (docResident: false) is what routes to the RPC; a
-    // doc-resident agent takes the doc-write branch instead (pinned in
-    // `use-rename-canvas-tab.test.tsx`, whose hook shares the routing).
-    handle.store.getState().applyTuiAgentRecords(
-      [
-        {
-          tuiAgentId: "agent-1",
-          ownerUserId: "user-1",
-          hostId: "host-1",
-          harnessId: "claude",
-          harnessSessionId: null,
-          parentId: null,
-          title: "An agent",
-          isTitleEditedByUser: false,
-          createdAt: 1,
-          updatedAt: 2,
-          archived: false,
-          archivedAt: null,
-          workspaceFolders: [],
-          workspaceMode: null,
-          model: null,
-          reasoningEffort: null,
-          agentMode: "regular",
-          profileId: null,
-          terminalAgentArgs: null,
-          terminalShellCommand: null,
-          terminalShellArgs: null,
-          revision: 1,
-          docResident: false,
-          origin: "registry",
-          // `@1.3`'s session facet; `null` is what a host that cannot say
-          // answers, and nothing here is about the facet.
-          sessionState: null,
-          lastExit: null,
-        },
-      ],
-      null,
-    );
-    const { result, unmount } = renderHook(() =>
-      useSwitcherRename(EPIC_ID, HOST_ID),
-    );
-
-    // AWAITED for the same reason the chat arm above is.
-    await act(async () => {
-      result.current("terminal-agent", "agent-1", "New agent name");
-      await flushMicrotasks();
-    });
-
-    expect(mocks.tuiCalls).toEqual([
-      { tuiAgentId: "agent-1", title: "New agent name", hostId: HOST_ID },
-    ]);
     unmount();
   });
 
@@ -550,7 +469,6 @@ describe("useSwitcherRename", () => {
     ]);
     expect(mocks.artifactCalls).toEqual([]);
     expect(mocks.chatCalls).toEqual([]);
-    expect(mocks.tuiCalls).toEqual([]);
     unmount();
   });
 
@@ -583,6 +501,8 @@ describe("useSwitcherRename", () => {
           visibility: "private",
           origin: "own",
           docResident: false,
+          evicted: false,
+          pendingMove: false,
         },
       ],
       null,

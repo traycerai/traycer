@@ -363,11 +363,7 @@ describe("a pending chat row across an in-place session swap", () => {
       const shown = outgoing.store.getState();
       successor.store
         .getState()
-        .carryProvisionalRecords(
-          shown.chats,
-          shown.tuiAgents,
-          shown.recordStandIns,
-        );
+        .carryProvisionalRecords(shown.chats, shown.recordStandIns);
       await successor.flush();
     }
 

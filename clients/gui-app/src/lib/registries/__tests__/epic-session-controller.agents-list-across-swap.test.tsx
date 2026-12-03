@@ -1,8 +1,7 @@
 /**
  * A task whose serving host changes (computer to pool, pool to computer) swaps
- * its mounted session for a successor, and the successor's chat and
- * terminal-agent rows come only from its own first list read, which starts
- * after it is mounted. The agents list the sidebar reads must not go empty in
+ * its mounted session for a successor, and the successor's chat rows come only
+ * from its own first list read, which starts after it is mounted. The agents list the sidebar reads must not go empty in
  * between: the successor holds the rows the outgoing session showed until its
  * first answer, opens them against its own host, and drops them on that answer
  * or on a failed read. The controller, the registry, both stores and their
@@ -12,11 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { TuiAgentRecordSummaryV13 } from "@traycer/protocol/host/epic/tui-agent-records";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { useRenameCanvasTab } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 import { agentReparentRoute } from "@/components/epic-canvas/dnd/sidebar-agent-reparent-route";
-import { terminalAgentUsesDocRename } from "@/hooks/epic/use-terminal-agent-doc-rename";
 import { useChatRowOpenRef } from "@/components/epic-canvas/sidebar/use-chat-row-open-ref";
 import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
@@ -45,15 +41,12 @@ import {
   COMPLETE_TEST_LANE_MANIFEST,
   installPoolTaskTransportSpy,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
-import {
-  chatListRow,
-  tuiAgentListRow,
-} from "@/lib/registries/test-support/epic-session-swap-test-support";
+import { chatListRow } from "@/lib/registries/test-support/epic-session-swap-test-support";
 import { FollowMountedEpicSession } from "@/lib/registries/test-support/follow-mounted-epic-session";
 import { seedLanes } from "@/lib/registries/test-support/pool-task-tab-fixture";
-import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 import type {
   OpenEpicState,
   OpenEpicStoreHandle,
@@ -62,29 +55,10 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import { useTabsStore } from "@/stores/tabs/store";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 
-const renamed = vi.hoisted(() => ({ terminalAgentIds: [] as string[] }));
-
-vi.mock("@/hooks/epic/use-epic-tui-agent-mutations", () => ({
-  useEpicRenameTuiAgent: () => ({
-    mutateAsync: (variables: { readonly tuiAgentId: string }) => {
-      renamed.terminalAgentIds.push(variables.tuiAgentId);
-      return Promise.resolve();
-    },
-  }),
-}));
-vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
-  useEpicRenameChat: () => ({ mutateAsync: () => Promise.resolve() }),
-}));
-vi.mock("@/hooks/epic/use-epic-node-mutations", () => ({
-  useEpicRenameArtifact: () => ({ mutateAsync: () => Promise.resolve() }),
-}));
-
 const USER_ID = "user-a";
-const TERMINAL_HOST_ID = tuiAgentListRow("probe", "").hostId;
 const COMPUTER_HOST_ID = "host-b";
 const CHAT_A = "chat-a";
 const CHAT_B = "chat-b";
-const AGENT_T = "tui-t";
 const CHAT_PENDING = "chat-pending";
 const TAB_NAME = "Synthetic task";
 
@@ -140,7 +114,6 @@ const DIRECTIONS: readonly Direction[] = [
 interface AgentsSample {
   readonly handle: OpenEpicStoreHandle | null;
   readonly chats: readonly string[];
-  readonly tuiAgents: readonly string[];
 }
 
 const stopObserving: (() => void)[] = [];
@@ -156,7 +129,7 @@ function signedInAs(userId: string): void {
 }
 
 /**
- * Samples the mounted handle's chat and terminal-agent ids on every registry
+ * Samples the mounted handle's chat ids on every registry
  * notification and on every notification of the handle mounted at that moment.
  */
 function observeAgents(epicId: string): AgentsSample[] {
@@ -167,14 +140,13 @@ function observeAgents(epicId: string): AgentsSample[] {
   const sample = (): void => {
     const handle = registry.peek(epicId);
     if (handle === null) {
-      samples.push({ handle: null, chats: [], tuiAgents: [] });
+      samples.push({ handle: null, chats: [] });
       return;
     }
     const state = handle.store.getState();
     samples.push({
       handle,
       chats: [...state.chats.allIds],
-      tuiAgents: [...state.tuiAgents.allIds],
     });
   };
   const follow = (): void => {
@@ -196,12 +168,6 @@ function observeAgents(epicId: string): AgentsSample[] {
   return samples;
 }
 
-function docResidentTerminalRow(): TuiAgentRecordSummaryV13 {
-  const row = tuiAgentListRow(AGENT_T, "T");
-  if (row.origin !== "registry") throw new Error("expected a registry row");
-  return { ...row, docResident: true, origin: "doc" };
-}
-
 function sorted(ids: readonly string[]): string[] {
   return ids.slice().sort();
 }
@@ -215,8 +181,7 @@ interface Swapped {
 }
 
 /**
- * Mounts the task on `direction.from`, shows chats A and B and terminal agent T
- * on that session (and a pending creation when `withPending`), then moves the
+ * Mounts the task on `direction.from`, shows chats A and B on that session (and a pending creation when `withPending`), then moves the
  * serving host to `direction.to` and returns once the registry reports the
  * successor. No list answer is given to the successor.
  */
@@ -249,7 +214,6 @@ async function swapAcross(
       [chatListRow(CHAT_A, "A", 1), chatListRow(CHAT_B, "B", 1)],
       null,
     );
-    state.applyTuiAgentRecords([docResidentTerminalRow()], null);
     if (withPending) {
       beginPendingChatCreation(epicId, {
         chatId: CHAT_PENDING,
@@ -266,7 +230,6 @@ async function swapAcross(
   await waitFor(() => {
     const state = outgoing.store.getState();
     expect(sorted(state.chats.allIds)).toEqual(sorted(shownChats));
-    expect(state.tuiAgents.allIds).toEqual([AGENT_T]);
   });
 
   const samples = observeAgents(epicId);
@@ -285,11 +248,10 @@ async function swapAcross(
   return { epicId, tabId, outgoing, successor, samples };
 }
 
-/** Every sample, from before the swap until now, holds `chats` and `tuiAgents`. */
+/** Every sample, from before the swap until now, holds `chats`. */
 function expectNeverEmpty(
   swapped: Swapped,
   chats: readonly string[],
-  tuiAgents: readonly string[],
 ): void {
   expect(swapped.samples.some((s) => s.handle === swapped.outgoing)).toBe(true);
   expect(swapped.samples.some((s) => s.handle === swapped.successor)).toBe(
@@ -297,7 +259,6 @@ function expectNeverEmpty(
   );
   for (const sample of swapped.samples) {
     expect(sample.chats).toEqual(expect.arrayContaining([...chats]));
-    expect(sample.tuiAgents).toEqual(expect.arrayContaining([...tuiAgents]));
   }
 }
 
@@ -329,33 +290,14 @@ describe("the agents list across an in-place session swap", () => {
   });
 
   describe.each(DIRECTIONS)("$name", (direction) => {
-    it("shows chats A and B and terminal agent T in every frame of a second window's swap", async () => {
+    it("shows chats A and B in every frame of a second window's swap", async () => {
       const swapped = await swapAcross(direction, false);
 
       expect(sorted(swapped.successor.store.getState().chats.allIds)).toEqual([
         CHAT_A,
         CHAT_B,
       ]);
-      expectNeverEmpty(swapped, [CHAT_A, CHAT_B], [AGENT_T]);
-    });
-
-    it("holds terminal agent T in the successor until its first terminal list answer", async () => {
-      const swapped = await swapAcross(direction, false);
-
-      expect(swapped.successor.store.getState().tuiAgents.allIds).toEqual([
-        AGENT_T,
-      ]);
-      expect(
-        swapped.successor.store.getState().tuiAgents.byId[AGENT_T].title,
-      ).toBe("T");
-      expectNeverEmpty(swapped, [], [AGENT_T]);
-
-      act(() => {
-        swapped.successor.store.getState().applyTuiAgentRecords([], null);
-      });
-      await waitFor(() =>
-        expect(swapped.successor.store.getState().tuiAgents.allIds).toEqual([]),
-      );
+      expectNeverEmpty(swapped, [CHAT_A, CHAT_B]);
     });
 
     it("opens a provisional chat row against the successor's host", async () => {
@@ -396,7 +338,7 @@ describe("the agents list across an in-place session swap", () => {
       expect(result.current().hostId).toBe(direction.to);
     });
 
-    it("drops the provisional rows of a plane on its first list answer and keeps the other plane's", async () => {
+    it("drops the provisional rows on the first list answer", async () => {
       const swapped = await swapAcross(direction, false);
 
       act(() => {
@@ -412,12 +354,9 @@ describe("the agents list across an in-place session swap", () => {
       const served = swapped.successor.store.getState().chats.byId[CHAT_A];
       expect(served.title).toBe("A served");
       expect(served.hostId).not.toBeNull();
-      expect(swapped.successor.store.getState().tuiAgents.allIds).toEqual([
-        AGENT_T,
-      ]);
     });
 
-    it("drops the provisional rows of a plane whose list read failed", async () => {
+    it("drops the provisional rows when the list read failed", async () => {
       const swapped = await swapAcross(direction, false);
 
       act(() => {
@@ -426,89 +365,37 @@ describe("the agents list across an in-place session swap", () => {
       await waitFor(() =>
         expect(swapped.successor.store.getState().chats.allIds).toEqual([]),
       );
-      expect(swapped.successor.store.getState().tuiAgents.allIds).toEqual([
-        AGENT_T,
-      ]);
-
-      act(() => {
-        swapped.successor.store.getState().markTuiAgentRecordListFailed();
-      });
-      await waitFor(() =>
-        expect(swapped.successor.store.getState().tuiAgents.allIds).toEqual([]),
-      );
     });
 
-    it("refuses a rename and a reparent of a provisional terminal agent, then allows them once its list answer serves it", async () => {
+    it("refuses to move a provisional chat, then allows it once its list answer serves it", async () => {
       const swapped = await swapAcross(direction, false);
       const successorState = (): OpenEpicState =>
         swapped.successor.store.getState();
-      await waitFor(() =>
-        expect(successorState().tuiAgents.allIds).toEqual([AGENT_T]),
-      );
-      const renameArtifact = vi
-        .spyOn(successorState(), "renameArtifact")
-        .mockResolvedValue(false);
-      const tab: EpicArtifactRef = {
-        id: AGENT_T,
-        instanceId: "instance-t",
-        type: "terminal-agent",
-        name: "T",
-        hostId: TERMINAL_HOST_ID,
-      };
       const node = {
-        id: AGENT_T,
+        id: CHAT_A,
         family: "agent" as const,
-        type: "terminal-agent" as const,
+        type: "chat" as const,
         parentId: null,
       };
-      const queryClient = new QueryClient();
-      const { result } = renderHook(
-        () => useRenameCanvasTab(swapped.epicId, swapped.tabId),
-        {
-          wrapper: (props: { readonly children: ReactNode }) => (
-            <QueryClientProvider client={queryClient}>
-              <FollowMountedEpicSession epicId={swapped.epicId}>
-                {props.children}
-              </FollowMountedEpicSession>
-            </QueryClientProvider>
-          ),
-        },
-      );
 
-      expect(successorState().tuiAgents.byId[AGENT_T].docResident).toBe(true);
-      expect(
-        terminalAgentUsesDocRename(successorState(), AGENT_T, TERMINAL_HOST_ID),
-      ).toBe(false);
-      expect(agentReparentRoute(successorState(), node, TERMINAL_HOST_ID)).toBe(
+      expect(isProvisionalRecordRow(successorState(), CHAT_A)).toBe(true);
+      expect(agentReparentRoute(successorState(), node, direction.to)).toBe(
         "unavailable",
       );
-      await act(async () => {
-        result.current(tab, "Renamed");
-        await Promise.resolve();
-      });
-      expect(renameArtifact).not.toHaveBeenCalled();
-      expect(renamed.terminalAgentIds).toEqual([]);
 
       act(() => {
-        successorState().applyTuiAgentRecords(
-          [{ ...docResidentTerminalRow(), title: "T served", revision: 2 }],
+        successorState().applyChatRecords(
+          [chatListRow(CHAT_A, "A served", 2)],
           null,
         );
       });
       await waitFor(() =>
-        expect(successorState().tuiAgents.byId[AGENT_T].title).toBe("T served"),
+        expect(successorState().chats.byId[CHAT_A].title).toBe("A served"),
       );
-      expect(
-        terminalAgentUsesDocRename(successorState(), AGENT_T, TERMINAL_HOST_ID),
-      ).toBe(true);
-      expect(agentReparentRoute(successorState(), node, TERMINAL_HOST_ID)).toBe(
-        "doc",
+      expect(isProvisionalRecordRow(successorState(), CHAT_A)).toBe(false);
+      expect(agentReparentRoute(successorState(), node, direction.to)).toBe(
+        "registry-rpc",
       );
-      await act(async () => {
-        result.current(tab, "Renamed");
-        await Promise.resolve();
-      });
-      expect(renameArtifact).toHaveBeenCalledWith(AGENT_T, "Renamed");
     });
 
     it("keeps a chat the answer omits out of the publication-target coverage", async () => {
@@ -560,7 +447,7 @@ describe("the agents list across an in-place session swap", () => {
     expect(
       Object.hasOwn(recordStandIns.provisionalChatSourceHosts, CHAT_PENDING),
     ).toBe(false);
-    expectNeverEmpty(swapped, [CHAT_A, CHAT_B], [AGENT_T]);
+    expectNeverEmpty(swapped, [CHAT_A, CHAT_B]);
     for (const sample of swapped.samples) {
       expect(new Set(sample.chats).size).toBe(sample.chats.length);
     }

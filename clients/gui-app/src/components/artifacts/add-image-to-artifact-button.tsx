@@ -29,20 +29,19 @@ import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { cn } from "@/lib/utils";
 import { epicMutationKeys } from "@/lib/query-keys";
+import {
+  isUnsyncedExitFenceHeld,
+  rollbackAdmittedBodyWrite,
+  runEpicWrite,
+} from "@/lib/windows/unsynced-exit-fence";
 
 export type AddToArtifactImageSource =
   | { readonly kind: "client"; readonly url: string }
   | { readonly kind: "remote"; readonly url: string };
 
-/** An append to a held body: the hold to release, and the append's undo. */
-interface AppendedToBody {
-  readonly hold: ArtifactBodyHold;
-  readonly rollback: () => void;
-}
-
 /**
  * Holds `artifactId`'s body on the task's session as mounted when the hold
- * completes, and runs `append` on that body in the same continuation as the
+ * completes, and starts `write` on that body in the same continuation as the
  * last check, so no replacement can land between them. The session can be
  * replaced in place while the image uploads or while its body is held, and an
  * image appended to a retired session's body never reaches its successor. The
@@ -50,13 +49,16 @@ interface AppendedToBody {
  *
  * A hold that a replacement overtook is released and taken again on the
  * successor, and so is one the retired session refused while it was torn
- * down. The returned hold is the caller's to release.
+ * down. The body stays held until `write` settles.
+ *
+ * The write is refused while an exit has input fenced, and it is registered as
+ * an admitted write otherwise, so an exit waits for its commit or rollback.
  */
-async function appendToMountedSessionBody(
+async function writeToMountedBody(
   handle: OpenEpicStoreHandle,
   artifactId: string,
-  append: (fragment: Y.XmlFragment) => () => void,
-): Promise<AppendedToBody> {
+  write: (fragment: Y.XmlFragment) => Promise<void>,
+): Promise<void> {
   const registry = getOpenEpicRegistry();
   let session = registry.peek(handle.epicId) ?? handle;
   for (;;) {
@@ -88,11 +90,12 @@ async function appendToMountedSessionBody(
     const mounted = registry.peek(handle.epicId) ?? session;
     if (mounted === session) {
       try {
-        return { hold: body, rollback: append(body.fragment) };
-      } catch (error: unknown) {
+        if (isUnsyncedExitFenceHeld()) throw new Error("Please try again.");
+        await runEpicWrite(() => write(body.fragment));
+      } finally {
         body.release();
-        throw error;
       }
+      return;
     }
     body.release();
     session = mounted;
@@ -118,7 +121,6 @@ export function AddImageToArtifactButton(props: {
     mutationKey: epicMutationKeys.addImageToArtifact(),
     mutationFn: async (artifactId) => {
       let operationId: string | null = null;
-      let rollback: (() => void) | null = null;
       try {
         const prepared =
           props.source.kind === "remote"
@@ -128,30 +130,26 @@ export function AddImageToArtifactButton(props: {
                 operations.prepareBytes,
               );
         operationId = prepared.operationId;
-        const appended = await appendToMountedSessionBody(
-          handle,
-          artifactId,
-          (fragment) =>
-            appendArtifactImage(fragment, {
-              src: prepared.src,
-              alt: props.alt,
-              attachmentHash: prepared.attachmentHash,
-              mediaType: prepared.mediaType,
-            }),
-        );
-        rollback = appended.rollback;
-        try {
-          await commitArtifactImageWithRetry(
-            operations.commit,
-            artifactId,
-            prepared.operationId,
-          );
-          operationId = null;
-        } finally {
-          appended.hold.release();
-        }
+        await writeToMountedBody(handle, artifactId, async (fragment) => {
+          const rollback = appendArtifactImage(fragment, {
+            src: prepared.src,
+            alt: props.alt,
+            attachmentHash: prepared.attachmentHash,
+            mediaType: prepared.mediaType,
+          });
+          try {
+            await commitArtifactImageWithRetry(
+              operations.commit,
+              artifactId,
+              prepared.operationId,
+            );
+          } catch (error) {
+            rollbackAdmittedBodyWrite(rollback);
+            throw error;
+          }
+        });
+        operationId = null;
       } catch (reason) {
-        rollback?.();
         if (operationId !== null) {
           await operations.abort(artifactId, operationId).catch(() => {});
         }

@@ -17,10 +17,7 @@ import {
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ReplacedHandleDisposition } from "@/stores/epics/open-epic/session-registry";
 
-export {
-  chatListRow,
-  tuiAgentListRow,
-} from "@/lib/registries/test-support/record-list-rows";
+export { chatListRow } from "@/lib/registries/test-support/record-list-rows";
 
 /** A session whose snapshot has landed and holds no records. Not yet mounted. */
 export function openLoadedEpicSession(epicId: string): OpenedStoreForTest {

@@ -51,7 +51,7 @@ export interface EpicCreateSeedEntry {
   /**
    * The initial message's id, when this create seeded one. The tile-level
    * driver matches the delivery record, the queued row and the setup card
-   * against it. `null` for the terminal-agent landing create (`chat: null`),
+   * against it. `null` for a create with no chat (`chat: null`),
    * whose pair the driver never owns anyway.
    */
   readonly seededMessageId: string | null;
@@ -72,7 +72,7 @@ interface TimedEpicCreateSeedEntry extends EpicCreateSeedEntry {
  * Per PAIR and not per epic because two creates can be live in one epic at
  * once: a landing create still holding its seed, and a modal create into that
  * same epic. Each owns its own lifetime, its own timer and its own release.
- * The terminal-agent landing create files under `chatId: null`.
+ * A create with no chat files under `chatId: null`.
  */
 const entriesByEpic = new Map<
   string,

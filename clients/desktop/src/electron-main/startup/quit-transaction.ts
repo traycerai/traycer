@@ -202,22 +202,26 @@ export interface QuitTransactionDeps {
   readonly setStoppingIndicator: (stopping: boolean) => void;
   readonly revealDelayMs: number;
   /**
-   * The existing unsynced-edits intercept: `proceed` when nothing is unsynced
-   * or the user chose to quit anyway, `stay-open` when they cancelled or the
-   * intercept failed.
+   * A single ordinary quit shares consent across its initial and final checks.
    */
-  readonly unsyncedEditsGate: () => Promise<"proceed" | "stay-open">;
+  readonly createUnsyncedEditsGate: () => UserQuitEditsGate;
   /** The existing update-install quit sequence (`runUpdateInstallQuitSequence`). */
   readonly runUpdateInstallSequence: (
     hooks: UpdateInstallQuitHooks,
   ) => Promise<void>;
-  /** Flush shell state, then let the quit through. */
-  readonly authorizeQuitAfterFlush: () => void;
+  /** Flush the authorized exit, then finish the transaction and quit together. */
+  readonly authorizeQuitAfterFlush: (commit: () => boolean) => Promise<boolean>;
   /** Let the quit through now: the update path's second pass. */
   readonly authorizeQuitNow: () => void;
   /** Leave the app running (`quitState.resetQuitting()`, and a reachable window). */
   readonly stayOpen: () => void;
   readonly deadlineMs: number;
+}
+
+interface UserQuitEditsGate {
+  readonly check: () => Promise<boolean>;
+  readonly seal: () => Promise<(() => void) | undefined>;
+  readonly restorePresentation: () => void;
 }
 
 /** A stop's result, or the deadline running out first. */
@@ -330,6 +334,9 @@ class QuitTransaction {
   readonly reason: QuitReason;
   private readonly preset: HostQuitDecision | null;
   private readonly onEnded: () => void;
+  private readonly editsGate: UserQuitEditsGate;
+  private exitFence: (() => void) | undefined;
+  private pendingVerdict: DesktopPresenceOnExit | null = null;
   /** Hand this quit to the relaunch whose takeover waited for its stop. */
   private readonly onRelaunchTakeover: () => void;
 
@@ -378,6 +385,7 @@ class QuitTransaction {
     onRelaunchTakeover: () => void,
   ) {
     this.deps = deps;
+    this.editsGate = deps.createUnsyncedEditsGate();
     this.reason = reason;
     this.preset = preset;
     this.onEnded = onEnded;
@@ -476,6 +484,7 @@ class QuitTransaction {
     this.endStopping();
     this.currentStop?.abort();
     this.nativeDialog.abort();
+    this.releaseExitFence();
     this.deps.withdrawDecision(
       new Error("Host quit decision superseded by a relaunch"),
     );
@@ -505,7 +514,7 @@ class QuitTransaction {
     await this.deps.runUpdateInstallSequence({
       authorizeQuit: () => {
         this.quitting = true;
-        this.deps.authorizeQuitAfterFlush();
+        void this.deps.authorizeQuitAfterFlush(() => true);
       },
       stayOpen: () => {
         this.stayOpen("relaunch-failed");
@@ -516,9 +525,9 @@ class QuitTransaction {
   // ---- user ----------------------------------------------------------------
 
   private async runUser(): Promise<void> {
-    const gate = await this.deps.unsyncedEditsGate();
+    const approved = await this.editsGate.check();
     if (this.superseded) return;
-    if (gate === "stay-open") {
+    if (!approved) {
       this.stayOpen("unsynced-edits");
       return;
     }
@@ -542,7 +551,7 @@ class QuitTransaction {
     if (await this.deps.isForegroundHostRun()) {
       if (this.superseded) return;
       log.info("[host-quit] quit", { mode, reason: "foreground-run" });
-      await this.writeVerdict("keep");
+      this.pendingVerdict = "keep";
       await this.commitQuit();
       return;
     }
@@ -587,6 +596,7 @@ class QuitTransaction {
 
   /** Linked: the mode is the consent - if-idle, then force on a busy host. */
   private async runLinked(): Promise<void> {
+    if (!(await this.authorizeWork())) return;
     this.stopCommitted = true;
     await this.writeVerdict("stop");
     // Not idle-only: the mode is the consent to force a busy host.
@@ -650,6 +660,7 @@ class QuitTransaction {
       });
       return;
     }
+    if (!(await this.authorizeWork())) return;
     this.beginStopping(true);
     const outcome = await this.runStop("if-idle");
     if (this.superseded) return;
@@ -668,6 +679,7 @@ class QuitTransaction {
         return;
       case "host-busy":
         // The first thing this quit shows: nothing "started meanwhile".
+        this.releaseExitFence();
         await this.prompt({ mode: "stop-if-idle", round: "busy" });
         return;
       case "deadline":
@@ -676,14 +688,17 @@ class QuitTransaction {
       // stop cannot reach it, and asking would only be refused again. It is
       // not stopped, and nothing stops it silently on the way out either.
       case "not-service-run":
+      case "failed":
+        // A generic failure may follow an admitted stop. The fence stays
+        // held and the supervisor must not force another stop.
         await this.writeVerdict("keep");
         this.logStopOutcome("stop-if-idle", outcome);
         await this.commitQuit();
         return;
       case "lock-busy":
       case "update-active":
-      case "failed":
         this.logStopOutcome("stop-if-idle", outcome);
+        this.releaseExitFence();
         await this.prompt({ mode: "stop-if-idle", round: "initial" });
         return;
     }
@@ -710,7 +725,7 @@ class QuitTransaction {
     if (!(await this.isLocalHostRunning())) {
       if (this.superseded) return;
       log.info("[host-quit] quit", { mode, round, reason: "host-not-running" });
-      await this.writeVerdict("keep");
+      this.pendingVerdict = "keep";
       await this.commitQuit();
       return;
     }
@@ -809,10 +824,11 @@ class QuitTransaction {
         this.pendingRemember = decision.remember
           ? { mode: "background", source: answered.source }
           : null;
-        await this.writeVerdict("keep");
+        this.pendingVerdict = "keep";
         await this.commitQuit();
         return;
       case "stop": {
+        if (!(await this.authorizeWork())) return;
         this.pendingRemember = decision.remember
           ? { mode: "linked", source: answered.source }
           : null;
@@ -821,7 +837,7 @@ class QuitTransaction {
         // what it finds. An idle-only stop that does not finish - refused,
         // cut off, or still asking busy-retry when the app dies - leaves the
         // host running, as the user was told it would.
-        await this.writeVerdict(forced ? "stop" : "keep");
+        if (forced) await this.writeVerdict("stop");
         this.beginStopping(!forced);
         const outcome = await this.runStop(forced ? "force" : "if-idle");
         if (
@@ -833,6 +849,7 @@ class QuitTransaction {
           // new list once more; that round's Stop is the force. Its answer
           // replaces this one's "Remember", and its Cancel drops it.
           this.stopCommitted = false;
+          this.releaseExitFence();
           await this.prompt({ mode: context.promptMode, round: "busy-retry" });
           return;
         }
@@ -842,7 +859,7 @@ class QuitTransaction {
         // terminal is kept whatever was chosen: the stop never reached it.
         if (!forced && outcome.kind === "stopped") {
           await this.writeVerdict("stop");
-        } else if (forced && outcome.kind === "not-service-run") {
+        } else if (!forced || outcome.kind === "not-service-run") {
           await this.writeVerdict("keep");
         }
         await this.commitQuit();
@@ -941,6 +958,26 @@ class QuitTransaction {
 
   // ---- endings -------------------------------------------------------------
 
+  private async authorizeWork(): Promise<boolean> {
+    if (this.exitFence !== undefined) return true;
+    const release = await this.editsGate.seal();
+    if (this.ended || this.quitting) {
+      release?.();
+      return false;
+    }
+    if (release === undefined) {
+      this.stayOpen("unsynced-edits");
+      return false;
+    }
+    this.exitFence = release;
+    return true;
+  }
+
+  private releaseExitFence(): void {
+    this.exitFence?.();
+    this.exitFence = undefined;
+  }
+
   private async commitQuit(): Promise<void> {
     if (this.quitting || this.ended) return;
     if (this.relaunchTakeoverPending) {
@@ -949,15 +986,30 @@ class QuitTransaction {
       await this.handOverAfterStop();
       return;
     }
-    this.quitting = true;
+    if (!(await this.authorizeWork())) return;
     this.endStopping();
-    // Permanent from here: nothing may bring the host back while the app
-    // leaves.
-    this.deps.controller.quiesce();
+    if (this.pendingVerdict !== null)
+      await this.writeVerdict(this.pendingVerdict);
     await this.applyRemember();
-    this.releaseHold();
-    this.deps.publishState({ requestId: this.requestId, phase: "quitting" });
-    this.deps.authorizeQuitAfterFlush();
+    if (this.ended || this.quitting) return;
+    const authorized = await this.deps.authorizeQuitAfterFlush(() => {
+      if (this.ended || this.quitting || this.relaunchTakeoverPending)
+        return false;
+      this.quitting = true;
+      this.deps.controller.quiesce();
+      this.releaseHold();
+      this.deps.publishState({
+        requestId: this.requestId,
+        phase: "quitting",
+      });
+      return true;
+    });
+    if (authorized || this.ended) return;
+    if (this.relaunchTakeoverPending) {
+      await this.handOverAfterStop();
+      return;
+    }
+    this.stayOpen("unsynced-edits");
   }
 
   private stayOpen(reason: string): void {
@@ -966,6 +1018,8 @@ class QuitTransaction {
     log.info("[host-quit] quit abandoned", { reason });
     this.endStopping();
     this.releaseHold();
+    this.releaseExitFence();
+    this.editsGate.restorePresentation();
     void this.deps.lifecycle.releaseQuitVerdict().catch(() => undefined);
     if (this.announced) {
       this.deps.publishState({ requestId: this.requestId, phase: "cancelled" });

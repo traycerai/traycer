@@ -42,7 +42,6 @@ import type {
   CommentThreadsSlice,
   EpicProjectedSlices,
   RecordStandIns,
-  TerminalAgentsSlice,
 } from "../types";
 import type { EpicWriteCommandIntent } from "./epic-write-command";
 import type { EpicWriteAdoptionProof } from "./epic-write-adoption-baseline";
@@ -53,7 +52,6 @@ import {
   EMPTY_COMMENT_THREADS_SLICE,
   EMPTY_PROJECTED_SLICES,
   EMPTY_RECORD_STAND_INS,
-  EMPTY_TERMINAL_AGENTS_SLICE,
 } from "../types";
 
 export interface PoolReplacementWriteEvidence {
@@ -153,12 +151,7 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
    */
   readonly chatRecordListAuthoritative: boolean;
   /**
-   * Whether `epic.listTuiAgents` has produced an answer this session - the
-   * terminal twin of {@link EpicRecordsProjection.chatRecordListAuthoritative}.
-   */
-  readonly tuiAgentRecordListAuthoritative: boolean;
-  /**
-   * The record tables' ingest counters, projected.
+   * The record table's ingest counter, projected.
    *
    * A caller captures one of these before issuing a list RPC and compares it
    * after, to tell "my response is still the newest thing that happened" from
@@ -171,7 +164,6 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
    * at every call site would go stale the first time somebody added a path.
    */
   readonly chatIngestSeq: number;
-  readonly tuiAgentIngestSeq: number;
   /**
    * The record tables' INCOMPLETE-APPLY counters, projected alongside the
    * ingest ones and from the same `publish` helper.
@@ -184,10 +176,9 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
    * read a full snapshot. See `RecordTable.snapshotIncompleteSeq`.
    */
   readonly chatSnapshotIncompleteSeq: number;
-  readonly tuiAgentSnapshotIncompleteSeq: number;
   /**
    * The DELTA half of the same rule: a push delta introduced a row this table
-   * cannot fully state (a chat with no home, an agent with no session facet).
+   * cannot fully state (a chat with no home).
    *
    * Projected separately from the snapshot counters because the repair is
    * different - a delta has no dispatch to bind a stamp to, so a move here is
@@ -196,7 +187,6 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
    * `RecordTable.deltaIncompleteSeq`.
    */
   readonly chatDeltaIncompleteSeq: number;
-  readonly tuiAgentDeltaIncompleteSeq: number;
   /** Chats the record plane RETRACTED while this session was open, and why. */
   readonly chatRetractions: Readonly<Record<string, ChatRecordRemovalReason>>;
   /**
@@ -207,12 +197,6 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
   readonly holdsPendingChatCreations: boolean;
   /** The rows the record slices show that are not records - see `RecordStandIns`. */
   readonly recordStandIns: RecordStandIns;
-  /** The host's registry-backed terminal-agent rows (`epic.listTuiAgents`). */
-  readonly tuiAgentRecords: TerminalAgentsSlice;
-  /** The terminal twin of {@link chatRetractions}. */
-  readonly tuiAgentRetractions: Readonly<
-    Record<string, ChatRecordRemovalReason>
-  >;
   /**
    * Comment threads as the RECORDS LANE serves them, grouped by artifact.
    *
@@ -233,6 +217,7 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
    * host's own durability (that is {@link EpicControlProjection.rootDirty}).
    */
   readonly isDirty: boolean;
+  readonly localRootEditRevision: number;
   readonly dirtyWatermarkStateVectorBase64: string | null;
   readonly latestHostStateVectorBase64: string | null;
   readonly unsyncedQueueSize: number;
@@ -245,25 +230,17 @@ export const EMPTY_RECORDS_PROJECTION: EpicRecordsProjection = Object.freeze({
   ...EMPTY_PROJECTED_SLICES,
   chatRecords: EMPTY_CHATS_SLICE,
   chatRecordListAuthoritative: false,
-  tuiAgentRecordListAuthoritative: false,
   chatIngestSeq: 0,
-  tuiAgentIngestSeq: 0,
   chatSnapshotIncompleteSeq: 0,
   chatDeltaIncompleteSeq: 0,
-  tuiAgentDeltaIncompleteSeq: 0,
-  tuiAgentSnapshotIncompleteSeq: 0,
   chatRetractions: EMPTY_CHAT_RETRACTIONS,
   holdsPendingChatCreations: false,
   recordStandIns: EMPTY_RECORD_STAND_INS,
-  tuiAgentRecords: EMPTY_TERMINAL_AGENTS_SLICE,
-  // The same shared "nothing retracted" identity as the chats': one frozen
-  // empty object serves both, so neither table's quiet state ever hands
-  // subscribers a fresh reference.
-  tuiAgentRetractions: EMPTY_CHAT_RETRACTIONS,
   commentThreads: EMPTY_COMMENT_THREADS_SLICE,
   snapshotMeta: null,
   snapshotLoaded: false,
   isDirty: false,
+  localRootEditRevision: 0,
   dirtyWatermarkStateVectorBase64: null,
   latestHostStateVectorBase64: null,
   unsyncedQueueSize: 0,

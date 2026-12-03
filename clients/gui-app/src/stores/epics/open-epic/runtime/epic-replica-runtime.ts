@@ -40,13 +40,9 @@ import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runt
  */
 import * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
-import type { ChatRecordSummaryV11 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
-import type { TuiAgentRecordSummaryV13 } from "@traycer/protocol/host/epic/tui-agent-records";
-import type {
-  ChatRecordDelta,
-  TuiAgentRecordDelta,
-} from "@traycer-clients/shared/host-transport/chat-records-stream-client";
+import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type {
   AdapterDetachReason,
   CommandIdFactory,
@@ -74,9 +70,7 @@ import type {
   ChatsSlice,
   EpicArtifactRoomAvailability,
   RecordStandIns,
-  TerminalAgentsSlice,
 } from "../types";
-import type { ProvisionalRecordPlane } from "./provisional-record-rows";
 import type {
   PendingChatCreation,
   PendingChatCreationCloudRow,
@@ -190,10 +184,9 @@ export interface EpicReplicaRuntimeOptions {
    */
   readonly getCurrentUserId: () => string | null;
   /**
-   * Whether the epic doc is still a record SOURCE, per population - read live,
-   * because it is settled by what this host negotiated for
-   * `epic.listChatRecords` / `epic.listTuiAgents` and that arrives on its own
-   * schedule. Supplied by the composition root: the negotiated-manifest
+   * Whether the epic doc is still a chat record SOURCE - read live, because
+   * it is settled by what this host negotiated for `epic.listChatRecords` and
+   * that arrives on its own schedule. Supplied by the composition root: the negotiated-manifest
    * registry is ambient main-thread state and must not be reached from inside
    * `runtime/`. See `EpicDocRecordArms`.
    */
@@ -348,7 +341,7 @@ export interface EpicReplicaRuntime {
 
   // ── Record channels ─────────────────────────────────────────────────────
   applyChatRecords(
-    records: readonly ChatRecordSummaryV11[],
+    records: readonly ChatRecordSummaryV17[],
     issuedAtSeq: number | null,
   ): void;
   /**
@@ -360,19 +353,8 @@ export interface EpicReplicaRuntime {
   markChatRecordListAuthoritative(): void;
   /** Withdraw the record list's authority for a new viewer. */
   markChatRecordListNotAuthoritative(): void;
-  markTuiAgentRecordListAuthoritative(): void;
-  /** Withdraw the terminal-agent list's authority for a new viewer. */
-  markTuiAgentRecordListNotAuthoritative(): void;
   applyChatRecordDelta(delta: ChatRecordDelta): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
-  applyTuiAgentRecords(
-    records: readonly TuiAgentRecordSummaryV13[],
-    issuedAtSeq: number | null,
-  ): void;
-  /** The terminal twin of {@link EpicReplicaRuntime.applyChatRecordTouches}. */
-  applyTuiAgentRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
-  peekTuiAgentIngestSeq(): number;
-  applyTuiAgentRecordDelta(delta: TuiAgentRecordDelta): void;
   republishRecordsForCurrentUser(): void;
   /**
    * Re-run the projection because the VIEWER changed, not because the doc did.
@@ -392,12 +374,8 @@ export interface EpicReplicaRuntime {
   beginPendingChatCreation(pending: PendingChatCreation): void;
   carryPendingChatCreations(creations: readonly RetainedChatCreation[]): void;
   readPendingChatCreations(): readonly RetainedChatCreation[];
-  carryProvisionalRecords(
-    chats: ChatsSlice,
-    tuiAgents: TerminalAgentsSlice,
-    standIns: RecordStandIns,
-  ): void;
-  retireProvisionalRecords(plane: ProvisionalRecordPlane): void;
+  carryProvisionalRecords(chats: ChatsSlice, standIns: RecordStandIns): void;
+  retireProvisionalRecords(): void;
   clearPendingChatCreation(chatId: string): void;
   expirePendingChatCreationForCloudRow(row: PendingChatCreationCloudRow): void;
 
@@ -1318,7 +1296,6 @@ export function createEpicReplicaRuntime(
       return {
         artifacts: projection.artifacts.allIds.length,
         chats: projection.chats.allIds.length,
-        tuiAgents: projection.tuiAgents.allIds.length,
         deletedArtifacts: projection.deletedArtifacts.allIds.length,
         roleClaims: Object.keys(projection.agentRoles.byAgentId).length,
         treeNodes: Object.keys(projection.tree.nodeById).length,
@@ -2328,27 +2305,11 @@ export function createEpicReplicaRuntime(
     markChatRecordListAuthoritative: () => {
       records.markChatRecordListAuthoritative();
     },
-    markTuiAgentRecordListNotAuthoritative: () => {
-      records.markTuiAgentRecordListNotAuthoritative();
-    },
-    markTuiAgentRecordListAuthoritative: () => {
-      records.markTuiAgentRecordListAuthoritative();
-    },
     applyConfirmedChatMutation: (mutation) => {
       records.applyConfirmedChatMutation(mutation);
     },
     applyChatRecordDelta: (delta) => {
       records.applyChatRecordDelta(delta);
-    },
-    applyTuiAgentRecords: (recordRows, issuedAtSeq) => {
-      records.applyTuiAgentRecords(recordRows, issuedAtSeq);
-    },
-    applyTuiAgentRecordTouches: (patches) => {
-      records.applyTuiAgentRecordTouches(patches);
-    },
-    peekTuiAgentIngestSeq: () => records.peekTuiAgentIngestSeq(),
-    applyTuiAgentRecordDelta: (delta) => {
-      records.applyTuiAgentRecordDelta(delta);
     },
     reprojectForViewerChange: () => {
       records.project();
@@ -2366,11 +2327,11 @@ export function createEpicReplicaRuntime(
       records.carryPendingChatCreations(creations);
     },
     readPendingChatCreations: () => records.readPendingChatCreations(),
-    carryProvisionalRecords: (chats, tuiAgents, standIns) => {
-      records.carryProvisionalRecords(chats, tuiAgents, standIns);
+    carryProvisionalRecords: (chats, standIns) => {
+      records.carryProvisionalRecords(chats, standIns);
     },
-    retireProvisionalRecords: (plane) => {
-      records.retireProvisionalRecords(plane);
+    retireProvisionalRecords: () => {
+      records.retireProvisionalRecords();
     },
     clearPendingChatCreation: (chatId) => {
       records.clearPendingChatCreation(chatId);

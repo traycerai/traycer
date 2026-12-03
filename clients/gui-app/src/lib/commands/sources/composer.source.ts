@@ -8,17 +8,14 @@
  *     "Select PC") - selecting pushes a cmdk page with the
  *     provider / model / device list. Item dispatch writes to the
  *     registered composer's setter.
- *   - Immediate rows ("New agent", "New Terminal-interface
- *     agent") - visible only when `activeTabId !== null`. They open the
- *     shared New Conversation modal seeded for the command's composer mode;
- *     the modal composes the first prompt and creates the result on submit,
+ *   - Immediate row ("New agent") - visible only when `activeTabId !== null`.
+ *     It opens the shared New Conversation modal; the modal composes the first prompt and creates the result on submit,
  *     which lands wherever the conversation tile-placement setting says.
  *
  * The "Select PC" row is landing-only (host is locked on existing
  * chats - final, not a v2 candidate).
  */
 import {
-  type ComposerMode,
   type HarnessOption,
   type ModelOption,
 } from "@/components/home/data/landing-options";
@@ -66,7 +63,6 @@ import { openDrafts } from "@/lib/keybindings/dispatch";
 import type { ChordString } from "@/lib/keybindings/chord";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
-import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useMemo, useSyncExternalStore } from "react";
 
@@ -132,7 +128,6 @@ function useComposerItems(ctx: CommandContext): ReadonlyArray<CommandItem> {
       const epicId = ctx.activeEpicId;
       const tabId = ctx.activeTabId;
       items.push(buildNewChatReplaceItem({ epicId, tabId }));
-      items.push(buildNewTerminalAgentItem({ epicId, tabId }));
     }
     return items;
   }, [
@@ -238,10 +233,8 @@ function buildSwitchModelItem(): CommandItem {
 function openNewConversationModal(
   epicId: string,
   tabId: string,
-  mode: ComposerMode,
   placement: ExplicitTilePlacement | null,
 ): void {
-  useNewConversationModalStore.getState().setComposerMode(epicId, mode);
   // `hostId: null` names no host, the same as the Epic sidebar's own `+`: the
   // modal resolves this Epic's placement memory (its last created chat's
   // host, else the host the Epic is served from) and keeps the picker live.
@@ -262,34 +255,14 @@ function buildNewChatReplaceItem(args: {
     id: "composer:new-chat:replace",
     label: "New agent",
     description:
-      "Compose a new Chat-interface agent; it lands where the conversation tile-placement setting says.",
+      "Compose a new agent; it lands where the conversation tile-placement setting says.",
     keywords: ["new", "chat", "agent", "replace"],
     group: "suggested",
     scope: "actions",
     shortcut: null,
     actionId: null,
     subpage: null,
-    run: () => openNewConversationModal(epicId, tabId, "chat", null),
-  };
-}
-
-function buildNewTerminalAgentItem(args: {
-  readonly epicId: string;
-  readonly tabId: string;
-}): CommandItem {
-  const { epicId, tabId } = args;
-  return {
-    id: "composer:new-terminal-agent",
-    label: "New Terminal-interface agent",
-    description:
-      "Compose a new Terminal-interface agent; it lands where the conversation tile-placement setting says.",
-    keywords: ["new", "terminal", "agent", "tui"],
-    group: "suggested",
-    scope: "actions",
-    shortcut: null,
-    actionId: null,
-    subpage: null,
-    run: () => openNewConversationModal(epicId, tabId, "terminal", null),
+    run: () => openNewConversationModal(epicId, tabId, null),
   };
 }
 

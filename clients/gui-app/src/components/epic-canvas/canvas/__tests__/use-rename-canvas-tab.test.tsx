@@ -4,7 +4,7 @@
  * as the mobile switcher does, so a resize never changes what feedback a
  * rename gets. See the module doc on `use-rename-canvas-tab.ts`.
  *
- * Mocks ONLY the network layer (the three rename mutation hooks);
+ * Mocks ONLY the network layer (the chat and artifact rename mutation hooks);
  * `useOpenEpicHandle` is backed by a REAL `createOpenEpicStore` session and
  * `useEpicCanvasStore` is the real Zustand canvas store.
  *
@@ -32,8 +32,6 @@ import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { readWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { useInlineRename } from "@/hooks/ui/use-inline-rename";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -45,8 +43,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { TuiAgentRecordSummaryV13 } from "@traycer/protocol/host/epic/tui-agent-records";
-import type { ChatRecordSummaryV11 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type {
   EpicArtifactRef,
   EpicTerminalRef,
@@ -56,11 +53,6 @@ const mocks = vi.hoisted(() => ({
   handle: { current: null as OpenedStoreForTest | null },
   chatCalls: [] as {
     readonly chatId: string;
-    readonly title: string;
-    readonly hostId: string | null;
-  }[],
-  tuiCalls: [] as {
-    readonly tuiAgentId: string;
     readonly title: string;
     readonly hostId: string | null;
   }[],
@@ -126,24 +118,6 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   }),
 }));
 
-vi.mock("@/hooks/epic/use-epic-tui-agent-mutations", () => ({
-  useEpicRenameTuiAgent: () => ({
-    mutateAsync: makeMutateAsync(
-      (variables: {
-        readonly tuiAgentId: string;
-        readonly title: string;
-        readonly hostId: string | null;
-      }) => {
-        mocks.tuiCalls.push({
-          tuiAgentId: variables.tuiAgentId,
-          title: variables.title,
-          hostId: variables.hostId,
-        });
-      },
-    ),
-  }),
-}));
-
 import { useRenameCanvasTab } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 
 const EPIC_ID = "epic-1";
@@ -188,7 +162,7 @@ function makeMeta(): SnapshotMetaEpic {
  * of the `mutateAsync` control the retired `use-epic-node-mutations` mock
  * used to hand tests. `epic.renameArtifact` is the one handler these suites
  * drive - `pendingSettles` and `artifactCalls` are the SAME hoisted queues
- * the chat/tui-agent mocks still push into, so a test that mixes tile types
+ * the chat mock still pushes into, so a test that mixes tile types
  * sees one call-order queue regardless of which path produced each entry.
  */
 function buildCommandRequester(): HostRequester<HostRpcRegistry> {
@@ -280,46 +254,10 @@ function newSession(): OpenedStoreForTest {
   return handle;
 }
 
-/** A REGISTRY row (docResident: false) - the shape that routes to the RPC. */
-function agentRecord(
-  tuiAgentId: string,
-): Extract<TuiAgentRecordSummaryV13, { origin: "registry" }> {
-  return {
-    tuiAgentId,
-    ownerUserId: "user-1",
-    hostId: HOST_ID,
-    harnessId: "claude",
-    harnessSessionId: null,
-    parentId: null,
-    title: "An agent",
-    isTitleEditedByUser: false,
-    createdAt: 1,
-    updatedAt: 2,
-    archived: false,
-    archivedAt: null,
-    workspaceFolders: [],
-    workspaceMode: null,
-    model: null,
-    reasoningEffort: null,
-    agentMode: "regular",
-    profileId: null,
-    terminalAgentArgs: null,
-    terminalShellCommand: null,
-    terminalShellArgs: null,
-    revision: 1,
-    docResident: false,
-    origin: "registry",
-    // `@1.3`'s session facet. `null` is what a host that cannot say answers,
-    // and nothing in this file is about the facet.
-    sessionState: null,
-    lastExit: null,
-  };
-}
-
 /** A REGISTRY chat row, bound to `HOST_ID` unless overridden. */
 function chatRecord(
-  overrides: Partial<ChatRecordSummaryV11>,
-): ChatRecordSummaryV11 {
+  overrides: Partial<ChatRecordSummaryV17>,
+): ChatRecordSummaryV17 {
   return {
     chatId: "chat-1",
     ownerUserId: "user-a",
@@ -336,32 +274,10 @@ function chatRecord(
     visibility: "private",
     origin: "own",
     docResident: false,
+    evicted: false,
+    pendingMove: false,
     ...overrides,
   };
-}
-
-/** A DOC-RESIDENT agent: a `tuiAgents` Y.Map entry, no registry row. */
-function createTerminalAgentInDocForTests(doc: Y.Doc): string {
-  const id = "doc-agent-1";
-  const agent = new Y.Map<unknown>();
-  agent.set("id", id);
-  agent.set("harnessId", "codex");
-  agent.set("title", "Doc agent");
-  agent.set("parentId", null);
-  agent.set("createdAt", 1);
-  agent.set("updatedAt", 1);
-  agent.set("hostId", HOST_ID);
-  agent.set("workspaceFolders", ["/repo"]);
-  agent.set("model", null);
-  agent.set("reasoningEffort", null);
-  agent.set("agentMode", "regular");
-  agent.set("harnessSessionId", null);
-  agent.set("terminalShellCommand", null);
-  agent.set("terminalShellArgs", null);
-  const tuiAgents = new Y.Map<unknown>();
-  tuiAgents.set(id, agent);
-  doc.getMap("epic").set("tuiAgents", tuiAgents);
-  return id;
 }
 
 function artifactTile(id: string): EpicArtifactRef {
@@ -384,16 +300,6 @@ function chatTile(id: string): EpicArtifactRef {
   };
 }
 
-function terminalAgentTile(id: string): EpicArtifactRef {
-  return {
-    id,
-    instanceId: "inst-3",
-    type: "terminal-agent",
-    name: "Agent",
-    hostId: HOST_ID,
-  };
-}
-
 function terminalTile(id: string): EpicTerminalRef {
   return {
     id,
@@ -409,18 +315,12 @@ function terminalTile(id: string): EpicTerminalRef {
 describe("useRenameCanvasTab", () => {
   afterEach(() => {
     mocks.chatCalls = [];
-    mocks.tuiCalls = [];
     mocks.artifactCalls = [];
     mocks.pendingSettles = [];
     mocks.settleAs = "success";
     mocks.handle.current?.dispose();
     mocks.handle.current = null;
-    useSelectionAuthorityStore.getState().reset();
   });
-
-  function makePoolServe(): void {
-    mountTestSelectionAuthority({ hosts: [] });
-  }
 
   it("stamps a trimmed optimistic rename before the RPC fires, and marks it landed (not deleted) once the RPC settles OK", async () => {
     const handle = newSession();
@@ -745,128 +645,6 @@ describe("useRenameCanvasTab", () => {
     unmount();
   });
 
-  it("routes a REGISTRY-backed terminal-agent tab rename through beginRenameMutation and the tui-agent mutation", async () => {
-    const handle = newSession();
-    mocks.handle.current = handle;
-    // A registry row (docResident: false) is what routes to the RPC; an
-    // agent absent from the union - or doc-resident - takes the doc-write
-    // branch instead, which the next test pins.
-    handle.store
-      .getState()
-      .applyTuiAgentRecords([agentRecord("agent-1")], null);
-    const { result, unmount } = renderHook(() =>
-      useRenameCanvasTab(EPIC_ID, VIEW_TAB_ID),
-    );
-
-    // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
-    // bridge. Asserting straight after the call reads state still in
-    // flight.
-    await act(async () => {
-      // NOT awaited: the hook's callback is DECLARED void-returning, so
-      // awaiting it is awaiting a non-promise. The work it starts is
-      // driven by the pipe below instead.
-      result.current(terminalAgentTile("agent-1"), "New agent name");
-      await handle.flush();
-    });
-    // The write command travels store -> worker queue ->
-    // `main/write-command` -> the dispatcher, so the RPC lands a few
-    // hops after the commit resolves.
-    await act(async () => {
-      await handle.flush();
-    });
-
-    expect(mocks.tuiCalls).toEqual([
-      { tuiAgentId: "agent-1", title: "New agent name", hostId: HOST_ID },
-    ]);
-    unmount();
-  });
-
-  it("routes a DOC-RESIDENT terminal agent through the doc write, never epic.renameTuiAgent", async () => {
-    // An agent whose title still lives in the epic Y.Doc (bound to an
-    // un-upgraded peer host) has no registry row on the serving host -
-    // `epic.renameTuiAgent` would refuse it (E_AGENT_NOT_LOCAL) and the
-    // overlay would only ever roll back. The hook routes it to the direct
-    // doc write instead, exactly as the reparent commit does.
-    const handle = newSession();
-    mocks.handle.current = handle;
-    const agentId = createTerminalAgentInDocForTests(handle.doc);
-    const { result, unmount } = renderHook(() =>
-      useRenameCanvasTab(EPIC_ID, VIEW_TAB_ID),
-    );
-
-    // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
-    // bridge. Asserting straight after the call reads state still in
-    // flight.
-    await act(async () => {
-      // NOT awaited: the hook's callback is DECLARED void-returning, so
-      // awaiting it is awaiting a non-promise. The work it starts is
-      // driven by the pipe below instead.
-      result.current(terminalAgentTile(agentId), "Doc agent name");
-      await handle.flush();
-    });
-    // The write command travels store -> worker queue ->
-    // `main/write-command` -> the dispatcher, so the RPC lands a few
-    // hops after the commit resolves.
-    await act(async () => {
-      await handle.flush();
-    });
-
-    expect(mocks.tuiCalls).toEqual([]);
-    expect(handle.store.getState().tuiAgents.byId[agentId].title).toBe(
-      "Doc agent name",
-    );
-    unmount();
-  });
-
-  it("keeps direct doc rename enabled for a doc-resident editor when its owner is unavailable", async () => {
-    makePoolServe();
-    const handle = newSession();
-    mocks.handle.current = handle;
-    const agentId = createTerminalAgentInDocForTests(handle.doc);
-    const { result, unmount } = renderHook(() =>
-      useRenameCanvasTab(EPIC_ID, VIEW_TAB_ID),
-    );
-
-    await act(async () => {
-      result.current(terminalAgentTile(agentId), "Edited while offline");
-      await handle.flush();
-      await handle.flush();
-    });
-
-    expect(mocks.tuiCalls).toEqual([]);
-    expect(handle.store.getState().tuiAgents.byId[agentId].title).toBe(
-      "Edited while offline",
-    );
-    unmount();
-  });
-
-  it("does not send a registry rename when its owner is unavailable", async () => {
-    makePoolServe();
-    const handle = newSession();
-    mocks.handle.current = handle;
-    handle.store
-      .getState()
-      .applyTuiAgentRecords([agentRecord("agent-offline")], null);
-    const { result, unmount } = renderHook(() =>
-      useRenameCanvasTab(EPIC_ID, VIEW_TAB_ID),
-    );
-
-    act(() => {
-      result.current(terminalAgentTile("agent-offline"), "Ignored rename");
-    });
-    await act(async () => {
-      await handle.flush();
-    });
-
-    expect(mocks.tuiCalls).toEqual([]);
-    expect(handle.store.getState().tuiAgents.byId["agent-offline"]?.title).toBe(
-      "An agent",
-    );
-    unmount();
-  });
-
   it("a raw terminal tab is a no-op: no overlay stamp, no RPC", async () => {
     const handle = newSession();
     mocks.handle.current = handle;
@@ -894,7 +672,6 @@ describe("useRenameCanvasTab", () => {
 
     expect(mocks.artifactCalls).toEqual([]);
     expect(mocks.chatCalls).toEqual([]);
-    expect(mocks.tuiCalls).toEqual([]);
     unmount();
   });
 

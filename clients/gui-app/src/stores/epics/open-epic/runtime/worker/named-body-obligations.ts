@@ -20,6 +20,10 @@ import type {
   MainThreadBodyDocs,
 } from "./artifact-body-lease-bridge";
 import { bodyOwesWork, type BodyWorkHolders } from "../body-work-custody";
+import {
+  canApplyBodyEdit,
+  deferUntilUnsyncedExitFenceReleased,
+} from "@/lib/windows/unsynced-exit-fence";
 import type { MainThreadBodyDocStore } from "./main-thread-body-docs";
 import {
   captureRendererBodyCut,
@@ -1025,28 +1029,38 @@ export function createNamedBodyObligations(options: Options) {
     const expected = binding;
     rememberEdit(room, edit, basis);
     options.onDirtyChange();
-    if (!workerAlive || !roomIsCurrent(room, expected)) return true;
-    void options
-      .send({ key, binding: expected, target, edit, completion: undefined })
-      .then(
-        (receipt) => {
-          if (!roomIsCurrent(room, expected)) return;
-          const retained = room.edits.get(edit.sequence);
-          if (retained !== undefined) {
-            retained.inFlight = false;
-            confirmEdits(room, [edit.sequence], receipt, target.attachment);
-            options.onDirtyChange();
-          }
-          wakeCapture(room);
-        },
-        (error: unknown) => {
-          if (!roomIsCurrent(room, expected)) return;
-          const retained = room.edits.get(edit.sequence);
-          if (retained !== undefined) retained.inFlight = false;
-          options.reportEditFailure(room.key, error);
-          wakeCapture(room);
-        },
-      );
+    const send = (): void => {
+      if (!workerAlive || !roomIsCurrent(room, expected)) return;
+      void options
+        .send({ key, binding: expected, target, edit, completion: undefined })
+        .then(
+          (receipt) => {
+            if (!roomIsCurrent(room, expected)) return;
+            const retained = room.edits.get(edit.sequence);
+            if (retained !== undefined) {
+              retained.inFlight = false;
+              confirmEdits(room, [edit.sequence], receipt, target.attachment);
+              options.onDirtyChange();
+            }
+            wakeCapture(room);
+          },
+          (error: unknown) => {
+            if (!roomIsCurrent(room, expected)) return;
+            const retained = room.edits.get(edit.sequence);
+            if (retained !== undefined) retained.inFlight = false;
+            options.reportEditFailure(room.key, error);
+            wakeCapture(room);
+          },
+        );
+    };
+    // An exit seal holds only the send. The edit is owed from now, so it shows
+    // as unsynced and a replacement or a takeover meanwhile still carries it.
+    const held =
+      !canApplyBodyEdit() &&
+      deferUntilUnsyncedExitFenceReleased(() => {
+        if (room.edits.has(edit.sequence)) send();
+      });
+    if (!held) send();
     return true;
   }
 

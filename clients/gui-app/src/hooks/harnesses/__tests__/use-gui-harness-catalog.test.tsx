@@ -2719,7 +2719,6 @@ describe("agent.gui.listCommands is keyed by the selected profile (real hook -> 
         serviceTier: "",
       },
       onSettingsChange: null,
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       hostId: null,

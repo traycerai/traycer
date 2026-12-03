@@ -74,8 +74,8 @@ const DECIDABLE_IDEMPOTENCY_CODES: ReadonlySet<RpcErrorCode> = new Set([
  * Whether a failed keyed `epic.create` is worth asking the host about.
  *
  * THREE conditions qualify, and all three are "the host may already have done
- * this": the ambiguous post-send drop (the frame went out, the reply did not
- * come back), the two typed idempotency codes above, and the `keyReuseConflict`,
+ * this": the ambiguous post-send failure (the frame went out, no reply was
+ * read), the two typed idempotency codes above, and the `keyReuseConflict`,
  * which is the host saying it has seen this key before. Everything else - a
  * pre-send refusal carrying the host's no-dispatch guarantee, a caller abort, a
  * version-floor refusal, an ordinary typed host error - already knows its own

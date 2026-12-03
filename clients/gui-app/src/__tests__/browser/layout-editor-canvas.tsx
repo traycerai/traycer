@@ -1416,6 +1416,7 @@ function openEpicSurfaceSession() {
         hostId: "test-local-host",
         isTitleEditedByUser: false,
         docResident: false,
+        pendingMove: false,
         archivedAt: null,
         settings: null,
       };
