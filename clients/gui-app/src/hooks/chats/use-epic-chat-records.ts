@@ -562,15 +562,24 @@ export function useEpicSyncChatRecords(epicId: string): void {
     if (store === null || !recordListAuthoritative) return;
     // An answer dispatched before the chat references were emptied for a
     // viewer describes a row set this store no longer holds, even when the
-    // viewer is the same one again (a cached answer, or one delivered late):
-    // it applies nothing and authorizes nothing, and this viewer's snapshot is
-    // asked for now rather than at the next poll.
+    // viewer is the same one again (a cached answer, or one delivered late).
+    // Compared with the store's generation as it is now, not as rendered: the
+    // refs can be emptied between this render and this effect. Such an answer
+    // applies nothing. A current unsupported verdict still settles the
+    // doc-only fallback, since the old data only rides along with that error;
+    // otherwise this viewer's snapshot is asked for now rather than at the
+    // next poll. `refsViewerGeneration` is a dependency so a change re-runs
+    // this.
     if (
       answer !== null &&
       answer.refsViewerGenerationAtDispatch !== null &&
-      answer.refsViewerGenerationAtDispatch !== refsViewerGeneration
+      answer.refsViewerGenerationAtDispatch !== readRefsViewerGeneration()
     ) {
-      void refetchOnEdge.current?.();
+      if (recordListUnsupported) {
+        store.getState().markChatRecordListAuthoritative();
+      } else {
+        void refetchOnEdge.current?.();
+      }
       return;
     }
     if (answer !== null) {
@@ -656,6 +665,7 @@ export function useEpicSyncChatRecords(epicId: string): void {
     answer,
     readSnapshotFacts,
     recordListAuthoritative,
+    readRefsViewerGeneration,
     recordListUnsupported,
     refsViewerGeneration,
     stamp,
