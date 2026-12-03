@@ -587,6 +587,11 @@ export interface RestartOptions {
   /** Its copy after the restart: a new document guid, seeded on the stream. */
   readonly seed: Y.Doc;
   readonly seedPosition: number | undefined;
+  /**
+   * A copy whose snapshot the first copy carries as its receipt, under the
+   * old document's guid; null for none.
+   */
+  readonly receipt: Y.Doc | null;
 }
 
 /** One server the window will meet, in order. A host may come more than once. */
@@ -775,7 +780,7 @@ export async function openProofScenario(
     guid: string;
     doc: Y.Doc;
     seedPosition: number | undefined;
-    readonly seedCoverage: ArtifactSeedCoverage | undefined;
+    seedCoverage: ArtifactSeedCoverage | undefined;
     seeded: boolean;
     taken: number;
   }
@@ -1054,6 +1059,10 @@ export async function openProofScenario(
       doc.clientID = 6502 + record.sessionIndex * 10;
       onTestFinished(() => doc.destroy());
       Y.applyUpdate(doc, Y.encodeStateAsUpdate(restart.seed));
+      record.seedCoverage =
+        restart.receipt === null
+          ? undefined
+          : snapshotCoverage(record.guid, restart.receipt);
       record.doc = doc;
       record.guid = `${record.epoch}-restarted-guid`;
       record.seedPosition = restart.seedPosition;
