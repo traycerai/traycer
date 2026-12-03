@@ -1,5 +1,13 @@
 import "./chat-tile-queue-edit-stubs";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import {
   act,
   fireEvent,
@@ -593,18 +601,22 @@ describe("chat-tile composer folders while a queued message is edited", () => {
   it("keeps the inline edit of a sent message looking up slash commands in the chat's next-send folders", async () => {
     // A sent message can be edited only while no turn runs.
     hostState.turnRunning = false;
+    // Editing a sent message is the Detailed view's: the bubble view's More
+    // menu only copies.
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    onTestFinished(() => setCourierDetailedView(CHAT_ARTIFACT.id, false));
     await renderEditingLocalMessage();
     const lookupsBeforeInlineEdit = tileSlashLookups.length;
 
-    // A bot's conversation edits the person's message from its More menu.
     // Radix's DropdownMenuTrigger opens on pointerdown, not the click event.
     const row = document.querySelector<HTMLElement>(
       '[data-message-id="message-1"]',
     );
     if (row === null) throw new Error("Expected the row of message-1");
-    fireEvent.pointerDown(within(row).getByRole("button", { name: "More" }), {
-      button: 0,
-    });
+    fireEvent.pointerDown(
+      within(row).getByRole("button", { name: "Message actions" }),
+      { button: 0 },
+    );
     fireEvent.keyDown(screen.getByRole("menuitem", { name: "Edit" }), {
       key: "Enter",
     });
