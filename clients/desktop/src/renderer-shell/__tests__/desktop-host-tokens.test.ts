@@ -901,7 +901,7 @@ describe("desktop host-token source ordering of two tokens for one pair", () => 
     expect(announced).toEqual([]);
   });
 
-  it("keeps the token that ends later of two issued in the same second, whichever change event arrives last", () => {
+  it("keeps the token held of two issued in the same second that differ only in when they end, as main and a released host do", () => {
     const sameSecond = (label: string, exp: number): HostToken => ({
       token: unsignedJwt({ iat: 1_000, exp, jti: label }),
       expiresAtMs: 10_000_000_000,
@@ -923,7 +923,38 @@ describe("desktop host-token source ordering of two tokens for one pair", () => 
           replaced: null,
         });
 
-      expect(tokens.current(USER_ID, HOST_ID)).toEqual(long);
+      expect(tokens.current(USER_ID, HOST_ID)).toEqual(first);
+    }
+  });
+
+  it("keeps a rotation's renewal over a token issued a second later that ends earlier, bought with the sign-in before it, though its event names the renewal as replaced, as main does", () => {
+    const renewal: HostToken = {
+      token: unsignedJwt({ iat: 1_000, exp: 4_600, jti: "renewal" }),
+      expiresAtMs: 10_000_000_000,
+    };
+    const outgoing: HostToken = {
+      token: unsignedJwt({ iat: 1_001, exp: 1_600, jti: "outgoing" }),
+      expiresAtMs: 10_000_000_000,
+    };
+    for (const replaced of [null, renewal.token]) {
+      const { bridge, emit } = bridgeFixture();
+      const tokens = createDesktopHostTokenSource(bridge);
+      emit({
+        userId: USER_ID,
+        hostId: HOST_ID,
+        token: renewal,
+        era: 0,
+        replaced: null,
+      });
+      emit({
+        userId: USER_ID,
+        hostId: HOST_ID,
+        token: outgoing,
+        era: 0,
+        replaced,
+      });
+
+      expect(tokens.current(USER_ID, HOST_ID)).toEqual(renewal);
     }
   });
 

@@ -27,16 +27,17 @@ export function readAccessTokenExpiryMs(token: string): number | null {
 /** The claims a host orders two host-only tokens of one person by. */
 export interface HostTokenOrderClaims {
   readonly tokenVersion: number | null;
+  readonly sharingGeneration: number | null;
   readonly issuedAtSeconds: number;
   readonly accessRevision: number | null;
-  readonly expiresAtSeconds: number | null;
 }
 
 /**
  * `token`'s {@link HostTokenOrderClaims}, read without verifying them:
- * `tokenVersion`, `iat`, `team.accessRevision` (`null` without a `team`) and
- * `exp`. `null` when `token` is not a decodable JWT with a finite numeric
- * `iat`; any other claim missing or not a finite number reads as `null`.
+ * `tokenVersion`, `sharingGeneration`, `iat` and `team.accessRevision`
+ * (`null` without a `team`). `null` when `token` is not a decodable JWT with a
+ * finite numeric `iat`; any other claim missing or not a finite number reads
+ * as `null`.
  */
 export function readHostTokenOrderClaims(
   token: string,
@@ -56,9 +57,9 @@ export function readHostTokenOrderClaims(
       : null;
   return {
     tokenVersion: readNumericClaim(payload, "tokenVersion"),
+    sharingGeneration: readNumericClaim(payload, "sharingGeneration"),
     issuedAtSeconds,
     accessRevision: readNumericClaim(team, "accessRevision"),
-    expiresAtSeconds: readNumericClaim(payload, "exp"),
   };
 }
 
