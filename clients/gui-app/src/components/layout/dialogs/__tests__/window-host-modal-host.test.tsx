@@ -1022,7 +1022,8 @@ describe("<WindowHostModalHost />", () => {
 
   it.each([
     {
-      title: "shows the update card after a remote epoch refusal without a pool",
+      title:
+        "shows the update card after a remote epoch refusal without a pool",
       poolConfigured: false,
     },
     {
@@ -1030,189 +1031,186 @@ describe("<WindowHostModalHost />", () => {
         "keeps the update card closed after a remote epoch refusal while the pool serves",
       poolConfigured: true,
     },
-  ])(
-    "$title",
-    async ({ poolConfigured }) => {
-      const hostId = "epoch-3-host";
-      clientIdentityHarness.compatibilityEpoch = 2;
-      clientIdentityHarness.appVersion = "1.5.4";
-      const relay = new FakeRelayHost();
-      relay.stallOpens = true;
-      relay.admitOpen = (open) =>
-        admitTaggedRemoteOpen(CURRENT_PACKAGED_HOST_ADMISSION_FIXTURE, open);
-      remoteSocketFactoryHarness.delegate = relay.factory;
-      installTaggedOpenFetch(hostId);
+  ])("$title", async ({ poolConfigured }) => {
+    const hostId = "epoch-3-host";
+    clientIdentityHarness.compatibilityEpoch = 2;
+    clientIdentityHarness.appVersion = "1.5.4";
+    const relay = new FakeRelayHost();
+    relay.stallOpens = true;
+    relay.admitOpen = (open) =>
+      admitTaggedRemoteOpen(CURRENT_PACKAGED_HOST_ADMISSION_FIXTURE, open);
+    remoteSocketFactoryHarness.delegate = relay.factory;
+    installTaggedOpenFetch(hostId);
 
-      const publicKey = btoa(String.fromCharCode(...relay.hostStaticPublicKey));
-      const entry: RemoteHostDirectoryEntry = {
-        ...remoteHostEntry("9.9.9", "current"),
-        hostId,
-        publicKey,
-        websocketUrl: "wss://relay.test/attach",
-        owner: { kind: "user", id: "user-1" },
-      };
-      const runnerHost = poolConfigured
-        ? new PoolConfiguredAdmissionRunnerHost()
-        : new MockRunnerHost({
-            signInUrl: "https://auth.traycer.invalid/sign-in",
-            authnBaseUrl: "http://localhost:5005",
-            localHost: null,
-            hosts: [],
-            workspaceFolderPickerPaths: undefined,
-            hasLocalHost: false,
-            traycerCli: undefined,
-          });
-      await runnerHost.tokenStore.signIn(
-        { token: "user-token", refreshToken: "user-token-refresh" },
-        { id: "user-1", email: "test@example.com", name: "Test User" },
+    const publicKey = btoa(String.fromCharCode(...relay.hostStaticPublicKey));
+    const entry: RemoteHostDirectoryEntry = {
+      ...remoteHostEntry("9.9.9", "current"),
+      hostId,
+      publicKey,
+      websocketUrl: "wss://relay.test/attach",
+      owner: { kind: "user", id: "user-1" },
+    };
+    const runnerHost = poolConfigured
+      ? new PoolConfiguredAdmissionRunnerHost()
+      : new MockRunnerHost({
+          signInUrl: "https://auth.traycer.invalid/sign-in",
+          authnBaseUrl: "http://localhost:5005",
+          localHost: null,
+          hosts: [],
+          workspaceFolderPickerPaths: undefined,
+          hasLocalHost: false,
+          traycerCli: undefined,
+        });
+    await runnerHost.tokenStore.signIn(
+      { token: "user-token", refreshToken: "user-token-refresh" },
+      { id: "user-1", email: "test@example.com", name: "Test User" },
+    );
+
+    const clock = createFakeAuthorityClock(Date.now());
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost(hostId, "remote")],
+      },
+      initialIdentityKey: "user-1",
+      clock,
+      poolConfigured,
+    });
+    const authorityClient = createInProcessSelectionAuthorityClient(
+      authority.engine,
+      silentAuthorityLog,
+    );
+    Object.defineProperty(runnerHost, "selectionAuthority", {
+      configurable: true,
+      value: authorityClient,
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false, queryKeyHashFn: hashAppQueryKey },
+        mutations: { retry: false },
+      },
+    });
+
+    try {
+      render(
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <QueryClientProvider client={queryClient}>
+            <HostRuntimeProvider
+              registry={hostRpcRegistry}
+              fallback={<div data-testid="provider-fallback" />}
+              messengerFactory={null}
+              invalidator={null}
+              requestId={null}
+              remoteFetcher={() =>
+                Promise.resolve({ kind: "hosts", entries: [entry] })
+              }
+            >
+              <HostCompatibilityProvider>
+                <HostReadinessControllerContext.Provider
+                  value={controllerFor(
+                    {
+                      ...EMPTY_PRESENTATION,
+                      targetKind: "remote",
+                      localBootIntent: false,
+                    },
+                    GATE_OPEN,
+                  )}
+                >
+                  <WindowHostModalHost bypassed={false} />
+                </HostReadinessControllerContext.Provider>
+              </HostCompatibilityProvider>
+            </HostRuntimeProvider>
+          </QueryClientProvider>
+        </RunnerHostProvider>,
       );
 
-      const clock = createFakeAuthorityClock(Date.now());
-      const authority = createTestAuthority({
-        initialFleet: {
-          identityGeneration: 0,
-          localHostId: null,
-          hosts: [fleetHost(hostId, "remote")],
-        },
-        initialIdentityKey: "user-1",
-        clock,
-        poolConfigured,
+      await waitFor(() => {
+        expect(useSelectionAuthorityStore.getState().attached).toBe(true);
       });
-      const authorityClient = createInProcessSelectionAuthorityClient(
-        authority.engine,
-        silentAuthorityLog,
-      );
-      Object.defineProperty(runnerHost, "selectionAuthority", {
-        configurable: true,
-        value: authorityClient,
-      });
-      const queryClient = new QueryClient({
-        defaultOptions: {
-          queries: { retry: false, queryKeyHashFn: hashAppQueryKey },
-          mutations: { retry: false },
-        },
-      });
-
-      try {
-        render(
-          <RunnerHostProvider runnerHost={runnerHost}>
-            <QueryClientProvider client={queryClient}>
-              <HostRuntimeProvider
-                registry={hostRpcRegistry}
-                fallback={<div data-testid="provider-fallback" />}
-                messengerFactory={null}
-                invalidator={null}
-                requestId={null}
-                remoteFetcher={() =>
-                  Promise.resolve({ kind: "hosts", entries: [entry] })
-                }
-              >
-                <HostCompatibilityProvider>
-                  <HostReadinessControllerContext.Provider
-                    value={controllerFor(
-                      {
-                        ...EMPTY_PRESENTATION,
-                        targetKind: "remote",
-                        localBootIntent: false,
-                      },
-                      GATE_OPEN,
-                    )}
-                  >
-                    <WindowHostModalHost bypassed={false} />
-                  </HostReadinessControllerContext.Provider>
-                </HostCompatibilityProvider>
-              </HostRuntimeProvider>
-            </QueryClientProvider>
-          </RunnerHostProvider>,
-        );
-
-        await waitFor(() => {
-          expect(useSelectionAuthorityStore.getState().attached).toBe(true);
-        });
-        if (poolConfigured) {
-          transportEvidenceRelay.sessionEstablished(
-            POOL_HOST_ID,
-            "pool-session-for-epoch-card",
-            "remote-relay",
-            undefined,
-          );
-          await waitFor(() => {
-            expect(authority.engine.snapshot().servingPeer).toEqual({
-              kind: "pool",
-            });
-          });
-        }
-        await act(async () => {
-          expect(await authorityClient.activate(hostId)).toEqual({ ok: true });
-        });
-        await waitFor(() => expect(relay.openIdentities).toHaveLength(1));
-        await relay.releaseStalledOpens();
-        await waitFor(() => expect(relay.openDecisions).toHaveLength(1));
-
-        const terminalStatusKey = hostQueryKeys.methodScope(
-          hostId,
-          "host.status",
+      if (poolConfigured) {
+        transportEvidenceRelay.sessionEstablished(
+          POOL_HOST_ID,
+          "pool-session-for-epoch-card",
+          "remote-relay",
+          undefined,
         );
         await waitFor(() => {
-          const terminalStatus = queryClient
-            .getQueryCache()
-            .findAll({ queryKey: terminalStatusKey })
-            .find((query) => query.state.status === "error");
-          expect(terminalStatus).toBeDefined();
-          expect(terminalStatus?.state.error).toMatchObject({
-            code: "INCOMPATIBLE",
-            fatalDetails: { code: "INCOMPATIBLE" },
+          expect(authority.engine.snapshot().servingPeer).toEqual({
+            kind: "pool",
           });
         });
-
-        expect(relay.openDecisions[0]).toMatchObject({
-          kind: "fatal",
-          details: {
-            code: "INCOMPATIBLE",
-            clientCompatibilityRequirement: {
-              minimumCompatibilityEpoch: 3,
-              observedCompatibilityEpoch: 2,
-              failure: "below-minimum",
-              observedClientKind: "desktop",
-            },
-          },
-        });
-        expect(relay.openIdentities[0]).toMatchObject({
-          kind: "desktop",
-          compatibilityEpoch: 2,
-          appVersion: "1.5.4",
-        });
-        expect(
-          authority.engine
-            .snapshot()
-            .leases.find((lease) => lease.hostId === hostId),
-        ).toMatchObject({ status: "dead", dead: { reason: "incompatible" } });
-        expect(authority.engine.snapshot().servingPeer).toEqual(
-          poolConfigured ? { kind: "pool" } : null,
-        );
-        expect(useSelectionAuthorityStore.getState().effectiveHostId).toBeNull();
-        expect(useSelectionAuthorityStore.getState().targetHostId).toBe(hostId);
-        if (poolConfigured) {
-          expect(narratorSurface()).toBeNull();
-          expect(screen.queryByTestId("window-host-modal")).toBeNull();
-          expect(
-            screen.queryByTestId("client-update-required-download-page"),
-          ).toBeNull();
-        } else {
-          expect(
-            (await screen.findByTestId("window-host-modal")).textContent,
-          ).toContain("Update Traycer to continue");
-          expect(
-            screen.getByTestId("client-update-required-download-page"),
-          ).toBeTruthy();
-        }
-      } finally {
-        queryClient.clear();
-        authorityClient.dispose();
-        authority.dispose();
       }
-    },
-  );
+      await act(async () => {
+        expect(await authorityClient.activate(hostId)).toEqual({ ok: true });
+      });
+      await waitFor(() => expect(relay.openIdentities).toHaveLength(1));
+      await relay.releaseStalledOpens();
+      await waitFor(() => expect(relay.openDecisions).toHaveLength(1));
+
+      const terminalStatusKey = hostQueryKeys.methodScope(
+        hostId,
+        "host.status",
+      );
+      await waitFor(() => {
+        const terminalStatus = queryClient
+          .getQueryCache()
+          .findAll({ queryKey: terminalStatusKey })
+          .find((query) => query.state.status === "error");
+        expect(terminalStatus).toBeDefined();
+        expect(terminalStatus?.state.error).toMatchObject({
+          code: "INCOMPATIBLE",
+          fatalDetails: { code: "INCOMPATIBLE" },
+        });
+      });
+
+      expect(relay.openDecisions[0]).toMatchObject({
+        kind: "fatal",
+        details: {
+          code: "INCOMPATIBLE",
+          clientCompatibilityRequirement: {
+            minimumCompatibilityEpoch: 3,
+            observedCompatibilityEpoch: 2,
+            failure: "below-minimum",
+            observedClientKind: "desktop",
+          },
+        },
+      });
+      expect(relay.openIdentities[0]).toMatchObject({
+        kind: "desktop",
+        compatibilityEpoch: 2,
+        appVersion: "1.5.4",
+      });
+      expect(
+        authority.engine
+          .snapshot()
+          .leases.find((lease) => lease.hostId === hostId),
+      ).toMatchObject({ status: "dead", dead: { reason: "incompatible" } });
+      expect(authority.engine.snapshot().servingPeer).toEqual(
+        poolConfigured ? { kind: "pool" } : null,
+      );
+      expect(useSelectionAuthorityStore.getState().effectiveHostId).toBeNull();
+      expect(useSelectionAuthorityStore.getState().targetHostId).toBe(hostId);
+      if (poolConfigured) {
+        expect(narratorSurface()).toBeNull();
+        expect(screen.queryByTestId("window-host-modal")).toBeNull();
+        expect(
+          screen.queryByTestId("client-update-required-download-page"),
+        ).toBeNull();
+      } else {
+        expect(
+          (await screen.findByTestId("window-host-modal")).textContent,
+        ).toContain("Update Traycer to continue");
+        expect(
+          screen.getByTestId("client-update-required-download-page"),
+        ).toBeTruthy();
+      }
+    } finally {
+      queryClient.clear();
+      authorityClient.dispose();
+      authority.dispose();
+    }
+  });
 
   it.each([
     {
