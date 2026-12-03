@@ -2206,6 +2206,88 @@ describe("publication targets follow the real chat-record revision", () => {
     }
   });
 
+  it("writes none of the first viewer's unsupported verdict into the second viewer's reset store when the viewer changes in the layout phase of the commit that renders it", async () => {
+    const store = fixture.handle.store;
+    const asked = { count: 0 };
+    const heldForB = Promise.withResolvers<ChatListResponse>();
+    fixture.chatHandler.impl = () => {
+      asked.count += 1;
+      if (asked.count === 1) return snapshotOf("chat-a");
+      if (asked.count === 2) {
+        throw new HostRpcError({
+          code: "E_HOST_UNSUPPORTED",
+          message: "The record list is unsupported.",
+          requestId: "req-unsupported-in-layout",
+          method: "epic.listChatRecords",
+          fatalDetails: null,
+        });
+      }
+      return heldForB.promise;
+    };
+    const listCache = fixture.queryClient.getQueryCache();
+    const fired = { done: false };
+    const view = renderHook(
+      () => {
+        useEpicSyncChatRecords(EPIC_ID);
+        const refused = useSyncExternalStore(
+          (notify) => listCache.subscribe(notify),
+          () =>
+            listCache
+              .findAll({
+                queryKey: hostQueryKeys.methodScope(
+                  HOST_ID,
+                  "epic.listChatRecords",
+                ),
+              })
+              .some((entry) => entry.state.status === "error"),
+        );
+        // The commit that renders the first viewer's refusal: its layout
+        // phase runs before that render's passive effects write.
+        useLayoutEffect(() => {
+          if (!refused || fired.done) return;
+          fired.done = true;
+          viewChangesTo("viewer-b");
+        }, [refused]);
+      },
+      { wrapper: fixture.Wrapper },
+    );
+    try {
+      await waitFor(() => {
+        expect(heldRefChatIds()).toEqual(["chat-a"]);
+      });
+      repollChatRecords(fixture.queryClient);
+      await waitFor(() => {
+        expect(fired.done).toBe(true);
+        expect(chatCalls(fixture.messenger)).toHaveLength(3);
+      });
+      await act(async () => {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 100);
+        });
+      });
+
+      // The second viewer's request is held: nothing about its list is
+      // settled, and the first viewer's verdict is not on its store.
+      expect(store.getState().chatRecordListAuthoritative).toBe(false);
+      expect(store.getState().chatRecordListFailed).toBe(false);
+      expect(
+        store.getState().chatPublicationRedirectRevisionSupported,
+      ).toBeNull();
+
+      heldForB.resolve(snapshotOf("chat-b"));
+      await waitFor(() => {
+        expect(store.getState().chatRecordListAuthoritative).toBe(true);
+        expect(heldRefChatIds()).toEqual(["chat-b"]);
+      });
+      expect(store.getState().chatPublicationRedirectRevisionSupported).toBe(
+        true,
+      );
+    } finally {
+      view.unmount();
+      heldForB.resolve(snapshotOf("chat-b"));
+    }
+  });
+
   it("applies nothing from a first answer that is delivered after the viewer changed and changed back in one batch, and asks for a snapshot at once", async () => {
     const first = Promise.withResolvers<ChatListResponse>();
     const second = Promise.withResolvers<ChatListResponse>();

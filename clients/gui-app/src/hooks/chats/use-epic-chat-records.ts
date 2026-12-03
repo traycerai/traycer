@@ -93,6 +93,18 @@ function listStatesPublicIds(hostId: string | null): boolean {
   );
 }
 
+/** Whether `answer` was dispatched for chat references since emptied. */
+function answeredForEarlierRows(
+  answer: ChatRecordListAnswer | null,
+  generationNow: number | null,
+): boolean {
+  return (
+    answer !== null &&
+    answer.refsViewerGenerationAtDispatch !== null &&
+    answer.refsViewerGenerationAtDispatch !== generationNow
+  );
+}
+
 function listVersionKey(hostId: string | null): string {
   const version = readHostMethodSchemaVersion(hostId, "epic.listChatRecords");
   return version === null ? "none" : `${version.major}.${version.minor}`;
@@ -534,6 +546,9 @@ export function useEpicSyncChatRecords(epicId: string): void {
   // before this effect settles the current viewer's cached or fresh result.
   useEffect(() => {
     if (viewerUserId.length === 0) return;
+    // A render whose verdict belongs to rows the store has since emptied for
+    // a viewer change writes nothing; the render for the current rows does.
+    if (refsViewerGeneration !== readRefsViewerGeneration()) return;
     if (recordListFailed || recordListAuthoritative) {
       store?.getState().setChatRecordListFailed(recordListFailed);
     }
@@ -555,26 +570,27 @@ export function useEpicSyncChatRecords(epicId: string): void {
     recordListAuthoritative,
     recordListUnsupported,
     hostId,
+    readRefsViewerGeneration,
+    refsViewerGeneration,
     store,
     viewerUserId,
   ]);
   useEffect(() => {
     if (store === null || !recordListAuthoritative) return;
-    // An answer dispatched before the chat references were emptied for a
-    // viewer describes a row set this store no longer holds, even when the
-    // viewer is the same one again (a cached answer, or one delivered late).
-    // Compared with the store's generation as it is now, not as rendered: the
-    // refs can be emptied between this render and this effect. Such an answer
-    // applies nothing. A current unsupported verdict still settles the
-    // doc-only fallback, since the old data only rides along with that error;
-    // otherwise this viewer's snapshot is asked for now rather than at the
-    // next poll. `refsViewerGeneration` is a dependency so a change re-runs
-    // this.
-    if (
-      answer !== null &&
-      answer.refsViewerGenerationAtDispatch !== null &&
-      answer.refsViewerGenerationAtDispatch !== readRefsViewerGeneration()
-    ) {
+    // A stale RENDER: the store emptied the chat references for a viewer
+    // change after this render, so its verdict (an unsupported error, or an
+    // answer) may be another viewer's. It writes nothing; the render for the
+    // current rows runs this again, since the generation is a dependency.
+    if (refsViewerGeneration !== readRefsViewerGeneration()) return;
+    // Stale DATA on a current render: an answer dispatched before the chat
+    // references were emptied for a viewer describes a row set this store no
+    // longer holds, even when the viewer is the same one again (a cached
+    // answer, or one delivered late). Compared with the store's generation as
+    // it is now. Such an answer applies nothing. A current unsupported verdict
+    // still settles the doc-only fallback, since the old data only rides
+    // along with that error; otherwise this viewer's snapshot is asked for now
+    // rather than at the next poll.
+    if (answeredForEarlierRows(answer, readRefsViewerGeneration())) {
       if (recordListUnsupported) {
         store.getState().markChatRecordListAuthoritative();
       } else {
