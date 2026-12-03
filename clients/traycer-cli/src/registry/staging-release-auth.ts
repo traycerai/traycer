@@ -8,17 +8,11 @@ import {
 } from "@traycer-clients/shared/github-release-auth";
 import { config, configuredReleaseRepo } from "../config";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import { fetchStagingCdn, STAGING_CDN_ORIGIN } from "./staging-cdn";
 
 const policy = createStagingGitHubReleaseAuthPolicy(configuredReleaseRepo());
 const resolver = new GitHubReleaseCredentialResolver();
 
-/**
- * The registry fetch for this build. Production is plain `fetch`. Staging
- * reads a PRIVATE repository: its manifests, signatures and archives are all
- * `releases/download/...` browser URLs (the manifest URLs and the URLs inside
- * `versions.json` alike), which GitHub serves only to a browser session, so
- * each one is resolved through the release-assets API with the release token.
- */
 export async function registryFetch(
   url: string,
   init: RequestInit,
@@ -26,6 +20,9 @@ export async function registryFetch(
   if (config.environment !== "staging") return fetch(url, init);
   if (policy === null) throw authenticationCliError();
   try {
+    const parsed = new URL(url);
+    if (parsed.origin === STAGING_CDN_ORIGIN)
+      return await fetchStagingCdn(parsed, init, resolver, policy);
     return await fetchGitHubReleaseAssetWithAuth(resolver, policy, url, init);
   } catch (error) {
     if (isAuthenticationRequiredError(error)) {

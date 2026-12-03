@@ -1138,6 +1138,12 @@ import {
 } from "@traycer/protocol/host/git-asset-stream";
 import { hostTunnelOpenV10 } from "@traycer/protocol/host/tunnel-stream";
 import {
+  loopbackGrantCreateV10,
+  loopbackGrantReleaseV10,
+  loopbackTunnelOpenV10,
+} from "@traycer/protocol/host/loopback-tunnel";
+import { nativeCaptureOpenV10 } from "@traycer/protocol/host/browser/native-capture";
+import {
   terminalCreateDowngradeV21ToV10,
   terminalCreateV10,
   terminalCreateV20,
@@ -1171,9 +1177,11 @@ import {
   browserSavedLoginSitesV10,
   browserScreencastV20,
   browserScreencastV21,
+  browserScreencastV22,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
+  browserSessionsV23,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
@@ -1713,6 +1721,9 @@ import {
   providersClaudeAgentLaunchGetRequestSchema,
   providersClaudeAgentLaunchResponseSchema,
   providersClaudeAgentLaunchSetRequestSchema,
+  providersClaudeArtifactsGetRequestSchema,
+  providersClaudeArtifactsResponseSchema,
+  providersClaudeArtifactsSetRequestSchema,
   providersSetNativeMemoryRequestSchema,
   providersSetNativeMemoryResponseSchema,
   providersSetModelProviderHiddenRequestSchema,
@@ -5695,6 +5706,20 @@ const providersClaudeAgentLaunchSetV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: providersClaudeAgentLaunchSetRequestSchema,
   responseSchema: providersClaudeAgentLaunchResponseSchema,
+});
+
+const providersClaudeArtifactsGetV10 = defineRpcContract({
+  method: "providers.claudeArtifacts.get",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: providersClaudeArtifactsGetRequestSchema,
+  responseSchema: providersClaudeArtifactsResponseSchema,
+});
+
+const providersClaudeArtifactsSetV10 = defineRpcContract({
+  method: "providers.claudeArtifacts.set",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: providersClaudeArtifactsSetRequestSchema,
+  responseSchema: providersClaudeArtifactsResponseSchema,
 });
 
 /**
@@ -11955,6 +11980,35 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  // "Open on this phone": user-principal grant verbs, brand-new and unknown to
+  // every older host, so each degrades as `unsupported` and the phone hides
+  // the action. Rationale in `loopback-tunnel.ts`'s file-level doc.
+  "loopbackGrant.create": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: loopbackGrantCreateV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "loopbackGrant.release": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: loopbackGrantReleaseV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "portForward.cutLease": {
     degrade: { kind: "unsupported" },
     1: {
@@ -13766,6 +13820,32 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       versions: {
         0: {
           contract: providersClaudeAgentLaunchSetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "providers.claudeArtifacts.get": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: providersClaudeArtifactsGetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "providers.claudeArtifacts.set": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: providersClaudeArtifactsSetV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -16172,7 +16252,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: browserSessionsV20,
@@ -16182,6 +16262,12 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         2: {
           contract: browserSessionsV22,
+        },
+        // Native capture of desktop-app tabs, history navigation, reload and
+        // dialog control. Emitted only at a negotiated 2.3; a sender projects
+        // for a 2.2 peer with `projectBrowserSessions*FrameToV22`.
+        3: {
+          contract: browserSessionsV23,
         },
       },
     },
@@ -16196,13 +16282,16 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: browserScreencastV20,
         },
         1: {
           contract: browserScreencastV21,
+        },
+        2: {
+          contract: browserScreencastV22,
         },
       },
     },
@@ -16319,6 +16408,33 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       versions: {
         0: {
           contract: hostTunnelOpenV10,
+        },
+      },
+    },
+  },
+  // The phone's byte stream under a loopback grant: `host.tunnel.open`'s
+  // frames and window for the user principal. A new name, so absent from
+  // every older host, and the phone hides its action there; rationale in
+  // `loopback-tunnel.ts`'s file-level doc.
+  "loopbackTunnel.open": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: loopbackTunnelOpenV10,
+        },
+      },
+    },
+  },
+  // Binary JPEG frames of one desktop-app tab, desktop to host on the local
+  // link. Not a `browser.*` name: that namespace is frozen to its two
+  // streams. Rationale in `browser/native-capture.ts`'s file-level doc.
+  "nativeCapture.open": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: nativeCaptureOpenV10,
         },
       },
     },

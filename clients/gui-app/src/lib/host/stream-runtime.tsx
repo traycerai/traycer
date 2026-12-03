@@ -101,6 +101,7 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
   );
   const readiness = useReactiveHostReadiness(appHostClient);
   const transportKey = useReactiveHostTransportKey(appHostClient);
+  const hostVersion = useReactiveHostVersion(appHostClient);
   // Identity = the machine host + the signed-in user (plus, for a remote
   // host, its public key + relay attach identity - R-1). Stable across a
   // host restart (hostId is the device id; only the endpoint URL moves), so
@@ -378,6 +379,10 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
     value?.wsStreamClient ?? null,
     transportKey,
   );
+  useRedialWaitingStreamOnVersionChange(
+    value?.wsStreamClient ?? null,
+    hostVersion,
+  );
 
   // On an in-place bearer rotation (token refresh), push the fresh credential
   // onto the app-wide stream client's open sessions so the host updates each
@@ -507,6 +512,23 @@ function useReconnectStreamOnEndpointChange(
 }
 
 /**
+ * A host that reports another version was probably just restarted, so a
+ * connection waiting out a backoff to it dials now. An open one is left alone:
+ * the version can also move in a row refresh that says nothing about it.
+ */
+function useRedialWaitingStreamOnVersionChange(
+  client: IHostStreamClient<HostStreamRpcRegistry> | null,
+  hostVersion: string | null,
+): void {
+  const previousVersion = useRef(hostVersion);
+  useEffect(() => {
+    if (previousVersion.current === hostVersion) return;
+    previousVersion.current = hostVersion;
+    client?.noteHostMayHaveRestarted?.("host-version-change");
+  }, [client, hostVersion]);
+}
+
+/**
  * One arm, same rationale as `useReactiveHostReadiness` (redesign P4.2): a
  * transport move is a ROW change, so the registry reports it whether or not
  * anything re-points. The slot arm this used to carry alongside it is gone
@@ -527,6 +549,20 @@ function readHostTransportKey<Registry extends VersionedRpcRegistry>(
   client: HostClient<Registry> | null,
 ): string | null {
   return hostTransportKey(client?.getActiveHost() ?? null);
+}
+
+function useReactiveHostVersion<Registry extends VersionedRpcRegistry>(
+  client: HostClient<Registry> | null,
+): string | null {
+  const getSnapshot = useCallback(
+    () => client?.getActiveHost()?.version ?? null,
+    [client],
+  );
+  return useSyncExternalStore(
+    subscribeAnyHostRowChanged,
+    getSnapshot,
+    () => null,
+  );
 }
 
 function useReactiveHostFloorAdmitted<Registry extends VersionedRpcRegistry>(

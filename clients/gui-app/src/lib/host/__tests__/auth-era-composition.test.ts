@@ -35,9 +35,20 @@ import {
 } from "@traycer/protocol/auth/registry";
 import { loadRecord } from "@traycer/protocol/framework/index";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import { SESSION_CAPABILITY_CREDENTIAL_UPDATE } from "@traycer/protocol/host-transport/mux";
 import { QueryClient } from "@tanstack/react-query";
+import {
+  FakeNativeWebSocket,
+  sentFramesOfKind,
+} from "@traycer-clients/shared/test-fixtures/dial-gate-harness";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
+import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
+import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { AuthService, type ExternalSession } from "@/lib/auth/auth-service";
 import { createAuthBoundHostDirectory } from "@/lib/host/auth-bound-host-directory";
+import { buildHostStreamClient } from "@/hooks/host/use-host-stream-client-for";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -52,6 +63,22 @@ const HOSTS_URL = `${AUTHN_BASE_URL}/api/v3/hosts?include=sandboxState%2Cowner`;
 const TOKEN_A = "token-a";
 const TOKEN_A_ROTATED = "token-a2";
 const TOKEN_B = "token-b";
+const RENEWAL_HOST_ID = "host-renewal-target";
+const NOW = 10_000_000;
+const HOST_TOKEN_LEAD_MS = 10 * 60_000;
+const RENEWAL_MARGIN_MS = 10 * 60_000;
+
+function localHostSnapshot(hostId: string): LocalHostSnapshot {
+  return {
+    hostId,
+    websocketUrl: `ws://127.0.0.1:4917/${hostId}`,
+    version: "0.0.0-test",
+    pid: 4242,
+    systemHostName: hostId,
+    displayName: hostId,
+    availability: "available",
+  };
+}
 
 /** Which account each bearer belongs to, as the cloud sees it. */
 const ACCOUNT_BY_BEARER = new Map<string, string>([
@@ -652,6 +679,191 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     expect(composition.directory.hasConcludedDiscovery()).toBe(false);
     expect(composition.directory.hasFailedDiscovery()).toBe(false);
     expect(await directoryHostIds(composition.directory)).toEqual([]);
+  });
+});
+
+describe("HostRuntime proactively renews live host credentials", () => {
+  let restoreTestFetch: () => void = () => undefined;
+
+  afterEach(() => {
+    while (built.length > 0) {
+      const composition = built.pop();
+      composition?.runtime.dispose();
+      composition?.directory.dispose();
+      composition?.auth.dispose();
+    }
+    useAuthStore.getState().setSignedOut();
+    restoreTestFetch();
+    restoreTestFetch = () => undefined;
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("pushes a fresh credential before exp and renews immediately after a sleep", async () => {
+    vi.useFakeTimers({ now: NOW });
+    vi.stubGlobal("WebSocket", FakeNativeWebSocket);
+    FakeNativeWebSocket.instances.length = 0;
+
+    const endpoint = hostsEndpoint();
+    const mintedBearers: string[] = [];
+    const mintedAtMs: number[] = [];
+    let mintIndex = 0;
+    restoreTestFetch = installFetch((input, init) => {
+      const url = requestUrl(input);
+      if (url.endsWith(`/${RENEWAL_HOST_ID}/session-grant`)) {
+        mintedBearers.push(bearerOf(init));
+        mintedAtMs.push(Date.now());
+        mintIndex += 1;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              session_grant: `fresh-host-token-${mintIndex}`,
+              session_grant_expires_in: 3_600,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      return endpoint.handler(input, init);
+    });
+
+    const composition = buildComposition();
+    let streamClient: IHostStreamClient<HostStreamRpcRegistry> | null = null;
+    let streamSession: IStreamSession | null = null;
+    try {
+      await startSignedInAs(composition, TOKEN_A, "user-a");
+      const tokens = composition.runnerHost.hostTokens;
+      await tokens.adopt(
+        "user-a",
+        RENEWAL_HOST_ID,
+        {
+          token: "host-token-near-expiry",
+          expiresAtMs: NOW + HOST_TOKEN_LEAD_MS + RENEWAL_MARGIN_MS,
+        },
+        tokens.era("user-a"),
+        () => true,
+      );
+
+      const target = { ...mockLocalHostEntry, hostId: RENEWAL_HOST_ID };
+      streamClient = buildHostStreamClient({
+        target,
+        endpoint: () =>
+          target.websocketUrl === null
+            ? null
+            : { hostId: RENEWAL_HOST_ID, websocketUrl: target.websocketUrl },
+        bearer: () =>
+          composition.auth.getRequestContextProvider().current()?.credentials ??
+          null,
+        cloudAuthorized: () => true,
+        authnBaseUrl: AUTHN_BASE_URL,
+        auth: null,
+        hostTokens: tokens,
+        userId: "user-a",
+        proactiveWakeEligible: false,
+        autoStart: false,
+        watchHostTokens: true,
+      });
+      if (streamClient === null)
+        throw new Error("local host stream client did not build");
+      streamSession = streamClient.subscribe("epic.subscribe", {
+        epicId: "epic-a",
+      });
+
+      const streamStates: string[] = [];
+      streamSession.onStatusChange((status) => streamStates.push(status));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(FakeNativeWebSocket.instances).toHaveLength(1);
+      const socket = FakeNativeWebSocket.instances.at(0);
+      if (socket === undefined) throw new Error("stream socket did not open");
+      const send = socket.send.bind(socket);
+      socket.send = (raw) => {
+        send(raw);
+        const frame: unknown = JSON.parse(raw);
+        if (
+          typeof frame === "object" &&
+          frame !== null &&
+          "kind" in frame &&
+          frame.kind === "ping"
+        ) {
+          queueMicrotask(() =>
+            socket.fireMessage(
+              JSON.stringify({ kind: "pong", hasBinaryPayload: false }),
+            ),
+          );
+        }
+      };
+      socket.fireOpen();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sentFramesOfKind(socket, "open")).toHaveLength(1);
+      const openFrame = sentFramesOfKind(socket, "open").at(0);
+      if (openFrame === undefined) throw new Error("stream open frame missing");
+      expect(openFrame.token).toBe("host-token-near-expiry");
+      socket.fireMessage(
+        JSON.stringify({
+          kind: "openAck",
+          manifest: openFrame.manifest,
+          capabilities: [SESSION_CAPABILITY_CREDENTIAL_UPDATE],
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(streamStates).toContain("open");
+
+      composition.runnerHost.setLocalHost(localHostSnapshot(RENEWAL_HOST_ID));
+      const refreshAt =
+        NOW + HOST_TOKEN_LEAD_MS + RENEWAL_MARGIN_MS - HOST_TOKEN_LEAD_MS;
+      const untilRefresh = refreshAt - Date.now();
+      expect(untilRefresh).toBeGreaterThan(0);
+      await vi.advanceTimersByTimeAsync(untilRefresh - 1);
+      expect(mintedBearers).toEqual([]);
+      expect(
+        sentFramesOfKind(socket, "credentialUpdate").map(
+          (frame) => frame.token,
+        ),
+      ).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mintedBearers).toEqual([TOKEN_A]);
+      expect(
+        sentFramesOfKind(socket, "credentialUpdate").map(
+          (frame) => frame.token,
+        ),
+      ).toEqual(["fresh-host-token-1"]);
+      expect(socket.closed).toBeNull();
+      expect(FakeNativeWebSocket.instances).toHaveLength(1);
+      expect(sentFramesOfKind(socket, "open")).toHaveLength(1);
+      expect(streamStates).not.toContain("reconnecting");
+
+      // Move wall time inside the new token's lead window without firing the
+      // monotonic timer, as an OS sleep does, then deliver the shell wake edge.
+      const firstMintAt = mintedAtMs.at(0);
+      if (firstMintAt === undefined)
+        throw new Error("host token was not minted");
+      vi.setSystemTime(firstMintAt + 60 * 60_000 - HOST_TOKEN_LEAD_MS + 1);
+      composition.runnerHost.emitSystemResumed({
+        backgroundedForMs: null,
+        screenLocked: false,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mintedBearers).toEqual([TOKEN_A, TOKEN_A]);
+      expect(
+        sentFramesOfKind(socket, "credentialUpdate").map(
+          (frame) => frame.token,
+        ),
+      ).toEqual(["fresh-host-token-1", "fresh-host-token-2"]);
+      expect(socket.closed).toBeNull();
+      expect(FakeNativeWebSocket.instances).toHaveLength(1);
+      expect(sentFramesOfKind(socket, "open")).toHaveLength(1);
+      expect(streamStates).not.toContain("reconnecting");
+    } finally {
+      streamSession?.close();
+      streamClient?.close("test complete");
+      for (const socket of FakeNativeWebSocket.instances)
+        socket.fireClose(1006, "test teardown");
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
   });
 });
 

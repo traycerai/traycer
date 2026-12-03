@@ -49,6 +49,103 @@ describe("registryFetch staging authentication", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it("renews a rejected cookie by fresh private asset ID and resumes the same CDN range", async () => {
+    process.env.TRAYCER_STAGING_RELEASE_TOKEN = "registry-token";
+    const registryFetch = await loadRegistryFetch("staging");
+    const cdn = "https://releases.dev.traycer.ai/host/archive";
+    const api =
+      "https://api.github.com/repos/traycerai/traycer-internal/releases";
+    const expires = Math.floor(Date.now() / 1000) + 3600;
+    const cookie = (id: number) =>
+      `Cloud-CDN-Cookie=URLPrefix=abc:Expires=${expires + id}:KeyName=test:Signature=sig`;
+    const seen: Array<string | null> = [];
+    let generation = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        const headers = new Headers(init.headers);
+        if (url === cdn) {
+          expect(init.redirect).toBe("error");
+          expect(headers.has("authorization")).toBe(false);
+          expect(headers.get("range")).toBe("bytes=512-");
+          seen.push(headers.get("cookie"));
+          const status = seen.length === 1 || seen.length === 3 ? 403 : 206;
+          return new Response(null, { status });
+        }
+        expect(headers.get("cookie")).toBeNull();
+        expect(headers.get("authorization")).toBe("token registry-token");
+        if (url === api + "/tags/staging-cdn-grants") {
+          generation += 1;
+          const assets = [0, generation].map((id) => ({
+            id: 100 + id,
+            name: `grant-${expires + id}.json`,
+            state: "uploaded",
+          }));
+          return Response.json({ assets });
+        }
+        expect(url).toBe(api + "/assets/" + (100 + generation));
+        return Response.json({
+          cookie: cookie(generation),
+          expires: expires + generation,
+        });
+      }),
+    );
+    for (let i = 0; i < 3; i++) {
+      const response = await registryFetch(cdn, {
+        headers: {
+          range: "bytes=512-",
+          authorization: "other",
+          cookie: "unrelated",
+        },
+      });
+      expect(response.status).toBe(206);
+    }
+    expect(seen).toEqual([null, cookie(1), cookie(1), cookie(2), cookie(2)]);
+    expect(generation).toBe(2);
+  });
+
+  it("refuses an expired grant without sending it to the CDN", async () => {
+    process.env.TRAYCER_STAGING_RELEASE_TOKEN = "registry-token";
+    const registryFetch = await loadRegistryFetch("staging");
+    const expires = Math.floor(Date.now() / 1000) - 1;
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockResolvedValueOnce(
+        Response.json({
+          assets: [
+            { id: 42, name: `grant-${expires}.json`, state: "uploaded" },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          expires,
+          cookie: `Cloud-CDN-Cookie=URLPrefix=abc:Expires=${expires}:KeyName=test:Signature=expired`,
+        }),
+      );
+    vi.stubGlobal("fetch", fetch);
+    await expect(
+      registryFetch(
+        "https://releases.dev.traycer.ai/cli/versions.signed.json",
+        {},
+      ),
+    ).rejects.toThrow("Invalid or expired staging CDN grant");
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("uses public staging without looking up a grant", async () => {
+    const registryFetch = await loadRegistryFetch("staging");
+    const fetch = vi.fn(async () => new Response("public"));
+    vi.stubGlobal("fetch", fetch);
+    const response = await registryFetch(
+      "https://releases.dev.traycer.ai/host/feed",
+      {},
+    );
+    expect(await response.text()).toBe("public");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("maps missing staging credentials to E_RELEASE_AUTHENTICATION_REQUIRED", async () => {
     Reflect.deleteProperty(process.env, "TRAYCER_STAGING_RELEASE_TOKEN");
     process.env.PATH = "/path/that/does/not/exist";

@@ -23,7 +23,15 @@ import { getDefaultBindings } from "@/lib/keybindings/actions";
 import { isMac } from "@/lib/keybindings/platform";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import type { BrowserTilePlacement } from "@/components/browser-tile/browser-tile-placement";
-import { startPersistentBrowserGuestHost } from "@/lib/browser-view/guest/persistent-browser-guest-host";
+import {
+  HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE,
+  HOSTED_TILE_VIEW_TAB_KIND_ATTRIBUTE,
+} from "@/components/epic-canvas/surface-host/hosted-tile-dom";
+import { startPagePrompts } from "@/lib/browser-view/guest/page-prompts";
+import {
+  browserGuestOverlay,
+  startPersistentBrowserGuestHost,
+} from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
 import type {
   ElectronTabBinding,
@@ -31,8 +39,10 @@ import type {
 } from "@/lib/browser-view/sessions/electron-tab-directory";
 import type { TileController } from "@/components/epic-canvas/renderers/tile-controller";
 import type { BrowserSessionsState } from "@/components/epic-canvas/renderers/browser-sessions-context";
+import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import type {
+  BrowserViewCertificateErrorChange,
   BrowserViewViewportPresetId,
   BrowserViewTileCommand,
   BrowserViewTileCommandEvent,
@@ -45,6 +55,7 @@ import {
 } from "@/lib/focus/primary-focus-coordinator";
 
 const state = vi.hoisted(() => ({
+  certificateError: null as BrowserViewCertificateErrorChange | null,
   hostLabel: null as string | null,
   visible: true,
   bridge: null as TestBridge | null,
@@ -81,6 +92,9 @@ const state = vi.hoisted(() => ({
   /** Every `useBrowserAnnotationSession` call, newest last. */
   annotationInputs: [] as Array<{ readonly browserView: unknown }>,
   persistViewportPreset: vi.fn<(preset: BrowserViewViewportPresetId) => void>(),
+  viewportReports: [] as Array<
+    Parameters<BrowserSessionsState["reportViewport"]>[0]
+  >,
 }));
 
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
@@ -125,7 +139,7 @@ vi.mock("@/components/epic-canvas/renderers/use-electron-tile-chrome", () => ({
     return {
       controller: CHROME_CONTROLLER,
       navigateToUrl: state.navigateToUrl,
-      certificateError: null,
+      certificateError: state.certificateError,
       certificateProceeding: false,
       proceedCertificate: vi.fn(),
     };
@@ -234,6 +248,20 @@ class TestBridge {
     this.tileFocusedHandler?.(tile);
   }
 
+  private tileInteractedHandler: ((tile: BrowserViewTileKey) => void) | null =
+    null;
+
+  onTileInteracted(handler: (tile: BrowserViewTileKey) => void): {
+    dispose: () => void;
+  } {
+    this.tileInteractedHandler = handler;
+    return { dispose: () => (this.tileInteractedHandler = null) };
+  }
+
+  emitTileInteractedForTile(tile: BrowserViewTileKey): void {
+    this.tileInteractedHandler?.(tile);
+  }
+
   private statusHandler: ((change: NativeStatusChange) => void) | null = null;
 
   onNativeTabStatusChange(handler: (change: NativeStatusChange) => void): {
@@ -336,6 +364,7 @@ function createBinding(
 beforeEach(() => {
   state.events = [];
   state.annotationInputs = [];
+  state.viewportReports.length = 0;
 });
 
 afterEach(() => {
@@ -403,9 +432,19 @@ function liveSessions(): BrowserSessionsState {
     canMaterializeElectron: true,
     connectionGeneration: 0,
     items: [],
-    viewports: {},
+    viewports: {
+      "tab-1": {
+        sessionId: "session-1",
+        tabId: "tab-1",
+        intent: { mode: "fit" },
+        applied: { width: 800, height: 600, dpr: 1 },
+        revision: 1,
+        source: "user",
+        fitOwnerId: null,
+      } satisfies BrowserViewportState,
+    },
     setViewport: () => Promise.reject(new Error("not used")),
-    reportViewport: () => undefined,
+    reportViewport: (input) => state.viewportReports.push(input),
     errorMessage: null,
     retry: () => {},
     openTab: state.openTab,
@@ -418,7 +457,7 @@ function liveSessions(): BrowserSessionsState {
 
 let stopGuestHost: (() => void) | null = null;
 
-function mountGuestForTile(): void {
+function mountGuestForTile(): FakeBrowserViewBridge {
   const bridge = new FakeBrowserViewBridge({});
   stopGuestHost = startPersistentBrowserGuestHost(bridge, {
     pointerDown: () => {},
@@ -428,6 +467,7 @@ function mountGuestForTile(): void {
     registrationId: "registration-1",
     partition: "persist:primary",
   });
+  return bridge;
 }
 
 function queryTileGuestWrapper(): HTMLElement {
@@ -440,16 +480,45 @@ function queryTileGuestWrapper(): HTMLElement {
   return wrapper;
 }
 
-function isVoidFunction(value: unknown): value is () => void {
+function waitForGuestState(expected: "presented"): Promise<string> {
+  const wrapper = queryTileGuestWrapper();
+  if (wrapper.getAttribute("data-browser-guest-state") === expected)
+    return Promise.resolve(expected);
+  return new Promise((resolve) => {
+    const initial = wrapper.getAttribute("data-browser-guest-state");
+    const observer = new MutationObserver(() => {
+      const state = wrapper.getAttribute("data-browser-guest-state");
+      if (state === initial) return;
+      observer.disconnect();
+      resolve(state ?? "");
+    });
+    observer.observe(wrapper, {
+      attributes: true,
+      attributeFilter: ["data-browser-guest-state"],
+    });
+    if (wrapper.getAttribute("data-browser-guest-state") === expected) {
+      observer.disconnect();
+      resolve(expected);
+    }
+  });
+}
+
+function isHandOff(value: unknown): value is (from: Element) => void {
   return typeof value === "function";
 }
 
-function callCapturedFocusPage(): void {
+/** Enter in the address, as the chrome hands it to the tile. */
+function submitFromAddress(): HTMLInputElement {
   const focusPage = state.chromeInputs.at(-1)?.focusPage;
-  if (!isVoidFunction(focusPage)) {
+  if (!isHandOff(focusPage)) {
     throw new Error("expected the tile to pass focusPage");
   }
-  focusPage();
+  const address = document.createElement("input");
+  address.setAttribute("aria-label", "Browser address");
+  document.body.appendChild(address);
+  address.focus();
+  focusPage(address);
+  return address;
 }
 
 /**
@@ -467,16 +536,9 @@ function mountedGuestWebview(): HTMLElement {
   return webview;
 }
 
-function focusNamedField(label: string): HTMLInputElement {
-  const field = document.createElement("input");
-  field.setAttribute("aria-label", label);
-  document.body.appendChild(field);
-  field.focus();
-  return field;
-}
-
 describe("ElectronTabSurface", () => {
   beforeEach(() => {
+    state.certificateError = null;
     state.hostLabel = "Studio Mac";
     state.visible = true;
     state.bridge = new TestBridge();
@@ -520,6 +582,53 @@ describe("ElectronTabSurface", () => {
     expect(wrapper.style.pointerEvents).toBe("auto");
     expect(wrapper.inert).toBe(false);
   });
+
+  // The presented guest names the top-level tab that owns it, which is what a
+  // press in it activates: the epic tab for a canvas tile, the draft tab for a
+  // Start Page tile, never an epic tab that happens to share the draft's id.
+  it.each([
+    { placement: PLACEMENT, expected: ["epic", "view-1"] },
+    {
+      placement: { kind: "landing", landingPageId: "landing-1" },
+      expected: ["draft", "landing-1"],
+    },
+  ] satisfies ReadonlyArray<{
+    readonly placement: BrowserTilePlacement;
+    readonly expected: ReadonlyArray<string>;
+  }>)(
+    "names its $placement.kind placement's owning tab on the presented guest",
+    async ({ placement, expected }) => {
+      mountGuestForTile();
+      renderWithQueryClient(
+        <ElectronTabSurface
+          node={NODE}
+          binding={createBinding(
+            vi.fn(() => Promise.resolve({ detach: () => Promise.resolve() })),
+          )}
+          placement={placement}
+          visible={state.visible}
+          pageSessionId={PAGE_SESSION_ID}
+          onRequestClose={state.closeCanvasTile}
+          persistViewportPreset={null}
+          onOpenLinkInNewTile={state.onOpenLinkInNewTile}
+          onRequestNewTab={null}
+          onConvertToPip={null}
+          onNativeTileFocused={null}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(
+          queryTileGuestWrapper().getAttribute("data-browser-guest-state"),
+        ).toBe("presented");
+      });
+      const wrapper = queryTileGuestWrapper();
+      expect([
+        wrapper.getAttribute(HOSTED_TILE_VIEW_TAB_KIND_ATTRIBUTE),
+        wrapper.getAttribute(HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE),
+      ]).toEqual(expected);
+    },
+  );
 
   it("shows the start page without attaching an opaque native surface", () => {
     const bindSurface = vi.fn();
@@ -584,8 +693,11 @@ describe("ElectronTabSurface", () => {
    * no pane to claim. So what this surface owes is the forward, and the
    * identity filter in front of it.
    */
-  it("hands off primary focus before forwarding native focus for its own tile", () => {
+  it("forwards native focus for its own tile without claiming the viewport", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
     renderTile(createRecordingBinding());
+    state.viewportReports.length = 0;
     requestPrimaryFocus({ kind: "composer", surfaceId: "chat-a" });
     state.onNativeTileFocused.mockImplementationOnce(() => {
       expect(
@@ -601,6 +713,76 @@ describe("ElectronTabSurface", () => {
     });
 
     expect(state.onNativeTileFocused).toHaveBeenCalledTimes(1);
+    expect(state.viewportReports.filter((input) => input.claim)).toEqual([]);
+  });
+
+  it("claims the viewport on interaction from this tile only", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    renderTile(createRecordingBinding());
+    state.viewportReports.length = 0;
+
+    act(() => {
+      state.bridge?.emitTileInteractedForTile({
+        viewTabId: "view-other",
+        paneId: "pane-other",
+        tileInstanceId: "tile-other",
+        pageSessionId: "browser-session:other:tab",
+      });
+    });
+    expect(state.viewportReports.filter((input) => input.claim)).toEqual([]);
+
+    act(() =>
+      state.bridge?.emitTileInteractedForTile({
+        viewTabId: "view-1",
+        paneId: "pane-1",
+        tileInstanceId: "tile-1",
+        pageSessionId: PAGE_SESSION_ID,
+      }),
+    );
+    expect(state.viewportReports.filter((input) => input.claim)).toHaveLength(
+      1,
+    );
+  });
+
+  it("ignores focus while the window is back with nobody pressing, then claims an ordinary focus", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    renderTile(createRecordingBinding());
+    const tile = screen.getByTestId("agent-browser-tile-tile-1");
+    const button = document.createElement("button");
+    button.tabIndex = 0;
+    tile.append(button);
+    button.focus();
+    expect(state.viewportReports.filter((input) => input.claim)).toHaveLength(
+      1,
+    );
+    state.viewportReports.length = 0;
+
+    // The window going behind, in the browser's order: the element's
+    // focusout, then the window's own blur. The element keeps its role.
+    button.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    window.dispatchEvent(new window.Event("blur"));
+    expect(document.activeElement).toBe(button);
+    // Coming back: the window's focus, then focusin on that same element.
+    window.dispatchEvent(new window.Event("focus"));
+    button.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    expect(state.viewportReports.filter((input) => input.claim)).toEqual([]);
+
+    // The renderer moving focus to another element on the way back is not a
+    // person either.
+    const field = document.createElement("input");
+    tile.append(field);
+    field.focus();
+    expect(state.viewportReports.filter((input) => input.claim)).toEqual([]);
+
+    window.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    const next = document.createElement("input");
+    tile.append(next);
+    next.focus();
+    expect(state.viewportReports.filter((input) => input.claim)).toHaveLength(
+      1,
+    );
   });
 
   it("ignores native focus reported for a different tile", () => {
@@ -639,6 +821,60 @@ describe("ElectronTabSurface", () => {
     await waitFor(() => {
       expect(detach).toHaveBeenCalledOnce();
     });
+  });
+
+  it("shows its page's prompt only while the tile is on screen", async () => {
+    const bridge = mountGuestForTile();
+    const stopPrompts = startPagePrompts(bridge);
+    const binding = createRecordingBinding();
+    const view = renderTile(binding);
+    const show = (visible: boolean): void => {
+      state.visible = visible;
+      view.rerender(surfaceElement(NODE, binding));
+    };
+    expect(await waitForGuestState("presented")).toBe("presented");
+
+    act(() => {
+      bridge.emitPagePromptChange({
+        kind: "opened",
+        registrationId: "registration-1",
+        promptId: "prompt-1",
+        message: "Your name?",
+        defaultValue: "",
+      });
+    });
+    expect(screen.queryByText("Your name?")).not.toBeNull();
+
+    show(false);
+    expect(screen.queryByText("Your name?")).toBeNull();
+    show(true);
+    expect(screen.queryByText("Your name?")).not.toBeNull();
+    view.unmount();
+    stopPrompts();
+  });
+
+  it("draws a certificate warning over its page, not under it", async () => {
+    mountGuestForTile();
+    state.certificateError = {
+      viewTabId: "view-tab-1",
+      paneId: "pane-1",
+      tileInstanceId: NODE.instanceId,
+      pageSessionId: "page-session-1",
+      certificateErrorId: "certificate-1",
+      url: "https://self-signed.example/",
+      hostname: "self-signed.example",
+      error: "net::ERR_CERT_AUTHORITY_INVALID",
+      fingerprint: "AB:CD",
+      subject: "self-signed.example",
+      issuer: "self-signed.example",
+    };
+    renderTile(createRecordingBinding());
+    expect(await waitForGuestState("presented")).toBe("presented");
+
+    const proceed = screen.getByRole("button", {
+      name: "Proceed for this origin",
+    });
+    expect(browserGuestOverlay("registration-1")?.contains(proceed)).toBe(true);
   });
 
   it("re-attaches when a hidden tile comes back", async () => {
@@ -893,136 +1129,47 @@ describe("ElectronTabSurface", () => {
     },
   );
 
-  it("focuses the mounted guest only after personFocusesPage resolves", async () => {
+  it("hands the keyboard from the address to the page once its slow attach is ready, and not before", async () => {
     mountGuestForTile();
     const webview = mountedGuestWebview();
-    let resolveControl: (() => void) | undefined;
-    const control: ElectronTabBinding["control"] = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          resolveControl = resolve;
-        }),
-    );
-    renderTile({
-      ...createBinding(() =>
-        Promise.resolve({ detach: () => Promise.resolve() }),
+    let attach: (lease: ElectronTabSurfaceLease) => void = () => undefined;
+    renderTile(
+      createBinding(
+        () =>
+          new Promise<ElectronTabSurfaceLease>((resolve) => {
+            attach = resolve;
+          }),
       ),
-      control,
-    });
-    // Enter was pressed here. The guest is focused only while this element
-    // is still the one with the keys when main answers.
-    const address = focusNamedField("Browser address");
+    );
+    const address = submitFromAddress();
     try {
       expect(document.activeElement).toBe(address);
 
-      callCapturedFocusPage();
+      attach({ detach: () => Promise.resolve() });
 
-      expect(control).toHaveBeenCalledExactlyOnceWith({
-        kind: "personFocusesPage",
-      });
-      expect(document.activeElement).toBe(address);
-
-      const resolve = resolveControl;
-      if (resolve === undefined) {
-        throw new Error("expected the control promise to be pending");
-      }
-      await act(async () => {
-        resolve();
-        await Promise.resolve();
-      });
+      expect(await waitForGuestState("presented")).toBe("presented");
       expect(document.activeElement).toBe(webview);
     } finally {
       address.remove();
     }
   });
 
-  it("keeps the field the person moved to while personFocusesPage was in flight", async () => {
+  it("leaves the keyboard in the address when the page's attach fails", async () => {
     mountGuestForTile();
     mountedGuestWebview();
-    let resolveControl: (() => void) | undefined;
-    const control: ElectronTabBinding["control"] = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          resolveControl = resolve;
-        }),
+    renderTile(
+      createBinding(() => Promise.reject(new Error("surface attach rejected"))),
     );
-    renderTile({
-      ...createBinding(() =>
-        Promise.resolve({ detach: () => Promise.resolve() }),
-      ),
-      control,
-    });
-    const address = focusNamedField("Browser address");
-    const notes = document.createElement("input");
-    notes.setAttribute("aria-label", "Notes");
-    document.body.appendChild(notes);
+    const address = submitFromAddress();
     try {
+      expect(await screen.findByText("surface attach rejected")).toBeTruthy();
+
+      expect(queryTileGuestWrapper().dataset.browserGuestState).toBe(
+        "retained",
+      );
       expect(document.activeElement).toBe(address);
-
-      callCapturedFocusPage();
-
-      expect(control).toHaveBeenCalledExactlyOnceWith({
-        kind: "personFocusesPage",
-      });
-      expect(document.activeElement).toBe(address);
-
-      notes.focus();
-      expect(document.activeElement).toBe(notes);
-
-      const resolve = resolveControl;
-      if (resolve === undefined) {
-        throw new Error("expected the control promise to be pending");
-      }
-      await act(async () => {
-        resolve();
-        await Promise.resolve();
-      });
-      expect(document.activeElement).toBe(notes);
     } finally {
       address.remove();
-      notes.remove();
-    }
-  });
-
-  it("does not focus the guest when personFocusesPage rejects", async () => {
-    mountGuestForTile();
-    const webview = mountedGuestWebview();
-    let rejectControl: ((error: Error) => void) | undefined;
-    const control: ElectronTabBinding["control"] = vi.fn(
-      () =>
-        new Promise<void>((_resolve, reject) => {
-          rejectControl = reject;
-        }),
-    );
-    renderTile({
-      ...createBinding(() =>
-        Promise.resolve({ detach: () => Promise.resolve() }),
-      ),
-      control,
-    });
-    const notes = focusNamedField("Notes");
-    try {
-      expect(document.activeElement).toBe(notes);
-
-      callCapturedFocusPage();
-
-      expect(control).toHaveBeenCalledExactlyOnceWith({
-        kind: "personFocusesPage",
-      });
-      expect(document.activeElement).toBe(notes);
-
-      const reject = rejectControl;
-      if (reject === undefined) {
-        throw new Error("expected the control promise to be pending");
-      }
-      await act(async () => {
-        reject(new Error("control failed"));
-        await Promise.resolve();
-      });
-      expect(document.activeElement).toBe(notes);
-      expect(document.activeElement).not.toBe(webview);
-    } finally {
-      notes.remove();
     }
   });
 });

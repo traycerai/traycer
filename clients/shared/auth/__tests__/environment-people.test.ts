@@ -140,9 +140,33 @@ describe("authn environment person read", () => {
     await expect(readPerson(null)).rejects.toThrow();
   });
 
-  it("refuses a response that is not JSON", async () => {
+  it("refuses a response that is not JSON as an unreadable body", async () => {
     stubFetch(() => new Response("not-json", { status: 200 }));
 
-    await expect(readPerson(null)).rejects.toThrow();
+    await expect(readPerson(null)).rejects.toThrow(
+      "environment person read answered an unreadable body",
+    );
+  });
+
+  it("reports a body still unread at the 15 s deadline as a timeout, not an unreadable body", async () => {
+    vi.useFakeTimers();
+    try {
+      stubFetch(() => {
+        const response = new Response(null, { status: 200 });
+        vi.spyOn(response, "json").mockImplementation(
+          () => new Promise<unknown>(() => undefined),
+        );
+        return response;
+      });
+
+      const read = readPerson(null);
+      const settled = expect(read).rejects.toMatchObject({
+        name: "TimeoutError",
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      await settled;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -68,6 +69,7 @@ vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => stableOpenTransport,
 }));
 
+import { installHostRow } from "@/hooks/host/__tests__/installed-host-row";
 import { useTerminalSessionHandle } from "@/lib/registries/terminal-session-registry";
 import {
   __getTerminalSessionRegistryForTests,
@@ -309,6 +311,7 @@ describe("useTerminalSessionHandle acquire-time defunct guard", () => {
     globalClientRef.value = null;
     openTransportRef.fn = null;
     __setTerminalStreamClientFactoryForTests(null);
+    resetHostConnectionRegistryForTest();
   });
 
   it("replaces a warm handle a reacquire finds already 'lost'", async () => {
@@ -365,6 +368,53 @@ describe("useTerminalSessionHandle acquire-time defunct guard", () => {
     expect(result.current).not.toBe(firstHandle);
     expect(result.current?.store.getState().status).not.toBe("lost");
   });
+
+  it.each([
+    { status: "lost", kept: false },
+    { status: "reaped", kept: false },
+    { status: "running", kept: true },
+  ] as const)(
+    "a host that reports another version: a $status terminal is kept: $kept",
+    async ({ status, kept }) => {
+      const tracked = createTrackedOpenTransport();
+      openTransportRef.fn = tracked.openTransport;
+      globalClientRef.value = buildGlobalClient();
+      hostEntryRef.value = remoteTarget("pubkey-a");
+      const host = installHostRow(hostEntryRef.value);
+      const { result, rerender } = renderHook(
+        () =>
+          useTerminalSessionHandle({
+            hostId: REMOTE_HOST_ID,
+            scope: { kind: "epic", epicId: "epic-1" },
+            sessionId: "terminal-1",
+            instanceId: "inst-host-update",
+            cols: 80,
+            rows: 24,
+            reattachMode: "fresh",
+            enabled: true,
+            viewer: "presentation",
+          }),
+        { wrapper },
+      );
+      await waitFor(() => {
+        expect(result.current).not.toBeNull();
+      });
+      const firstHandle = result.current;
+      act(() => {
+        firstHandle?.store.setState({ status });
+      });
+
+      const updated = { ...remoteTarget("pubkey-a"), version: "2.0.0" };
+      hostEntryRef.value = updated;
+      act(() => host.report(updated));
+      rerender();
+
+      expect(result.current === firstHandle).toBe(kept);
+      expect(tracked.records()).toHaveLength(kept ? 1 : 2);
+      expect(tracked.records()[0].closeCount).toBe(kept ? 0 : 1);
+      expect(tracked.records().at(-1)?.closeCount).toBe(0);
+    },
+  );
 
   it("replaces an existing handle a second acquisition finds already 'reaped'", async () => {
     globalClientRef.value = buildGlobalClient();

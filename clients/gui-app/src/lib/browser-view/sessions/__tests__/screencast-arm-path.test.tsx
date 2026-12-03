@@ -5,6 +5,7 @@ import {
   firePointerMove,
   firePointerPress,
   mountController,
+  presentedAt,
 } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 
 type ArmRequestFrame = Extract<
@@ -39,7 +40,7 @@ function press(overlay: HTMLElement): void {
 describe("screencast arm path", () => {
   it("pre-arms once on hover and stays idempotent across a storm", () => {
     const { controller, overlay, sent } = mountController(undefined);
-    controller.notePresentedSequence(7);
+    controller.notePresentedFrame(presentedAt(7));
 
     fireEvent.pointerEnter(overlay);
     fireEvent.pointerEnter(overlay);
@@ -56,7 +57,7 @@ describe("screencast arm path", () => {
 
   it("supersedes an in-flight pre-arm with a real arm on a press", () => {
     const { controller, overlay, sent } = mountController(undefined);
-    controller.notePresentedSequence(7);
+    controller.notePresentedFrame(presentedAt(7));
 
     fireEvent.pointerEnter(overlay);
     press(overlay);
@@ -75,7 +76,7 @@ describe("screencast arm path", () => {
 
   it("stops hovering from re-claiming after the host denied one", () => {
     const { controller, overlay, sent } = mountController(undefined);
-    controller.notePresentedSequence(7);
+    controller.notePresentedFrame(presentedAt(7));
 
     fireEvent.pointerEnter(overlay);
     controller.notePreArmDenied();
@@ -98,7 +99,7 @@ describe("screencast arm path", () => {
   it("holds the claim but drives nothing until a gesture engages control", () => {
     const mounted = mountController(undefined);
     const { controller, overlay, sent, engaged } = mounted;
-    controller.notePresentedSequence(7);
+    controller.notePresentedFrame(presentedAt(7));
 
     fireEvent.pointerEnter(overlay);
     controller.noteArmed(1);
@@ -124,9 +125,67 @@ describe("screencast arm path", () => {
     expect(pointerTypes(sent)).toEqual(["down", "up", "move", "down", "up"]);
   });
 
+  it("hears a hover again after a press it ignored lost its release", () => {
+    const { controller, overlay, sent, setHostJudgesStalePress } =
+      mountController(undefined);
+    setHostJudgesStalePress(false);
+    fireEvent.pointerDown(overlay, {
+      pointerId: 1,
+      button: 2,
+      buttons: 2,
+      clientX: 200,
+      clientY: 300,
+    });
+    controller.noteArmed(1);
+    controller.notePresentedFrame(presentedAt(7));
+
+    firePointerMove(overlay, { clientX: 200, clientY: 160 });
+    // A move is rAF-coalesced; the next discrete flushes it.
+    press(overlay);
+
+    expect(pointerTypes(sent)).toEqual(["move", "down", "up"]);
+  });
+
+  it.each(["key", "text", "paste"] as const)(
+    "keeps the hover epoch across pointer exit after sending %s input",
+    (input) => {
+      const { controller, overlay, imeInput, sent, engaged } =
+        mountController(undefined);
+      controller.setVisible(true);
+      fireEvent.pointerEnter(overlay);
+      controller.noteArmed(1);
+
+      fireEvent.keyDown(imeInput, { key: "Shift", code: "ShiftLeft" });
+      fireEvent.keyUp(imeInput, { key: "Shift", code: "ShiftLeft" });
+      expect(engaged).toEqual([]);
+
+      if (input === "key") {
+        fireEvent.keyDown(imeInput, { key: "Backspace", code: "Backspace" });
+      } else if (input === "paste") {
+        fireEvent.paste(imeInput, {
+          clipboardData: { getData: () => "pasted" },
+        });
+      } else {
+        fireEvent(
+          imeInput,
+          new InputEvent("input", {
+            bubbles: true,
+            inputType: "insertText",
+            data: "typed",
+          }),
+        );
+      }
+      fireEvent.pointerLeave(overlay);
+
+      expect(engaged).toEqual([1]);
+      expect(armFrames(sent)).toEqual([{ kind: "preArm", armEpoch: 1 }]);
+      expect(sent.filter((frame) => frame.kind === "disarm")).toEqual([]);
+    },
+  );
+
   it("keeps the arm across a focus exit", () => {
     const { controller, overlay, imeInput, sent } = mountController(undefined);
-    controller.notePresentedSequence(7);
+    controller.notePresentedFrame(presentedAt(7));
 
     fireEvent.focus(imeInput);
     controller.noteArmed(1);

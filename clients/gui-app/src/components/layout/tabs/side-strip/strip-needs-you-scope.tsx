@@ -1,5 +1,7 @@
 import { useMemo, type ReactNode } from "react";
+import { shallow } from "zustand/shallow";
 import { useSampleScene } from "@/components/sample-workspace/sample-scene-context";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 import {
   groupNeedsYouByEpic,
   useNeedsYouItems,
@@ -31,8 +33,8 @@ export function StripNeedsYouScope(props: {
     props.controller;
   const items = useNeedsYouItems();
   const sample = useSampleScene();
-  const value = useMemo((): StripNeedsYou => {
-    if (sample) return NO_STRIP_NEEDS_YOU;
+  const byEpic = useMemo(() => groupNeedsYouByEpic(items), [items]);
+  const derivedRowless = useMemo(() => {
     const epicIds = stripEpicIdsOf(
       stripItemTabsOf({
         headerItemIds,
@@ -42,12 +44,18 @@ export function StripNeedsYouScope(props: {
         tabs,
       }),
     );
-    const byEpic = groupNeedsYouByEpic(items);
     const nested = new Set(
       [...epicIds].flatMap((epicId) => byEpic.get(epicId) ?? []),
     );
-    return { byEpic, rowless: items.filter((item) => !nested.has(item)) };
-  }, [items, sample, headerItemIds, layoutItems, groups, customizations, tabs]);
+    return items.filter((item) => !nested.has(item));
+  }, [items, byEpic, headerItemIds, layoutItems, groups, customizations, tabs]);
+  const rowless = useStableValue(derivedRowless, shallow);
+  // Every row reads this value, so it keeps its identity until a prompt or a
+  // task's row moves, though any tab's change rebuilds the strip's items.
+  const value = useMemo(
+    (): StripNeedsYou => (sample ? NO_STRIP_NEEDS_YOU : { byEpic, rowless }),
+    [sample, byEpic, rowless],
+  );
   return (
     <StripNeedsYouContext.Provider value={value}>
       {props.children}

@@ -1,5 +1,6 @@
 import {
   browserScreencastServerFrameSchema,
+  projectBrowserScreencastClientFrameToV21,
   type BrowserScreencastClientFrame,
   type BrowserScreencastOpenRequest,
   type BrowserScreencastServerFrame,
@@ -78,7 +79,25 @@ export class BrowserScreencastStreamClient {
       (version.major > 2 || (version.major === 2 && version.minor >= 1))
     )
       return;
-    this.session.sendClientFrame(frame, null);
+    this.session.sendClientFrame(
+      this.servesPresentedInput()
+        ? frame
+        : projectBrowserScreencastClientFrameToV21(frame),
+      null,
+    );
+  }
+
+  /**
+   * Whether the host serves `@2.2` or later: it judges typed input against the
+   * JPEG the viewer presented, and refuses a press naming a frame or epoch it
+   * no longer presents. `false` until a version is negotiated.
+   */
+  servesPresentedInput(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      (version.major > 2 || (version.major === 2 && version.minor >= 2))
+    );
   }
 
   close(): void {

@@ -241,6 +241,7 @@ export function useBotSubscriptionForClient(args: {
   const { lastEvent, sendRefresh } = useSharedStreamSubscription({
     registry: subscriptions,
     sessionKey,
+    hostId,
     enabled,
     consumerLabel: "bot-subscription-consumer",
     createSession,
