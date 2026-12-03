@@ -47,6 +47,8 @@ interface RetryState {
 export interface UseScrollRestorationResult {
   readonly cancelRetry: () => void;
   readonly commit: () => void;
+  readonly rearmRestore: () => void;
+  readonly restore: () => void;
 }
 
 export function useScrollRestoration(
@@ -88,6 +90,11 @@ export function useScrollRestoration(
       saveReadingPosition(identity, surfaceKind, anchor);
     }
   }, [identity, surfaceKind]);
+
+  const rearmRestore = useCallback((): void => {
+    cancelRetry();
+    restoredRef.current = false;
+  }, [cancelRetry]);
 
   // On unmount we save ONLY if the tile is still live (LRU eviction / hide for
   // reopen). A permanent close removes the tile from the canvas first, which
@@ -174,7 +181,7 @@ export function useScrollRestoration(
     };
   }, [commitIfTileLive, cancelRetry]);
 
-  return { cancelRetry, commit };
+  return { cancelRetry, commit, rearmRestore, restore: runRestore };
 }
 
 /**

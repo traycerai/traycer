@@ -4,10 +4,13 @@ import { type Selection, TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { carrySelection } from "@/editor-core/carry-selection";
 import { mountedEditorView } from "@/editor-core/observe-mounted-editor-view";
+import type { NativeScrollHandover } from "@/hooks/scroll/use-native-div-scroll-restoration";
 
 export interface EditorFocusHandover {
   readonly capture: (editor: Editor) => void;
   readonly restore: (editor: Editor) => void;
+  readonly captureScroll: (capture: () => void) => void;
+  readonly scroll: NativeScrollHandover;
 }
 
 interface KeptFocus {
@@ -15,15 +18,10 @@ interface KeptFocus {
   readonly doc: ProseMirrorNode;
   readonly selection: Selection;
   readonly ownerDocument: Document;
-  scroll: {
-    readonly element: HTMLElement;
-    readonly top: number;
-    readonly left: number;
-  } | null;
+  scrollInterrupted: boolean;
 }
 
-const SCROLLER = "[data-artifact-editor-scroll]";
-const SCROLL_EVENTS = ["wheel", "touchmove", "keydown", "scroll"] as const;
+const SCROLL_INPUT = ["wheel", "touchmove", "keydown", "pointerdown"] as const;
 const SCROLL_KEY = /^(Arrow(Up|Down|Left|Right)|Page(Up|Down)|Home|End| )$/;
 
 export interface EditorFocusScope {
@@ -53,36 +51,34 @@ function readSelection(view: EditorView): Selection {
 /** One pending handover per canvas, including while the canvas is unmounted. */
 export function createEditorFocusScope(): EditorFocusScope {
   let kept: KeptFocus | null = null;
+  let scroll: { readonly tile: string; cancelled: boolean } | null = null;
+  let scrollOwner: Document | null = null;
   const discardScroll = (event: Event): void => {
-    if (kept === null || kept.scroll === null) return;
     if (event instanceof KeyboardEvent && !SCROLL_KEY.test(event.key)) return;
-    if (event.type === "scroll") {
-      const { element, top, left } = kept.scroll;
-      if (event.target !== element) return;
-      // Removing the old content can clamp scroll without any user input.
-      if (
-        element.scrollTop ===
-          Math.min(top, element.scrollHeight - element.clientHeight) &&
-        element.scrollLeft ===
-          Math.min(left, element.scrollWidth - element.clientWidth)
-      )
-        return;
-    }
-    kept.scroll = null;
+    if (kept !== null) kept.scrollInterrupted = true;
+    if (scroll !== null) scroll.cancelled = true;
   };
-  const clear = (): void => {
+  const releaseScrollInput = (): void => {
+    if (kept !== null || scroll !== null) return;
+    for (const type of SCROLL_INPUT)
+      scrollOwner?.removeEventListener(type, discardScroll, true);
+    scrollOwner = null;
+  };
+  const clearFocus = (): void => {
     const owner = kept?.ownerDocument;
     kept = null;
-    owner?.removeEventListener("focusin", clear, true);
-    owner?.removeEventListener("pointerdown", clear, true);
-    owner?.removeEventListener("click", clear, true);
-    owner?.defaultView?.removeEventListener("blur", clear);
-    for (const type of SCROLL_EVENTS)
-      owner?.removeEventListener(type, discardScroll, true);
+    owner?.removeEventListener("focusin", clearFocus, true);
+    owner?.removeEventListener("pointerdown", clearFocus, true);
+    owner?.removeEventListener("click", clearFocus, true);
+    owner?.defaultView?.removeEventListener("blur", clearFocus);
+    releaseScrollInput();
   };
 
   return {
-    clear,
+    clear: () => {
+      scroll = null;
+      clearFocus();
+    },
     forTile: (tile: string): EditorFocusHandover => ({
       capture: (editor) => {
         const view = mountedEditorView(editor);
@@ -95,27 +91,42 @@ export function createEditorFocusScope(): EditorFocusScope {
           return;
 
         const ownerDocument = view.dom.ownerDocument;
-        const element = view.dom.closest<HTMLElement>(SCROLLER);
         kept = {
           tile,
           doc: view.state.doc,
           selection: readSelection(view),
           ownerDocument,
-          scroll:
-            element === null
-              ? null
-              : { element, top: element.scrollTop, left: element.scrollLeft },
+          scrollInterrupted: false,
         };
-        ownerDocument.addEventListener("focusin", clear, true);
-        ownerDocument.addEventListener("pointerdown", clear, true);
-        ownerDocument.addEventListener("click", clear, true);
-        ownerDocument.defaultView?.addEventListener("blur", clear);
-        for (const type of SCROLL_EVENTS) {
-          ownerDocument.addEventListener(type, discardScroll, {
-            capture: true,
-            passive: true,
-          });
+        ownerDocument.addEventListener("focusin", clearFocus, true);
+        ownerDocument.addEventListener("pointerdown", clearFocus, true);
+        ownerDocument.addEventListener("click", clearFocus, true);
+        ownerDocument.defaultView?.addEventListener("blur", clearFocus);
+        if (scrollOwner === null) {
+          scrollOwner = ownerDocument;
+          for (const type of SCROLL_INPUT) {
+            ownerDocument.addEventListener(type, discardScroll, {
+              capture: true,
+              passive: true,
+            });
+          }
         }
+      },
+      captureScroll: (capture) => {
+        if (kept?.tile === tile && scroll?.tile !== tile) {
+          capture();
+          scroll = { tile, cancelled: kept.scrollInterrupted };
+        }
+      },
+      scroll: {
+        read: () => {
+          if (scroll?.tile !== tile) return null;
+          return scroll.cancelled ? "skip" : "restore";
+        },
+        finish: () => {
+          if (scroll?.tile === tile) scroll = null;
+          releaseScrollInput();
+        },
       },
       restore: (editor) => {
         const view = mountedEditorView(editor);
@@ -128,8 +139,8 @@ export function createEditorFocusScope(): EditorFocusScope {
         )
           return;
 
-        const { doc, selection, ownerDocument, scroll } = kept;
-        clear();
+        const { doc, selection, ownerDocument } = kept;
+        clearFocus();
         const focused = view.root.activeElement;
         if (
           focused !== null &&
@@ -143,11 +154,6 @@ export function createEditorFocusScope(): EditorFocusScope {
         if (!carried.eq(state.selection))
           view.dispatch(state.tr.setSelection(carried));
         view.focus();
-        const scroller = view.dom.closest<HTMLElement>(SCROLLER);
-        if (scroll !== null && scroller !== null) {
-          scroller.scrollTop = scroll.top;
-          scroller.scrollLeft = scroll.left;
-        }
       },
     }),
   };

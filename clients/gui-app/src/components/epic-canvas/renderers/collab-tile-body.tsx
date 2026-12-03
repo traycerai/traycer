@@ -1014,7 +1014,11 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const {
     scrollContainerRef: scrollRestorationRef,
     onScroll: onScrollRestoration,
-  } = useNativeDivScrollRestoration(node.instanceId, editor !== null);
+    captureForReplacement: captureScrollForReplacement,
+  } = useNativeDivScrollRestoration(node.instanceId, {
+    editor,
+    handover: focusHandover.scroll,
+  });
   const setScrollContainerRef = useCallback(
     (element: HTMLDivElement | null): void => {
       editorRootRef.current = element;
@@ -1060,7 +1064,6 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
         ref={setScrollContainerRef}
         data-testid={testId}
         data-node-id={node.id}
-        data-artifact-editor-scroll=""
         className="flex h-full min-h-0 flex-col overflow-y-auto px-6 py-8"
         onScroll={onScroll}
       >
@@ -1090,6 +1093,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
                   handover={focusHandover}
                   available={focusAvailable}
                   isWriteSealed={isWriteSealed}
+                  captureScroll={captureScrollForReplacement}
                 >
                   <EditorContent editor={editor} />
                 </EditorFocusBoundary>

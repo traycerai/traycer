@@ -12,6 +12,12 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import { isTileScrollAnchor } from "@/hooks/scroll/scroll-anchor-types";
+import {
+  readReadingPosition,
+  readingPositionIdentityForTileInstance,
+  resetReadingPositionServiceForTests,
+} from "@/lib/reading-position";
 import {
   EpicSessionContext,
   EpicSessionPresentationContext,
@@ -87,12 +93,6 @@ vi.mock("@/lib/attachments/use-artifact-attachment-scope-value", () => ({
 }));
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => false,
-}));
-vi.mock("@/hooks/scroll/use-native-div-scroll-restoration", () => ({
-  useNativeDivScrollRestoration: () => ({
-    scrollContainerRef: () => undefined,
-    onScroll: () => undefined,
-  }),
 }));
 vi.mock("@/lib/comments/comment-editor-registry", () => ({
   registerCommentEditor: () => () => undefined,
@@ -258,6 +258,7 @@ describe("focus in a collaborative document tile", () => {
   useWaitRigHooks();
 
   beforeEach(() => {
+    resetReadingPositionServiceForTests();
     projection.commentsUnavailable = false;
     projection.children = [];
     projection.viewer = false;
@@ -324,9 +325,20 @@ describe("focus in a collaborative document tile", () => {
     { input: "no scroll input", discardScroll: false, scrollTop: 160 },
     { input: "wheel input", discardScroll: true, scrollTop: 0 },
   ])("keeps the caret through the canvas fallback with $input", async (row) => {
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(320);
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(1000);
     const { update } = await mountTile("focus-fallback");
     const oldEditor = placeCaret();
-    screen.getByTestId("focus-tile").scrollTop = 160;
+    const scroller = screen.getByTestId("focus-tile");
+    scroller.scrollTop = 160;
+    fireEvent.scroll(scroller);
+    const identity =
+      readingPositionIdentityForTileInstance("test-tile-instance");
+    expect(
+      readReadingPosition(identity, "native", isTileScrollAnchor),
+    ).toMatchObject({
+      scrollTop: 160,
+    });
     update(true);
     expect(oldEditor.isConnected).toBe(false);
     if (row.discardScroll) fireEvent.wheel(screen.getByTestId("outside"));
