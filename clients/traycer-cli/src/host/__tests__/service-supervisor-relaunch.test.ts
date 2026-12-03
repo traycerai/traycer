@@ -1,4 +1,4 @@
-import { mkdtemp, rename, rm } from "node:fs/promises";
+import { link, mkdtemp, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +6,29 @@ import type { ProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import type { SupervisorRecord } from "@traycer/protocol/config/supervisor-record";
 import { ownPidStartFingerprintAsync } from "@traycer/protocol/config/credentials-lock";
 import { recordClaimPath } from "@traycer/protocol/config/record-claim";
+
+const relaunchListing = vi.hoisted(() => ({
+  directory: "",
+  restore: null as (() => Promise<void>) | null,
+  restored: false,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    readdir: async (...args: Parameters<typeof actual.readdir>) => {
+      const entries = await actual.readdir(...args);
+      const restore = relaunchListing.restore;
+      if (restore !== null && args[0] === relaunchListing.directory) {
+        relaunchListing.restore = null;
+        await restore();
+        relaunchListing.restored = true;
+      }
+      return entries;
+    },
+  };
+});
 
 // `findLiveServiceSupervisor` (host/service-supervisor-relaunch.ts, NEW for
 // the crash-relaunch race with `host ensure`) narrows `readLiveSupervisorRun` to "the
@@ -42,6 +65,9 @@ async function freshHome(): Promise<string> {
 
 afterEach(async () => {
   vi.useRealTimers();
+  relaunchListing.directory = "";
+  relaunchListing.restore = null;
+  relaunchListing.restored = false;
   homeRef.current = "";
   await Promise.all(
     roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
@@ -133,6 +159,32 @@ describe("findLiveServiceSupervisor", () => {
     homeRef.current = hostHomeDir;
 
     expect(await findLiveServiceSupervisor("production")).toBeNull();
+  });
+
+  it("finds the live supervisor after a claimed-aside record is put back on the first poll", async () => {
+    const hostHomeDir = await freshHome();
+    await writePairedRecords(
+      hostHomeDir,
+      process.pid,
+      "granted",
+      readProcessStartIdentity(process.pid),
+    );
+    const recordPath = join(hostHomeDir, "supervisor.json");
+    const claimPath = recordClaimPath(recordPath, "release", {
+      pid: process.pid,
+      fingerprint: await ownPidStartFingerprintAsync(),
+    });
+    await rename(recordPath, claimPath);
+
+    relaunchListing.directory = hostHomeDir;
+    relaunchListing.restore = async () => {
+      await link(claimPath, recordPath);
+      await rm(claimPath);
+    };
+    const pending = findLiveServiceSupervisor("production");
+
+    await expect(pending).resolves.toEqual({ supervisorPid: process.pid });
+    expect(relaunchListing.restored).toBe(true);
   });
 
   it("stops waiting when an in-motion supervisor record outlasts the relaunch bound", async () => {

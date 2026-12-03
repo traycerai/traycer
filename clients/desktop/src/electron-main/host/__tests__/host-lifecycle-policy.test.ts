@@ -748,6 +748,68 @@ describe("HostLifecyclePolicyStore proving reads and terminal hold", () => {
     });
     expect(await store.terminalRunHolds(process.pid)).toBe(false);
   });
+
+  it("ends a hold when the unreadable record's held pid has exited", async () => {
+    const child = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("spawn", resolve);
+    });
+    if (child.pid === undefined)
+      throw new Error("test fixture: child had no pid");
+    const exited = new Promise<void>((resolve) => {
+      child.once("exit", () => resolve());
+    });
+    const store = makeStore(OWN_IDENTITY);
+    await mkdir(hostHome, { recursive: true });
+    await symlink("missing-target", store.supervisorPath);
+
+    child.kill("SIGTERM");
+    await exited;
+
+    expect(await store.terminalRunHolds(child.pid)).toBe(false);
+  });
+
+  it("ends a hold when a different identified supervisor is recorded", async () => {
+    const child = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("spawn", resolve);
+    });
+    if (child.pid === undefined)
+      throw new Error("test fixture: child had no pid");
+    const store = makeStore(OWN_IDENTITY);
+    await mkdir(hostHome, { recursive: true });
+    await writeFile(
+      store.supervisorPath,
+      JSON.stringify({
+        v: 1,
+        pid: process.pid,
+        cliVersion: "1.0.0",
+        capabilities: [SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1],
+        startedAt: "2026-09-24T09:00:00.000Z",
+        startIdentity: OWN_IDENTITY,
+        admittedAs: "service",
+      }),
+      "utf8",
+    );
+    __setAsyncProcessLivenessReaderForTest(() => Promise.resolve("alive"));
+    __setAsyncProcessStartIdentityReaderForTest(() =>
+      Promise.resolve(OWN_IDENTITY),
+    );
+
+    try {
+      expect(await store.terminalRunHolds(child.pid)).toBe(false);
+    } finally {
+      const exited = new Promise<void>((resolve) => {
+        child.once("exit", () => resolve());
+      });
+      child.kill("SIGTERM");
+      await exited;
+      __setAsyncProcessLivenessReaderForTest(null);
+      __setAsyncProcessStartIdentityReaderForTest(null);
+    }
+  });
 });
 
 // Addendum: the health monitor's hold key. `readIdentifiedSupervisorPid`

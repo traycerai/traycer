@@ -118,6 +118,10 @@ import {
 import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
 import { ownPidStartFingerprintAsync } from "@traycer/protocol/config/credentials-lock";
 import { recordClaimPath } from "@traycer/protocol/config/record-claim";
+import {
+  LASTING_SUPERVISOR_KINDS,
+  writeLastingSupervisorRecord,
+} from "./lasting-supervisor-record-support";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
@@ -309,6 +313,24 @@ afterEach(() => {
 });
 
 describe("host stop - foreground-run refusal", () => {
+  it.each(LASTING_SUPERVISOR_KINDS)(
+    "desktop stop proceeds when supervisor.json is a lasting %s",
+    async (kind) => {
+      writeLiveForegroundRun();
+      writeLastingSupervisorRecord(join(hostRoot(), "supervisor.json"), kind);
+
+      const { buildHostStopCommand } = await import("../host-stop");
+      const result = await buildHostStopCommand({
+        force: false,
+        ifIdle: false,
+        lifecycleOrigin: "desktop",
+      })(fakeCtx());
+
+      expect(result.exitCode).toBe(0);
+      expect(mocks.controllerCalls).toEqual(["stop"]);
+    },
+  );
+
   it("desktop stop refuses an in-motion run before touching the pid, intent, or service", async () => {
     await claimSupervisorRecord();
     mocks.findLiveIncumbentHostMock.mockResolvedValue(LIVE_INCUMBENT_HOST);

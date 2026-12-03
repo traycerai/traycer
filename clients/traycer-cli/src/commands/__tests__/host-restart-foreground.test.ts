@@ -170,6 +170,10 @@ vi.mock("../../host/incumbent-check", async (importOriginal) => {
 import { CLI_ERROR_CODES } from "../../runner/errors";
 import { ownPidStartFingerprintAsync } from "@traycer/protocol/config/credentials-lock";
 import { recordClaimPath } from "@traycer/protocol/config/record-claim";
+import {
+  LASTING_SUPERVISOR_KINDS,
+  writeLastingSupervisorRecord,
+} from "./lasting-supervisor-record-support";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
@@ -312,6 +316,29 @@ afterEach(() => {
 });
 
 describe("host restart - foreground-run guard", () => {
+  it.each(LASTING_SUPERVISOR_KINDS)(
+    "desktop restart proceeds when supervisor.json is a lasting %s",
+    async (kind) => {
+      await writeLiveForegroundRun();
+      writeLastingSupervisorRecord(join(hostRoot(), "supervisor.json"), kind);
+
+      const { buildHostRestartCommand } = await import("../host-restart");
+      const result = await buildHostRestartCommand({
+        ifIdle: false,
+        force: false,
+        deferIfParked: false,
+        expectedHost: null,
+        lifecycleOrigin: "desktop",
+      } as Parameters<typeof buildHostRestartCommand>[0])(fakeCtx());
+
+      expect(result.exitCode).toBe(0);
+      expect(mocks.controllerCalls).toEqual([
+        "stopForRestart",
+        "relaunchAfterRestart",
+      ]);
+    },
+  );
+
   it("desktop-origin restart refuses an in-motion run before controller or busy work", async () => {
     await claimSupervisorRecord();
     mocks.findLiveIncumbentHostMock.mockResolvedValue(LIVE_INCUMBENT_HOST);

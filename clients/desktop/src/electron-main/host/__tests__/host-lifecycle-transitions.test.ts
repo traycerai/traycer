@@ -2164,6 +2164,57 @@ describe("a terminal run ending applies a ready launch stage", () => {
     expect(harness.controller.applyStaged).not.toHaveBeenCalled();
   });
 
+  it("keeps following a lasting unreadable record while its pid lives and applies once it exits", async () => {
+    const child = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("spawn", resolve);
+    });
+    if (child.pid === undefined)
+      throw new Error("test fixture: child had no pid");
+
+    const harness = makeHarness("managed", POLL_MS);
+    try {
+      await writeRawSupervisorRun(harness.store, child.pid, "foreground");
+      stubLiveIdentityMatch();
+      harness.service.startObserving();
+      await vi.waitFor(() => {
+        expect(harness.views.length).toBeGreaterThan(0);
+      });
+
+      await rm(harness.store.supervisorPath);
+      await symlink("missing-target", harness.store.supervisorPath);
+      const observedBeforeUnreadable = harness.views.length;
+      harness.records.fire();
+      await vi.waitFor(() => {
+        expect(harness.views.length).toBeGreaterThan(observedBeforeUnreadable);
+      });
+      expect(harness.controller.applyStaged).not.toHaveBeenCalled();
+
+      const exited = new Promise<void>((resolve) => {
+        child.once("exit", () => resolve());
+      });
+      child.kill("SIGTERM");
+      await exited;
+      harness.records.fire();
+      await vi.waitFor(() => {
+        expect(harness.controller.applyStaged).toHaveBeenCalledTimes(1);
+      });
+      expect(harness.controller.applyStaged).toHaveBeenCalledWith(
+        "launch",
+        false,
+      );
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = new Promise<void>((resolve) => {
+          child.once("exit", () => resolve());
+        });
+        child.kill("SIGTERM");
+        await exited;
+      }
+    }
+  });
+
   it("case 3: a service run ending does not call applyStaged (only a foreground run ending does)", async () => {
     const harness = makeHarness("managed", POLL_MS);
     await writeCliPolicy(harness.store, 4, "background");

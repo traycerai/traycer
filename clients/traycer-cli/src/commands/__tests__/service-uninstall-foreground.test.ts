@@ -13,6 +13,10 @@ import {
 import type { CommandContext } from "../../runner/runner";
 import { ownPidStartFingerprintAsync } from "@traycer/protocol/config/credentials-lock";
 import { recordClaimPath } from "@traycer/protocol/config/record-claim";
+import {
+  LASTING_SUPERVISOR_KINDS,
+  writeLastingSupervisorRecord,
+} from "./lasting-supervisor-record-support";
 
 // This file covers only the command-level surface of uninstall: unlike
 // `service-install`/`service-start`, a live foreground run over
@@ -248,6 +252,24 @@ afterEach(() => {
 });
 
 describe("serviceUninstallCommand - leaving a foreground run alone (not a refusal)", () => {
+  it.each(LASTING_SUPERVISOR_KINDS)(
+    "service uninstall proceeds when supervisor.json is a lasting %s",
+    async (kind) => {
+      await writeLiveForegroundRun();
+      const { hostHomeDir } = await import("../../store/paths");
+      writeLastingSupervisorRecord(
+        join(hostHomeDir("production"), "supervisor.json"),
+        kind,
+      );
+
+      const { serviceUninstallCommand } = await import("../service-uninstall");
+      const result = await serviceUninstallCommand(fakeCtx());
+
+      expect(result.exitCode).toBe(0);
+      expect(mocks.uninstallMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("refuses service uninstall while a live host's supervisor record is in motion", async () => {
     await writeLiveForegroundRun();
     const { hostHomeDir } = await import("../../store/paths");
