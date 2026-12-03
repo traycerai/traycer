@@ -254,6 +254,35 @@ it("keeps the restart slot closed when a listed supervisor claimer puts the reco
   ).toBe(false);
 });
 
+it("keeps the restart slot closed when a running supervisor puts its run state back after the gone one there was read", async () => {
+  const { hostHomeDir } = await import("../../store/paths");
+  const { supervisorRunStatePath } = await import("../lifecycle-files");
+  const { windowsRestartSlotIsEmpty } =
+    await import("../windows-restart-incumbent");
+  mkdirSync(hostHomeDir(ENVIRONMENT), { recursive: true });
+  const runPath = supervisorRunStatePath(ENVIRONMENT);
+  const runState = (supervisorPid: number): string =>
+    `${JSON.stringify({
+      v: 1,
+      supervisorPid,
+      supervisorStartIdentity: null,
+      admission: "unattended",
+      origin: null,
+      adopted: false,
+      lastPresence: null,
+      updatedAt: "2026-12-03T00:00:00.000Z",
+    })}\n`;
+  writeFileSync(runPath, runState(await exitedPid()));
+  const incumbent = { runtime: null, supervisor: null } as const;
+  expect(windowsRestartSlotIsEmpty(ENVIRONMENT, incumbent)).toBe(true);
+
+  // The run state is at its name, so the first listing is the supervisor
+  // record's.
+  listing.before = () => writeFileSync(runPath, runState(process.pid));
+
+  expect(windowsRestartSlotIsEmpty(ENVIRONMENT, incumbent)).toBe(false);
+});
+
 it("counts a dead claimer's live owner's records as presence until the owner exits", async () => {
   const { hostHomeDir } = await import("../../store/paths");
   const { supervisorRecordPath } =
@@ -277,66 +306,66 @@ it("counts a dead claimer's live owner's records as presence until the owner exi
     owner.once("spawn", () => resolve());
     owner.once("error", reject);
   });
-  const ownerPid = owner.pid;
-  if (ownerPid === undefined) throw new Error("live owner has no pid");
-  const identity = await readProcessStartIdentity(ownerPid);
-  if (identity === null)
-    throw new Error("could not read live owner's identity");
-  const deadClaimer = await exitedPid();
-  const runPath = supervisorRunStatePath(ENVIRONMENT);
-  const supervisorPath = supervisorRecordPath(home);
-  const presencePath = join(home, "desktop-presence.json");
-  writeFileSync(
-    recordClaimPath(runPath, "release", {
-      pid: deadClaimer,
-      fingerprint: null,
-    }),
-    `${JSON.stringify(
-      {
-        v: 1,
-        supervisorPid: ownerPid,
-        supervisorStartIdentity: identity,
-        admission: "unattended",
-        origin: null,
-        adopted: false,
-        lastPresence: null,
-        updatedAt: "2026-12-03T00:00:00.000Z",
-      },
-      null,
-      2,
-    )}\n`,
-  );
-  writeFileSync(
-    recordClaimPath(supervisorPath, "release", {
-      pid: deadClaimer,
-      fingerprint: null,
-    }),
-    serializeSupervisorRecord({
-      v: 1,
-      pid: ownerPid,
-      cliVersion: "0.0.0-test",
-      capabilities: [],
-      startedAt: "2026-12-03T00:00:00.000Z",
-      startIdentity: identity,
-      admittedAs: "service",
-    }),
-  );
-  writeFileSync(
-    recordClaimPath(presencePath, "release", {
-      pid: deadClaimer,
-      fingerprint: null,
-    }),
-    serializeDesktopPresence({
-      v: 1,
-      pid: ownerPid,
-      processStartIdentity: identity,
-      onExit: "stop",
-      policyRev: 1,
-      writtenAt: "2026-12-03T00:00:00.000Z",
-    }),
-  );
-
   try {
+    const ownerPid = owner.pid;
+    if (ownerPid === undefined) throw new Error("live owner has no pid");
+    const identity = await readProcessStartIdentity(ownerPid);
+    if (identity === null)
+      throw new Error("could not read live owner's identity");
+    const deadClaimer = await exitedPid();
+    const runPath = supervisorRunStatePath(ENVIRONMENT);
+    const supervisorPath = supervisorRecordPath(home);
+    const presencePath = join(home, "desktop-presence.json");
+    writeFileSync(
+      recordClaimPath(runPath, "release", {
+        pid: deadClaimer,
+        fingerprint: null,
+      }),
+      `${JSON.stringify(
+        {
+          v: 1,
+          supervisorPid: ownerPid,
+          supervisorStartIdentity: identity,
+          admission: "unattended",
+          origin: null,
+          adopted: false,
+          lastPresence: null,
+          updatedAt: "2026-12-03T00:00:00.000Z",
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    writeFileSync(
+      recordClaimPath(supervisorPath, "release", {
+        pid: deadClaimer,
+        fingerprint: null,
+      }),
+      serializeSupervisorRecord({
+        v: 1,
+        pid: ownerPid,
+        cliVersion: "0.0.0-test",
+        capabilities: [],
+        startedAt: "2026-12-03T00:00:00.000Z",
+        startIdentity: identity,
+        admittedAs: "service",
+      }),
+    );
+    writeFileSync(
+      recordClaimPath(presencePath, "release", {
+        pid: deadClaimer,
+        fingerprint: null,
+      }),
+      serializeDesktopPresence({
+        v: 1,
+        pid: ownerPid,
+        processStartIdentity: identity,
+        onExit: "stop",
+        policyRev: 1,
+        writtenAt: "2026-12-03T00:00:00.000Z",
+      }),
+    );
+
     expect(await readSupervisorRecordProvingAbsence(home)).toMatchObject({
       kind: "unreadable",
       cause: "record-claimed-aside",

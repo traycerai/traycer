@@ -141,7 +141,7 @@ function readEntriesSync(recordPath: string): string[] | null {
   }
 }
 
-/** The listing's verdict once no claim in `first` counted as presence. */
+/** The listings' verdict once no claim in `first` counted as presence. */
 function settleListing(
   recordName: string,
   first: readonly string[],
@@ -321,7 +321,7 @@ export async function republishOwnRecord(own: OwnRecord): Promise<boolean> {
     if (judged.kind !== "text" || judged.text !== current.text) return false;
     await own.replace(own.path, own.latest);
   } else if (
-    (await claimHeld(own.path)) ||
+    !(await vacantAndUnclaimed(own.path)) ||
     !(await writeWhileVacant(own.path, own.latest))
   ) {
     return false;
@@ -330,15 +330,23 @@ export async function republishOwnRecord(own: OwnRecord): Promise<boolean> {
   return true;
 }
 
-async function claimHeld(recordPath: string): Promise<boolean> {
-  const entries = await readEntries(recordPath);
-  if (entries === null) return true;
-  for (const { holder } of claimsAmong(basename(recordPath), entries)) {
+/**
+ * Whether the name is vacant with no claim held. Listed again when a stale
+ * claim had to be judged, as {@link RecordListing} is: that claimer may have
+ * put the record back meanwhile, and another may have claimed it.
+ */
+async function vacantAndUnclaimed(recordPath: string): Promise<boolean> {
+  const first = await readEntries(recordPath);
+  if (first === null) return false;
+  const recordName = basename(recordPath);
+  const claims = claimsAmong(recordName, first);
+  for (const { holder } of claims) {
     if (!(await holderProvablyDead(holder.pid, holder.fingerprint))) {
-      return true;
+      return false;
     }
   }
-  return false;
+  const second = claims.length === 0 ? first : await readEntries(recordPath);
+  return settleListing(recordName, first, claims, second) === "neither";
 }
 
 /** Write `text` at `path` only while nothing is there. */
