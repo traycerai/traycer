@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { RefObject } from "react";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -26,7 +26,7 @@ import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
 const reads = vi.hoisted(() => ({
-  statuses: new Map<string, EnvironmentStatusResponseV11 | null>(),
+  statuses: new Map<string, EnvironmentStatusResponseV13 | null>(),
 }));
 
 vi.mock(
@@ -95,7 +95,7 @@ const BINDING: EnvironmentHostBinding = {
   canUnbind: false,
 };
 
-function mount(status: EnvironmentStatusResponseV11): void {
+function mount(status: EnvironmentStatusResponseV13): void {
   reads.statuses.set("old", status);
   recordNegotiatedHostManifest("old", {
     "environment.status": { major: 1, minor: 1 },

@@ -4,7 +4,10 @@ import {
 } from "@/components/settings/environment/configuration-source";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { useTeamComputerClaim } from "@/hooks/auth/use-team-computers";
-import { TeamGiveDialog } from "@/components/settings/panels/team-give-dialog";
+import {
+  TeamGiveDialog,
+  type GiveAnswer,
+} from "@/components/settings/panels/team-give-dialog";
 import { useMayChangeTeamConfiguration } from "@/hooks/environment/use-may-change-team-configuration";
 import { ClaimRunningWork } from "@/components/settings/team/claim-running-work";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -32,7 +35,11 @@ import {
 } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
-import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
+import type {
+  EnvironmentStatusResponseV11,
+  EnvironmentStatusResponseV13,
+} from "@traycer/protocol/host/environment-schemas";
+import { moveAttemptUnderWay } from "@/lib/environment/move-in-progress";
 import { OverviewCardDetailsLine } from "@/components/settings/details/overview-card-details-line";
 import {
   isStaleLocalPick,
@@ -80,6 +87,7 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 /** A give whose start answered: the team it names and the line its receipt shows. */
 export interface StartedGive {
   readonly teamId: string;
+  readonly teamLabel: string;
   readonly line: string;
 }
 
@@ -90,7 +98,16 @@ export interface StartedGive {
 export interface OwnershipReceipt {
   readonly line: string | null;
   readonly show: (line: string) => void;
-  readonly giveStarted: (give: StartedGive) => void;
+  /**
+   * Takes a give's start as it is sent, and its answer whenever it comes: a
+   * started give waits here for its team to own the computer. Returns the
+   * release its dialog calls once it is gone; a failure answered after that
+   * is shown here, once.
+   */
+  readonly giveSent: (
+    give: StartedGive,
+    answer: Promise<GiveAnswer>,
+  ) => () => void;
 }
 
 /**
@@ -111,7 +128,7 @@ export function HostOverviewSettingsCard(props: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly hostId: string;
   readonly hostName: string;
-  readonly status: EnvironmentStatusResponseV11 | null;
+  readonly status: EnvironmentStatusResponseV13 | null;
   readonly binding: EnvironmentHostBinding | null;
   readonly owner: HostOwnerPrincipal | null;
   readonly isLocalMachine: boolean;
@@ -235,6 +252,7 @@ export function HostOverviewSettingsCard(props: {
               receipt={props.receipt}
               value={model.value}
               options={model.options}
+              held={moveAttemptUnderWay(props.status)}
               onChoose={(option) => {
                 if (option.action === "move") {
                   openMoveSheet({
@@ -426,6 +444,12 @@ function FixedSettingsSource(props: { readonly value: string }): ReactNode {
 interface EnvironmentSourceSelectProps {
   readonly value: HostSettingsRowOption["value"];
   readonly options: readonly HostSettingsRowOption[];
+  /**
+   * An attempt under way, whatever it is, holds the choice: nothing it could
+   * offer can work until it ends. Only the select is held; a give dialog open
+   * beside it stays.
+   */
+  readonly held: boolean;
   readonly onChoose: (option: HostSettingsRowOption) => void;
 }
 
@@ -495,12 +519,16 @@ function TeamEnvironmentSourceControl(
           currentEnvironmentId={props.currentEnvironmentId}
           team={selected}
           onClose={() => setSelected(null)}
-          onStarted={(team) => {
-            props.receipt.giveStarted({
-              teamId: team.ownerId,
-              line: givenLine(props.hostName, team),
-            });
-          }}
+          onSent={(team, answer) =>
+            props.receipt.giveSent(
+              {
+                teamId: team.ownerId,
+                teamLabel: team.label,
+                line: givenLine(props.hostName, team),
+              },
+              answer,
+            )
+          }
           onGiven={(team) => {
             props.receipt.show(givenLine(props.hostName, team));
             setSelected(null);
@@ -522,6 +550,8 @@ function EnvironmentSourceSelect(
   },
 ): ReactNode {
   const current = props.options.find((option) => option.value === props.value);
+  if (props.held)
+    return <FixedSettingsSource value={current?.label ?? props.value} />;
   return (
     <Select
       value={props.value}
