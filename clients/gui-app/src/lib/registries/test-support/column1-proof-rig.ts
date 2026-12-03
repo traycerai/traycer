@@ -30,6 +30,7 @@ import type {
   StatusChangeHandler,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
+import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -78,7 +79,10 @@ export interface ProofBodyLane {
   doc(
     docGuid: string,
     doc: Y.Doc,
-    extras: { readonly publishedSeq?: number },
+    extras: {
+      readonly publishedSeq?: number;
+      readonly seedCoverage?: ArtifactSeedCoverage;
+    },
   ): void;
   docUpdate(
     docGuid: string,
@@ -98,8 +102,8 @@ export interface ProofBodyLane {
 export interface ProofTaskSession {
   status: EpicStatusStreamCallbacks | null;
   state: EpicStateStreamCallbacks | null;
-  /** The minor of every document stream this session opens. */
-  readonly minor: number;
+  /** The minor of every document stream this session opens; a restart changes it. */
+  minor: number;
   readonly bodyLanes: ProofBodyLane[];
 }
 
@@ -119,7 +123,7 @@ type FrameSender = (
  * and records the batches that client sends back while the stream is open.
  */
 function scriptedStreams(
-  minor: number,
+  session: { readonly minor: number },
   wire: {
     readonly sent: ProofBodyLane["updates"];
     readonly onOpen: (
@@ -129,8 +133,8 @@ function scriptedStreams(
     readonly onClose: () => void;
   },
 ): IStreamClient<HostStreamRpcRegistry> {
-  const version = { major: 1, minor };
-  const session = (): IStreamSession => {
+  const version = () => ({ major: 1, minor: session.minor });
+  const openSession = (): IStreamSession => {
     let handler: ServerFrameHandler | null = null;
     let statusHandler: StatusChangeHandler | null = null;
     let reconnecting = false;
@@ -166,7 +170,7 @@ function scriptedStreams(
       onStatusChange: (next) => {
         statusHandler = next;
       },
-      getNegotiatedSchemaVersion: () => version,
+      getNegotiatedSchemaVersion: version,
       hasSentOpenRequest: () => true,
       requestReconnect: () => undefined,
       close: wire.onClose,
@@ -176,8 +180,8 @@ function scriptedStreams(
     subscribe: () => {
       throw new Error("the body stream subscribes with a params provider");
     },
-    subscribeWithParamsProvider: session,
-    getMethodSchemaVersion: () => version,
+    subscribeWithParamsProvider: openSession,
+    getMethodSchemaVersion: version,
   };
 }
 
@@ -244,6 +248,9 @@ function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
                 docGuid,
                 stateVectorBase64: encodeDocStateVectorBase64(doc),
                 ...published(extras.publishedSeq),
+                ...(extras.seedCoverage === undefined
+                  ? {}
+                  : { seedCoverage: extras.seedCoverage }),
               },
               Y.encodeStateAsUpdate(doc),
             ),
@@ -272,7 +279,7 @@ function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
         };
         const client = new ArtifactStreamClient({
           ...request,
-          wsStreamClient: scriptedStreams(session.minor, {
+          wsStreamClient: scriptedStreams(session, {
             sent: lane.updates,
             onOpen: (next, setStatus) => {
               wire.send = next;
@@ -309,23 +316,34 @@ function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
  * Connections the main thread opens: each answers the minor its host agreed
  * for `artifact.subscribe`, before any document stream is open.
  */
-function installProofTransports(minorOfHost: (hostId: string) => number): void {
+function installProofTransports(
+  minorOfOpening: (hostId: string, opening: number) => number,
+): Map<string, number> {
+  // What each host agreed on its current connection.
+  const hostMinors = new Map<string, number>();
+  const openings = new Map<string, number>();
   installTestEpicSessionEnvironment({
     ...defaultTestEpicSessionEnvironment(),
     openTransport: (hostId) => {
       const transport = fakeDurableStreamTransports().opener(hostId);
+      const opening = openings.get(hostId) ?? 0;
+      openings.set(hostId, opening + 1);
+      hostMinors.set(hostId, minorOfOpening(hostId, opening));
       return {
         ...transport,
         wsStreamClient: {
           ...transport.wsStreamClient,
-          getMethodSchemaVersion: (method) =>
-            method === "artifact.subscribe"
-              ? { major: 1, minor: minorOfHost(hostId) }
-              : null,
+          getMethodSchemaVersion: (method) => {
+            const minor = hostMinors.get(hostId);
+            return method === "artifact.subscribe" && minor !== undefined
+              ? { major: 1, minor }
+              : null;
+          },
         },
       };
     },
   });
+  return hostMinors;
 }
 
 /** A body of plain paragraphs, destroyed when the test ends. */
@@ -406,6 +424,15 @@ export function textOf(doc: Y.Doc, artifactId: string): string[] {
   );
 }
 
+/** A receipt: a snapshot of a server's copy, under its document guid. */
+function snapshotCoverage(docGuid: string, doc: Y.Doc): ArtifactSeedCoverage {
+  const bytes = Y.encodeSnapshot(Y.snapshot(doc));
+  const binary = Array.from(bytes, (byte) => String.fromCharCode(byte)).join(
+    "",
+  );
+  return { docGuid, snapshotBase64: btoa(binary) };
+}
+
 function stateSnapshot(authorityEpoch: string, artifactId: string) {
   const frame = epicStateSubscribeServerFrameSchemaV11.parse({
     kind: "snapshot",
@@ -440,6 +467,8 @@ function stateSnapshot(authorityEpoch: string, artifactId: string) {
 export interface ProofServer {
   readonly hostId: string;
   readonly minor: number;
+  /** The document guid its stream serves. */
+  readonly guid: string;
   /** The server's own copy of the document. */
   readonly doc: Y.Doc;
   /** Whether the server takes and answers every batch it is sent. */
@@ -455,6 +484,14 @@ export interface ProofServer {
     edit: (fragment: Y.XmlFragment) => void,
     extras: { readonly publishedSeq?: number },
   ): void;
+}
+
+export interface RestartOptions {
+  /** The minor its connection agrees after it restarts. */
+  readonly minor: number;
+  /** Its copy after the restart: a new document guid, seeded on the stream. */
+  readonly seed: Y.Doc;
+  readonly seedPosition: number | undefined;
 }
 
 /** One server the window will meet, in order. A host may come more than once. */
@@ -479,6 +516,8 @@ export interface MoveOptions {
   readonly seedPosition: number | undefined;
   /** A server that comes back keeps its document guid and its epoch. */
   readonly sameAs?: ProofServer;
+  /** The seed carries a receipt: a snapshot of this server's copy as it is now. */
+  readonly receiptFrom?: ProofServer;
 }
 
 export interface ProofScenario {
@@ -492,6 +531,15 @@ export interface ProofScenario {
   unsynced(): boolean;
   /** The person types a word at the end of the window's first paragraph. */
   type(word: string): void;
+  /**
+   * The person types if the window shows the document and it takes a word, and
+   * says whether it did. A document that is not shown, or is not writable, takes none.
+   */
+  tryType(word: string): boolean;
+  /** The person closes the document's tile; the task stays open. */
+  closeTile(): void;
+  /** The person opens the document again. */
+  openTile(): void;
   /** Drives the app and every server until nothing moves between two rounds. */
   settle(): Promise<void>;
   /**
@@ -501,6 +549,12 @@ export interface ProofScenario {
   moveToNext(options: MoveOptions): Promise<ProofServer>;
   /** The server's connection drops: its task lanes and document streams. */
   lose(server: ProofServer): void;
+  /**
+   * A server that lost its connection is back on the same session, maybe at
+   * another minor and with another copy: the connection and the streams open
+   * again and the app asks for the document again.
+   */
+  restart(server: ProofServer, options: RestartOptions): void;
 }
 
 /**
@@ -528,10 +582,11 @@ export async function openProofScenario(
   });
   const registry = __getOpenEpicRegistryForTests();
   const spy = installProofSpy((index) => hosts[index]?.minor ?? 5);
-  installProofTransports(
-    (hostId) =>
-      hosts.find((host) => host.hostId === hostId)?.minor ?? first.minor,
-  );
+  // The nth connection to a host agrees what the nth time it appears in `hosts` says.
+  const hostMinors = installProofTransports((hostId, opening) => {
+    const appearances = hosts.filter((host) => host.hostId === hostId);
+    return (appearances.at(opening) ?? appearances.at(-1) ?? first).minor;
+  });
   const computers = [
     ...new Set(
       hosts.map((host) => host.hostId).filter((id) => id !== POOL_HOST_ID),
@@ -555,8 +610,10 @@ export async function openProofScenario(
   const tile: {
     handle: OpenEpicStoreHandle | null;
     release: () => void;
-  } = { handle: null, release: () => undefined };
+    closed: boolean;
+  } = { handle: null, release: () => undefined, closed: false };
   const followTile = (): void => {
+    if (tile.closed) return;
     const current = registry.peek(epicId);
     const shownBy =
       registry.heldArtifactBody(epicId, artifactId)?.source ?? current;
@@ -589,12 +646,20 @@ export async function openProofScenario(
       : paragraphTexts(fragment);
   };
 
+  interface SessionSeed {
+    readonly seed: Y.Doc;
+    readonly seedPosition: number | undefined;
+    readonly sameAs: ProofServer | undefined;
+    readonly receiptFrom: ProofServer | undefined;
+  }
   interface ServerRecord {
     readonly server: ProofServer;
     readonly sessionIndex: number;
     readonly epoch: string;
-    readonly guid: string;
-    readonly seedPosition: number | undefined;
+    guid: string;
+    doc: Y.Doc;
+    seedPosition: number | undefined;
+    readonly seedCoverage: ArtifactSeedCoverage | undefined;
     seeded: boolean;
     taken: number;
   }
@@ -622,8 +687,9 @@ export async function openProofScenario(
       if (!record.seeded) {
         record.seeded = true;
         await act(async () => {
-          lane.doc(record.guid, server.doc, {
+          lane.doc(record.guid, record.doc, {
             publishedSeq: record.seedPosition,
+            seedCoverage: record.seedCoverage,
           });
           await spy.workers[record.sessionIndex]?.flush();
         });
@@ -631,9 +697,9 @@ export async function openProofScenario(
       const writes = server.received().slice(record.taken);
       if (writes.length === 0 || !server.answers) continue;
       record.taken += writes.length;
-      for (const { update } of writes) Y.applyUpdate(server.doc, update);
+      for (const { update } of writes) Y.applyUpdate(record.doc, update);
       await act(async () => {
-        lane.docAck(record.guid, server.doc, {
+        lane.docAck(record.guid, record.doc, {
           publishedSeq: server.answerPosition,
         });
         await spy.workers[record.sessionIndex]?.flush();
@@ -669,9 +735,7 @@ export async function openProofScenario(
   // The session for the next server is open and has had its snapshots.
   const openSession = async (
     index: number,
-    seed: Y.Doc,
-    seedPosition: number | undefined,
-    sameAs: ProofServer | undefined,
+    { seed, seedPosition, sameAs, receiptFrom }: SessionSeed,
   ): Promise<ServerRecord> => {
     const host = hosts[index];
     assertTestFixture(host, "expected a host for this server");
@@ -701,13 +765,25 @@ export async function openProofScenario(
       sessionIndex: index,
       epoch,
       guid: earlier?.guid ?? `${epoch}-guid`,
+      doc,
       seedPosition,
+      seedCoverage:
+        receiptFrom === undefined
+          ? undefined
+          : snapshotCoverage(receiptFrom.guid, receiptFrom.doc),
       seeded: false,
       taken: 0,
       server: {
         hostId: host.hostId,
-        minor: host.minor,
-        doc,
+        get minor() {
+          return session.minor;
+        },
+        get guid() {
+          return record.guid;
+        },
+        get doc() {
+          return record.doc;
+        },
         answers: true,
         answerPosition: undefined,
         stream: () => streamOf(record),
@@ -715,11 +791,11 @@ export async function openProofScenario(
         refresh: (edit, extras) => {
           const lane = streamOf(record);
           assertTestFixture(lane, "expected an open document stream");
-          const before = Y.encodeStateVector(doc);
-          edit(doc.getXmlFragment(artifactBodyFragmentName(artifactId)));
+          const before = Y.encodeStateVector(record.doc);
+          edit(record.doc.getXmlFragment(artifactBodyFragmentName(artifactId)));
           lane.docUpdate(
             record.guid,
-            Y.encodeStateAsUpdate(doc, before),
+            Y.encodeStateAsUpdate(record.doc, before),
             extras,
           );
         },
@@ -729,12 +805,12 @@ export async function openProofScenario(
     return record;
   };
 
-  const firstRecord = await openSession(
-    0,
-    bodyDoc(artifactId, options.seed, 6001),
-    options.seedPosition,
-    undefined,
-  );
+  const firstRecord = await openSession(0, {
+    seed: bodyDoc(artifactId, options.seed, 6001),
+    seedPosition: options.seedPosition,
+    sameAs: undefined,
+    receiptFrom: undefined,
+  });
   await waitFor(() => expect(registry.peek(epicId)).not.toBeNull());
   followTile();
   await waitFor(() => expect(streamOf(firstRecord)).not.toBeNull());
@@ -749,6 +825,16 @@ export async function openProofScenario(
   );
   expect(registry.heldArtifactBody(epicId, artifactId)).toBeNull();
 
+  const tryType = (word: string): boolean => {
+    followTile();
+    const fragment = tile.handle?.store
+      .getState()
+      .getArtifactFragment(artifactId);
+    if (fragment === undefined || fragment === null) return false;
+    typeAtEnd(fragment, word);
+    return true;
+  };
+
   return {
     artifactId,
     first: firstRecord.server,
@@ -759,12 +845,18 @@ export async function openProofScenario(
     },
     unsynced: () => registry.hasUnsyncedEdits(epicId),
     type: (word) => {
+      expect(tryType(word), "the window takes the typed word").toBe(true);
+    },
+    tryType,
+    closeTile: () => {
+      tile.release();
+      tile.release = () => undefined;
+      tile.handle = null;
+      tile.closed = true;
+    },
+    openTile: () => {
+      tile.closed = false;
       followTile();
-      const fragment = tile.handle?.store
-        .getState()
-        .getArtifactFragment(artifactId);
-      assertTestFixture(fragment, "expected the window's body");
-      typeAtEnd(fragment, word);
     },
     settle,
     moveToNext: async (move) => {
@@ -776,16 +868,46 @@ export async function openProofScenario(
       if (target.hostId === POOL_HOST_ID) {
         authority.goCold(previous.hostId);
       } else {
+        // A computer that comes back has lost its connection first.
+        if (previous.hostId === target.hostId)
+          authority.loseSession(target.hostId);
         authority.connectComputer(target.hostId);
         authority.finishReturnDamping();
       }
-      const record = await openSession(
-        index,
-        move.seed,
-        move.seedPosition,
-        move.sameAs,
-      );
+      const record = await openSession(index, {
+        seed: move.seed,
+        seedPosition: move.seedPosition,
+        sameAs: move.sameAs,
+        receiptFrom: move.receiptFrom,
+      });
       return record.server;
+    },
+    restart: (server, restart) => {
+      const record = records.find((entry) => entry.server === server);
+      assertTestFixture(record, "expected a server of this scenario");
+      const session = spy.sessions.at(record.sessionIndex);
+      assertTestFixture(session, "expected the server's session");
+      const { status, state } = session;
+      assertTestFixture(status, "expected the status lane");
+      assertTestFixture(state, "expected the state lane");
+      session.minor = restart.minor;
+      hostMinors.set(server.hostId, restart.minor);
+      const doc = new Y.Doc();
+      doc.clientID = 6502 + record.sessionIndex * 10;
+      onTestFinished(() => doc.destroy());
+      Y.applyUpdate(doc, Y.encodeStateAsUpdate(restart.seed));
+      record.doc = doc;
+      record.guid = `${record.epoch}-restarted-guid`;
+      record.seedPosition = restart.seedPosition;
+      record.seeded = false;
+      record.taken = server.received().length;
+      act(() => {
+        status.onConnectionStatus("open", null, null, null);
+        state.onConnectionStatus("open", null, null, null);
+        status.onSnapshot(poolStatusLaneSnapshot(record.epoch), true);
+        state.onSnapshot(stateSnapshot(record.epoch, artifactId));
+        for (const lane of session.bodyLanes) lane.setStatus("open");
+      });
     },
     lose: (server) => {
       const record = records.find((entry) => entry.server === server);
