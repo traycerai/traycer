@@ -423,16 +423,18 @@ export const ARTIFACT_ARTIFACT_ROOM_FIELD = "artifactRoomId";
  */
 export const MARKDOWN_BODY_EPOCH_FIELD = "markdownBodyEpoch";
 
-/**
- * Top-level artifact-room map from a fresh move UUID to an artifact id. The
- * migrating host writes a marker before switching the body and deletes it
- * after the switch or an abandoned move. A cloud-confirmed writer waits for
- * the marker to clear or expire before answering a concurrent body edit.
- * Older readers ignore this map.
- */
-export const MARKDOWN_BODY_MOVES_MAP = "markdownBodyMoves";
 /** The epoch at which a markdown entry's head is its body's authority. */
 export const MARKDOWN_BODY_EPOCH_HEADS = 1;
+
+/**
+ * Top-level artifact-room map from a fresh move id to an artifact id. The
+ * computer writes a marker just before switching the body and deletes it only
+ * if the move ends without a switch; after a switch it remains permanently.
+ * A writer whose saved answer waits for the cloud holds that answer while the
+ * marker stands, until the entry switches, the marker is deleted, or the hold
+ * time expires.
+ */
+export const MARKDOWN_BODY_MOVES_MAP = "markdownBodyMoves";
 
 /**
  * Whether a markdown entry's body is an object on the revision chain rather
