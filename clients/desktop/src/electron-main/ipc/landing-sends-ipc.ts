@@ -18,7 +18,7 @@ import {
 /** Main's copy of every window's landing drafts. */
 export type LandingSendWindows = Pick<
   PerWindowState,
-  "get" | "removeDeliveredLandingDraft"
+  "get" | "hasDurableRecoveryDraft" | "removeDeliveredLandingDraft"
 >;
 
 export interface LandingSendContents {
@@ -65,6 +65,8 @@ export function registerLandingSendsIpc(
   windows: LandingSendWindows,
 ): void {
   const copies: LandingDraftCopies = {
+    recovered: (draftId, fingerprint) =>
+      windows.hasDurableRecoveryDraft(draftId, fingerprint),
     fingerprint: (windowId, draftId) => {
       const copy = windows
         .get(windowId)

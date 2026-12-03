@@ -32,7 +32,10 @@ import {
   type DraftsUpsertRequestV30,
 } from "@traycer/protocol/host";
 import { appLogger, describeLogError } from "@/lib/logger";
-import { isDraftsCapabilityMissing } from "./draft-capability";
+import {
+  isDraftDeleteAbsent,
+  isDraftsCapabilityMissing,
+} from "./draft-capability";
 import {
   currentDraftBlobOwnerId,
   forgetBlobUnsupportedHost,
@@ -710,9 +713,14 @@ export class DraftMirrorSession {
     this.schedule(draftId);
   }
 
+  /** Capture writes a host may still apply before close clears the chain. */
+  pendingWrites(): readonly (readonly [string, Promise<void>])[] {
+    return [...this.sendChain].map(([id, pending]) => [id, pending.promise]);
+  }
+
   /** A delivered id cannot queue new writes. Let a dispatched upsert finish. */
-  async drainWrites(draftIds: readonly string[] | null): Promise<void> {
-    const writes = (draftIds ?? [...this.sendChain.keys()]).flatMap((id) => {
+  async drainWrites(draftIds: readonly string[]): Promise<void> {
+    const writes = draftIds.flatMap((id) => {
       const pending = this.sendChain.get(id);
       return pending === undefined ? [] : [pending.promise];
     });
@@ -906,6 +914,7 @@ export class DraftMirrorSession {
       return "deleted";
     } catch (error: unknown) {
       if (!draftMirrorWriteIsCurrent(signal)) return "failed";
+      if (isDraftDeleteAbsent(error)) return "absent";
       if (isDraftsCapabilityMissing(error)) {
         this.markUnsupported();
         return "unsupported";

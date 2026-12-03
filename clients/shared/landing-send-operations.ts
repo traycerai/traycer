@@ -143,6 +143,11 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     sentClearGeneration: z.number().int().nonnegative().optional(),
   }),
   z.strictObject({ kind: z.literal("check-draft"), draftId: idSchema }),
+  z.strictObject({
+    kind: z.literal("check-recovery-draft"),
+    draftId: idSchema,
+    fingerprint: stampSchema.shape.fingerprint,
+  }),
   /**
    * Compare-and-set: only a draft with no stamp is stamped, and only when
    * the sending window's own copy in main is the content being sent.
@@ -155,8 +160,8 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   /**
    * The send's outcome, for the stamp it names only. `landed` removes every
    * copy of the draft that still holds the content as sent; `given-up`
-   * makes the draft an ordinary draft again. A negative deadline lookup
-   * cannot settle a create that Clear left in flight.
+   * makes an uncleared draft ordinary again. A Clear leaves the create
+   * in flight until its deadline.
    */
   z.strictObject({
     kind: z.literal("settle"),
@@ -269,6 +274,7 @@ export type LandingSendsResponse =
       readonly snapshot: LandingDraftRetirementSnapshot;
     }
   | { readonly kind: "draft-checked"; readonly delivered: boolean }
+  | { readonly kind: "recovery-draft-checked"; readonly saved: boolean }
   | {
       readonly kind:
         | "listed"
@@ -280,7 +286,6 @@ export type LandingSendsResponse =
         | "settled"
         /** The stamp named is not the draft's: a Clear or another settlement took it. */
         | "stale"
-        | "held-after-clear"
         | "acknowledged"
         | "draft-retired"
         | "delete-confirmed"

@@ -14,7 +14,6 @@ import type {
   QueueEditDraftProof,
   LandingDraftDeleteTarget,
   LandingDraftRetirementSnapshot,
-  LandingSendSettlement,
   LandingSendStamp,
   LandingSendsRequest,
   LandingSendsResponse,
@@ -153,6 +152,7 @@ export interface LandingSendsLedger {
 export interface LandingDraftCopies {
   /** The content fingerprint of `windowId`'s copy; `null` without one. */
   fingerprint(windowId: string, draftId: string): string | null;
+  recovered?(draftId: string, fingerprint: string): boolean | null;
 }
 
 export interface LandingSendsAnswer {
@@ -239,8 +239,6 @@ export class LandingSendStore {
   private readonly acks = new Map<string, number>();
   /** Every delivery up to this revision is gone from the window file. */
   private removalsWrittenUpTo = 0;
-  /** Only this main process can have live originating Create callbacks. */
-  private readonly createWindows = new Map<string, string>();
   private liveWindows: (() => readonly string[]) | null = null;
 
   constructor(
@@ -385,7 +383,6 @@ export class LandingSendStore {
       if (!this.isRetiredAccount(stamp.accountId)) continue;
       stamps.delete(id);
       clearedStampIds.delete(id);
-      this.createWindows.delete(id);
     }
     const deliveries = withoutConfirmedDeleteTargets(state);
     const chatSends = state.chatSends.filter(
@@ -442,15 +439,11 @@ export class LandingSendStore {
     const live = new Set(this.liveWindows?.() ?? []);
     for (const windowId of this.acks.keys())
       if (!live.has(windowId)) this.acks.delete(windowId);
-    for (const [draftId, windowId] of this.createWindows)
-      if (!live.has(windowId)) this.createWindows.delete(draftId);
     this.prune();
   }
 
   documentEnded(windowId: string): void {
     this.acks.delete(windowId);
-    for (const [draftId, origin] of this.createWindows)
-      if (origin === windowId) this.createWindows.delete(draftId);
   }
 
   onRetirementRetryCommitted(
@@ -583,6 +576,17 @@ export class LandingSendStore {
       return state === "unknown"
         ? unchanged({ kind: "unavailable", reason: "the ledger is unread" })
         : unchanged({ kind: "draft-checked", delivered: state === "retired" });
+    }
+    if (request.kind === "check-recovery-draft") {
+      const saved =
+        this.retirementReady() && this.accountEvidenceReady()
+          ? (copies.recovered?.(request.draftId, request.fingerprint) ?? null)
+          : null;
+      return unchanged(
+        saved === null
+          ? { kind: "unavailable", reason: "saved drafts are not ready" }
+          : { kind: "recovery-draft-checked", saved },
+      );
     }
     if (request.kind === "confirm-chat-draft-sends")
       return this.confirmChatDraftSends(
@@ -1266,7 +1270,6 @@ export class LandingSendStore {
       };
       if (!this.commit(next, what)) return false;
     }
-    if (settles) this.createWindows.delete(draftId);
     this.pendingRetirements.delete(draftId);
     if (this.retirementView.pendingIds?.includes(draftId))
       this.emitRetirementChange();
@@ -1321,7 +1324,6 @@ export class LandingSendStore {
     const next: LandingSendsState = { ...state, stamps, sendSequence };
     if (!this.commit(next, "stamp"))
       return unchanged({ kind: "unavailable", reason: "not saved" });
-    this.createWindows.set(request.draftId, windowId);
     return {
       response: { kind: "stamped", view: this.viewOf(this.readyState()) },
       changed: true,
@@ -1354,11 +1356,6 @@ export class LandingSendStore {
         view: this.viewOf(state),
       });
     }
-    if (
-      state.clearedStampIds.has(request.draftId) &&
-      this.deadlineCannotSettleClearedSend(request.draftId, request.outcome)
-    )
-      return unchanged({ kind: "held-after-clear", view: this.viewOf(state) });
     if (request.outcome === "landed")
       return this.saveRetirement(
         request.draftId,
@@ -1373,7 +1370,6 @@ export class LandingSendStore {
     const cleared = clearedStampIds.delete(request.draftId);
     if (!this.commit({ ...state, stamps, clearedStampIds }, "settle"))
       return unchanged({ kind: "unavailable", reason: "not saved" });
-    this.createWindows.delete(request.draftId);
     return {
       response: {
         kind: cleared ? "stale" : "settled",
@@ -1437,16 +1433,6 @@ export class LandingSendStore {
         cleared: state.clearedStampIds.has(draftId),
       },
     };
-  }
-
-  private deadlineCannotSettleClearedSend(
-    draftId: string,
-    outcome: LandingSendSettlement,
-  ): boolean {
-    return (
-      outcome === "deadline-given-up" ||
-      (outcome === "deadline-absent" && this.createWindows.has(draftId))
-    );
   }
 
   private resolveDeleteTarget(
