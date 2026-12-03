@@ -91,10 +91,7 @@ import { ProviderMcpTab } from "./provider-mcp-tab";
 import { ProviderModelProvidersTab } from "./provider-model-providers-tab";
 import { ProviderPluginsTab } from "./provider-plugins-tab";
 import { ProviderSkillsTab } from "./provider-skills-tab";
-import {
-  isProviderUsageAllowed,
-  resolveRateLimitFetchEligibility,
-} from "@/lib/rate-limit-providers";
+import { resolveRateLimitFetchEligibility } from "@/lib/rate-limit-providers";
 import {
   AddProviderProfileDialog,
   type FailedProviderProfileAttempt,
@@ -1611,7 +1608,7 @@ function ProviderDetail({
     useContext(ProvidersPanelViewContext),
   );
   const tabLabel = (tab: ProviderTabKey): string =>
-    tab === "usage" && !isProviderUsageAllowed(providerId)
+    tab === "usage" && providerId === "antigravity"
       ? "Profiles"
       : PROVIDER_TAB_LABELS[tab];
   // Bundled once here (rather than threaded as eight separate props) since
@@ -2047,6 +2044,7 @@ function ProviderTabBody({
             {state.profiles.length === 0 ? (
               <ProviderRateLimitForProvider
                 providerId={state.providerId}
+                onSignIn={profileTab.onAddProfile}
                 profileId={null}
                 usageUpdatedAt={null}
                 fetchEligible={resolveRateLimitFetchEligibility(state).ambient}

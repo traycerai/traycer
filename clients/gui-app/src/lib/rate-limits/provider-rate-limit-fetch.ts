@@ -1,3 +1,5 @@
+import { supportsAntigravityUsage } from "@/lib/rate-limits/antigravity-usage-capability";
+import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { hashKey, type QueryClient } from "@tanstack/react-query";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -166,6 +168,15 @@ function readProviderRateLimits(
 ): Promise<void> {
   if (scope === null) return Promise.resolve();
   const { hostId, queryClient, request } = scope;
+  if (target.providerId === "antigravity") {
+    const version = readNegotiatedMethodVersion(
+      hostId,
+      "host.getRateLimitUsage",
+    );
+    if (!supportsAntigravityUsage(version)) {
+      return Promise.resolve();
+    }
+  }
   const params: RateLimitUsageParams = {
     accountContext: target.accountContext,
     providerId: target.providerId,

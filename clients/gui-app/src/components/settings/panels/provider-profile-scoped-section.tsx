@@ -485,6 +485,7 @@ export function ProviderProfileScopedSection(
         >
           <EmbeddedProviderRateLimitForProvider
             providerId={state.providerId}
+            onSignIn={canAddProfile ? openProfileSignIn : null}
             profileId={profileCommitId(selectedProfile)}
             usageUpdatedAt={selectedProfile.usageUpdatedAt}
             fetchEligible={profileRateLimitFetchEligible(

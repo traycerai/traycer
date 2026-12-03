@@ -3296,7 +3296,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       object, silently taking MCP/Plugins/Skills with it. `general` displays
       as **"CLI & Args"**. `usage` displays as **"Profiles & Limits"**
       (`PROVIDER_TAB_LABELS`). Antigravity uses the same `usage` ID with the
-      label **"Profiles"** because `isProviderUsageAllowed` excludes it.
+      label **"Profiles"** and shows usage when the host supports it.
     - **`account` is CLIENT-ONLY and deliberately not in the wire enum.** It is
       derived from `state.apiKey.supported` alone. The API key and the
       profile/limits surfaces answer different questions ("how does this
