@@ -2735,11 +2735,10 @@ describe("selection authority IPC binding", () => {
       // reaches the engine at all, because the same registry removal that
       // triggers `reporterDetached` also makes window-a's webContents id
       // untrusted for every subsequent invoke (defense-in-depth check
-      // shared by all IPC invokes, `isTrustedIpcSender`). The invoke
-      // rejects rather than silently resolving - which is itself proof A's
-      // incarnation cannot be replayed post-close.
+      // shared by all IPC invokes, `isTrustedIpcSender`). Main returns the
+      // fault that the preload rejects for the closed window.
       const evidence = evidenceHandler();
-      expect(() =>
+      await expect(
         evidence(sender(101), incarnationA, {
           kind: "dial",
           hostId: "detach-host",
@@ -2748,7 +2747,10 @@ describe("selection authority IPC binding", () => {
           transportKind: "local-ws",
           at: 0,
         }),
-      ).toThrow(/not trusted/);
+      ).resolves.toEqual({
+        runnerHostFault: { code: null, name: "IpcSenderNotTrustedError" },
+        displayMessage: `IPC sender not trusted for channel ${SelectionAuthorityChannels.invoke.reportEvidence}`,
+      });
 
       windowB.sentMessages.length = 0;
 
