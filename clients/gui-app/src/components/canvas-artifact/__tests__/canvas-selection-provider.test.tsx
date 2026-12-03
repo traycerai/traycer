@@ -27,6 +27,10 @@ import { PaneSurfaceActivityContext } from "@/components/epic-tabs/pane-visibili
 import { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import type { CanvasFrameEvents } from "../canvas-frame";
+import {
+  disposeBridges,
+  realBridgeWithPages,
+} from "./canvas-edit-test-support";
 import { CanvasSelectionOverlay } from "../canvas-selection-overlay";
 import { CanvasFrameEventsContext } from "../canvas-surface-context";
 import { CanvasLayoutStore } from "../canvas-layout-store";
@@ -94,20 +98,24 @@ vi.mock("../canvas-comments", () => ({
   CanvasCommentPins: () => null,
   CanvasWholeCommentPin: () => null,
 }));
-// The popover's own behavior is another test's subject; its insertion callback
-// is how the provider learns a comment stamped a tid into the live document.
+// The popover's own behavior is another test's subject. Its insertion callback
+// is how the provider learns a comment stamped a tid into the live document, and
+// its capture is how the popover learns whether that document is still there.
 const popover = vi.hoisted(() => ({
   onTidInserted: null as
     | ((insertion: AnchoredDraftTidInsertion) => Promise<void>)
     | null,
+  captureFrameDocument: null as ((path: string) => () => boolean) | null,
 }));
 vi.mock("@/components/comments/anchored-draft-popover", () => ({
   AnchoredDraftPopover: (props: {
     readonly onTidInserted: (
       insertion: AnchoredDraftTidInsertion,
     ) => Promise<void>;
+    readonly captureFrameDocument: (path: string) => () => boolean;
   }) => {
     popover.onTidInserted = props.onTidInserted;
+    popover.captureFrameDocument = props.captureFrameDocument;
     return null;
   },
 }));
@@ -773,6 +781,72 @@ describe("CanvasSelectionProvider tid adoption", () => {
     });
 
     expect(provider.events().sourceAdopted?.(BOARD, SHA, "sha-2")).toBe(false);
+  });
+});
+
+describe("CanvasSelectionProvider while a comment is being posted", () => {
+  afterEach(disposeBridges);
+
+  /** A bridge whose frame can load one document after another. */
+  const servedPages = () =>
+    realBridgeWithPages({
+      treePath: "site",
+      onNavigate: () => undefined,
+      onPageMissing: () => undefined,
+      onPageUnreachable: () => undefined,
+    });
+
+  function frameCapture(provider: MountedProvider) {
+    render(<>{provider.events().renderCommentDraft?.()}</>);
+    const capture = popover.captureFrameDocument;
+    if (capture === null) throw new Error("no popover rendered");
+    return capture;
+  }
+
+  it("still counts a page that was only taken off the list as the one commented on, and no longer once another frame replaced it", () => {
+    const provider = mountProvider("artifact-a");
+    const capture = frameCapture(provider);
+    const isCurrent = capture(BOARD);
+
+    // A card that now shows an older version files its page nowhere.
+    act(() => provider.events().onBridge(BOARD, null));
+    expect(isCurrent()).toBe(true);
+    expect(capture(BOARD)()).toBe(true);
+
+    act(() => provider.events().onBridge(BOARD, bridge()));
+    expect(isCurrent()).toBe(false);
+  });
+
+  it("does not take the page the reader moved to for the one commented on, when the post starts after the move", () => {
+    const provider = mountProvider("artifact-a");
+    const capture = frameCapture(provider);
+    const host = servedPages();
+    host.frameLoaded();
+    act(() => provider.events().onBridge(BOARD, host));
+    expect(capture(BOARD)()).toBe(true);
+
+    // The same frame and bridge load another page of the artifact. The page
+    // commented on leaves the list a moment later.
+    host.frameLoaded();
+    const capturedBetween = capture(BOARD);
+    act(() => {
+      provider.events().onBridge(BOARD, null);
+      provider.events().onBridge("boards/other.html", host);
+    });
+    expect(capturedBetween()).toBe(false);
+    expect(capture(BOARD)()).toBe(false);
+    expect(capture("boards/other.html")()).toBe(true);
+  });
+
+  it("takes a board that reloaded in place and stayed on the list", () => {
+    const provider = mountProvider("artifact-a");
+    const capture = frameCapture(provider);
+    const host = servedPages();
+    host.frameLoaded();
+    act(() => provider.events().onBridge(BOARD, host));
+
+    host.frameLoaded();
+    expect(capture(BOARD)()).toBe(true);
   });
 });
 
