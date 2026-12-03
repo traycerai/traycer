@@ -12,6 +12,10 @@ import { readHostOwnershipViaHttp } from "@traycer-clients/shared/host-client/ho
 import { mintTeamComputerInstallTokenViaHttp } from "@traycer-clients/shared/host-client/team-computer-install";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import {
+  composeRequestAbort,
+  untilAborted,
+} from "@traycer-clients/shared/auth/request-abort";
+import {
   runEnvironmentMove,
   type EnvironmentMoveHost,
 } from "@traycer-clients/shared/environment/environment-move-flow";
@@ -402,30 +406,7 @@ async function provisionWithStoredAuth(
     });
   };
   progress(progressMessage);
-  if (afterClaim !== undefined) {
-    // The claim advanced ownership. Prime the ordinary CLI door with a
-    // current grant while Authn is reachable, including for the next offline
-    // command. The enrollment check still uses the owner's invitation.
-    try {
-      const grant = await openCliHostSession(
-        auth,
-        afterClaim.endpoint.hostId,
-        true,
-        AbortSignal.timeout(CREDENTIAL_PROVISION_DEADLINE_MS),
-      );
-      if (grant.kind === "ok") {
-        grant.session.dispose();
-      } else {
-        ctx.runtime.logger.debug("Claim host-only grant could not be cached", {
-          failure: grant.failure.kind,
-        });
-      }
-    } catch (error) {
-      ctx.runtime.logger.debug("Claim host-only grant could not be cached", {
-        errorName: errorFromUnknown(error).name,
-      });
-    }
-  }
+  const deadlineAt = Date.now() + CREDENTIAL_PROVISION_DEADLINE_MS;
   // Belt and braces on the advisory contract. The probe maps its own failures
   // to an outcome and should never throw - but it runs AFTER the command's
   // own work is done (bytes swapped and the service started, or the sign-in
@@ -436,7 +417,7 @@ async function provisionWithStoredAuth(
     outcome = await provisionInstalledHostCredential({
       environment: ctx.runtime.environment,
       auth,
-      deadlineMs: CREDENTIAL_PROVISION_DEADLINE_MS,
+      deadlineMs: Math.max(0, deadlineAt - Date.now()),
       progress,
       logger: ctx.runtime.logger,
       ...(afterClaim === undefined ? {} : { afterClaim }),
@@ -455,11 +436,55 @@ async function provisionWithStoredAuth(
     );
     outcome = { kind: "error", message: error.message };
   }
+  if (afterClaim !== undefined && outcome.kind === "active") {
+    // The probe observed the replacement process. A mint started on its
+    // predecessor can lose the right to write the shared token file.
+    await cacheClaimHostGrant(
+      ctx,
+      auth,
+      afterClaim.endpoint.hostId,
+      deadlineAt,
+    );
+  }
   ctx.runtime.logger.info("Host credential provisioning settled", {
     environment: ctx.runtime.environment,
     outcome: outcome.kind,
   });
   return outcome;
+}
+
+async function cacheClaimHostGrant(
+  ctx: CommandContext,
+  auth: HostAuth,
+  hostId: string,
+  deadlineAt: number,
+): Promise<void> {
+  const remainingMs = deadlineAt - Date.now();
+  if (remainingMs <= 0) return;
+  const budget = composeRequestAbort(null, remainingMs);
+  try {
+    const storing = openCliHostSession(auth, hostId, true, budget.signal).then(
+      (grant) => {
+        if (grant.kind === "ok") {
+          grant.session.dispose();
+        } else {
+          ctx.runtime.logger.debug(
+            "Claim host-only grant could not be cached",
+            {
+              failure: grant.failure.kind,
+            },
+          );
+        }
+      },
+    );
+    await untilAborted(storing, budget.signal);
+  } catch (error) {
+    ctx.runtime.logger.debug("Claim host-only grant could not be cached", {
+      errorName: errorFromUnknown(error).name,
+    });
+  } finally {
+    budget.clear();
+  }
 }
 
 interface HostCredentialProvisionSummary {

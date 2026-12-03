@@ -2176,6 +2176,76 @@ describe("install auth helpers", () => {
     },
   );
 
+  it("returns invited claim confirmation by the shared deadline while a grant stays held", async () => {
+    vi.useFakeTimers();
+    const commandStartedAt = Date.now();
+    const auth = storedAuth();
+    const handoff = {
+      endpoint: {
+        hostId: TEST_HOST_ID,
+        websocketUrl: "ws://127.0.0.1:1/rpc",
+      },
+      beforeRelease: hostPidMetadata({ pid: 4100 }),
+      claimantUserId: auth.userId,
+    };
+    const outcome: HostCredentialProvisionOutcome = {
+      kind: "active",
+      minted: false,
+    };
+    const probe = Promise.withResolvers<HostCredentialProvisionOutcome>();
+    const grant = Promise.withResolvers<{
+      kind: "failed";
+      failure: { kind: "unavailable"; detail: string };
+    }>();
+    const observedGrant: { signal: AbortSignal | null } = { signal: null };
+    mocks.resolveHostAuthMock.mockResolvedValue(auth);
+    mocks.provisionInstalledHostCredentialMock.mockReturnValue(probe.promise);
+    mocks.openCliHostSessionMock.mockImplementation(
+      (
+        _auth: unknown,
+        _hostId: unknown,
+        _fresh: unknown,
+        signal: AbortSignal,
+      ) => {
+        observedGrant.signal = signal;
+        return grant.promise;
+      },
+    );
+
+    const claim = confirmClaimedHostCredential(fakeCtx(), handoff).then(
+      (result) => ({ result, elapsedMs: Date.now() - commandStartedAt }),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.provisionInstalledHostCredentialMock).toHaveBeenCalledTimes(
+        1,
+      );
+
+      await vi.advanceTimersByTimeAsync(8_000);
+      probe.resolve(outcome);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.openCliHostSessionMock).toHaveBeenCalledTimes(1);
+
+      const byDeadline = Promise.race([
+        claim,
+        new Promise<string>((resolve) => {
+          setTimeout(() => resolve("claim exceeded its deadline"), 22_001);
+        }),
+      ]);
+      await vi.advanceTimersByTimeAsync(22_001);
+      expect(await byDeadline).toEqual({ result: outcome, elapsedMs: 30_000 });
+      expect(observedGrant.signal?.aborted).toBe(true);
+    } finally {
+      probe.resolve(outcome);
+      grant.resolve({
+        kind: "failed",
+        failure: { kind: "unavailable", detail: "released by test" },
+      });
+      await claim;
+      vi.useRealTimers();
+    }
+  });
+
   describe("a sign-in environment read that cannot reach authn", () => {
     const commands = [
       {
