@@ -131,7 +131,7 @@ function MobileTaskListPanel(props: { readonly onClose: () => void }) {
         <HoverCardGroup openDelayMs={0}>
           <div
             data-testid="mobile-task-list"
-            className="flex h-full min-h-0 flex-col bg-canvas text-canvas-foreground"
+            className="flex h-full min-h-0 flex-col bg-shell-ground text-canvas-foreground"
             onClickCapture={closeOnOpen}
           >
             <MobileTaskListTop onClose={onClose} />
