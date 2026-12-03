@@ -631,10 +631,14 @@ describe("Settings entry host resolution", () => {
 
   it("shows a registered host below the version floor while status is unread", async () => {
     entryClient = makeClient();
+    const entry = remoteEntry("old-unread-host", null);
     const target = {
       ...targetOption("old-unread-host", "remote"),
       isLocalMachine: false,
-      entry: remoteEntry("old-unread-host", null),
+      entry: {
+        ...entry,
+        remoteStatus: { ...entry.remoteStatus, appVersion: "1.0.0" },
+      },
     };
     const { rendered } = requestEntry(target);
 

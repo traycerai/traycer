@@ -1021,10 +1021,17 @@ describe("<WindowHostModalHost />", () => {
   });
 
   it.each([
-    { title: "pool configured: false", poolConfigured: false },
-    { title: "pool configured: true, pool serves", poolConfigured: true },
+    {
+      title: "shows the update card after a remote epoch refusal without a pool",
+      poolConfigured: false,
+    },
+    {
+      title:
+        "keeps the update card closed after a remote epoch refusal while the pool serves",
+      poolConfigured: true,
+    },
   ])(
-    "shows no update-client card after a cached tagged remote epoch refusal ($title)",
+    "$title",
     async ({ poolConfigured }) => {
       const hostId = "epoch-3-host";
       clientIdentityHarness.compatibilityEpoch = 2;
@@ -1153,7 +1160,7 @@ describe("<WindowHostModalHost />", () => {
             .find((query) => query.state.status === "error");
           expect(terminalStatus).toBeDefined();
           expect(terminalStatus?.state.error).toMatchObject({
-            code: "RPC_ERROR",
+            code: "INCOMPATIBLE",
             fatalDetails: { code: "INCOMPATIBLE" },
           });
         });
@@ -1179,19 +1186,26 @@ describe("<WindowHostModalHost />", () => {
           authority.engine
             .snapshot()
             .leases.find((lease) => lease.hostId === hostId),
-        ).toMatchObject({ status: "connecting", dead: null });
+        ).toMatchObject({ status: "dead", dead: { reason: "incompatible" } });
         expect(authority.engine.snapshot().servingPeer).toEqual(
-          poolConfigured ? { kind: "pool" } : { kind: "computer", hostId },
+          poolConfigured ? { kind: "pool" } : null,
         );
-        expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
-          hostId,
-        );
+        expect(useSelectionAuthorityStore.getState().effectiveHostId).toBeNull();
         expect(useSelectionAuthorityStore.getState().targetHostId).toBe(hostId);
-        expect(narratorSurface()).toBeNull();
-        expect(screen.queryByTestId("window-host-modal")).toBeNull();
-        expect(
-          screen.queryByTestId("client-update-required-download-page"),
-        ).toBeNull();
+        if (poolConfigured) {
+          expect(narratorSurface()).toBeNull();
+          expect(screen.queryByTestId("window-host-modal")).toBeNull();
+          expect(
+            screen.queryByTestId("client-update-required-download-page"),
+          ).toBeNull();
+        } else {
+          expect(
+            (await screen.findByTestId("window-host-modal")).textContent,
+          ).toContain("Update Traycer to continue");
+          expect(
+            screen.getByTestId("client-update-required-download-page"),
+          ).toBeTruthy();
+        }
       } finally {
         queryClient.clear();
         authorityClient.dispose();
