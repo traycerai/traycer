@@ -508,7 +508,10 @@ export type OpenedCopy = {
   readonly answerPosition?: number;
   readonly answers?: boolean;
 } & (
-  | { readonly paragraphs: readonly string[] }
+  | {
+      readonly paragraphs: readonly string[];
+      readonly receiptFrom?: Pick<ProofServer, "guid" | "doc">;
+    }
   | { readonly savedByPrevious: true }
 );
 
@@ -684,7 +687,7 @@ export async function openProofScenario(
     readonly seed: Y.Doc;
     readonly seedPosition: number | undefined;
     readonly sameAs: ProofServer | undefined;
-    readonly receiptFrom: ProofServer | undefined;
+    readonly receiptFrom: Pick<ProofServer, "guid" | "doc"> | undefined;
   }
   interface ServerRecord {
     readonly server: ProofServer;
@@ -772,7 +775,7 @@ export async function openProofScenario(
         seed: bodyDoc(artifactId, paragraphs, 6700 + index),
         seedPosition: copy.seedPosition,
         sameAs: undefined,
-        receiptFrom: "savedByPrevious" in copy ? previous : undefined,
+        receiptFrom: "savedByPrevious" in copy ? previous : copy.receiptFrom,
       });
       server.answerPosition = copy.answerPosition;
       server.answers = copy.answers ?? true;
