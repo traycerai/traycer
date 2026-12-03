@@ -20,6 +20,8 @@ interface PlacedEdits {
   readonly localUpdate: Uint8Array;
   /** What was written to the successor's document for them, if anything. */
   readonly update: Uint8Array | null;
+  /** The first placement was made while the outgoing batch was unanswered. */
+  readonly unanswered: boolean;
 }
 
 interface SourceRecord {
@@ -102,14 +104,17 @@ export function noteSettledBodyEdits(
 export function readUnplacedBodyEdits(
   succession: BodySuccession,
   capture: ArtifactBodyReplaySource,
+  includeSettled: boolean,
 ): {
   readonly source: ArtifactBodyReplaySource;
   readonly written: Uint8Array | null;
+  readonly placedUnanswered: boolean;
 } {
   const { placed, settledUpdate } = recordOf(succession);
   const here = placed.get(succession.successorDocGuid);
-  const handled = here?.localUpdate ?? settledUpdate;
-  if (handled === null) return { source: capture, written: null };
+  const handled = here?.localUpdate ?? (includeSettled ? settledUpdate : null);
+  if (handled === null)
+    return { source: capture, written: null, placedUnanswered: false };
   return {
     source: {
       ...capture,
@@ -117,5 +122,6 @@ export function readUnplacedBodyEdits(
       localUpdate: Y.mergeUpdates([capture.localUpdate, handled]),
     },
     written: here?.update ?? null,
+    placedUnanswered: here?.unanswered ?? false,
   };
 }
