@@ -110,6 +110,13 @@ interface App {
   readonly answerCreates: () => void;
   readonly createTaskBot: () => void;
   readonly startFreshThread: () => void;
+  /** The person branches a thread from the bot's message with `text`. */
+  readonly startThreadFrom: (messageId: string, text: string) => void;
+  /** What a thread with `title`, branched from `anchorText`, is called. */
+  readonly threadDisplayTitle: (
+    title: string,
+    anchorText: string | null,
+  ) => string;
   readonly recordBotGreeting: (chatId: string) => void;
   readonly putRows: (
     rows: ReadonlyArray<(hostId: string) => ChatRecordSummaryV17>,
@@ -294,6 +301,14 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
     startFreshThread: () => {
       startThread.startFreshThread(TASK_ID, BOT_ID);
     },
+    startThreadFrom: (messageId, text) => {
+      startThread.createBotThread(TASK_ID, BOT_ID, {
+        messageId,
+        at: 1_000,
+        text,
+      });
+    },
+    threadDisplayTitle: startThread.threadDisplayTitle,
     recordBotGreeting: (chatId) => {
       recordChatGreeting({
         chatId,
@@ -529,6 +544,38 @@ describe("the thread plus", () => {
     session.loadEmpty();
     await settle();
     expect(app.chatTabIds()).toEqual([threadId]);
+  });
+});
+
+describe("a thread's name", () => {
+  it("a thread branched from a message with a sentence is created with that message's name", async () => {
+    const app = await boot("answer");
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    const text = "The export fails on Sundays. I traced it to the cron window.";
+
+    app.startThreadFrom("bot-message-1", text);
+    await settle();
+
+    expect(app.createChatRequests.map((request) => request.title)).toEqual([
+      "The export fails on Sundays",
+    ]);
+    expect(app.threadDisplayTitle("", text)).toBe(
+      "The export fails on Sundays",
+    );
+  });
+
+  it("a thread branched from a message with no text is created untitled, for its first message to name, and reads New thread until then", async () => {
+    const app = await boot("answer");
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+
+    app.startThreadFrom("bot-message-2", "");
+    await settle();
+
+    expect(app.createChatRequests.map((request) => request.title)).toEqual([
+      "",
+    ]);
+    expect(app.threadDisplayTitle("", "")).toBe("New thread");
+    expect(app.threadDisplayTitle("", null)).toBe("New thread");
   });
 });
 
