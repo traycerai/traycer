@@ -120,6 +120,13 @@ export interface BlinkRigSnapshot {
   readonly awaiting: string | null;
 }
 
+export interface PendingSend {
+  /** Pieces of text already inside the computer's state vector. */
+  readonly textTheComputerHas: number;
+  /** Pieces of text the computer lacks. */
+  readonly textTheComputerLacks: number;
+}
+
 export interface BlinkRig {
   /** The window's edit, made in the editor the tile shows; the worker sends it. */
   readonly type: (edit: BodyEdit) => Promise<void>;
@@ -142,6 +149,12 @@ export interface BlinkRig {
    * the window lacks.
    */
   readonly connectionReturns: () => Promise<void>;
+  /**
+   * What the window has sent since the computer last took batches, read
+   * against the computer's own state: the pieces of text the computer already
+   * has, and the pieces it lacks.
+   */
+  readonly pendingSend: () => PendingSend;
   /** The computer takes and answers what the window sends, until nothing more is sent. */
   readonly settle: () => Promise<void>;
   readonly snapshot: () => BlinkRigSnapshot;
@@ -441,6 +454,19 @@ export async function openConnectionBlinkRig(
         await worker.flush();
       });
       await flushAll();
+    },
+    pendingSend: () => {
+      const vector = Y.decodeStateVector(Y.encodeStateVector(computerDoc));
+      let has = 0;
+      let lacks = 0;
+      for (const { update } of unseen()) {
+        for (const struct of Y.decodeUpdate(update).structs) {
+          if (!(struct instanceof Y.Item)) continue;
+          if (struct.id.clock < (vector.get(struct.id.client) ?? 0)) has += 1;
+          else lacks += 1;
+        }
+      }
+      return { textTheComputerHas: has, textTheComputerLacks: lacks };
     },
     settle,
     snapshot,
