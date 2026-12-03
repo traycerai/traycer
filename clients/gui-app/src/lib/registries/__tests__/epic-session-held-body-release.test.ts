@@ -9,6 +9,7 @@
  * the window shows, what each server was sent, and what the document is in the
  * end.
  */
+import { waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   edits,
@@ -568,4 +569,65 @@ describe("guard: the same computer returns without a word it confirmed", () => {
     },
     20_000,
   );
+});
+
+// The window's own new paragraph, typed while the document was held, goes to the
+// computer, which saves it and never answers. When the task moves on to a pool,
+// that pool's copy already holds the paragraph, at or after the confirmed
+// word's position. The paragraph must be in the document once, and on the
+// window once.
+describe("a paragraph sent to a computer that never answered is not placed twice", () => {
+  const NEW = "a new paragraph";
+  const WITH_NEW = [`${BASE} ${B}`, NEW];
+
+  async function movedToAPoolAgain(tile: "closed" | "open") {
+    const rig = await openReleaseRig({
+      name: nextName(),
+      paragraphs: line(),
+      minors: CURRENT_MINORS,
+      staysOnComputer: false,
+    });
+    await rig.type(edits.append(0, B));
+    await rig.poolAnswers(72, undefined);
+    await rig.poolLeaves();
+    rig.computerStopsAnswering();
+    await rig.computerSeeds({
+      paragraphs: line(B),
+      position: 72,
+      typedBeforeSeed: edits.insertParagraph(1, NEW),
+    });
+    await waitFor(() => expect(rig.snapshot().computerWrites).toBe(1));
+    expect(rig.computerSaved()).toEqual(WITH_NEW);
+
+    rig.computerAway();
+    if (tile === "closed") rig.closeTile();
+    await rig.secondPoolSeeds(WITH_NEW, 73);
+    if (tile === "closed") await rig.openTile();
+    return rig;
+  }
+
+  it("positions: with the tile closed, the paragraph is in the document once and on the window once", async () => {
+    const rig = await movedToAPoolAgain("closed");
+    await rig.reaches({ text: WITH_NEW, order: "exact" });
+    const end = rig.snapshot();
+    expect(occurrences(end.computer, NEW)).toBe(1);
+    expect(occurrences(end.shown ?? [], NEW)).toBe(1);
+  }, 20_000);
+
+  // What the base does with the tile open, recorded and not wished for: the
+  // window takes the second pool's copy at once, reads synced, sends the pool
+  // nothing, and shows the paragraph once. If a rule keeps the window held
+  // because something was sent and not answered, this test is the one that
+  // changes.
+  it("positions: with the tile open, the base shows the paragraph once and reads synced", async () => {
+    const rig = await movedToAPoolAgain("open");
+    await rig.drive();
+    expect(rig.snapshot()).toMatchObject({
+      shown: WITH_NEW,
+      computer: WITH_NEW,
+      held: null,
+      unsynced: false,
+      computerWrites: 0,
+    });
+  }, 20_000);
 });

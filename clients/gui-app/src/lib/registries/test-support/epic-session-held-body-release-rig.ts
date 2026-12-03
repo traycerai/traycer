@@ -264,6 +264,24 @@ export interface ReleaseRig {
     paragraphs: readonly string[],
     epoch: "same" | "new",
   ) => Promise<void>;
+  /** From now on the computer takes what it is sent and never answers. */
+  readonly computerStopsAnswering: () => void;
+  /** That computer's lane drops. */
+  readonly computerAway: () => void;
+  /** What the computer has saved, paragraph by paragraph. */
+  readonly computerSaved: () => readonly string[];
+  /** The person closes the document's tile, or opens it again. */
+  readonly closeTile: () => void;
+  readonly openTile: () => Promise<void>;
+  /**
+   * The task moves to a pool again, with a new session. Its copy of the
+   * document is `paragraphs` at `position`; from here it is the server the
+   * window is served by.
+   */
+  readonly secondPoolSeeds: (
+    paragraphs: readonly string[],
+    position: number | undefined,
+  ) => Promise<void>;
   /** The computer takes in the pool's saved revision of w2's word. */
   readonly computerEdits: (
     edit: BodyEdit,
@@ -468,7 +486,10 @@ export async function openReleaseRig(
     release: () => void;
     readonly suspensions: string[];
   } = { handle: null, release: () => {}, suspensions: [] };
+  // The person closed the document's tile: nothing shows or writes the body.
+  const tileClosed = { now: false };
   const followTile = () => {
+    if (tileClosed.now) return;
     const current = registry.peek(epicId);
     const shownBy =
       registry.heldArtifactBody(epicId, artifactId)?.source ?? current;
@@ -627,7 +648,13 @@ export async function openReleaseRig(
     epoch: string;
     guid: string;
     taken: number;
+    /** Whether the server acknowledges what it takes. */
+    answers: boolean;
+    /** The position the server's copy stated. */
+    position: number | undefined;
   } = {
+    answers: true,
+    position: undefined,
     doc: null,
     lane: null,
     worker: null,
@@ -646,6 +673,7 @@ export async function openReleaseRig(
       if (writes.length === 0) return;
       computerRef.taken = lane.updates.length;
       for (const { update } of writes) Y.applyUpdate(doc, update);
+      if (!computerRef.answers) continue;
       await act(async () => {
         sendAck(lane, computerRef.guid, doc, undefined);
         await worker.flush();
@@ -723,6 +751,78 @@ export async function openReleaseRig(
       return () => {
         Reflect.apply(stop, undefined, []);
       };
+    },
+    computerStopsAnswering: () => {
+      computerRef.answers = false;
+    },
+    computerAway: () => {
+      const { lane } = computerRef;
+      assertTestFixture(lane, "the computer has no lane");
+      act(() =>
+        lane.callbacks.onConnectionStatus("reconnecting", null, null, null),
+      );
+    },
+    computerSaved: () => {
+      assertTestFixture(computerRef.doc, "the computer has not seeded yet");
+      return paragraphTexts(bodyOf(computerRef.doc));
+    },
+    closeTile: () => {
+      tileClosed.now = true;
+      tile.release();
+      tile.release = () => {};
+      tile.handle = null;
+    },
+    openTile: async () => {
+      tileClosed.now = false;
+      followTile();
+      // A tile that opens again asks the server for the body again, and the
+      // server answers a new subscription with its copy.
+      const { lane: lastLane, doc, worker } = computerRef;
+      assertTestFixture(lastLane, "the server has no lane");
+      assertTestFixture(doc, "the server has no copy");
+      assertTestFixture(worker, "the server has no worker");
+      const session = spy.sessions.at(3);
+      assertTestFixture(session, "the second pool has no session");
+      const freshLane = () =>
+        session.bodyLanes.find(
+          (lane) =>
+            lane.artifactId === artifactId &&
+            lane.authorityEpoch === computerRef.epoch &&
+            !lane.closed &&
+            lane !== lastLane,
+        );
+      if (lastLane.closed) {
+        await waitFor(() => expect(freshLane()).toBeDefined());
+        const reopened = freshLane();
+        assertTestFixture(reopened, "expected the reopened body lane");
+        computerRef.lane = reopened;
+        computerRef.taken = 0;
+        await act(async () => {
+          sendDoc(reopened, computerRef.guid, doc, {
+            position: computerRef.position,
+            receipt: undefined,
+          });
+          await worker.flush();
+        });
+      }
+      await serveComputer();
+    },
+    secondPoolSeeds: async (paragraphs, position) => {
+      const next = await openHost(POOL_HOST_ID, 3, `${name}-pool-2`);
+      const doc = served(base + 5, paragraphs);
+      computerRef.doc = doc;
+      computerRef.lane = next.lane;
+      computerRef.worker = next.worker;
+      computerRef.epoch = next.epoch;
+      computerRef.guid = next.guid;
+      computerRef.taken = 0;
+      computerRef.answers = true;
+      computerRef.position = position;
+      await act(async () => {
+        sendDoc(next.lane, next.guid, doc, { position, receipt: undefined });
+        await next.worker.flush();
+      });
+      await serveComputer();
     },
     sameComputerAnswers: async () => {
       await waitFor(() =>
