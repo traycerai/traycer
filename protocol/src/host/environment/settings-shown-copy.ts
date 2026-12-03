@@ -76,12 +76,7 @@ export const settingsShownRowsSchema = lazySchema(() =>
     .nullable(),
 );
 
-export type SettingsShownRows =
-  | readonly {
-      readonly key: string;
-      readonly os: EnvironmentOs;
-    }[]
-  | null;
+export type SettingsShownRows = { key: string; os: EnvironmentOs }[] | null;
 
 /** A read of per-OS items at its next minor: the copy, and the row each item came from. */
 export function withSettingsShownRows<Shape extends z.ZodRawShape>(
