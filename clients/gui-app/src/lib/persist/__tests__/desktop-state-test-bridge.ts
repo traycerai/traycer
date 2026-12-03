@@ -388,9 +388,16 @@ export class DesktopStateTestMain {
       },
       windows: {
         flush: async () => {
-          await Promise.all(files.map((file) => file.flush()));
+          // Every file's write ends before the first failure is thrown.
+          const saves = await Promise.allSettled(
+            files.map((file) => file.flush()),
+          );
+          for (const save of saves)
+            if (save.status === "rejected") throw save.reason;
         },
         isDrained: () => files.every((file) => file.isDrained()),
+        changeCount: () =>
+          files.reduce((total, file) => total + file.changeCount(), 0),
       },
       service: this.service,
     });
