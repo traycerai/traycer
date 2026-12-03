@@ -1,8 +1,16 @@
 import { v4 as uuidv4, v5 as uuidv5 } from "uuid";
 import { chatDraftKey, type ChatDraftAddress } from "./chat-draft-address";
+import {
+  allocateLandingDraftId,
+  desktopLandingSends,
+} from "@/lib/persist/landing-sends-port";
 
 export function mintDraftId(): string {
   return uuidv4();
+}
+
+export function mintSendableComposerDraftId(): string {
+  return desktopLandingSends() ? allocateLandingDraftId() : mintDraftId();
 }
 
 /**

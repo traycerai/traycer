@@ -1,4 +1,3 @@
-import { mirroredDraftFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { create } from "zustand";
 import type { DraftDocument } from "@traycer/protocol/host";
 import {
@@ -550,7 +549,6 @@ export function settleInterviewDraft(
       recordDesktopDraftDelivery({
         draftId: draft.draftId,
         target,
-        fingerprint: mirroredDraftFingerprint({ ...draft }),
       });
       return;
     }

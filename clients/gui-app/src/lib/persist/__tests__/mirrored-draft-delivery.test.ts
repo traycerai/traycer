@@ -672,10 +672,10 @@ it("keeps a newer edit on a restored host draft when the old send confirms acros
     address,
     target.hostId,
   );
-  expect(submission.draftDeliveries?.[0]?.sentRevision).toBeGreaterThan(2);
-  expect(submission.draftDeliveries?.[0]?.sentClearGeneration).toBeGreaterThan(
-    0,
-  );
+  expect(submission.draftDeliveries?.[0]?.source).toMatchObject({
+    draftId,
+    clearRevision: main.service.clearFence()?.revision,
+  });
   const messageId = dispatchCaptured(renderer);
 
   await main.service.clear({ requestId: "sibling-clear" });

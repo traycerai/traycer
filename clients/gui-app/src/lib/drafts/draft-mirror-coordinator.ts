@@ -1,7 +1,13 @@
+import { composerDraftTakeSource } from "@/stores/composer/composer-draft-store";
+import {
+  guardHostDispatch,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   draftMirrorRequestLifetime,
   draftMirrorWriteIsCurrent,
   draftMirrorWriteSignal,
+  mirroredDraftWriteSignal,
 } from "./draft-mirror-write-lifetime";
 import type { LandingDraftDeleteTarget } from "@traycer-clients/shared/landing-send-operations";
 import type { VersionedHostRequester } from "@traycer-clients/shared/host-client/host-client";
@@ -16,20 +22,15 @@ import {
   releasePendingIngestImageHashes,
 } from "@/lib/composer/pending-ingest-image-roots";
 import {
+  admitDesktopDraftPublication,
   desktopLandingDraftAdmission,
   desktopLandingDraftIsDelivered,
   desktopLandingSends,
-  desktopMirroredDraftRevision,
   type DesktopDraftDelivery,
+  observeDesktopTakenDraftOnHost,
   resolveDeliveredLandingDraftDelete,
-  saveDesktopSuccessorDraftOwner,
   useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
-import {
-  pendingDraftAuthorship,
-  preferenceStorage,
-  withMirroredDraftProjection,
-} from "@/lib/persist/preference-storage";
 import { appLogger, describeLogError } from "@/lib/logger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
@@ -95,7 +96,6 @@ import {
   collectComposerDirtyWrites,
   composerDraftIsDirty,
   composerDraftRememberSynced,
-  composerDraftFingerprint,
   composerDraftRowIsForeign,
   composerSubmittedDraftDeleteIsPending,
   dropComposerAbsentFromList,
@@ -647,6 +647,19 @@ const sink: DraftMirrorSink = {
     useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
   },
   async applyUpsert(document) {
+    if (document.kind === "chat-composer" || document.kind === "new-chat") {
+      const accountId = currentDraftBlobOwnerId();
+      if (
+        accountId !== null &&
+        desktopLandingDraftIsDelivered(document.draftId)
+      )
+        observeDesktopTakenDraftOnHost(
+          document.draftId,
+          document.ownerHostId,
+          accountId,
+          document.revision,
+        );
+    }
     // The sink contract is `void`: a stream frame has nobody to report an
     // abandonment to, and `rememberIncomingSynced` already re-derives what it
     // needs from `held`. The boolean exists for the CLOUD ingest caller, which
@@ -701,7 +714,7 @@ const sink: DraftMirrorSink = {
     if (client === undefined) return write;
     const confirmed = await putDraftBlobsForWrite(hostId, client, write, {
       ownerUserId: currentDraftBlobOwnerId(),
-      lifetime: signal,
+      lifetime: mirroredDraftWriteSignal(signal, write.draftId, write.kind),
     });
     if (draftMirrorWriteIsCurrent(signal))
       rememberLandingBlobsOnHost(write.draftId, confirmed);
@@ -1021,7 +1034,7 @@ async function applyHostDocument(
     return convertStashDocument(document, stashImages ?? new Map(), applyOwner);
   }
   if (document.kind === "interview") {
-    withMirroredDraftProjection(() => applyInterviewHostDocument(document));
+    applyInterviewHostDocument(document);
     return true;
   }
   if (document.kind === "landing") {
@@ -1035,11 +1048,9 @@ async function applyHostDocument(
     return true;
   }
   if (document.kind === "chat-composer") {
-    return withMirroredDraftProjection(() =>
-      applyComposerHostDocument(document),
-    );
+    return applyComposerHostDocument(document);
   }
-  return withMirroredDraftProjection(() => applyNewChatHostDocument(document));
+  return applyNewChatHostDocument(document);
 }
 
 function landingComposerWrite(draft: LandingDraftTab) {
@@ -1475,55 +1486,14 @@ export async function drainDeliveredDraftWrites(
   ]);
 }
 
-interface AdmittedDraftVersion {
-  readonly admittedRevision?: number | undefined;
-  readonly admittedClearGeneration?: number | undefined;
-}
-
-function captureMirroredDraftProof(
-  draftId: string,
-  fingerprint: string,
-  basedOn: AdmittedDraftVersion | undefined,
-): Pick<
-  DesktopDraftDelivery,
-  "fingerprint" | "sentRevision" | "sentClearGeneration" | "sentAuthorship"
-> {
-  const version = desktopMirroredDraftRevision(draftId, fingerprint);
-  const sentAuthorship = pendingDraftAuthorship(draftId, fingerprint);
-  if (version !== null && version.revision !== null) {
-    return {
-      fingerprint,
-      sentRevision: version.revision,
-      sentClearGeneration: version.clearGeneration,
-      sentAuthorship,
-    };
-  }
-  return {
-    fingerprint,
-    sentRevision: basedOn?.admittedRevision ?? 0,
-    sentClearGeneration:
-      basedOn?.admittedClearGeneration ?? version?.clearGeneration,
-    sentAuthorship,
-  };
-}
-
 export function captureMirroredDraftDelivery(
   draftId: string | null,
   hostId: string | null,
-  fingerprint: string | undefined,
-  basedOn: AdmittedDraftVersion | undefined,
 ): DesktopDraftDelivery | null {
   if (!desktopLandingSends() || draftId === null || hostId === null)
     return null;
   const accountId = currentDraftBlobOwnerId();
-  if (accountId === null) return null;
-  return {
-    draftId,
-    target: { hostId, accountId },
-    ...(fingerprint === undefined
-      ? {}
-      : captureMirroredDraftProof(draftId, fingerprint, basedOn)),
-  };
+  return accountId === null ? null : { draftId, target: { hostId, accountId } };
 }
 
 export function captureComposerDraftDeliveries(
@@ -1534,20 +1504,19 @@ export function captureComposerDraftDeliveries(
   const delivery = captureMirroredDraftDelivery(
     row.draftId,
     row.ownerHostId ?? hostId,
-    composerDraftFingerprint(row),
-    row,
   );
-  const ancestor = captureMirroredDraftDelivery(
-    row.supersedes,
-    hostId,
-    undefined,
-    undefined,
-  );
+  const ancestor = captureMirroredDraftDelivery(row.supersedes, hostId);
   const draftDeliveries = [
     ...(row.returnedDraftDeliveries ?? []),
     ...(delivery === null
       ? []
-      : [{ ...delivery, sourceChatId: address.chatId }]),
+      : [
+          {
+            ...delivery,
+            sourceChatId: address.chatId,
+            source: composerDraftTakeSource(address),
+          },
+        ]),
     ...(ancestor === null
       ? []
       : [
@@ -1619,28 +1588,28 @@ export function upsertMirroredDraft(
   signal: AbortSignal,
 ) {
   const accountId = currentDraftBlobOwnerId();
-  // An upsert may land without its acknowledgement reaching the editor.
-  // Record the host's route before sending any tracked successor there.
-  if (
-    draft.kind !== "landing" &&
-    draft.kind !== "stash-entry" &&
-    accountId !== null &&
-    !saveDesktopSuccessorDraftOwner(
-      draft.draftId,
-      owner.hostId,
-      accountId,
-      preferenceStorage.editClearRevision(),
-    )
-  )
-    return Promise.reject(
-      new Error("Successor draft owner could not be saved"),
-    );
+  const dispatchSignal =
+    desktopLandingSends() &&
+    (draft.kind === "chat-composer" || draft.kind === "new-chat")
+      ? guardHostDispatch(
+          new AbortController().signal,
+          () =>
+            hostDispatchIsCurrent(signal) &&
+            accountId !== null &&
+            currentDraftBlobOwnerId() === accountId &&
+            admitDesktopDraftPublication(draft.draftId, {
+              accountId,
+              hostId: owner.hostId,
+            }),
+        )
+      : signal;
   return owner.client.requestAsVersion(
     "drafts.upsert",
     { draft },
     {
       ...RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
-      ...draftMirrorRequestLifetime(signal),
+      signal,
+      dispatchSignal,
     },
   );
 }

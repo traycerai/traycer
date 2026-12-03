@@ -1,4 +1,8 @@
 import {
+  newChatDraftTakeSource,
+  recordNewChatAuthoredEdit,
+} from "@/stores/epics/new-conversation-modal-store";
+import {
   applyAccountWrite,
   captureAccountWriteLifetime,
   type AccountWriteLifetime,
@@ -274,7 +278,6 @@ import {
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
   createEmptyNewConversationContent,
-  newChatDraftFingerprint,
   NEW_CONVERSATION_DRAFTS_KEY,
   useNewConversationModalStore,
   type NewConversationModalSeed,
@@ -395,10 +398,14 @@ function captureNewConversationDraft(epicId: string, hostId: string | null) {
   const delivery = captureMirroredDraftDelivery(
     patch?.draftId ?? null,
     patch?.ownerHostId ?? hostId,
-    patch === undefined ? undefined : newChatDraftFingerprint(patch),
-    patch,
   );
-  return { patch, delivery };
+  return {
+    patch,
+    delivery:
+      delivery === null || patch === undefined
+        ? delivery
+        : { ...delivery, source: newChatDraftTakeSource(epicId, patch) },
+  };
 }
 
 function registerModalFirstMessage(handoff: RegisterInitialChatHandoffInput) {
@@ -2779,6 +2786,10 @@ export function NewConversationModalBody(props: {
     toolbarStore,
   ]);
   usePrimaryActionShortcut(chatComposerActive, handleSubmit);
+  const handleAuthoredDocumentChange = useCallback(
+    () => recordNewChatAuthoredEdit(epicId),
+    [epicId],
+  );
   const handleDocumentChange = useCallback(
     (content: JsonContent, selection: { from: number; to: number }) => {
       setContent(epicId, content);
@@ -2873,6 +2884,7 @@ export function NewConversationModalBody(props: {
         onSubmit={handleSubmit}
         onStartTerminal={handleStartTerminal}
         onDocumentChange={handleDocumentChange}
+        onAuthoredDocumentChange={handleAuthoredDocumentChange}
         onSelectionChange={handleSelectionChange}
       />
     </ComposerStagedSurfaceKeyProvider>

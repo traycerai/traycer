@@ -2,6 +2,10 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { isFieldRecord } from "./preference-field-edits";
 import { z } from "zod";
+import {
+  authoredDraftEditSchema,
+  draftTakeSourceSchema,
+} from "./draft-take-operations";
 
 /**
  * A landing draft's Send, as the desktop main process holds it from the
@@ -30,23 +34,12 @@ const deleteTargetSchema = z.strictObject({
   retract: z.literal(true).optional(),
 });
 
-const fingerprintSchema = z.string().min(1).max(64);
-export interface MirroredDraftRetirement {
-  readonly fingerprint: string;
-  readonly sentRevision: number;
-  readonly sentClearGeneration: number;
-  readonly sentAuthorship?: string;
-  readonly successorId: string;
-}
-
 export const desktopDraftDeliverySchema = z.strictObject({
   draftId: idSchema,
   target: deleteTargetSchema,
-  fingerprint: fingerprintSchema.optional(),
-  sentRevision: z.number().int().nonnegative().optional(),
-  sentClearGeneration: z.number().int().nonnegative().optional(),
-  sentAuthorship: idSchema.optional(),
   sourceChatId: idSchema.optional(),
+  source: draftTakeSourceSchema.optional(),
+  sandboxSendId: idSchema.optional(),
 });
 
 export type DesktopDraftDelivery = z.infer<typeof desktopDraftDeliverySchema>;
@@ -73,6 +66,7 @@ export const chatDraftSendSchema = z.strictObject({
   messageId: idSchema,
   queueEdit: z.literal(true).optional(),
   queueEditProof: queueEditDraftProofSchema.optional(),
+  sandboxReservation: idSchema.optional(),
   drafts: z.array(desktopDraftDeliverySchema).min(1),
 });
 export type ChatDraftSend = z.infer<typeof chatDraftSendSchema>;
@@ -92,6 +86,11 @@ const stampSchema = z.strictObject({
 
 export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("list") }),
+  z.strictObject({
+    kind: z.literal("author-draft"),
+    edit: authoredDraftEditSchema,
+    accountId: idSchema,
+  }),
   z.strictObject({
     kind: z.literal("track-chat-draft-send"),
     send: chatDraftSendSchema,
@@ -117,19 +116,7 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     scope: z.strictObject(chatScopeFields),
     proofs: z.array(queueEditDraftProofSchema),
   }),
-  z.strictObject({
-    kind: z.literal("save-successor-draft-owner"),
-    draftId: idSchema,
-    hostId: idSchema,
-    accountId: idSchema,
-    clearRevision: z.number().int().nonnegative(),
-  }),
   z.strictObject({ kind: z.literal("retirement-view") }),
-  z.strictObject({
-    kind: z.literal("mirrored-draft-revision"),
-    draftId: idSchema,
-    fingerprint: fingerprintSchema,
-  }),
   z.strictObject({ kind: z.literal("allocate-draft") }),
   z.strictObject({
     kind: z.literal("retire-draft"),
@@ -140,12 +127,12 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     legacy: z.strictObject({ confirmedAt: z.number().nullable() }).optional(),
     /** A confirmed delivery can finish across a device Clear. */
     hostDelivered: z.literal(true).optional(),
-    fingerprint: fingerprintSchema.optional(),
-    sentRevision: z.number().int().nonnegative().optional(),
-    sentClearGeneration: z.number().int().nonnegative().optional(),
-    sentAuthorship: idSchema.optional(),
   }),
-  z.strictObject({ kind: z.literal("check-draft"), draftId: idSchema }),
+  z.strictObject({
+    kind: z.literal("check-draft"),
+    draftId: idSchema,
+    writingTo: deleteTargetSchema.optional(),
+  }),
   z.strictObject({
     kind: z.literal("check-recovery-draft"),
     draftId: idSchema,
@@ -185,6 +172,7 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("ack"),
     revision: z.number().int().nonnegative(),
+    takenDraftIds: z.array(idSchema).optional(),
   }),
   /** Bind a legacy delivery to the owner that offered back its draft. */
   z.strictObject({
@@ -194,6 +182,13 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     accountId: idSchema,
   }),
   /** The owning host confirmed the row deleted or absent. */
+  z.strictObject({
+    kind: z.literal("observe-taken-draft"),
+    draftId: idSchema,
+    hostId: idSchema,
+    accountId: idSchema,
+    hostRevision: z.number().int().positive(),
+  }),
   z.strictObject({
     kind: z.literal("confirm-delete"),
     draftId: idSchema,
@@ -220,6 +215,8 @@ export interface LandingDelivery {
   readonly deleteTarget: LandingDraftDeleteTarget | null;
   /** Every live window has drained its writes for the delivered id. */
   readonly final: boolean;
+  /** The draft was removed when the send took custody. */
+  readonly taken?: true;
 }
 
 export interface LandingDraftDeleteTarget {
@@ -257,18 +254,13 @@ export interface LandingDraftRetirementSnapshot {
 }
 
 export type LandingSendsResponse =
-  | {
-      readonly kind: "mirrored-draft-revision";
-      readonly revision: number | null;
-      readonly clearGeneration: number;
-    }
+  | { readonly kind: "draft-authored"; readonly draftId: string }
   | { readonly kind: "chat-draft-send-tracked" }
   | { readonly kind: "chat-draft-send-settled" }
   | {
       readonly kind: "queue-edit-proof-targets";
       readonly messageIds: readonly string[];
     }
-  | { readonly kind: "successor-draft-owner-saved" }
   | {
       readonly kind: "draft-allocated";
       readonly draftId: string;
@@ -336,79 +328,8 @@ export function parseMirroredDraftRow(
 export function serializeUnstampedMirroredDraft(raw: unknown): string | null {
   const row = parseMirroredDraftRow(raw);
   if (row === null) return null;
-  const {
-    admittedRevision: _revision,
-    admittedClearGeneration: _clear,
-    authoredVersion: _authorship,
-    admittedFromHost: _hostProjection,
-    ...draft
-  } = row;
+  const { draftEditId: _edit, ...draft } = row;
   return JSON.stringify(draft);
-}
-
-/** Include editable payload, excluding cursor movement and mirror bookkeeping. */
-export function mirroredDraftFingerprint(
-  row: Readonly<Record<string, unknown>>,
-): string {
-  return landingDraftContentFingerprint([
-    row.content,
-    row.browserAnnotations ?? [],
-    row.answers,
-    row.workspace,
-    row.settings,
-    row.composerMode,
-  ]);
-}
-
-export function draftVersionAfter(
-  version: { readonly revision: number; readonly clearGeneration: number },
-  earlier: {
-    readonly sentRevision: number;
-    readonly sentClearGeneration: number;
-  },
-): boolean {
-  return (
-    version.clearGeneration > earlier.sentClearGeneration ||
-    (version.clearGeneration === earlier.sentClearGeneration &&
-      version.revision > earlier.sentRevision)
-  );
-}
-
-/** Discard repeated payloads and earlier writes queued by the sending editor. */
-export function isSentOrEarlierDraftWrite(
-  fingerprint: string,
-  authoredVersion: unknown,
-  sent: {
-    readonly fingerprint?: string | undefined;
-    readonly sentAuthorship?: string | undefined;
-  },
-): boolean {
-  if (typeof authoredVersion !== "string" || sent.sentAuthorship === undefined)
-    return fingerprint === sent.fingerprint;
-  if (authoredVersion === sent.sentAuthorship) return true;
-  const [author, sequence] = authoredVersion.split(":");
-  const [sender, sentSequence] = sent.sentAuthorship.split(":");
-  return author === sender && Number(sequence) <= Number(sentSequence);
-}
-
-/** A later edit belongs to a fresh lineage once the sent version is retired. */
-export function rekeyMirroredDraft<
-  T extends {
-    readonly draftId: string | null;
-    readonly generation: number;
-  },
->(row: T, retirement: MirroredDraftRetirement): T {
-  return {
-    ...row,
-    draftId: retirement.successorId,
-    generation: row.generation + 1,
-    syncedGeneration: 0,
-    hostRevision: 0,
-    ownerHostId: null,
-    origin: null,
-    publication: null,
-    supersedes: null,
-  };
 }
 
 function canonicalJson(value: unknown): string {

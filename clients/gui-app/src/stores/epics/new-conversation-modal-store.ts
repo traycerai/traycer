@@ -1,4 +1,8 @@
 import {
+  authoredDesktopDraft,
+  desktopDraftTakeSource,
+} from "@/lib/persist/draft-take-source";
+import {
   chatRunSettingsSchemaPreUltracode,
   type ChatRunSettingsPreUltracode,
 } from "@traycer/protocol/persistence/epic/foundation";
@@ -6,10 +10,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { desktopLandingDraftAdmission } from "@/lib/persist/landing-sends-port";
 import type { DraftDocument } from "@traycer/protocol/host";
-import {
-  mirroredDraftFingerprint,
-  serializeUnstampedMirroredDraft,
-} from "@traycer-clients/shared/landing-send-operations";
+import { serializeUnstampedMirroredDraft } from "@traycer-clients/shared/landing-send-operations";
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
@@ -28,7 +29,7 @@ import {
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
 import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
-import { mintDraftId } from "@/lib/drafts/draft-ids";
+import { mintSendableComposerDraftId } from "@/lib/drafts/draft-ids";
 import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
 import { containsPendingInlineImageNode } from "@/lib/composer/image-atoms";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
@@ -69,8 +70,7 @@ export interface NewConversationModalSeed {
 }
 
 export interface NewConversationModalDraftPatch {
-  readonly admittedRevision?: number | undefined;
-  readonly admittedClearGeneration?: number | undefined;
+  readonly draftEditId?: string | undefined;
   readonly content: JsonContent | null;
   // The editor caret, persisted alongside `content` so a focus round-trip that
   // unmounts + remounts the composer body restores the selection, not just the
@@ -269,7 +269,7 @@ const mergePatch = (
   readonly draftId: string;
 } => {
   const current = draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
-  const draftId = current.draftId ?? mintDraftId();
+  const draftId = current.draftId ?? mintSendableComposerDraftId();
   return {
     draftId,
     next: {
@@ -546,16 +546,8 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
             workspace: parsePersistedWorkspace(raw.workspace),
             revision: nonNegativeNumber(raw.revision),
             draftId: parseNullableId(raw.draftId),
-            ...(typeof raw.admittedClearGeneration === "number"
-              ? {
-                  admittedClearGeneration: nonNegativeNumber(
-                    raw.admittedClearGeneration,
-                  ),
-                }
-              : {}),
-            ...(typeof raw.admittedRevision === "number"
-              ? { admittedRevision: nonNegativeNumber(raw.admittedRevision) }
-              : {}),
+            draftEditId:
+              typeof raw.draftEditId === "string" ? raw.draftEditId : undefined,
             hostRevision: nonNegativeNumber(raw.hostRevision),
             lastTouchedAt: nonNegativeNumber(raw.lastTouchedAt),
             generation: nonNegativeNumber(raw.generation),
@@ -596,10 +588,35 @@ type PersistedDraftPatch = Omit<NewConversationModalDraftPatch, "settings"> & {
  * store's: a paste's still-pending base64 node never reaches storage, while a
  * hash-only node (whose bytes are durably stored) always survives.
  */
-export function newChatDraftFingerprint(
+export function newChatDraftTakeSource(
+  epicId: string,
   patch: NewConversationModalDraftPatch,
-): string {
-  return mirroredDraftFingerprint({ ...persistedPatch(patch) });
+) {
+  return desktopDraftTakeSource(
+    { kind: "new-chat", key: epicId },
+    patch.draftId,
+    { ...persistedPatch(patch) },
+  );
+}
+
+export function recordNewChatAuthoredEdit(epicId: string): void {
+  const patch =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+  if (patch === undefined) return;
+  const draftEditId = authoredDesktopDraft(
+    { kind: "new-chat", key: epicId },
+    patch.draftId,
+    {
+      ...persistedPatch(patch),
+    },
+  );
+  if (draftEditId !== null)
+    useNewConversationModalStore.setState((state) => ({
+      draftPatchesByEpicId: {
+        ...state.draftPatchesByEpicId,
+        [epicId]: { ...patch, draftEditId },
+      },
+    }));
 }
 
 function persistedPatch(

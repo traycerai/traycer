@@ -1,4 +1,4 @@
-import type { MirroredDraftRetirement } from "@traycer-clients/shared/landing-send-operations";
+import type { LandingDraftDeleteTarget } from "@traycer-clients/shared/landing-send-operations";
 import { isRecord } from "../browser-view/guards";
 
 export type LandingDraftRetiredState = "retired" | "live" | "unknown";
@@ -6,7 +6,13 @@ export type LandingDraftRetiredState = "retired" | "live" | "unknown";
 interface LandingDraftRetirement {
   readonly sequence: number;
   readonly hostDeleteConfirmedAt: number | null;
-  readonly mirrored?: MirroredDraftRetirement;
+  readonly taken?: TakenDraftHostFence;
+}
+
+export interface TakenDraftHostFence {
+  readonly target: LandingDraftDeleteTarget;
+  readonly mayDelete: boolean;
+  readonly observedRevision: number;
 }
 
 export interface LandingDraftRetirements {
@@ -28,7 +34,7 @@ export const EMPTY_LANDING_DRAFT_RETIREMENTS: LandingDraftRetirements = {
 export function retireLandingDraftId(
   ledger: LandingDraftRetirements,
   draftId: string,
-  mirrored: MirroredDraftRetirement | undefined,
+  taken: TakenDraftHostFence | undefined,
 ): LandingDraftRetirements {
   if (ledger.entries.has(draftId)) return ledger;
   const sequence = ledger.sequence + 1;
@@ -36,7 +42,7 @@ export function retireLandingDraftId(
   entries.set(draftId, {
     sequence,
     hostDeleteConfirmedAt: null,
-    ...(mirrored === undefined ? {} : { mirrored }),
+    ...(taken === undefined ? {} : { taken }),
   });
   return { ...ledger, sequence, entries };
 }
@@ -54,13 +60,29 @@ export function confirmLandingDraftHostDelete(
   return { ...ledger, entries };
 }
 
+export function updateTakenDraftHostFence(
+  ledger: LandingDraftRetirements,
+  draftId: string,
+  taken: TakenDraftHostFence,
+): LandingDraftRetirements {
+  const entry = ledger.entries.get(draftId);
+  if (entry === undefined) return retireLandingDraftId(ledger, draftId, taken);
+  const entries = new Map(ledger.entries);
+  entries.set(draftId, { ...entry, taken, hostDeleteConfirmedAt: null });
+  return { ...ledger, entries };
+}
+
 export function trimLandingDraftRetirements(
   ledger: LandingDraftRetirements,
   now: number,
 ): LandingDraftRetirements {
   if (ledger.entries.size <= SOFT_CAP) return ledger;
+  const ordinary = [...ledger.entries].filter(
+    ([, entry]) => entry.taken === undefined,
+  );
+  if (ordinary.length <= SOFT_CAP) return ledger;
   const cutoff = now - MIN_AGE_MS;
-  const eligible = [...ledger.entries].flatMap(([id, entry]) => {
+  const eligible = ordinary.flatMap(([id, entry]) => {
     const confirmedAt = entry.hostDeleteConfirmedAt;
     return confirmedAt === null || confirmedAt >= cutoff
       ? []
@@ -69,20 +91,21 @@ export function trimLandingDraftRetirements(
   eligible.sort(
     (a, b) => a.confirmedAt - b.confirmedAt || a.sequence - b.sequence,
   );
-  const softDrops = eligible.slice(0, ledger.entries.size - SOFT_CAP);
-  if (softDrops.length === 0 && ledger.entries.size <= HARD_CAP) return ledger;
+  const softDrops = eligible.slice(0, ordinary.length - SOFT_CAP);
+  if (softDrops.length === 0 && ordinary.length <= HARD_CAP) return ledger;
   const entries = new Map(ledger.entries);
   for (const { id } of softDrops) entries.delete(id);
 
-  const excess = entries.size - HARD_CAP;
+  const excess = ordinary.length - softDrops.length - HARD_CAP;
   if (excess > 0) {
-    const oldest = [...entries].sort(
-      ([, left], [, right]) => left.sequence - right.sequence,
-    );
+    const oldest = ordinary
+      .filter(([id]) => entries.has(id))
+      .sort(([, left], [, right]) => left.sequence - right.sequence);
     for (const [id] of oldest.slice(0, excess)) entries.delete(id);
   }
   const hardCapActive =
-    excess > 0 || (ledger.hardCapActive && entries.size === HARD_CAP);
+    excess > 0 ||
+    (ledger.hardCapActive && ordinary.length - softDrops.length === HARD_CAP);
   return { ...ledger, entries, hardCapActive };
 }
 
@@ -150,25 +173,7 @@ function readEntry(value: unknown, now: number): LandingDraftRetirement | null {
     return {
       sequence: value.sequence,
       hostDeleteConfirmedAt: confirmedAt,
-      ...(isRecord(value.mirrored) &&
-      typeof value.mirrored.fingerprint === "string" &&
-      typeof value.mirrored.sentRevision === "number" &&
-      typeof value.mirrored.successorId === "string"
-        ? {
-            mirrored: {
-              fingerprint: value.mirrored.fingerprint,
-              sentRevision: value.mirrored.sentRevision,
-              ...(typeof value.mirrored.sentAuthorship === "string"
-                ? { sentAuthorship: value.mirrored.sentAuthorship }
-                : {}),
-              sentClearGeneration:
-                typeof value.mirrored.sentClearGeneration === "number"
-                  ? value.mirrored.sentClearGeneration
-                  : 0,
-              successorId: value.mirrored.successorId,
-            },
-          }
-        : {}),
+      ...readTakenFence(value.taken),
     };
   if (
     confirmedAt === undefined &&
@@ -179,4 +184,29 @@ function readEntry(value: unknown, now: number): LandingDraftRetirement | null {
       hostDeleteConfirmedAt: value.hostDeleteConfirmed ? now : null,
     };
   return null;
+}
+
+function readTakenFence(value: unknown): {
+  readonly taken?: TakenDraftHostFence;
+} {
+  if (!isRecord(value) || !isRecord(value.target)) return {};
+  const { hostId, accountId, retract } = value.target;
+  if (
+    typeof hostId !== "string" ||
+    typeof accountId !== "string" ||
+    typeof value.mayDelete !== "boolean" ||
+    typeof value.observedRevision !== "number"
+  )
+    return {};
+  return {
+    taken: {
+      target: {
+        hostId,
+        accountId,
+        ...(retract === true ? { retract: true } : {}),
+      },
+      mayDelete: value.mayDelete,
+      observedRevision: value.observedRevision,
+    },
+  };
 }

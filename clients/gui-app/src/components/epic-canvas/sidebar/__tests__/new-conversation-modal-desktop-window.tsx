@@ -17,7 +17,11 @@ export async function openModalWindow(
   mountAt:
     | "preferences-open"
     | "before-preferences-attach"
-    | { readonly install: () => Promise<void>; readonly windowId?: string },
+    | {
+        readonly install: () => Promise<void>;
+        readonly windowId?: string;
+        readonly keepDefaultMode?: true;
+      },
   setCleanup: (cleanup: () => void) => void,
 ) {
   let attachLate: (key: string) => Promise<void> = async () => {};
@@ -52,7 +56,8 @@ export async function openModalWindow(
     await import("@/lib/composer/tiptap-json-content");
   const { persistKey, STORE_KEYS } = await import("@/lib/persist");
   const box = await import("@/components/bots/__tests__/bot-box-test-support");
-  useNewConversationModalStore.getState().setComposerMode("epic-1", "chat");
+  if (typeof mountAt !== "object" || mountAt.keepDefaultMode !== true)
+    useNewConversationModalStore.getState().setComposerMode("epic-1", "chat");
 
   const Modal: ComponentType = () => {
     const [transient] = React.useState(() => ({
@@ -82,17 +87,31 @@ export async function openModalWindow(
       </QueryClientProvider>
     );
   };
+  const previousInputs = new Set(
+    document.querySelectorAll<HTMLElement>("[contenteditable=true]"),
+  );
   const { unmount } = rtl.render(<Modal />);
   setCleanup(unmount);
   await rtl.waitFor(() => {
     expect(testState.editorRef?.current?.isReady()).toBe(true);
   });
   const editorRef = testState.editorRef;
-  const input = () => box.editableIn(document.body);
+  const input = () => {
+    const found = [
+      ...document.querySelectorAll<HTMLElement>("[contenteditable=true]"),
+    ].find((element) => !previousInputs.has(element));
+    if (found === undefined) throw new Error("the modal editor is unavailable");
+    return found;
+  };
   return {
     unmount,
     act: rtl.act,
-    submit: () => rtl.act(() => Promise.resolve(testState.bodySubmit?.())),
+    submit: () =>
+      rtl.act(() =>
+        Promise.resolve(
+          editorRef === null ? undefined : testState.submits.get(editorRef)?.(),
+        ),
+      ),
     type: (text: string) => box.typeInto(input(), text),
     /** Undo, as the keyboard does. */
     undo: () => {

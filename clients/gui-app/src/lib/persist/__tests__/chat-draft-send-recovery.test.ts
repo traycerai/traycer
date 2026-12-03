@@ -151,7 +151,9 @@ it.each([
     ledger.closeWindow("w1");
     if (quit === "when writes first recover at quit") {
       write.mockRestore();
-      ledger.store.flushChatSendRecovery();
+      await ledger.store.flushChatDraftsAtQuit((drafts) =>
+        main.service.removeSubmittedDraftVersions(drafts),
+      );
     }
     await ledger.close();
     await main.quit();

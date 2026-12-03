@@ -17,6 +17,7 @@ import type {
   LandingSendsView,
   QueueEditDraftProof,
 } from "@traycer-clients/shared/landing-send-operations";
+import type { AuthoredDraftEdit } from "@traycer-clients/shared/draft-take-operations";
 
 import {
   forgetStoredLandingDraftRetirement,
@@ -176,8 +177,24 @@ function hearView(view: LandingSendsView | null): void {
     view.coverage === "fresh-only" &&
     (current.bootstrapRead.kind === "readable" ||
       current.bootstrapRead.kind === "recovered")
-  )
+  ) {
+    const previous = current.view;
+    if (
+      previous === null ||
+      view.deliveryRevision < previous.deliveryRevision ||
+      (previous.coverage === "complete" &&
+        !view.deliveries.some(({ taken }) => taken))
+    )
+      return;
+    useLandingSendStamps.setState({
+      view: {
+        ...view,
+        stamps: previous.stamps,
+        clearedStamps: previous.clearedStamps,
+      },
+    });
     return;
+  }
   if (
     current.view !== null &&
     view.deliveryRevision < current.view.deliveryRevision
@@ -232,6 +249,18 @@ export function desktopLandingDraftIsDelivered(draftId: string): boolean {
   return desktopLandingDraftAdmission(draftId) === "retired";
 }
 
+export function authorDesktopDraft(
+  edit: AuthoredDraftEdit,
+  accountId: string,
+): string | null {
+  const result = callLandingRetirement({
+    kind: "author-draft",
+    edit,
+    accountId,
+  });
+  return result.kind === "draft-authored" ? result.draftId : null;
+}
+
 export function hasSavedLandingRecovery(
   draftId: string,
   content: unknown,
@@ -254,6 +283,19 @@ export function desktopLandingDraftAdmission(
   const answer = callLandingRetirement({ kind: "check-draft", draftId });
   if (answer.kind !== "draft-checked") return "unavailable";
   return answer.delivered ? "retired" : "allowed";
+}
+
+export function admitDesktopDraftPublication(
+  draftId: string,
+  writingTo: LandingDraftDeleteTarget,
+): boolean {
+  if (bridge === null) return true;
+  const answer = callLandingRetirement({
+    kind: "check-draft",
+    draftId,
+    writingTo,
+  });
+  return answer.kind === "draft-checked" && !answer.delivered;
 }
 
 /** Only a newly minted ID can pass admission while the ledger is unreadable. */
@@ -348,45 +390,37 @@ export function importDesktopLandingDraftRetirement(
 
 export type { DesktopDraftDelivery } from "@traycer-clients/shared/landing-send-operations";
 
-export function desktopMirroredDraftRevision(
-  draftId: string,
-  fingerprint: string,
-): {
-  readonly revision: number | null;
-  readonly clearGeneration: number;
-} | null {
-  const result = callLandingRetirement({
-    kind: "mirrored-draft-revision",
-    draftId,
-    fingerprint,
-  });
-  return result.kind === "mirrored-draft-revision" ? result : null;
-}
-
-export function saveDesktopSuccessorDraftOwner(
-  draftId: string,
-  hostId: string,
-  accountId: string,
-  clearRevision: number,
-): boolean {
-  if (bridge === null) return true;
-  return (
-    callLandingRetirement({
-      kind: "save-successor-draft-owner",
-      draftId,
-      hostId,
-      accountId,
-      clearRevision,
-    }).kind === "successor-draft-owner-saved"
-  );
-}
-
 export function trackDesktopChatDraftSend(
   scope: ChatDraftSendScope | null,
   messageId: string,
   drafts: readonly DesktopDraftDelivery[] | undefined,
 ): boolean {
   return trackChatDraft(scope, messageId, drafts, {});
+}
+
+export function reserveDesktopSandboxDraft(
+  sandboxSendId: string,
+  epicId: string,
+  userId: string | null,
+  drafts: readonly DesktopDraftDelivery[] | undefined,
+): boolean {
+  if (bridge === null || drafts === undefined) return true;
+  const source = drafts.find((draft) => draft.source !== undefined);
+  if (source === undefined) return true;
+  if (userId === null) return false;
+  const answer = callLandingRetirement({
+    kind: "track-chat-draft-send",
+    send: {
+      accountId: userId,
+      epicId,
+      hostId: source.target.hostId,
+      chatId: sandboxSendId,
+      messageId: sandboxSendId,
+      sandboxReservation: sandboxSendId,
+      drafts: [...drafts],
+    },
+  });
+  return answer.kind === "chat-draft-send-tracked";
 }
 
 export function trackDesktopQueueEditDraft(
@@ -497,14 +531,28 @@ export function observeDesktopChatDraftSends(
   );
 }
 
+export function observeDesktopTakenDraftOnHost(
+  draftId: string,
+  hostId: string,
+  accountId: string,
+  hostRevision: number,
+): void {
+  if (bridge === null) return;
+  heard(
+    callLandingRetirement({
+      kind: "observe-taken-draft",
+      draftId,
+      hostId,
+      accountId,
+      hostRevision,
+    }),
+  );
+}
+
 /** Main retains and retries a confirmed delivery even while its ledger is held. */
 export function recordDesktopDraftDelivery({
   draftId,
   target,
-  fingerprint,
-  sentRevision,
-  sentClearGeneration,
-  sentAuthorship,
 }: DesktopDraftDelivery): boolean {
   if (bridge === null) return false;
   const answer = callLandingRetirement({
@@ -514,10 +562,6 @@ export function recordDesktopDraftDelivery({
     deleteTarget: target,
     hostDeleted: false,
     hostDelivered: true,
-    fingerprint,
-    sentRevision,
-    sentClearGeneration,
-    sentAuthorship,
   });
   heard(answer);
   return answer.kind === "draft-retired";
@@ -603,8 +647,11 @@ export function settleLandingSend(input: {
  * This window heard every delivery up to `revision` and main holds every
  * write it made before: main may forget what it no longer needs.
  */
-export function acknowledgeLandingDeliveries(revision: number): void {
-  heard(requireBridge().call({ kind: "ack", revision }));
+export function acknowledgeLandingDeliveries(
+  revision: number,
+  takenDraftIds: string[] | undefined,
+): void {
+  heard(requireBridge().call({ kind: "ack", revision, takenDraftIds }));
 }
 
 /** Record the owning host's delete answer against the exact intent. */

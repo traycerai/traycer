@@ -1,7 +1,6 @@
-import {
-  mirroredDraftFingerprint,
-  parseMirroredDraftRow,
-} from "@traycer-clients/shared/landing-send-operations";
+import { parseMirroredDraftRow } from "@traycer-clients/shared/landing-send-operations";
+import { chatDraftAddressFromKey } from "@traycer-clients/shared/chat-draft-address";
+import { persistedComposerDraftId } from "@traycer-clients/shared/legacy-composer-draft-id";
 import { appLogger } from "@/lib/logger";
 import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
@@ -46,21 +45,6 @@ let routeBaseline: {
 } | null = null;
 let currentOperation: PreferenceOperation | undefined;
 let currentOutcome: ((result: PreferenceSendResult) => void) | null = null;
-let mirroringDraft = false;
-let draftAuthor: string | undefined;
-let draftAuthorshipSequence = 0;
-
-/** Host projection can update a live row, but does not author a successor. */
-export function withMirroredDraftProjection<T>(project: () => T): T {
-  const previous = mirroringDraft;
-  mirroringDraft = true;
-  try {
-    return project();
-  } finally {
-    mirroringDraft = previous;
-  }
-}
-
 /**
  * Run `write`, a store `set` whose persisted change is exactly `operation`:
  * the store's write sends the named operation, which the main process
@@ -201,78 +185,6 @@ function policedFields(
   });
 }
 
-function basedOnDraftRevision(
-  before: Readonly<Record<string, unknown>> | null,
-  served: Readonly<Record<string, unknown>> | null,
-  fingerprint: string | null,
-): number {
-  if (
-    served !== null &&
-    typeof served.admittedRevision === "number" &&
-    mirroredDraftFingerprint(served) === fingerprint
-  )
-    return served.admittedRevision;
-  return typeof before?.admittedRevision === "number"
-    ? before.admittedRevision
-    : 0;
-}
-
-function nextDraftAuthorship(): string {
-  draftAuthor ??= newRequestId();
-  draftAuthorshipSequence += 1;
-  return `${draftAuthor}:${draftAuthorshipSequence}`;
-}
-
-function withDraftEditBases(
-  edit: PreferenceEdit,
-  previous: unknown,
-  served: unknown,
-  projected: unknown,
-): PreferenceEdit {
-  return {
-    ...edit,
-    fields: edit.fields.map((field) => {
-      const [collection, address] = field.path;
-      if (
-        field.kind === "delete" ||
-        field.path.length !== 2 ||
-        (collection !== "drafts" && collection !== "draftPatchesByEpicId")
-      )
-        return field;
-      const member = (state: unknown) => {
-        const rows = isFieldRecord(state) ? state[collection] : undefined;
-        return parseMirroredDraftRow(
-          isFieldRecord(rows) ? rows[address] : undefined,
-        );
-      };
-      const before = member(previous);
-      const actual = member(served);
-      const optimistic = member(projected);
-      const fingerprint =
-        before === null ? null : mirroredDraftFingerprint(before);
-      const revision = basedOnDraftRevision(before, actual, fingerprint);
-      if (mirroringDraft)
-        return {
-          ...field,
-          draftBase: { revision, fingerprint, mirrored: true },
-        };
-      const after = parseMirroredDraftRow(field.value);
-      if (after === null)
-        return { ...field, draftBase: { revision, fingerprint } };
-      const authoredVersion =
-        after.draftId !== before?.draftId ||
-        mirroredDraftFingerprint(after) !== fingerprint
-          ? nextDraftAuthorship()
-          : optimistic?.authoredVersion;
-      return {
-        ...field,
-        value: JSON.stringify({ ...after, authoredVersion }),
-        draftBase: { revision, fingerprint },
-      };
-    }),
-  };
-}
-
 function projectedEdit(
   name: string,
   value: PreferenceRecordValue,
@@ -305,7 +217,34 @@ function projectedEdit(
     before.version < value.version;
   return {
     version: value.version,
-    fields: policedFields(name, fields, migrating),
+    fields: policedFields(name, fields, migrating).map((edit) => {
+      if (edit.kind !== "delete" || edit.path.length !== 2) return edit;
+      const [field, address] = edit.path;
+      const composer =
+        name === "traycer-gui-app:composer-drafts-by-task" &&
+        field === "drafts";
+      if (
+        !composer &&
+        !(
+          name === "traycer-gui-app:new-conversation-drafts" &&
+          field === "draftPatchesByEpicId"
+        )
+      )
+        return edit;
+      const rows = before?.[field];
+      const row = isFieldRecord(rows)
+        ? parseMirroredDraftRow(rows[address])
+        : null;
+      if (row === null) return edit;
+      const chatId = composer
+        ? chatDraftAddressFromKey(address)?.chatId
+        : undefined;
+      const draftId =
+        chatId === undefined
+          ? row.draftId
+          : persistedComposerDraftId(row, chatId);
+      return typeof draftId === "string" ? { ...edit, draftId } : edit;
+    }),
   };
 }
 
@@ -676,28 +615,6 @@ const DEVICE_KEYS: ReadonlySet<string> = new Set(DEVICE_PREFERENCE_KEYS);
 const DRAFT_KEYS: ReadonlySet<string> = new Set(DRAFT_RECORD_KEYS);
 
 /** An optimistic draft write can identify the exact payload before admission. */
-export function pendingDraftAuthorship(
-  draftId: string,
-  fingerprint: string,
-): string | undefined {
-  for (const key of DRAFT_RECORD_KEYS) {
-    const state = parseRecordValue(backend.getItem(key) ?? "")?.state;
-    if (!isFieldRecord(state)) continue;
-    const rows = state.drafts ?? state.draftPatchesByEpicId;
-    if (!isFieldRecord(rows)) continue;
-    for (const raw of Object.values(rows)) {
-      const row = parseMirroredDraftRow(raw);
-      if (
-        row?.draftId === draftId &&
-        typeof row.authoredVersion === "string" &&
-        mirroredDraftFingerprint(row) === fingerprint
-      )
-        return row.authoredVersion;
-    }
-  }
-  return undefined;
-}
-
 export function isRoutedPreferenceKey(key: string): boolean {
   return DEVICE_KEYS.has(key);
 }
@@ -1812,13 +1729,6 @@ class DesktopPreferences implements PreferenceBackend {
         return;
       edit = { ...edit, initialize: parsed.state };
     }
-    if (edit !== undefined && DRAFT_KEYS.has(key))
-      edit = withDraftEditBases(
-        edit,
-        preferenceBaseline(key),
-        parseRecordValue(this.copyOf(key).served ?? "")?.state,
-        parseRecordValue(this.copyOf(key).value ?? "")?.state,
-      );
     this.writeDevice(
       key,
       { edit, listener, clearRevision: this.knownClear },

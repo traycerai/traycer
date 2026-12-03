@@ -807,6 +807,9 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   draftImageStore.registerPersistedImageRootSource(() =>
     undeliveredSends.rootHashes(),
   );
+  draftImageStore.registerPersistedImageRootSource(() =>
+    landingSends.chatDraftRootHashes(),
+  );
 
   const launchDisplay =
     readResolutionTestDisplay(process.env) ??

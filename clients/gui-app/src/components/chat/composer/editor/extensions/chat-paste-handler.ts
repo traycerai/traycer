@@ -157,7 +157,7 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
       ): boolean => {
         const dispatchSlice = (sliceToDispatch: Slice): boolean => {
           const tr = view.state.tr.replaceSelection(sliceToDispatch);
-          view.dispatch(tr.scrollIntoView());
+          view.dispatch(tr.setMeta("uiEvent", "paste").scrollIntoView());
           return true;
         };
         // Landing only: native editor HTML (a plain Cmd+C of an image atom) also
@@ -256,7 +256,7 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
                 const tr = view.state.tr.insertText(
                   codeText.replace(/\r\n?/g, "\n"),
                 );
-                view.dispatch(tr.scrollIntoView());
+                view.dispatch(tr.setMeta("uiEvent", "paste").scrollIntoView());
                 return true;
               }
 
@@ -289,6 +289,7 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
                 view.dispatch(
                   view.state.tr
                     .insertText(text.replace(/\r\n?/g, "\n"))
+                    .setMeta("uiEvent", "paste")
                     .scrollIntoView(),
                 );
                 return true;
@@ -306,7 +307,7 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
               );
               if (slashSlice !== null) {
                 const tr = view.state.tr.replaceSelection(slashSlice);
-                view.dispatch(tr.scrollIntoView());
+                view.dispatch(tr.setMeta("uiEvent", "paste").scrollIntoView());
                 return true;
               }
               const existingSlashPaste = existingLeadingSlashCommandPaste(
@@ -319,7 +320,7 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
                   existingSlashPaste.text,
                   existingSlashPaste.pos,
                 );
-                view.dispatch(tr.scrollIntoView());
+                view.dispatch(tr.setMeta("uiEvent", "paste").scrollIntoView());
                 return true;
               }
 
@@ -332,7 +333,7 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
               const tr = view.state.tr.replaceSelection(
                 normalizeSliceSoftBreaks(slice, view.state.schema),
               );
-              view.dispatch(tr.scrollIntoView());
+              view.dispatch(tr.setMeta("uiEvent", "paste").scrollIntoView());
               return true;
             },
             // Mirrors the `handlePaste` file-ownership guard above: a
@@ -488,7 +489,7 @@ function pasteComposerContent(view: EditorView, content: JsonContent): boolean {
   const tr = view.state.tr.replaceSelection(
     normalizeSliceSoftBreaks(slice, view.state.schema),
   );
-  view.dispatch(tr.scrollIntoView());
+  view.dispatch(tr.setMeta("uiEvent", "paste").scrollIntoView());
   return true;
 }
 

@@ -1,0 +1,78 @@
+import { randomUUID } from "node:crypto";
+import {
+  authoredDraftEditId,
+  type AuthoredDraftEdit,
+  type DraftTake,
+  type DraftTakeSource,
+} from "@traycer-clients/shared/draft-take-operations";
+import { parseMirroredDraftRow } from "@traycer-clients/shared/landing-send-operations";
+
+export interface DraftTakeSlot {
+  readonly draftId: string;
+  readonly row: string | null;
+  readonly editId: string | null;
+  readonly used: boolean;
+}
+
+/** An edited payload keeps no server acknowledgements for another draft ID. */
+export function moveDraftPayload(
+  row: Readonly<Record<string, unknown>>,
+  draftId: string,
+): string {
+  return JSON.stringify({
+    ...row,
+    draftId,
+    selection: null,
+    ownerHostId: null,
+    hostRevision: 0,
+    syncedGeneration: 0,
+    generation: Math.max(1, Number(row.generation) || 0),
+    origin: null,
+    publication: null,
+    supersedes: null,
+  });
+}
+
+/** Close the observed ID without substituting the latest sibling's payload. */
+export function prepareDraftTake(
+  source: DraftTakeSource,
+  current: DraftTakeSlot | null,
+  clearGeneration: number,
+): DraftTake | null {
+  const submitted = parseMirroredDraftRow(source.row);
+  if (submitted === null) return null;
+  if (current !== null && current.draftId !== source.draftId) return null;
+  const freshId = randomUUID();
+  const unseen =
+    current?.editId != null && current.editId !== source.observedEditId
+      ? parseMirroredDraftRow(current.row)
+      : null;
+  return {
+    address: source.address,
+    draftId: source.draftId,
+    freshId,
+    clearRevision: source.clearRevision,
+    clearGeneration,
+    submitted: source.row,
+    kept: unseen === null ? null : moveDraftPayload(unseen, freshId),
+  };
+}
+
+/** Resolve an explicit edit onto the current slot after a take. */
+export function admitAuthoredDraftEdit(
+  edit: AuthoredDraftEdit,
+  current: DraftTakeSlot | null,
+): DraftTakeSlot | null {
+  const row = parseMirroredDraftRow(edit.row);
+  if (row === null) return null;
+  const draftId = current?.draftId ?? edit.draftId;
+  return {
+    draftId,
+    editId: authoredDraftEditId(edit),
+    used: true,
+    row:
+      draftId === edit.draftId
+        ? JSON.stringify({ ...row, draftId })
+        : moveDraftPayload(row, draftId),
+  };
+}

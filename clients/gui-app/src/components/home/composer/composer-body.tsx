@@ -111,6 +111,7 @@ export interface ComposerBodyProps {
     launch: TerminalAgentLaunch,
     assembledFor: string | null,
   ) => void;
+  readonly onAuthoredDocumentChange?: (() => void) | undefined;
   readonly onDocumentChange: (
     content: JsonContent,
     selection: { from: number; to: number },
@@ -151,6 +152,7 @@ export function ComposerBody({
   onSubmit,
   onStartTerminal,
   onDocumentChange,
+  onAuthoredDocumentChange,
   onSelectionChange,
 }: ComposerBodyProps) {
   const harnessId = useStore(toolbarStore, (s) => s.selection.harnessId);
@@ -219,6 +221,7 @@ export function ComposerBody({
                 editorClassName={editorClassName}
                 stabilizeImageAttachmentCaret
                 onDocumentChange={onDocumentChange}
+                onAuthoredDocumentChange={onAuthoredDocumentChange}
                 onSelectionChange={onSelectionChange}
                 onSubmit={onSubmit}
                 onPaste={chatPasteActive ? paste.onPaste : NOOP}

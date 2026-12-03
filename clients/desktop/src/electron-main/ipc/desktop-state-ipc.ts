@@ -140,18 +140,12 @@ const writeSchema = z.strictObject({
           z.strictObject({
             kind: z.literal("delete"),
             path: z.array(z.string()).min(1).max(32),
+            draftId: z.string().min(1).max(256).optional(),
           }),
           z.strictObject({
             kind: z.literal("set"),
             path: z.array(z.string()).min(1).max(32),
             value: z.unknown(),
-            draftBase: z
-              .strictObject({
-                revision: revisionSchema,
-                fingerprint: z.string().max(64).nullable(),
-                mirrored: z.literal(true).optional(),
-              })
-              .optional(),
           }),
         ]),
       ),
@@ -411,12 +405,7 @@ export function registerDesktopStateIpc(
                 const value = parseJsonValue(field.value);
                 if (value === undefined)
                   throw new Error("invalid preference field value");
-                const { draftBase, ...edit } = field;
-                return {
-                  ...edit,
-                  value,
-                  ...(draftBase === undefined ? {} : { draftBase }),
-                };
+                return { ...field, value };
               }),
             },
           }),
