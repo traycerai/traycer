@@ -30,6 +30,7 @@ import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
@@ -147,7 +148,10 @@ export function useEnvironmentCloudQuery<
       queryFn: async () => mapResponse(await begin()(method, params)),
       // Keyed where a host read of `method` would be, so the poll coordinator
       // reads its method from the same stamp `useHostQuery` writes.
-      meta: stampHostRpcMethod(undefined, method),
+      meta: {
+        ...stampHostRpcMethod(undefined, method),
+        ...signInReadMeta(viewerId, null),
+      },
       enabled:
         args.enabled && cloud !== null && viewerId.length > 0 && authorized,
     }),
@@ -184,7 +188,10 @@ export function useEnvironmentCloudOwnRead<
         params,
         viewerId,
       ],
-      meta: stampHostRpcMethod(undefined, method),
+      meta: {
+        ...stampHostRpcMethod(undefined, method),
+        ...signInReadMeta(viewerId, null),
+      },
       queryFn: () =>
         withHostQueryErrorBoundary(method, async () => {
           cloudVerdictPreflight(method)();

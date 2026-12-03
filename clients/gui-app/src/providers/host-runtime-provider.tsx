@@ -47,6 +47,7 @@ import {
   type RuntimeHostMessengerBinding,
 } from "@/lib/host/host-messenger";
 import { subscribeTaskHostRefusalReset } from "@/hooks/epic/use-task-hosts-query";
+import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { recordingRefusedHost } from "@/lib/host/refused-host";
 import { acquireRendererSelectionKernel } from "@/lib/host/renderer-selection-kernel";
@@ -520,6 +521,10 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
         requestContextProvider,
         queryClient,
       });
+      const signInReadsReaskSubscription = subscribeSignInReadsReask({
+        auth,
+        queryClient,
+      });
       // R-1: a remote host whose public key rotated under its OWN id was
       // rebuilt, so everything cached for that id describes a machine that no
       // longer exists. `bind()` swept it as a by-product of pointing at the
@@ -628,6 +633,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           runtimeMessenger?.dispose();
           runtimeTransportUnsubscribe();
           taskHostRefusalResetSubscription();
+          signInReadsReaskSubscription();
           rotationSweepSubscription.dispose();
           thawedVerdictSubscription.dispose();
           auth.dispose();
@@ -655,6 +661,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
         runtimeMessenger?.dispose();
         runtimeTransportUnsubscribe();
         taskHostRefusalResetSubscription();
+        signInReadsReaskSubscription();
         rotationSweepSubscription.dispose();
         thawedVerdictSubscription.dispose();
         activeRuntime.dispose();

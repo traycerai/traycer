@@ -7,6 +7,7 @@ import {
 import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import type { TeamComputerFailure } from "@traycer-clients/shared/host-client/team-computers";
 import { useHostBinding } from "@/lib/host";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import {
   authMutationKeys,
   authQueryKeys,
@@ -47,6 +48,7 @@ export function useTeamComputers(environmentId: string) {
   const read = useQuery(
     queryOptions({
       queryKey,
+      meta: signInReadMeta(userId, null),
       enabled: auth !== null && userId !== null,
       retry: false,
       queryFn: async () => {

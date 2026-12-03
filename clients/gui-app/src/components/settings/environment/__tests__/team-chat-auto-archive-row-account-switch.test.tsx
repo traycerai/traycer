@@ -7,6 +7,7 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import { AuthService } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { profileResponse } from "./team-chat-auto-archive-test-support";
 
 const VALIDATION_URL = "http://localhost:5005/api/v3/user/negotiated";
 const TEAM_URL =
@@ -62,52 +63,6 @@ function installFetch(
   };
 }
 
-function profileFor(userId: string): Response {
-  return new Response(
-    JSON.stringify({
-      user: {
-        id: userId,
-        name: userId,
-        providerId: `gh-${userId}`,
-        providerHandle: userId,
-        providerType: "GITHUB",
-        email: `${userId}@example.com`,
-        avatarUrl: null,
-        activatedAt: null,
-        createdAt: "2024-01-01T00:00:00.000Z",
-        updatedAt: "2024-01-01T00:00:00.000Z",
-        lastSeenAt: null,
-        privacyMode: false,
-        isLearningEnabled: true,
-      },
-      userSubscription: {
-        id: `sub-${userId}`,
-        userID: userId,
-        orgID: null,
-        teamID: null,
-        customerId: `cus-${userId}`,
-        createdAt: "2024-01-01T00:00:00.000Z",
-        updatedAt: "2024-01-01T00:00:00.000Z",
-        subscriptionExpiry: null,
-        trialEndsAt: null,
-        subscriptionStatus: "FREE",
-        hasPaymentMethod: false,
-        isInTrial: false,
-        rechargeRateSeconds: 0,
-      },
-      teamSubscriptions: [],
-      payAsYouGoUsage: { allowPayAsYouGo: false },
-    }),
-    {
-      status: 200,
-      headers: {
-        "Content-Type": "application/json",
-        "x-traycer-user-record-version": "2.0",
-      },
-    },
-  );
-}
-
 function savedRecord(enabled: boolean): Response {
   return new Response(
     JSON.stringify({
@@ -151,7 +106,9 @@ async function mountWithQueuedSave(): Promise<MountedRow> {
     const authorization = init?.headers?.["Authorization"] ?? "";
     if (url === VALIDATION_URL)
       return Promise.resolve(
-        profileFor(authorization === "Bearer token-b" ? "user-b" : "user-a"),
+        profileResponse(
+          authorization === "Bearer token-b" ? "user-b" : "user-a",
+        ),
       );
     if (url === TEAM_URL && init?.method === "PUT") {
       puts.push(authorization);

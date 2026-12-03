@@ -143,23 +143,6 @@ export const sandboxQueryKeys = {
     "team-environment",
     "missing",
   ],
-  // An environment's provider counts: its API keys and linked plans.
-  environmentProviders: (
-    authService: object,
-    userId: string | null,
-    environmentId: string,
-  ): readonly unknown[] => [
-    "auth",
-    "environment-providers",
-    authService,
-    userId,
-    environmentId,
-  ],
-  environmentProvidersMissing: (): readonly unknown[] => [
-    "auth",
-    "environment-providers",
-    "missing",
-  ],
   grantsMissing: (): readonly unknown[] => [
     "auth",
     "sandbox-grants",

@@ -438,6 +438,11 @@ beforeEach(() => {
       [],
     );
   setMobileApp(false);
+  // The service's committed sign-in is the one the store shows.
+  vi.spyOn(AuthService.prototype, "currentAuthEra").mockImplementation(() => ({
+    identity: useAuthStore.getState().contextMetadata?.userId ?? null,
+    credentialGeneration: 1,
+  }));
   vi.spyOn(AuthService.prototype, "listClaimedComputers").mockImplementation(
     (environmentId, signal) => {
       claimCalls.push(environmentId);
