@@ -51,18 +51,14 @@ export interface DeliveredLandingDrafts {
   /** The window file no longer holds a delivered copy up to `revision`. */
   removalsWritten(revision: number): void;
   onRetirementChange(listener: () => void): () => void;
-  bindLandingRecoveryProof?(
-    read: (draftId: string, fingerprint: string) => boolean | null,
-  ): void;
-  verifyWrittenLandingRecoveries?(
-    contains: (draftId: string, fingerprint: string) => boolean,
-  ): void;
+  bindLandingRecoveryProof?(read: (token: string) => boolean | null): void;
+  checkLandingRecoveryWrites?(): void;
+  activeLandingRecoveryClaims?(): ReadonlySet<string> | null;
   claimLandingRecoveryWrite?(
     recovery: DisplacedDraftRecovery,
     draftId: string,
-    fingerprint: string,
     clearRevision: number,
-  ): boolean;
+  ): string | null;
 }
 
 type PerWindowStateListener = (change: PerWindowStateChange) => void;
@@ -445,6 +441,7 @@ export class PerWindowState {
       this.landingClearRevision > 0 &&
       (patch.landingDrafts ?? []).length > 0;
     const restoredDraftIds: string[] = [];
+    const recoveryWrites = new Map<string, string>();
     const accepted = staleList
       ? uniqueLandingDrafts(current.landingDrafts)
       : patch.landingDraftEdits !== undefined
@@ -453,6 +450,7 @@ export class PerWindowState {
             current.landingDrafts,
             patch.landingDraftEdits,
             restoredDraftIds,
+            recoveryWrites,
           )
         : "landingDrafts" in patch
           ? this.acceptLandingDrafts(
@@ -557,6 +555,12 @@ export class PerWindowState {
       publish();
       return Promise.resolve(acknowledgement);
     }
+    this.store.recordLandingRecoveryWrites(
+      next.landingDrafts.flatMap(({ id }) => {
+        const token = recoveryWrites.get(id);
+        return token === undefined ? [] : [token];
+      }),
+    );
     // Equal updates still inherit the record's pending durability.
     const durableWrite = this.store.setWindowSnapshots(
       { [windowId]: next },
@@ -675,6 +679,7 @@ export class PerWindowState {
     current: readonly PerWindowLandingDraft[],
     edits: NonNullable<PerWindowStatePatch["landingDraftEdits"]>,
     restoredDraftIds: string[],
+    recoveryWrites: Map<string, string>,
   ): readonly PerWindowLandingDraft[] {
     const rows = new Map(current.map((draft) => [draft.id, draft]));
     for (const edit of edits) {
@@ -687,15 +692,13 @@ export class PerWindowState {
         const { id } = edit.draft;
         if (rows.has(id) || this.transferredDrafts.has(id)) continue;
         if (edit.recovery !== undefined) {
-          if (
-            this.delivered?.claimLandingRecoveryWrite?.(
-              edit.recovery,
-              id,
-              landingDraftContentFingerprint(edit.draft.content),
-              edit.clearRevision,
-            ) !== true
-          )
-            continue;
+          const token = this.delivered?.claimLandingRecoveryWrite?.(
+            edit.recovery,
+            id,
+            edit.clearRevision,
+          );
+          if (token === undefined || token === null) continue;
+          recoveryWrites.set(id, token);
           restoredDraftIds.push(id);
         }
         rows.set(
@@ -883,30 +886,13 @@ export class PerWindowState {
    */
   bindDeliveredLandingDrafts(delivered: DeliveredLandingDrafts): void {
     this.delivered = delivered;
-    const containsRecovery = (
-      windows: Readonly<Record<string, PerWindowSnapshot>>,
-      draftId: string,
-      fingerprint: string,
-    ): boolean =>
-      Object.values(windows).some(({ landingDrafts }) =>
-        landingDrafts.some(
-          (draft) =>
-            draft.id === draftId &&
-            landingDraftContentFingerprint(draft.content) === fingerprint,
-        ),
-      );
-    delivered.bindLandingRecoveryProof?.((draftId, fingerprint) => {
-      const durable = this.store?.durableWindowSnapshots();
-      return durable === null || durable === undefined
-        ? null
-        : containsRecovery(durable, draftId, fingerprint);
-    });
-    this.store?.onDurableWindows((windows) => {
-      if (this.delivered !== delivered) return;
-      delivered.verifyWrittenLandingRecoveries?.((draftId, fingerprint) =>
-        containsRecovery(windows, draftId, fingerprint),
-      );
-    });
+    delivered.bindLandingRecoveryProof?.(
+      (token) => this.store?.hasDurableLandingRecoveryWrite(token) ?? null,
+    );
+    this.store?.bindLandingRecoveryWrites(
+      () => delivered.activeLandingRecoveryClaims?.() ?? null,
+      () => delivered.checkLandingRecoveryWrites?.(),
+    );
     const reconcile = (): void => {
       this.commitDelivered(null, null).catch(() => {
         // Not yet written: the deliveries are kept until it is.

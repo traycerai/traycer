@@ -1065,12 +1065,26 @@ async function payDisplacedInSibling({
   Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
 }
 
+const recoveryRestartScenarios = [
+  "restart after recovery save",
+  "restart after recovery edit",
+  "restart after recovery delete",
+] as const;
+
+type RecoveryRestartScenario = (typeof recoveryRestartScenarios)[number];
+
+function isRecoveryRestartScenario(
+  value: string,
+): value is RecoveryRestartScenario {
+  return recoveryRestartScenarios.some((scenario) => scenario === value);
+}
+
 const recoveryProjectionRaces = [
   "sibling pays during projection",
   "account changes during projection",
   "clear during projection",
   "claim write fails",
-  "restart after recovery save",
+  ...recoveryRestartScenarios,
 ] as const;
 
 type RecoveryProjectionRace = (typeof recoveryProjectionRaces)[number];
@@ -1126,6 +1140,8 @@ async function changeRecoveryWriteAuthority({
       ledger.fs.failNext = "write";
       return;
     case "restart after recovery save":
+    case "restart after recovery edit":
+    case "restart after recovery delete":
       return;
   }
 }
@@ -1163,18 +1179,16 @@ async function checkParkedRecoveryProjection({
   });
   release();
   await bridge.flush();
-  if (scenario === "restart after recovery save") {
-    expect(JSON.stringify(firstSnapshot().landingDrafts)).toContain(
-      "fix the login bug",
-    );
-    expect(ledger.view().deliveries).toEqual([]);
-    const { reopened } = await restartImageLedger(main, ledger);
-    expect(reopened.view().deliveries).toHaveLength(1);
-    expect(
-      JSON.stringify(
-        reopened.openWindow(windowId).firstSnapshot().landingDrafts,
-      ),
-    ).toContain("fix the login bug");
+  if (isRecoveryRestartScenario(scenario)) {
+    await checkRecoveryRestart({
+      scenario,
+      main,
+      ledger,
+      actionId,
+      windowId,
+      firstSnapshot,
+      bridge,
+    });
   } else {
     expect(firstSnapshot().landingDrafts).toEqual([]);
     if (scenario === "account changes during projection") {
@@ -1199,6 +1213,134 @@ async function checkParkedRecoveryProjection({
         }),
       ).toMatchObject([{ actionId }]);
   }
+}
+
+async function checkRecoveryRestart({
+  scenario,
+  main,
+  ledger,
+  actionId,
+  windowId,
+  firstSnapshot,
+  bridge,
+}: {
+  readonly scenario: RecoveryRestartScenario;
+  readonly main: DesktopStateTestMain;
+  readonly ledger: LandingSendsTestMain;
+  readonly actionId: string;
+  readonly windowId: string;
+  readonly firstSnapshot: () => DesktopPerWindowSnapshot;
+  readonly bridge: DesktopPerWindowProjectionBridge;
+}): Promise<void> {
+  const saved = firstSnapshot().landingDrafts.at(0);
+  if (saved === undefined) throw new Error("expected the saved recovery");
+  expect(JSON.stringify(saved.content)).toContain("fix the login bug");
+  expect(ledger.view().deliveries).toEqual([]);
+  const originalFile = join(main.directory, "landing-sends.json");
+  expect(await readFile(originalFile, "utf8")).toContain('"recoveryWrite"');
+  const write = ledger.fs.writeFile.bind(ledger.fs);
+  const refuseSettlement = vi
+    .spyOn(ledger.fs, "writeFile")
+    .mockImplementation((path, data) => {
+      if (data.includes('"returned":"saved"'))
+        throw Object.assign(new Error("cannot persist recovery settlement"), {
+          code: "EACCES",
+        });
+      write(path, data);
+    });
+  harness.cleanup.push(() => refuseSettlement.mockRestore());
+
+  const landing = await import("@/stores/home/landing-draft-store");
+  landing.applyLandingDraftDesktopProjection(firstSnapshot());
+  const newer = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: "edited recovery" }],
+      },
+    ],
+  };
+  if (scenario === "restart after recovery edit")
+    landing.useLandingDraftStore
+      .getState()
+      .setDraftContent(saved.id, newer, null);
+  if (scenario === "restart after recovery delete")
+    landing.useLandingDraftStore.getState().deleteDraft(saved.id);
+  await bridge.flush();
+  expect(await readFile(originalFile, "utf8")).toContain('"recoveryWrite"');
+
+  const { restarted, reopened } = await restartImageLedger(main, ledger);
+  const replacement = await openRenderer(restarted, reopened, "w5");
+  const rows = reopened.openWindow(windowId).firstSnapshot().landingDrafts;
+  if (scenario === "restart after recovery delete") {
+    expect(rows).toEqual([]);
+    expect(reopened.store.retiredState(saved.id)).toBe("retired");
+  } else {
+    expect(rows.map(({ id, content }) => ({ id, content }))).toEqual([
+      {
+        id: saved.id,
+        content:
+          scenario === "restart after recovery edit" ? newer : saved.content,
+      },
+    ]);
+  }
+  expect(
+    replacement.session.handle.store.getState().lastCopyPrompts[actionId],
+  ).toBeUndefined();
+  expect(reopened.view().deliveries.filter(({ taken }) => taken)).toHaveLength(
+    1,
+  );
+}
+
+async function checkSiblingSidecarRecovery({
+  main,
+  ledger,
+  windowId,
+  actionId,
+  cropHash,
+}: {
+  readonly main: DesktopStateTestMain;
+  readonly ledger: LandingSendsTestMain;
+  readonly windowId: string;
+  readonly actionId: string;
+  readonly cropHash: string;
+}): Promise<void> {
+  const rows = ledger.openWindow(windowId).firstSnapshot().landingDrafts;
+  expect(rows).toHaveLength(1);
+  const { restarted, reopened } = await restartImageLedger(main, ledger);
+  const sibling = await openRenderer(restarted, reopened, "w4");
+  expect(
+    sibling.session.handle.store.getState().lastCopyPrompts[actionId]
+      ?.browserAnnotations,
+  ).toEqual([annotationRecord(cropHash)]);
+  const landing = await import("@/stores/home/landing-draft-store");
+  const { createDesktopPerWindowProjectionBridge } =
+    await import("@/lib/windows/per-window-projection-debounce");
+  const window = reopened.openWindow("w4");
+  const bridge = createDesktopPerWindowProjectionBridge({
+    update: window.updateWindowState,
+  });
+  harness.cleanup.push(() => bridge.dispose());
+  landing.setLandingDraftDesktopProjectionBridge(bridge);
+  landing.applyLandingDraftDesktopProjection(window.firstSnapshot());
+  const handoff = await import("@/lib/drafts/unrecorded-prompt-handoff");
+  const build = vi.spyOn(handoff, "buildUnrecordedPromptHandoff");
+  harness.cleanup.push(() => build.mockRestore());
+  sibling.session.handle.dispose();
+  expect(build).toHaveBeenCalledTimes(1);
+  await Promise.all(
+    build.mock.results.flatMap(({ type, value }) =>
+      type === "return" ? [value] : [],
+    ),
+  );
+  await bridge.flush();
+  expect(reopened.openWindow(windowId).firstSnapshot().landingDrafts).toEqual(
+    rows,
+  );
+  expect(window.firstSnapshot().landingDrafts).toEqual([]);
+  expect(reopened.store.chatDraftRootHashes().has(cropHash)).toBe(true);
+  expect(reopened.view().deliveries).toEqual([]);
 }
 
 async function checkDisplacedClose({
@@ -1252,8 +1394,7 @@ async function checkDisplacedClose({
         entered.resolve();
         await release.promise;
         const writing = window.updateWindowState(patch);
-        if (scenario === "restart after recovery save")
-          ledger.fs.failNext = "write";
+        if (isRecoveryRestartScenario(scenario)) ledger.fs.failNext = "write";
         return writing;
       }
       return window.updateWindowState(patch);
@@ -1315,6 +1456,13 @@ async function checkDisplacedClose({
     );
     expect(ledger.store.chatDraftRootHashes().has(cropHash)).toBe(true);
     expect(ledger.view().deliveries).toEqual([]);
+    await checkSiblingSidecarRecovery({
+      main,
+      ledger,
+      windowId,
+      actionId,
+      cropHash,
+    });
   }
   if (scenario === "unread on close") {
     await rmdir(file);

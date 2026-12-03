@@ -113,6 +113,8 @@ interface DesktopStatePayload {
   readonly landingClearGeneration?: number;
   /** Draft IDs written while the index could not supply a generation. */
   readonly pendingLandingWrites?: Readonly<Record<string, string>>;
+  /** Main-issued transfer claims saved in the same write as their drafts. */
+  readonly landingRecoveryWrites?: readonly string[];
   /**
    * The ledger generation of the legacy prompt stash's import this file
    * took, written in the same write as its rows: a replay of the stash's
@@ -220,9 +222,10 @@ export class DesktopStateStore {
     | ((windowId: string, snapshot: PerWindowSnapshot) => PerWindowSnapshot)
     | null = null;
   private readonly recoveredListeners = new Set<() => void>();
-  private readonly durableWindowsListeners = new Set<
-    (windows: Readonly<Record<string, PerWindowSnapshot>>) => void
-  >();
+  private durableRecoveryWrites: ReadonlySet<string> = new Set();
+  private landingRecoveryClaims: (() => ReadonlySet<string> | null) | null =
+    null;
+  private landingRecoveryWritten: (() => void) | null = null;
   /** A late read made the file authoritative; its write is not yet on disk. */
   private recoveryUnwritten = false;
   private dirty = false;
@@ -255,6 +258,9 @@ export class DesktopStateStore {
       case "payload":
         this.payload = read.payload;
         this.durableText = read.text;
+        this.durableRecoveryWrites = new Set(
+          read.payload.landingRecoveryWrites,
+        );
         this.durableLandingDraftLineage = this.getLandingDraftLineage();
         this.durableLegacyStash = read.payload.legacyStash ?? null;
         this.authoritative = true;
@@ -592,11 +598,28 @@ export class DesktopStateStore {
       : null;
   }
 
-  /** Observe the exact rows written, before they can be edited or removed. */
-  onDurableWindows(
-    listener: (windows: Readonly<Record<string, PerWindowSnapshot>>) => void,
+  bindLandingRecoveryWrites(
+    claims: () => ReadonlySet<string> | null,
+    onWritten: () => void,
   ): void {
-    this.durableWindowsListeners.add(listener);
+    this.landingRecoveryClaims = claims;
+    this.landingRecoveryWritten = onWritten;
+  }
+
+  recordLandingRecoveryWrites(tokens: readonly string[]): void {
+    if (tokens.length === 0) return;
+    this.payload = {
+      ...this.payload,
+      landingRecoveryWrites: [
+        ...(this.payload.landingRecoveryWrites ?? []),
+        ...tokens,
+      ],
+    };
+  }
+
+  hasDurableLandingRecoveryWrite(token: string): boolean | null {
+    if (this.durableRecoveryWrites.has(token)) return true;
+    return this.durableWindowSnapshots() === null ? null : false;
   }
 
   getRestorableWindowEntries(): readonly RestorableWindowEntry[] {
@@ -922,6 +945,7 @@ export class DesktopStateStore {
 
   private async persist(): Promise<void> {
     if (this.unread !== null) await this.mergeUnreadFile(this.unread);
+    this.pruneLandingRecoveryWrites();
     const written = this.writtenPayload();
     const pending = new Set(Object.values(written.pendingLandingWrites ?? {}));
     if (
@@ -936,13 +960,17 @@ export class DesktopStateStore {
     }
     await this.writeWindowFile(this.filePath, JSON.stringify(written, null, 2));
     if (this.loadedAuthoritatively() && !this.indexUnread()) {
-      for (const listener of this.durableWindowsListeners) {
+      this.durableRecoveryWrites = new Set(written.landingRecoveryWrites);
+      if (this.durableRecoveryWrites.size > 0) {
         try {
-          listener(written.windows);
+          this.landingRecoveryWritten?.();
         } catch (err) {
-          this.logger.error("[desktop-state] could not observe saved windows", {
-            err: loggableError(err),
-          });
+          this.logger.error(
+            "[desktop-state] could not settle landing recovery",
+            {
+              err: loggableError(err),
+            },
+          );
         }
       }
     }
@@ -957,6 +985,22 @@ export class DesktopStateStore {
       this.durableLandingDraftLineage = lineage;
       for (const listener of this.landingLineageListeners) listener();
     }
+  }
+
+  private pruneLandingRecoveryWrites(): void {
+    const { landingRecoveryWrites, ...payload } = this.payload;
+    if (
+      landingRecoveryWrites === undefined ||
+      landingRecoveryWrites.length === 0
+    )
+      return;
+    const claims = this.landingRecoveryClaims?.();
+    if (claims === undefined || claims === null) return;
+    const pending = landingRecoveryWrites.filter((token) => claims.has(token));
+    this.payload =
+      pending.length === 0
+        ? payload
+        : { ...payload, landingRecoveryWrites: pending };
   }
 
   private async writeWindowFile(path: string, text: string): Promise<void> {
@@ -1062,6 +1106,10 @@ export class DesktopStateStore {
         ]),
       ),
       ownership,
+      landingRecoveryWrites: [
+        ...(disk.landingRecoveryWrites ?? []),
+        ...(this.payload.landingRecoveryWrites ?? []),
+      ],
       landingDraftLineage: applyLandingDraftLineageEdits(
         disk.landingDraftLineage ?? {},
         changes.landingLineageEdits,
@@ -1407,6 +1455,13 @@ function parseDesktopStatePayload(value: unknown): DesktopStatePayload {
                 ? [[id, marker] as const]
                 : [],
             ),
+          ),
+        }
+      : {}),
+    ...(Array.isArray(obj.landingRecoveryWrites)
+      ? {
+          landingRecoveryWrites: obj.landingRecoveryWrites.filter(
+            (token): token is string => typeof token === "string",
           ),
         }
       : {}),

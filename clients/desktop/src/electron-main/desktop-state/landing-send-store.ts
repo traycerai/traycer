@@ -145,11 +145,11 @@ const trackedChatSendSchema = chatDraftSendSchema.extend({
     .optional(),
   recoveryWrite: z
     .strictObject({
-      draftId: z.string(),
-      fingerprint: z.string(),
+      token: z.uuid(),
       complete: z.boolean(),
     })
     .optional(),
+  partialRecoverySaved: z.literal(true).optional(),
 });
 type TrackedDraft = z.infer<typeof trackedDraftSchema>;
 type TrackedChatSend = z.infer<typeof trackedChatSendSchema>;
@@ -272,10 +272,7 @@ export class LandingSendStore {
   private readonly heldChatSends = new Map<string, HeldChatSend>();
   private readonly preparingImageRetries = new Map<string, string>();
   private displacedDraftRevision = 0;
-  private readRecoveryWrite:
-    | ((draftId: string, fingerprint: string) => boolean | null)
-    | null = null;
-  private readonly writtenRecoveryDrafts = new Set<string>();
+  private readRecoveryWrite: ((token: string) => boolean | null) | null = null;
   private readonly unverifiedChatDeliveries = new Map<
     string,
     {
@@ -625,35 +622,29 @@ export class LandingSendStore {
     this.stopDraftAccountSession = () => session.off("change", resume);
   }
 
-  bindLandingRecoveryProof(
-    read: (draftId: string, fingerprint: string) => boolean | null,
-  ): void {
+  bindLandingRecoveryProof(read: (token: string) => boolean | null): void {
     this.readRecoveryWrite = read;
+    this.checkLandingRecoveryWrites();
+  }
+
+  checkLandingRecoveryWrites(): void {
     if (this.settleLandingRecoveryWrites()) this.emit();
   }
 
-  verifyWrittenLandingRecoveries(
-    contains: (draftId: string, fingerprint: string) => boolean,
-  ): void {
-    let found = false;
-    for (const { recoveryWrite } of this.knownChatSends) {
-      if (
-        recoveryWrite !== undefined &&
-        contains(recoveryWrite.draftId, recoveryWrite.fingerprint)
-      ) {
-        this.writtenRecoveryDrafts.add(recoveryWrite.draftId);
-        found = true;
-      }
-    }
-    if (found && this.settleLandingRecoveryWrites()) this.emit();
+  activeLandingRecoveryClaims(): ReadonlySet<string> | null {
+    if (!this.retirementReady()) return null;
+    return new Set(
+      this.knownChatSends.flatMap(({ recoveryWrite }) =>
+        recoveryWrite === undefined ? [] : [recoveryWrite.token],
+      ),
+    );
   }
 
   claimLandingRecoveryWrite(
     recovery: DisplacedDraftRecovery,
     draftId: string,
-    fingerprint: string,
     clearRevision: number,
-  ): boolean {
+  ): string | null {
     if (
       this.readRecoveryWrite === null ||
       !this.retirementReady() ||
@@ -663,7 +654,7 @@ export class LandingSendStore {
       this.options.ledger.clearFence()?.revision !== clearRevision ||
       chatRecoveryDraftId(recovery.actionId) !== draftId
     )
-      return false;
+      return null;
     const state = this.readyState();
     const send = this.chatSendsWithHeldChanges().find(
       (row) =>
@@ -674,15 +665,17 @@ export class LandingSendStore {
     if (
       send === undefined ||
       send.recoveryWrite !== undefined ||
+      send.partialRecoverySaved === true ||
       !state.chatSends.includes(send) ||
       !send.drafts.some(
         ({ take }) => take !== undefined && !this.chatDraftTakeWasCleared(take),
       )
     )
-      return false;
+      return null;
+    const token = randomUUID();
     const next = {
       ...send,
-      recoveryWrite: { draftId, fingerprint, complete: recovery.complete },
+      recoveryWrite: { token, complete: recovery.complete },
     };
     if (
       !this.commit(
@@ -693,15 +686,16 @@ export class LandingSendStore {
         "track-chat-send",
       )
     )
-      return false;
+      return null;
     this.displacedDraftRevision++;
     this.scheduleRetirementRetry();
-    return true;
+    return token;
   }
 
   private settleLandingRecoveryWrites(): boolean {
+    const read = this.readRecoveryWrite;
     if (
-      this.readRecoveryWrite === null ||
+      read === null ||
       !this.retirementReady() ||
       !this.accountEvidenceReady()
     )
@@ -711,10 +705,8 @@ export class LandingSendStore {
     let retry = false;
     const chatSends = state.chatSends.map((send): TrackedChatSend => {
       if (send.recoveryWrite === undefined) return send;
-      const { draftId, fingerprint, complete } = send.recoveryWrite;
-      const saved = this.writtenRecoveryDrafts.has(draftId)
-        ? true
-        : (this.readRecoveryWrite?.(draftId, fingerprint) ?? null);
+      const { token, complete } = send.recoveryWrite;
+      const saved = read(token);
       if (saved === null) {
         retry = true;
         return send;
@@ -724,6 +716,7 @@ export class LandingSendStore {
         ...send,
         recoveryWrite: undefined,
         returned: saved && complete ? "saved" : send.returned,
+        ...(saved && !complete ? { partialRecoverySaved: true } : {}),
       };
     });
     if (changed && !this.commit({ ...state, chatSends }, "track-chat-send")) {
@@ -2581,7 +2574,6 @@ export class LandingSendStore {
   /** Clear removes local drafts while their creates can still land. */
   private acceptClear(): void {
     this.displacedDraftRevision++;
-    this.writtenRecoveryDrafts.clear();
     // A read retry can publish window rows synchronously. Let the Clear
     // listeners discard their old snapshots before normal read recovery.
     const wasIndexHeld = this.indexHeld;
@@ -2659,10 +2651,6 @@ export class LandingSendStore {
     const previous = this.status.kind === "ready" ? this.status.state : null;
     this.status = { kind: "ready", state: next };
     this.knownChatSends = next.chatSends;
-    for (const id of this.writtenRecoveryDrafts) {
-      if (!next.chatSends.some((send) => send.recoveryWrite?.draftId === id))
-        this.writtenRecoveryDrafts.delete(id);
-    }
     this.fileGeneration = generation;
     if (
       next.retirements.hardCapActive &&
