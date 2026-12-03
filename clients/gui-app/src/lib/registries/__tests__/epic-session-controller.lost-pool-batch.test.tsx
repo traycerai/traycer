@@ -425,20 +425,27 @@ describe("a pool that never answered a batch, and the next server's copy", () =>
       }).toEqual({ added: [], unsynced: true, shown: expected });
     };
 
-    it("two words were sent and the copy has only the first: as today", async () => {
+    it("the second word was still owed behind the first and the copy has the first: the first is credited and the second is placed once", async () => {
       const first = typeAtEnd(0, " vda");
       const second = typeAtEnd(0, " vdb");
       const lost = await losePool({
-        name: "lost-pool-lacks-the-second",
+        name: "lost-pool-second-owed",
         batches: [first, second],
       });
+      const { rig } = lost;
+      const typed = typedTexts(rig, [first, second]);
       const next = await openNext(lost, "a computer");
-      await waits(
-        lost,
-        copyWith(lost, 1, null, false),
-        next,
-        typedTexts(lost.rig, [first, second]),
-      );
+      const copy = copyWith(lost, 1, null, false);
+      const take = await rig.serve(next, {
+        docGuid: `${lost.name}-next-guid`,
+        doc: copy,
+        ...frameFor(ROOM),
+      });
+      await take();
+      await waitFor(() => expect(rig.unsynced()).toBe(false));
+      expect(rig.held()).toBeNull();
+      expect(rig.shown()).toEqual(typed);
+      expect(bodyOf(rig, copy)).toEqual(typed);
     });
 
     it("a word the pool confirmed before the batch, and a copy that has the batch and not that word: as today", async () => {
@@ -503,6 +510,9 @@ describe("a pool that never answered a batch, and the next server's copy", () =>
     });
   });
 
+  // The first copy is read-only, so the window cannot take it and goes on
+  // holding. The server then says the document is unavailable for the moment
+  // and serves the same document again, writable and synced.
   describe("is served twice, as the same document, with the change in one copy and not in the other", () => {
     const key = typeAtEnd(0, " vdc");
     const word = typeAtEnd(0, " vda");
@@ -529,9 +539,11 @@ describe("a pool that never answered a batch, and the next server's copy", () =>
           doc: first,
           receipt: null,
           bodySync: "syncing",
+          readOnly: true,
         });
         rig.edit(typedOn);
         if (keyBetween) rig.edit(key);
+        await rig.unavailable(next);
         const second = copyWith(lost, showsFirst ? 0 : 1, null, false);
         const take = await rig.serve(next, {
           docGuid: guid,

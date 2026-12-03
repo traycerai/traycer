@@ -221,8 +221,12 @@ export interface HoldLane {
     extras: {
       readonly receipt: ArtifactSeedCoverage | null;
       readonly position: number | null;
+      /** The server serves the copy without taking edits to it. */
+      readonly readOnly: boolean;
     },
   ): void;
+  /** The server cannot serve the body for the moment and will try again: not final. */
+  unavailable(): void;
   /** The answer for everything `doc` holds. */
   docAck(docGuid: string, doc: Y.Doc, position: number | undefined): void;
   /** What the server says of its copy against the cloud; a document in its room has it, one on the chain never. */
@@ -384,6 +388,7 @@ function installHoldSpy(
                 ...(extras.position === null
                   ? {}
                   : { publishedSeq: extras.position }),
+                ...(extras.readOnly ? { readOnly: true } : {}),
                 ...(extras.receipt === null
                   ? {}
                   : { seedCoverage: extras.receipt }),
@@ -391,6 +396,17 @@ function installHoldSpy(
               Y.encodeStateAsUpdate(doc),
             ),
           bodySync: (state) => send({ kind: "bodySync", ...base, state }, null),
+          unavailable: () =>
+            send(
+              {
+                kind: "unavailable",
+                ...base,
+                code: "bodyUnavailable",
+                reason: "the room is retrying",
+                terminal: false,
+              },
+              null,
+            ),
           docUpdate: (docGuid, update, position) =>
             send(
               {
@@ -599,6 +615,8 @@ export interface HoldRig {
   reopenLane: (host: HoldHost) => void;
   /** How many servers the window has opened a task on. */
   sessionCount: () => number;
+  /** The server says the document is unavailable for the moment, not for good. */
+  unavailable: (host: HoldHost) => Promise<void>;
   /** The server says its copy is `syncing` or `synced` with the cloud. */
   says: (host: HoldHost, state: BodySyncState) => Promise<void>;
   /** The cloud's copy reaches the server: `update` is applied to `doc` and sent on. */
@@ -641,6 +659,8 @@ export interface HoldRig {
       readonly position?: number;
       /** What the server says of the copy against the cloud, after the copy; none for a document on the chain. */
       readonly bodySync?: BodySyncState;
+      /** The copy is served without taking edits to it. */
+      readonly readOnly?: boolean;
     },
   ) => Promise<() => Promise<void>>;
 }
@@ -854,6 +874,7 @@ export async function openHoldRig(options: {
       host.lane.doc(frame.docGuid, frame.doc, {
         receipt: frame.receipt,
         position: frame.position ?? null,
+        readOnly: frame.readOnly ?? false,
       });
       if (frame.bodySync !== undefined) host.lane.bodySync(frame.bodySync);
       await Promise.resolve();
@@ -865,6 +886,7 @@ export async function openHoldRig(options: {
     computerLane.doc(options.firstGuid, seed, {
       receipt: null,
       position: null,
+      readOnly: false,
     });
     await Promise.resolve();
   });
@@ -947,6 +969,13 @@ export async function openHoldRig(options: {
     serve,
     reopenLane: (host) => act(() => host.lane.setStatus("open")),
     sessionCount: () => spy.sessions.length,
+    unavailable: async (host) => {
+      await act(async () => {
+        host.lane.unavailable();
+        await Promise.resolve();
+      });
+      await flush();
+    },
     says: async (host, state) => {
       await act(async () => {
         host.lane.bodySync(state);
