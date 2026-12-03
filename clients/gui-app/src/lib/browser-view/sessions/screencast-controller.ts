@@ -327,14 +327,17 @@ function sameFrameView(
 /** What took a composition's target: the person or a dialog, or a new page. */
 type CompositionVoid = "displaced" | "navigated";
 
-/** Whether two held wheels were made on the very same frame, or both on none. */
+/** Whether held wheels name the same point on the same frame, or both lack aim. */
 function sameAim(
   a: ScreencastPointerInput | null,
   b: ScreencastPointerInput | null,
 ): boolean {
   if (a === null || b === null) return a === b;
   return (
-    a.castSequence === b.castSequence && a.viewportEpoch === b.viewportEpoch
+    a.castSequence === b.castSequence &&
+    a.viewportEpoch === b.viewportEpoch &&
+    a.normalizedX === b.normalizedX &&
+    a.normalizedY === b.normalizedY
   );
 }
 
@@ -406,6 +409,7 @@ interface HeldPointer extends PressPointer {
   readonly frame: ScreencastPointerInput;
   readonly surface: PressSurface;
   readonly press: PointerPress;
+  moveCount: number;
 }
 
 interface LivePointer extends PressPointer {
@@ -659,7 +663,6 @@ export function createScreencastController(options: {
   let navUrl: string | null = null;
   let navLoading = false;
   const suppressedPointers = new Set<number>();
-  let heldPointerMoves = 0;
   let pointerClickCount: PointerClickCount | null = null;
   const pointerDowns = new Map<
     ScreencastPointerInput["button"],
@@ -947,7 +950,6 @@ export function createScreencastController(options: {
     claimedLocalCodes.clear();
     suppressedPointers.clear();
     pointerDowns.clear();
-    heldPointerMoves = 0;
     pointerClickCount = null;
     moveInput.cancel();
     wheelInput.cancel();
@@ -1123,7 +1125,8 @@ export function createScreencastController(options: {
         noteLostPress();
         break;
       case "claim":
-        sendWheel(UNAIMED_WHEEL, "input-reliable");
+        if (readHostJudgesStalePress())
+          sendWheel(UNAIMED_WHEEL, "input-reliable");
         break;
       case "text":
         if (!textTargetLost) {
@@ -1179,7 +1182,6 @@ export function createScreencastController(options: {
         suppressedPointers.add(gesture.pointerId);
       }
     }
-    heldPointerMoves = 0;
     // After a stale replay, the first live press starts its own chain.
     if (discardedOnReplay) pointerClickCount = null;
   };
@@ -1197,14 +1199,12 @@ export function createScreencastController(options: {
   };
 
   /**
-   * Typing that must not reach the page still takes control. It was made for
-   * a page that has navigated since, and the host cannot always tell: it does
-   * not judge typing on video, nor a navigation it has not heard of. So an
-   * unaimed wheel goes in its place, once for however much was typed, and the
-   * typing that follows lands. An older host is sent nothing, as before.
+   * Typing held across a navigation and a canceled held press still take
+   * control. An unaimed wheel takes it without forwarding either input.
+   * A claim held before open is gated at replay, once the version is known.
    */
   const claimControl = (): void => {
-    if (!readHostJudgesStalePress()) return;
+    if (streamOpen && !readHostJudgesStalePress()) return;
     if (activeArmEpoch !== null) {
       sendWheel(UNAIMED_WHEEL, "input-reliable");
       return;
@@ -1343,7 +1343,7 @@ export function createScreencastController(options: {
    * A scroll made before the grant - a mouse wheel, or a finger translated
    * into one. Scrolling the tab is reaching for it, as a press is, so it asks
    * for control and is held for `noteArmed` to replay; consecutive wheels
-   * on the same frame and with the same modifiers fold into one entry.
+   * at the same point on the same frame and with the same modifiers fold.
    * A wheel made during a load keeps its original aim just as a wheel
    * crossed by a navigation does.
    */
@@ -1471,8 +1471,6 @@ export function createScreencastController(options: {
         kept.push(entry);
       } else if (entry.frame.type === "down") {
         kept.push({ kind: "lostPress" });
-      } else if (entry.frame.type === "move") {
-        heldPointerMoves -= 1;
       }
     }
     pendingInput = kept;
@@ -1481,36 +1479,24 @@ export function createScreencastController(options: {
   const endLostPresses = (
     lost: (pointer: PressPointer) => boolean,
     modifiers: number,
-    heldAction: "drop" | "release",
   ): void => {
-    if (heldAction === "drop") {
-      discardHeldPresses(
-        (gesture) =>
-          pointerDowns.get(gesture.frame.button) === gesture && lost(gesture),
-      );
-    }
+    discardHeldPresses(
+      (gesture) =>
+        pointerDowns.get(gesture.frame.button) === gesture && lost(gesture),
+    );
     for (const [button, pointer] of pointerDowns) {
       if (!lost(pointer)) continue;
       pointerDowns.delete(button);
-      const up: ScreencastPointerInput = {
-        ...pointer.frame,
-        type: "up",
-        buttons: 0,
-        modifiers,
-      };
-      if (pointer.kind === "live") sendInput(up);
-      else if (heldAction === "release") queueHeldPointer(pointer, up);
+      if (pointer.kind === "live") {
+        sendInput({ ...pointer.frame, type: "up", buttons: 0, modifiers });
+      }
     }
   };
 
-  const endPresses = (
-    pointerId: number | null,
-    modifiers: number,
-    heldAction: "drop" | "release",
-  ): void => {
+  const endPresses = (pointerId: number | null, modifiers: number): void => {
     const ends = (id: number): boolean =>
       pointerId === null || id === pointerId;
-    endLostPresses((pointer) => ends(pointer.pointerId), modifiers, heldAction);
+    endLostPresses((pointer) => ends(pointer.pointerId), modifiers);
     if (pointerId === null) suppressedPointers.clear();
     else suppressedPointers.delete(pointerId);
     if (capturedPointer !== null && ends(capturedPointer.pointerId))
@@ -1526,11 +1512,11 @@ export function createScreencastController(options: {
       for (const { pointerId } of pointerDowns.values()) {
         suppressedPointers.add(pointerId);
       }
-      endLostPresses(() => true, 0, "drop");
+      endLostPresses(() => true, 0);
       releaseCapturedPointer();
       return;
     }
-    endPresses(null, 0, "drop");
+    endPresses(null, 0);
   };
 
   const buildPointerFrame = (request: {
@@ -1634,18 +1620,18 @@ export function createScreencastController(options: {
   ): void => {
     const entry = { kind: "pointer", gesture, frame } as const;
     if (frame.type === "move") {
-      if (heldPointerMoves >= MAX_HELD_POINTER_MOVES) {
+      if (gesture.moveCount >= MAX_HELD_POINTER_MOVES) {
         const last = pendingInput.at(-1);
         if (
           last?.kind === "pointer" &&
           last.frame.type === "move" &&
-          last.gesture.pointerId === gesture.pointerId
+          last.gesture === gesture
         ) {
           pendingInput[pendingInput.length - 1] = entry;
         }
         return;
       }
-      heldPointerMoves += 1;
+      gesture.moveCount += 1;
     }
     pendingInput.push(entry);
   };
@@ -1658,7 +1644,6 @@ export function createScreencastController(options: {
       endLostPresses(
         ({ pointerType }) => pointerType === event.pointerType,
         inputModifiers(event),
-        "drop",
       );
     }
     suppressedPointers.delete(event.pointerId);
@@ -1682,6 +1667,7 @@ export function createScreencastController(options: {
           frame,
           surface: unaimed ? unaimedSurface() : currentSurface(),
           press,
+          moveCount: 0,
         };
         pointerDowns.set(button, gesture);
         queueHeldPointer(gesture, frame);
@@ -1701,8 +1687,7 @@ export function createScreencastController(options: {
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLButtonElement>): void => {
-    if (event.buttons === 0)
-      endPresses(event.pointerId, inputModifiers(event), "drop");
+    if (event.buttons === 0) endPresses(event.pointerId, inputModifiers(event));
     if (suppressedPointers.has(event.pointerId) || !gestureArmed) return;
     let owner: HeldPointer | LivePointer | undefined;
     for (const pointer of pointerDowns.values()) {
@@ -1786,7 +1771,12 @@ export function createScreencastController(options: {
     event: ReactPointerEvent<HTMLButtonElement>,
   ): void => {
     if (releaseSuppressedPointer(event.pointerId)) return;
-    endPresses(event.pointerId, inputModifiers(event), "release");
+    const wasHeld = [...pointerDowns.values()].some(
+      (pointer) =>
+        pointer.kind === "held" && pointer.pointerId === event.pointerId,
+    );
+    endPresses(event.pointerId, inputModifiers(event));
+    if (wasHeld) claimControl();
     moveInput.cancel();
     wheelInput.cancel();
   };
@@ -1850,12 +1840,18 @@ export function createScreencastController(options: {
    */
   const translateTouchScroll = (
     event: ReactPointerEvent<HTMLButtonElement>,
+    touch: ActiveTouch,
     deltaX: number,
     deltaY: number,
   ): void => {
     if (deltaX === 0 && deltaY === 0) return;
     const travel: WheelTravel = {
-      pointer: touchPointerLike(event, 0),
+      pointer: {
+        ...touchPointerLike(event, 0),
+        // Keep a swipe on the scroller where it began as the finger travels.
+        clientX: touch.startX,
+        clientY: touch.startY,
+      },
       // Not `-deltaX`, whose negative zero a JSON frame turns into zero.
       deltaX: 0 - deltaX,
       deltaY: 0 - deltaY,
@@ -1892,7 +1888,7 @@ export function createScreencastController(options: {
     }
     touch.lastX = event.clientX;
     touch.lastY = event.clientY;
-    translateTouchScroll(event, deltaX, deltaY);
+    translateTouchScroll(event, touch, deltaX, deltaY);
   };
 
   /** Why a released tap goes nowhere, or `null` when it is sent. */
@@ -1926,6 +1922,7 @@ export function createScreencastController(options: {
       // the gesture over the slop or the tail of one already under way.
       translateTouchScroll(
         event,
+        touch,
         event.clientX - touch.lastX,
         event.clientY - touch.lastY,
       );
