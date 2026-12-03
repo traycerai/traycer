@@ -172,13 +172,9 @@ import {
   noteAppKeyHolder,
   noteHeldGuestFocus,
 } from "../../app/held-guest-focus";
-import {
-  isFromDebugger,
-  sendingPersonsKeyOn,
-} from "../../browser-view/manager/tool-keys";
+import { isFromDebugger } from "../../browser-view/manager/browser-view-agent-focus";
 import {
   debuggerKey,
-  keyDropped,
   personKey,
 } from "../../browser-view/manager/__tests__/input-event-fixtures";
 
@@ -795,7 +791,13 @@ function pressOnAppPage(
   code: string,
   modifiers: readonly Modifier[],
 ): boolean {
-  return keyDropped(window.webContents, keyDown(key, code, modifiers));
+  const preventDefault = vi.fn();
+  window.webContents.emit(
+    "before-input-event",
+    { preventDefault },
+    keyDown(key, code, modifiers),
+  );
+  return preventDefault.mock.calls.length > 0;
 }
 
 /** The person's key-down, as Electron's `before-input-event` gives it. */
@@ -1192,9 +1194,11 @@ describe("MenuController", () => {
     // held for a hand-back, and sent on through the debugger.
     noteAppKeyHolder(window.webContents, (input) => !isFromDebugger(input));
     const sentOn = (input: Input): void => {
-      const sent = sendingPersonsKeyOn(window.webContents, input);
-      keyDropped(window.webContents, input);
-      sent();
+      window.webContents.emit(
+        "before-input-event",
+        { preventDefault: () => undefined },
+        input,
+      );
     };
 
     expect(pressOnAppPage(window, "a", "KeyA", [])).toBe(false);
@@ -1249,25 +1253,6 @@ describe("MenuController", () => {
     expect(window.webContents.reload).not.toHaveBeenCalled();
     controller.dispose();
   });
-
-  it.each(["linux", "darwin"] as const)(
-    "on %s, drops a DevTools client's key-down and key-up to the app page, unless it is the person's held key main is sending on",
-    (platform) => {
-      const { window, controller } = heldGuestWindows(platform);
-      const page = window.webContents;
-      const f11 = debuggerKey("F11", "F11");
-      const h = debuggerKey("h", "KeyH");
-
-      expect(keyDropped(page, f11)).toBe(true);
-      expect(keyDropped(page, { ...f11, type: "keyUp" })).toBe(true);
-      expect(keyDropped(page, h)).toBe(true);
-      const sent = sendingPersonsKeyOn(page, h);
-      expect(keyDropped(page, h)).toBe(false);
-
-      sent();
-      controller.dispose();
-    },
-  );
 
   it("runs Reload for a tab's Ctrl+R its page left", () => {
     const { window, guest, controller } = focusedTile("linux");

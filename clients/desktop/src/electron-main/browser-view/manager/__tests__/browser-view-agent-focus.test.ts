@@ -20,7 +20,6 @@ import { BrowserViewEntryRegistry } from "../browser-view-entry-registry";
 import { NativeBrowserViewLifecycle } from "../native-browser-view-lifecycle";
 import { debuggerKey, FROM_DEBUGGER, personKey } from "./input-event-fixtures";
 import { holdsAppKey } from "../../../app/held-guest-focus";
-import { takePersonsKey } from "../tool-keys";
 
 const WINDOW_ID = "window-1";
 const TARGET: BrowserCdpTarget = { kind: "root" };
@@ -1652,7 +1651,17 @@ describe("BrowserViewAgentFocus", () => {
     await pending;
   });
 
-  it("takes each held key of the person's it sends on to the app page as theirs, once", async () => {
+  it("notes a key a DevTools client sent the app page as an agent's, and the person's own as theirs", async () => {
+    const h = new FocusHarness();
+    await h.dispatch(PRESS);
+
+    expect(h.emitAppKey(debuggerKey("r", "KeyR"))).toBe(false);
+    expect(h.emitAppKey(personKey("s", "KeyS"))).toBe(false);
+
+    expect(h.window.menuShortcutsIgnored).toEqual([true, false]);
+  });
+
+  it("notes a held key of the person's it sends on to the app page as theirs", async () => {
     const h = new FocusHarness();
     h.holdDeliveries = true;
     h.holdMouseAnswers = true;
@@ -1667,21 +1676,20 @@ describe("BrowserViewAgentFocus", () => {
     if (answer === undefined) throw new Error("expected the harness's answer");
     // Chromium hands a dispatched key-down to the page's
     // `before-input-event` before it answers.
-    const taken: boolean[] = [];
     sendCommand.mockImplementation((method, params, sessionId) => {
       if (method === "Input.dispatchKeyEvent" && params.type === "rawKeyDown") {
-        const key = debuggerKey(String(params.key), String(params.code));
-        taken.push(
-          takePersonsKey(h.window, key),
-          takePersonsKey(h.window, key),
-        );
+        h.emitAppKey(debuggerKey(String(params.key), String(params.code)));
       }
       return answer(method, params, sessionId);
     });
 
+    const beforeSendOn = h.window.menuShortcutsIgnored.length;
     h.flush();
 
-    expect(taken).toEqual([true, false, true, false]);
+    expect(h.window.menuShortcutsIgnored.slice(beforeSendOn)).toEqual([
+      false,
+      false,
+    ]);
     h.releaseMouseAnswers();
     await pending;
   });
@@ -2945,7 +2953,7 @@ describe("BrowserViewAgentFocus", () => {
     if (answer === undefined) throw new Error("expected the harness's answer");
     sendCommand.mockImplementation((method, params, sessionId) => {
       if (method === "Input.dispatchKeyEvent" && params.type !== "char") {
-        during.push(takePersonsKey(h.ownerContents, probe));
+        during.push(h.focus.takePersonsKey(h.ownerContents, probe));
       }
       return answer(method, params, sessionId);
     });
@@ -2961,22 +2969,22 @@ describe("BrowserViewAgentFocus", () => {
 
   const arrivingCtrlR = { ...debuggerKey("r", "KeyR"), control: true };
 
-  it("takes a held key of the person's as theirs while it sends it on, and no longer once its dispatch is answered", async () => {
+  it("vouches for a held key of the person's while it sends it on, and no longer once its dispatch is answered", async () => {
     const { h, during } = await personsKeyWhileSending(arrivingCtrlR);
 
     expect(during).toEqual([true]);
-    expect(takePersonsKey(h.ownerContents, arrivingCtrlR)).toBe(false);
+    expect(h.focus.takePersonsKey(h.ownerContents, arrivingCtrlR)).toBe(false);
   });
 
-  it("takes only the held key it sends on as the person's, and none once its dispatch is answered untaken", async () => {
+  it("vouches only for the held key it sends on, and for none once its dispatch is answered untaken", async () => {
     // Without Ctrl: Chromium drops the send, and no `before-input-event`
-    // takes it.
+    // takes the vouch.
     const { h, during } = await personsKeyWhileSending(
       debuggerKey("r", "KeyR"),
     );
 
     expect(during).toEqual([false]);
-    expect(takePersonsKey(h.ownerContents, arrivingCtrlR)).toBe(false);
+    expect(h.focus.takePersonsKey(h.ownerContents, arrivingCtrlR)).toBe(false);
   });
 
   it("lets a key through on the app page before a take-back starts, and the answer leaves the old tile", async () => {
