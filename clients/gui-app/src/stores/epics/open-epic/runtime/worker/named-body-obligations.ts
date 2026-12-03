@@ -1370,7 +1370,7 @@ export function createNamedBodyObligations(options: Options) {
      * Synchronous, for a decision that must be one step with what it decides.
      * An edit posted to the worker can be on the wire before the worker's
      * `body/offered` arrives here, so while the worker may start a batch,
-     * anything owed counts as in flight.
+     * anything owed counts as in flight, typing that is only queued included.
      */
     readDelivery(key: string): BodyDelivery {
       const owed = owesDelivery(key);
