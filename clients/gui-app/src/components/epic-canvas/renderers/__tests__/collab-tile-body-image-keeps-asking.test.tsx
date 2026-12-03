@@ -218,6 +218,10 @@ interface BodyRig {
   seedDoc(artifactId: string, docGuid: string): Promise<void>;
   /** The host sends one more edit of the body, which leaves the image node alone. */
   changeBody(artifactId: string, docGuid: string): Promise<void>;
+  /** The body's stream reports its first connection. */
+  bodyStreamOpened(artifactId: string): Promise<void>;
+  /** The body's stream drops and reopens, with the body still bound and its nodes mounted. */
+  bodyStreamReconnected(artifactId: string): Promise<void>;
 }
 
 function createBodyRig(): BodyRig {
@@ -332,6 +336,24 @@ function createBodyRig(): BodyRig {
         await settle();
       });
     },
+    async bodyStreamOpened(artifactId: string): Promise<void> {
+      await act(async () => {
+        liveBody(artifactId).onConnectionStatus("open", null, null, null);
+        await settle();
+      });
+    },
+    async bodyStreamReconnected(artifactId: string): Promise<void> {
+      await act(async () => {
+        liveBody(artifactId).onConnectionStatus(
+          "reconnecting",
+          null,
+          null,
+          null,
+        );
+        liveBody(artifactId).onConnectionStatus("open", null, null, null);
+        await settle();
+      });
+    },
     /** The host sends one more edit of the body, which leaves the image node alone. */
     async changeBody(artifactId: string, docGuid: string): Promise<void> {
       const donor = donorOf(artifactId);
@@ -428,6 +450,34 @@ function createHost(landed: boolean): ImageHost {
     requestWithSignal,
     land: () => {
       hasLanded = true;
+    },
+  };
+}
+
+interface HeldAskHost extends ImageHost {
+  /** The first ask, still in flight, answers `missing` now. */
+  readonly answerHeldAskMissing: () => void;
+}
+
+/** A host whose first ask for the image stays in flight until the test answers it. */
+function createHostHoldingTheFirstAsk(): HeldAskHost {
+  const asks: number[] = [];
+  const held = Promise.withResolvers<typeof MISSING_ANSWER>();
+  let hasLanded = false;
+  const requestWithSignal: ArtifactAttachmentReadClient["requestWithSignal"] =
+    () => {
+      asks.push(Date.now());
+      if (asks.length === 1) return held.promise;
+      return Promise.resolve(hasLanded ? FOUND_ANSWER : MISSING_ANSWER);
+    };
+  return {
+    asks,
+    requestWithSignal,
+    land: () => {
+      hasLanded = true;
+    },
+    answerHeldAskMissing: () => {
+      held.resolve(MISSING_ANSWER);
     },
   };
 }
@@ -611,6 +661,39 @@ describe("a ticket image on its own computer, through the real tile", () => {
     await advance(10 * 60_000);
 
     expect(host.asks).toHaveLength(asked);
+  });
+
+  it("asks again at once when the body changes during an ask whose stale `missing` then returns", async () => {
+    const host = createHostHoldingTheFirstAsk();
+    const { rig } = await openTile(host);
+    expect(host.asks).toHaveLength(1);
+
+    // The body changes under the node while the ask is still in flight; the
+    // image becomes available; only then does the old ask answer `missing`.
+    await rig.changeBody(NODE.id, "guid-1");
+    host.land();
+    host.answerHeldAskMissing();
+    // Less than the 250 ms the first retry waits.
+    await advance(100);
+
+    expect(host.asks.length).toBeGreaterThan(1);
+    expect(imageState()).toBe("shown");
+  });
+
+  it("asks again at once when the stream reconnects during an ask whose stale `missing` then returns", async () => {
+    const host = createHostHoldingTheFirstAsk();
+    const { rig } = await openTile(host);
+    expect(host.asks).toHaveLength(1);
+
+    await rig.bodyStreamOpened(NODE.id);
+    // The stream reopens while the body stays bound and the node stays mounted.
+    await rig.bodyStreamReconnected(NODE.id);
+    host.land();
+    host.answerHeldAskMissing();
+    await advance(100);
+
+    expect(host.asks.length).toBeGreaterThan(1);
+    expect(imageState()).toBe("shown");
   });
 
   it("guard: an image the host answers at once is shown", async () => {
