@@ -52,6 +52,7 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type { TaskChatRow } from "../task-bots-model";
 import { useTaskPanelChatDrag } from "../use-task-panel-chat-drag";
 
@@ -89,12 +90,15 @@ const THREAD_ROW = taskChatRow(THREAD_ID, "Fix the login", BOT_ID);
 afterEach(() => {
   cleanup();
   coolAllEpics();
+  messageBoxHostId = HOST_ID;
   useEpicDndStore.getState().dragEnded();
 });
 
 /** What the harness lets a test change while a drag is in flight. */
 interface HarnessControls {
   readonly unmountRow: (chatId: string) => void;
+  /** Gives a mounted row a new record, as a record update does. */
+  readonly updateRow: (chat: TaskChatRow) => void;
 }
 
 interface Harness {
@@ -113,7 +117,16 @@ const mounted: {
   editor: ComposerPromptEditorHandle | null;
   target: ComposerAttachmentDropTargetData | null;
   unmountRow: (chatId: string) => void;
-} = { editor: null, target: null, unmountRow: () => undefined };
+  updateRow: (chat: TaskChatRow) => void;
+} = {
+  editor: null,
+  target: null,
+  unmountRow: () => undefined,
+  updateRow: () => undefined,
+};
+
+/** The host the message box is on: the rows' own unless a case says not. */
+let messageBoxHostId = HOST_ID;
 
 async function renderHarness(): Promise<Harness> {
   warmEpic(EPIC_ID, [
@@ -134,6 +147,7 @@ async function renderHarness(): Promise<Harness> {
   mounted.editor = null;
   mounted.target = null;
   mounted.unmountRow = () => undefined;
+  mounted.updateRow = () => undefined;
   const rootRoute = createRootRoute({ component: () => <Panel /> });
   const router = createRouter({
     routeTree: rootRoute,
@@ -159,6 +173,9 @@ async function renderHarness(): Promise<Harness> {
       unmountRow: (chatId) => {
         mounted.unmountRow(chatId);
       },
+      updateRow: (chat) => {
+        mounted.updateRow(chat);
+      },
     },
   };
 }
@@ -166,25 +183,32 @@ async function renderHarness(): Promise<Harness> {
 const queryClient = new QueryClient();
 
 function Panel(): ReactNode {
-  const [rows, setRows] = useState<ReadonlySet<string>>(
-    () => new Set([BOT_ID, THREAD_ID]),
+  const [rows, setRows] = useState<ReadonlyMap<string, TaskChatRow>>(
+    () =>
+      new Map([
+        [BOT_ID, BOT_ROW],
+        [THREAD_ID, THREAD_ROW],
+      ]),
   );
   useLayoutEffect(() => {
     mounted.unmountRow = (chatId) => {
       setRows((current) => {
-        const next = new Set(current);
+        const next = new Map(current);
         next.delete(chatId);
         return next;
       });
     };
+    mounted.updateRow = (chat) => {
+      setRows((current) => new Map(current).set(chat.id, chat));
+    };
   }, []);
+  const bot = rows.get(BOT_ID);
+  const thread = rows.get(THREAD_ID);
   return (
     <QueryClientProvider client={queryClient}>
       <RootDndProvider>
-        {rows.has(BOT_ID) ? <Row chat={BOT_ROW} rowKind="bot" /> : null}
-        {rows.has(THREAD_ID) ? (
-          <Row chat={THREAD_ROW} rowKind="thread" />
-        ) : null}
+        {bot === undefined ? null : <Row chat={bot} rowKind="bot" />}
+        {thread === undefined ? null : <Row chat={thread} rowKind="thread" />}
         <MessageBox />
         <TargetProbe />
       </RootDndProvider>
@@ -238,7 +262,7 @@ function MessageBox(): ReactNode {
   return (
     <ComposerAttachmentDropZone
       viewTabId={VIEW_TAB_ID}
-      hostId={HOST_ID}
+      hostId={messageBoxHostId}
       editorRef={editorRef}
     >
       <div data-testid="message-box">
@@ -358,6 +382,40 @@ describe("a task panel row dragged to a message box", () => {
       expect(mentionedChatIds(editor)).toEqual([THREAD_ID]);
     });
     expect(keptTaskPanelChatDragSource()).toBeNull();
+  });
+
+  it("judges the drop by the identity captured at drag start, though the mounted row moves to another host mid-drag", async () => {
+    // A message box on the host the chat moves to, which the row named at
+    // drag start would not match.
+    messageBoxHostId = "host-2";
+    const { editor, controls } = await renderHarness();
+    startDrag(BOT_ID);
+    expect(keptTaskPanelChatDragSource()).toMatchObject({ hostId: HOST_ID });
+
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            [BOT_ID]: { ...state.chats.byId[BOT_ID], hostId: "host-2" },
+          },
+        },
+      }));
+      controls.updateRow({ ...BOT_ROW, hostId: "host-2" });
+    });
+    // Still the same mounted row, now naming the new host.
+    expect(screen.getByTestId(`row-${BOT_ID}`)).toBeTruthy();
+
+    await moveOverMessageBox();
+    expect(screen.queryByText("Drop to attach")).toBeNull();
+    release();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mentionedChatIds(editor)).toEqual([]);
   });
 
   it("clears the kept payload on cancel, and a second drag carries its own", async () => {

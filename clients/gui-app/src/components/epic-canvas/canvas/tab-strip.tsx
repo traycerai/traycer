@@ -21,6 +21,7 @@ import {
   GitPullRequest,
   Lock,
   Maximize2,
+  MessagesSquare,
   MoreHorizontal,
   Plus,
   Smartphone,
@@ -43,7 +44,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
-import { taskPanelChatList } from "@/components/task-bots/chat-rows";
+import {
+  taskPanelChatList,
+  useOwningBotChatId,
+} from "@/components/task-bots/chat-rows";
 import { TaskChatTabIcon } from "@/components/task-bots/task-chat-tab-icon";
 import { tileChatIdentity } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
@@ -597,7 +601,12 @@ function shortenedTitleClass(
   return "right-0";
 }
 
-function TabItemIcon(props: {
+/**
+ * A tab's icon in the canvas strip: a chat tab's record-stated mark, else what
+ * the strip drew before (`LineageChatTabIcon` in a task pane or for a bot's
+ * or thread's tile, the tab kind's icon otherwise).
+ */
+export function TabItemIcon(props: {
   readonly taskPane: boolean;
   readonly epicId: string;
   readonly tab: EpicCanvasTileRef;
@@ -619,7 +628,7 @@ function TabItemIcon(props: {
   );
   const existing =
     chatId !== null && (props.taskPane || botOrThread) ? (
-      <TaskChatTabMascot chatId={chatId} />
+      <LineageChatTabIcon chatId={chatId} />
     ) : (
       <TabIcon
         epicId={props.epicId}
@@ -635,6 +644,24 @@ function TabItemIcon(props: {
   ) : (
     <TaskChatTabIcon tab={chat} fallback={existing} />
   );
+}
+
+/**
+ * The icon a bot's or thread's chat tab drew before its record could state a
+ * kind, for the tabs the stated kind does not decide: the thread mark for a
+ * loaded row that names a bot it is a thread of, else its bot's mascot.
+ */
+function LineageChatTabIcon(props: { readonly chatId: string }): ReactNode {
+  const owningBotChatId = useOwningBotChatId(props.chatId);
+  if (owningBotChatId !== null && owningBotChatId !== props.chatId) {
+    return (
+      <MessagesSquare
+        className="size-3.5 shrink-0 text-muted-foreground"
+        aria-hidden
+      />
+    );
+  }
+  return <TaskChatTabMascot chatId={props.chatId} />;
 }
 
 function splitActionLabel(splitsDown: boolean, tiles: boolean): string {

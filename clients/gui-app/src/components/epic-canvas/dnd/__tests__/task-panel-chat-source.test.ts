@@ -148,13 +148,16 @@ describe("where a task-panel chat drag can land", () => {
 });
 
 describe("the kept payload", () => {
-  it("answers only for the active id it was kept under, and only when the row's data is gone", () => {
+  it("decides for its active id over the row's data, gone or changed, and for no other id", () => {
     expect(readActiveDragSource(active("drag", {}))).toBeNull();
     keepTaskPanelChatDragSource("drag", SOURCE);
     expect(readActiveDragSource(active("drag", {}))).toEqual(SOURCE);
+    const moved = { ...SOURCE, hostId: "host-2", ownerUserId: "user-2" };
+    expect(readActiveDragSource(active("drag", { ...moved }))).toEqual(SOURCE);
     expect(readActiveDragSource(active("other-drag", {}))).toBeNull();
-    const live = { ...SOURCE, label: "Live" };
-    expect(readActiveDragSource(active("drag", { ...live }))).toEqual(live);
+    expect(readActiveDragSource(active("other-drag", { ...moved }))).toEqual(
+      moved,
+    );
     clearKeptTaskPanelChatDragSource();
     expect(keptTaskPanelChatDragSource()).toBeNull();
     expect(readActiveDragSource(active("drag", {}))).toBeNull();

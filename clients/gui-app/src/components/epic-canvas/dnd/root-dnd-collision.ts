@@ -69,24 +69,25 @@ export function clearKeptTaskPanelChatDragSource(): void {
  * registry (resolved by the sensor at pointer-down); every other source
  * attaches its payload directly.
  *
- * A task-panel row can unmount during its own drag (archiving it moves it to
- * another list), and dnd-kit then answers the active draggable with empty
- * default data. Its payload, kept at drag start under the same active id, is
- * read in that case alone.
+ * A task-panel row's payload is the one kept at drag start, for the whole
+ * gesture: the row can unmount during its own drag (archiving it moves it to
+ * another list), when dnd-kit answers with empty default data, or stay
+ * mounted while its chat's owner or host changes, when dnd-kit answers with
+ * the row's latest payload. The drop resolves the chat again from the kept
+ * identity, so neither can stand in for what was dragged.
  */
 export function readActiveDragSource(
   active: Active,
 ): EpicCanvasDragSourceData | null {
+  const kept = keptTaskPanelChatDrag;
+  if (kept !== null && kept.activeId === String(active.id)) {
+    return kept.source;
+  }
   const data: unknown = active.data.current;
   if (isPierreHostData(data)) {
     return getPierreDragHost(String(active.id))?.payload ?? null;
   }
-  const source = readEpicCanvasDragSourceData(data);
-  if (source !== null) return source;
-  const kept = keptTaskPanelChatDrag;
-  return kept !== null && kept.activeId === String(active.id)
-    ? kept.source
-    : null;
+  return readEpicCanvasDragSourceData(data);
 }
 
 function readDndDataKind(value: unknown): string | null {
