@@ -2992,6 +2992,27 @@ export function createOpenEpicStore(
     return state?.installedArm === "legacy" ? "unsupported" : "unknown";
   }
 
+  function saysSynced(artifactId: string): boolean {
+    return (
+      storeApi?.getState().artifactRooms.bodySyncedByArtifactId?.[
+        artifactId
+      ] === true
+    );
+  }
+
+  /**
+   * Whether this session's copy of a document in its room has all that the room
+   * has. Only a pool is believed: it serves a document once it has the room,
+   * and a computer goes on saying `synced` after it lost its connection.
+   */
+  function hasWholeRoom(artifactId: string): boolean {
+    return (
+      hostId === POOL_HOST_ID &&
+      saysSynced(artifactId) &&
+      !bodiesOnChain().has(artifactId)
+    );
+  }
+
   /**
    * Whether this session's server says that its copy of a document has taken in
    * the cloud's. True as well where no server says it: for a document on the
@@ -3000,9 +3021,7 @@ export function createOpenEpicStore(
   function isReconciledWithCloud(artifactId: string): boolean {
     const minor = documentStreamMinor(artifactId);
     return (
-      storeApi?.getState().artifactRooms.bodySyncedByArtifactId?.[
-        artifactId
-      ] === true ||
+      saysSynced(artifactId) ||
       bodiesOnChain().has(artifactId) ||
       (typeof minor === "number" && minor < ARTIFACT_SUBSCRIBE_BODY_SYNC_MINOR)
     );
@@ -3262,6 +3281,7 @@ export function createOpenEpicStore(
           hostId,
           documentMinor: documentStreamMinor(artifactId),
           reconciled: isReconciledWithCloud(artifactId),
+          wholeRoom: hasWholeRoom(artifactId),
         },
       });
       if (ruling.kind === "unanswered" || succession === null) return ruling;

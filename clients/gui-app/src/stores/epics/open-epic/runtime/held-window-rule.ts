@@ -48,6 +48,8 @@ export interface SuccessorCopy extends Pick<
   readonly documentMinor: DocumentStreamMinor;
   /** Nothing that the cloud already has is missing from the copy. */
   readonly reconciled: boolean;
+  /** The document is in its room, and the copy has the room's whole state. */
+  readonly wholeRoom: boolean;
 }
 
 /**
@@ -129,6 +131,9 @@ function ruleOnConfirmed(
   confirmed: SuccessorBodyInput["confirmed"],
 ): SuccessorBodyVerdict {
   const { artifactId, onChain, copy } = input;
+  // A pool answers an edit once the room has it. A copy of the whole room has it
+  // too, whatever its text says: somebody else may have changed the words since.
+  if (copy.wholeRoom && confirmed?.hostId === POOL_HOST_ID) return "holds";
   const successorSeq = copy.publishedSeq ?? null;
   const verdict = judgeSuccessorBody({
     artifactId,
