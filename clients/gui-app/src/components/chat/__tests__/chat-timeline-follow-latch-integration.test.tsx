@@ -48,6 +48,8 @@ import {
 } from "@/components/courier/courier-thread-context";
 import type { PrLightItem } from "@traycer/protocol/host/pr-schemas";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
+import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
+import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { makeMessage, makeMessages } from "./chat-message-fixtures";
 import {
@@ -58,6 +60,15 @@ import {
   setLegendListScrollContainerScrollHeightOverride,
   settleLegendList,
 } from "./legend-list-test-environment";
+
+/** The pull requests a conversation's chat opened, as its query answers. */
+const prQuery = vi.hoisted(() => ({
+  items: new Array<PrLightItem>(),
+}));
+
+vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
+  useOwnerPrItems: () => prQuery.items,
+}));
 
 const VIEWPORT_HEIGHT_PX = 700;
 const VIEWPORT_WIDTH_PX = 800;
@@ -268,6 +279,12 @@ interface RenderTimelineOptions {
   readonly courierMarks: CourierThreadMarks | null | undefined;
   /** Where the conversation's pull request cards go. */
   readonly pullRequestCards: CourierPullRequestCards | null | undefined;
+  /**
+   * A bot conversation as the app draws one: `messages` are its transcript,
+   * projected by the bot view's projection, and the real provider places its
+   * marks and pull request cards.
+   */
+  readonly courierThread: boolean | undefined;
   readonly onFollowIntentChange: ((isFollowing: boolean) => void) | undefined;
   readonly followLatchRef:
     | RefObject<ChatTimelineFollowLatch | null>
@@ -300,52 +317,71 @@ function renderTimeline(
     messages: ReadonlyArray<ChatMessageModel>,
     contentInsetEndAdjustment: number,
     initialScrollAtEnd: boolean,
-  ): ReactNode => (
-    <CourierSkinContext value={options.courierSkin ?? false}>
-      <CourierChatScopeContext value={options.courierScope ?? null}>
-        <CourierThreadContext value={options.courierMarks ?? null}>
-          <CourierPullRequestCardsContext
-            value={options.pullRequestCards ?? null}
-          >
-            <ChatTimelineHeaderContext value={options.header ?? null}>
-              <div
-                style={{
-                  height: VIEWPORT_HEIGHT_PX,
-                  width: VIEWPORT_WIDTH_PX,
-                }}
-              >
-                <ChatTimeline
-                  rows={transcriptListRows({
-                    window: null,
-                    rendered: messages,
-                    splitLongTurns: true,
-                  })}
-                  taskTitle="follow-latch integration"
-                  backgroundToolBlockIds={new Set()}
-                  getMessageActions={(message) =>
-                    message.role === "user"
-                      ? (options.userMessageActions ?? null)
-                      : null
-                  }
-                  nextStepActions={null}
-                  listRef={listRef}
-                  isTranscriptWindowInvalidated={false}
-                  className="h-full"
-                  initialScrollAtEnd={initialScrollAtEnd}
-                  contentInsetEndAdjustment={contentInsetEndAdjustment}
-                  onItemSizeChanged={options.onItemSizeChanged}
-                  onListMetricsChange={options.onListMetricsChange}
-                  onFollowIntentChange={options.onFollowIntentChange}
-                  followLatchRef={options.followLatchRef}
-                  isReattachSuppressed={options.isReattachSuppressed}
-                />
-              </div>
-            </ChatTimelineHeaderContext>
-          </CourierPullRequestCardsContext>
-        </CourierThreadContext>
-      </CourierChatScopeContext>
-    </CourierSkinContext>
-  );
+  ): ReactNode => {
+    const courierThread = options.courierThread ?? false;
+    const rows = transcriptListRows({
+      window: null,
+      rendered: courierThread
+        ? projectCourierTranscript({ messages, judgingApprovalIds: new Set() })
+        : messages,
+      splitLongTurns: true,
+    });
+    const timeline = (
+      <ChatTimeline
+        rows={rows}
+        taskTitle="follow-latch integration"
+        backgroundToolBlockIds={new Set()}
+        getMessageActions={(message) =>
+          message.role === "user" ? (options.userMessageActions ?? null) : null
+        }
+        nextStepActions={null}
+        listRef={listRef}
+        isTranscriptWindowInvalidated={false}
+        className="h-full"
+        initialScrollAtEnd={initialScrollAtEnd}
+        contentInsetEndAdjustment={contentInsetEndAdjustment}
+        onItemSizeChanged={options.onItemSizeChanged}
+        onListMetricsChange={options.onListMetricsChange}
+        onFollowIntentChange={options.onFollowIntentChange}
+        followLatchRef={options.followLatchRef}
+        isReattachSuppressed={options.isReattachSuppressed}
+      />
+    );
+    return (
+      <CourierSkinContext value={options.courierSkin ?? false}>
+        <CourierChatScopeContext value={options.courierScope ?? null}>
+          <CourierThreadContext value={options.courierMarks ?? null}>
+            <CourierPullRequestCardsContext
+              value={options.pullRequestCards ?? null}
+            >
+              <ChatTimelineHeaderContext value={options.header ?? null}>
+                <div
+                  style={{
+                    height: VIEWPORT_HEIGHT_PX,
+                    width: VIEWPORT_WIDTH_PX,
+                  }}
+                >
+                  {courierThread ? (
+                    <CourierThreadProvider
+                      rows={rows}
+                      sourceRows={messages}
+                      epicId="task"
+                      hostId="host"
+                      chatId="thread"
+                    >
+                      {timeline}
+                    </CourierThreadProvider>
+                  ) : (
+                    timeline
+                  )}
+                </div>
+              </ChatTimelineHeaderContext>
+            </CourierPullRequestCardsContext>
+          </CourierThreadContext>
+        </CourierChatScopeContext>
+      </CourierSkinContext>
+    );
+  };
 
   let currentInset = options.contentInsetEndAdjustment ?? 0;
   let currentInitialScrollAtEnd = options.initialScrollAtEnd ?? true;
@@ -369,6 +405,58 @@ function renderTimeline(
       }
       result.rerender(jsx(messages, currentInset, currentInitialScrollAtEnd));
     },
+  };
+}
+
+function pullRequestItem(prNumber: number): PrLightItem {
+  return {
+    githubHost: "github.com",
+    base: { owner: "acme", repo: "app", prNumber },
+    prUrl: `https://github.com/acme/app/pull/${String(prNumber)}`,
+    state: "open",
+    liveness: "live",
+    observedAt: 1_000,
+    isDraft: false,
+    title: `Pull request ${String(prNumber)}`,
+    baseRefName: "main",
+    headRefName: "feature",
+    additions: 1,
+    deletions: 0,
+    checksRollup: null,
+    reviewDecision: null,
+    commentCount: 0,
+    updatedAt: null,
+    repoIdentifier: { owner: "acme", repo: "app" },
+    repoRole: "superproject",
+    linkGroupKey: null,
+    owners: [],
+  };
+}
+
+/**
+ * Where the pull request card titled `title` is drawn: whether in the row of
+ * `messageId`, and whether before the row's `text`. `null` when either is
+ * not drawn.
+ */
+function cardPlacement(
+  title: string,
+  messageId: string,
+  text: string,
+): { readonly inRow: boolean; readonly before: boolean } | null {
+  const card = screen
+    .getAllByTestId("courier-pull-request")
+    .find((node) => node.textContent.includes(title));
+  const row = document.querySelector<HTMLElement>(
+    `[data-message-id="${messageId}"][data-row-key]`,
+  );
+  if (card === undefined || row === null) return null;
+  const body = within(row).getByText(text);
+  return {
+    inRow: row.contains(card),
+    before:
+      (card.compareDocumentPosition(body) &
+        Node.DOCUMENT_POSITION_FOLLOWING) !==
+      0,
   };
 }
 
@@ -424,6 +512,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
       },
     });
     controllableObservers = [];
+    prQuery.items = [];
   });
 
   // -----------------------------------------------------------------------
@@ -871,28 +960,6 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
 
   it("draws a pull request card placed above the first row before that row's message, and one placed at a row's end after its message", async () => {
     setLegendListScrollContainerScrollHeightOverride(VIEWPORT_HEIGHT_PX);
-    const pullRequest = (prNumber: number): PrLightItem => ({
-      githubHost: "github.com",
-      base: { owner: "acme", repo: "app", prNumber },
-      prUrl: `https://github.com/acme/app/pull/${String(prNumber)}`,
-      state: "open",
-      liveness: "live",
-      observedAt: 1_000,
-      isDraft: false,
-      title: `Pull request ${String(prNumber)}`,
-      baseRefName: "main",
-      headRefName: "feature",
-      additions: 1,
-      deletions: 0,
-      checksRollup: null,
-      reviewDecision: null,
-      commentCount: 0,
-      updatedAt: null,
-      repoIdentifier: { owner: "acme", repo: "app" },
-      repoRole: "superproject",
-      linkGroupKey: null,
-      owners: [],
-    });
     const messages = [makeMessage(0, "user"), makeMessage(1, "user")];
     renderTimeline({
       messages,
@@ -906,36 +973,86 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
       },
       pullRequestCards: {
         byBubble: new Map(),
-        byMessageId: new Map([[messages[1].id, [pullRequest(43)]]]),
-        aboveMessageId: new Map([[messages[0].id, [pullRequest(42)]]]),
+        byMessageId: new Map([[messages[1].id, [pullRequestItem(43)]]]),
+        aboveMessageId: new Map([[messages[0].id, [pullRequestItem(42)]]]),
+        standalone: [],
         open: () => undefined,
       },
     });
     await settleLegendList();
 
-    const placed = (title: string, messageId: string, text: string) => {
-      const card = screen
-        .getAllByTestId("courier-pull-request")
-        .find((node) => node.textContent.includes(title));
-      const row = document.querySelector<HTMLElement>(
-        `[data-message-id="${messageId}"][data-row-key]`,
-      );
-      const body = within(row ?? document.body).getByText(text);
-      if (card === undefined || row === null) return null;
-      return {
-        inRow: row.contains(card),
-        before:
-          (card.compareDocumentPosition(body) &
-            Node.DOCUMENT_POSITION_FOLLOWING) !==
-          0,
-      };
-    };
-    expect(placed("Pull request 42", messages[0].id, "User message 0")).toEqual(
-      { inRow: true, before: true },
-    );
-    expect(placed("Pull request 43", messages[1].id, "User message 1")).toEqual(
-      { inRow: true, before: false },
-    );
+    expect(
+      cardPlacement("Pull request 42", messages[0].id, "User message 0"),
+    ).toEqual({ inRow: true, before: true });
+    expect(
+      cardPlacement("Pull request 43", messages[1].id, "User message 1"),
+    ).toEqual({ inRow: true, before: false });
+  });
+
+  it("draws one pull request card on its own in a conversation with no row, and still one once the person's message places it", async () => {
+    setLegendListScrollContainerScrollHeightOverride(VIEWPORT_HEIGHT_PX);
+    prQuery.items = [pullRequestItem(42)];
+    // Another agent started the thread; the bot opened the pull request and
+    // answered only in its own prose, which the bot view does not draw.
+    const started: ReadonlyArray<ChatMessageModel> = [
+      {
+        ...makeMessage(0, "user"),
+        content: "Open a PR for the flaky test.",
+        agentSenderInfo: {
+          agentId: "agent-other",
+          senderTitle: "Another agent",
+          expectReply: false,
+          responseId: null,
+        },
+      },
+      {
+        ...makeMessage(1, "assistant"),
+        segments: [
+          {
+            id: "open-pr",
+            kind: "command",
+            command: "gh pr create --fill",
+            cwd: null,
+            exitCode: 0,
+            isStreaming: false,
+            endState: null,
+            progress: null,
+            startedAt: 1,
+            backgroundTask: false,
+            stopped: false,
+            parentId: null,
+          },
+          {
+            id: "prose",
+            kind: "text",
+            markdown: "Opened it.",
+            isStreaming: false,
+          },
+        ],
+        completedAt: 2,
+      },
+    ];
+    const { rerenderMessages } = renderTimeline({
+      messages: started,
+      courierSkin: true,
+      courierThread: true,
+    });
+    await settleLegendList();
+
+    expect(document.querySelectorAll("[data-row-key]")).toHaveLength(0);
+    expect(screen.getAllByTestId("courier-pull-request")).toHaveLength(1);
+
+    const replied = [
+      ...started,
+      { ...makeMessage(2, "user"), content: "Thanks. What's in it?" },
+    ];
+    rerenderMessages(replied, undefined);
+    await settleLegendList();
+
+    expect(screen.getAllByTestId("courier-pull-request")).toHaveLength(1);
+    expect(
+      cardPlacement("Pull request 42", replied[2].id, "Thanks. What's in it?"),
+    ).toEqual({ inRow: true, before: true });
   });
 
   it("reads a thread from the top, with no pad under its start for a short thread", async () => {

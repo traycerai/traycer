@@ -20,17 +20,22 @@ import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
 type PullRequestsByAnchor = ReadonlyMap<string, ReadonlyArray<PrLightItem>>;
 
-/** Where the chat's pull request cards go: by bubble, by row, or above a row. */
+/**
+ * Where the chat's pull request cards go: by bubble, by row, above a row, or
+ * on their own while the conversation draws no row.
+ */
 interface PullRequestPlacement {
   readonly byBubble: PullRequestsByAnchor;
   readonly byMessageId: PullRequestsByAnchor;
   readonly aboveMessageId: PullRequestsByAnchor;
+  readonly standalone: ReadonlyArray<PrLightItem>;
 }
 
 const NO_PULL_REQUEST_CARDS: PullRequestPlacement = {
   byBubble: new Map(),
   byMessageId: new Map(),
   aboveMessageId: new Map(),
+  standalone: [],
 };
 
 /**
@@ -228,8 +233,11 @@ function callAnchor(
  * numbers. A pull request with no such call loaded, or more than there are
  * calls, goes where the newest call's card does, or at the end of the newest
  * drawn bot turn when none of the loaded turns opened one, or of the newest
- * drawn row when no bot turn is drawn. A card never depends on the agent's
- * prose being drawn.
+ * drawn row when no bot turn is drawn. While the conversation draws no row
+ * at all, as a thread another agent started and the bot answered only in its
+ * own prose does not, every card is drawn on its own, where the first row
+ * would be; the first drawn row then places them as above. A card never
+ * depends on the agent's prose being drawn.
  */
 function pullRequestAnchors(
   sourceRows: ReadonlyArray<ChatMessage>,
@@ -237,17 +245,19 @@ function pullRequestAnchors(
   pullRequests: ReadonlyArray<PrLightItem>,
 ): PullRequestPlacement {
   if (pullRequests.length === 0) return NO_PULL_REQUEST_CARDS;
+  const ordered = pullRequests.toSorted(
+    (a, b) => (a.base?.prNumber ?? 0) - (b.base?.prNumber ?? 0),
+  );
   const drawn = drawnTurns(rows);
   const newest =
     sourceRows.findLast(
       (message) => message.role === "assistant" && drawn.turns.has(message.id),
     ) ?? sourceRows.findLast((message) => drawn.rows.has(message.id));
-  if (newest === undefined) return NO_PULL_REQUEST_CARDS;
+  if (newest === undefined) {
+    return { ...NO_PULL_REQUEST_CARDS, standalone: ordered };
+  }
   const anchors = callAnchors(sourceRows, drawn);
   const fallback: PullRequestAnchor = { under: "turn", key: newest.id };
-  const ordered = pullRequests.toSorted(
-    (a, b) => (a.base?.prNumber ?? 0) - (b.base?.prNumber ?? 0),
-  );
   const maps = {
     bubble: new Map<string, PrLightItem[]>(),
     turn: new Map<string, PrLightItem[]>(),
@@ -264,5 +274,6 @@ function pullRequestAnchors(
     byBubble: maps.bubble,
     byMessageId: maps.turn,
     aboveMessageId: maps.above,
+    standalone: [],
   };
 }

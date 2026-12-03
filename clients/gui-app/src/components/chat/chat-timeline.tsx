@@ -750,13 +750,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   }, [listRef]);
 
   if (rows.length === 0) {
-    return header === null ? (
-      <ChatEmptyState />
-    ) : (
-      <div className="flex h-full flex-col overflow-y-auto overscroll-y-contain">
-        {listHeader}
-      </div>
-    );
+    return <ChatTimelineWithoutRows header={header} listHeader={listHeader} />;
   }
 
   return (
@@ -1167,6 +1161,43 @@ function courierRowBottomPaddingClassName(
   }
   if (ending === "closed-line") return "pb-6.5";
   return endsRun || ending === "time" ? "pb-4.5" : "pb-2";
+}
+
+/**
+ * A transcript that draws no row: the conversation's header, and a bot
+ * conversation's pull request cards on their own where the first row would
+ * be (`standalone`), or the empty state when it has neither.
+ */
+function ChatTimelineWithoutRows(props: {
+  readonly header: ReactNode;
+  readonly listHeader: ReactNode;
+}) {
+  const pullRequestCards = use(CourierPullRequestCardsContext);
+  const readingWidth = useReadingWidthStyle();
+  const cards =
+    pullRequestCards === null || pullRequestCards.standalone.length === 0
+      ? null
+      : {
+          pullRequests: pullRequestCards.standalone,
+          open: pullRequestCards.open,
+        };
+  if (props.header === null && cards === null) return <ChatEmptyState />;
+  return (
+    <div className="flex h-full flex-col overflow-y-auto overscroll-y-contain">
+      {props.listHeader}
+      {cards === null ? null : (
+        <div
+          className={cn(
+            "mx-auto box-content w-[calc(100%-2rem)] px-4",
+            readingWidth.className,
+          )}
+          style={{ maxWidth: readingWidth.maxWidth }}
+        >
+          <CourierPullRequestCardList cards={cards} className="pb-4.5" />
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** Above the first message the person had not seen when the chat came on screen. */

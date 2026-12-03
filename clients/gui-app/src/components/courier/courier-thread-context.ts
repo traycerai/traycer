@@ -30,6 +30,11 @@ export interface CourierPullRequestCards {
    * calls with no row drawn before them, in a turn the view draws nothing of.
    */
   readonly aboveMessageId: ReadonlyMap<string, ReadonlyArray<PrLightItem>>;
+  /**
+   * Every card, while the conversation draws no row at all: drawn on their
+   * own where the first row would be. Empty once a row is drawn.
+   */
+  readonly standalone: ReadonlyArray<PrLightItem>;
   /** Shows the task's changes, where the pull requests are. */
   readonly open: () => void;
 }

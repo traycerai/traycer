@@ -260,6 +260,9 @@ function cardsBy(
     ...[...cards.aboveMessageId].map(
       ([key, prs]) => ["above", key, prs.length] as const,
     ),
+    ...(cards.standalone.length === 0
+      ? []
+      : [["standalone", "", cards.standalone.length] as const]),
   ];
 }
 
@@ -342,6 +345,21 @@ describe("a bot chat's pull request card", () => {
     expect(cardsBy(placementFor(rows))).toEqual([
       ["bubble", `${rows[3].id}:send-43`, 1],
       ["above", rows[2].id, 1],
+    ]);
+  });
+
+  it("draws every card on its own while the conversation draws no row, and by the rules once one is drawn", () => {
+    query.items = [pullRequest(42)];
+    const started = [
+      fromAgent(0, "Open a PR for the flaky test."),
+      bot(1, [openPr("open-42"), PROSE], false),
+    ];
+    expect(cardsBy(placementFor(started))).toEqual([["standalone", "", 1]]);
+
+    cleanup();
+    const replied = [...started, person(2, "Thanks. What's in it?")];
+    expect(cardsBy(placementFor(replied))).toEqual([
+      ["above", replied[2].id, 1],
     ]);
   });
 
