@@ -255,6 +255,7 @@ interface Harness {
 const NO_WINDOW_FILE = {
   flush: () => Promise.resolve(),
   isDrained: () => true,
+  changeCount: () => 0,
 };
 
 async function withHarness(

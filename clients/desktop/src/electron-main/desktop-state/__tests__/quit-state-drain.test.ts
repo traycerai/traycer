@@ -12,6 +12,7 @@ import {
   DesktopStateService,
   nodeDesktopStateFs,
   systemDesktopStateClock,
+  type DesktopStateFs,
 } from "../desktop-state-service";
 import { drainQuitState } from "../quit-state-drain";
 import { RecordingLogger } from "./desktop-state-test-support";
@@ -47,6 +48,14 @@ function oldDraft(id: string): PerWindowLandingDraft {
 }
 
 let directory: string;
+const faults = { syncFails: false };
+const fs: DesktopStateFs = {
+  ...nodeDesktopStateFs,
+  syncDirectory: (path) =>
+    faults.syncFails
+      ? Promise.reject(Object.assign(new Error("EIO"), { code: "EIO" }))
+      : nodeDesktopStateFs.syncDirectory(path),
+};
 const launches: Launch[] = [];
 
 interface Launch {
@@ -63,7 +72,7 @@ async function launch(): Promise<Launch> {
   const service = new DesktopStateService({
     directory,
     routes: DESKTOP_STATE_ROUTES,
-    fs: nodeDesktopStateFs,
+    fs,
     clock: systemDesktopStateClock,
     logger,
   });
@@ -151,6 +160,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  faults.syncFails = false;
   for (const main of launches.splice(0)) await main.quit();
   await rm(directory, { recursive: true, force: true });
 });
@@ -284,15 +294,96 @@ describe("drainQuitState", () => {
     stop();
   });
 
-  it("goes ahead when the window file cannot be saved, with the service's changes on disk", async () => {
+  it("saves the drafts a Clear empties once it is proved, after the window file's save failed", async () => {
     const main = await launch();
-    vi.spyOn(main.store, "flush").mockRejectedValue(new Error("disk full"));
-    vi.spyOn(main.store, "isDrained").mockReturnValue(false);
-    await savePick(main, "draft", "picked");
+    await main.windows.update(WINDOW, { landingDrafts: [oldDraft("cleared")] });
+    const stop = main.service.onChange((change) => {
+      if (change.kind === "cleared")
+        void main.windows.clearLandingDrafts(change.revision).catch(() => {});
+    });
+    // The Clear's ledger is renamed, and its folder cannot be synced yet.
+    faults.syncFails = true;
+    const cleared = main.service.clear({ requestId: "clear-at-quit" });
+    const flushRecords = main.service.flush.bind(main.service);
+    const unproved = Promise.withResolvers<void>();
+    vi.spyOn(main.service, "flush").mockImplementationOnce(async () => {
+      await flushRecords();
+      unproved.resolve();
+    });
+    vi.spyOn(main.store, "flush").mockImplementationOnce(async () => {
+      await unproved.promise;
+      expect(main.windows.get(WINDOW).landingDrafts).toHaveLength(1);
+      faults.syncFails = false;
+      throw new Error("disk full");
+    });
 
     await main.quit();
 
+    expect(main.store.isDrained()).toBe(true);
+    expect(
+      main.store.durableWindowSnapshots()?.[WINDOW]?.landingDrafts,
+    ).toEqual([]);
+    await cleared;
+    stop();
+  });
+
+  it("saves the records, then reports a window file that cannot be saved", async () => {
+    const main = await launch();
+    const failure = new Error("disk full");
+    const refused = vi.spyOn(main.store, "flush").mockRejectedValue(failure);
+    await savePick(main, "draft", "picked");
+
+    await expect(main.quit()).rejects.toBe(failure);
+
+    expect(refused).toHaveBeenCalledTimes(1);
     expect(main.service.unsavedStores()).toEqual([]);
     expect(main.service.isDrained()).toBe(true);
+  });
+
+  it("puts back no pick of a draft removed while a resumed copy was waiting", async () => {
+    const seed = await launch();
+    await seed.windows.update(WINDOW, {
+      landingDrafts: [oldDraft("removed"), oldDraft("kept")],
+    });
+    // Quit stopped the last copy once its picks were saved.
+    await savePick(seed, "removed", "removed-old");
+    await seed.quit();
+
+    const main = await launch();
+    const stop = main.windows.onDurableLandingLineage(() =>
+      main.service.pruneRetiredLandingPicks(() =>
+        main.windows.retiredLandingPickKeys(),
+      ),
+    );
+    const waiting = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const claim = main.windows.claimLegacyLandingAccount.bind(main.windows);
+    vi.spyOn(main.windows, "claimLegacyLandingAccount").mockImplementationOnce(
+      async (hash) => {
+        waiting.resolve();
+        await resume.promise;
+        await claim(hash);
+      },
+    );
+    main.migration.accountBound(ALICE, () => true);
+    await waiting.promise;
+
+    await main.windows.update(WINDOW, {
+      landingDraftEdits: [
+        { kind: "remove", draftId: "removed", ownershipEpoch: null },
+      ],
+      landingLineageEdits: [{ kind: "retire", draftId: "removed" }],
+    });
+    await main.service.flush();
+    expect(await savedModels(main)).toEqual({});
+    resume.resolve();
+    await vi.waitFor(() =>
+      expect(main.windows.get(WINDOW).landingDrafts[0].settings).toBeNull(),
+    );
+    await main.quit();
+    stop();
+
+    const reopened = await launch();
+    expect(await savedModels(reopened)).toEqual({ kept: "kept-old" });
   });
 });
