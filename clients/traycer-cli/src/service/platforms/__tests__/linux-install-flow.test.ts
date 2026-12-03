@@ -250,12 +250,23 @@ afterAll(async () => {
   await rm(TEST_UNIT_DIR, { recursive: true, force: true });
 });
 
+/** `os.homedir()` reads USERPROFILE on Windows and HOME elsewhere. */
+function stubHome(home: string): void {
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home);
+}
+
+/** The home as a systemd unit's quoted `Environment=` value spells it. */
+function unitEscaped(home: string): string {
+  return home.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%");
+}
+
 describe("linux service install flow", () => {
   it("writes exactly one HOME pin for the registering home", async () => {
     const home = await mkdtemp(
       join(tmpdir(), "traycer-linux-registering-home-"),
     );
-    vi.stubEnv("HOME", home);
+    stubHome(home);
     const { runner } = recordingRunner(() => false);
 
     try {
@@ -265,7 +276,9 @@ describe("linux service install flow", () => {
       expect(
         unit
           .split("\n")
-          .filter((line) => line === `Environment=\"HOME=${home}\"`),
+          .filter(
+            (line) => line === `Environment=\"HOME=${unitEscaped(home)}\"`,
+          ),
       ).toHaveLength(1);
     } finally {
       vi.unstubAllEnvs();
@@ -275,21 +288,19 @@ describe("linux service install flow", () => {
 
   it("escapes systemd metacharacters in the registering home", async () => {
     const home = `${tmpdir()}/traycer home%\"quoted\\home`;
-    vi.stubEnv("HOME", home);
+    stubHome(home);
     const { runner } = recordingRunner(() => false);
 
     try {
       await installWith(runner);
 
       const unit = await readFile(unitFile(), "utf8");
-      const escapedHome = home
-        .replace(/\\/g, "\\\\")
-        .replace(/\"/g, '\\\"')
-        .replace(/%/g, "%%");
       expect(
         unit
           .split("\n")
-          .filter((line) => line === `Environment=\"HOME=${escapedHome}\"`),
+          .filter(
+            (line) => line === `Environment=\"HOME=${unitEscaped(home)}\"`,
+          ),
       ).toHaveLength(1);
     } finally {
       vi.unstubAllEnvs();
@@ -297,7 +308,7 @@ describe("linux service install flow", () => {
   });
 
   it("refuses a registering home with a line break before writing the unit", async () => {
-    vi.stubEnv("HOME", `${tmpdir()}/traycer-line-one\nline-two`);
+    stubHome(`${tmpdir()}/traycer-line-one\nline-two`);
     const { runner } = recordingRunner(() => false);
 
     try {

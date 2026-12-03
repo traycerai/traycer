@@ -446,7 +446,7 @@ describe("withServiceHomeBinding for another home", () => {
     {
       force: false,
       message:
-        "host stop: could not confirm the host stopped, because its pid record is unreadable. Run 'traycer host status' to check, or re-run with --force to stop it anyway (running terminal sessions and in-flight agent work will be killed).",
+        "host stop: could not confirm the host stopped, because its pid record is unreadable. Run 'traycer host status' to check.",
     },
     {
       force: true,

@@ -151,7 +151,7 @@ async function confirmNoHostOfThisHome(label: ServiceLabel): Promise<void> {
     throw cliError({
       code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
       message:
-        "host stop: could not confirm the host stopped, because its pid record is unreadable. Run 'traycer host status' to check, or re-run with --force to stop it anyway (running terminal sessions and in-flight agent work will be killed).",
+        "host stop: could not confirm the host stopped, because its pid record is unreadable. Run 'traycer host status' to check.",
       details: { label: label.id, pid: null },
       exitCode: 1,
     });
