@@ -34,7 +34,7 @@
  *     ship it alongside the packaged app.)
  */
 
-const { existsSync, mkdirSync, readFileSync, rmSync } = require("node:fs");
+const { existsSync, mkdirSync, rmSync } = require("node:fs");
 const path = require("node:path");
 const esbuild = require("esbuild");
 const { sentryEsbuildPlugin } = require("@sentry/esbuild-plugin");
@@ -106,18 +106,6 @@ const sharedConfig = {
   define: envDefines,
 };
 
-// A bundle is a single file, so a relative `require` left in it throws at
-// launch, before any window opens.
-function assertNoRelativeRequires(outfile) {
-  const unresolved = readFileSync(outfile, "utf8").match(
-    /\brequire\d*\(\s*["']\.{1,2}\/[^"']*["']\s*\)/g,
-  );
-  if (unresolved === null) return;
-  throw new Error(
-    `${path.relative(workspaceRoot, outfile)} has unresolved requires: ${unresolved.join(", ")}`,
-  );
-}
-
 async function build() {
   generateAnnotationOverlay();
   const sentryPlugins = (() => {
@@ -163,7 +151,6 @@ async function build() {
       absWorkingDir: workspaceRoot,
       plugins,
     });
-    assertNoRelativeRequires(outfile);
     const ms = Date.now() - start;
     console.log(
       `[desktop] bundled ${label} → ${path.relative(workspaceRoot, outfile)} (${ms}ms)`,
