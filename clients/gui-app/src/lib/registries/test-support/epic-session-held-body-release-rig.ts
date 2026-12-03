@@ -52,6 +52,7 @@ import {
   installPoolTaskTransportSpy,
   poolStatusLaneSnapshot,
   type CapturedPoolBodyLane,
+  type CapturedPoolTaskSession,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 
 /** The paragraphs of a server's copy of the document. */
@@ -221,6 +222,7 @@ export interface ReleaseRigSnapshot {
 export interface SeedOptions {
   /** The paragraphs of the computer's copy. */
   readonly paragraphs: readonly string[];
+  readonly companionParagraphs?: readonly string[];
   readonly position?: number;
   /** The computer's seed states that it holds the pool's document up to now. */
   readonly receipt?: "pool-document";
@@ -230,6 +232,7 @@ export interface SeedOptions {
 
 export interface ReleaseRig {
   readonly artifactId: string;
+  readonly companionArtifactId: string | null;
   /** The window's edit, made in the editor the tile shows. */
   readonly type: (edit: BodyEdit) => Promise<void>;
   /** The same edit, with the worker not yet told: typed and not sent. */
@@ -252,6 +255,14 @@ export interface ReleaseRig {
   readonly poolLeaves: () => Promise<void>;
   /** The task is served by the computer; its seed arrives. */
   readonly computerSeeds: (seed: SeedOptions) => Promise<void>;
+  /**
+   * The pool is replaced: it announces a new authority and the task is served
+   * by a new pool, whose seed is a new document. The window never went to a
+   * computer.
+   */
+  readonly newPoolSeeds: (
+    seed: Pick<SeedOptions, "paragraphs" | "position" | "receipt">,
+  ) => Promise<void>;
   /** The computer the window is on takes what was sent and answers it. */
   readonly sameComputerAnswers: () => Promise<void>;
   /** That computer's lane drops. */
@@ -308,6 +319,7 @@ export interface ReleaseRigOptions {
   readonly name: string;
   /** The document before anyone typed. */
   readonly paragraphs: readonly string[];
+  readonly companionParagraphs?: readonly string[];
   /**
    * The minor each host agreed for `artifact.subscribe` on its connection. A
    * real server always agrees on one; the app reads it before it decides
@@ -351,6 +363,8 @@ export async function openReleaseRig(
   const epicId = `epic-${name}`;
   const tabId = `tab-${name}`;
   const artifactId = `spec-${name}`;
+  const companionArtifactId =
+    options.companionParagraphs === undefined ? null : `spec-${name}-companion`;
   const base = 3000;
   useAuthStore.setState({
     status: "signed-in",
@@ -400,19 +414,20 @@ export async function openReleaseRig(
         revision: 0,
         meta: { title: "Release task", updatedAt: 1000 },
       },
-      artifactRecords: [
-        {
-          kind: "spec",
-          id: artifactId,
-          folderName: `${artifactId}-folder`,
-          title: "Synthetic artifact",
-          createdAt: 1000,
-          updatedAt: 1000,
-          createdManually: true,
-          parentId: null,
-          revision: 1,
-        },
-      ],
+      artifactRecords: (companionArtifactId === null
+        ? [artifactId]
+        : [artifactId, companionArtifactId]
+      ).map((id) => ({
+        kind: "spec",
+        id,
+        folderName: `${id}-folder`,
+        title: "Synthetic artifact",
+        createdAt: 1000,
+        updatedAt: 1000,
+        createdManually: true,
+        parentId: null,
+        revision: 1,
+      })),
       deletedArtifacts: [],
       roleClaims: { revision: 0, claims: [] },
       commentThreads: [],
@@ -436,7 +451,7 @@ export async function openReleaseRig(
       kind: "doc",
       hasBinaryPayload: true,
       authorityEpoch: lane.authorityEpoch,
-      artifactId,
+      artifactId: lane.artifactId,
       docGuid: guid,
       stateVectorBase64: encodeDocStateVectorBase64(doc),
       ...(extra.position === undefined ? {} : { publishedSeq: extra.position }),
@@ -592,6 +607,45 @@ export async function openReleaseRig(
     };
   };
 
+  let releaseCompanionLease: () => void = () => {};
+  onTestFinished(() => releaseCompanionLease());
+  const prepareCompanionSeed = async (
+    opened: {
+      readonly session: CapturedPoolTaskSession;
+      readonly handle: OpenEpicStoreHandle;
+      readonly epoch: string;
+      readonly guid: string;
+    },
+    paragraphs: readonly string[] | undefined,
+    clientId: number,
+    initial: boolean,
+  ): Promise<() => void> => {
+    if (companionArtifactId === null || paragraphs === undefined)
+      return () => {};
+    if (initial) {
+      releaseCompanionLease = opened.handle.store
+        .getState()
+        .acquireArtifactBodyLease(companionArtifactId);
+    }
+    const liveLane = () =>
+      opened.session.bodyLanes.find(
+        (lane) =>
+          lane.artifactId === companionArtifactId &&
+          lane.authorityEpoch === opened.epoch &&
+          !lane.closed,
+      );
+    await waitFor(() => expect(liveLane()).toBeDefined());
+    const lane = liveLane();
+    assertTestFixture(lane, "expected the companion document's body lane");
+    const doc = paragraphBodyDoc(companionArtifactId, paragraphs, clientId);
+    onTestFinished(() => doc.destroy());
+    return () =>
+      sendDoc(lane, `${opened.guid}-companion`, doc, {
+        position: undefined,
+        receipt: undefined,
+      });
+  };
+
   const source = await openHost("host-a", 0, `${name}-first-epoch`);
   const sourceDoc = served(base, initialParagraphs);
   await act(async () => {
@@ -618,11 +672,18 @@ export async function openReleaseRig(
   const poolBeforeOtherWindow = { vector: Y.encodeStateVector(poolDoc) };
   const openOnPool = async () => {
     const opened = await openHost(POOL_HOST_ID, 1, `${name}-pool`);
+    const seedCompanion = await prepareCompanionSeed(
+      opened,
+      options.companionParagraphs,
+      base + 10,
+      true,
+    );
     await act(async () => {
       sendDoc(opened.lane, opened.guid, poolDoc, {
         position: 70,
         receipt: undefined,
       });
+      seedCompanion();
       await opened.worker.flush();
     });
     await waitFor(() =>
@@ -640,6 +701,19 @@ export async function openReleaseRig(
     assertTestFixture(poolSession, "the window never moved to the pool");
     return poolSession;
   };
+  const poolCoverage = (
+    receipt: SeedOptions["receipt"],
+  ): ArtifactSeedCoverage | undefined =>
+    receipt === undefined
+      ? undefined
+      : {
+          docGuid: pool().guid,
+          snapshotBase64: btoa(
+            Array.from(Y.encodeSnapshot(Y.snapshot(poolDoc)), (byte) =>
+              String.fromCharCode(byte),
+            ).join(""),
+          ),
+        };
 
   let poolTaken = 0;
   let sourceTaken = 0;
@@ -699,6 +773,7 @@ export async function openReleaseRig(
 
   return {
     artifactId,
+    companionArtifactId,
     type: async (edit) => {
       edit(shownFragment());
       await serveComputer();
@@ -786,6 +861,8 @@ export async function openReleaseRig(
       tile.release();
       tile.release = () => {};
       tile.handle = null;
+      releaseCompanionLease();
+      releaseCompanionLease = () => {};
     },
     openTile: async () => {
       tileClosed.now = false;
@@ -908,6 +985,12 @@ export async function openReleaseRig(
     },
     computerSeeds: async (seed) => {
       const computer = await openHost("host-a", 2, `${name}-computer`);
+      const seedCompanion = await prepareCompanionSeed(
+        computer,
+        seed.companionParagraphs ?? options.companionParagraphs,
+        base + 11,
+        false,
+      );
       const doc = served(base + 3, seed.paragraphs);
       computerRef.doc = doc;
       computerRef.lane = computer.lane;
@@ -918,23 +1001,35 @@ export async function openReleaseRig(
         seed.typedBeforeSeed(shownFragment());
         await flushAll();
       }
-      const receipt =
-        seed.receipt === undefined
-          ? undefined
-          : {
-              docGuid: pool().guid,
-              snapshotBase64: btoa(
-                Array.from(Y.encodeSnapshot(Y.snapshot(poolDoc)), (byte) =>
-                  String.fromCharCode(byte),
-                ).join(""),
-              ),
-            };
       await act(async () => {
         sendDoc(computer.lane, computer.guid, doc, {
           position: seed.position,
-          receipt,
+          receipt: poolCoverage(seed.receipt),
         });
+        seedCompanion();
         await computer.worker.flush();
+      });
+      await serveComputer();
+    },
+    newPoolSeeds: async (seed) => {
+      const old = pool();
+      const nextEpoch = `${name}-pool-new`;
+      act(() => {
+        old.session.status.onSnapshot(poolStatusLaneSnapshot(nextEpoch), true);
+      });
+      const next = await openHost(POOL_HOST_ID, 2, nextEpoch);
+      const doc = served(base + 6, seed.paragraphs);
+      computerRef.doc = doc;
+      computerRef.lane = next.lane;
+      computerRef.worker = next.worker;
+      computerRef.epoch = next.epoch;
+      computerRef.guid = next.guid;
+      await act(async () => {
+        sendDoc(next.lane, next.guid, doc, {
+          position: seed.position,
+          receipt: poolCoverage(seed.receipt),
+        });
+        await next.worker.flush();
       });
       await serveComputer();
     },

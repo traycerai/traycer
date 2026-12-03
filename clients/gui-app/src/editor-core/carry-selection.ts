@@ -1,13 +1,13 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { Selection } from "@tiptap/pm/state";
 import { StepMap } from "@tiptap/pm/transform";
-import { diffChars } from "diff";
+import { diffChars, diffWordsWithSpace } from "diff";
 
 const NODE_OPEN = "";
 const NODE_CLOSE = "";
 const LEAF_NODE = "￼";
-/** Past this many changed characters the place is only estimated. */
-const MAX_EDIT_LENGTH = 2000;
+/** Limit the diff work done synchronously before returning focus. */
+const MAX_EDIT_LENGTH = 512;
 
 /** One character per position, so an index in it is a document position. */
 function flatten(parent: ProseMirrorNode): string {
@@ -20,26 +20,70 @@ function flatten(parent: ProseMirrorNode): string {
   return flat;
 }
 
-function changedRanges(
+function changedMiddle(
   before: string,
   after: string,
   start: number,
 ): readonly number[] {
-  const changes = diffChars(before, after, { maxEditLength: MAX_EDIT_LENGTH });
-  if (changes === undefined) return [start, before.length, after.length];
+  const shorter = Math.min(before.length, after.length);
+  let prefix = 0;
+  while (prefix < shorter && before[prefix] === after[prefix]) prefix += 1;
+  let suffix = 0;
+  while (
+    suffix < shorter - prefix &&
+    before[before.length - 1 - suffix] === after[after.length - 1 - suffix]
+  )
+    suffix += 1;
+  return [
+    start + prefix,
+    before.length - prefix - suffix,
+    after.length - prefix - suffix,
+  ];
+}
+
+function changedRanges(
+  before: string,
+  after: string,
+  start: number,
+  granularity: "words" | "characters",
+): readonly number[] {
+  const options = { maxEditLength: MAX_EDIT_LENGTH };
+  const changes =
+    granularity === "words"
+      ? diffWordsWithSpace(before, after, options)
+      : diffChars(before, after, options);
+  if (changes === undefined) {
+    return granularity === "words"
+      ? changedRanges(before, after, start, "characters")
+      : changedMiddle(before, after, start);
+  }
   const ranges: number[] = [];
   let position = start;
-  let removed = 0;
-  let added = 0;
+  let removed = "";
+  let added = "";
   const closeRange = (): void => {
-    if (removed > 0 || added > 0) ranges.push(position, removed, added);
-    position += removed;
-    removed = 0;
-    added = 0;
+    if (removed !== "" && added !== "" && granularity === "words") {
+      ranges.push(...changedRanges(removed, added, position, "characters"));
+    } else if (removed !== "" || added !== "") {
+      // A prepended block can share its opening marker with the original
+      // block in the diff. Put the insertion before the original marker.
+      const prependedBlock =
+        removed === "" &&
+        before[position - start - 1] === NODE_OPEN &&
+        added.endsWith(NODE_OPEN);
+      ranges.push(
+        prependedBlock ? position - 1 : position,
+        removed.length,
+        added.length,
+      );
+    }
+    position += removed.length;
+    removed = "";
+    added = "";
   };
   for (const change of changes) {
-    if (change.removed) removed += change.value.length;
-    else if (change.added) added += change.value.length;
+    if (change.removed) removed += change.value;
+    else if (change.added) added += change.value;
     else {
       closeRange();
       position += change.value.length;
@@ -52,23 +96,9 @@ function changedRanges(
 function mapBetween(from: ProseMirrorNode, to: ProseMirrorNode): StepMap {
   const before = flatten(from);
   const after = flatten(to);
-  const shorter = Math.min(before.length, after.length);
-  let prefix = 0;
-  while (prefix < shorter && before[prefix] === after[prefix]) prefix += 1;
-  let suffix = 0;
-  while (
-    suffix < shorter - prefix &&
-    before[before.length - 1 - suffix] === after[after.length - 1 - suffix]
-  )
-    suffix += 1;
-  if (prefix === before.length && prefix === after.length) return StepMap.empty;
-  return new StepMap(
-    changedRanges(
-      before.slice(prefix, before.length - suffix),
-      after.slice(prefix, after.length - suffix),
-      prefix,
-    ),
-  );
+  if (before === after) return StepMap.empty;
+  // Keep unchanged words together before refining edits within a word.
+  return new StepMap(changedRanges(before, after, 0, "words"));
 }
 
 /**
@@ -83,11 +113,15 @@ export function carrySelection(
   to: ProseMirrorNode,
 ): Selection {
   const map = mapBetween(from, to);
+  // At the start of a range, an insertion stays outside that range. A caret
+  // or the other end of a range stays before the insertion.
+  const association = (position: number): number =>
+    !selection.empty && position === selection.from ? 1 : -1;
   return selection
     .getBookmark()
     .map({
-      map: (position) => map.map(position, -1),
-      mapResult: (position) => map.mapResult(position, -1),
+      map: (position) => map.map(position, association(position)),
+      mapResult: (position) => map.mapResult(position, association(position)),
     })
     .resolve(to);
 }

@@ -5,56 +5,58 @@ import type { EditorFocusHandover } from "./editor-focus-handover";
 interface EditorFocusBoundaryProps {
   readonly editor: Editor | null;
   readonly handover: EditorFocusHandover;
+  readonly available: boolean;
+  readonly isWriteSealed: () => boolean;
   /** The `EditorContent` of `editor`. */
   readonly children: ReactNode;
 }
 
-/**
- * Hands the focus of a replaced editor to the next one. A class, because only
- * `getSnapshotBeforeUpdate` runs while the old editor is still in the page:
- * `EditorContent` takes it out before any effect of its parent is cleaned up.
- */
+/** Capture before React detaches the view or makes its ancestors inert. */
 export class EditorFocusBoundary extends Component<EditorFocusBoundaryProps> {
-  private observed: Editor | null = null;
-
   override componentDidMount(): void {
-    this.follow();
+    this.props.editor?.on("destroy", this.capture);
+    this.restore();
   }
 
   override getSnapshotBeforeUpdate(previous: EditorFocusBoundaryProps): null {
-    if (previous.editor !== this.props.editor) this.capture();
+    if (
+      previous.available &&
+      (previous.editor !== this.props.editor ||
+        previous.handover !== this.props.handover ||
+        !this.props.available)
+    ) {
+      if (previous.editor !== null) previous.handover.capture(previous.editor);
+    }
     return null;
   }
 
   override componentDidUpdate(previous: EditorFocusBoundaryProps): void {
-    if (previous.editor !== this.props.editor) this.follow();
+    if (previous.editor !== this.props.editor) {
+      previous.editor?.off("destroy", this.capture);
+      this.props.editor?.on("destroy", this.capture);
+    }
+    this.restore();
   }
 
   override componentWillUnmount(): void {
     this.capture();
-    this.unfollow();
+    this.props.editor?.off("destroy", this.capture);
   }
 
   override render(): ReactNode {
     return this.props.children;
   }
 
+  // A same-document dependency change can destroy the editor before React
+  // commits its replacement.
   private readonly capture = (): void => {
-    if (this.observed !== null) this.props.handover.capture(this.observed);
+    const { editor, handover, available } = this.props;
+    if (available && editor !== null) handover.capture(editor);
   };
 
-  private follow(): void {
-    this.unfollow();
-    const { editor, handover } = this.props;
-    if (editor === null) return;
-    this.observed = editor;
-    // An editor rebuilt on the same document is destroyed before React updates.
-    editor.on("destroy", this.capture);
-    handover.restore(editor);
-  }
-
-  private unfollow(): void {
-    this.observed?.off("destroy", this.capture);
-    this.observed = null;
+  private restore(): void {
+    const { editor, handover, available, isWriteSealed } = this.props;
+    if (available && editor !== null && !isWriteSealed())
+      handover.restore(editor);
   }
 }

@@ -10,7 +10,6 @@ import {
   type FocusRig,
 } from "@/lib/registries/test-support/epic-session-focus-at-switch-rig";
 
-
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
   return { ...actual, useEpicCommentsHaveNoUsableRoom: () => false };
@@ -55,28 +54,39 @@ vi.mock("@/lib/comments/start-comment-draft", () => ({
 vi.mock("@/components/epic-canvas/tile-find/tile-find-adapter-context", () => ({
   useRegisterTileFindAdapter: () => undefined,
 }));
-vi.mock("@/components/epic-canvas/renderers/use-artifact-doc-title-follow", () => ({
-  useArtifactDocTitleFollow: () => undefined,
-}));
+vi.mock(
+  "@/components/epic-canvas/renderers/use-artifact-doc-title-follow",
+  () => ({
+    useArtifactDocTitleFollow: () => undefined,
+  }),
+);
 vi.mock("@/components/epic-canvas/renderers/use-artifact-link-opener", () => ({
   useArtifactLinkOpener: () => ({ openLink: () => undefined }),
 }));
-vi.mock("@/components/epic-canvas/renderers/artifact-quote/artifact-quote-popover", () => ({
-  ArtifactQuotePopover: () => null,
-}));
-vi.mock("@/components/epic-canvas/renderers/artifact-quote/use-artifact-quote-surface", () => ({
-  useArtifactQuoteSurface: () => ({
-    isOpen: false,
-    snapshot: null,
-    action: null,
-    actions: { quoteToChat: () => undefined, quoteToNewChat: () => undefined },
-    dismiss: () => undefined,
+vi.mock(
+  "@/components/epic-canvas/renderers/artifact-quote/artifact-quote-popover",
+  () => ({
+    ArtifactQuotePopover: () => null,
   }),
-}));
+);
+vi.mock(
+  "@/components/epic-canvas/renderers/artifact-quote/use-artifact-quote-surface",
+  () => ({
+    useArtifactQuoteSurface: () => ({
+      isOpen: false,
+      snapshot: null,
+      action: null,
+      actions: {
+        quoteToChat: () => undefined,
+        quoteToNewChat: () => undefined,
+      },
+      dismiss: () => undefined,
+    }),
+  }),
+);
 vi.mock("@/hooks/artifacts/use-artifact-image-paste", () => ({
   useArtifactImagePaste: () => ({ supported: false, paste: {} }),
 }));
-
 
 const CURRENT_MINORS = { pool: 5, computer: 5 };
 const BASE = "published words";
@@ -94,11 +104,15 @@ afterEach(() => {
   restoreWorld = null;
 });
 
-function open(paragraphs: readonly string[]): Promise<FocusRig> {
+function open(
+  paragraphs: readonly string[],
+  companionParagraphs: readonly string[] | undefined,
+): Promise<FocusRig> {
   serial += 1;
   return openFocusRig({
     name: `focus-${String(serial)}`,
     paragraphs,
+    ...(companionParagraphs === undefined ? {} : { companionParagraphs }),
     minors: CURRENT_MINORS,
     staysOnComputer: false,
   });
@@ -117,7 +131,7 @@ function expectInTheEditor(rig: FocusRig): void {
 
 describe("the document stays typeable while the window moves from the pool to the computer", () => {
   it("a word typed before the move and one directly after it, caret at the end, stand once in order", async () => {
-    const rig = await open([BASE]);
+    const rig = await open([BASE], undefined);
     await rig.clickInto(0, BASE.length);
     await typedAndAnswered(rig, " vda");
     await rig.servers.computerSeeds({
@@ -133,7 +147,7 @@ describe("the document stays typeable while the window moves from the pool to th
   }, 20_000);
 
   it("the same with the caret in the middle of a line that has text after it", async () => {
-    const rig = await open([BASE]);
+    const rig = await open([BASE], undefined);
     await rig.clickInto(0, "published".length);
     await typedAndAnswered(rig, " vda");
     await rig.servers.computerSeeds({
@@ -171,17 +185,19 @@ describe("the document stays typeable while the window moves from the pool to th
   ])(
     "another person's words come with the copy, before the caret and in a line above: the caret $label still goes to the same place",
     async ({ at, typed, copy, caret, expected }) => {
-      const rig = await open(["top line", BASE]);
+      const rig = await open(["top line", BASE], undefined);
       await rig.clickInto(1, at);
       await typedAndAnswered(rig, typed);
       await rig.servers.computerSeeds({ paragraphs: copy, position: 72 });
 
       expectInTheEditor(rig);
-      expect(rig.caret(), "the caret is at the same place in the text").toEqual({
-        paragraph: 1,
-        offset: caret,
-        selected: "",
-      });
+      expect(rig.caret(), "the caret is at the same place in the text").toEqual(
+        {
+          paragraph: 1,
+          offset: caret,
+          selected: "",
+        },
+      );
       await rig.press(" vdb");
       await rig.reaches(expected);
     },
@@ -189,7 +205,7 @@ describe("the document stays typeable while the window moves from the pool to th
   );
 
   it("a key while the pool's document still shows under the computer's session, and one after the computer's takes over", async () => {
-    const rig = await open([BASE]);
+    const rig = await open([BASE], undefined);
     rig.servers.otherWindowTypesOnPool("vn2a");
     await rig.clickInto(0, BASE.length);
     await typedAndAnswered(rig, " vn2b");
@@ -197,7 +213,10 @@ describe("the document stays typeable while the window moves from the pool to th
       paragraphs: [`${BASE} vn2a`],
       position: 71,
     });
-    expect(rig.servers.snapshot().held, "the pool's document is held").not.toBeNull();
+    expect(
+      rig.servers.snapshot().held,
+      "the pool's document is held",
+    ).not.toBeNull();
 
     expectInTheEditor(rig);
     await rig.press(" vdc");
@@ -206,7 +225,10 @@ describe("the document stays typeable while the window moves from the pool to th
       72,
       "now",
     );
-    expect(rig.servers.snapshot().held, "the computer's document is shown").toBeNull();
+    expect(
+      rig.servers.snapshot().held,
+      "the computer's document is shown",
+    ).toBeNull();
 
     expectInTheEditor(rig);
     await rig.press(" vdd");
@@ -214,7 +236,7 @@ describe("the document stays typeable while the window moves from the pool to th
   }, 20_000);
 
   it("a selection held during the move is the text the next key replaces", async () => {
-    const rig = await open([BASE]);
+    const rig = await open([BASE], undefined);
     await rig.clickInto(0, 0);
     await rig.selectRange(0, "published ".length, BASE.length);
     await rig.servers.poolLeaves();
@@ -234,7 +256,7 @@ describe("the document stays typeable while the window moves from the pool to th
   }, 20_000);
 
   it("the move from a computer to the pool keeps the focus and the next key", async () => {
-    const rig = await open([BASE]);
+    const rig = await open([BASE], undefined);
     await rig.servers.poolLeaves();
     await rig.servers.computerSeeds({ paragraphs: [BASE], position: 72 });
     await rig.clickInto(0, BASE.length);
@@ -245,11 +267,54 @@ describe("the document stays typeable while the window moves from the pool to th
     await rig.press(" vdb");
     await rig.reaches([`${BASE} vda vdb`]);
   }, 20_000);
+
+  it("with two documents open, the one the person was typing in keeps the keys", async () => {
+    const companionBefore = ["a different document"];
+    const companionAfter = ["a different document revised on the computer"];
+    const rig = await open([BASE], companionBefore);
+    expect(rig.companionText()).toEqual(companionBefore);
+    await rig.clickInto(0, "published".length);
+    await typedAndAnswered(rig, " vda");
+    await rig.servers.computerSeeds({
+      paragraphs: ["published vda words"],
+      companionParagraphs: companionAfter,
+      position: 72,
+    });
+    await waitFor(() => expect(rig.companionText()).toEqual(companionAfter));
+
+    expectInTheEditor(rig);
+    await rig.press(" vdb");
+    await rig.reaches(["published vda vdb words"]);
+    expect(rig.companionText()).toEqual(companionAfter);
+  }, 20_000);
 });
+
+it("a pool rollout keeps the focus and caret for the first key after the new pool's document appears", async () => {
+  const rig = await open([BASE], undefined);
+  await rig.clickInto(0, "published".length);
+  await rig.press(" vda");
+  await rig.poolAnswersAll(72);
+  expect(rig.servers.snapshot().pool).toEqual(["published vda words"]);
+
+  await rig.servers.newPoolSeeds({
+    paragraphs: ["published vda words"],
+    position: 73,
+    receipt: "pool-document",
+  });
+
+  expectInTheEditor(rig);
+  expect(rig.caret()).toEqual({
+    paragraph: 0,
+    offset: "published vda".length,
+    selected: "",
+  });
+  await rig.press(" vdb");
+  await rig.reaches(["published vda vdb words"]);
+}, 20_000);
 
 describe("guards: a move takes the focus from nobody", () => {
   it("the focus in the chat input stays there, and the keys are typed there", async () => {
-    const rig = await open([BASE]);
+    const rig = await open([BASE], undefined);
     await rig.clickInto(0, BASE.length);
     await typedAndAnswered(rig, " vda");
     await rig.clickIntoChatInput();
@@ -265,7 +330,7 @@ describe("guards: a move takes the focus from nobody", () => {
   }, 20_000);
 
   it("no editor had the focus: none takes it", async () => {
-    const rig = await open([BASE]);
+    const rig = await open([BASE], undefined);
     await rig.servers.poolLeaves();
     await rig.servers.computerSeeds({
       paragraphs: ["above line", BASE],
@@ -277,10 +342,13 @@ describe("guards: a move takes the focus from nobody", () => {
   }, 20_000);
 
   it("the line with the caret was deleted by the other person: the caret goes near it and the key is kept once", async () => {
-    const rig = await open(["first line", "second line"]);
+    const rig = await open(["first line", "second line"], undefined);
     await rig.clickInto(1, "second line".length);
     await typedAndAnswered(rig, " vda");
-    await rig.servers.computerSeeds({ paragraphs: ["first line"], position: 72 });
+    await rig.servers.computerSeeds({
+      paragraphs: ["first line"],
+      position: 72,
+    });
 
     expectInTheEditor(rig);
     await rig.press(" vdb");

@@ -11,6 +11,8 @@
  * means for a component tree.
  */
 import { act, cleanup, render, screen } from "@testing-library/react";
+import { Editor } from "@tiptap/core";
+import StarterKit from "@tiptap/starter-kit";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,11 +24,11 @@ import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { CollabTileBody } from "../collab-tile-body";
 
-const { editorLife, fakeEditor, queryHash } = vi.hoisted(() => ({
+const { editorLife, queryHash } = vi.hoisted(() => ({
   editorLife: { mounts: 0, unmounts: 0 },
-  fakeEditor: { isEmpty: false, id: "fake-editor" },
   queryHash: "body-syncing-query",
 }));
+let editor: Editor | null = null;
 
 const ARTIFACT_ID = "artifact-1";
 const TEST_ID = "collab-tile";
@@ -48,7 +50,7 @@ vi.mock("@tiptap/react", () => ({
 }));
 
 vi.mock("../use-collab-tile-editor", () => ({
-  useCollabTileEditor: () => fakeEditor,
+  useCollabTileEditor: () => editor,
 }));
 
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
@@ -229,10 +231,13 @@ describe("CollabTileBody syncing strip", () => {
   beforeEach(() => {
     editorLife.mounts = 0;
     editorLife.unmounts = 0;
+    editor = new Editor({ extensions: [StarterKit], content: "<p>Notes</p>" });
   });
 
   afterEach(() => {
     cleanup();
+    editor?.destroy();
+    editor = null;
     vi.useRealTimers();
   });
 

@@ -79,7 +79,6 @@ import {
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { observeArtifactBodyEditorMount } from "@/lib/registries/epic-session-body-carry";
-import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { cn } from "@/lib/utils";
 import {
   useArrangementValue,
@@ -92,9 +91,9 @@ import type { Transaction } from "@tiptap/pm/state";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import { EditorContent } from "@tiptap/react";
 import {
-  use,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -111,10 +110,11 @@ import {
   shouldHandleArtifactEditorBackgroundFocus,
 } from "./artifact-editor-background-focus";
 import { EditorFocusBoundary } from "./editor-focus-boundary";
+import type { EditorFocusHandover } from "./editor-focus-handover";
 import {
-  createEditorFocusHandover,
-  type EditorFocusHandover,
-} from "./editor-focus-handover";
+  useEditorFocusAvailable,
+  useEditorFocusHandover,
+} from "./editor-focus-scope-context";
 import { createArtifactEditorFindAdapter } from "../tile-find/artifact-editor-find-adapter";
 import { seedArtifactTitleHeading } from "./artifact-editor-seed";
 import { useArtifactDocTitleFollow } from "./use-artifact-doc-title-follow";
@@ -216,9 +216,12 @@ export function CollabTileBody(props: CollabTileBodyProps) {
     }
   }, [bodyAvailability, bodySubscribeAnswered, epicId, node.id, tileId]);
   const fragmentDoc = fragment?.doc ?? null;
-  // Outlives the editor and the placeholder between two editors.
-  const [focusHandover] = useState(createEditorFocusHandover);
-  useEffect(() => () => focusHandover.drop(), [focusHandover, node.id]);
+  const focusHandover = useEditorFocusHandover(
+    epicId,
+    props.viewTabId,
+    node.instanceId,
+    node.id,
+  );
 
   /**
    * Latched, because the question this tile has is "has this body EVER been
@@ -788,15 +791,8 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     placeholderText: bodyPlaceholderText(node.type, hasChildren),
     titlePlaceholderText: ARTIFACT_TITLE_PLACEHOLDER,
   });
-  // The shell makes the whole canvas inert while the task has no session that
-  // serves, and the browser then takes the focus out of it.
-  const presentation = use(EpicSessionPresentationContext);
-  const canvasInert = presentation !== null && presentation.kind !== "ready";
-  useLayoutEffect(() => {
-    if (editor === null) return;
-    if (canvasInert) focusHandover.capture(editor);
-    else focusHandover.restore(editor);
-  }, [canvasInert, editor, focusHandover]);
+  const focusAvailable = useEditorFocusAvailable(editable);
+  const canRestoreFocus = useEffectEvent(() => focusAvailable);
   useLayoutEffect(() => {
     if (editor === null) return undefined;
     return observeArtifactBodyEditorMount(node.id, activeHandle, heldSource);
@@ -804,10 +800,9 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   useLayoutEffect(() => {
     if (!editable || editor === null) return undefined;
     return bodyHandle.registerBodyWriter?.(node.id, (suspended) => {
-      // A browser takes the focus from an editor that cannot be written to.
-      if (suspended) focusHandover.capture(editor);
+      if (suspended && canRestoreFocus()) focusHandover.capture(editor);
       editor.setEditable(!suspended, false);
-      if (!suspended) focusHandover.restore(editor);
+      if (!suspended && canRestoreFocus()) focusHandover.restore(editor);
     });
   }, [bodyHandle, doc, editable, editor, focusHandover, node.id]);
   const { ownedDraftRange, canShowDraft } = useOwnedDraftForBody({
@@ -1089,7 +1084,12 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
               <ArtifactAttachmentScopeContext.Provider
                 value={artifactAttachmentScope}
               >
-                <EditorFocusBoundary editor={editor} handover={focusHandover}>
+                <EditorFocusBoundary
+                  editor={editor}
+                  handover={focusHandover}
+                  available={focusAvailable}
+                  isWriteSealed={isWriteSealed}
+                >
                   <EditorContent editor={editor} />
                 </EditorFocusBoundary>
               </ArtifactAttachmentScopeContext.Provider>

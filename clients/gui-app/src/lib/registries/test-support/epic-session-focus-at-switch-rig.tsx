@@ -20,7 +20,11 @@ import {
   type ReleaseRigOptions,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 
-export type FocusOwner = "editor" | "chat-input" | "elsewhere";
+export type FocusOwner =
+  | "editor"
+  | "companion-editor"
+  | "chat-input"
+  | "elsewhere";
 
 export interface CaretReading {
   /** The paragraph the caret (or the selection's start) is in, from 0. */
@@ -36,6 +40,7 @@ export interface FocusRig {
   readonly servers: ReleaseRig;
   /** What the editor shows, paragraph by paragraph. */
   readonly text: () => readonly string[];
+  readonly companionText: () => readonly string[];
   /** Where the caret or selection is in the editor; null when it is not in it. */
   readonly caret: () => CaretReading | null;
   /** What holds the keyboard focus now. */
@@ -73,10 +78,6 @@ export interface FocusRigOptions extends ReleaseRigOptions {
 
 const TILE_NODE_ID = "tile-focus";
 
-function editorRoot(): HTMLElement | null {
-  return document.querySelector<HTMLElement>(".ProseMirror");
-}
-
 function paragraphsOf(root: HTMLElement): readonly HTMLElement[] {
   return Array.from(root.children).filter(
     (child): child is HTMLElement => child instanceof HTMLElement,
@@ -100,7 +101,9 @@ function textNodeAt(
   return { node: last, offset: last.textContent?.length ?? 0 };
 }
 
-export async function openFocusRig(options: FocusRigOptions): Promise<FocusRig> {
+export async function openFocusRig(
+  options: FocusRigOptions,
+): Promise<FocusRig> {
   const servers = await openReleaseRig(options);
   const epicId = `epic-${options.name}`;
   const queryClient = createAppQueryClient();
@@ -125,12 +128,39 @@ export async function openFocusRig(options: FocusRigOptions): Promise<FocusRig> 
             isActive
             testId="focus-tile"
           />
+          {servers.companionArtifactId !== null && (
+            <CollabTileBody
+              node={{
+                id: servers.companionArtifactId,
+                type: "spec",
+                name: "Companion document",
+                instanceId: "companion-tile",
+                hostId: "host-a",
+              }}
+              viewTabId="view-focus"
+              tileId="companion-tile"
+              isActive={false}
+              testId="companion-tile"
+            />
+          )}
         </TabHostProvider>
         <input aria-label="Chat input" data-testid="chat-input" />
       </FollowMountedEpicSession>
     </QueryClientProvider>,
   );
-  await waitFor(() => expect(editorRoot()).not.toBeNull());
+  const editorRoot = () =>
+    view
+      .queryByTestId("focus-tile")
+      ?.querySelector<HTMLElement>(".ProseMirror") ?? null;
+  const companionRoot = () =>
+    view
+      .queryByTestId("companion-tile")
+      ?.querySelector<HTMLElement>(".ProseMirror") ?? null;
+  await waitFor(() => {
+    expect(editorRoot()).not.toBeNull();
+    if (servers.companionArtifactId !== null)
+      expect(companionRoot()).not.toBeNull();
+  });
   servers.closeTile();
 
   const chatInput = (): HTMLInputElement => {
@@ -139,12 +169,11 @@ export async function openFocusRig(options: FocusRigOptions): Promise<FocusRig> 
       throw new Error("expected the chat input");
     return input;
   };
-  const text = (): readonly string[] => {
-    const root = editorRoot();
-    return root === null
+  const readText = (root: HTMLElement | null): readonly string[] =>
+    root === null
       ? []
-      : paragraphsOf(root).map((paragraph) => paragraph.textContent ?? "");
-  };
+      : paragraphsOf(root).map((paragraph) => paragraph.textContent);
+  const text = () => readText(editorRoot());
   const caret = (): CaretReading | null => {
     const root = editorRoot();
     const selection = window.getSelection();
@@ -172,15 +201,9 @@ export async function openFocusRig(options: FocusRigOptions): Promise<FocusRig> 
     const root = editorRoot();
     if (active === null || active === document.body) return "elsewhere";
     if (root !== null && root.contains(active)) return "editor";
+    if (companionRoot()?.contains(active)) return "companion-editor";
     if (active === chatInput()) return "chat-input";
     return "elsewhere";
-  };
-  const settleSelection = async () => {
-    // The selection change reaches the editor on a later task.
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
   };
   const placeSelection = async (
     paragraph: number,
@@ -194,25 +217,34 @@ export async function openFocusRig(options: FocusRigOptions): Promise<FocusRig> 
     act(() => root.focus());
     const start = textNodeAt(line, from);
     const end = textNodeAt(line, to);
-    act(() => {
-      window
-        .getSelection()
-        ?.setBaseAndExtent(start.node, start.offset, end.node, end.offset);
+    await act(() => {
+      const selection = window.getSelection();
+      if (selection === null) throw new Error("expected the DOM selection");
+      selection.setBaseAndExtent(
+        start.node,
+        start.offset,
+        end.node,
+        end.offset,
+      );
+      // Deliver the user's DOM selection before jsdom's deferred event races
+      // with the editor's focus synchronization.
+      return document.dispatchEvent(new Event("selectionchange"));
     });
-    await settleSelection();
   };
 
   let poolAnswered = 0;
   return {
     servers,
     text,
+    companionText: () => readText(companionRoot()),
     caret,
     focusOwner,
     clickInto: (paragraph, offset) => placeSelection(paragraph, offset, offset),
     selectRange: placeSelection,
     clickIntoChatInput: async () => {
-      act(() => chatInput().focus());
-      await settleSelection();
+      await act(async () => {
+        await user.click(chatInput());
+      });
     },
     press: async (keys) => {
       await act(async () => {
