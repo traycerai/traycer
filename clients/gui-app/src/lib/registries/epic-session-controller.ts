@@ -142,6 +142,7 @@ import {
   readEpicSessionTransportCloseTrigger,
   subscribeEpicOwnershipReleased,
   type EpicSessionPresentationState,
+  type EpicSessionTransportCloseTrigger,
 } from "@/lib/registries/epic-session-registry";
 import {
   createEpicSessionHandle,
@@ -2218,6 +2219,21 @@ function createEpicSessionController(): EpicSessionController {
   // ── The registry underneath ───────────────────────────────────────────────
 
   /**
+   * The registry closes every session with `sign-out` at any auth boundary, an
+   * account switch included. Only the signed-in user tells the two apart.
+   */
+  function registryReleaseCause(
+    handle: OpenEpicStoreHandle,
+  ): EpicSessionTransportCloseTrigger | "user-changed" | "unknown" {
+    const trigger = readEpicSessionTransportCloseTrigger(handle);
+    if (trigger !== "sign-out") return trigger ?? "unknown";
+    const userId = readUserId();
+    return userId !== null && userId !== handle.userId
+      ? "user-changed"
+      : "sign-out";
+  }
+
+  /**
    * The registry moved without this controller asking: the cap pruned a warm
    * session, sign-out disposed everything, or a park landed. The entry keeps
    * its membership and becomes SUSPENDED: no re-acquisition until a surface
@@ -2237,8 +2253,7 @@ function createEpicSessionController(): EpicSessionController {
       }
       appLogger.info("[epic-session] registry released the session", {
         epicId: entry.epicId,
-        cause:
-          readEpicSessionTransportCloseTrigger(session.handle) ?? "unknown",
+        cause: registryReleaseCause(session.handle),
       });
       cancelRun(entry);
       forgetSession(entry);
