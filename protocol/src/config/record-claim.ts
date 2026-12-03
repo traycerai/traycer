@@ -5,6 +5,7 @@ import { basename, dirname, join } from "node:path";
 import {
   holderProvablyDead,
   isHolderProvablyDead,
+  ownPidStartFingerprintAsync,
   queryPidStartFingerprint,
 } from "./credentials-lock";
 import {
@@ -331,12 +332,13 @@ export async function removeStaleRecordClaims(
  *   that each decline for the other would leave the name vacant for both.
  *
  * The claims are listed again just before the put-back, and a claim that
- * appeared since stops it. Into a vacant name the claim is linked: a record
- * written to the name meanwhile wins, since `link` refuses an existing name,
- * and the claim is left where it is. Over a superseded record the claim is
- * renamed, once the name is read again and still holds that same record: a
- * live owner that runs beside one that died behind it, holding the name, is
- * not hidden for good.
+ * appeared since stops it. A superseded record at the name is first claimed
+ * aside under this process's own claim, and read there: when it is not the
+ * record that was judged, it is linked back, so a live owner that runs beside
+ * one that died holding the name is not hidden for good, and nothing newer is
+ * overwritten. The owner's claim is then linked into the vacant name. A
+ * record written to the name meanwhile wins, since `link` refuses an
+ * existing name, and the owner's claim is left where it is.
  *
  * What remains is a writer that publishes and a claimer that claims its
  * record aside between that second listing and the link. The claimer's
@@ -344,9 +346,10 @@ export async function removeStaleRecordClaims(
  * other record under its claim: nothing is lost, but the name holds the
  * owner's record rather than that one until its owner writes again. A 1.5.4
  * claimer's put-back removes its claim when the name is taken, so against
- * 1.5.4 that record is lost. A writer that publishes between the last read
- * of a superseded record and the rename has its record replaced by the
- * owner's, so the name still holds a running owner's record. Best-effort.
+ * 1.5.4 that record is lost. A record this process claimed aside that turns
+ * out not to be the superseded one, and that cannot go back because a third
+ * record took the name, stays under this process's claim for its life
+ * unless its owner is provably gone. Best-effort.
  */
 export async function reclaimOwnRecord(
   recordPath: string,
@@ -378,18 +381,53 @@ export async function reclaimOwnRecord(
   ) {
     return;
   }
+  let displaced: string | null = null;
   if (replacing !== null) {
-    const still = await readRegularFileNoFollow(recordPath).catch(() => null);
-    if (still?.kind !== "text" || still.text !== replacing) return;
-    await rename(own, recordPath).catch(() => undefined);
-    return;
+    displaced = recordClaimPath(recordPath, "release", {
+      pid: process.pid,
+      fingerprint: await ownPidStartFingerprintAsync(),
+    });
+    try {
+      await rename(recordPath, displaced);
+    } catch {
+      return;
+    }
+    const claimed = await readRegularFileNoFollow(displaced).catch(() => null);
+    if (claimed?.kind !== "text" || claimed.text !== replacing) {
+      await putBack(displaced, recordPath, classify);
+      return;
+    }
   }
   try {
     await link(own, recordPath);
+    await rm(own, { force: true }).catch(() => undefined);
   } catch {
-    return;
+    // A record written to the name meanwhile wins; the owner's stays claimed.
   }
-  await rm(own, { force: true }).catch(() => undefined);
+  if (displaced !== null) {
+    await rm(displaced, { force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * Link a record this process claimed aside back to its vacant name. When a
+ * record took the name meanwhile, the claimed one is removed only when its
+ * owner would call it `superseded`; otherwise it stays under the claim.
+ */
+async function putBack(
+  claimed: string,
+  recordPath: string,
+  classify: ClassifyClaimedRecord,
+): Promise<void> {
+  try {
+    await link(claimed, recordPath);
+  } catch {
+    const read = await readRegularFileNoFollow(claimed).catch(() => null);
+    if (read?.kind !== "text" || (await classify(read.text)) !== "superseded") {
+      return;
+    }
+  }
+  await rm(claimed, { force: true }).catch(() => undefined);
 }
 
 function isMissingDirectory(cause: unknown): boolean {

@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import {
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -8,7 +9,7 @@ import {
 } from "node:fs";
 import { access, link } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ownPidStartFingerprintAsync,
@@ -27,12 +28,19 @@ const listing = vi.hoisted(() => ({
   before: null as (() => Promise<void>) | null,
   after: null as (() => Promise<void>) | null,
   beforeLink: null as (() => Promise<void>) | null,
+  beforeRename: null as (() => Promise<void>) | null,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      const beforeRename = listing.beforeRename;
+      listing.beforeRename = null;
+      if (beforeRename !== null) await beforeRename();
+      return actual.rename(...args);
+    },
     link: async (...args: Parameters<typeof actual.link>) => {
       const beforeLink = listing.beforeLink;
       listing.beforeLink = null;
@@ -61,6 +69,7 @@ afterEach(() => {
   listing.before = null;
   listing.after = null;
   listing.beforeLink = null;
+  listing.beforeRename = null;
   rmSync(workDir, { recursive: true, force: true });
 });
 
@@ -224,15 +233,15 @@ describe("record claim absence proof", () => {
     expect(readFileSync(own, "utf8")).toBe("latest");
   });
 
-  it("leaves the name to a record written after the superseded one was read", async () => {
-    const path = join(workDir, "desktop-presence.json");
+  it("puts back a record published just before the superseded one is claimed aside, and keeps the owner's claim", async () => {
+    const path = join(workDir, "supervisor-run.json");
     const own = recordClaimPath(path, "release", {
       pid: await exitedPid(),
       fingerprint: null,
     });
     writeFileSync(path, "gone");
     writeFileSync(own, "latest");
-    listing.after = async () => {
+    listing.beforeRename = async () => {
       writeFileSync(path, "fresh");
     };
 
@@ -244,6 +253,39 @@ describe("record claim absence proof", () => {
 
     expect(readFileSync(path, "utf8")).toBe("fresh");
     expect(readFileSync(own, "utf8")).toBe("latest");
+    expect(await readRecordProvingAbsence(path)).toEqual({
+      kind: "text",
+      text: "fresh",
+    });
+  });
+
+  it("leaves the name to a record published after the superseded one is claimed aside, and removes that one", async () => {
+    const path = join(workDir, "supervisor-run.json");
+    const own = recordClaimPath(path, "release", {
+      pid: await exitedPid(),
+      fingerprint: null,
+    });
+    writeFileSync(path, "gone");
+    writeFileSync(own, "latest");
+    listing.beforeLink = async () => {
+      writeFileSync(path, "fresh");
+    };
+
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest", gone: "superseded" }),
+      "take-own",
+    );
+
+    expect(readFileSync(path, "utf8")).toBe("fresh");
+    expect(readFileSync(own, "utf8")).toBe("latest");
+    expect(await readRecordProvingAbsence(path)).toEqual({
+      kind: "text",
+      text: "fresh",
+    });
+    expect(
+      readdirSync(workDir).filter((entry) => entry !== basename(own)),
+    ).toEqual(["supervisor-run.json"]);
   });
 
   it.each(["sweep-first", "reclaim-first"] as const)(
