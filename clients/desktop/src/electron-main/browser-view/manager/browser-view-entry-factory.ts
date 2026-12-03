@@ -31,7 +31,6 @@ import {
   reloadItemFor,
   reloadKeysRunInMain,
   viewReloadItems,
-  type ViewReloadItem,
 } from "../../menu/view-reload-items";
 import type {
   BrowserViewEntry,
@@ -146,8 +145,7 @@ export class BrowserViewEntryFactory {
     phase: BrowserViewGuestScrollPhase,
   ) => void;
   private readonly isRemoteDebuggingOn: () => boolean;
-  /** The View reload items main runs for a tab's key: none unless `reloadKeysRunInMain`. */
-  private readonly reloadItems: readonly ViewReloadItem[];
+  private readonly hostPlatform: HostPlatform;
   private readonly observeNavigation: (
     entry: BrowserViewEntry,
     event: NativeCaptureNavigationEvent,
@@ -172,12 +170,7 @@ export class BrowserViewEntryFactory {
     this.observeGuestScroll = options.observeGuestScroll;
     this.observeNavigation = options.observeNavigation;
     this.isRemoteDebuggingOn = options.isRemoteDebuggingOn;
-    this.reloadItems = reloadKeysRunInMain(
-      options.hostPlatform === "darwin",
-      options.isRemoteDebuggingOn(),
-    )
-      ? viewReloadItems("darwin")
-      : [];
+    this.hostPlatform = options.hostPlatform;
     this.userActivation = options.userActivation;
   }
 
@@ -585,7 +578,10 @@ export class BrowserViewEntryFactory {
     entry: BrowserViewEntry,
     input: BrowserViewKeyInput,
   ): boolean {
-    const item = reloadItemFor(input, this.reloadItems, "darwin");
+    if (!reloadKeysRunInMain(this.hostPlatform, this.isRemoteDebuggingOn)) {
+      return false;
+    }
+    const item = reloadItemFor(input, viewReloadItems("darwin"), "darwin");
     if (item === undefined) return false;
     if (item.command === "view.forceReload") {
       entry.webContents.reloadIgnoringCache();

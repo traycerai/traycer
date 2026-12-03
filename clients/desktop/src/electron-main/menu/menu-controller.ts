@@ -124,8 +124,8 @@ export class MenuController {
   constructor(options: MenuControllerOptions) {
     this.options = options;
     this.reloadKeysRunInMain = reloadKeysRunInMain(
-      options.platform === "darwin",
-      options.remoteDebuggingOn,
+      options.platform,
+      () => options.remoteDebuggingOn,
     );
     this.appPageReloadItems = viewReloadItems(options.platform).filter(
       (item) => this.reloadKeysRunInMain || !item.runsForAppPage,

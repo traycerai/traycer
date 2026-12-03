@@ -55,10 +55,11 @@ export function reloadItemFor(
  * no key equivalent, since a client's CDP `keyDown` never reaches
  * `before-input-event` and would match one. Main runs them for the person's
  * key from the page's `before-input-event` instead, before the page sees it.
+ * Off macOS the port is never read.
  */
 export function reloadKeysRunInMain(
-  macOS: boolean,
-  remoteDebuggingOn: boolean,
+  platform: NodeJS.Platform | HostPlatform,
+  isRemoteDebuggingOn: () => boolean,
 ): boolean {
-  return macOS && remoteDebuggingOn;
+  return platform === "darwin" && isRemoteDebuggingOn();
 }
