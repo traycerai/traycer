@@ -372,10 +372,16 @@ export function paragraphTexts(fragment: Y.XmlFragment): string[] {
     const paragraph: unknown = fragment.get(index);
     if (!(paragraph instanceof Y.XmlElement))
       throw new Error("expected a body paragraph");
-    const text: unknown = paragraph.get(0);
-    if (!(text instanceof Y.XmlText))
-      throw new Error("expected paragraph text");
-    texts.push(String(text.toJSON()));
+    texts.push(
+      paragraph
+        .toArray()
+        .map((child) => {
+          if (!(child instanceof Y.XmlText))
+            throw new Error("expected paragraph text");
+          return child.toString();
+        })
+        .join(""),
+    );
   }
   return texts;
 }
@@ -541,9 +547,13 @@ export interface ProofScenario {
   shown(): string[] | null;
   /** The host of the handle the window shows the document from. */
   shownBy(): string | null;
+  /** The generation of this server's seed installed in the current handle. */
+  servedGeneration(server: ProofServer): number | undefined;
   unsynced(): boolean;
   /** The person types a word at the end of the window's first paragraph. */
   type(word: string): void;
+  /** The person appends one letter to the window's first paragraph. */
+  typeLetter(letter: string): void;
   /**
    * The person types if the window shows the document and it takes a word, and
    * says whether it did. A document that is not shown, or is not writable, takes none.
@@ -560,6 +570,8 @@ export interface ProofScenario {
    * it: the app may or may not mount a handle or open a document stream on it.
    */
   moveToNext(options: MoveOptions): Promise<ProofServer>;
+  /** Serve the next session opened by the app after a pool replacement. */
+  openReplacement(options: MoveOptions): Promise<ProofServer>;
   /** The servers served so far, in the order their sessions opened. */
   servers(): readonly ProofServer[];
   /** The pool is replaced: its task lane states a new authority epoch. */
@@ -719,9 +731,11 @@ export async function openProofScenario(
           await spy.workers[record.sessionIndex]?.flush();
         });
       }
-      const writes = server.received().slice(record.taken);
-      if (writes.length === 0 || !server.answers) continue;
-      record.taken += writes.length;
+      const received = server.received().slice(record.taken);
+      if (received.length === 0 || !server.answers) continue;
+      record.taken += received.length;
+      const writes = received.filter(({ docGuid }) => docGuid === record.guid);
+      if (writes.length === 0) continue;
       for (const { update } of writes) Y.applyUpdate(record.doc, update);
       await act(async () => {
         lane.docAck(record.guid, record.doc, {
@@ -872,13 +886,14 @@ export async function openProofScenario(
   );
   expect(registry.heldArtifactBody(epicId, artifactId)).toBeNull();
 
-  const tryType = (word: string): boolean => {
+  const tryType = (value: string): boolean => {
     followTile();
     const fragment = tile.handle?.store
       .getState()
       .getArtifactFragment(artifactId);
     if (fragment === undefined || fragment === null) return false;
-    typeAtEnd(fragment, word);
+    const text = firstParagraphText(fragment);
+    text.insert(text.length, value);
     return true;
   };
 
@@ -890,11 +905,20 @@ export async function openProofScenario(
       followTile();
       return tile.handle?.hostId ?? null;
     },
+    servedGeneration: (server) => {
+      const rooms = registry.peek(epicId)?.store.getState().artifactRooms;
+      return rooms?.docGuidByArtifactId?.[artifactId] === server.guid
+        ? rooms.bodyGenerationByArtifactId?.[artifactId]
+        : undefined;
+    },
     unsynced: () => registry.hasUnsyncedEdits(epicId),
     type: (word) => {
-      expect(tryType(word), "the window takes the typed word").toBe(true);
+      expect(tryType(` ${word}`), "the window takes the typed word").toBe(true);
     },
-    tryType,
+    typeLetter: (letter) => {
+      expect(tryType(letter), `the window takes ${letter}`).toBe(true);
+    },
+    tryType: (word) => tryType(` ${word}`),
     closeTile: () => {
       tile.release();
       tile.release = () => undefined;
@@ -923,6 +947,8 @@ export async function openProofScenario(
       }
       return (await openSession(index, seedOf(move))).server;
     },
+    openReplacement: async (move) =>
+      (await openSession(records.length, seedOf(move))).server,
     servers: () => records.map((record) => record.server),
     replace: (server) => {
       const record = records.find((entry) => entry.server === server);
