@@ -3,6 +3,7 @@ import {
   resolveAutoOpenTarget,
   type AutoOpenRecencyByNodeId,
   type AutoOpenRecord,
+  type AutoOpenLanding,
 } from "@/lib/epic-auto-open";
 
 const NO_RECENCY: AutoOpenRecencyByNodeId = {};
@@ -18,11 +19,33 @@ function record(over: Partial<AutoOpenRecord>): AutoOpenRecord {
   };
 }
 
+type AutoOpenTarget = Extract<
+  AutoOpenLanding<never>,
+  { readonly kind: "record" }
+>["record"];
+
+/** The record a landing with no cloud chat to choose from resolves to. */
+function resolveRecord(
+  records: ReadonlyArray<AutoOpenRecord>,
+  focusArtifactId: string | null,
+  persistedFocus: string | null,
+  recencyByNodeId: AutoOpenRecencyByNodeId | null,
+): AutoOpenTarget | null {
+  const landing = resolveAutoOpenTarget(
+    records,
+    focusArtifactId,
+    persistedFocus,
+    recencyByNodeId === null ? null : { recencyByNodeId, cloudChat: null },
+  );
+  if (landing === null || landing.kind !== "record") return null;
+  return landing.record;
+}
+
 describe("resolveAutoOpenTarget", () => {
   it("does not substitute another chat when an explicit focus target is gone", () => {
     const records = [record({ id: "chat-1", name: "Chat One", type: "chat" })];
 
-    const target = resolveAutoOpenTarget(records, "missing", null, NO_RECENCY);
+    const target = resolveRecord(records, "missing", null, NO_RECENCY);
 
     expect(target).toBeNull();
   });
@@ -30,7 +53,7 @@ describe("resolveAutoOpenTarget", () => {
   it("still selects the first openable node when no focus was requested", () => {
     const records = [record({ id: "chat-1", name: "Chat One", type: "chat" })];
 
-    const target = resolveAutoOpenTarget(records, null, null, NO_RECENCY);
+    const target = resolveRecord(records, null, null, NO_RECENCY);
 
     expect(target?.id).toBe("chat-1");
   });
@@ -41,7 +64,7 @@ describe("resolveAutoOpenTarget", () => {
       record({ id: "chat-new", name: "Chat Two", type: "chat" }),
     ];
 
-    const target = resolveAutoOpenTarget(records, null, null, {
+    const target = resolveRecord(records, null, null, {
       "chat-old": 100,
       "chat-new": 200,
     });
@@ -62,7 +85,7 @@ describe("resolveAutoOpenTarget", () => {
       }),
     ];
 
-    const target = resolveAutoOpenTarget(records, null, null, {
+    const target = resolveRecord(records, null, null, {
       "chat-old": 100,
       "chat-new": 200,
     });
@@ -78,7 +101,7 @@ describe("resolveAutoOpenTarget", () => {
 
     // A recency stamp for a node that is not in the tree must not promote
     // anything, and must not suppress the tree-first fallback either.
-    const target = resolveAutoOpenTarget(records, null, null, {
+    const target = resolveRecord(records, null, null, {
       "chat-elsewhere": 900,
     });
 
@@ -91,7 +114,7 @@ describe("resolveAutoOpenTarget", () => {
       record({ id: "chat-2", name: "Chat Two", type: "chat" }),
     ];
 
-    const target = resolveAutoOpenTarget(records, null, null, {
+    const target = resolveRecord(records, null, null, {
       "chat-1": 500,
       "chat-2": 500,
     });
@@ -105,7 +128,7 @@ describe("resolveAutoOpenTarget", () => {
       record({ id: "chat-new", name: "Chat Two", type: "chat" }),
     ];
 
-    const target = resolveAutoOpenTarget(records, "chat-old", null, {
+    const target = resolveRecord(records, "chat-old", null, {
       "chat-old": 100,
       "chat-new": 200,
     });
@@ -119,7 +142,7 @@ describe("resolveAutoOpenTarget", () => {
       record({ id: "chat-new", name: "Chat Two", type: "chat" }),
     ];
 
-    const target = resolveAutoOpenTarget(records, null, "chat-old", {
+    const target = resolveRecord(records, null, "chat-old", {
       "chat-old": 100,
       "chat-new": 200,
     });
@@ -132,7 +155,7 @@ describe("resolveAutoOpenTarget", () => {
     (type) => {
       const records = [record({ id: "node-1", name: "Node One", type })];
 
-      const target = resolveAutoOpenTarget(records, "node-1", null, NO_RECENCY);
+      const target = resolveRecord(records, "node-1", null, NO_RECENCY);
 
       expect(target?.id).toBe("node-1");
     },
@@ -143,7 +166,7 @@ describe("resolveAutoOpenTarget", () => {
     (type) => {
       const records = [record({ id: "node-1", name: "Node One", type })];
 
-      const target = resolveAutoOpenTarget(records, null, null, NO_RECENCY);
+      const target = resolveRecord(records, null, null, NO_RECENCY);
 
       expect(target).toBeNull();
     },
@@ -155,7 +178,7 @@ describe("resolveAutoOpenTarget", () => {
       record({ id: "chat-1", name: "Chat One", type: "chat" }),
     ];
 
-    const target = resolveAutoOpenTarget(records, null, null, NO_RECENCY);
+    const target = resolveRecord(records, null, null, NO_RECENCY);
 
     expect(target?.id).toBe("chat-1");
   });
@@ -166,7 +189,7 @@ describe("resolveAutoOpenTarget", () => {
       record({ id: "terminal-1", name: "Terminal", type: "terminal" }),
     ];
 
-    const target = resolveAutoOpenTarget(records, null, null, {
+    const target = resolveRecord(records, null, null, {
       "chat-1": 100,
       "terminal-1": 900,
     });
@@ -180,7 +203,7 @@ describe("resolveAutoOpenTarget", () => {
       record({ id: "chat-old", name: "Chat One", type: "chat" }),
     ];
 
-    const target = resolveAutoOpenTarget(records, null, "chat-new", null);
+    const target = resolveRecord(records, null, "chat-new", null);
 
     expect(target).toBeNull();
   });
@@ -191,8 +214,61 @@ describe("resolveAutoOpenTarget", () => {
       record({ id: "spec-1", name: "Spec", type: "spec" }),
     ];
 
-    const target = resolveAutoOpenTarget(records, null, "spec-1", null);
+    const target = resolveRecord(records, null, "spec-1", null);
 
     expect(target?.id).toBe("spec-1");
+  });
+
+  describe("with a cloud chat only the cloud lists", () => {
+    const CLOUD_CHAT = { chatId: "cloud-chat" };
+
+    it("lands on the cloud chat when there are no agent rows, ahead of a spec in the tree", () => {
+      const records = [record({ id: "spec-1", name: "Spec", type: "spec" })];
+
+      const landing = resolveAutoOpenTarget(records, null, null, {
+        recencyByNodeId: NO_RECENCY,
+        cloudChat: CLOUD_CHAT,
+      });
+
+      expect(landing).toEqual({ kind: "cloud-chat", chat: CLOUD_CHAT });
+    });
+
+    it("lands on an agent row with recency rather than the cloud chat", () => {
+      const records = [
+        record({ id: "chat-1", name: "Chat One", type: "chat" }),
+      ];
+
+      const landing = resolveAutoOpenTarget(records, null, null, {
+        recencyByNodeId: { "chat-1": 100 },
+        cloudChat: CLOUD_CHAT,
+      });
+
+      expect(landing).toMatchObject({
+        kind: "record",
+        record: { id: "chat-1" },
+      });
+    });
+
+    it("keeps this device's persisted focus ahead of the cloud chat", () => {
+      const records = [record({ id: "spec-1", name: "Spec", type: "spec" })];
+
+      const landing = resolveAutoOpenTarget(records, null, "spec-1", {
+        recencyByNodeId: NO_RECENCY,
+        cloudChat: CLOUD_CHAT,
+      });
+
+      expect(landing).toMatchObject({
+        kind: "record",
+        record: { id: "spec-1" },
+      });
+    });
+
+    it("chooses nothing while the chats are unanswered", () => {
+      const records = [record({ id: "spec-1", name: "Spec", type: "spec" })];
+
+      const landing = resolveAutoOpenTarget(records, null, null, null);
+
+      expect(landing).toBeNull();
+    });
   });
 });

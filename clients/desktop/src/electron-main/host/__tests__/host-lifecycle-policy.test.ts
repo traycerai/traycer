@@ -1,4 +1,6 @@
+import { spawn } from "node:child_process";
 import {
+  access,
   mkdir,
   mkdtemp,
   readdir,
@@ -23,6 +25,8 @@ import {
   serializeSupervisorRecord,
   SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1,
 } from "@traycer/protocol/config/supervisor-record";
+import { recordClaimPath } from "@traycer/protocol/config/record-claim";
+import { ownPidStartFingerprintAsync } from "@traycer/protocol/config/credentials-lock";
 import {
   formatDarwinProcessStartIdentity,
   formatLinuxProcessStartIdentity,
@@ -34,6 +38,19 @@ import {
   type ProcessLivenessVerdict,
 } from "@traycer-clients/shared/host-lock/process-identity";
 import { HostLifecyclePolicyStore } from "../host-lifecycle-policy";
+
+const renameSources = vi.hoisted(() => ({ paths: [] as string[] }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    rename: async (source: string, destination: string) => {
+      renameSources.paths.push(source);
+      await actual.rename(source, destination);
+    },
+  };
+});
 
 vi.mock("../../app/logger", () => ({
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -117,6 +134,7 @@ async function writeRawPresence(
 }
 
 beforeEach(async () => {
+  renameSources.paths = [];
   root = await mkdtemp(join(tmpdir(), "host-lifecycle-policy-"));
   hostHome = join(root, "nested", "host-home");
   pidFile = join(hostHome, "pid.json");
@@ -807,6 +825,32 @@ describe("HostLifecyclePolicyStore presence", () => {
     });
   });
 
+  it("removes dead presence claims on write and leaves a live claim alone", async () => {
+    const store = makeStore(OWN_IDENTITY);
+    await mkdir(hostHome, { recursive: true });
+    const child = spawn(process.execPath, ["-e", "process.exit(0)"]);
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", () => resolve());
+    });
+    if (child.pid === undefined) throw new Error("child process had no pid");
+    const stale = recordClaimPath(store.presencePath, "release", {
+      pid: child.pid,
+      fingerprint: null,
+    });
+    const held = recordClaimPath(store.presencePath, "owed", {
+      pid: process.pid,
+      fingerprint: await ownPidStartFingerprintAsync(),
+    });
+    await writeFile(stale, "stale");
+    await writeFile(held, "held");
+
+    expect(await store.writePresence("keep", 7)).toBe("written");
+
+    await expect(access(stale)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(access(held)).resolves.toBeUndefined();
+  });
+
   it("writePresence with a null identity returns identity-unavailable, writes no file, and logs nothing (the caller retries and owns the log line)", async () => {
     const store = makeStore(null);
     const warnCallsBefore = vi.mocked(log.warn).mock.calls.length;
@@ -838,6 +882,7 @@ describe("HostLifecyclePolicyStore presence", () => {
     await store.removeOwnPresence();
     expect(await store.readPresence()).toEqual(foreign);
     expect((await readdir(hostHome)).sort()).toEqual(["desktop-presence.json"]);
+    expect(renameSources.paths).not.toContain(store.presencePath);
   });
 
   it("removeOwnPresence leaves a same-pid different-identity record intact", async () => {

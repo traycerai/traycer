@@ -1,18 +1,35 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { spawn } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
-import type { DesktopPresenceOnExit } from "@traycer/protocol/config/desktop-presence";
 import {
   serializeHostLifecyclePolicy,
   type HostLifecycleMode,
 } from "@traycer/protocol/config/host-lifecycle-policy";
 import {
   formatDarwinProcessStartIdentity,
+  formatLinuxProcessStartIdentity,
   type ProcessStartIdentity,
 } from "@traycer/protocol/host/lifecycle/process-start-identity";
 import { SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1 } from "@traycer/protocol/config/supervisor-record";
+import {
+  serializeDesktopPresence,
+  type DesktopPresence,
+  type DesktopPresenceOnExit,
+} from "@traycer/protocol/config/desktop-presence";
+import { recordClaimPath } from "@traycer/protocol/config/record-claim";
 import {
   __setAsyncProcessLivenessReaderForTest,
   __setAsyncProcessStartIdentityReaderForTest,
@@ -61,6 +78,9 @@ function requireIdentity(
 
 const OWN_IDENTITY = requireIdentity(
   formatDarwinProcessStartIdentity("Sun Jul 6 12:00:00 2026"),
+);
+const OTHER_IDENTITY = requireIdentity(
+  formatLinuxProcessStartIdentity("boot-id-1", 9999),
 );
 
 interface ConvergeCall {
@@ -780,6 +800,112 @@ describe("CLI observation", () => {
     await settle();
     expect(await presenceVerdict(harness.store)).toBe("keep");
     expect(harness.views.length).toBe(viewsBefore);
+  });
+});
+
+describe("presence republish during observation", () => {
+  const OTHER_PID = 4343;
+
+  async function observedPresence(
+    harness: Harness,
+  ): Promise<{ readonly text: string }> {
+    await vi.waitFor(async () => {
+      await expect(access(harness.store.presencePath)).resolves.toBeUndefined();
+    });
+    return { text: await readFile(harness.store.presencePath, "utf8") };
+  }
+
+  beforeEach(() => {
+    __setAsyncProcessLivenessReaderForTest((pid) =>
+      Promise.resolve(pid === OTHER_PID ? "alive" : "dead"),
+    );
+    __setAsyncProcessStartIdentityReaderForTest((pid) =>
+      Promise.resolve(pid === OTHER_PID ? OTHER_IDENTITY : null),
+    );
+  });
+
+  afterEach(() => {
+    __setAsyncProcessLivenessReaderForTest(null);
+    __setAsyncProcessStartIdentityReaderForTest(null);
+  });
+
+  async function startOtherDesktop(): Promise<HostLifecyclePolicyStore> {
+    const other = new HostLifecyclePolicyStore({
+      hostHomeDir: hostHome,
+      pidMetadataFile: pidFile,
+      ownPid: OTHER_PID,
+      readOwnStartIdentity: () => Promise.resolve(OTHER_IDENTITY),
+      now: () => new Date("2026-09-24T10:00:05.000Z"),
+    });
+    await mkdir(hostHome, { recursive: true });
+    return other;
+  }
+
+  /** Change the record, then one observation, awaited to its end. */
+  async function observeAfter(
+    harness: Harness,
+    change: () => Promise<void>,
+  ): Promise<void> {
+    const republish = vi.spyOn(harness.store, "republishOwnPresence");
+    await change();
+    republish.mockClear();
+    harness.records.fire();
+    await vi.waitFor(() => {
+      expect(republish).toHaveBeenCalled();
+    });
+    // With no quit verdict held this does nothing, after the observation it
+    // is queued behind.
+    await harness.service.releaseQuitVerdict();
+  }
+
+  it.each(["removed its presence", "was killed with it at the name"] as const)(
+    "brings this desktop's presence back in one observation after a desktop that overwrote it %s",
+    async (ending) => {
+      const harness = makeHarness("managed", POLL_MS);
+      harness.service.startObserving();
+      const own = await observedPresence(harness);
+      const other = await startOtherDesktop();
+
+      await observeAfter(harness, async () => {
+        await other.writePresence("stop", 0);
+        if (ending === "removed its presence") {
+          await other.removeOwnPresence();
+        } else {
+          __setAsyncProcessLivenessReaderForTest(() => Promise.resolve("dead"));
+        }
+      });
+
+      expect(await readFile(harness.store.presencePath, "utf8")).toBe(own.text);
+    },
+  );
+
+  it("leaves another running desktop's presence byte for byte", async () => {
+    const harness = makeHarness("managed", POLL_MS);
+    harness.service.startObserving();
+    await observedPresence(harness);
+    const other = await startOtherDesktop();
+    let replacement = "";
+
+    await observeAfter(harness, async () => {
+      await other.writePresence("stop", 0);
+      replacement = await readFile(harness.store.presencePath, "utf8");
+    });
+
+    expect(await readFile(harness.store.presencePath, "utf8")).toBe(
+      replacement,
+    );
+  });
+
+  it("does not republish after this desktop removes its presence", async () => {
+    const harness = makeHarness("managed", POLL_MS);
+    harness.service.startObserving();
+    await observedPresence(harness);
+
+    await observeAfter(harness, () => harness.store.removeOwnPresence());
+
+    await expect(access(harness.store.presencePath)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 });
 
