@@ -35,7 +35,10 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
-import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
+import {
+  fakeDurableStreamTransports,
+  resetFakeDurableStreamTransports,
+} from "@/lib/host/test-support/fake-durable-stream-transport";
 import {
   defaultTestEpicSessionEnvironment,
   installTestEpicSessionEnvironment,
@@ -285,6 +288,12 @@ export interface ReleaseRigOptions {
   readonly name: string;
   /** The document before anyone typed. */
   readonly paragraphs: readonly string[];
+  /**
+   * The minor each host agreed for `artifact.subscribe` on its connection. A
+   * real server always agrees on one; the app reads it before it decides
+   * whether a new server's copy may be taken. 5 is the current one.
+   */
+  readonly minors: { readonly pool: number; readonly computer: number };
   /** The window never moves to the pool; only the computer's `sameComputer*` calls apply. */
   readonly staysOnComputer: boolean;
 }
@@ -331,6 +340,22 @@ export async function openReleaseRig(
       email: "synthetic-user",
     },
     contextMetadata: { userId: "synthetic-user", username: "synthetic-user" },
+  });
+  installTestEpicSessionEnvironment({
+    ...defaultTestEpicSessionEnvironment(),
+    openTransport: (hostId) => {
+      const transport = fakeDurableStreamTransports().opener(hostId);
+      const minor =
+        hostId === POOL_HOST_ID ? options.minors.pool : options.minors.computer;
+      return {
+        ...transport,
+        wsStreamClient: {
+          ...transport.wsStreamClient,
+          getMethodSchemaVersion: (method) =>
+            method === "artifact.subscribe" ? { major: 1, minor } : null,
+        },
+      };
+    },
   });
   const controller = getEpicSessionController();
   const registry = __getOpenEpicRegistryForTests();
