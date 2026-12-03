@@ -81,7 +81,11 @@ interface Binding {
     readonly hostClient: HostClient<HostRpcRegistry>;
     // The binding's own service, which a final-words send checks the call's
     // sign-in session against; every call here keeps its session.
-    readonly auth: { readonly isVoiceCallAuthorityLive: () => boolean };
+    readonly auth: {
+      readonly isVoiceCallAuthorityLive: () => boolean;
+      readonly voiceCallStanding: () => "live";
+      readonly onVoiceCallStandingChange: () => { dispose: () => void };
+    };
   } | null;
 }
 
@@ -141,6 +145,8 @@ vi.mock("@/lib/host", async (importOriginal) => ({
         voiceSelection: null,
       }),
     isVoiceCallAuthorityLive: () => true,
+    voiceCallStanding: () => "live" as const,
+    onVoiceCallStandingChange: () => ({ dispose: () => undefined }),
     mintVoiceSession: fake.mint,
     endVoiceSession: fake.endVoiceSession,
   }),
@@ -411,7 +417,11 @@ beforeEach(() => {
   });
   fake.binding.current = {
     hostClient: spine,
-    auth: { isVoiceCallAuthorityLive: () => true },
+    auth: {
+      isVoiceCallAuthorityLive: () => true,
+      voiceCallStanding: () => "live",
+      onVoiceCallStandingChange: () => ({ dispose: () => undefined }),
+    },
   };
   switchAccount("alice");
   render(

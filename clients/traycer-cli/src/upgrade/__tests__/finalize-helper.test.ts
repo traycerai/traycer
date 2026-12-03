@@ -365,17 +365,17 @@ describe("scheduleFinalizationHelper", () => {
       const receipt = await exerciseWindowsRecoveryReceipt({
         powerShell: windowsReceiptTestPowerShell,
         home: workHome,
-        waitForExitMargin: mode === "readiness-timeout",
+        progressBeforeResult: mode === "readiness-timeout",
         expectedExitMarginMs: null,
-        elapsedAfterReadinessMs: 0,
+        elapsedAfterReadinessMs: mode === "readiness-timeout" ? 50 : -1,
+        hangAfterProgress: mode === "hang-after-swap",
         workerCode: [
           `const mode = ${JSON.stringify(mode)};`,
           'if (mode === "exit-before-swap") process.exit(3);',
           'const stagedAt = Buffer.from("2026-05-10T00:00:00Z", "utf8").toString("base64");',
           'console.log(JSON.stringify({ type: "progress", stage: "windows-finalize-swap-swapped", message: stagedAt }));',
-          'if (mode === "hang-after-swap") setInterval(() => {}, 10_000);',
-          'else setTimeout(() => console.log(JSON.stringify({ type: "result", status: "ok", data: { swapStatus: "swapped", serviceObservation: { status: "not-ready" }, pendingStagedAtBase64: stagedAt } })),',
-          "  Math.max(0, Number(process.env.PROOF_START_UNTIL) - Date.now() + 50));",
+          'if (mode === "hang-after-swap") process.stdin.resume();',
+          'else afterReadiness(() => console.log(JSON.stringify({ type: "result", status: "ok", data: { swapStatus: "swapped", serviceObservation: { status: "not-ready" }, pendingStagedAtBase64: stagedAt } })));',
         ].join("\n"),
       });
       expect(receipt).toMatchObject({
@@ -383,7 +383,7 @@ describe("scheduleFinalizationHelper", () => {
         serviceObservation: { status: observation },
       });
     },
-    20_000,
+    0,
   );
 
   it("refuses to arm with a staged digest and no current Windows runner", async () => {

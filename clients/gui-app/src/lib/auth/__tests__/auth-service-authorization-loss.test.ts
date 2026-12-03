@@ -650,6 +650,91 @@ describe("AuthService cloudAuthorized verdict propagation on in-place transition
     expect(contextAfter?.cloudAuthorized).toBe(false);
   });
 
+  it("reads a call's sign-in as suspended across a real same-user demotion and live again once it recovers", async () => {
+    const { service, host } = makeService();
+    trackedServices.push(service);
+    await service.start();
+    await deviceSignIn(service, host, "dead-token");
+    const authority = service.captureVoiceCallAuthority();
+    if (authority === null) throw new Error("no authority to capture");
+    expect(service.voiceCallStanding(authority)).toBe("live");
+    // The standing each notification reads, so a signal sent before its store
+    // write would show the old standing here.
+    const seen: string[] = [];
+    const subscription = service.onVoiceCallStandingChange(() => {
+      seen.push(service.voiceCallStanding(authority));
+    });
+
+    restoreFetch();
+    restoreFetch = installFetch((input) => {
+      const url = typeof input === "string" ? input : String(input);
+      if (url === VALIDATION_URL || url === REFRESH_URL) {
+        return status(401);
+      }
+      return status(500);
+    });
+    const outcome = await service.revalidateCurrentContext();
+    expect(outcome?.kind).toBe("rejected");
+    expect(useAuthStore.getState().status).toBe("unverified");
+
+    expect(service.voiceCallStanding(authority)).toBe("suspended");
+    // The verdict's loss is written while still signed in, then the status.
+    expect(seen).toEqual(["live", "suspended"]);
+    seen.length = 0;
+
+    service.applyExternalSession(
+      externalSessionForUser("user-1", "sibling-window-token"),
+    );
+
+    expect(useAuthStore.getState().status).toBe("signed-in");
+    expect(service.voiceCallStanding(authority)).toBe("live");
+    // The subscription is written while still unverified, then the status.
+    expect(seen).toEqual(["suspended", "live"]);
+    subscription.dispose();
+  });
+
+  it("removes each registration of the same standing listener with its own handle", () => {
+    const { service } = makeService();
+    trackedServices.push(service);
+    let calls = 0;
+    const listener = (): void => {
+      calls += 1;
+    };
+    const first = service.onVoiceCallStandingChange(listener);
+    const second = service.onVoiceCallStandingChange(listener);
+    useAuthStore.getState().setCloudVerdictLoss("session-rejected");
+    expect(calls).toBe(2);
+
+    calls = 0;
+    first.dispose();
+    useAuthStore.getState().setCloudVerdictLoss("unreachable");
+    expect(calls).toBe(1);
+
+    // Neither a store write nor the new identity generation the service's
+    // disposal starts reaches a registration that was removed.
+    calls = 0;
+    second.dispose();
+    useAuthStore.getState().setCloudVerdictLoss("session-rejected");
+    service.dispose();
+    expect(calls).toBe(0);
+  });
+
+  it("removes every registration of the same standing listener when the service is disposed", () => {
+    const { service } = makeService();
+    trackedServices.push(service);
+    let calls = 0;
+    const listener = (): void => {
+      calls += 1;
+    };
+    service.onVoiceCallStandingChange(listener);
+    service.onVoiceCallStandingChange(listener);
+    service.dispose();
+
+    calls = 0;
+    useAuthStore.getState().setCloudVerdictLoss("session-rejected");
+    expect(calls).toBe(0);
+  });
+
   it("restores the verdict when the recovery loop promotes a minted unverified context back to signed-in", async () => {
     vi.useFakeTimers();
     const { service, host } = makeService();
