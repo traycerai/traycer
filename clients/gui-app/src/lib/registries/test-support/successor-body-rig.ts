@@ -16,8 +16,8 @@
  * stream on it is the app's choice: `stream()` is null until it does, and the
  * server's seed goes out only on a stream that is open.
  */
-import { act, waitFor } from "@testing-library/react";
-import { expect, onTestFinished } from "vitest";
+import { act, cleanup, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import * as Y from "yjs";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { ArtifactStreamClient } from "@traycer-clients/shared/host-transport/artifact-stream-client";
@@ -35,7 +35,10 @@ import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
-import { __setEpicRuntimeWorkerFactoryForTests } from "@/lib/registries/epic-runtime-worker-factory-slot";
+import {
+  __setEpicRuntimeWorkerFactoryForTests,
+  getEpicRuntimeWorkerFactoryOverride,
+} from "@/lib/registries/epic-runtime-worker-factory-slot";
 import {
   defaultTestEpicSessionEnvironment,
   installTestEpicSessionEnvironment,
@@ -57,6 +60,16 @@ import type { EpicRuntimeStreamFactories } from "@/stores/epics/open-epic/runtim
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
+import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
+import {
+  __resetAgentActivityStoreForTests,
+  __setAgentActivityPlaneAnsweringForTests,
+} from "@/stores/agent-activity-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
+import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 
 export const COMPUTER_HOST_ID = "host-a";
 export const OTHER_COMPUTER_HOST_ID = "host-b";
@@ -380,20 +393,41 @@ export function paragraphTexts(fragment: Y.XmlFragment): string[] {
   return texts;
 }
 
-function firstParagraphText(fragment: Y.XmlFragment): Y.XmlText {
-  const paragraph = fragment.get(0);
+function paragraphTextAt(fragment: Y.XmlFragment, index: number): Y.XmlText {
+  const paragraph = fragment.get(index);
   if (!(paragraph instanceof Y.XmlElement))
-    throw new Error("expected the first paragraph");
+    throw new Error(`expected paragraph ${String(index)}`);
   const text = paragraph.get(0);
   if (!(text instanceof Y.XmlText))
-    throw new Error("expected text in the first paragraph");
+    throw new Error(`expected text in paragraph ${String(index)}`);
   return text;
+}
+
+/** One person's word at the end of a paragraph. */
+export function typeAtEndOf(
+  fragment: Y.XmlFragment,
+  index: number,
+  word: string,
+): void {
+  const text = paragraphTextAt(fragment, index);
+  text.insert(text.length, ` ${word}`);
 }
 
 /** One person's word at the end of the first paragraph. */
 export function typeAtEnd(fragment: Y.XmlFragment, word: string): void {
-  const text = firstParagraphText(fragment);
-  text.insert(text.length, ` ${word}`);
+  typeAtEndOf(fragment, 0, word);
+}
+
+/** Bold on, or off, for the first `length` characters of a paragraph. */
+export function setBoldIn(
+  fragment: Y.XmlFragment,
+  index: number,
+  length: number,
+  on: boolean,
+): void {
+  paragraphTextAt(fragment, index).format(0, length, {
+    bold: on ? true : null,
+  });
 }
 
 /** Bold on, or off, for the first `length` characters: the same characters, other marks. */
@@ -402,7 +436,21 @@ export function setBoldFirst(
   length: number,
   on: boolean,
 ): void {
-  firstParagraphText(fragment).format(0, length, { bold: on ? true : null });
+  setBoldIn(fragment, 0, length, on);
+}
+
+/** Replaces a word of a paragraph with another. */
+export function replaceWordIn(
+  fragment: Y.XmlFragment,
+  index: number,
+  oldWord: string,
+  newWord: string,
+): void {
+  const text = paragraphTextAt(fragment, index);
+  const at = String(text.toJSON()).lastIndexOf(` ${oldWord}`);
+  if (at < 0) throw new Error(`expected ${oldWord} in the paragraph`);
+  text.delete(at, oldWord.length + 1);
+  text.insert(at, ` ${newWord}`);
 }
 
 /** Replaces a word of the first paragraph with another. */
@@ -411,11 +459,12 @@ export function replaceWord(
   oldWord: string,
   newWord: string,
 ): void {
-  const text = firstParagraphText(fragment);
-  const at = String(text.toJSON()).lastIndexOf(` ${oldWord}`);
-  if (at < 0) throw new Error(`expected ${oldWord} in the paragraph`);
-  text.delete(at, oldWord.length + 1);
-  text.insert(at, ` ${newWord}`);
+  replaceWordIn(fragment, 0, oldWord, newWord);
+}
+
+/** Deletes a whole paragraph. */
+export function removeParagraph(fragment: Y.XmlFragment, index: number): void {
+  fragment.delete(index, 1);
 }
 
 export function textOf(doc: Y.Doc, artifactId: string): string[] {
@@ -535,6 +584,8 @@ export interface MoveOptions {
 
 export interface ProofScenario {
   readonly artifactId: string;
+  /** The name of the document's body fragment. */
+  readonly fragmentName: string;
   /** The first server: the one the window opened on. */
   readonly first: ProofServer;
   /** What the window shows, or null while it shows nothing. */
@@ -549,6 +600,8 @@ export interface ProofScenario {
    * says whether it did. A document that is not shown, or is not writable, takes none.
    */
   tryType(word: string): boolean;
+  /** The person changes the window's body by `edit`: a batch to send. */
+  editBody(edit: (fragment: Y.XmlFragment) => void): void;
   /** The person closes the document's tile; the task stays open. */
   closeTile(): void;
   /** The person opens the document again. */
@@ -876,6 +929,7 @@ export async function openProofScenario(
 
   return {
     artifactId,
+    fragmentName: artifactBodyFragmentName(artifactId),
     first: firstRecord.server,
     shown: shownTexts,
     shownBy: () => {
@@ -887,6 +941,14 @@ export async function openProofScenario(
       expect(tryType(word), "the window takes the typed word").toBe(true);
     },
     tryType,
+    editBody: (edit) => {
+      followTile();
+      const fragment = tile.handle?.store
+        .getState()
+        .getArtifactFragment(artifactId);
+      assertTestFixture(fragment, "expected the window's body");
+      edit(fragment);
+    },
     closeTile: () => {
       tile.release();
       tile.release = () => undefined;
@@ -968,4 +1030,38 @@ export async function openProofScenario(
       });
     },
   };
+}
+
+/**
+ * Registers the hooks a suite of scenarios needs: a clean registry and
+ * environment before each test, and the app put back after it. Call it inside
+ * the suite's `describe`.
+ */
+export function useProofWorld(): void {
+  let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
+  beforeEach(() => {
+    window.localStorage.clear();
+    __getOpenEpicRegistryForTests().disposeAll();
+    __resetEpicParkingForTests();
+    __setAgentActivityPlaneAnsweringForTests();
+    resetFakeDurableStreamTransports();
+    installTestEpicSessionEnvironment(defaultTestEpicSessionEnvironment());
+    previousWorkerFactory = getEpicRuntimeWorkerFactoryOverride();
+  });
+  afterEach(() => {
+    cleanup();
+    __getOpenEpicRegistryForTests().disposeAll();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    __resetEpicParkingForTests();
+    __resetAgentActivityStoreForTests();
+    useSelectionAuthorityStore.getState().reset();
+    __setEpicRuntimeWorkerFactoryForTests(previousWorkerFactory);
+    setDesktopEpicOwnershipBridge(null);
+    useAuthStore.setState({
+      status: "signed-out",
+      profile: null,
+      contextMetadata: null,
+    });
+    vi.restoreAllMocks();
+  });
 }
