@@ -47,6 +47,8 @@ interface RetryState {
 export interface UseScrollRestorationResult {
   readonly cancelRetry: () => void;
   readonly commit: () => void;
+  readonly rearmRestore: () => void;
+  readonly restore: () => void;
 }
 
 export function useScrollRestoration(
@@ -89,6 +91,11 @@ export function useScrollRestoration(
     }
   }, [identity, surfaceKind]);
 
+  const rearmRestore = useCallback((): void => {
+    cancelRetry();
+    restoredRef.current = false;
+  }, [cancelRetry]);
+
   // On unmount we save ONLY if the tile is still live (LRU eviction / hide for
   // reopen). A permanent close removes the tile from the canvas first, which
   // synchronously fires the store's anchor sweep (see `store.ts`); guarding the
@@ -108,6 +115,7 @@ export function useScrollRestoration(
     );
     if (resolvedAnchor === null) {
       restoredRef.current = true;
+      adapterRef.current.onRestoreSettled?.();
       return;
     }
     const result = adapterRef.current.applyAnchor(resolvedAnchor);
@@ -116,6 +124,7 @@ export function useScrollRestoration(
       return;
     }
     restoredRef.current = true;
+    adapterRef.current.onRestoreSettled?.();
   }, [identity, surfaceKind]);
 
   useLayoutEffect(() => {
@@ -174,7 +183,7 @@ export function useScrollRestoration(
     };
   }, [commitIfTileLive, cancelRetry]);
 
-  return { cancelRetry, commit };
+  return { cancelRetry, commit, rearmRestore, restore: runRestore };
 }
 
 /**
@@ -201,5 +210,6 @@ function scheduleRestoreRetry(
     }
     restoredRef.current = true;
     retryRef.current.frame = 0;
+    adapterRef.current.onRestoreSettled?.();
   });
 }

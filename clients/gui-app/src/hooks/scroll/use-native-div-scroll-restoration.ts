@@ -1,4 +1,10 @@
-import { useCallback, useMemo, useRef, type UIEvent } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  type UIEvent,
+} from "react";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import type {
   ScrollRestorationAdapter,
@@ -18,6 +24,26 @@ interface NativeDivScrollRestoration {
   /** Callback ref - attach to the scrolling element's `ref`. */
   readonly scrollContainerRef: (element: HTMLDivElement | null) => void;
   readonly onScroll: (event: UIEvent<HTMLDivElement>) => void;
+  readonly captureForReplacement: () => void;
+}
+
+export interface NativeScrollHandover {
+  readonly read: () => "restore" | "skip" | null;
+  readonly finish: () => void;
+}
+
+interface ReplaceableScrollContent {
+  readonly editor: object | null;
+  readonly handover: NativeScrollHandover;
+}
+
+function readMetrics(el: HTMLDivElement): NativeScrollMetrics {
+  return {
+    scrollTop: el.scrollTop,
+    scrollLeft: el.scrollLeft,
+    scrollHeight: el.scrollHeight,
+    scrollWidth: el.scrollWidth,
+  };
 }
 
 /**
@@ -32,9 +58,12 @@ interface NativeDivScrollRestoration {
  */
 export function useNativeDivScrollRestoration(
   instanceId: string,
-  contentReady: boolean,
+  content: boolean | ReplaceableScrollContent,
 ): NativeDivScrollRestoration {
   const visible = useTileBodyVisible();
+  const editor = typeof content === "boolean" ? null : content.editor;
+  const handover = typeof content === "boolean" ? null : content.handover;
+  const contentReady = typeof content === "boolean" ? content : editor !== null;
   const identity = useMemo(
     () => readingPositionIdentityForTileInstance(instanceId),
     [instanceId],
@@ -55,11 +84,13 @@ export function useNativeDivScrollRestoration(
       surfaceKind: "native",
       captureAnchor: () => {
         const metrics = liveMetricsRef.current;
-        if (metrics === null) return null;
+        if (metrics === null || (handover !== null && handover.read() !== null))
+          return null;
         return { kind: "native", ...metrics };
       },
       applyAnchor: (anchor: TileScrollAnchor) => {
-        if (anchor.kind !== "native") return "gave-up";
+        if (anchor.kind !== "native" || handover?.read() === "skip")
+          return "gave-up";
         const el = elementRef.current;
         // `clientHeight === 0` is the not-laid-out / concealed signal;
         // `scrollHeight` is always >= `clientHeight`, so a separate
@@ -79,35 +110,55 @@ export function useNativeDivScrollRestoration(
         );
         return "applied";
       },
+      onRestoreSettled: () => handover?.finish(),
     }),
-    [],
+    [handover],
   );
 
-  const { commit } = useScrollRestoration(
+  const { commit, rearmRestore, restore } = useScrollRestoration(
     identity,
     adapter,
     visible,
     contentReady,
   );
 
+  const captureForReplacement = useCallback((): void => {
+    const el = elementRef.current;
+    if (el !== null && el.clientHeight !== 0)
+      liveMetricsRef.current = readMetrics(el);
+    commit();
+    rearmRestore();
+  }, [commit, rearmRestore]);
+
+  useLayoutEffect(() => {
+    if (
+      !visible ||
+      editor === null ||
+      handover === null ||
+      handover.read() === null
+    )
+      return;
+    restore();
+  }, [visible, editor, handover, restore]);
+
   const onScroll = useCallback(
     (event: UIEvent<HTMLDivElement>): void => {
       const el = event.currentTarget;
       // A concealed container reports a zero-height box; ignore so a
       // hidden-state read never clobbers the saved position.
-      if (el.clientHeight === 0) return;
-      liveMetricsRef.current = {
-        scrollTop: el.scrollTop,
-        scrollLeft: el.scrollLeft,
-        scrollHeight: el.scrollHeight,
-        scrollWidth: el.scrollWidth,
-      };
+      // The browser can also clamp the offset while an editor is out.
+      if (
+        el.clientHeight === 0 ||
+        (handover !== null && handover.read() !== null)
+      )
+        return;
+      liveMetricsRef.current = readMetrics(el);
       commit();
     },
-    [commit],
+    [commit, handover],
   );
 
-  return { scrollContainerRef, onScroll };
+  return { scrollContainerRef, onScroll, captureForReplacement };
 }
 
 /**

@@ -43,4 +43,6 @@ export interface ScrollRestorationAdapter {
    * later frame; `"gave-up"` abandons restoration for this anchor.
    */
   readonly applyAnchor: (anchor: TileScrollAnchor) => ApplyAnchorResult;
+  /** Called once the restore applies, gives up, or finds no saved position. */
+  readonly onRestoreSettled?: () => void;
 }
