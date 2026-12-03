@@ -7,6 +7,7 @@ import type {
   QuitDecision,
   UnsyncedEditsSnapshot,
 } from "../../../ipc-contracts/app-lifecycle-types";
+import type { HostQuitDecision } from "../../../ipc-contracts/host-quit-types";
 import type { CloseToTrayManagedWindow } from "../../windows/close-to-tray";
 
 /** What a native `close` listener receives. */
@@ -116,6 +117,10 @@ export class BootWindow implements CloseToTrayManagedWindow {
     this.focused = true;
     this.emitter.emit("focus");
   }
+  /** What the OS does to every other window when one takes focus. */
+  blur(): void {
+    this.focused = false;
+  }
   restore(): void {
     this.minimized = false;
   }
@@ -183,6 +188,19 @@ export class FakeRenderer {
   installAnswer: QuitAnswer = "userCancelled";
   /** The person's answers, recorded once main has them. */
   readonly answers: QuitDecision[] = [];
+  /** The Epics each quit question named, in the order they were asked. */
+  readonly quitEpicIds: string[][] = [];
+  /**
+   * Words the person types the instant after main's next fresh-snapshot query
+   * was answered: that answer is the old rows, every later read finds these.
+   * Consumed by the one query.
+   */
+  typeAfterFreshReply: UnsyncedEditsSnapshot | null = null;
+  /**
+   * Words the person types the instant they answer the next quit question:
+   * every read after the answer finds these. Consumed by the one answer.
+   */
+  typeAfterAnswer: UnsyncedEditsSnapshot | null = null;
   private readonly held: string[] = [];
 
   constructor(
@@ -224,10 +242,14 @@ export class FakeRenderer {
     requestId: string,
     decision: QuitDecision,
   ): Promise<void> {
+    const typed = this.typeAfterAnswer;
+    this.typeAfterAnswer = null;
+    if (typed !== null) this.rows = typed;
     await this.invoke(RunnerHostInvoke.respondToQuitRequest, this.window, {
       requestId,
       decision,
     });
+    if (typed !== null) await this.push(typed);
     this.answers.push(decision);
   }
 
@@ -238,13 +260,18 @@ export class FakeRenderer {
     if (typeof requestId !== "string") return;
     if (message.channel === RunnerHostEvent.getFreshUnsyncedSnapshot) {
       if (this.suppressFreshReply) return;
-      void Promise.resolve().then(() =>
-        this.invoke(
+      void Promise.resolve().then(async () => {
+        const snapshot = this.rows;
+        const typed = this.typeAfterFreshReply;
+        this.typeAfterFreshReply = null;
+        if (typed !== null) this.rows = typed;
+        await this.invoke(
           RunnerHostInvoke.freshUnsyncedSnapshotResponse,
           this.window,
-          { requestId, snapshot: this.rows },
-        ),
-      );
+          { requestId, snapshot },
+        );
+        if (typed !== null) await this.push(typed);
+      });
       return;
     }
     if (message.channel === RunnerHostEvent.appUpdateInstallRequested) {
@@ -265,6 +292,18 @@ export class FakeRenderer {
     }
     if (message.channel !== RunnerHostEvent.quitRequested) return;
     this.quitQuestions.push(requestId);
+    const asked: unknown = Reflect.get(payload, "snapshot");
+    this.quitEpicIds.push(
+      Array.isArray(asked)
+        ? asked.flatMap((row: unknown) => {
+            const epicId: unknown =
+              row !== null && typeof row === "object"
+                ? Reflect.get(row, "epicId")
+                : undefined;
+            return typeof epicId === "string" ? [epicId] : [];
+          })
+        : [],
+    );
     const kind: unknown = Reflect.get(payload, "kind");
     this.quitKinds.push(typeof kind === "string" ? kind : null);
     void Promise.resolve().then(async () => {
@@ -282,6 +321,43 @@ export class FakeRenderer {
         return;
       }
       await this.respond(requestId, this.answer);
+    });
+  }
+}
+
+/** What the host quit modal shows the person, and how they answer it. */
+export class FakeHostQuitModal {
+  readonly requests: string[] = [];
+
+  constructor(
+    readonly window: BootWindow,
+    private readonly invoke: Invoke,
+  ) {
+    window.onSend((message) => {
+      if (message.channel !== RunnerHostEvent.hostQuitRequest) return;
+      const payload = message.payload;
+      if (payload === null || typeof payload !== "object") return;
+      const requestId: unknown = Reflect.get(payload, "requestId");
+      if (typeof requestId !== "string") return;
+      this.requests.push(requestId);
+      void Promise.resolve().then(() =>
+        this.invoke(RunnerHostInvoke.hostQuitAcknowledge, window, requestId),
+      );
+    });
+  }
+
+  /** The modal reports its subscription; main may now ask this window. */
+  listen(): Promise<unknown> {
+    return this.invoke(RunnerHostInvoke.hostQuitListening, this.window, true);
+  }
+
+  /** The person's answer to the question still on screen. */
+  answer(decision: HostQuitDecision): Promise<unknown> {
+    const requestId = this.requests.at(-1);
+    if (requestId === undefined) throw new Error("no host quit question");
+    return this.invoke(RunnerHostInvoke.hostQuitRespond, this.window, {
+      requestId,
+      decision,
     });
   }
 }

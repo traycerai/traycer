@@ -969,30 +969,41 @@ describe("words that appear after the last unsynced check", () => {
     expect(a.quitQuestions).toHaveLength(0);
   });
 
-  it("a window that acquires words during its final browser capture is asked, or stays open, before it is destroyed", async () => {
+  it("a window that acquires words after the last read is asked, or stays open, before its browser sessions are torn down", async () => {
     const { b } = await bootTwoWindows([], []);
-    b.answer = "userCancelled";
+    b.answer = "hold";
     shell.nativeTabWindows.add(b.window.windowId);
-    const capture = Promise.withResolvers<void>();
-    shell.captureHeld = capture.promise;
+    // The window reads as clean, and the person types the instant after.
+    b.typeAfterFreshReply = [WORDS];
 
     b.window.close();
-    // The close check found nothing unconfirmed, and the capture is running.
-    await vi.waitFor(
-      () => {
-        expect(shell.captureStarted).toBe(1);
-      },
-      { timeout: 3_000 },
-    );
-    await b.push([WORDS]);
-    capture.resolve();
-
     await vi.waitFor(
       () => {
         expect(b.quitQuestions.length > 0 || b.window.isDestroyed()).toBe(true);
       },
       { timeout: 3_000 },
     );
+    // Teardown may only follow the last answer.
+    expect(shell.captureStarted).toBe(0);
+    expect(b.window.isDestroyed()).toBe(false);
+    await vi.waitFor(
+      () => {
+        expect(b.heldCount).toBe(1);
+      },
+      { timeout: 3_000 },
+    );
+    await b.answerHeld("userCancelled");
+    // A close made while the refused one is still finishing only joins it, so
+    // the person's question reaching them again is the settle point.
+    await vi.waitFor(
+      () => {
+        b.window.close();
+        expect(b.heldCount).toBe(1);
+      },
+      { timeout: 3_000 },
+    );
+
+    expect(shell.captureStarted).toBe(0);
     expect(b.window.isDestroyed()).toBe(false);
   });
 });

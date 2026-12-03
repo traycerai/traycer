@@ -55,24 +55,20 @@ describe("new words on the same Epic after the person approved discarding", () =
 
   it("a window close is not decided on the earlier approval", async () => {
     const { a } = await bootTwoWindows([WORDS], []);
-    a.answer = "userConfirmedDiscard";
+    a.answer = "hold";
     shell.nativeTabWindows.add(a.window.windowId);
-    const capture = Promise.withResolvers<void>();
-    shell.captureHeld = capture.promise;
 
     a.window.close();
-    // A approved the discard; the final browser capture is now running.
     await vi.waitFor(
       () => {
-        expect(shell.captureStarted).toBe(1);
+        expect(a.heldCount).toBe(1);
       },
       { timeout: 3_000 },
     );
-    expect(a.quitQuestions).toHaveLength(1);
-    await a.push([]);
-    await a.push([NEW_WORDS]);
-    a.answer = "userCancelled";
-    capture.resolve();
+    // The person approves and, the instant after, types new words on Epic X:
+    // every read from then on finds them.
+    a.typeAfterAnswer = [NEW_WORDS];
+    await a.answerHeld("userConfirmedDiscard");
 
     await vi.waitFor(
       () => {
@@ -80,8 +76,31 @@ describe("new words on the same Epic after the person approved discarding", () =
       },
       { timeout: 3_000 },
     );
+    // Teardown may only follow the last answer.
+    expect(shell.captureStarted).toBe(0);
+    expect(shell.profileCaptures).toEqual([]);
     expect(a.window.isDestroyed()).toBe(false);
-    expect(a.quitQuestions).toHaveLength(2);
+    await vi.waitFor(
+      () => {
+        expect(a.heldCount).toBe(1);
+      },
+      { timeout: 3_000 },
+    );
+    await a.answerHeld("userCancelled");
+    // A close made while the refused one is still finishing only joins it, so
+    // the person's question reaching them again is the settle point.
+    await vi.waitFor(
+      () => {
+        a.window.close();
+        expect(a.heldCount).toBe(1);
+      },
+      { timeout: 3_000 },
+    );
+
+    expect(shell.captureStarted).toBe(0);
+    expect(shell.profileCaptures).toEqual([]);
+    expect(a.window.isDestroyed()).toBe(false);
+    expect(a.quitQuestions).toHaveLength(3);
   });
 
   // GUARD: with no new words the one approval is enough and nothing is asked

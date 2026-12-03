@@ -48,6 +48,17 @@ const shell = vi.hoisted(() => ({
   nativeTabWindows: new Set<string>(),
   captureStarted: 0,
   captureHeld: null as Promise<void> | null,
+  // What a quit that goes ahead does to the world, in the order it does it: a
+  // presence verdict written for the host, a stop asked of the host, the
+  // "Remember" policy saved, the service definition refreshed, the soundtrack
+  // recordings finished, and the browser profiles captured (the window id, or
+  // null for the quit's capture of every window).
+  verdicts: [] as string[],
+  stopRequests: [] as unknown[],
+  modeWrites: [] as unknown[],
+  serviceRefreshes: 0,
+  soundtrackFinishes: 0,
+  profileCaptures: [] as Array<string | null>,
   // Electron's `app.quit()`: `before-quit` runs, and the app is gone unless a
   // listener called `preventDefault()`.
   quit: (): void => {
@@ -142,6 +153,12 @@ vi.mock("../../windows/window-factory", async () => {
     createMainWindow: (options: { readonly windowId: string }) => {
       const window = new Window(options.windowId, shell.nextWebContentsId);
       shell.nextWebContentsId += 1;
+      // One window has the focus at a time, as on the desktop.
+      window.on("focus", () => {
+        for (const other of shell.windows) {
+          if (other !== window && other instanceof Window) other.blur();
+        }
+      });
       shell.windows.push(window);
       return window;
     },
@@ -220,6 +237,14 @@ vi.mock("../../host/host-controller", async () => {
       }
       readonly automaticIntentsSuspended = false;
       readonly lifecycleAdmissionBlock = null;
+      stopHost(request: unknown): Promise<{ kind: string; forced: boolean }> {
+        shell.stopRequests.push(request);
+        return Promise.resolve({ kind: "stopped", forced: false });
+      }
+      spawnServiceDefinitionRefresh(): Promise<string> {
+        shell.serviceRefreshes += 1;
+        return Promise.resolve("spawned");
+      }
     },
   };
 });
@@ -250,8 +275,13 @@ vi.mock("../../host/host-lifecycle-transitions", () => ({
     readQuitPolicy(): Promise<{ mode: string; rev: number }> {
       return Promise.resolve({ mode: shell.quitMode, rev: 1 });
     }
-    writeQuitVerdict(): Promise<string> {
+    writeQuitVerdict(onExit: string): Promise<string> {
+      shell.verdicts.push(onExit);
       return Promise.resolve("written");
+    }
+    setMode(request: unknown): Promise<{ kind: string }> {
+      shell.modeWrites.push(request);
+      return Promise.resolve({ kind: "applied" });
     }
     releaseQuitVerdict(): Promise<void> {
       return Promise.resolve();
@@ -468,9 +498,22 @@ vi.mock("../../ipc/browser-view-ipc", () => ({
         return shell.captureHeld ?? Promise.resolve();
       },
     },
-    sessions: null,
+    sessions: {
+      captureFinalPrimaryProfiles: (windowId: string | null) => {
+        shell.profileCaptures.push(windowId);
+        return Promise.resolve();
+      },
+      retainWindows: () => undefined,
+      notifySystemResumed: () => undefined,
+    },
     preparation: null,
   }),
+}));
+vi.mock("../../ipc/soundtrack-recording-ipc", () => ({
+  registerSoundtrackRecordingIpc: () => () => {
+    shell.soundtrackFinishes += 1;
+    return Promise.resolve();
+  },
 }));
 vi.mock("../../browser-view/storage/browser-saved-logins", () => ({
   browserSavedLoginsFilePath: () => "/tmp/browser-saved-logins.json",
@@ -620,6 +663,12 @@ export function useBootHarness(): void {
     shell.nativeTabWindows.clear();
     shell.captureStarted = 0;
     shell.captureHeld = null;
+    shell.verdicts.length = 0;
+    shell.stopRequests.length = 0;
+    shell.modeWrites.length = 0;
+    shell.serviceRefreshes = 0;
+    shell.soundtrackFinishes = 0;
+    shell.profileCaptures.length = 0;
   });
 
   afterEach(() => {
