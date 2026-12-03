@@ -125,21 +125,29 @@ async function recordClaimedAside(recordPath: string): Promise<boolean> {
  * {@link readRegularFileNoFollowProvingAbsence}, and an `absent` answer only
  * when no claim of the record is held either. A record claimed aside reads
  * `unreadable` (`record-claimed-aside`).
+ *
+ * The canonical name is read again after the claims are listed, and that read
+ * is the answer. A claimer puts a record back by linking it to the canonical
+ * name before it removes the claim, so a record that was aside at the first
+ * read and whose claim was gone by the listing is back by the second read.
  */
 export async function readRecordProvingAbsence(
   recordPath: string,
 ): Promise<RegularFileNoFollowRead> {
   const read = await readRegularFileNoFollowProvingAbsence(recordPath);
   if (read.kind !== "absent") return read;
-  return (await recordClaimedAside(recordPath))
-    ? { kind: "unreadable", cause: "record-claimed-aside" }
-    : read;
+  if (await recordClaimedAside(recordPath)) {
+    return { kind: "unreadable", cause: "record-claimed-aside" };
+  }
+  return readRegularFileNoFollowProvingAbsence(recordPath);
 }
 
 /**
  * {@link recordClaimedAside} for a synchronous actuator, with the caller's
  * spawn-free existence probe standing in for the lock's asynchronous one; the
- * decision is the same {@link isHolderProvablyDead}.
+ * decision is the same {@link isHolderProvablyDead}. As in
+ * {@link readRecordProvingAbsence}, a caller that finds no held claim reads
+ * the canonical name again before it takes the record as absent.
  */
 export function recordClaimedAsideSync(
   recordPath: string,

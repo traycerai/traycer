@@ -128,8 +128,17 @@ export function windowsRestartSlotIsEmpty(
     if (record.kind === "not-regular") throw new Error();
     return record.bytes.toString("utf8");
   };
-  const claimedAside = (path: string): boolean =>
-    recordClaimedAsideSync(path, probeProcessExistenceWithoutSpawn);
+  // A lifecycle record that is absent here and claimed aside is held: not
+  // empty. With no claim held it is read once more, because a claimer links
+  // the record back before it removes its claim.
+  const readLifecycleRecord = (path: string): string | null => {
+    const first = read(path);
+    if (first !== null) return first;
+    if (recordClaimedAsideSync(path, probeProcessExistenceWithoutSpawn)) {
+      throw new Error();
+    }
+    return read(path);
+  };
   for (const record of [incumbent.runtime, incumbent.supervisor]) {
     // A converged stop accounts for unrecorded processes in its sweep.
     if (record !== "unknown" && !gone(record)) return false;
@@ -141,8 +150,7 @@ export function windowsRestartSlotIsEmpty(
       if (record === null || !gone(record)) return false;
     }
     const runPath = supervisorRunStatePath(environment);
-    const run = read(runPath);
-    if (run === null && claimedAside(runPath)) return false;
+    const run = readLifecycleRecord(runPath);
     const runRecord = run === null ? null : parseSupervisorRunStateText(run);
     if (run !== null && runRecord === null) return false;
     if (
@@ -154,8 +162,8 @@ export function windowsRestartSlotIsEmpty(
     )
       return false;
     const supervisorPath = supervisorRecordPath(hostHomeDir(environment));
-    const supervisor = read(supervisorPath);
-    if (supervisor === null) return !claimedAside(supervisorPath);
+    const supervisor = readLifecycleRecord(supervisorPath);
+    if (supervisor === null) return true;
     const record = parseSupervisorRecordText(supervisor);
     return (
       record !== null &&

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { access } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ownPidStartFingerprintAsync,
   queryPidStartFingerprintAsync,
@@ -14,6 +14,23 @@ import {
   removeStaleRecordClaims,
 } from "../record-claim";
 
+const listing = vi.hoisted(() => ({
+  before: null as (() => Promise<void>) | null,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    readdir: async (...args: Parameters<typeof actual.readdir>) => {
+      const before = listing.before;
+      listing.before = null;
+      if (before !== null) await before();
+      return actual.readdir(...args);
+    },
+  };
+});
+
 let workDir: string;
 
 beforeEach(() => {
@@ -21,6 +38,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  listing.before = null;
   rmSync(workDir, { recursive: true, force: true });
 });
 
@@ -104,5 +122,27 @@ describe("record claim absence proof", () => {
 
     await expect(access(current)).resolves.toBeUndefined();
     await expect(access(legacy)).resolves.toBeUndefined();
+  });
+
+  it("reads a record its claimer puts back between the first read and the claim listing", async () => {
+    const path = join(workDir, "supervisor.json");
+    const claim = recordClaimPath(path, "release", {
+      pid: process.pid,
+      fingerprint: await ownPidStartFingerprintAsync(),
+    });
+    writeFileSync(claim, "successor");
+    listing.before = async () => {
+      const { link, rm } =
+        await vi.importActual<typeof import("node:fs/promises")>(
+          "node:fs/promises",
+        );
+      await link(claim, path);
+      await rm(claim);
+    };
+
+    expect(await readRecordProvingAbsence(path)).toEqual({
+      kind: "text",
+      text: "successor",
+    });
   });
 });

@@ -11,6 +11,18 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
+const listing = vi.hoisted(() => ({ before: null as (() => void) | null }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    readdirSync: (...args: Parameters<typeof actual.readdirSync>) => {
+      listing.before?.();
+      return actual.readdirSync(...args);
+    },
+  };
+});
+
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
 const ENVIRONMENT = "production";
@@ -29,6 +41,7 @@ afterEach(() => {
   else process.env.HOME = ORIGINAL_HOME;
   if (ORIGINAL_USERPROFILE === undefined) delete process.env.USERPROFILE;
   else process.env.USERPROFILE = ORIGINAL_USERPROFILE;
+  listing.before = null;
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
 });
@@ -87,4 +100,48 @@ it("keeps the restart slot closed for either held record and opens it when both 
   writeFileSync(staleSupervisorClaim, "stale");
 
   expect(windowsRestartSlotIsEmpty(ENVIRONMENT, incumbent)).toBe(true);
+});
+
+it("keeps the restart slot closed for a supervisor its claimer puts back between the first read and the claim listing", async () => {
+  const { hostHomeDir } = await import("../../store/paths");
+  const { supervisorRecordPath, serializeSupervisorRecord } =
+    await import("@traycer/protocol/config/supervisor-record");
+  const { windowsRestartSlotIsEmpty } =
+    await import("../windows-restart-incumbent");
+  const { ownPidStartFingerprintAsync } =
+    await import("@traycer/protocol/config/credentials-lock");
+  const actualFs = await vi.importActual<typeof import("node:fs")>("node:fs");
+  const home = hostHomeDir(ENVIRONMENT);
+  const supervisorPath = supervisorRecordPath(home);
+  mkdirSync(home, { recursive: true });
+  const claim = recordClaimPath(supervisorPath, "release", {
+    pid: process.pid,
+    fingerprint: await ownPidStartFingerprintAsync(),
+  });
+  writeFileSync(
+    claim,
+    serializeSupervisorRecord({
+      v: 1,
+      pid: process.pid,
+      cliVersion: "0.0.0-test",
+      capabilities: [],
+      startedAt: "2026-09-24T00:00:00.000Z",
+      startIdentity: null,
+      admittedAs: "service",
+    }),
+  );
+  // The run state's listing comes first; the put-back lands at the
+  // supervisor record's.
+  let listings = 0;
+  listing.before = () => {
+    listings += 1;
+    if (listings !== 2) return;
+    actualFs.linkSync(claim, supervisorPath);
+    actualFs.rmSync(claim);
+  };
+
+  expect(
+    windowsRestartSlotIsEmpty(ENVIRONMENT, { runtime: null, supervisor: null }),
+  ).toBe(false);
+  expect(listings).toBe(2);
 });
