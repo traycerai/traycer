@@ -127,7 +127,17 @@ interface FakeHost {
    * `older`: it answers as a host from before the home marker, which never
    * says where a task lives.
    */
-  readonly mode: { older: boolean };
+  readonly mode: {
+    older: boolean;
+    /** Its next answer fails. */
+    failNext: boolean;
+    /** Its answers never come back. */
+    hang: boolean;
+    /** Every answer fails. */
+    failing: boolean;
+  };
+  /** The tasks it cannot decide about: left out of its answers. */
+  readonly undecided: Set<string>;
   /** The tasks it names factories: its own, whatever another host keeps. */
   readonly factories: Set<string>;
   /** The tasks it names but will not say anything about (the cloud denied it). */
@@ -181,9 +191,15 @@ function fakeHost(hostId: string): FakeHost {
   const keeps = new Set<string>();
   const factories = new Set<string>();
   const denies = new Set<string>();
-  const mode = { older: false };
+  const mode = { older: false, failNext: false, hang: false, failing: false };
+  const undecided = new Set<string>();
   const request = vi.fn(
     (method: string, params: unknown): Promise<GetTaskContextsResponse> => {
+      if (mode.hang) return new Promise(() => undefined);
+      if (mode.failNext || mode.failing) {
+        mode.failNext = false;
+        return Promise.reject(new Error("the host could not answer"));
+      }
       if (method !== "epic.getTaskContexts") {
         return Promise.reject(new Error(`unexpected method: ${method}`));
       }
@@ -191,7 +207,7 @@ function fakeHost(hostId: string): FakeHost {
       // Every id found: a host that answers for a task of the same id it
       // does not keep must still not move it.
       const tasks: GetTaskContextsResponse["tasks"] = {};
-      for (const id of ids) {
+      for (const id of ids.filter((id) => !undecided.has(id))) {
         tasks[id] = denies.has(id)
           ? { status: "unknown", reason: "denied" }
           : { status: "found", task: listTaskLight(id, undefined) };
@@ -216,6 +232,7 @@ function fakeHost(hostId: string): FakeHost {
   return {
     keeps,
     mode,
+    undecided,
     factories,
     denies,
     request,
@@ -677,6 +694,95 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     expect(groupKeys()).not.toContain(`task:${localEnvironmentId(HOST_A)}`);
   });
 
+  it("asks again once the open tasks change after a failed first answer", async () => {
+    const hostA = connect(HOST_A, "Ada's Mac");
+    hostA.keeps.add("epic-a1");
+    hostA.keeps.add("epic-a2");
+    hostA.mode.failNext = true;
+    const rerender = renderList([{ epicId: "epic-a1", hostId: HOST_A }]);
+    await waitFor(() => {
+      expect(askedOf(HOST_A)).toEqual([["epic-a1"]]);
+    });
+    await laterOn();
+    expect(groupKeys()).not.toContain(`task:${localEnvironmentId(HOST_A)}`);
+
+    rerender([
+      { epicId: "epic-a1", hostId: HOST_A },
+      { epicId: "epic-a2", hostId: HOST_A },
+    ]);
+
+    await waitFor(() => {
+      expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1", "epic-a2"]]]);
+    });
+    expect(askedOf(HOST_A)).toContainEqual(["epic-a1", "epic-a2"]);
+  });
+
+  it("asks once for a task the host leaves undecided, and not again in a loop", async () => {
+    const hostA = connect(HOST_A, "Ada's Mac");
+    hostA.keeps.add("epic-a1");
+    hostA.undecided.add("epic-a2");
+    renderList([
+      { epicId: "epic-a1", hostId: HOST_A },
+      { epicId: "epic-a2", hostId: HOST_A },
+    ]);
+    await waitFor(() => {
+      expect(filedGroups()).toEqual([
+        ["Personal", ["epic-a2"]],
+        ["Ada's Mac", ["epic-a1"]],
+      ]);
+    });
+    const asked = askedOf(HOST_A).length;
+
+    await laterOn();
+    await laterOn();
+
+    expect(askedOf(HOST_A)).toHaveLength(asked);
+  });
+
+  it("does not ask a failing host again in a loop for the same tasks", async () => {
+    const hostA = connect(HOST_A, "Ada's Mac");
+    hostA.mode.failing = true;
+    renderList([{ epicId: "epic-a1", hostId: HOST_A }]);
+    await waitFor(() => {
+      expect(askedOf(HOST_A)).toHaveLength(1);
+    });
+
+    await laterOn();
+    await laterOn();
+
+    expect(askedOf(HOST_A)).toHaveLength(1);
+  });
+
+  it("asks again after a cancelled request: the answer shown is still the one for fewer tasks", async () => {
+    const hostA = connect(HOST_A, "Ada's Mac");
+    hostA.keeps.add("epic-a1");
+    hostA.keeps.add("epic-a2");
+    const both = [
+      { epicId: "epic-a1", hostId: HOST_A },
+      { epicId: "epic-a2", hostId: HOST_A },
+    ];
+    const rerender = await answeredByA("epic-a1");
+    hostA.mode.hang = true;
+    rerender(both);
+    await waitFor(() => {
+      expect(askedOf(HOST_A)).toContainEqual(["epic-a1", "epic-a2"]);
+    });
+    // That request is cancelled: the [a1] answer is back in place.
+    await queryClient.cancelQueries({
+      queryKey: taskListReadKey(HOST_A, USER_1),
+    });
+    cleanup();
+    hostA.mode.hang = false;
+    const asked = askedOf(HOST_A).length;
+
+    renderList(both);
+
+    await waitFor(() => {
+      expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1", "epic-a2"]]]);
+    });
+    expect(askedOf(HOST_A).length).toBeGreaterThan(asked);
+  });
+
   it("is under Personal while its host has been away since the start", async () => {
     hosts.set(HOST_A, fakeHost(HOST_A));
     hosts.get(HOST_A)?.keeps.add("epic-a1");
@@ -898,7 +1004,9 @@ describe("a task kept only on one computer, seen from the app on another", () =>
       .at(0);
     if (query === undefined) throw new Error("expected A's answer cached");
 
-    // Rewritten at the very same timestamp: A no longer keeps it.
+    // Rewritten at the very same timestamp: A no longer keeps it (and says
+    // so again when the list asks, as an answer patched in place is asked).
+    hosts.get(HOST_A)?.keeps.delete("epic-a1");
     queryClient.setQueryData(
       query.queryKey,
       {

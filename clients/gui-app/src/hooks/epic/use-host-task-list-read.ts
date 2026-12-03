@@ -17,8 +17,15 @@ import {
 
 const preflight = cloudVerdictPreflight("epic.getTaskContexts");
 
-/** The tasks each read last asked about, by its key: what an answer covers. */
-const askedByKey = new Map<string, string>();
+/**
+ * What each answer was asked about, held by the answer itself and written
+ * only as it comes back: a request cancelled or failed records nothing, and
+ * the answer shown stands for exactly the tasks it was asked about, an id
+ * the host left undecided included.
+ */
+const askedForAnswer = new WeakMap<GetTaskContextsResponse, string>();
+/** What each failed request asked about, by its error: it is not asked again in a loop. */
+const askedForFailure = new WeakMap<object, string>();
 
 /**
  * The task list's one read of host `hostId`'s open tasks `taskIds`, for
@@ -39,7 +46,6 @@ export function useHostTaskListRead(
     authorizesCloudCapability(state.status),
   );
   const queryKey = taskListReadKey(hostId, userId ?? "");
-  const keyHash = JSON.stringify(queryKey);
   const asking = JSON.stringify(taskIds);
   const enabled =
     cloudAuthorized &&
@@ -58,31 +64,46 @@ export function useHostTaskListRead(
       queryKey,
       queryFn: async ({ signal }) => {
         if (client === null) throw new Error("No client for the host.");
-        preflight();
-        askedByKey.set(keyHash, asking);
-        const answers = await Promise.all(
-          batches(taskIds).map((taskIds) =>
-            client.requestWithSignal(
-              "epic.getTaskContexts",
-              { taskIds: [...taskIds] },
-              signal,
+        try {
+          preflight();
+          const answers = await Promise.all(
+            batches(taskIds).map((taskIds) =>
+              client.requestWithSignal(
+                "epic.getTaskContexts",
+                { taskIds: [...taskIds] },
+                signal,
+              ),
             ),
-          ),
-        );
-        return mergedTaskContexts(answers);
+          );
+          const answer = mergedTaskContexts(answers);
+          askedForAnswer.set(answer, asking);
+          return answer;
+        } catch (error) {
+          if (typeof error === "object" && error !== null) {
+            askedForFailure.set(error, asking);
+          }
+          throw error;
+        }
       },
       enabled,
       staleTime: TASK_CONTEXT_TITLE_STALE_TIME_MS,
+      // Each answer stays its own object: what it was asked hangs on it, and
+      // sharing would hand back an older, equal one with an older ask.
+      structuralSharing: false,
     }),
   });
-  const { data, isFetching, refetch } = query;
-  // Asks again once the tasks differ from what the answer shown was asked
-  // about; the first answer is the query's own.
+  const { data, error, isFetching, refetch } = query;
+  // A new request whenever the open tasks differ from what the answer shown
+  // was asked about, or, with none shown, whenever there are open tasks;
+  // never again for the very tasks whose request just failed. An answer
+  // patched in place (a rename) has no ask recorded, so it is asked once.
+  const shownAsked = data === undefined ? undefined : askedForAnswer.get(data);
+  const failedAsked = error === null ? undefined : askedForFailure.get(error);
+  const needsAsk =
+    enabled && !isFetching && shownAsked !== asking && failedAsked !== asking;
   useEffect(() => {
-    if (!enabled || data === undefined || isFetching) return;
-    if (askedByKey.get(keyHash) === asking) return;
-    void refetch();
-  }, [asking, data, enabled, isFetching, keyHash, refetch]);
+    if (needsAsk) void refetch();
+  }, [needsAsk, refetch]);
   return data;
 }
 
