@@ -290,8 +290,8 @@ function hardenGuestPreferences(
     }
   }
   prefs.nodeIntegration = false;
-  // Session frame preloads run in every frame of a guest, not only its main
-  // frame. Node stays off, and the sandbox and context isolation stay on.
+  // Node stays off: with the sandbox, this runs only the session's preloads
+  // in a page's iframes, as in its main frame.
   prefs.nodeIntegrationInSubFrames = true;
   prefs.sandbox = true;
   prefs.contextIsolation = true;
