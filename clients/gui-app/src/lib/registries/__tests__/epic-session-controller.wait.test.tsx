@@ -16,6 +16,7 @@ import {
   openWaitRig,
   useWaitRigHooks,
   WAIT_RIG_BASE_TEXT,
+  WAIT_RIG_UNCHANGED_TEXT,
   type WaitRig,
   type WaitRigComputer,
 } from "@/lib/registries/test-support/epic-session-wait-rig";
@@ -81,6 +82,7 @@ describe("the wait before a pool returns to a computer", () => {
       openDocumentCount: documentCount,
       newOnPoolCount,
       deletedOnComputerCount: 0,
+      withUnchangedParagraph: false,
     });
   const open = (name: string, documentCount: number) =>
     openColumnWait(name, documentCount, 0);
@@ -487,6 +489,7 @@ describe("the wait before a pool returns to a computer", () => {
       openDocumentCount: 1,
       newOnPoolCount: 0,
       deletedOnComputerCount: 0,
+      withUnchangedParagraph: false,
     });
     const [a, b] = rig.documents;
     const word = keyWords();
@@ -683,6 +686,7 @@ describe("the wait before a pool returns to a computer", () => {
         openDocumentCount: 2,
         newOnPoolCount: 0,
         deletedOnComputerCount: 1,
+        withUnchangedParagraph: false,
       });
       expect(name.length).toBeGreaterThan(0);
       const [a, b] = rig.documents;
@@ -974,39 +978,92 @@ describe("the wait before a pool returns to a computer", () => {
     expect(rig.hasUnsyncedEdits()).toBe(false);
   });
 
-  it("another window of the same person, typing while it returns too, counts once beside the person's own", async () => {
-    const rig = await open("other-window", 1);
-    const { artifactId } = rig.documents[0];
-    const word = keyWords();
-    await sendFirstBatch(rig, word);
-    keyAll(rig, word);
-    const computer = await rig.beginReturn({
-      sessionIndex: 2,
-      explicit: false,
-    });
-    await rig.computerSeeds(computer, artifactId);
-    await rig.otherPersonTypesOnPool(artifactId, "line of the other window");
-    await rig.otherWindowTypesOnComputer(
-      computer,
-      artifactId,
-      "line the other window wrote after its move",
-    );
-    keyAll(rig, word);
-    await rig.poolAnswers(artifactId);
-    await rig.computerTakesPoolSave(computer, artifactId);
-    await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
-    await rig.computerServes(computer, artifactId);
-    const d = rig.doc(artifactId);
-    const onComputer = documentParagraphs(artifactId, d.computerDoc);
-    expect(rig.shown(artifactId), "the window").toEqual(onComputer);
-    expect([...onComputer].sort()).toEqual(
-      [
+  describe("another window of the same person, typing while it returns too", () => {
+    const otherLine = "line the other window wrote on the computer";
+
+    it("a paragraph nobody changes stands between us: the window moves, and every line and key is once", async () => {
+      const rig = await openWaitRig({
+        name: "other-window-apart",
+        documentCount: 1,
+        openDocumentCount: 1,
+        newOnPoolCount: 0,
+        deletedOnComputerCount: 0,
+        withUnchangedParagraph: true,
+      });
+      const { artifactId } = rig.documents[0];
+      const word = keyWords();
+      await sendFirstBatch(rig, word);
+      keyAll(rig, word);
+      const computer = await rig.beginReturn({
+        sessionIndex: 2,
+        explicit: false,
+      });
+      await rig.computerSeeds(computer, artifactId);
+      // The other window's line is on the computer, after the paragraph, and
+      // never reaches the pool.
+      await rig.otherWindowTypesOnComputer(computer, artifactId, otherLine);
+      keyAll(rig, word);
+      await rig.poolAnswers(artifactId);
+      await rig.computerTakesPoolSave(computer, artifactId);
+      await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
+      await rig.computerServes(computer, artifactId);
+      const d = rig.doc(artifactId);
+      const everything = [
         `${WAIT_RIG_BASE_TEXT}${d.typed}`,
-        "line of the other window",
-        "line the other window wrote after its move",
-      ].sort(),
-    );
-    expect(rig.hasUnsyncedEdits()).toBe(false);
+        WAIT_RIG_UNCHANGED_TEXT,
+        otherLine,
+      ];
+      expect(rig.shown(artifactId), "the window").toEqual(everything);
+      expect(
+        documentParagraphs(artifactId, d.computerDoc),
+        "the computer",
+      ).toEqual(everything);
+      expect(documentParagraphs(artifactId, d.poolDoc), "the pool").toEqual(
+        d.poolFirstBatch,
+      );
+      expect(rig.hasUnsyncedEdits()).toBe(false);
+    });
+
+    it("right next to my paragraph: the window stays on the pool, typeable and saving, until the pool has the other window's line, and then moves with everything once", async () => {
+      const rig = await open("other-window-next", 1);
+      const { artifactId } = rig.documents[0];
+      const word = keyWords();
+      await sendFirstBatch(rig, word);
+      keyAll(rig, word);
+      const computer = await rig.beginReturn({
+        sessionIndex: 2,
+        explicit: false,
+      });
+      await rig.computerSeeds(computer, artifactId);
+      await rig.otherWindowTypesOnComputer(computer, artifactId, otherLine);
+      keyAll(rig, word);
+      await rig.poolAnswers(artifactId);
+      await rig.computerTakesPoolSave(computer, artifactId);
+      expect(
+        rig.servingHostId(),
+        "the pool does not have the other window's line",
+      ).toBe(POOL_HOST_ID);
+      rig.type(artifactId, word());
+      await rig.poolSettles(artifactId);
+      expect(rig.hasUnsyncedEdits(), "saved by the pool").toBe(false);
+      expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+      expectNeverReadOnly(rig);
+
+      // The cloud brings the line to the pool.
+      await rig.cloudBringsComputerLinesToPool(artifactId);
+      await rig.poolSettles(artifactId);
+      await rig.computerTakesPoolSave(computer, artifactId);
+      await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
+      await rig.computerServes(computer, artifactId);
+      const d = rig.doc(artifactId);
+      const everything = [`${WAIT_RIG_BASE_TEXT}${d.typed}`, otherLine];
+      expect(rig.shown(artifactId), "the window").toEqual(everything);
+      expect(
+        documentParagraphs(artifactId, d.computerDoc),
+        "the computer",
+      ).toEqual(everything);
+      expect(rig.hasUnsyncedEdits()).toBe(false);
+    });
   });
 
   it("a connection to the pool that breaks with a batch unanswered, and the batch sent again on the new one, still ends with every key once", async () => {
