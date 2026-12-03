@@ -497,6 +497,8 @@ interface ControllerEntry {
   /** The client for `session?.hostId ?? targetHostId`, stamped onto the handle. */
   sessionHostClient: HostClient<HostRpcRegistry> | null;
   unsubscribePoolSession: (() => void) | null;
+  /** See `readOlderComputer`. */
+  olderComputer: string | null;
   tabSnapshots: Map<string, EpicSessionTabSnapshot>;
   /** The last snapshot handed out per tab, for by-value stability. */
   readonly lastTabSnapshots: Map<string, EpicSessionTabSnapshot>;
@@ -620,6 +622,18 @@ export interface EpicSessionController {
    * the window has one entry per epic.
    */
   readEpicHostId(epicId: string): string | null;
+  /**
+   * The connected computer this window would move the epic to, while its
+   * document stream is too old for a document on the revision chain and the
+   * window stays on the pool for that reason alone. `null` otherwise.
+   */
+  readOlderComputer(epicId: string): string | null;
+  /**
+   * Whether the person is still to be told that this computer is too old: once
+   * in this window's life, and again when its version has changed. Asking
+   * counts as telling.
+   */
+  claimOlderComputerNotice(hostId: string, version: string | null): boolean;
   installEnvironment(
     environment: EpicSessionControllerEnvironment | null,
   ): void;
@@ -654,6 +668,8 @@ function createEpicSessionController(): EpicSessionController {
    * to open in that state. What is fenced is acting after a sign-out.
    */
   let signedOutFence = false;
+  /** The version each too old computer had when the person was told of it. */
+  const toldOlderComputers = new Map<string, string | null>();
   /**
    * Re-entrancy: the registry notifies from inside its own transaction, and an
    * acquisition inside `reconcile` notifies too. A nested reconcile request is
@@ -815,6 +831,15 @@ function createEpicSessionController(): EpicSessionController {
     if (presentationEquals(entry.presentation, next)) return;
     entry.presentation = next;
     publishSnapshots(entry);
+  }
+
+  function noteOlderComputer(
+    entry: ControllerEntry,
+    hostId: string | null,
+  ): void {
+    if (entry.olderComputer === hostId) return;
+    entry.olderComputer = hostId;
+    emit();
   }
 
   // ── Environment, selection and identity ───────────────────────────────────
@@ -1078,6 +1103,7 @@ function createEpicSessionController(): EpicSessionController {
       metadataHold: null,
       sessionHostClient: null,
       unsubscribePoolSession: null,
+      olderComputer: null,
       tabSnapshots: new Map(),
       lastTabSnapshots: new Map(),
       suspendedInputKey: null,
@@ -2115,7 +2141,19 @@ function createEpicSessionController(): EpicSessionController {
             poolServes: () =>
               poolSessionServes(current) &&
               current.handle.store.getState().hostTransportStatus === "open",
-            computerTooOld: leavesChainBodyBehind,
+            computerTooOld: () => {
+              const tooOld = leavesChainBodyBehind();
+              // A computer that is away keeps the version it agreed on last,
+              // and can come back on a newer one.
+              noteOlderComputer(
+                entry,
+                tooOld &&
+                  nextHandle.store.getState().hostTransportStatus === "open"
+                  ? targetHostId
+                  : null,
+              );
+              return tooOld;
+            },
             onChange: () => {
               commitReplacement();
             },
@@ -2699,6 +2737,7 @@ function createEpicSessionController(): EpicSessionController {
       unsubscribe();
       unsubscribeRegistry();
       disposePending();
+      noteOlderComputer(entry, null);
     };
     commitReplacement();
   }
@@ -2891,6 +2930,18 @@ function createEpicSessionController(): EpicSessionController {
       if (entry === undefined) return null;
       return registry.peek(epicId)?.hostId ?? readTargetHostId(entry);
     },
+    readOlderComputer: (epicId) => entries.get(epicId)?.olderComputer ?? null,
+    claimOlderComputerNotice: (hostId, version) => {
+      const told = toldOlderComputers.get(hostId);
+      // A version that is read late, or not any more, is no new version.
+      if (told !== undefined && (told === null || version === null)) {
+        if (told === null) toldOlderComputers.set(hostId, version);
+        return false;
+      }
+      if (told === version) return false;
+      toldOlderComputers.set(hostId, version);
+      return true;
+    },
     installEnvironment: (next) => {
       environment = next;
       // Idempotent (one function, a Set underneath), and repeated here so the
@@ -2934,6 +2985,7 @@ function createEpicSessionController(): EpicSessionController {
       reconcileAllPending = false;
       authEpoch += 1;
       signedOutFence = false;
+      toldOlderComputers.clear();
       emit();
     },
   };

@@ -17,6 +17,7 @@ import { EpicUsageEntryPoint } from "@/components/epic-canvas/panels/epic-usage-
 import { EpicSweepAction } from "@/components/epic-canvas/panels/epic-sweep-action";
 import { EpicStatusRow } from "@/components/epic-canvas/panels/epic-status-row";
 import { EpicConnectionToasts } from "@/components/epic-canvas/panels/epic-connection-toasts";
+import { OlderComputerToast } from "@/components/epic-canvas/panels/older-computer-toast";
 import { CanvasSkeleton } from "@/components/epic-canvas/skeletons/canvas-skeleton";
 import {
   useEpicSnapshotFetchError,
@@ -166,6 +167,7 @@ function EpicShellSessionBody(
   return (
     <SnapshotLoadingProvider value={snapshotContextValue}>
       {props.active ? <EpicConnectionToasts epicId={props.epicId} /> : null}
+      {props.active ? <OlderComputerToast epicId={props.epicId} /> : null}
       {/* This epic's resource chips lease its stream themselves, so the pane
           opens one only to feed an old host's global fallback while a global
           monitor is up. */}
