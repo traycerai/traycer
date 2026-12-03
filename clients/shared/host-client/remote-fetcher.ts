@@ -48,7 +48,7 @@ const HOST_LIST_FETCH_TIMEOUT_MS = 10_000;
  */
 export type HostListFetchResult =
   | { readonly kind: "ok"; readonly response: HostListResponse }
-  | { readonly kind: "unauthorized" }
+  | { readonly kind: "unauthorized"; readonly status?: 401 | 403 }
   | { readonly kind: "network-error" };
 
 /**
@@ -118,7 +118,7 @@ async function fetchRegisteredHostsWithSignal(
   }
 
   if (response.status === 401 || response.status === 403) {
-    return { kind: "unauthorized" };
+    return { kind: "unauthorized", status: response.status };
   }
   if (response.status < 200 || response.status >= 300) {
     return { kind: "network-error" };

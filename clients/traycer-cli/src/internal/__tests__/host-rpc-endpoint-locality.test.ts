@@ -112,16 +112,20 @@ vi.mock("@traycer-clients/shared/host-transport/remote/grant-client", () => ({
   },
 }));
 
-vi.mock("../../../../shared/host-transport/whatwg-ws-factory", () => ({
-  createWhatwgWebSocketFactory: () => ({
+vi.mock("../../../../shared/host-transport/whatwg-ws-factory", () => {
+  const factory = () => ({
     create: (url: string) => {
       harness.dialedUrls.push(url);
       const socket = new harness.RecordingSocket();
       harness.sockets.push(socket);
       return socket;
     },
-  }),
-}));
+  });
+  return {
+    createWhatwgWebSocketFactory: factory,
+    createWhatwgWebSocketFactoryWith: () => factory(),
+  };
+});
 
 const params = {
   epicId: "epic-1",

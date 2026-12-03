@@ -17,14 +17,15 @@ import {
 import { cliCredentialsPath } from "../store/paths";
 import type { HostAuth } from "./host-auth";
 
-/** On the stored sign-in the command started with, so the move runs here as in the app. */
+/** Cloud access bound to the command's chosen sign-in policy. */
 export interface CliEnvironmentCloud {
   readonly cloud: EnvironmentCloud;
   /** It refused the one refresh, or the one resend after an accepted one; an unreachable refresh judges nothing. */
   readonly signInRejected: () => boolean;
+  readonly refreshSignIn: () => Promise<OwnRefresh>;
 }
 
-/** `not-own`: no longer the sign-in this command holds (a sign-out, another sign-in, another process's refresh). */
+/** `not-own`: the sign-in no longer matches this operation's identity boundary. */
 type OwnRefresh = "refreshed" | "not-own" | "rejected" | "unreachable";
 
 /** Null when none or unreadable now: a sign-in that cannot be shown to be the same one is not. */
@@ -48,25 +49,26 @@ function storedSignIn(): {
  * Never follows a redirect. On a 401 it refreshes once under the credentials lock
  * and resends once: a 401 answers nothing authn took, so the resend repeats no write.
  */
-export function createCliEnvironmentCloud(auth: HostAuth): CliEnvironmentCloud {
+export function createCliEnvironmentCloud(
+  auth: HostAuth,
+  followAccount: boolean,
+): CliEnvironmentCloud {
   const lease = new MutableBearerLease(auth.token, auth.userId);
   let refreshSpent = false;
   let rejected = false;
 
-  // The same sign-in, not only the same person. The file names no session, so another
-  // process's refresh reads as a change: the command stops rather than act on it.
+  // Account-bound task creation follows a token another process saved for the
+  // same account. Operations requiring the original sign-in keep the exact token.
   const onOriginSignIn = (): boolean => {
     const stored = storedSignIn();
-    return (
-      stored !== null &&
-      stored.userId === auth.userId &&
-      stored.token === readLeaseBearer(lease)
-    );
+    if (stored === null || stored.userId !== auth.userId) return false;
+    if (followAccount && stored.token !== readLeaseBearer(lease))
+      lease.rotate(stored.token);
+    return stored.token === readLeaseBearer(lease);
   };
 
-  // The store's own rotate, not the shared revalidator: the revalidator adopts
-  // a `superseded` pair as a refresh, which here is another sign-in. Only a
-  // pair this command committed under the lock continues its sign-in.
+  // Strict operations keep their original sign-in; account-bound task work can
+  // adopt a same-account pair installed by a concurrent refresh.
   const refresh = async (signal: AbortSignal): Promise<OwnRefresh> => {
     const held = readLeaseBearer(lease);
     if (held === null) return "not-own";
@@ -87,10 +89,10 @@ export function createCliEnvironmentCloud(auth: HostAuth): CliEnvironmentCloud {
           if (result.credentials === null) return "not-own";
           lease.rotate(result.credentials.token);
           return "refreshed";
-        // A pair still landing (`commit-failed`) is not on disk, and one that
-        // landed on a retry reads as `superseded`: neither is shown to be this
-        // command's sign-in, so neither is used.
+        // A concurrent same-account rotation can be adopted when the caller
+        // chose account-bound operation. An unfinished commit cannot.
         case "superseded":
+          return followAccount && onOriginSignIn() ? "refreshed" : "not-own";
         case "commit-failed":
         case "user-mismatch":
         case "deleted":
@@ -110,6 +112,13 @@ export function createCliEnvironmentCloud(auth: HostAuth): CliEnvironmentCloud {
     } finally {
       store.dispose();
     }
+  };
+
+  const refreshSignIn = async (): Promise<OwnRefresh> => {
+    if (!onOriginSignIn()) return "not-own";
+    const outcome = await refresh(new AbortController().signal);
+    if (outcome === "rejected") rejected = true;
+    return outcome;
   };
 
   const transport: EnvironmentTransport = async (request) => {
@@ -138,5 +147,6 @@ export function createCliEnvironmentCloud(auth: HostAuth): CliEnvironmentCloud {
       onOriginSignIn,
     },
     signInRejected: () => rejected,
+    refreshSignIn,
   };
 }

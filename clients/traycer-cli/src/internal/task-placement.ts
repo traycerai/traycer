@@ -28,7 +28,7 @@ import {
 } from "@traycer-clients/shared/host-transport/remote/index";
 import { opensReleasedWay } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { confirmRowWithin } from "@traycer-clients/shared/host-transport/row-confirmation";
-import { createWhatwgStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/whatwg-stream-ws-factory";
+import { createCliStreamWebSocketFactory } from "./cli-websocket";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
 import { config } from "../config";
 import { CliError, cliError, CLI_ERROR_CODES } from "../runner/errors";
@@ -52,15 +52,19 @@ export interface TaskCloud {
   readonly user: AuthenticatedUser;
   readonly environment: EnvironmentCloud;
   bearer(): string;
+  refreshSignIn(): Promise<
+    "refreshed" | "not-own" | "rejected" | "unreachable"
+  >;
 }
 
 export async function readTaskCloud(auth: HostAuth): Promise<TaskCloud> {
   const signed = await storedSignInAsAuthnTakesIt(auth, signInChanged);
-  const { cloud } = createCliEnvironmentCloud(signed.auth);
+  const { cloud, refreshSignIn } = createCliEnvironmentCloud(signed.auth, true);
   return {
     authnBaseUrl: signed.auth.authnBaseUrl,
     user: signed.user,
     environment: cloud,
+    refreshSignIn,
     bearer: () => {
       if (!cloud.onOriginSignIn()) throw signInChanged();
       const token = cloud.bearer.getBearerToken();
@@ -82,11 +86,31 @@ function signInChanged() {
 export async function readTaskHosts(
   cloud: TaskCloud,
 ): Promise<readonly HostListItem[]> {
-  const answer = await fetchRegisteredHostsViaHttp(
+  const sentBearer = cloud.bearer();
+  let answer = await fetchRegisteredHostsViaHttp(
     cloud.authnBaseUrl,
-    cloud.bearer(),
+    sentBearer,
   );
-  cloud.bearer();
+  const currentBearer = cloud.bearer();
+  if (answer.kind === "unauthorized" && answer.status === 401) {
+    const refresh =
+      currentBearer === sentBearer ? await cloud.refreshSignIn() : "refreshed";
+    if (refresh === "unreachable") {
+      throw cliError({
+        code: CLI_ERROR_CODES.AUTH_NETWORK,
+        message: "traycer: couldn't read your computers. Try again.",
+        details: null,
+        exitCode: 1,
+      });
+    }
+    if (refresh === "refreshed") {
+      answer = await fetchRegisteredHostsViaHttp(
+        cloud.authnBaseUrl,
+        cloud.bearer(),
+      );
+      cloud.bearer();
+    }
+  }
   if (answer.kind === "unauthorized") throw signInChanged();
   if (answer.kind === "network-error") {
     throw cliError({
@@ -267,7 +291,7 @@ export async function openTaskPlacement(
     clock: null,
     rpcRegistry: hostRpcRegistry,
     streamRegistry: hostStreamRpcRegistry,
-    webSocketFactory: createWhatwgStreamWebSocketFactory(),
+    webSocketFactory: createCliStreamWebSocketFactory(),
     requestId: randomUUID,
     evidence: NO_TRANSPORT_EVIDENCE,
     clientIdentity: CLI_CLIENT_IDENTITY,

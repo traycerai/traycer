@@ -37,7 +37,7 @@ import { readLeaseBearer } from "../../../shared/auth/bearer-source";
 import { hostSignInKey } from "../../../shared/auth/host-token-source";
 import type { WsStreamClient } from "../../../shared/host-transport/ws-stream-client";
 import { WorktreeDeleteBatchStreamClient } from "../../../shared/host-transport/worktree-delete-batch-stream-client";
-import { createWhatwgStreamWebSocketFactory } from "../../../shared/host-transport/whatwg-stream-ws-factory";
+import { createCliStreamWebSocketFactory } from "../internal/cli-websocket";
 import { DEFAULT_DIAL_TIMEOUT_MS } from "../../../shared/host-transport/transport-config";
 import type {
   StreamCloseReason,
@@ -237,7 +237,7 @@ function deleteOnStoredSignIn(
       // The CLI has no selection authority to feed: it holds no lease
       // state and never fails a window over.
       evidence: NO_TRANSPORT_EVIDENCE,
-      webSocketFactory: createWhatwgStreamWebSocketFactory(),
+      webSocketFactory: createCliStreamWebSocketFactory(),
       dialTimeoutMs: DEFAULT_DIAL_TIMEOUT_MS,
       openAckTimeoutMs: OPEN_ACK_TIMEOUT_MS,
       pingIntervalMs: PING_INTERVAL_MS,

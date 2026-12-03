@@ -60,6 +60,18 @@ export function acmeTeamSubscription(): TraycerTeamSubscription {
 }
 
 export function taskCloud(email: string | null): TaskCloud {
+  return taskCloudWithRefresh(
+    email,
+    async () => "not-own",
+    () => "tok",
+  );
+}
+
+export function taskCloudWithRefresh(
+  email: string | null,
+  refreshSignIn: TaskCloud["refreshSignIn"],
+  bearer: TaskCloud["bearer"],
+): TaskCloud {
   const user = createAuthenticatedUserFixture({});
   return {
     authnBaseUrl: "https://authn.test",
@@ -69,7 +81,8 @@ export function taskCloud(email: string | null): TaskCloud {
       teamSubscriptions: [acmeTeamSubscription()],
     },
     environment: unusedEnvironmentCloud(),
-    bearer: () => "tok",
+    bearer,
+    refreshSignIn,
   };
 }
 

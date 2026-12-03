@@ -84,7 +84,7 @@ import {
   HOST_POST_OPEN_ATTESTATION_WINDOW_MS,
   WsRpcClient,
 } from "../../../shared/host-transport/ws-rpc-client";
-import { createWhatwgWebSocketFactory } from "../../../shared/host-transport/whatwg-ws-factory";
+import { createCliWebSocketFactory } from "./cli-websocket";
 import type { IWebSocketFactory } from "../../../shared/host-transport/ws-factory";
 import {
   isProfileLifecycleRejection,
@@ -827,7 +827,7 @@ interface LocalHostDoor {
  * sends to the door before sending it, and sends it as it would have.
  */
 function recordingSocketFactory(localDoor: LocalHostDoor): IWebSocketFactory {
-  const inner = createWhatwgWebSocketFactory();
+  const inner = createCliWebSocketFactory();
   return {
     create: (url, priority) => {
       const socket = inner.create(url, priority);
@@ -957,7 +957,7 @@ function createLocalRpcClient(
     requestId: () => randomUUID(),
     webSocketFactory:
       localDoor === null
-        ? createWhatwgWebSocketFactory()
+        ? createCliWebSocketFactory()
         : recordingSocketFactory(localDoor),
     dialTimeoutMs: DEFAULT_DIAL_TIMEOUT_MS,
     frameTimeoutMs: FRAME_TIMEOUT_MS,
