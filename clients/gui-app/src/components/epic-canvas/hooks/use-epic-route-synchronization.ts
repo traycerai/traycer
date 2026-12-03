@@ -39,7 +39,14 @@ import {
   useCloudChatList,
 } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
-import { armRowNamesHeldChat } from "@/lib/chats/compose-task-chat-list";
+import {
+  armRowNamesHeldChat,
+  uniteTaskChats,
+} from "@/lib/chats/compose-task-chat-list";
+import {
+  filterDeletedCloudChats,
+  useCloudChatDeletions,
+} from "@/lib/chats/cloud-chat-deletions";
 import {
   cloudRowKeepsChatTileLive,
   landingCloudChat,
@@ -164,15 +171,19 @@ export function useEpicRouteSynchronization(
   const sessionHostId = useEpicSessionHostId();
   const poolServesTask = sessionHostId === POOL_HOST_ID;
   const poolChats = intent.poolChats;
-  // The pool projects published chats through epic.listChatRecords and
-  // does not serve epic.listCloudChats. That projection settles the landing.
-  const cloudLandingChat = useMemo(
-    () =>
-      landingCloudChat(
-        (poolServesTask ? poolChats : cloudChats.data?.chats) ?? [],
+  const chatDeletions = useCloudChatDeletions();
+  const cloudLandingChat = useMemo(() => {
+    const cloudRows = cloudChats.data?.chats ?? [];
+    if (!poolServesTask) return landingCloudChat(cloudRows);
+    // The pool's listChatRecords supplies the viewer's rows. Team chats can
+    // still arrive only through the environment arm of the cloud query.
+    return landingCloudChat(
+      uniteTaskChats(
+        filterDeletedCloudChats(poolChats ?? [], chatDeletions),
+        cloudRows,
       ),
-    [poolServesTask, poolChats, cloudChats.data],
-  );
+    );
+  }, [poolServesTask, poolChats, cloudChats.data, chatDeletions]);
   const hasLandingCandidate = records.length > 0 || cloudLandingChat !== null;
   const landingChatsAnswered = areLandingChatsAnswered({
     chatRecordListAuthoritative,
@@ -1069,7 +1080,10 @@ function landingTileRef(
         ownerUserId: poolChatOwnerUserId,
         ownerIsUnreachable:
           record.hostId === POOL_HOST_ID ||
-          !cloudChatOpensLive(readHostDirectoryEntry(record.hostId), false),
+          !cloudChatOpensLive(
+            readHostDirectoryEntry(record.hostId),
+            session.servingWitnessPresent,
+          ),
         ownerRefusesStore: false,
         name: record.name,
         sessionHostId: POOL_HOST_ID,
@@ -1087,7 +1101,7 @@ function landingTileRef(
       chat.ownerHostId !== POOL_HOST_ID &&
       cloudChatOpensLive(
         readHostDirectoryEntry(chat.ownerHostId),
-        session.sessionHostId !== POOL_HOST_ID && session.servingWitnessPresent,
+        session.servingWitnessPresent,
       ),
     sessionHostId: session.sessionHostId ?? UNKNOWN_HOST_PLACEHOLDER,
   });
