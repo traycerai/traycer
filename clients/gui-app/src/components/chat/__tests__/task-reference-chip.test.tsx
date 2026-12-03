@@ -17,7 +17,11 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   GetTaskContextsResponse,
@@ -1007,8 +1011,9 @@ describe("a task id prefix in a message", () => {
     expect(twenty.scans()).toBe(scansForOne);
     expect(screen.queryByRole("button")).toBeNull();
 
-    act(() => {
+    await act(async () => {
       holdTasksInList([listTaskLight(OTHER_UNRELATED_TASK_ID, "Unrelated")]);
+      await new Promise<void>((resolve) => notifyManager.schedule(resolve));
     });
 
     expect(twenty.scans()).toBe(scansForOne * 2);
