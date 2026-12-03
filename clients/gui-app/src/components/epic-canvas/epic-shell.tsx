@@ -5,7 +5,7 @@
  * canvas for its pane, so sidebar collapse/resize can never remount canvas
  * content.
  */
-import { use, useMemo, type ReactNode } from "react";
+import { use, useEffect, useMemo, useState, type ReactNode } from "react";
 import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
 import { ChatStreamPrewarm } from "@/components/epic-canvas/chat-stream-prewarm";
 import { WorkspaceFileIconSpriteSheet } from "@/components/epic-canvas/workspace-file/workspace-file-icons";
@@ -40,6 +40,11 @@ import {
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { useOpenHostUpdate } from "@/components/epic-canvas/renderers/use-chat-tile-host-update";
+import {
+  createEditorFocusScope,
+  type EditorFocusScope,
+} from "./renderers/editor-focus-handover";
+import { EditorFocusScopeContext } from "./renderers/editor-focus-scope-context";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import { useIsDoorCoverDrawn } from "@/stores/host/drawn-door-cover-store";
@@ -72,6 +77,9 @@ export function EpicShell(props: EpicShellProps) {
   const sessionReady = useMaybeOpenEpicHandle() !== null;
   const presentation = use(EpicSessionPresentationContext);
   const failure = presentation?.kind === "failed" ? presentation : null;
+  // A restart can take the entire canvas out through the session gate.
+  const [editorFocusScope] = useState(createEditorFocusScope);
+  useEffect(() => editorFocusScope.clear, [editorFocusScope]);
 
   return (
     <div
@@ -121,6 +129,7 @@ export function EpicShell(props: EpicShellProps) {
          */}
         <>
           <EpicShellSessionBody
+            editorFocusScope={editorFocusScope}
             epicId={epicId}
             tabId={tabId}
             active={active}
@@ -151,7 +160,10 @@ export function EpicShell(props: EpicShellProps) {
 }
 
 function EpicShellSessionBody(
-  props: EpicShellProps & { readonly readOnly: boolean },
+  props: EpicShellProps & {
+    readonly readOnly: boolean;
+    readonly editorFocusScope: EditorFocusScope;
+  },
 ) {
   const snapshotLoaded = useEpicSnapshotLoaded();
   const snapshotFetchError = useEpicSnapshotFetchError();
@@ -201,7 +213,9 @@ function EpicShellSessionBody(
             data-epic-repoint-read-only={props.readOnly ? "true" : "false"}
             inert={props.readOnly}
           >
-            <TileCanvas epicId={props.epicId} tabId={props.tabId} />
+            <EditorFocusScopeContext.Provider value={props.editorFocusScope}>
+              <TileCanvas epicId={props.epicId} tabId={props.tabId} />
+            </EditorFocusScopeContext.Provider>
           </div>
         }
       />

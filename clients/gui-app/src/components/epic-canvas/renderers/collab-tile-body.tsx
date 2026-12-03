@@ -94,6 +94,7 @@ import { EditorContent } from "@tiptap/react";
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -109,6 +110,12 @@ import {
   resolveArtifactEditorBackgroundFocusPosition,
   shouldHandleArtifactEditorBackgroundFocus,
 } from "./artifact-editor-background-focus";
+import { EditorFocusBoundary } from "./editor-focus-boundary";
+import type { EditorFocusHandover } from "./editor-focus-handover";
+import {
+  useEditorFocusAvailable,
+  useEditorFocusHandover,
+} from "./editor-focus-scope-context";
 import { createArtifactEditorFindAdapter } from "../tile-find/artifact-editor-find-adapter";
 import { seedArtifactTitleHeading } from "./artifact-editor-seed";
 import { useArtifactDocTitleFollow } from "./use-artifact-doc-title-follow";
@@ -143,6 +150,7 @@ interface CollabTileBodyProps {
 
 interface CollabTileBodyEditorProps extends CollabTileBodyProps {
   readonly heldSource: OpenEpicStoreHandle | undefined;
+  readonly focusHandover: EditorFocusHandover;
   readonly fragment: Y.XmlFragment;
   readonly doc: Y.Doc;
   readonly awareness: Awareness;
@@ -209,6 +217,12 @@ export function CollabTileBody(props: CollabTileBodyProps) {
     }
   }, [bodyAvailability, bodySubscribeAnswered, epicId, node.id, tileId]);
   const fragmentDoc = fragment?.doc ?? null;
+  const focusHandover = useEditorFocusHandover(
+    epicId,
+    props.viewTabId,
+    node.instanceId,
+    node.id,
+  );
 
   /**
    * Latched, because the question this tile has is "has this body EVER been
@@ -314,6 +328,7 @@ export function CollabTileBody(props: CollabTileBodyProps) {
     <CollabTileBodyEditor
       {...props}
       heldSource={heldSource}
+      focusHandover={focusHandover}
       fragment={fragment}
       doc={fragmentDoc}
       awareness={artifactRoomAwareness}
@@ -625,6 +640,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     isActive,
     testId,
     heldSource,
+    focusHandover,
     fragment,
     doc,
     awareness,
@@ -776,6 +792,8 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     placeholderText: bodyPlaceholderText(node.type, hasChildren),
     titlePlaceholderText: ARTIFACT_TITLE_PLACEHOLDER,
   });
+  const focusAvailable = useEditorFocusAvailable(editable);
+  const canRestoreFocus = useEffectEvent(() => focusAvailable);
   useLayoutEffect(() => {
     if (editor === null) return undefined;
     return observeArtifactBodyEditorMount(node.id, activeHandle, heldSource);
@@ -783,9 +801,11 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   useLayoutEffect(() => {
     if (!editable || editor === null) return undefined;
     return bodyHandle.registerBodyWriter?.(node.id, (suspended) => {
+      if (suspended && canRestoreFocus()) focusHandover.capture(editor);
       editor.setEditable(!suspended, false);
+      if (!suspended && canRestoreFocus()) focusHandover.restore(editor);
     });
-  }, [bodyHandle, doc, editable, editor, node.id]);
+  }, [bodyHandle, doc, editable, editor, focusHandover, node.id]);
   const { ownedDraftRange, canShowDraft } = useOwnedDraftForBody({
     epicId,
     tileId,
@@ -1069,7 +1089,14 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
                   artifactId={node.id}
                   fragment={fragment}
                 >
-                  <EditorContent editor={editor} />
+                  <EditorFocusBoundary
+                    editor={editor}
+                    handover={focusHandover}
+                    available={focusAvailable}
+                    isWriteSealed={isWriteSealed}
+                  >
+                    <EditorContent editor={editor} />
+                  </EditorFocusBoundary>
                 </ArtifactImageRetryProvider>
               </ArtifactAttachmentScopeContext.Provider>
             </div>
