@@ -679,6 +679,57 @@ describe("EpicAccessCoordinator", () => {
     },
   );
 
+  it.each([
+    {
+      profile: "the account's email",
+      userName: "dana.h@example.test",
+      sequence: 611,
+    },
+    {
+      profile: "an address that is not the account's email",
+      userName: "dana.old@example.test",
+      sequence: 612,
+    },
+  ])(
+    "closes a task another window of the same account deleted without naming a deleter, or showing the email, when the profile's name is $profile",
+    async ({ userName, sequence }) => {
+      useAuthStore.getState().setSignedIn(
+        {
+          userId: "user-1",
+          userName,
+          email: "dana.h@example.test",
+          avatarUrl: null,
+        },
+        { userId: "user-1", username: "dana-h" },
+        [],
+      );
+      registerSession("epic-1");
+      seedTabs(
+        [{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }],
+        "tab-1",
+      );
+      const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+      );
+
+      dispatchDeletedEpicStorageEvent(
+        "user-1",
+        ["epic-1"],
+        { "epic-1": "Broadcast Title" },
+        sequence,
+      );
+
+      await waitFor(() =>
+        expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
+      );
+      expect(toastInfo).toHaveBeenCalledExactlyOnceWith(
+        'Epic "Broadcast Title" was deleted',
+        { id: "epic-access:epic-1", cancel: null },
+      );
+    },
+  );
+
   it("scopes a broadcast's host-scoped deletion to the host that deleted it: caches, settings, announcement, teardown and navigation", async () => {
     // A local-homed Task deleted on one host must stay open, announced as
     // nothing and with its settings, where this window holds it on another.

@@ -520,24 +520,26 @@ export function EpicAccessCoordinator() {
   return null;
 }
 
+const EMAIL_SHAPED = /^\S+@\S+$/;
+
 /**
  * Who deleted the epics of a notification this app's own windows sent: the
  * account signed in here, which is the only one whose notifications are
  * applied. Named as a computer names the deleter of its own delete, by the
- * account's profile name, so this window reads the same words whichever of
- * the two closes it first.
+ * profile's name (the account's name, else its provider handle), so this
+ * window reads the same words whichever of the two closes it first. Never by
+ * an email, which a profile without a name can fall back to.
  */
 function deleterOfOwnNotification(
   notification: DeletedEpicNotification,
 ): EpicDeletedAttribution {
   const profile = useAuthStore.getState().profile;
-  const name =
-    profile !== null && profile.userId === notification.userId
-      ? profile.userName.trim()
-      : "";
+  const own = profile?.userId === notification.userId ? profile : null;
+  const name = own?.userName.trim() ?? "";
   return {
     deletedByTraycerUserId: notification.userId,
-    deletedByDisplayName: name.length > 0 ? name : null,
+    deletedByDisplayName:
+      name.length === 0 || EMAIL_SHAPED.test(name) ? null : name,
   };
 }
 
