@@ -174,13 +174,13 @@ export function useEpicRouteSynchronization(
     [poolServesTask, poolChats, cloudChats.data],
   );
   const hasLandingCandidate = records.length > 0 || cloudLandingChat !== null;
-  const landingChatsAnswered = areLandingChatsAnswered(
+  const landingChatsAnswered = areLandingChatsAnswered({
     chatRecordListAuthoritative,
     records,
     cloudChats,
     poolServesTask,
     poolChats,
-  );
+  });
   const servingWitnessPresent = use(ChatServingWitnessContext) !== null;
   // A chat a member creates on a team host is environment-owned, so its row
   // reaches this client only as the arm's published cloud row - never as a
@@ -1011,17 +1011,24 @@ function awaitedFocusArtifactId(args: {
  * all. The cloud list is waited for only when the records hold no chat: the
  * viewer's own chat wins whatever that list says.
  */
-function areLandingChatsAnswered(
-  chatRecordListAuthoritative: boolean,
-  records: ReadonlyArray<{ readonly type: string }>,
-  cloudChats: {
+function areLandingChatsAnswered(args: {
+  readonly chatRecordListAuthoritative: boolean;
+  readonly records: ReadonlyArray<{ readonly type: string }>;
+  readonly cloudChats: {
     readonly isEnabled: boolean;
     readonly isSuccess: boolean;
     readonly isError: boolean;
-  },
-  poolServesTask: boolean,
-  poolChats: EpicRouteFocusIntent["poolChats"],
-): boolean {
+  };
+  readonly poolServesTask: boolean;
+  readonly poolChats: EpicRouteFocusIntent["poolChats"];
+}): boolean {
+  const {
+    chatRecordListAuthoritative,
+    records,
+    cloudChats,
+    poolServesTask,
+    poolChats,
+  } = args;
   if (!chatRecordListAuthoritative) return false;
   if (poolServesTask) return poolChats !== null && poolChats !== undefined;
   if (records.some((record) => record.type === "chat")) return true;
