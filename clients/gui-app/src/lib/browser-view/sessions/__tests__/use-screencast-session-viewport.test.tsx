@@ -646,7 +646,7 @@ describe("useScreencastSession input the browser abandons", () => {
       new InputEvent("input", {
         bubbles: true,
         inputType: "insertText",
-        data: "a",
+        data: "A",
       }),
     );
   }
@@ -688,7 +688,7 @@ describe("useScreencastSession input the browser abandons", () => {
       "its release, with no code and its case changed since",
       "",
       (input: HTMLElement) => {
-        fireEvent.keyUp(input, { code: "", key: "A" });
+        fireEvent.keyUp(input, { code: "", key: "a" });
       },
       [null],
     ],
@@ -712,7 +712,7 @@ describe("useScreencastSession input the browser abandons", () => {
           hasBinaryPayload: false,
           mode: "video",
         });
-        fireEvent.keyDown(input, { code, key: "a" });
+        fireEvent.keyDown(input, { code, key: "A", shiftKey: true });
         harness.emitServerFrame({
           kind: "captureMode",
           hasBinaryPayload: false,

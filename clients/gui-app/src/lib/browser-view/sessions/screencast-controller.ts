@@ -2038,20 +2038,17 @@ export function createScreencastController(options: {
     sendInput(down.frame);
   };
 
-  /**
-   * Which key an event is of: one the page was told is down, or `unsent`, a
-   * key it was not.
-   */
   const heldKeyIdentity = (
     code: string,
     event: KeyReleaseEvent,
-    unsent: PendingKey | null,
+    includePending: boolean,
   ): string => {
     const exact = keyReleaseIdentity(code, event.key);
+    const pending = includePending ? pendingKey : null;
     if (
       code !== "" ||
       forwardedKeyDowns.has(exact) ||
-      unsent?.identity === exact
+      pending?.identity === exact
     ) {
       return exact;
     }
@@ -2059,9 +2056,9 @@ export function createScreencastController(options: {
     // A unique case match is stronger than a change to an unrelated glyph.
     // For other glyphs, only a key whose Shift state changed can match.
     const candidates = Array.from(forwardedKeyDowns).filter(
-      ([identity]) => identity !== unsent?.identity,
+      ([identity]) => identity !== pending?.identity,
     );
-    if (unsent !== null) candidates.push([unsent.identity, unsent.down]);
+    if (pending !== null) candidates.push([pending.identity, pending.down]);
     const printable = candidates.filter(
       ([, down]) => down.frame.code === "" && down.key.length === 1,
     );
@@ -2091,7 +2088,7 @@ export function createScreencastController(options: {
   ): Pick<PendingKey, "identity" | "down"> => {
     const code = screencastKeyCode(event);
     const identity = event.repeat
-      ? heldKeyIdentity(code, event, null)
+      ? heldKeyIdentity(code, event, false)
       : keyReleaseIdentity(code, event.key);
     const held = forwardedKeyDowns.get(identity);
     const hostIsMac =
@@ -2186,7 +2183,7 @@ export function createScreencastController(options: {
     const identity =
       source === "outside"
         ? keyReleaseIdentity(code, event.key)
-        : heldKeyIdentity(code, event, source === "ime" ? pendingKey : null);
+        : heldKeyIdentity(code, event, source === "ime");
     if (source === "ime" && pendingKey?.identity === identity)
       flushPendingKey();
     const held = forwardedKeyDowns.get(identity);
@@ -2205,11 +2202,10 @@ export function createScreencastController(options: {
   };
 
   const onImeKeyUp = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
-    // A key's text comes before its keyup.
-    if (
-      abandonedKey?.identity ===
-      heldKeyIdentity(screencastKeyCode(event), event, abandonedKey)
-    ) {
+    // A key's text comes before its keyup. One with no code is known by its
+    // letter, whose case Shift may have changed since.
+    const released = keyReleaseIdentity(screencastKeyCode(event), event.key);
+    if (abandonedKey?.identity.toLowerCase() === released.toLowerCase()) {
       abandonedKey = null;
     }
     const claimed = claimedLocalCodes.delete(event.code);
