@@ -631,7 +631,7 @@ describe("screencast input transport", () => {
       "pointer:wheel",
     ]);
     expect(behind.every((send) => frameSeq(send.frame) > upSeq)).toBe(true);
-    expect(sent).toEqual(tapChannel);
+    expect(sent).toEqual([...tapChannel, ...behind.map((send) => send.frame)]);
 
     // Channel first, and the wheel before either mux copy of the tap.
     const host = createFakeHost();
@@ -703,7 +703,7 @@ describe("screencast input transport", () => {
       "input-reliable",
     ]);
     expect(wheels.every((send) => frameSeq(send.frame) > upSeq)).toBe(true);
-    expect(kinds(sent)).toEqual(["pointer:down", "pointer:up"]);
+    expect(sent.slice(2)).toEqual(wheels.map((send) => send.frame));
 
     controller.noteInputAck(1, upSeq);
     const before = channels.sends.length;
@@ -818,4 +818,23 @@ describe("screencast input transport", () => {
       "keyUp:a",
     ]);
   });
+});
+
+it("replays the whole held video drag on the mux as well as the reliable channel", () => {
+  const { controller, sent, overlay, channels } = videoChannels();
+  pointerDown(overlay);
+  pointerMove(overlay, 220);
+  pointerMove(overlay, 260);
+  pointerUp(overlay);
+
+  controller.noteArmed(1);
+
+  expect(kinds(sent)).toEqual([
+    "arm",
+    "pointer:down",
+    "pointer:move",
+    "pointer:move",
+    "pointer:up",
+  ]);
+  expect(sent.slice(1)).toEqual(channels.sends.map((send) => send.frame));
 });

@@ -377,7 +377,6 @@ function actBeforeOpen(
 
 const CONNECTS: Readonly<Record<string, (mounted: MountedTile) => void>> = {
   "just before the stream opens": () => {},
-  // Longer than a held click waits for a grant (`armBuffer`, one second).
   "on a slow connect": () => {
     act(() => {
       vi.advanceTimersByTime(1_500);
@@ -469,7 +468,7 @@ describe.each(HOST_LINES)(
       },
     );
 
-    it("gives up a click on a grant that comes too late, as it would once open", () => {
+    it("keeps a click through a slow grant, both before and after open", () => {
       const grantLate = (): Array<Record<string, unknown>> => {
         act(() => {
           vi.advanceTimersByTime(1_500);
@@ -482,7 +481,11 @@ describe.each(HOST_LINES)(
       openOn(line, false);
       mouseClick();
       const onceOpen = grantLate();
-      expect(onceOpen).toEqual([{ kind: "arm", hasBinaryPayload: false }]);
+      expect(
+        onceOpen.map((frame) =>
+          frame.kind === "pointer" ? frame.type : frame.kind,
+        ),
+      ).toEqual(line.minor >= 2 ? ["arm", "down", "up"] : ["arm"]);
 
       mountConnecting();
       mouseClick();
@@ -642,7 +645,14 @@ describe("input made before its grant, with a navigation between", () => {
         [8, 20],
       ],
     ],
-    ["one scroll of both on a page that stayed", () => {}, [[8, 60]]],
+    [
+      "separate deltas on the current frame when the page stays",
+      () => {},
+      [
+        [8, 40],
+        [8, 20],
+      ],
+    ],
   ] as const)(
     "sends two wheels made on two frames as %s",
     (_name, beforeGrant, scrolls) => {

@@ -476,7 +476,6 @@ export function useScreencastSession(
       sendFrame: (frame) => {
         streamRef.current?.sendClientFrame(frame);
       },
-      readControlPlaneRttMs,
       // The same latest-value ref the dormant snapshot reads, synced by the
       // passive effect below: pointer events always land after that commit.
       readVideoPainting: () => videoActiveRef.current,
@@ -1134,8 +1133,7 @@ export function useScreencastSession(
 
   // For the controller's whole life, not only while the render shows it
   // armed: a granted pre-arm, or a grant whose render has not yet committed,
-  // already holds keys. The controller acts only on its own IME input, and
-  // releases only keys it forwarded.
+  // already holds keys. A key awaiting the grant is also owed a release.
   useEffect(() => {
     const onBeforeInput = (event: InputEvent): void => {
       controller.handleBeforeInput(event);
@@ -1145,8 +1143,8 @@ export function useScreencastSession(
     };
     const onVisibilityChange = (): void => {
       if (isDocumentVisible()) return;
-      controller.abandonKeystrokes();
       controller.abandonPointers();
+      controller.abandonKeystrokes();
     };
     document.addEventListener("beforeinput", onBeforeInput, true);
     document.addEventListener("keyup", onDocumentKeyUp, true);
