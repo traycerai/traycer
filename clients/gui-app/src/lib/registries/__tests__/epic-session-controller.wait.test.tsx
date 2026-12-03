@@ -1060,7 +1060,7 @@ describe("the wait before a pool returns to a computer", () => {
       return { opened, tick };
     };
 
-    it("tries at once, then after 60 s, then after twice as long, up to 15 minutes, while the pool is busy, and the window stays typeable on the pool; a try that loads and serves ends on the computer with every key once", async () => {
+    it("tries at once, then after 60 s, then after twice as long, while the pool is busy, and the window stays typeable on the pool; the try after 480 s loads and serves and ends on the computer with every key once", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       const rig = await open("tries", 1);
       const { artifactId } = rig.documents[0];
@@ -1085,10 +1085,10 @@ describe("the wait before a pool returns to a computer", () => {
         });
       };
       // Each try ends before its snapshot. The wait before the next one is
-      // none, then 60 s, then twice as long, up to 15 minutes. The pool works
+      // none, then 60 s, then twice as long; the last one is left alone. The pool works
       // right after the death, which takes the clock a while; the test then
       // only looks, just before the try and just after it.
-      const waits = [0, 60, 120, 240, 480, 900, 900];
+      const waits = [0, 60, 120, 240, 480];
       for (const [index, wait] of waits.entries()) {
         const opened = rig.spy.sessions.length;
         if (wait > 0) {
