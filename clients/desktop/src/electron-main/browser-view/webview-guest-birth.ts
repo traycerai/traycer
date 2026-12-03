@@ -290,9 +290,8 @@ function hardenGuestPreferences(
     }
   }
   prefs.nodeIntegration = false;
-  // With Node off and the sandbox on, this only runs the session's frame
-  // preloads in a page's iframes too. The frame-screenshot watch
-  // (`guest-frame-watch.js`) is one, and must run in every frame.
+  // Session frame preloads run in every frame of a guest, not only its main
+  // frame. Node stays off, and the sandbox and context isolation stay on.
   prefs.nodeIntegrationInSubFrames = true;
   prefs.sandbox = true;
   prefs.contextIsolation = true;
