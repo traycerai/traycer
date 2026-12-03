@@ -561,12 +561,36 @@ afterEach(async () => {
     await mutationsSettled();
   });
   expect(queryClient.isMutating()).toBe(0);
+  // The unmount ends a call still live: the shell's live flag goes off, then
+  // the vendor's close and the end route. Both reach their doubles, and their
+  // mutations settle, before auth is disposed and the doubles are restored.
+  const callLive = useVoiceSessionStore.getState().phase === "live";
+  const shellOff = deferred<void>();
+  const endAsked = deferred<void>();
+  if (callLive) {
+    fake.shellLive.mockImplementation((live) => {
+      if (!live) shellOff.resolve();
+      return Promise.resolve();
+    });
+    vi.spyOn(host, "endVoiceSession").mockImplementation(() => {
+      endAsked.resolve();
+      return Promise.resolve({ kind: "ok", closedAt: 1 });
+    });
+  }
   cleanup();
+  if (callLive) {
+    await act(async () => {
+      await Promise.all([shellOff.promise, endAsked.promise]);
+      await mutationsSettled();
+    });
+  }
   service.dispose();
   useAuthStore.getState().setSignedOut();
-  restoreFetch();
   vi.useRealTimers();
+  // A `vi.stubGlobal("fetch", ...)` recorded the fixture as its original, so
+  // it is undone before the fixture itself.
   vi.unstubAllGlobals();
+  restoreFetch();
   vi.restoreAllMocks();
 });
 

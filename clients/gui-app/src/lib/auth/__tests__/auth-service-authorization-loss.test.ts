@@ -658,9 +658,11 @@ describe("AuthService cloudAuthorized verdict propagation on in-place transition
     const authority = service.captureVoiceCallAuthority();
     if (authority === null) throw new Error("no authority to capture");
     expect(service.voiceCallStanding(authority)).toBe("live");
-    let notifications = 0;
+    // The standing each notification reads, so a signal sent before its store
+    // write would show the old standing here.
+    const seen: string[] = [];
     const subscription = service.onVoiceCallStandingChange(() => {
-      notifications += 1;
+      seen.push(service.voiceCallStanding(authority));
     });
 
     restoreFetch();
@@ -676,8 +678,9 @@ describe("AuthService cloudAuthorized verdict propagation on in-place transition
     expect(useAuthStore.getState().status).toBe("unverified");
 
     expect(service.voiceCallStanding(authority)).toBe("suspended");
-    expect(notifications).toBe(2);
-    const afterDemotion = notifications;
+    // The verdict's loss is written while still signed in, then the status.
+    expect(seen).toEqual(["live", "suspended"]);
+    seen.length = 0;
 
     service.applyExternalSession(
       externalSessionForUser("user-1", "sibling-window-token"),
@@ -685,7 +688,8 @@ describe("AuthService cloudAuthorized verdict propagation on in-place transition
 
     expect(useAuthStore.getState().status).toBe("signed-in");
     expect(service.voiceCallStanding(authority)).toBe("live");
-    expect(notifications - afterDemotion).toBe(2);
+    // The subscription is written while still unverified, then the status.
+    expect(seen).toEqual(["suspended", "live"]);
     subscription.dispose();
   });
 
