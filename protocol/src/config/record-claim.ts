@@ -398,15 +398,17 @@ export async function reclaimOwnRecord(
       return;
     }
   }
-  try {
-    await link(own, recordPath);
-    await rm(own, { force: true }).catch(() => undefined);
-  } catch {
-    // A record written to the name meanwhile wins; the owner's stays claimed.
-  }
-  if (displaced !== null) {
-    await rm(displaced, { force: true }).catch(() => undefined);
-  }
+  const installed = await link(own, recordPath).then(
+    () => true,
+    () => false,
+  );
+  if (installed) await rm(own, { force: true }).catch(() => undefined);
+  if (displaced === null) return;
+  // Not installed: a record written to the name meanwhile wins, and the
+  // owner's stays claimed; any other failure leaves the name vacant, so the
+  // superseded record goes back rather than leaving nothing to read.
+  if (installed) await rm(displaced, { force: true }).catch(() => undefined);
+  else await putBack(displaced, recordPath, classify);
 }
 
 /**

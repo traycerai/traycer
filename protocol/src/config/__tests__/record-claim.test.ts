@@ -259,6 +259,34 @@ describe("record claim absence proof", () => {
     });
   });
 
+  it("puts the superseded record back when the owner's record cannot be linked into the vacant name", async () => {
+    const path = join(workDir, "supervisor-run.json");
+    const own = recordClaimPath(path, "release", {
+      pid: await exitedPid(),
+      fingerprint: null,
+    });
+    writeFileSync(path, "gone");
+    writeFileSync(own, "latest");
+    listing.beforeLink = async () => {
+      throw Object.assign(new Error("link refused"), { code: "EPERM" });
+    };
+
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest", gone: "superseded" }),
+      "take-own",
+    );
+
+    expect(await readRecordProvingAbsence(path)).toEqual({
+      kind: "text",
+      text: "gone",
+    });
+    expect(readFileSync(own, "utf8")).toBe("latest");
+    expect(
+      readdirSync(workDir).filter((entry) => entry !== basename(own)),
+    ).toEqual(["supervisor-run.json"]);
+  });
+
   it("leaves the name to a record published after the superseded one is claimed aside, and removes that one", async () => {
     const path = join(workDir, "supervisor-run.json");
     const own = recordClaimPath(path, "release", {
