@@ -81,6 +81,39 @@ test("a bot's chat shows the classic queue and its settled cards read Approved a
   await pictures(page, testInfo, "bot-chat-approvals-pending");
 });
 
+test("at phone width the queue's header wraps inside its card with a mixed batch", async ({
+  page,
+}) => {
+  await page.setViewportSize(PHONE);
+  await open(page);
+  const fits = await page.evaluate(() => {
+    const card = document.querySelector('[data-testid="approval-prompt"]');
+    if (card === null) return null;
+    const cardBox = card.getBoundingClientRect();
+    const overflowing = Array.from(card.querySelectorAll("button, span"))
+      .map((element) => element.getBoundingClientRect())
+      .filter((box) => box.right > cardBox.right + 0.5);
+    return {
+      cardWithinViewport: cardBox.right <= window.innerWidth,
+      pageScrollsSideways:
+        document.documentElement.scrollWidth > window.innerWidth,
+      cardScrollsSideways: card.scrollWidth > card.clientWidth,
+      overflowingCount: overflowing.length,
+    };
+  });
+  expect(fits).toEqual({
+    cardWithinViewport: true,
+    pageScrollsSideways: false,
+    cardScrollsSideways: false,
+    overflowingCount: 0,
+  });
+  await expect(
+    page
+      .getByTestId("approval-prompt")
+      .getByRole("button", { name: /Approve all/ }),
+  ).toBeInViewport({ ratio: 1 });
+});
+
 test("Approve all approves the two answerable approvals and leaves the cautious one and the judge's", async ({
   page,
 }, testInfo) => {
