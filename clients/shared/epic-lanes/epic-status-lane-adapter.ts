@@ -309,7 +309,26 @@ export function createEpicStatusLaneAdapter(
           kind: "control-snapshot-complete",
           role: grantedRole(frame.permissionRole),
         });
-        // Every field, restated, in the order a consumer needs them: the
+        // The current-state projection of `epicDeleted`. Without it a client
+        // reconnecting after a deletion - a persisted tab list, or a reconnect
+        // that raced the delete - would read a healthy session for an epic
+        // that no longer exists. `"unknown"` and `"none"` both emit nothing:
+        // one is "cannot answer yet" and the other is established
+        // not-deleted, and neither is an event.
+        //
+        // Before the role it took away: each event reaches the window in its
+        // own commit, and the window closes the epic on the first that says it
+        // is gone. A lost role alone says access was lost.
+        if (frame.deletion.state === "deleted") {
+          emit({
+            kind: "epic-deleted",
+            deletedByDisplayName:
+              frame.deletion.attribution.deletedByDisplayName,
+            deletedByTraycerUserId:
+              frame.deletion.attribution.deletedByTraycerUserId,
+          });
+        }
+        // Every other field, restated, in the order a consumer needs them: the
         // permission verdict gates what the rest may do, so it lands first.
         emit({
           kind: "permission-changed",
@@ -334,21 +353,6 @@ export function createEpicStatusLaneAdapter(
           emit({ kind: "migration", migration: migrationStatusOf(migration) });
         } else {
           migrationInFlight = false;
-        }
-        // The current-state projection of `epicDeleted`. Without it a client
-        // reconnecting after a deletion - a persisted tab list, or a reconnect
-        // that raced the delete - would read a healthy session for an epic
-        // that no longer exists. `"unknown"` and `"none"` both emit nothing:
-        // one is "cannot answer yet" and the other is established
-        // not-deleted, and neither is an event.
-        if (frame.deletion.state === "deleted") {
-          emit({
-            kind: "epic-deleted",
-            deletedByDisplayName:
-              frame.deletion.attribution.deletedByDisplayName,
-            deletedByTraycerUserId:
-              frame.deletion.attribution.deletedByTraycerUserId,
-          });
         }
       },
       onTransition: (

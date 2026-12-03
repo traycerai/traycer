@@ -385,7 +385,7 @@ describe("createEpicStatusLaneAdapter - the false-clean dirty guard", () => {
 // ─── Snapshot emission order ────────────────────────────────────────────────
 
 describe("createEpicStatusLaneAdapter - snapshot emission order", () => {
-  it("the snapshot BOUNDARY first, then permission-changed, cloud-sync-status, dirty, migration, epic-deleted", () => {
+  it("the snapshot BOUNDARY first, then epic-deleted, permission-changed, cloud-sync-status, dirty, migration", () => {
     const { factory, latest } = createFakeStreamClientFactory();
     const adapter = createEpicStatusLaneAdapter(
       createSources(factory, undefined),
@@ -423,11 +423,14 @@ describe("createEpicStatusLaneAdapter - snapshot emission order", () => {
       // Before the CONTENTS because it is what makes this cycle's answer
       // authoritative and they are that answer's contents.
       "control-snapshot-complete",
+      // Before the permission, which a snapshot of a deleted task carries as
+      // none: the window acts on each fact as it arrives, and a lost role
+      // seen before the deletion closes the tab as an access loss.
+      "epic-deleted",
       "permission-changed",
       "cloud-sync-status",
       "aggregate-dirty",
       "migration",
-      "epic-deleted",
     ]);
   });
 });
