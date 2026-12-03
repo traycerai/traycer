@@ -151,7 +151,6 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
       endpoint,
       beforeRelease: metadata?.hostId === endpoint.hostId ? metadata : null,
       claimantUserId: auth.userId,
-      endedGeneration: binding.sharingGeneration,
     });
     const provisionNote = formatCredentialProvisionNote(credentialProvision);
     return {

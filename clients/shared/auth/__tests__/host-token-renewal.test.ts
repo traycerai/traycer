@@ -1409,23 +1409,8 @@ describe("a minted token's write, ordered by the second authn issued it", () => 
     expect(source.current(USER_ID, HOST_ID)).toEqual(EARLIER);
   });
 
-  it.each([
-    {
-      description:
-        "ends a manual retry that joined an owned mint on its own write: the earlier-issued mint replaces the token the retry was sent to replace, though the starter's own write is declined as older",
-      adopted: LATER,
-      mintAnswer: EARLIER,
-      expected: EARLIER,
-    },
-    {
-      description:
-        "keeps a later ownership adopted while an older owned mint runs when a retry joins it",
-      adopted: AFTER_CLAIM,
-      mintAnswer: beforeClaimSignedAt(2_000),
-      expected: AFTER_CLAIM,
-    },
-  ])("$description", async ({ adopted, mintAnswer, expected }) => {
-    const { source, mints, persistence } = sourceOverSharedFile(NO_FILE_WRITER);
+  it("ends a manual retry that joined an owned mint on its own write: the earlier-issued mint replaces the token the retry was sent to replace, though the starter's own write is declined as older", async () => {
+    const { source, mints } = sourceOverSharedFile(NO_FILE_WRITER);
     const HELD_AT_START = hostTokenIssuedAt("held-at-start", 500, {});
     await source.adopt(
       USER_ID,
@@ -1444,7 +1429,7 @@ describe("a minted token's write, ordered by the second authn issued it", () => 
     await source.adopt(
       USER_ID,
       HOST_ID,
-      adopted,
+      LATER,
       source.era(USER_ID),
       () => true,
     );
@@ -1455,18 +1440,15 @@ describe("a minted token's write, ordered by the second authn issued it", () => 
       owner: null,
     });
 
-    mints[0].answer({ kind: "ok", token: mintAnswer });
+    mints[0].answer({ kind: "ok", token: EARLIER });
 
     // The starter's own token is the one held when its answer is decided, which
     // depends on how its write and the retry's interleave: only that it is
     // answered ok is fixed.
     expect((await starter).kind).toBe("ok");
-    await expect(retry).resolves.toEqual({ kind: "ok", token: expected });
+    await expect(retry).resolves.toEqual({ kind: "ok", token: EARLIER });
     expect(mints).toHaveLength(1);
-    expect(source.current(USER_ID, HOST_ID)).toEqual(expected);
-    expect((await persistence.load()).get(USER_ID)?.get(HOST_ID)).toEqual(
-      expected,
-    );
+    expect(source.current(USER_ID, HOST_ID)).toEqual(EARLIER);
   });
 
   it("writes and returns an earlier ownership's pass when a fresh obtain replaces the refused later ownership", async () => {

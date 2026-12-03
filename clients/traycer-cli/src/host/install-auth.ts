@@ -403,7 +403,6 @@ async function discardTeamHostToken(
     await forgetCliTeamHostToken(
       handoff.claimantUserId,
       handoff.endpoint.hostId,
-      handoff.endedGeneration,
       DISCARD_LOCK_WAIT_MS,
     );
   } catch (error) {

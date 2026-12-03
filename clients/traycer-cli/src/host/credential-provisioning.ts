@@ -132,8 +132,6 @@ export interface ClaimedHostHandoff {
   readonly endpoint: HostTransportEndpoint;
   readonly beforeRelease: HostPidMetadata | null;
   readonly claimantUserId: string;
-  /** The ownership the claim ended, `null` when the computer cannot name it. */
-  readonly endedGeneration: number | null;
 }
 
 export interface ProvisionHostCredentialOptions {

@@ -32,10 +32,7 @@ import {
   type OrderedMintAnswer,
 } from "@traycer-clients/shared/auth/host-token-source";
 import { isUsableHostToken } from "@traycer-clients/shared/auth/host-token-store";
-import {
-  hostTokenNamesTeam,
-  readHostTokenGeneration,
-} from "@traycer-clients/shared/auth/jwt-exp";
+import { hostTokenNamesTeam } from "@traycer-clients/shared/auth/jwt-exp";
 import type { DoorAdmissionRelease } from "@traycer-clients/shared/host-transport/host-door-state";
 import { mintHostTokenViaHttp } from "@traycer-clients/shared/host-transport/remote/grant-client";
 import {
@@ -2028,14 +2025,11 @@ export async function forgetOtherCliHostTokens(
  * The token saved for a computer its person has taken back from a team,
  * discarded under the lock a sign-out's removal takes. Only one that names a
  * team goes: authn names none once the computer is the person's, so a token
- * any process bought since stays, whichever order the two are written in. One
- * of a later ownership than `endedGeneration` stays too: the computer has been
- * given to a team again.
+ * any process bought since stays, whichever order the two are written in.
  */
 export async function forgetCliTeamHostToken(
   userId: string,
   hostId: string,
-  endedGeneration: number | null,
   lockWaitMs: number,
 ): Promise<void> {
   await hostTokenFile(undefined, lockWaitMs).update((latest) => {
@@ -2044,10 +2038,7 @@ export async function forgetCliTeamHostToken(
     if (
       held === undefined ||
       saved === undefined ||
-      !hostTokenNamesTeam(saved.token) ||
-      (endedGeneration !== null &&
-        (readHostTokenGeneration(saved.token) ?? endedGeneration) >
-          endedGeneration)
+      !hostTokenNamesTeam(saved.token)
     )
       return latest;
     const kept = new Map(held);

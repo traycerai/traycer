@@ -388,7 +388,6 @@ beforeEach(() => {
             explicit: true,
             enrolledByUserId: "member-1",
             canUnbind: true,
-            sharingGeneration: 4,
           },
   );
   mocks.confirmClaimedHostCredentialMock.mockImplementation(async () => {
@@ -489,7 +488,6 @@ describe("buildHostClaimCommand", () => {
       endpoint: { hostId: HOST_ID, websocketUrl: HOST_URL },
       beforeRelease: TEAM_PROCESS,
       claimantUserId: "member-1",
-      endedGeneration: 4,
     });
     expect(events).toEqual(["ownership", "release", "provision"]);
   });

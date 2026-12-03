@@ -110,16 +110,12 @@ export function hostSignInKey(signInToken: string | null): string | null {
 }
 
 // A token write: the era it began in, the writer's own check, and the token
-// the writer asked to replace (`null`: none), with whether the request that
-// bought the new one was sent after that ask or was already running. All
-// three, and the order, are read in the same step as the write.
+// the writer asked to replace (`null`: none). All three, and the order, are
+// read in the same step as the write.
 interface TableWrite {
   readonly era: number;
   readonly mayWrite: () => boolean;
-  readonly replaces: {
-    readonly token: string;
-    readonly sentAfterAsk: boolean;
-  } | null;
+  readonly replaces: string | null;
 }
 
 // How a write ended: kept (`written`: false when the identical token was
@@ -135,18 +131,6 @@ type TableWriteResult =
   | { readonly kind: "era-moved" }
   | { readonly kind: "not-wanted" }
   | { readonly kind: "older"; readonly held: HostToken };
-
-// Whether `held` is of a later ownership of the host than `writing`, `null`
-// when both name one ownership or either names none.
-function isOwnedLater(held: HostToken, writing: HostToken): boolean | null {
-  const heldGeneration = readHostTokenGeneration(held.token);
-  const writingGeneration = readHostTokenGeneration(writing.token);
-  return heldGeneration === null ||
-    writingGeneration === null ||
-    heldGeneration === writingGeneration
-    ? null
-    : heldGeneration > writingGeneration;
-}
 
 /**
  * Whether `held` was issued after `writing`, read unverified. Every write of a
@@ -165,8 +149,14 @@ export function hostTokenIssuedLater(
   held: HostToken,
   writing: HostToken,
 ): boolean {
-  const ownedLater = isOwnedLater(held, writing);
-  if (ownedLater !== null) return ownedLater;
+  const heldGeneration = readHostTokenGeneration(held.token);
+  const writingGeneration = readHostTokenGeneration(writing.token);
+  if (
+    heldGeneration !== null &&
+    writingGeneration !== null &&
+    heldGeneration !== writingGeneration
+  )
+    return heldGeneration > writingGeneration;
   const heldAt = readTokenIssuedAtSeconds(held.token);
   const writingAt = readTokenIssuedAtSeconds(writing.token);
   return heldAt !== null && writingAt !== null && heldAt > writingAt;
@@ -608,14 +598,10 @@ export function createHostTokenSource(deps: {
         decided.result = { kind: "kept", replaced: null, written: false };
         return latest;
       }
-      // The token the writer asked to replace yields whatever its issue second.
-      // Its ownership yields only to a request sent after the ask: authn can
-      // have read the owner for one already running before the ownership changed.
       if (
         inFile !== null &&
-        (inFile.token === write.replaces?.token
-          ? !write.replaces.sentAfterAsk && isOwnedLater(inFile, token) === true
-          : hostTokenIssuedLater(inFile, token))
+        inFile.token !== write.replaces &&
+        hostTokenIssuedLater(inFile, token)
       ) {
         decided.result = { kind: "older", held: inFile };
         return latest;
@@ -692,7 +678,6 @@ export function createHostTokenSource(deps: {
           order: null,
         }),
       };
-    const askedAt = drawHostMintOrder();
     const key = keyOf(userId, hostId);
     const mark = signInDigest(signInToken);
     // Keyed by sign-in and era too: a mint begun before a refresh or a
@@ -742,13 +727,7 @@ export function createHostTokenSource(deps: {
       const written = await store(userId, hostId, outcome.token, {
         era,
         mayWrite: mayWriteFor(asker),
-        replaces:
-          replaces === null
-            ? null
-            : {
-                token: replaces,
-                sentAfterAsk: order !== null && order > askedAt,
-              },
+        replaces,
       });
       if (written.kind === "kept")
         mintedToken.set(key, { token: outcome.token.token, signIn: mark });
@@ -913,7 +892,8 @@ export function createHostTokenSource(deps: {
             order: null,
             purchase: null,
           };
-    // The token this ask was sent to replace, refused or unusable.
+    // The token this ask was sent to replace, refused or unusable: a mint
+    // for it replaces it whatever its ownership and issue second.
     const { sentWith, outcome: minting } = mintOnce(userId, hostId, era, {
       signal,
       asker,
