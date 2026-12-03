@@ -156,6 +156,7 @@ import {
   introDraftNames,
   introDraftPinsOwner,
   isIntroDraft,
+  introDraftMarker,
   landIntroDraft,
   landIntroDraftWithoutChat,
   moveIntroDraft,
@@ -934,6 +935,7 @@ export function useLandingComposerActions(
           epicId,
           chatId,
           hostId: activeHostId,
+          settlement,
         });
         args.onCreated?.(epicId);
         if (settlement.kind === "current") {
@@ -1907,6 +1909,10 @@ export function useLandingComposerActions(
       const tabId = uuidv4();
       // Named after its greeting's choice when it was sent with one.
       const epicTitle = introDraftNames(args.draftId, args.text).task;
+      // The draft's row goes with its text as the task opens below: what
+      // marked it is carried from here, to land with the task or go back
+      // with the message.
+      const intro = introDraftMarker(args.draftId);
       // The task opens at once, with no agent yet: its first one is created
       // on the sandbox once the agent the person asked for is ready there.
       // The task itself lives on this placement, as an in-task agent on
@@ -1932,7 +1938,7 @@ export function useLandingComposerActions(
         const returned = handed.giveBack();
         if (returned === null) return null;
         const { draftId } = returned;
-        moveIntroDraft(args.draftId, draftId);
+        moveIntroDraft(intro, draftId);
         if (returned.kind === "opened") {
           openLandingDraft(navigate, draftId);
           return returned;
@@ -2017,7 +2023,7 @@ export function useLandingComposerActions(
           if (!sameAccount() || !handed.isCurrent()) return;
           // Only now: until here the message can still be given back, and
           // the draft that takes it keeps the greeting's kind and owner.
-          landIntroDraftWithoutChat({ draftId: args.draftId, epicId, hostId });
+          landIntroDraftWithoutChat({ intro, epicId, hostId });
           handed.confirm();
           args.onCreated?.(epicId);
         }, refused)

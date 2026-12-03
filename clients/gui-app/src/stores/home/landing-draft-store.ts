@@ -31,6 +31,12 @@ import {
   useWorkspaceFoldersStore,
 } from "@/stores/workspace/workspace-folders-store";
 import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  landingDraftIntroShown,
+  parseLandingDraftIntro,
+  type LandingDraftIntro,
+} from "./landing-draft-intro";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -171,6 +177,12 @@ export interface LandingDraftTab {
   /** Only the session that opened the offer may link the task it starts. */
   readonly sandboxSetupOrigin?: SandboxSetupDraftOrigin;
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
+  /**
+   * The list's New task or New factory this draft is: present only on such a
+   * draft, which stays on this device (`isDeviceOnlyLandingDraft`). Stored,
+   * restored and projected with the draft's text, by the same writes.
+   */
+  readonly intro?: LandingDraftIntro;
 }
 
 export type LandingDraftAdoption =
@@ -182,7 +194,25 @@ export const UNADOPTED_LANDING_DRAFT: LandingDraftAdoption = {
 };
 
 export function isOpenLandingDraft(draft: LandingDraftTab): boolean {
-  return !draft.closed && !landingDraftIsRetired(draft.id);
+  return (
+    !draft.closed &&
+    !landingDraftIsRetired(draft.id) &&
+    landingDraftShownNow(draft)
+  );
+}
+
+/**
+ * Whether the signed-in account is shown `draft` at all: a New task or New
+ * factory draft of another account is hidden, and kept, until that account
+ * is back (`landingDraftIntroShown`).
+ */
+export function landingDraftShownNow(draft: {
+  readonly intro?: LandingDraftIntro;
+}): boolean {
+  return landingDraftIntroShown(
+    draft.intro,
+    useAuthStore.getState().profile?.userId ?? null,
+  );
 }
 
 /** Local persist cap for adopted mirrors; unadopted drafts are never LRU'd. */
@@ -354,6 +384,11 @@ interface LandingDraftStoreState {
     id: string,
     returned: ReturnedSandbox | StoredReturnedSandbox | null,
   ) => void;
+  /**
+   * Marks the draft as the list's New task or New factory, or (`null`) makes
+   * it a plain draft again. One write, so the marker is stored with the text.
+   */
+  setDraftIntro: (id: string, intro: LandingDraftIntro | null) => void;
   // Returns the paths EVICTED by the 50-folder cap (empty when nothing was
   // evicted) so callers can unstage any in-flight worktree intent for them.
   addDraftResolvedFolders: (
@@ -384,29 +419,21 @@ let hasAppliedDesktopProjection = false;
 const imageAdoptionAttemptedDraftIds = new Set<string>();
 
 /**
- * Drafts that belong to this window alone. They are never persisted, never
- * projected to the desktop's window store and never adopted by the mirror, so
- * a reload discards them and no other window or device shows them. A row the
- * mirror never adopted is never foreign, so it is never forked either.
+ * Drafts that stay on this device: the list's New task and New factory drafts
+ * (`intro`). Persisted and projected to this device's windows like any draft,
+ * but never adopted or written through by the mirror, so no other device
+ * shows them. A row the mirror never adopted is never foreign, so it is never
+ * forked either.
  */
-const windowOnlyDraftIds = new Set<string>();
-
-export function markLandingDraftWindowOnly(id: string): void {
-  if (windowOnlyDraftIds.has(id)) return;
-  windowOnlyDraftIds.add(id);
-  // Rewrites what outlives this window, now without the draft.
-  useLandingDraftStore.setState((state) => ({ drafts: state.drafts }));
+function isDeviceOnlyLandingDraft(draft: {
+  readonly intro?: LandingDraftIntro;
+}): boolean {
+  return draft.intro !== undefined;
 }
 
-function outlivesWindow(draft: { readonly id: string }): boolean {
-  return !windowOnlyDraftIds.has(draft.id);
-}
-
-/** The active draft as what outlives this window names it. */
-function activeDraftOutsideWindow(activeDraftId: string | null): string | null {
-  return activeDraftId !== null && windowOnlyDraftIds.has(activeDraftId)
-    ? null
-    : activeDraftId;
+function parseIntroField(value: unknown): Pick<LandingDraftTab, "intro"> {
+  const intro = parseLandingDraftIntro(value);
+  return intro === null ? {} : { intro };
 }
 
 const landingDraftStorage: StateStorage = {
@@ -435,19 +462,9 @@ export function setLandingDraftDesktopProjectionBridge(
 export function applyLandingDraftDesktopProjection(
   snapshot: DesktopPerWindowSnapshot,
 ): void {
-  const projected = uniqueLandingDrafts(readProjectedDrafts(snapshot));
+  const drafts = uniqueLandingDrafts(readProjectedDrafts(snapshot));
   const currentState = useLandingDraftStore.getState();
-  // This window's own drafts are never projected, so no snapshot carries them.
-  const drafts = uniqueLandingDrafts([
-    ...projected,
-    ...currentState.drafts.filter((draft) => !outlivesWindow(draft)),
-  ]);
-  const activeDraftId =
-    snapshot.activeLandingDraftId === null &&
-    currentState.activeDraftId !== null &&
-    !outlivesWindow({ id: currentState.activeDraftId })
-      ? currentState.activeDraftId
-      : readProjectedActiveDraftId(snapshot, drafts);
+  const activeDraftId = readProjectedActiveDraftId(snapshot, drafts);
   // [B1] Empty-inbound clobber guard. The FIRST desktop projection is always
   // authoritative, even when empty: pre-hydration in-memory drafts may be stale
   // localStorage state from an earlier web-mode run. After that hydrate, landing
@@ -460,8 +477,8 @@ export function applyLandingDraftDesktopProjection(
   // roots are wrong).
   if (
     hasAppliedDesktopProjection &&
-    projected.length === 0 &&
-    currentState.drafts.some(outlivesWindow)
+    drafts.length === 0 &&
+    currentState.drafts.length > 0
   ) {
     projectLandingDraftsToDesktop(currentState);
     return;
@@ -542,6 +559,7 @@ function readProjectedDrafts(
         accountFollowsDefault: draft.accountFollowsDefault === true,
         namedHostId: parseNamedHostId(draft.namedHostId),
         ...parseSetupFixFileField(draft.sandboxSetupFixFile),
+        ...parseIntroField(draft.intro),
       },
     ];
   });
@@ -636,6 +654,7 @@ function parsePersistedLandingDrafts(
           accountFollowsDefault: raw.accountFollowsDefault === true,
           namedHostId: parseNamedHostId(raw.namedHostId),
           ...parseSetupFixFileField(raw.sandboxSetupFixFile),
+          ...parseIntroField(raw.intro),
         },
       ];
     }),
@@ -867,8 +886,14 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       },
 
       forkDraft: (sourceId, nextId) => {
-        // A copy would not carry what this window holds for the draft.
-        if (!outlivesWindow({ id: sourceId })) return false;
+        // A device-only draft is never adopted, so never foreign: never forked.
+        if (
+          get().drafts.some(
+            (draft) => draft.id === sourceId && isDeviceOnlyLandingDraft(draft),
+          )
+        ) {
+          return false;
+        }
         if (landingDraftIsRetired(nextId)) return false;
         if (get().drafts.some((draft) => draft.id === nextId)) return false;
         // The runtime debounces edits; the copy must carry the keystroke
@@ -1201,6 +1226,19 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         }));
       },
 
+      setDraftIntro: (id, intro) => {
+        const draft = get().drafts.find((d) => d.id === id);
+        if (draft === undefined || draft.intro === (intro ?? undefined)) return;
+        set((state) => ({
+          drafts: state.drafts.map((d) => {
+            if (d.id !== id) return d;
+            if (intro !== null) return { ...d, intro };
+            const { intro: _cleared, ...plain } = d;
+            return plain;
+          }),
+        }));
+      },
+
       restoreDraftWorkspaceForHost: (id, hostId) => {
         set((state) =>
           updateDraftWorkspace(state, id, () =>
@@ -1260,9 +1298,8 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       // document one node shorter than the one those positions were measured
       // in.
       partialize: (state) => ({
-        drafts: state.drafts
-          .filter(outlivesWindow)
-          .map(({ sandboxSetupOrigin: _origin, ...draft }) => ({
+        drafts: state.drafts.map(
+          ({ sandboxSetupOrigin: _origin, ...draft }) => ({
             ...draft,
             settings:
               draft.settings === null
@@ -1272,8 +1309,9 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               draft.content,
               draft.selection,
             ),
-          })),
-        activeDraftId: activeDraftOutsideWindow(state.activeDraftId),
+          }),
+        ),
+        activeDraftId: state.activeDraftId,
         resumeDraftId: state.resumeDraftId,
       }),
       // Sanitize the localStorage payload on rehydration the same way
@@ -1458,16 +1496,36 @@ function uniqueLandingDrafts(
 function projectLandingDraftsToDesktop(state: LandingDraftStoreState): void {
   if (desktopProjectionBridge === null) return;
   void desktopProjectionBridge.update({
-    landingDrafts: state.drafts
-      .filter(outlivesWindow)
-      .map(projectLandingDraftForDesktop),
-    activeLandingDraftId: activeDraftOutsideWindow(state.activeDraftId),
+    landingDrafts: state.drafts.map(projectLandingDraftForDesktop),
+    activeLandingDraftId: state.activeDraftId,
   });
 }
 
 useLandingDraftStore.subscribe((state) => {
   if (desktopProjectionBridge === null || applyingDesktopProjection) return;
   projectLandingDraftsToDesktop(state);
+});
+
+// Which drafts are shown follows the signed-in account
+// (`landingDraftShownNow`): another account re-reads every draft, and the
+// Start Page lets go of an active draft it no longer shows.
+let shownToUserId = useAuthStore.getState().profile?.userId ?? null;
+useAuthStore.subscribe((auth) => {
+  const userId = auth.profile?.userId ?? null;
+  if (userId === shownToUserId) return;
+  shownToUserId = userId;
+  useLandingDraftStore.setState((state) => {
+    const active = state.drafts.find(
+      (draft) => draft.id === state.activeDraftId,
+    );
+    return {
+      drafts: [...state.drafts],
+      activeDraftId:
+        active !== undefined && !landingDraftIntroShown(active.intro, userId)
+          ? null
+          : state.activeDraftId,
+    };
+  });
 });
 
 function projectLandingDraftForDesktop(
@@ -1510,6 +1568,28 @@ function projectLandingDraftForDesktop(
     ...(draft.sandboxSetupFixFile === undefined
       ? {}
       : { sandboxSetupFixFile: { ...draft.sandboxSetupFixFile } }),
+    ...(draft.intro === undefined
+      ? {}
+      : { intro: landingDraftIntroToDesktopValue(draft.intro) }),
+  };
+}
+
+/** The marker as plain JSON, rebuilt field by field, as the payload carries it. */
+function landingDraftIntroToDesktopValue(
+  intro: LandingDraftIntro,
+): DesktopJsonValue {
+  return {
+    kind: intro.kind,
+    environment: {
+      id: intro.environment.id,
+      bucket: intro.environment.bucket,
+      ownerId: intro.environment.ownerId,
+      hostId: intro.environment.hostId,
+    },
+    badgeColor: intro.badgeColor,
+    openedAt: intro.openedAt,
+    accountId: intro.accountId,
+    hostId: intro.hostId,
   };
 }
 
@@ -2415,7 +2495,7 @@ export function collectLandingDirtyWrites(hostId: string): ReadonlyArray<{
     .drafts.filter((draft) => {
       if (draft.generation <= draft.syncedGeneration) return false;
       if (draft.adoption.state === "unadopted") return false;
-      if (!outlivesWindow(draft)) return false;
+      if (isDeviceOnlyLandingDraft(draft)) return false;
       // A replica is never written through the owner's session: an edit
       // forks it first, so a dirty replica is a row the fork already copied.
       if (draft.origin === "replica") return false;
@@ -2448,7 +2528,7 @@ export function collectUnadoptedLandingDrafts(): ReadonlyArray<LandingDraftTab> 
       // A named draft stays on this device: another device would open it
       // without its host and place it wherever that window points.
       draft.namedHostId === null &&
-      outlivesWindow(draft) &&
+      !isDeviceOnlyLandingDraft(draft) &&
       !landingDraftHoldsSetupState(draft) &&
       draft.generation > draft.syncedGeneration,
   );

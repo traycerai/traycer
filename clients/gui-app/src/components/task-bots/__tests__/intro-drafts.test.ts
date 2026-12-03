@@ -1,8 +1,27 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UseNavigateResult } from "@tanstack/react-router";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  MESSAGE_CONTENT,
+  PICKED_SETTINGS,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  isOpenLandingDraft,
+  useLandingDraftStore,
+  type LandingDraftTab,
+} from "@/stores/home/landing-draft-store";
+import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
+import {
+  forgetChatGreeting,
+  readChatGreeting,
+} from "@/stores/task-bots/chat-greeting-store";
 import {
   introDraftAdmission,
+  introDraftMarker,
+  landIntroDraft,
+  landIntroDraftWithoutChat,
+  moveIntroDraft,
   openIntroDraft,
   type IntroAdmissionHost,
   type IntroAdmissionSandbox,
@@ -27,6 +46,10 @@ vi.mock(
     },
   }),
 );
+// The composer's host when a draft opens.
+vi.mock("@/lib/composer/composer-host-snapshot", () => ({
+  readComposerHostIdSnapshot: () => "host-a",
+}));
 // The new-draft navigation: the test makes the draft it would have made.
 vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -60,6 +83,65 @@ function pickedHost(hostId: string): IntroAdmissionHost {
 
 const PERSONAL_SANDBOX: IntroAdmissionSandbox = { teamId: null };
 
+const PERSONAL: IntroDraftEnvironment = {
+  id: "personal",
+  bucket: "personal",
+  ownerId: null,
+  hostId: null,
+};
+
+const TYPED: JsonContent = {
+  type: "doc",
+  content: [{ type: "paragraph", content: [{ type: "text", text: "Hello" }] }],
+};
+
+const IMAGE_ONLY: JsonContent = {
+  type: "doc",
+  content: [
+    {
+      type: "paragraph",
+      content: [
+        {
+          type: "imageAttachment",
+          attrs: {
+            id: "image-1",
+            fileName: "a.png",
+            mimeType: "image/png",
+            size: 1,
+            hash: "hash-1",
+          },
+        },
+      ],
+    },
+  ],
+};
+
+function signIn(userId: string): void {
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId, userName: "U", email: "u@example.com" },
+      { userId, username: "U" },
+      [],
+    );
+}
+
+function rowOf(draftId: string): LandingDraftTab | undefined {
+  return useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === draftId);
+}
+
+/** A new task (or factory) opened under Personal while `user-1` is signed in. */
+function openPersonal(kind: "task" | "factory"): string {
+  openIntroDraft(navigate, {
+    kind,
+    environment: PERSONAL,
+    badgeColor: kind === "factory" ? "green" : null,
+  });
+  return useLandingDraftStore.getState().createDraft(null);
+}
+
 beforeEach(() => {
   labels.clear();
   labels.set(HOST_A, "Ada's Mac");
@@ -71,6 +153,168 @@ afterEach(() => {
   for (const draft of useLandingDraftStore.getState().drafts) {
     useLandingDraftStore.getState().deleteDraft(draft.id);
   }
+  usePendingSandboxSendStore.setState({ sends: {} });
+  forgetChatGreeting("chat-1");
+  useAuthStore.getState().setSignedOut();
+});
+
+describe("the list's New task and New factory draft", () => {
+  it("carries its marker on its own row: kind, environment, colour, when it opened, the account and the composer's host", () => {
+    signIn("user-1");
+    const before = Date.now();
+
+    const draftId = openPersonal("factory");
+
+    const intro = rowOf(draftId)?.intro;
+    expect(intro?.openedAt).toBeGreaterThanOrEqual(before);
+    expect(intro).toEqual({
+      kind: "factory",
+      environment: PERSONAL,
+      badgeColor: "green",
+      openedAt: intro?.openedAt,
+      accountId: "user-1",
+      hostId: "host-a",
+    });
+  });
+
+  it("is deleted on close only while empty: typed or image-only, it stays closed with its marker", () => {
+    signIn("user-1");
+    const empty = openPersonal("task");
+    useLandingDraftStore.getState().closeDraft(empty);
+    expect(rowOf(empty)).toBeUndefined();
+
+    for (const content of [TYPED, IMAGE_ONLY]) {
+      const draftId = openPersonal("task");
+      useLandingDraftStore.getState().setDraftContent(draftId, content, null);
+
+      useLandingDraftStore.getState().closeDraft(draftId);
+
+      expect(rowOf(draftId)?.closed).toBe(true);
+      expect(rowOf(draftId)?.intro?.kind).toBe("task");
+    }
+  });
+
+  it("is hidden, and kept, while another account is signed in, and cannot be sent; back with its own account", () => {
+    signIn("user-1");
+    const draftId = openPersonal("task");
+    useLandingDraftStore.getState().setDraftContent(draftId, TYPED, null);
+
+    signIn("user-2");
+
+    const row = rowOf(draftId);
+    if (row === undefined) throw new Error("expected the draft kept");
+    expect(isOpenLandingDraft(row)).toBe(false);
+    expect(useLandingDraftStore.getState().activeDraftId).not.toBe(draftId);
+    expect(introDraftAdmission({ draftId, host: null, sandbox: null })).toMatch(
+      /another account/,
+    );
+
+    signIn("user-1");
+
+    const back = rowOf(draftId);
+    if (back === undefined) throw new Error("expected the draft kept");
+    expect(isOpenLandingDraft(back)).toBe(true);
+    expect(introDraftAdmission({ draftId, host: null, sandbox: null })).toBe(
+      null,
+    );
+  });
+
+  it("lands its task with the greeting and leaves no marker when the draft still holds what was sent", () => {
+    signIn("user-1");
+    const draftId = openPersonal("task");
+    const openedAt = rowOf(draftId)?.intro?.openedAt;
+
+    landIntroDraft({
+      draftId,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      hostId: "host-a",
+      settlement: { kind: "current" },
+    });
+
+    expect(readChatGreeting("chat-1")).toMatchObject({
+      taskId: "epic-1",
+      script: "task",
+      at: openedAt,
+    });
+    expect(rowOf(draftId)?.intro).toBeUndefined();
+  });
+
+  it("lands its task with the greeting but keeps the marker on newer text the draft took since", () => {
+    signIn("user-1");
+    const draftId = openPersonal("task");
+
+    landIntroDraft({
+      draftId,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      hostId: "host-a",
+      settlement: { kind: "content-changed" },
+    });
+
+    expect(readChatGreeting("chat-1")?.taskId).toBe("epic-1");
+    expect(rowOf(draftId)?.intro?.kind).toBe("task");
+  });
+
+  it("greets a sandbox's first chat when it arrives, from the marker taken as the text was handed over", () => {
+    signIn("user-1");
+    const draftId = openPersonal("task");
+    const intro = introDraftMarker(draftId);
+    // The handoff takes the draft's row with its text.
+    useLandingDraftStore.getState().deleteDraft(draftId);
+    usePendingSandboxSendStore.getState().add({
+      id: "send-1",
+      userId: "user-1",
+      epicId: "epic-1",
+      request: { kind: "chat", parentId: null, placement: null },
+      content: MESSAGE_CONTENT,
+      text: "Hello",
+      settings: PICKED_SETTINGS,
+      createdAt: 1,
+      epicConfirmed: true,
+      delivery: null,
+    });
+
+    landIntroDraftWithoutChat({ intro, epicId: "epic-1", hostId: "host-a" });
+    expect(readChatGreeting("chat-1")).toBeNull();
+
+    // The sandbox accepts it: the first chat is known.
+    usePendingSandboxSendStore.setState((state) => ({
+      sends: Object.fromEntries(
+        Object.entries(state.sends).map(([id, send]) => [
+          id,
+          {
+            ...send,
+            delivery: {
+              chatId: "chat-1",
+              hostId: "host-s",
+              sandboxId: "sandbox-1",
+              readySeconds: 1,
+            },
+          },
+        ]),
+      ),
+    }));
+
+    expect(readChatGreeting("chat-1")).toMatchObject({
+      taskId: "epic-1",
+      script: "task",
+      at: intro?.openedAt,
+    });
+  });
+
+  it("goes whole, account and host included, with a message given back into another draft", () => {
+    signIn("user-1");
+    const draftId = openPersonal("factory");
+    const intro = introDraftMarker(draftId);
+    const given = useLandingDraftStore.getState().createDraft(null);
+
+    moveIntroDraft(intro, given);
+
+    expect(rowOf(given)?.intro).toEqual(intro);
+    expect(rowOf(given)?.intro?.accountId).toBe("user-1");
+    expect(rowOf(given)?.intro?.hostId).toBe("host-a");
+  });
 });
 
 describe("a new task started in a computer's own group", () => {

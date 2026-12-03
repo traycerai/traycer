@@ -106,6 +106,33 @@ describe("parseLandingDraft", () => {
     ).toEqual(returnedSandbox);
   });
 
+  it("keeps a New task draft's marker, so it survives a reload, and adds none to another draft", () => {
+    const intro = {
+      kind: "factory",
+      environment: {
+        id: "personal",
+        bucket: "personal",
+        ownerId: null,
+        hostId: null,
+      },
+      badgeColor: "green",
+      openedAt: 5,
+      accountId: "user-1",
+      hostId: "host-a",
+    };
+    const draft = {
+      id: "draft-intro",
+      content: { type: "doc" },
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      composerMode: null,
+      workspace: null,
+    };
+    expect(parseLandingDraft({ ...draft, intro })?.intro).toEqual(intro);
+    expect(parseLandingDraft(draft)).not.toHaveProperty("intro");
+  });
+
   it("preserves closed:true and defaults a missing closed to null", () => {
     const content = { type: "doc" };
     expect(

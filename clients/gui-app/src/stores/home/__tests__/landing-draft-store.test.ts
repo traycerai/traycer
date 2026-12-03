@@ -3,6 +3,7 @@ import { setMobileApp } from "@/lib/mobile-app";
 import {
   adoptLandingDraft,
   applyLandingDraftDesktopProjection,
+  collectUnadoptedLandingDrafts,
   emptyLandingDraftWorkspaceSnapshot,
   EMPTY_LANDING_DRAFT_CONTENT,
   LANDING_DRAFT_PERSIST_KEY,
@@ -26,6 +27,7 @@ import * as landingImageGc from "@/lib/composer/landing-image-gc";
 import * as landingImageMove from "@/lib/composer/landing-image-move";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 
 function textContent(text: string): JsonContent {
   if (text.length === 0) return EMPTY_LANDING_DRAFT_CONTENT;
@@ -309,6 +311,134 @@ describe("useLandingDraftStore", () => {
     resetStore();
     draftRuntimeRegistry.resetForTesting();
     resetDraftMirrorCoordinatorForTests();
+  });
+
+  describe("a New task or New factory draft stays on this device", () => {
+    const INTRO: LandingDraftIntro = {
+      kind: "factory",
+      environment: {
+        id: "personal",
+        bucket: "personal",
+        ownerId: null,
+        hostId: null,
+      },
+      badgeColor: "green",
+      openedAt: 5,
+      accountId: "user-1",
+      hostId: HOST_A,
+    };
+    const TYPED: JsonContent = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "Hello" }] },
+      ],
+    };
+
+    function introOf(draftId: string): LandingDraftIntro | undefined {
+      return useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId)?.intro;
+    }
+
+    it("is persisted, with its marker, but never adopted by the mirror", () => {
+      const marked = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.getState().setDraftContent(marked, TYPED, null);
+      useLandingDraftStore.getState().setDraftIntro(marked, INTRO);
+      const plain = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.getState().setDraftContent(plain, TYPED, null);
+
+      const persisted: unknown = JSON.parse(
+        window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY) ?? "null",
+      );
+      const persistedDrafts: unknown =
+        isRecord(persisted) && isRecord(persisted.state)
+          ? persisted.state.drafts
+          : null;
+      expect(persistedDrafts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: marked, intro: INTRO }),
+        ]),
+      );
+      const unadopted = collectUnadoptedLandingDrafts().map(
+        (draft) => draft.id,
+      );
+      expect(unadopted).toContain(plain);
+      expect(unadopted).not.toContain(marked);
+    });
+
+    it("is projected to this device's other windows with its marker, and comes back from the projection", () => {
+      const patches: DesktopPerWindowStatePatch[] = [];
+      setLandingDraftDesktopProjectionBridge({
+        update: (patch) => {
+          patches.push(patch);
+          return Promise.resolve();
+        },
+        flush: () => Promise.resolve(),
+        dispose: () => undefined,
+      });
+      try {
+        const id = useLandingDraftStore.getState().createDraft(null);
+        useLandingDraftStore.getState().setDraftContent(id, TYPED, null);
+        useLandingDraftStore.getState().setDraftIntro(id, INTRO);
+        const outbound = patches.at(-1)?.landingDrafts ?? [];
+        expect(outbound.find((draft) => draft.id === id)?.intro).toEqual(INTRO);
+
+        useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+        applyLandingDraftDesktopProjection({
+          epicTabs: [],
+          activeTabId: null,
+          canvasByTabId: {},
+          landingDrafts: outbound,
+          activeLandingDraftId: null,
+        });
+
+        expect(introOf(id)).toEqual(INTRO);
+      } finally {
+        setLandingDraftDesktopProjectionBridge(null);
+      }
+    });
+
+    it("comes back after a reload with its marker; a marker that does not read as one is dropped and its draft kept", async () => {
+      window.localStorage.setItem(
+        LANDING_DRAFT_PERSIST_KEY,
+        JSON.stringify({
+          state: {
+            drafts: [
+              {
+                id: "with-intro",
+                content: TYPED,
+                selection: null,
+                lastTouchedAt: 1,
+                settings: null,
+                composerMode: "chat",
+                intro: INTRO,
+              },
+              {
+                id: "bad-intro",
+                content: TYPED,
+                selection: null,
+                lastTouchedAt: 1,
+                settings: null,
+                composerMode: "chat",
+                intro: { ...INTRO, kind: "bogus" },
+              },
+            ],
+            activeDraftId: null,
+          },
+          version: 1,
+        }),
+      );
+
+      await useLandingDraftStore.persist.rehydrate();
+
+      expect(introOf("with-intro")).toEqual(INTRO);
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.some((draft) => draft.id === "bad-intro"),
+      ).toBe(true);
+      expect(introOf("bad-intro")).toBeUndefined();
+    });
   });
 
   describe("localStorage rehydration sanitization", () => {

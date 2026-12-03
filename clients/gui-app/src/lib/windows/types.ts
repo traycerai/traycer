@@ -97,6 +97,8 @@ export interface DesktopPerWindowLandingDraft {
   readonly namedHostId?: string;
   /** Source for rebuilding a setup log attachment on the receiving sandbox. */
   readonly sandboxSetupFixFile?: DesktopJsonValue;
+  /** The list's New task or New factory marker; present only on such a draft. */
+  readonly intro?: DesktopJsonValue;
 }
 
 export interface DesktopPerWindowSnapshot {

@@ -1,5 +1,4 @@
 import { useMemo } from "react";
-import { create } from "zustand";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -7,8 +6,8 @@ import type { LandingOwnerTeam } from "@/components/home/composer/landing-owner-
 import {
   computerGroupName,
   type TaskListBadgeColor,
-  type TaskListBucket,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
+import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
 import { isMobileApp } from "@/lib/mobile-app";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
 import {
@@ -19,32 +18,26 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import type { DraftSubmissionSettlement } from "@/stores/home/draft-runtime-registry";
+import {
+  landingDraftIntroShown,
+  type LandingDraftIntro,
+} from "@/stores/home/landing-draft-intro";
 import {
   isLandingDraftEmpty,
   isOpenLandingDraft,
-  markLandingDraftWindowOnly,
   useLandingDraftStore,
+  type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import { recordChatGreeting } from "@/stores/task-bots/chat-greeting-store";
 import { landFactory, whenSandboxFirstChat } from "./factory-landing";
 import { introChoiceSent } from "./intro-scripts";
 import { listedFactoryBadgeColor } from "./new-conversation-actions";
 
-export type IntroDraftKind = "task" | "factory";
+export type IntroDraftKind = LandingDraftIntro["kind"];
 
 /** The list environment a draft was started under. */
-export interface IntroDraftEnvironment {
-  /**
-   * The task list's id for it: `personal`, a computer's `local:<hostId>` or a
-   * team's directory id.
-   */
-  readonly id: string;
-  readonly bucket: TaskListBucket;
-  /** The team that owns it, for a team environment. */
-  readonly ownerId: string | null;
-  /** The computer, for a group of computer-only tasks. */
-  readonly hostId: string | null;
-}
+export type IntroDraftEnvironment = LandingDraftIntro["environment"];
 
 /** What a new task or factory starts with, before its first message. */
 export interface IntroDraftSpec {
@@ -54,56 +47,79 @@ export interface IntroDraftSpec {
   readonly badgeColor: TaskListBadgeColor | null;
 }
 
-export interface IntroDraft extends IntroDraftSpec {
-  readonly draftId: string;
-  /** When the bot greeted: the moment the draft was opened. */
-  readonly openedAt: number;
-}
-
-interface IntroDraftState {
-  readonly byDraftId: Readonly<Record<string, IntroDraft>>;
-}
-
 /**
- * Start Page drafts opened from the list's New task or New factory, which
- * open with the bot's greeting instead of the Start Page. Held for this
- * window's life only, and the drafts they mark are this window's own: a
- * reload discards them, and no other window shows them.
+ * A Start Page draft opened from the list's New task or New factory, which
+ * opens with the bot's greeting instead of the Start Page. Its marker rides
+ * on the draft's own row (`LandingDraftTab.intro`), so it is stored, restored
+ * and moved with the text, and stays on this device.
  */
-const useIntroDraftStore = create<IntroDraftState>()(() => ({
-  byDraftId: {},
-}));
+export interface IntroDraft extends LandingDraftIntro {
+  readonly draftId: string;
+}
 
 /** How long a new draft may take to appear before it is not marked. */
 const DRAFT_CLAIM_WAIT_MS = 5_000;
 
 const EMPTY_INTRO_DRAFTS: readonly IntroDraft[] = [];
 
-export function useIntroDraft(draftId: string | null): IntroDraft | null {
-  return useIntroDraftStore((state) => introDraftIn(state.byDraftId, draftId));
+function signedInUserId(): string | null {
+  return useAuthStore.getState().profile?.userId ?? null;
 }
 
-function introDraftIn(
-  byDraftId: Readonly<Record<string, IntroDraft>>,
+/** The marker on draft `draftId`'s row, shown to this account or not. */
+function markerOf(
+  drafts: ReadonlyArray<LandingDraftTab>,
   draftId: string | null,
-): IntroDraft | null {
-  if (draftId === null || !Object.hasOwn(byDraftId, draftId)) return null;
-  return byDraftId[draftId];
+): LandingDraftIntro | undefined {
+  if (draftId === null) return undefined;
+  return drafts.find((draft) => draft.id === draftId)?.intro;
 }
 
-/** Marked drafts that are still open, oldest first. */
+/** Draft `draftId` as a marked draft this account is shown; `null` otherwise. */
+function introDraftNow(draftId: string | null): IntroDraft | null {
+  const intro = markerOf(useLandingDraftStore.getState().drafts, draftId);
+  if (
+    draftId === null ||
+    intro === undefined ||
+    !landingDraftIntroShown(intro, signedInUserId())
+  ) {
+    return null;
+  }
+  return { ...intro, draftId };
+}
+
+export function useIntroDraft(draftId: string | null): IntroDraft | null {
+  const intro = useLandingDraftStore((state) =>
+    markerOf(state.drafts, draftId),
+  );
+  const userId = useAuthStore((state) => state.profile?.userId ?? null);
+  return useMemo(
+    () =>
+      draftId === null ||
+      intro === undefined ||
+      !landingDraftIntroShown(intro, userId)
+        ? null
+        : { ...intro, draftId },
+    [draftId, intro, userId],
+  );
+}
+
+/** Marked drafts that are open and shown to this account, oldest first. */
 export function useOpenIntroDrafts(): readonly IntroDraft[] {
-  const byDraftId = useIntroDraftStore((state) => state.byDraftId);
   const drafts = useLandingDraftStore((state) => state.drafts);
+  const userId = useAuthStore((state) => state.profile?.userId ?? null);
   return useMemo(() => {
-    const open = new Set(
-      drafts.filter((draft) => isOpenLandingDraft(draft)).map((d) => d.id),
-    );
-    const marked = Object.values(byDraftId).filter((intro) =>
-      open.has(intro.draftId),
-    );
+    const marked = drafts
+      .flatMap((draft) =>
+        draft.intro !== undefined &&
+        isOpenLandingDraft(draft) &&
+        landingDraftIntroShown(draft.intro, userId)
+          ? [{ ...draft.intro, draftId: draft.id }]
+          : [],
+      )
+      .sort((left, right) => left.openedAt - right.openedAt);
     return marked.length === 0 ? EMPTY_INTRO_DRAFTS : marked;
-  }, [byDraftId, drafts]);
+  }, [drafts, userId]);
 }
 
 /**
@@ -151,9 +167,13 @@ const COMPUTER_OWNER_UNKNOWN =
 const COMPUTER_CONNECTING =
   "Still connecting to this computer. Try again in a moment.";
 
+const ANOTHER_ACCOUNTS_DRAFT =
+  "This draft was started in another account. Sign in to it to send it.";
+
+/** Whether `draftId` is marked at all, whichever account marked it. */
 export function isIntroDraft(draftId: string | null): boolean {
   return (
-    introDraftIn(useIntroDraftStore.getState().byDraftId, draftId) !== null
+    markerOf(useLandingDraftStore.getState().drafts, draftId) !== undefined
   );
 }
 
@@ -170,11 +190,13 @@ export function introDraftAdmission(input: {
   readonly host: IntroAdmissionHost | null;
   readonly sandbox: IntroAdmissionSandbox | null;
 }): string | null {
-  const intro = introDraftIn(
-    useIntroDraftStore.getState().byDraftId,
+  const marker = markerOf(
+    useLandingDraftStore.getState().drafts,
     input.draftId,
   );
-  if (intro === null) return null;
+  if (marker === undefined) return null;
+  const intro = introDraftNow(input.draftId);
+  if (intro === null) return ANOTHER_ACCOUNTS_DRAFT;
   const auth = useAuthStore.getState();
   const { host, sandbox } = input;
   if (intro.kind === "factory") {
@@ -282,8 +304,7 @@ function teamAdmission(
  * leaves the owner to the computer, as the Start Page does.
  */
 export function introDraftPinsOwner(draftId: string | null): boolean {
-  if (draftId === null) return false;
-  const intro = introDraftIn(useIntroDraftStore.getState().byDraftId, draftId);
+  const intro = introDraftNow(draftId);
   return intro !== null && intro.environment.bucket !== "local";
 }
 
@@ -326,22 +347,26 @@ export function introDraftNames(
   draftId: string | null,
   text: string,
 ): IntroDraftNames {
-  const intro = introDraftIn(useIntroDraftStore.getState().byDraftId, draftId);
+  const intro = introDraftNow(draftId);
   const choice = intro === null ? null : introChoiceSent(intro.kind, text);
   return { task: choice?.task ?? "", bot: choice?.bot ?? "" };
 }
 
 /**
  * The task a marked draft was sent as now exists. Its first chat keeps the
- * greeting above its first message. A factory draft makes it a factory.
+ * greeting above its first message, from a copy of the marker; a factory
+ * draft makes it a factory. The draft keeps its marker unless it still holds
+ * the text that was sent (`settlement` current): a draft edited since, or
+ * reopened with newer text, is still a new task or factory.
  */
 export function landIntroDraft(input: {
   readonly draftId: string;
   readonly epicId: string;
   readonly chatId: string;
   readonly hostId: string;
+  readonly settlement: DraftSubmissionSettlement;
 }): void {
-  const intro = takeIntroDraft(input.draftId);
+  const intro = introDraftMarker(input.draftId);
   if (intro === null) return;
   recordChatGreeting({
     chatId: input.chatId,
@@ -350,6 +375,9 @@ export function landIntroDraft(input: {
     at: intro.openedAt,
     opensInTabId: null,
   });
+  if (input.settlement.kind === "current") {
+    useLandingDraftStore.getState().setDraftIntro(input.draftId, null);
+  }
   if (intro.kind !== "factory") return;
   landFactory({
     hostId: input.hostId,
@@ -359,18 +387,29 @@ export function landIntroDraft(input: {
 }
 
 /**
+ * A marked draft's marker as it stands now, to carry with its text: a send
+ * that hands the text over (and with it the draft's row) takes this first.
+ */
+export function introDraftMarker(
+  draftId: string | null,
+): LandingDraftIntro | null {
+  return markerOf(useLandingDraftStore.getState().drafts, draftId) ?? null;
+}
+
+/**
  * The task a marked draft was sent as now exists with no chat yet: its first
  * agent starts later, on a sandbox, and that agent's chat keeps the greeting
- * once the sandbox has it. A factory draft makes it a factory at once, so it
- * is one even if it is closed before the agent arrives.
+ * once the sandbox has it. `intro` is the marker taken as the text was handed
+ * over, which took the draft's row with it, so nothing is left to clear. A
+ * factory draft makes it a factory at once, so it is one even if it is closed
+ * before the agent arrives.
  */
 export function landIntroDraftWithoutChat(input: {
-  readonly draftId: string | null;
+  readonly intro: LandingDraftIntro | null;
   readonly epicId: string;
   readonly hostId: string;
 }): void {
-  if (input.draftId === null) return;
-  const intro = takeIntroDraft(input.draftId);
+  const { intro } = input;
   if (intro === null) return;
   whenSandboxFirstChat(input.epicId, (chatId) => {
     if (chatId === null) return;
@@ -391,114 +430,73 @@ export function landIntroDraftWithoutChat(input: {
 }
 
 /**
- * The text of marked draft `from` is now held by draft `to` (a message given
- * back after its send could not go ahead): `to` takes the marker, so it keeps
- * its kind and owner.
+ * A marked draft's text is now held by draft `to` (a message given back after
+ * its send could not go ahead): `to` takes the whole marker, account and host
+ * included, so it keeps its kind and owner.
  */
-export function moveIntroDraft(from: string | null, to: string): void {
-  if (from === null || from === to) return;
-  const intro = takeIntroDraft(from);
+export function moveIntroDraft(
+  intro: LandingDraftIntro | null,
+  to: string,
+): void {
   if (intro === null) return;
-  useIntroDraftStore.setState((state) => ({
-    byDraftId: { ...state.byDraftId, [to]: { ...intro, draftId: to } },
-  }));
-  markLandingDraftWindowOnly(to);
+  useLandingDraftStore.getState().setDraftIntro(to, intro);
 }
 
 /**
  * The factory's colour, chosen as it is created so a factory made since the
  * draft opened, here or elsewhere, is counted.
  */
-function landedBadgeColor(intro: IntroDraft): TaskListBadgeColor | null {
+function landedBadgeColor(intro: LandingDraftIntro): TaskListBadgeColor | null {
   return listedFactoryBadgeColor(intro.environment.id) ?? intro.badgeColor;
 }
 
-/** Remove `draftId`'s marker and return what it marked. */
-function takeIntroDraft(draftId: string): IntroDraft | null {
-  const intro = introDraftIn(useIntroDraftStore.getState().byDraftId, draftId);
-  if (intro === null) return null;
-  useIntroDraftStore.setState((state) => ({
-    byDraftId: Object.fromEntries(
-      Object.entries(state.byDraftId).filter(([id]) => id !== draftId),
-    ),
-  }));
-  return intro;
-}
-
 function openIntroDraftId(kind: IntroDraftKind): string | null {
-  const byDraftId = useIntroDraftStore.getState().byDraftId;
-  const drafts = useLandingDraftStore.getState().drafts;
-  for (const draft of drafts) {
-    if (!isOpenLandingDraft(draft)) continue;
-    if (introDraftIn(byDraftId, draft.id)?.kind === kind) return draft.id;
+  const userId = signedInUserId();
+  for (const draft of useLandingDraftStore.getState().drafts) {
+    if (!isOpenLandingDraft(draft) || draft.intro?.kind !== kind) continue;
+    if (landingDraftIntroShown(draft.intro, userId)) return draft.id;
   }
   return null;
 }
 
 /**
- * Mark the draft the new-draft navigation opened. The draft is created when
+ * Mark the draft the new-draft navigation opened, in one write, with the
+ * account signed in and the composer's host now. The draft is created when
  * the navigation commits, which may be after this returns.
  */
 function claimOpenedDraft(
   before: ReadonlySet<string>,
   spec: IntroDraftSpec,
 ): void {
-  const claim = (): boolean => {
-    const draftId = openedDraftId(before);
-    if (draftId === null) return false;
-    useIntroDraftStore.setState((state) => ({
-      byDraftId: {
-        ...state.byDraftId,
-        [draftId]: { ...spec, draftId, openedAt: Date.now() },
-      },
-    }));
-    markLandingDraftWindowOnly(draftId);
-    watchClosedIntroDrafts();
-    return true;
+  const mark = (draftId: string): void => {
+    useLandingDraftStore.getState().setDraftIntro(draftId, {
+      kind: spec.kind,
+      environment: spec.environment,
+      badgeColor: spec.badgeColor,
+      openedAt: Date.now(),
+      accountId: signedInUserId(),
+      hostId: readComposerHostIdSnapshot(),
+    });
   };
-  if (claim()) return;
+  const opened = openedDraftId(before);
+  if (opened !== null) {
+    mark(opened);
+    return;
+  }
   let unsubscribe: () => void = () => undefined;
   let timer: number | null = null;
   const stop = (): void => {
     unsubscribe();
     if (timer !== null) window.clearTimeout(timer);
   };
+  // Stops before it marks: the mark is itself a change of the drafts.
   unsubscribe = useLandingDraftStore.subscribe(() => {
-    if (claim()) stop();
+    const draftId = openedDraftId(before);
+    if (draftId === null) return;
+    stop();
+    mark(draftId);
   });
   timer = window.setTimeout(stop, DRAFT_CLAIM_WAIT_MS);
-}
-
-let watchingClosedDrafts = false;
-
-/**
- * A new task or factory is nothing until its first message, so closing its
- * tab discards it, where the Start Page would keep a closed draft that has
- * text in it. A message given back into Drafts arrives closed, and stays
- * until it has been opened and closed again.
- */
-function watchClosedIntroDrafts(): void {
-  if (watchingClosedDrafts) return;
-  watchingClosedDrafts = true;
-  const seenOpen = new Set<string>();
-  useLandingDraftStore.subscribe((state) => {
-    const byDraftId = useIntroDraftStore.getState().byDraftId;
-    const marked = state.drafts.filter(
-      (draft) => introDraftIn(byDraftId, draft.id) !== null,
-    );
-    for (const draft of marked) if (!draft.closed) seenOpen.add(draft.id);
-    const closed = marked.filter(
-      (draft) => draft.closed && seenOpen.has(draft.id),
-    );
-    if (closed.length === 0) return;
-    const closedIds = new Set(closed.map((draft) => draft.id));
-    useIntroDraftStore.setState((current) => ({
-      byDraftId: Object.fromEntries(
-        Object.entries(current.byDraftId).filter(([id]) => !closedIds.has(id)),
-      ),
-    }));
-    for (const id of closedIds) useLandingDraftStore.getState().deleteDraft(id);
-  });
 }
 
 /**

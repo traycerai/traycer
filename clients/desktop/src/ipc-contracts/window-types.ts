@@ -109,6 +109,11 @@ export interface PerWindowLandingDraft {
    */
   readonly namedHostId?: string;
   readonly sandboxSetupFixFile?: JsonValue;
+  /**
+   * The task list's New task or New factory marker, as opaque JSON the
+   * renderer parses. Present only on such a draft.
+   */
+  readonly intro?: JsonValue;
 }
 
 export interface PerWindowSnapshot {

@@ -313,6 +313,22 @@ describe("DraftRuntimeRegistry", () => {
     });
   });
 
+  it("settles content-changed for an edit after the submission: what keeps a New task draft's marker on its newer text", () => {
+    useLandingDraftStore.getState().createDraftWithId("draft-a", null);
+    const runtime = draftRuntimeRegistry.attach("draft-a");
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+    runtime.setSnapshot(content("send me"), null);
+    const attempt = runtime.startSubmission(PLACEMENT, null);
+    if (attempt === null) throw new Error("expected submission attempt");
+    expect(runtime.markCreateStarted(attempt)).toBe(true);
+
+    runtime.setSnapshot(content("and then this"), null);
+
+    expect(draftRuntimeRegistry.settlement(attempt)).toEqual({
+      kind: "content-changed",
+    });
+  });
+
   it("settles closed when the runtime is closed even though the row remains", () => {
     useLandingDraftStore.getState().createDraftWithId("draft-a", null);
     const runtime = draftRuntimeRegistry.attach("draft-a");
