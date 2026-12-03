@@ -2262,7 +2262,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
               <ChatTileErrorNoticeToasts handle={view.handle} />
               <ChatTileRestoreResultToasts handle={view.handle} />
               <RevertOnEditDialog
-                open={revertOnEditShown(view.revertOnEdit.open, courierSkin)}
+                open={view.revertOnEdit.open}
+                // Editing a message is the Detailed view's: the bubble view
+                // keeps an edit's pending question unshown and unanswered.
+                shown={!courierSkin}
                 onOpenChange={view.revertOnEdit.onOpenChange}
                 onRevert={view.revertOnEdit.onRevert}
                 onDontRevert={view.revertOnEdit.onDontRevert}
@@ -2312,15 +2315,6 @@ function teardownSendRefusalReason(
   if (!canAct) return "You don't have permission to send.";
   if (!signedIn) return "Sign in to send this message.";
   return undefined;
-}
-
-/**
- * Whether an edit's revert question shows. Editing a message is the Detailed
- * view's: while the bubble view is on, a pending question waits unanswered and
- * unshown, and is asked again when the person goes back.
- */
-function revertOnEditShown(open: boolean, courierSkin: boolean): boolean {
-  return open && !courierSkin;
 }
 
 /**

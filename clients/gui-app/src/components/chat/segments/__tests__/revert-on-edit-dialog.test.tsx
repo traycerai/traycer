@@ -11,8 +11,13 @@ const onRevert = vi.fn();
 const onDontRevert = vi.fn();
 
 function renderDialog(open: boolean) {
+  return renderShownDialog(open, true);
+}
+
+function renderShownDialog(open: boolean, shown: boolean) {
   return (
     <RevertOnEditDialog
+      shown={shown}
       open={open}
       onOpenChange={onOpenChange}
       onRevert={onRevert}
@@ -47,6 +52,27 @@ describe("<RevertOnEditDialog /> opt-out reset", () => {
   });
 });
 
+describe("<RevertOnEditDialog /> hidden while open", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("keeps the person's choice while it is hidden, and shows it again with that choice", () => {
+    const { rerender } = render(renderShownDialog(true, true));
+    const checkbox = () =>
+      screen.getByRole("checkbox", { name: /also revert/i });
+    fireEvent.click(checkbox());
+    expect(checkbox().getAttribute("aria-checked")).toBe("false");
+
+    rerender(renderShownDialog(true, false));
+    expect(screen.queryByTestId("revert-on-edit-dialog")).toBeNull();
+
+    rerender(renderShownDialog(true, true));
+    expect(checkbox().getAttribute("aria-checked")).toBe("false");
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+});
+
 describe("<RevertOnEditDialog /> queued-messages note", () => {
   afterEach(() => {
     cleanup();
@@ -55,6 +81,7 @@ describe("<RevertOnEditDialog /> queued-messages note", () => {
   it("names parked queue items so the edit doesn't silently carry them", () => {
     render(
       <RevertOnEditDialog
+        shown
         open
         onOpenChange={onOpenChange}
         onRevert={onRevert}
@@ -71,6 +98,7 @@ describe("<RevertOnEditDialog /> queued-messages note", () => {
   it("uses singular wording for a single parked item", () => {
     render(
       <RevertOnEditDialog
+        shown
         open
         onOpenChange={onOpenChange}
         onRevert={onRevert}
@@ -111,6 +139,7 @@ describe("<RevertOnEditDialog /> uncountable artifact scope", () => {
   it("still offers the opt-out when the count is unknown", () => {
     render(
       <RevertOnEditDialog
+        shown
         open
         onOpenChange={onOpenChange}
         onRevert={onRevert}
@@ -126,6 +155,7 @@ describe("<RevertOnEditDialog /> uncountable artifact scope", () => {
   it("states no number rather than an under-count", () => {
     render(
       <RevertOnEditDialog
+        shown
         open
         onOpenChange={onOpenChange}
         onRevert={onRevert}

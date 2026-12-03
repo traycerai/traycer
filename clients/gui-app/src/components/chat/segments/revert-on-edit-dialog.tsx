@@ -12,6 +12,12 @@ import { RevertArtifactsCheckbox } from "./revert-artifacts-checkbox";
 
 interface RevertOnEditDialogProps {
   readonly open: boolean;
+  /**
+   * Whether an open question shows now. Hidden, it stays open, with the
+   * person's choice in it, until it shows again: a bot's chat hides it while
+   * its bubble view is on, since editing a message is the Detailed view's.
+   */
+  readonly shown: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onRevert: (revertArtifacts: boolean) => void;
   readonly onDontRevert: () => void;
@@ -61,7 +67,7 @@ function RevertOnEditDialogContent(props: RevertOnEditDialogProps) {
   } = props;
   const [revertArtifacts, setRevertArtifacts] = useState(true);
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open ? props.shown : false} onOpenChange={onOpenChange}>
       <DialogContent
         layout="banded"
         className="flex w-full min-w-0 flex-col overflow-hidden"
