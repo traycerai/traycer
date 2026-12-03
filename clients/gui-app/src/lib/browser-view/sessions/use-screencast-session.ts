@@ -471,6 +471,8 @@ export function useScreencastSession(
       // The same latest-value ref the dormant snapshot reads, synced by the
       // passive effect below: pointer events always land after that commit.
       readVideoPainting: () => videoActiveRef.current,
+      readHostJudgesStalePress: () =>
+        streamRef.current?.servesPresentedInput() ?? false,
       readRequestNewTab: () => requestNewTabRef.current,
       readRequestCloseTab: () => requestCloseTabRef.current,
       listeners: {
@@ -544,11 +546,18 @@ export function useScreencastSession(
     [controller, patchStreamState],
   );
 
+  // Input held for a stream that has not opened outlives a replaced
+  // subscription, but never reaches another tab.
+  useEffect(
+    () => () => {
+      controller.clearLocalArm(false);
+    },
+    [controller, hostId, sessionId, tabId],
+  );
+
   useEffect(() => {
-    controller.resetInputContext();
     if (client === null || !visible) {
       streamRef.current = null;
-      controller.clearLocalArm(false);
       return;
     }
 
@@ -674,7 +683,7 @@ export function useScreencastSession(
         // next subscription starts on JPEG until the host says otherwise.
         controller.noteViewportEpoch(null);
         controller.setCaptureMode("jpeg");
-        controller.clearLocalArm(false);
+        controller.noteStreamLost(status !== "closed");
       } else if (status === "open" && continuity !== "continued") {
         // Restate the measured geometry for THIS round - see `lastViewportRef`.
         // On `open`, because that is the first moment the transport stops
@@ -688,16 +697,11 @@ export function useScreencastSession(
         }
         // A focus the window only handed back (an unlock or app switch, with
         // the stream lost meanwhile) is not someone reaching for the tab.
-        if (
+        const claim = controller.noteStreamOpened(
           viewportRef.current?.contains(document.activeElement) === true &&
-          !isWindowFocusRestore(document.activeElement)
-        ) {
-          send({
-            kind: "arm",
-            hasBinaryPayload: false,
-            armEpoch: controller.startArmEpoch(),
-          });
-        }
+            !isWindowFocusRestore(document.activeElement),
+        );
+        if (claim !== null) send(claim);
       }
       if (continuity === "continued") {
         videoPlane.setSignalingHeld(false);
@@ -936,7 +940,7 @@ export function useScreencastSession(
       // dead round's `srcObject` until its first decoded frame lands.
       setVideoView(NO_VIDEO_VIEW);
       setVideoStats(null);
-      controller.clearLocalArm(false);
+      controller.noteStreamLost(true);
       opened.close();
     };
   }, [
@@ -1138,9 +1142,13 @@ export function useScreencastSession(
     };
   }, [controller]);
 
+  // Listened to armed or not: a wheel over the tile scrolls the tab, and from
+  // a tile without control it asks for control first (`handleWheel`). Still
+  // re-attached on every arm change, in case the overlay mounted after the
+  // effect last ran.
   useEffect(() => {
     const button = overlayButtonRef.current;
-    if (button === null || armedEpoch === null) return;
+    if (button === null) return;
     const onWheel = (event: WheelEvent): void => {
       controller.handleWheel(event, button);
     };

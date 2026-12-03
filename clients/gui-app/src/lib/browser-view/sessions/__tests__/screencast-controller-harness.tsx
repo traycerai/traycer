@@ -47,6 +47,26 @@ export function pointerFrames(
   );
 }
 
+/** Each pointer frame sent, as its type and the frame and epoch it names. */
+export function aimedAt(
+  sent: readonly BrowserScreencastClientFrame[],
+): Array<readonly [string, number | null, number | null]> {
+  return pointerFrames(sent).map((frame) => [
+    frame.type,
+    frame.castSequence,
+    frame.viewportEpoch,
+  ]);
+}
+
+/**
+ * A click made with nothing painted to aim it at: it names no surface, so the
+ * host refuses it, and it takes control there.
+ */
+export const UNAIMED_CLICK = [
+  ["down", null, null],
+  ["up", null, null],
+] as const;
+
 export interface MountedController {
   readonly controller: ScreencastController;
   /** Frames that went out on the mux (`sendFrame`). */
@@ -64,6 +84,11 @@ export interface MountedController {
    * plane and the whole loader window.
    */
   readonly setVideoPainting: (value: boolean) => void;
+  /**
+   * What `readHostJudgesStalePress` answers: `true` (the default) is a host
+   * serving `browser.screencast@2.2`, `false` an older one such as v1.5.4.
+   */
+  readonly setHostJudgesStalePress: (value: boolean) => void;
   /**
    * What `readRequestNewTab` answers: the hosting surface's `mod+t` action, or
    * `null` (the default) for a surface with none, where the chord belongs to
@@ -99,6 +124,7 @@ export function mountController(
 ): MountedController {
   const sent: BrowserScreencastClientFrame[] = [];
   let videoPainting = false;
+  let hostJudgesStalePress = true;
   let requestNewTab: (() => void) | null = null;
   let requestCloseTab: (() => void) | null = null;
   const engaged: number[] = [];
@@ -118,6 +144,7 @@ export function mountController(
       readRequestNewTab: () => requestNewTab,
       readRequestCloseTab: () => requestCloseTab,
       readVideoPainting: () => videoPainting,
+      readHostJudgesStalePress: () => hostJudgesStalePress,
       refs: {
         tileRef,
         viewportRef,
@@ -161,6 +188,7 @@ export function mountController(
   if (overlay === null) throw new Error("no overlay button");
   if (captured.current === null) throw new Error("controller not created");
   const controller: ScreencastController = captured.current;
+  controller.noteStreamOpened(false);
   controller.setFrameSize({ ...FRAME_SIZE });
   const video = view.container.querySelector("video");
   if (video === null) throw new Error("no video surface");
@@ -178,6 +206,9 @@ export function mountController(
     imeInput,
     setVideoPainting: (value) => {
       videoPainting = value;
+    },
+    setHostJudgesStalePress: (value) => {
+      hostJudgesStalePress = value;
     },
     setRequestNewTab: (value) => {
       requestNewTab = value;
@@ -253,6 +284,28 @@ export function firePointerMove(
   });
 }
 
+/** A move of the primary button held down: a drag. */
+export function fireDragMove(overlay: HTMLElement, point: PointerPoint): void {
+  fireEvent.pointerMove(overlay, {
+    pointerId: SYNTHETIC_POINTER_ID,
+    clientX: point.clientX,
+    clientY: point.clientY,
+    button: 0,
+    buttons: 1,
+  });
+}
+
+/** The claims the controller asked the host for, in order. */
+export function armRequests(
+  sent: readonly BrowserScreencastClientFrame[],
+): ReadonlyArray<{ readonly kind: string; readonly armEpoch: number }> {
+  return sent.flatMap((frame) =>
+    frame.kind === "arm" || frame.kind === "preArm"
+      ? [{ kind: frame.kind, armEpoch: frame.armEpoch }]
+      : [],
+  );
+}
+
 /** A full click gesture - press then release at the same point. */
 export function firePointerPress(
   overlay: HTMLElement,
@@ -260,4 +313,18 @@ export function firePointerPress(
 ): void {
   firePointerDown(overlay, point);
   firePointerUp(overlay, point);
+}
+
+/** A finger's tap: translated on its own path, not through the arm buffer. */
+export function fireTap(overlay: HTMLElement, point: PointerPoint): void {
+  const finger = { pointerId: 2, pointerType: "touch", ...point };
+  fireEvent.pointerDown(overlay, { ...finger, button: 0, buttons: 1 });
+  fireEvent.pointerUp(overlay, { ...finger, button: 0, buttons: 0 });
+}
+
+export function typeText(mounted: MountedController, data: string): void {
+  fireEvent(
+    mounted.imeInput,
+    new InputEvent("input", { bubbles: true, inputType: "insertText", data }),
+  );
 }

@@ -3,7 +3,6 @@ import type {
   BrowserScreencastCaptureMode,
   BrowserScreencastClientFrame,
 } from "@traycer/protocol/host/browser/contracts";
-import { SCREENCAST_ARM_BUFFER_CLICK_SLOP_PX } from "@/components/epic-canvas/renderers/screencast-arm-buffer";
 import { hasPlatformModKey, normalizeCode } from "@/lib/keybindings/chord";
 import { isTextHistoryShortcut } from "@traycer-clients/shared/keybindings/text-history-shortcut";
 
@@ -187,6 +186,8 @@ interface ScreencastPointerFrameRequest {
 export function buildScreencastPointerFrame(
   request: ScreencastPointerFrameRequest,
 ): ScreencastPointerInput | null {
+  const token = request.correlationToken;
+  if (token === null) return null;
   const normalized = normalizedPointerPosition({
     clientX: request.event.clientX,
     clientY: request.event.clientY,
@@ -194,14 +195,74 @@ export function buildScreencastPointerFrame(
     frameSize: request.frameSize,
     clampToEdge: request.clampToEdge,
   });
-  if (request.correlationToken === null || normalized === null) return null;
+  if (normalized === null) return null;
   const onVideo = request.captureMode === "video";
+  return pointerFrame(request, {
+    castSequence: onVideo ? null : token,
+    viewportEpoch: onVideo ? token : null,
+    ...normalized,
+  });
+}
+
+const NO_AIM = {
+  castSequence: null,
+  viewportEpoch: null,
+  normalizedX: 0,
+  normalizedY: 0,
+} as const;
+
+/**
+ * A press, or its release, with no point on a painted frame to aim at. It names
+ * neither plane's token, so a host serving `browser.screencast@2.2` maps none
+ * of it, coordinates included, and refuses it; it takes control all the same.
+ * Its point is the tile's corner, a point the host accepts and never reads.
+ */
+export function buildUnaimedPointerFrame(
+  event: PointerLike,
+  type: "down" | "up",
+): ScreencastPointerInput {
+  return pointerFrame(
+    { event, type, clickCount: 0, deltaX: 0, deltaY: 0 },
+    NO_AIM,
+  );
+}
+
+/**
+ * A scroll by nothing, aimed at nothing. A host serving `browser.screencast@2.2`
+ * gives the viewer control for it and lands none of it, and unlike an unaimed
+ * press it leaves the typing that follows alone.
+ */
+export const UNAIMED_WHEEL: ScreencastPointerInput = {
+  kind: "pointer",
+  type: "wheel",
+  ...NO_AIM,
+  button: "none",
+  buttons: 0,
+  modifiers: 0,
+  clickCount: 0,
+  deltaX: 0,
+  deltaY: 0,
+};
+
+/** Whether a pointer frame names neither plane's surface, as an unaimed one does. */
+export function namesNoSurface(frame: ScreencastPointerInput): boolean {
+  return frame.castSequence === null && frame.viewportEpoch === null;
+}
+
+function pointerFrame(
+  request: Pick<
+    ScreencastPointerFrameRequest,
+    "event" | "type" | "clickCount" | "deltaX" | "deltaY"
+  >,
+  aim: Pick<
+    ScreencastPointerInput,
+    "castSequence" | "viewportEpoch" | "normalizedX" | "normalizedY"
+  >,
+): ScreencastPointerInput {
   return {
     kind: "pointer",
     type: request.type,
-    castSequence: onVideo ? null : request.correlationToken,
-    viewportEpoch: onVideo ? request.correlationToken : null,
-    ...normalized,
+    ...aim,
     button:
       request.type === "wheel" ? "none" : pointerButton(request.event.button),
     buttons: request.event.buttons,
@@ -212,10 +273,13 @@ export function buildScreencastPointerFrame(
   };
 }
 
+/** How far a press may land from the last one and still continue its clicks. */
+const POINTER_CLICK_SLOP_PX = 4;
+
 /**
  * Multi-click accumulation. A press continues the previous one only while it
- * shares the button and stays inside the arm buffer's click slop, so a drag
- * never reads as a double click.
+ * shares the button and stays inside the click slop, so a drag never reads as
+ * a double click.
  */
 export function nextPointerClickCount(
   previous: PointerClickCount | null,
@@ -226,10 +290,8 @@ export function nextPointerClickCount(
     previous !== null &&
     previous.button === event.button &&
     at - previous.at <= POINTER_CLICK_COUNT_WINDOW_MS &&
-    Math.abs(event.clientX - previous.clientX) <=
-      SCREENCAST_ARM_BUFFER_CLICK_SLOP_PX &&
-    Math.abs(event.clientY - previous.clientY) <=
-      SCREENCAST_ARM_BUFFER_CLICK_SLOP_PX;
+    Math.abs(event.clientX - previous.clientX) <= POINTER_CLICK_SLOP_PX &&
+    Math.abs(event.clientY - previous.clientY) <= POINTER_CLICK_SLOP_PX;
   return {
     button: event.button,
     clientX: event.clientX,
