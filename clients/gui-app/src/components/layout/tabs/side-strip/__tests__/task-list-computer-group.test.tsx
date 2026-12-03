@@ -1,18 +1,50 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createRef, useMemo, type ReactNode } from "react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
+import type {
+  GetTaskContextsResponse,
+  ListTaskLight,
+} from "@traycer/protocol/host/epic/unary-schemas";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
+import { HostLocalTasksProbes } from "../host-local-tasks-probe";
 import { TaskListEnvironmentSwitcher } from "../task-list-environment-switcher";
 import {
   groupTaskList,
+  localEnvironmentId,
   taskListEnvironments,
+  tickedEnvironmentIds,
   type TaskListGroupInput,
 } from "../task-list-grouping";
+import { useTaskListRows } from "../task-list-tab-rows";
+import { useTaskListEnvironments } from "../use-task-list-environments";
 
 /**
- * A task kept only on the computer the list is read from has no environment
- * yet. It has a group of its own, after Personal and each team, and that
- * group goes by the computer's name as the host pickers show it.
+ * A task kept only on one computer is filed under THAT computer, by what that
+ * computer's own host says, asked through its own client: one group per
+ * computer, named as the host pickers name it, after Personal and each team.
+ * The rows here are the task list's own (`useTaskListRows`, with the list's
+ * probes mounted beside them), so a group only appears when a host was asked.
  */
 
 const PERSONAL: EnvironmentDescriptorV11 = {
@@ -39,58 +71,341 @@ const TEAM: EnvironmentDescriptorV11 = {
   providerHandle: "acme",
 };
 
-interface DirectoryState {
-  environments: readonly EnvironmentDescriptorV11[];
-  effectiveHostId: string | null;
-  hostLabel: string | null;
+const DIRECTORY: readonly EnvironmentDescriptorV11[] = [PERSONAL, TEAM];
+
+/** The app's host, the one the list is read from. */
+const HOST_B = "host-b";
+const HOST_A = "host-a";
+const HOST_C = "host-c";
+const USER_1 = "user-1";
+const USER_2 = "user-2";
+
+/**
+ * Everything outside the list: which hosts have a client, their names, the
+ * account, and what the cloud listing shows. A change re-renders whatever
+ * reads it, as the host binding and the queries do in the app.
+ */
+const world = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  const state = {
+    version: 0,
+    userId: "user-1",
+    online: new Set<string>(),
+    labels: new Map<string, string>(),
+    listing: [] as readonly unknown[],
+    binding: {} as object,
+    subscribe: (listener: () => void): (() => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    change: (mutate: () => void): void => {
+      mutate();
+      state.version += 1;
+      // A new binding, as a host coming or going gives one.
+      state.binding = { version: state.version };
+      for (const listener of [...listeners]) listener();
+    },
+  };
+  return state;
+});
+
+/** A host's fake client and what it keeps only on its computer. */
+interface FakeHost {
+  readonly keeps: Set<string>;
+  /**
+   * `older`: it answers as a host from before the home marker, which never
+   * says where a task lives.
+   */
+  readonly mode: { older: boolean };
+  readonly request: Mock<
+    (method: string, params: unknown) => Promise<GetTaskContextsResponse>
+  >;
+  readonly client: object;
 }
 
-const directory = vi.hoisted((): DirectoryState => ({
-  environments: [],
-  effectiveHostId: null,
-  hostLabel: null,
-}));
+const hosts = new Map<string, FakeHost>();
 
-vi.mock("@/hooks/environment/use-environment-list-query", () => ({
-  useEnvironmentListQuery: () => ({
-    data: { environments: directory.environments },
+function listTaskLight(id: string, home: ListTaskLight["home"]): ListTaskLight {
+  return {
+    epic: {
+      light: {
+        id,
+        title: id,
+        initialUserPrompt: "",
+        ticketCount: 0,
+        specCount: 0,
+        storyCount: 0,
+        reviewCount: 0,
+        status: "draft",
+        createdAt: 0,
+        updatedAt: 0,
+        createdBy: world.userId,
+        version: "1.0.0",
+      },
+      permission: null,
+      repos: [],
+      workspaces: [],
+      roomInfo: null,
+    },
+    pinned: false,
+    ...(home === undefined ? {} : { home }),
+  };
+}
+
+function fakeHost(hostId: string): FakeHost {
+  const keeps = new Set<string>();
+  const mode = { older: false };
+  const request = vi.fn(
+    (method: string, params: unknown): Promise<GetTaskContextsResponse> => {
+      if (method !== "epic.getTaskContexts") {
+        return Promise.reject(new Error(`unexpected method: ${method}`));
+      }
+      const ids = (params as { taskIds: string[] }).taskIds;
+      // Every id found: a host that answers for a task of the same id it
+      // does not keep must still not move it.
+      const tasks: GetTaskContextsResponse["tasks"] = {};
+      for (const id of ids) {
+        tasks[id] = { status: "found", task: listTaskLight(id, undefined) };
+      }
+      const taskKindByTaskId = Object.fromEntries(
+        ids.map((id) => [id, { kind: "task" as const }]),
+      );
+      return Promise.resolve(
+        mode.older
+          ? { tasks, taskKindByTaskId }
+          : {
+              tasks,
+              taskKindByTaskId,
+              localHomedTaskIds: ids.filter((id) => keeps.has(id)),
+            },
+      );
+    },
+  );
+  return {
+    keeps,
+    mode,
+    request,
+    client: {
+      getActiveHostId: () => hostId,
+      getRequestContextUserId: () => world.userId,
+      onChange: () => () => undefined,
+      request,
+      requestWithSignal: request,
+    },
+  };
+}
+
+vi.mock("@/lib/host", async () => {
+  const { useSyncExternalStore } = await import("react");
+  const appClient = () => hosts.get(HOST_B)?.client ?? null;
+  return {
+    useHostClient: appClient,
+    useHostRuntimeClient: appClient,
+    useHostBinding: () => {
+      useSyncExternalStore(world.subscribe, () => world.binding);
+      return {
+        directory: {
+          findById: (hostId: string) => {
+            const label = world.labels.get(hostId);
+            return label === undefined ? null : { hostId, label };
+          },
+          onChange: (listener: () => void) => ({
+            dispose: world.subscribe(listener),
+          }),
+        },
+      };
+    },
+  };
+});
+// A host's own client by its id, while it has one.
+vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  resolveNamedHostClient: (_binding: unknown, hostId: string) =>
+    world.online.has(hostId) ? (hosts.get(hostId)?.client ?? null) : null,
+}));
+vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
+  useReactiveHostReadiness: (
+    client: { readonly getActiveHostId: () => string } | null,
+  ) => ({
+    hostId: client === null ? null : client.getActiveHostId(),
+    isReady: client !== null,
+    hasRpcEndpoint: client !== null,
+    canExecute: client !== null,
+    requestContextUserId: client === null ? null : world.userId,
   }),
+}));
+// The cloud listing, from the app's host.
+vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useCloudEpicTasksQuery: () => {
+      useSyncExternalStore(world.subscribe, () => world.version);
+      return {
+        tasks: world.listing,
+        currentUserId: world.userId,
+        hostId: HOST_B,
+      };
+    },
+  };
+});
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
+  useEnvironmentListQuery: () => ({ data: { environments: DIRECTORY } }),
 }));
 vi.mock("@/hooks/environment/use-reread-environment-list-on-focus", () => ({
   useRereadEnvironmentListOnFocus: () => undefined,
 }));
-vi.mock("@/hooks/host/use-effective-host-id", () => ({
-  useEffectiveHostId: () => directory.effectiveHostId,
-}));
-vi.mock("@/hooks/host/use-host-directory-entry", () => ({
-  useHostDirectoryEntry: (hostId: string | null) =>
-    hostId !== null && hostId === directory.effectiveHostId
-      ? { hostId, label: directory.hostLabel }
-      : null,
-}));
 
-function row(
-  id: string,
-  fields: Pick<
-    TaskListGroupInput,
-    "homeLocal" | "accessType" | "permissionUserId" | "creatorId"
-  >,
-): TaskListGroupInput {
+interface OpenTab {
+  readonly epicId: string;
+  /** The host its session serves it from. */
+  readonly hostId: string | null;
+}
+
+const NO_DRAFTS: readonly never[] = [];
+const ROW_REF = createRef<HTMLDivElement>();
+
+/** The strip's rows and items for `open`, one lone tab each. */
+function stripOf(open: readonly OpenTab[]) {
+  const tabs = open.map(
+    (entry) =>
+      ({
+        kind: "epic",
+        id: `tab-${entry.epicId}`,
+        epicId: entry.epicId,
+        hostId: entry.hostId,
+        route: `/epics/${entry.epicId}`,
+        name: entry.epicId,
+        icon: null,
+        canClose: true,
+        canDuplicate: true,
+        canOpenInNewWindow: true,
+      }) as const,
+  );
   return {
-    id,
-    taskType: "epic",
-    title: id,
-    recentAt: 1,
-    kind: "task",
-    badgeColor: null,
-    ownerEnvironmentId: undefined,
-    organizationId: undefined,
-    ...fields,
+    tabs,
+    items: tabs.map((tab) => ({
+      kind: "tab" as const,
+      id: `item-${tab.epicId}`,
+      tab,
+    })),
+    stripRows: tabs.map((tab, index) => ({
+      itemId: `item-${tab.epicId}`,
+      stripIndex: index,
+      memberOffset: 0,
+      groupStart: null,
+      group: null,
+      hidden: false as const,
+    })),
   };
 }
 
-function renderSwitcher(): void {
-  render(<TaskListEnvironmentSwitcher rowRef={{ current: null }} />);
+/** The task list's groups for `open`, with its switcher and its probes. */
+function TaskListGroups(props: {
+  readonly open: readonly OpenTab[];
+}): ReactNode {
+  const environments = useTaskListEnvironments();
+  const excluded = useSideTabStripStore(
+    (state) => state.excludedEnvironmentIds,
+  );
+  const tickedIds = useMemo(
+    () => tickedEnvironmentIds(environments, excluded),
+    [environments, excluded],
+  );
+  const strip = useMemo(() => stripOf(props.open), [props.open]);
+  const { rows, facts } = useTaskListRows({
+    ...strip,
+    introDrafts: NO_DRAFTS,
+    environments,
+    tickedIds,
+  });
+  const model = groupTaskList({
+    rows,
+    environments,
+    viewerId: facts.viewerId,
+    tickedIds,
+    openTaskId: null,
+  });
+  return (
+    <>
+      <TaskListEnvironmentSwitcher rowRef={ROW_REF} />
+      {model.categories
+        .flatMap((category) => category.sections)
+        .map((section) => (
+          <ul
+            key={section.key}
+            data-testid="task-list-group"
+            data-key={section.key}
+            aria-label={section.heading ?? ""}
+          >
+            {section.rows.map((row) => (
+              <li key={row.id}>{row.id}</li>
+            ))}
+          </ul>
+        ))}
+      <HostLocalTasksProbes
+        taskIdsByHost={facts.unkindedIdsByHost}
+        userId={facts.viewerId}
+      />
+    </>
+  );
+}
+
+let queryClient = new QueryClient();
+
+function renderList(
+  open: readonly OpenTab[],
+): (next: readonly OpenTab[]) => void {
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <TaskListGroups open={open} />
+    </QueryClientProvider>,
+  );
+  return (next) => {
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <TaskListGroups open={next} />
+      </QueryClientProvider>,
+    );
+  };
+}
+
+/**
+ * Each group that holds a task: its heading and its tasks' ids. Hidden ones
+ * count: an open switcher menu hides the rest of the page from assistive
+ * tech, and the list behind it is what is read.
+ */
+function filedGroups(): ReadonlyArray<readonly [string, readonly string[]]> {
+  return screen
+    .queryAllByTestId("task-list-group")
+    .map(
+      (group) =>
+        [
+          group.getAttribute("aria-label") ?? "",
+          within(group)
+            .queryAllByRole("listitem", { hidden: true })
+            .map((item) => item.textContent),
+        ] as const,
+    )
+    .filter(([, ids]) => ids.length > 0);
+}
+
+function groupKeys(): readonly (string | null)[] {
+  return screen
+    .queryAllByTestId("task-list-group")
+    .filter(
+      (group) =>
+        within(group).queryAllByRole("listitem", { hidden: true }).length > 0,
+    )
+    .map((group) => group.getAttribute("data-key"));
+}
+
+/** What host `hostId` was asked about, call by call. */
+function askedOf(hostId: string): readonly (readonly string[])[] {
+  return (hosts.get(hostId)?.request.mock.calls ?? []).map(
+    (call) => (call[1] as { readonly taskIds: readonly string[] }).taskIds,
+  );
 }
 
 function openSwitcher(): void {
@@ -99,45 +414,391 @@ function openSwitcher(): void {
   });
 }
 
+function switcherEntries(): readonly (string | null)[] {
+  return screen
+    .getAllByRole("menuitemcheckbox")
+    .map((entry) => entry.textContent);
+}
+
+function signIn(userId: string): void {
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId, userName: "U", email: "u@example.com" },
+      { userId, username: "U" },
+      [],
+    );
+}
+
+/** A host that has a client, with its directory name. */
+function connect(hostId: string, label: string): FakeHost {
+  const host = hosts.get(hostId) ?? fakeHost(hostId);
+  hosts.set(hostId, host);
+  world.change(() => {
+    world.online.add(hostId);
+    world.labels.set(hostId, label);
+  });
+  return host;
+}
+
+function disconnect(hostId: string): void {
+  world.change(() => {
+    world.online.delete(hostId);
+  });
+}
+
+/** A's local task, filed under A: the state several cases start from. */
+async function answeredByA(
+  task: string,
+): Promise<(next: readonly OpenTab[]) => void> {
+  connect(HOST_A, "Ada's Mac").keeps.add(task);
+  const rerender = renderList([{ epicId: task, hostId: HOST_A }]);
+  await waitFor(() => {
+    expect(filedGroups()).toEqual([["Ada's Mac", [task]]]);
+  });
+  return rerender;
+}
+
 beforeEach(() => {
-  directory.environments = [PERSONAL, TEAM];
-  directory.effectiveHostId = "host-ada";
-  directory.hostLabel = "Ada's Mac";
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  hosts.clear();
+  world.change(() => {
+    world.userId = USER_1;
+    world.online.clear();
+    world.labels.clear();
+    world.listing = [];
+  });
+  connect(HOST_B, "Bo's PC");
+  signIn(USER_1);
   useSideTabStripStore.setState({ excludedEnvironmentIds: [] });
+  useHostLocalTasksStore.setState(
+    useHostLocalTasksStore.getInitialState(),
+    true,
+  );
 });
 
 afterEach(() => {
   cleanup();
+  queryClient.clear();
+  localStorage.clear();
+  useAuthStore.getState().setSignedOut();
 });
 
-describe("the list's group for tasks kept only on its computer", () => {
+describe("a task kept only on one computer, seen from the app on another", () => {
+  it("is filed under the computer whose host keeps it, asked through that host's own client", async () => {
+    await answeredByA("epic-a1");
+
+    expect(askedOf(HOST_A)).toContainEqual(["epic-a1"]);
+    // The app's host answered too, that it does not keep it; that does not
+    // move the task, and the app's computer gets no group.
+    expect(askedOf(HOST_B)).toContainEqual(["epic-a1"]);
+    expect(groupKeys()).toEqual([`task:${localEnvironmentId(HOST_A)}`]);
+  });
+
+  it("gives two computers of one name a group each", async () => {
+    connect(HOST_A, "Mac mini").keeps.add("epic-a1");
+    connect(HOST_C, "Mac mini").keeps.add("epic-c1");
+    renderList([
+      { epicId: "epic-a1", hostId: HOST_A },
+      { epicId: "epic-c1", hostId: HOST_C },
+    ]);
+
+    await waitFor(() => {
+      expect(filedGroups()).toEqual([
+        ["Mac mini", ["epic-a1"]],
+        ["Mac mini", ["epic-c1"]],
+      ]);
+    });
+    expect(groupKeys()).toEqual([
+      `task:${localEnvironmentId(HOST_A)}`,
+      `task:${localEnvironmentId(HOST_C)}`,
+    ]);
+    openSwitcher();
+    expect(switcherEntries()).toEqual([
+      "Personal",
+      "acme",
+      "Mac mini",
+      "Mac mini",
+    ]);
+  });
+
+  it("stays under its computer when that host goes away, from the answer the cache still holds", async () => {
+    await answeredByA("epic-a1");
+    const askedBefore = askedOf(HOST_A).length;
+
+    disconnect(HOST_A);
+
+    // The probe now reads with no client: its own query has no host and no
+    // data.
+    await waitFor(() => {
+      expect(
+        queryClient.getQueryCache().findAll({
+          queryKey: hostQueryKeys.methodScope(null, "epic.getTaskContexts"),
+        }),
+      ).toHaveLength(1);
+    });
+    expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1"]]]);
+    expect(askedOf(HOST_A)).toHaveLength(askedBefore);
+  });
+
+  it("keeps an answered task under its computer when a second tab of that host opens while it is away, and the new one under Personal", async () => {
+    const rerender = await answeredByA("epic-a1");
+    disconnect(HOST_A);
+    hosts.get(HOST_A)?.keeps.add("epic-a2");
+
+    rerender([
+      { epicId: "epic-a1", hostId: HOST_A },
+      { epicId: "epic-a2", hostId: HOST_A },
+    ]);
+
+    await waitFor(() => {
+      expect(filedGroups()).toEqual([
+        ["Personal", ["epic-a2"]],
+        ["Ada's Mac", ["epic-a1"]],
+      ]);
+    });
+    expect(askedOf(HOST_A).flat()).not.toContain("epic-a2");
+  });
+
+  it("is under Personal while its host has been away since the start", async () => {
+    hosts.set(HOST_A, fakeHost(HOST_A));
+    hosts.get(HOST_A)?.keeps.add("epic-a1");
+    world.change(() => {
+      world.labels.set(HOST_A, "Ada's Mac");
+    });
+    renderList([{ epicId: "epic-a1", hostId: HOST_A }]);
+
+    await waitFor(() => {
+      expect(askedOf(HOST_B)).toContainEqual(["epic-a1"]);
+    });
+    await waitFor(() => {
+      expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+    });
+    expect(askedOf(HOST_A)).toEqual([]);
+  });
+
+  it("is under Personal when its host is older, which says nothing about where it lives, never that it is not local", async () => {
+    const hostA = connect(HOST_A, "Ada's Mac");
+    hostA.keeps.add("epic-a1");
+    hostA.mode.older = true;
+    renderList([{ epicId: "epic-a1", hostId: HOST_A }]);
+
+    await waitFor(() => {
+      expect(askedOf(HOST_A)).toContainEqual(["epic-a1"]);
+    });
+    await waitFor(() => {
+      expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+    });
+    // No answer at all, rather than "not local".
+    expect(
+      Object.hasOwn(
+        useHostLocalTasksStore.getState().byHost[HOST_A] ?? {},
+        "epic-a1",
+      ),
+    ).toBe(false);
+  });
+
+  it("leaves its computer's group once the cloud listing shows it promoted, over the answer its host gave before", async () => {
+    await answeredByA("epic-a1");
+    disconnect(HOST_A);
+
+    // Listed with no kind, so its host is still asked and still answers
+    // "local" from the cache: the listing's cloud home wins over it.
+    world.change(() => {
+      world.listing = [listTaskLight("epic-a1", "cloud")];
+    });
+
+    await waitFor(() => {
+      expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+    });
+    expect(useHostLocalTasksStore.getState().byHost[HOST_A]?.["epic-a1"]).toBe(
+      true,
+    );
+  });
+
+  it("does not use one account's cached answers for another: after a switch while its host is away, it is under Personal", async () => {
+    await answeredByA("epic-a1");
+    disconnect(HOST_A);
+
+    world.change(() => {
+      world.userId = USER_2;
+    });
+    signIn(USER_2);
+
+    await waitFor(() => {
+      expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+    });
+    expect(
+      Object.hasOwn(
+        useHostLocalTasksStore.getState().byHost[HOST_A] ?? {},
+        "epic-a1",
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("which computers the list shows", () => {
+  it("drops an exclusion an older build saved for the one shared Local group, and shows each computer's group", async () => {
+    localStorage.setItem(
+      persistKey(STORE_KEYS.sideTabStrip),
+      JSON.stringify({
+        state: {
+          widthPx: 240,
+          collapsed: false,
+          excludedEnvironmentIds: ["local", TEAM.environmentId],
+          factoriesFolded: false,
+          tasksFolded: false,
+        },
+        version: 1,
+      }),
+    );
+
+    await useSideTabStripStore.persist.rehydrate();
+
+    expect(useSideTabStripStore.getState().excludedEnvironmentIds).toEqual([
+      TEAM.environmentId,
+    ]);
+    await answeredByA("epic-a1");
+  });
+
+  it("unticking one computer hides only that computer's group, and ticking it back restores it", async () => {
+    connect(HOST_A, "Ada's Mac").keeps.add("epic-a1");
+    connect(HOST_C, "Cy's Mac").keeps.add("epic-c1");
+    renderList([
+      { epicId: "epic-a1", hostId: HOST_A },
+      { epicId: "epic-c1", hostId: HOST_C },
+    ]);
+    await waitFor(() => {
+      expect(filedGroups()).toEqual([
+        ["Ada's Mac", ["epic-a1"]],
+        ["Cy's Mac", ["epic-c1"]],
+      ]);
+    });
+    openSwitcher();
+
+    fireEvent.click(
+      screen.getByRole("menuitemcheckbox", { name: "Ada's Mac" }),
+    );
+
+    expect(useSideTabStripStore.getState().excludedEnvironmentIds).toEqual([
+      localEnvironmentId(HOST_A),
+    ]);
+    await waitFor(() => {
+      expect(filedGroups()).toEqual([["Cy's Mac", ["epic-c1"]]]);
+    });
+
+    fireEvent.click(
+      screen.getByRole("menuitemcheckbox", { name: "Ada's Mac" }),
+    );
+
+    expect(useSideTabStripStore.getState().excludedEnvironmentIds).toEqual([]);
+    await waitFor(() => {
+      expect(filedGroups()).toEqual([
+        ["Ada's Mac", ["epic-a1"]],
+        ["Cy's Mac", ["epic-c1"]],
+      ]);
+    });
+  });
+
+  it("never unticks the last group: a computer left alone stays ticked, and every group unticked in storage shows them all", async () => {
+    useSideTabStripStore.setState({
+      excludedEnvironmentIds: ["personal", TEAM.environmentId],
+    });
+    connect(HOST_A, "Ada's Mac").keeps.add("epic-a1");
+    renderList([{ epicId: "epic-a1", hostId: HOST_A }]);
+    // The one group ticked: the list draws no heading over it.
+    await waitFor(() => {
+      expect(filedGroups()).toEqual([["", ["epic-a1"]]]);
+    });
+    openSwitcher();
+
+    fireEvent.click(
+      screen.getByRole("menuitemcheckbox", { name: "Ada's Mac" }),
+    );
+
+    expect(useSideTabStripStore.getState().excludedEnvironmentIds).toEqual([
+      "personal",
+      TEAM.environmentId,
+    ]);
+    expect(filedGroups()).toEqual([["", ["epic-a1"]]]);
+
+    useSideTabStripStore.setState({
+      excludedEnvironmentIds: [
+        "personal",
+        TEAM.environmentId,
+        localEnvironmentId(HOST_A),
+      ],
+    });
+    await waitFor(() => {
+      expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1"]]]);
+    });
+  });
+});
+
+describe("a computer's group, as the list lays it out", () => {
+  function row(
+    id: string,
+    fields: Pick<
+      TaskListGroupInput,
+      | "homeLocal"
+      | "localHostId"
+      | "accessType"
+      | "permissionUserId"
+      | "creatorId"
+    >,
+  ): TaskListGroupInput {
+    return {
+      id,
+      taskType: "epic",
+      title: id,
+      recentAt: 1,
+      kind: "task",
+      badgeColor: null,
+      ownerEnvironmentId: undefined,
+      organizationId: undefined,
+      ...fields,
+    };
+  }
+
   it("comes after Personal and each team and goes by the computer's name", () => {
     expect(
-      taskListEnvironments([PERSONAL, TEAM], "Ada's Mac").map(
-        (environment) => environment.label,
-      ),
-    ).toEqual(["Personal", "acme", "Ada's Mac"]);
+      taskListEnvironments(
+        [PERSONAL, TEAM],
+        [{ hostId: HOST_A, label: "Ada's Mac" }],
+      ).map((environment) => [environment.id, environment.label]),
+    ).toEqual([
+      ["personal", "Personal"],
+      [TEAM.environmentId, "acme"],
+      [localEnvironmentId(HOST_A), "Ada's Mac"],
+    ]);
   });
 
   it("holds a task with no environment that lives only there, not Personal and not Shared", () => {
-    const environments = taskListEnvironments([PERSONAL], "Ada's Mac");
+    const environments = taskListEnvironments(
+      [PERSONAL],
+      [{ hostId: HOST_A, label: "Ada's Mac" }],
+    );
     const model = groupTaskList({
       rows: [
         row("mine", {
           homeLocal: false,
+          localHostId: null,
           accessType: "direct",
-          permissionUserId: "user-1",
-          creatorId: "user-1",
+          permissionUserId: USER_1,
+          creatorId: USER_1,
         }),
-        row("only-here", {
+        row("only-there", {
           homeLocal: true,
+          localHostId: HOST_A,
           accessType: undefined,
           permissionUserId: undefined,
           creatorId: null,
         }),
       ],
       environments,
-      viewerId: "user-1",
+      viewerId: USER_1,
       tickedIds: new Set(environments.map((environment) => environment.id)),
       openTaskId: null,
     });
@@ -149,35 +810,17 @@ describe("the list's group for tasks kept only on its computer", () => {
       ]),
     ).toEqual([
       ["Personal", ["mine"]],
-      ["Ada's Mac", ["only-here"]],
+      ["Ada's Mac", ["only-there"]],
     ]);
   });
 
-  it("is named in the switcher's menu by the list's computer, and no entry says Local", () => {
-    renderSwitcher();
-    openSwitcher();
-    const entries = screen
-      .getAllByRole("menuitemcheckbox")
-      .map((entry) => entry.textContent);
-    expect(entries).toEqual(["Personal", "acme", "Ada's Mac"]);
-  });
-
-  it("names the switch by the computer when it is the one group ticked", () => {
-    useSideTabStripStore.setState({
-      excludedEnvironmentIds: ["personal", TEAM.environmentId],
+  it("says The host, as a host's heading does, while the computer has no name", async () => {
+    connect(HOST_A, HOST_A).keeps.add("epic-a1");
+    renderList([{ epicId: "epic-a1", hostId: HOST_A }]);
+    await waitFor(() => {
+      expect(filedGroups()).toEqual([["The host", ["epic-a1"]]]);
     });
-    renderSwitcher();
-    expect(
-      screen.getByRole("button", { name: "Environments: Ada's Mac" }),
-    ).toBeTruthy();
-  });
-
-  it("says The host, as a host's heading does, while the computer has no name", () => {
-    directory.hostLabel = "host-ada";
-    renderSwitcher();
     openSwitcher();
-    expect(
-      screen.getAllByRole("menuitemcheckbox").map((entry) => entry.textContent),
-    ).toEqual(["Personal", "acme", "The host"]);
+    expect(switcherEntries()).toEqual(["Personal", "acme", "The host"]);
   });
 });

@@ -12,10 +12,12 @@ import { epicDisplayTitle, displayTitle } from "@/lib/display-title";
 /** Switcher id of the person's own environment. Stable across directory ids. */
 export const TASK_LIST_PERSONAL_ID = "personal";
 /**
- * Switcher id of the tasks kept only on the computer the list is read from,
- * which no environment holds yet. Not a directory row.
+ * Switcher id of the tasks kept only on computer `hostId`, which no
+ * environment holds yet: one group per computer. Not a directory row.
  */
-const TASK_LIST_LOCAL_ID = "local";
+export function localEnvironmentId(hostId: string): string {
+  return `local:${hostId}`;
+}
 
 const SHARED_HEADING = "Shared with me";
 
@@ -47,6 +49,14 @@ export interface TaskListEnvironmentOption {
   readonly ownerId: string | null;
   readonly bucket: TaskListBucket;
   readonly label: string;
+  /** The computer of a group of computer-only tasks; `null` for any other. */
+  readonly hostId: string | null;
+}
+
+/** A computer with a group of tasks kept only on it, and its name. */
+export interface TaskListLocalHost {
+  readonly hostId: string;
+  readonly label: string;
 }
 
 /** One list row, already reduced to the fields grouping reads. */
@@ -68,7 +78,13 @@ export interface TaskListGroupInput {
   readonly organizationId: string | undefined;
   /** Who created the task, when the row says. */
   readonly creatorId: string | null;
+  /** The task is kept only on a computer, not in the cloud. */
   readonly homeLocal: boolean;
+  /**
+   * The computer that keeps it, which files it in that computer's group;
+   * `null` while no host has said which, which files it under Personal.
+   */
+  readonly localHostId: string | null;
 }
 
 export interface TaskListSection<
@@ -102,12 +118,12 @@ interface Placement {
 }
 
 /**
- * Personal, then each team, then the tasks kept only on the list's computer,
- * which is always present and goes by `computerName`.
+ * Personal, then each team, then a group for each computer that keeps tasks
+ * only on itself, named by that computer.
  */
 export function taskListEnvironments(
   directory: readonly EnvironmentDescriptorV11[],
-  computerName: string,
+  localHosts: readonly TaskListLocalHost[],
 ): readonly TaskListEnvironmentOption[] {
   const personal = directory.find(
     (environment) => environment.kind === "personal",
@@ -120,6 +136,7 @@ export function taskListEnvironments(
       ownerId: personal?.ownerId ?? null,
       bucket: "personal",
       label: personal?.label ?? "Personal",
+      hostId: null,
     },
   ];
   teams.forEach((environment) => {
@@ -129,15 +146,19 @@ export function taskListEnvironments(
       ownerId: environment.ownerId,
       bucket: "team",
       label: environment.label,
+      hostId: null,
     });
   });
-  options.push({
-    id: TASK_LIST_LOCAL_ID,
-    directoryId: null,
-    ownerId: null,
-    bucket: "local",
-    label: computerName,
-  });
+  for (const host of localHosts) {
+    options.push({
+      id: localEnvironmentId(host.hostId),
+      directoryId: null,
+      ownerId: null,
+      bucket: "local",
+      label: host.label,
+      hostId: host.hostId,
+    });
+  }
   return options;
 }
 
@@ -256,6 +277,8 @@ export interface TaskListPlacementTarget {
   readonly id: string;
   /** The team that owns a team's environment. */
   readonly ownerId: string | null;
+  /** The computer of a computer-only group. */
+  readonly hostId: string | null;
 }
 
 /**
@@ -288,6 +311,7 @@ export function groupInputInEnvironment(input: {
     organizationId: team ? (environment.ownerId ?? undefined) : undefined,
     creatorId: viewerId,
     homeLocal: environment.bucket === "local",
+    localHostId: environment.bucket === "local" ? environment.hostId : null,
   };
 }
 
@@ -354,8 +378,12 @@ function placementOf(
     );
     if (team !== undefined) return { environmentId: team.id, shared: false };
   }
-  if (row.homeLocal)
-    return { environmentId: TASK_LIST_LOCAL_ID, shared: false };
+  if (row.homeLocal && row.localHostId !== null) {
+    return {
+      environmentId: localEnvironmentId(row.localHostId),
+      shared: false,
+    };
+  }
   if (
     viewerId !== null &&
     ((row.accessType === "direct" && row.permissionUserId === viewerId) ||
@@ -411,6 +439,7 @@ function rowFields(task: ListTaskLight): {
   readonly badgeColor: TaskListBadgeColor | null;
   readonly ownerEnvironmentId: string | undefined;
   readonly homeLocal: boolean;
+  readonly localHostId: string | null;
 } {
   const color = task.appearance?.color ?? null;
   return {
@@ -418,6 +447,8 @@ function rowFields(task: ListTaskLight): {
     badgeColor: TASK_LIST_BADGE_COLORS.find((drawn) => drawn === color) ?? null,
     ownerEnvironmentId: task.ownerEnvironmentId,
     homeLocal: task.home === "local",
+    // A listing does not say which computer; the task's own host does.
+    localHostId: null,
   };
 }
 

@@ -1,37 +1,81 @@
-import { useMemo } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
+import { subscribeHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
-import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
-import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { useHostBinding } from "@/lib/host";
 import {
   hostLabelAtSentenceStart,
   hostNameFromLabel,
-  UNNAMED_HOST_LABEL,
 } from "@/lib/host/host-name";
+import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
 import {
   taskListEnvironments,
   type TaskListEnvironmentOption,
+  type TaskListLocalHost,
 } from "./task-list-grouping";
 
 /** Stable while the directory has not answered, so the memo below holds. */
 const EMPTY_DIRECTORY: readonly EnvironmentDescriptorV11[] = [];
 
 /**
- * The list's environments. The group of tasks kept only on the list's
- * computer, the app's host that the list is read from, goes by that host's
- * directory label, as the host pickers name it, and as a host's heading does
- * "The host" while it has none.
+ * The list's environments: Personal, each team, and a group for each computer
+ * the list files tasks kept only on it under. Each computer's group goes by
+ * that host's directory label, as the host pickers name it, and as a host's
+ * heading does "The host" while it has none; two computers of one name are
+ * still two groups.
  */
 export function useTaskListEnvironments(): readonly TaskListEnvironmentOption[] {
   const query = useEnvironmentListQuery(true);
   const directory = query.data?.environments ?? EMPTY_DIRECTORY;
-  const hostId = useEffectiveHostId();
-  const label = useHostDirectoryEntry(hostId)?.label ?? null;
-  const computerName = hostLabelAtSentenceStart(
-    hostId === null ? UNNAMED_HOST_LABEL : hostNameFromLabel(label, hostId),
-  );
+  const hostIds = useHostLocalTasksStore((state) => state.localGroupHostIds);
+  const localHosts = useHostNames(hostIds);
   return useMemo(
-    () => taskListEnvironments(directory, computerName),
-    [directory, computerName],
+    () => taskListEnvironments(directory, localHosts),
+    [directory, localHosts],
   );
+}
+
+/**
+ * Each of `hostIds` with its name from the host directory, which is held
+ * offline too: the rows `useHostDirectoryEntry` reads, watched as it watches
+ * them.
+ */
+function useHostNames(
+  hostIds: ReadonlyArray<string>,
+): readonly TaskListLocalHost[] {
+  const directory = useHostBinding()?.directory ?? null;
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      if (directory === null) return () => undefined;
+      const unsubscribeRows = hostIds.map((hostId) =>
+        subscribeHostRowChanged(hostId, onChange),
+      );
+      const subscription = directory.onChange(() => {
+        onChange();
+      });
+      return () => {
+        subscription.dispose();
+        for (const unsubscribe of unsubscribeRows) unsubscribe();
+      };
+    },
+    [directory, hostIds],
+  );
+  // The names, one per line in `hostIds`' order, so an unchanged directory
+  // reads as the same snapshot.
+  const names = useSyncExternalStore(subscribe, () =>
+    hostIds
+      .map((hostId) =>
+        hostLabelAtSentenceStart(
+          hostNameFromLabel(directory?.findById(hostId)?.label ?? null, hostId),
+        ),
+      )
+      .join("\n"),
+  );
+  return useMemo(() => {
+    const labels = names.split("\n");
+    return hostIds.map((hostId, index) => ({
+      hostId,
+      label: labels.at(index) ?? hostId,
+    }));
+  }, [hostIds, names]);
 }

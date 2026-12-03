@@ -14,6 +14,7 @@ import { useOpenIntroDrafts } from "@/components/task-bots/intro-drafts";
 import { useNewConversationTargets } from "@/components/task-bots/intro-draft-list";
 import { NewConversationActionsHost } from "@/components/task-bots/new-conversation-actions-host";
 import { TaskCardDialogsHost } from "./task-card-status";
+import { HostLocalTasksProbes } from "./host-local-tasks-probe";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -84,11 +85,7 @@ import { FactoryExplainerDialog, TaskListEmptyCard } from "./task-list-empty";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
 import { TaskListFoldMark, TaskListFoldMarkWords } from "./task-list-row";
 import { TaskListTabItem } from "./task-list-tab-item";
-import {
-  taskListTabRows,
-  useOpenTaskFacts,
-  type TaskListTabRow,
-} from "./task-list-tab-rows";
+import { useTaskListRows, type TaskListTabRow } from "./task-list-tab-rows";
 import { useTaskListEnvironments } from "./use-task-list-environments";
 
 /** What a row of the list reads besides its own tab. */
@@ -149,36 +146,16 @@ export function TaskList(props: {
       controller.customizations,
     ],
   );
-  const openEpicIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const tab of controller.tabs) {
-      if (tab.kind === "epic") ids.add(tab.epicId);
-    }
-    return [...ids].sort();
-  }, [controller.tabs]);
-  const facts = useOpenTaskFacts(openEpicIds);
   const introDrafts = useOpenIntroDrafts();
-  const rows = useMemo(
-    () =>
-      taskListTabRows({
-        stripRows,
-        items,
-        facts: facts.byId,
-        introDrafts,
-        environments,
-        tickedIds,
-        viewerId: facts.viewerId,
-      }),
-    [
-      environments,
-      facts.byId,
-      facts.viewerId,
-      introDrafts,
-      items,
-      stripRows,
-      tickedIds,
-    ],
-  );
+  const { rows, facts } = useTaskListRows({
+    tabs: controller.tabs,
+    stripRows,
+    items,
+    introDrafts,
+    environments,
+    tickedIds,
+  });
+  const openEpicIds = facts.openEpicIds;
   const activeRow =
     rows.find((row) => row.itemId === controller.activeItemId) ?? null;
   const model = useMemo(
@@ -321,6 +298,10 @@ export function TaskList(props: {
       ))}
       <NewConversationActionsHost targets={newTargets} />
       <TaskCardDialogsHost />
+      <HostLocalTasksProbes
+        taskIdsByHost={facts.unkindedIdsByHost}
+        userId={facts.viewerId}
+      />
       {/* Here rather than in the card, which goes once a factory is listed. */}
       <FactoryExplainerDialog
         open={explainingFactories}

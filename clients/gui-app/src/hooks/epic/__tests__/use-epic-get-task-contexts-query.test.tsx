@@ -43,11 +43,19 @@ import {
   makeTaskAFactoryAction,
   useFactoryOfferStore,
 } from "@/components/task-bots/new-conversation-actions";
-import { useEpicGetTaskContexts } from "@/hooks/epic/use-epic-get-task-contexts-query";
+import {
+  useEpicGetTaskContexts,
+  useEpicGetTaskContextsForClient,
+} from "@/hooks/epic/use-epic-get-task-contexts-query";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
+/** The app's host: what `useHostClient` follows. */
 const HOST_ID = "host-test";
+/** Another computer, reached only through its own client. */
+const HOST_A = "host-a";
 const USER_ID = "user-test";
 const OTHER_USER_ID = "user-other";
 const TAB_ID = "tab-1";
@@ -60,15 +68,25 @@ const mockHostClient = {
   request,
   requestWithSignal: request,
 };
+const requestA = vi.fn();
+const hostAClient = {
+  getActiveHostId: () => HOST_A,
+  getRequestContextUserId: () => USER_ID,
+  onChange: () => () => undefined,
+  request: requestA,
+  requestWithSignal: requestA,
+};
 
 vi.mock("@/lib/host", () => ({
   useHostClient: () => mockHostClient,
   useHostRuntimeClient: () => mockHostClient,
   useHostBinding: () => null,
 }));
+// Each named host its own client; any other name, the app's.
 vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  resolveNamedHostClient: () => mockHostClient,
+  resolveNamedHostClient: (_binding: unknown, hostId: string) =>
+    hostId === HOST_A ? hostAClient : mockHostClient,
 }));
 
 const listPage = vi.hoisted((): { tasks: ListTaskLight[] } => ({ tasks: [] }));
@@ -101,13 +119,20 @@ vi.mock("@/lib/registries/epic-session-registry", async (importOriginal) => ({
   getEpicSessionHandleHostId: () => HOST_ID,
 }));
 
+// Ready, and named by the client it is asked about, as a query's key is.
 vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
-  useReactiveHostReadiness: () => ({
-    hostId: HOST_ID,
-    isReady: true,
-    hasRpcEndpoint: true,
-    canExecute: true,
-    requestContextUserId: USER_ID,
+  useReactiveHostReadiness: (
+    client: {
+      readonly getActiveHostId: () => string;
+      readonly getRequestContextUserId: () => string;
+    } | null,
+  ) => ({
+    hostId: client === null ? null : client.getActiveHostId(),
+    isReady: client !== null,
+    hasRpcEndpoint: client !== null,
+    canExecute: client !== null,
+    requestContextUserId:
+      client === null ? null : client.getRequestContextUserId(),
   }),
 }));
 
@@ -370,7 +395,211 @@ describe("useEpicGetTaskContexts", () => {
   });
 });
 
+describe("a host's answer about where its tasks are kept", () => {
+  const LOCAL = "epic-local";
+  const ELSEWHERE = "epic-elsewhere";
+  const UNDECIDED = "epic-undecided";
+
+  function found(ids: readonly string[]): GetTaskContextsResponse["tasks"] {
+    const tasks: GetTaskContextsResponse["tasks"] = {};
+    for (const id of ids) {
+      tasks[id] = { status: "found", task: listTaskLight(id, id) };
+    }
+    return tasks;
+  }
+
+  /** A host that keeps `LOCAL` only on itself and cannot decide `UNDECIDED`. */
+  function answerWithHome(
+    method: string,
+    params: unknown,
+  ): Promise<GetTaskContextsResponse> {
+    if (method !== "epic.getTaskContexts") {
+      return Promise.reject(new Error(`unexpected method: ${method}`));
+    }
+    const ids = (params as { taskIds: string[] }).taskIds;
+    return Promise.resolve({
+      tasks: found(ids.filter((id) => id !== UNDECIDED)),
+      localHomedTaskIds: ids.filter((id) => id === LOCAL),
+    });
+  }
+
+  function newQueryClient(): QueryClient {
+    return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  }
+
+  /** Host A's read, through the client the app resolves for A by name. */
+  function renderHostARead(
+    queryClient: QueryClient,
+    taskIds: readonly string[],
+    initial: { readonly userId: string; readonly enabled: boolean },
+  ) {
+    return renderHook(
+      (props: { readonly userId: string; readonly enabled: boolean }) =>
+        useEpicGetTaskContextsForClient(
+          useHostClientForHostId(HOST_A),
+          taskIds,
+          props.userId,
+          { enabled: props.enabled },
+        ),
+      { wrapper: makeWrapper(queryClient), initialProps: initial },
+    );
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: USER_ID, userName: "U", email: "u@example.com" },
+        { userId: USER_ID, username: "U" },
+        [],
+      );
+    request.mockImplementation(answerWithHome);
+    requestA.mockImplementation(answerWithHome);
+  });
+
+  afterEach(() => {
+    useAuthStore.getState().setSignedOut();
+  });
+
+  it("asks host A through A's own client while the app is on another host, and files the answer under A", async () => {
+    const queryClient = newQueryClient();
+    const { result } = renderHostARead(queryClient, [LOCAL], {
+      userId: USER_ID,
+      enabled: true,
+    });
+    await waitFor(() => {
+      expect(result.current.localHomedTaskIds.has(LOCAL)).toBe(true);
+    });
+    expect(requestA).toHaveBeenCalledTimes(1);
+    expect(requestA.mock.calls[0]?.slice(0, 2)).toEqual([
+      "epic.getTaskContexts",
+      { taskIds: [LOCAL] },
+    ]);
+    expect(request).not.toHaveBeenCalled();
+    expect(
+      queryClient.getQueryCache().findAll({
+        queryKey: hostQueryKeys.methodScope(HOST_A, "epic.getTaskContexts"),
+      }),
+    ).toHaveLength(1);
+    expect(
+      queryClient.getQueryCache().findAll({
+        queryKey: hostQueryKeys.methodScope(HOST_ID, "epic.getTaskContexts"),
+      }),
+    ).toHaveLength(0);
+  });
+
+  it("answers for each id the host found, local or not, and not for one it could not decide", async () => {
+    const { result } = renderHostARead(
+      newQueryClient(),
+      [LOCAL, ELSEWHERE, UNDECIDED],
+      { userId: USER_ID, enabled: true },
+    );
+    await waitFor(() => {
+      expect(result.current.homeAnsweredTaskIds.size).toBeGreaterThan(0);
+    });
+    expect([...result.current.homeAnsweredTaskIds].toSorted()).toEqual(
+      [ELSEWHERE, LOCAL].toSorted(),
+    );
+    expect([...result.current.localHomedTaskIds]).toEqual([LOCAL]);
+  });
+
+  it("takes no answer from an older host's batch, which carries no home marker", async () => {
+    requestA.mockImplementation(() =>
+      Promise.resolve({ tasks: found([LOCAL, ELSEWHERE]) }),
+    );
+    const { result } = renderHostARead(newQueryClient(), [LOCAL, ELSEWHERE], {
+      userId: USER_ID,
+      enabled: true,
+    });
+    await waitFor(() => {
+      expect(result.current.tasksById.size).toBe(2);
+    });
+    expect(result.current.homeAnsweredTaskIds.size).toBe(0);
+    expect(result.current.localHomedTaskIds.size).toBe(0);
+  });
+
+  it("keeps which batch carried the marker: only that batch's ids are answered", async () => {
+    const taskIds = Array.from(
+      { length: GET_TASK_CONTEXTS_MAX_IDS + 2 },
+      (_, index) => `epic-${String(index)}`,
+    );
+    requestA.mockImplementation((_method: string, params: unknown) => {
+      const ids = (params as { taskIds: string[] }).taskIds;
+      // The first batch from a host that marks home; the second, as an older
+      // negotiation would, with no marker.
+      return Promise.resolve(
+        ids.includes("epic-0")
+          ? { tasks: found(ids), localHomedTaskIds: [] }
+          : { tasks: found(ids) },
+      );
+    });
+    const { result } = renderHostARead(newQueryClient(), taskIds, {
+      userId: USER_ID,
+      enabled: true,
+    });
+    await waitFor(() => {
+      expect(result.current.tasksById.size).toBe(taskIds.length);
+    });
+    expect([...result.current.homeAnsweredTaskIds].toSorted()).toEqual(
+      taskIds.slice(0, GET_TASK_CONTEXTS_MAX_IDS).toSorted(),
+    );
+  });
+
+  it("does not carry A's answer over to another account", async () => {
+    const { result, rerender } = renderHostARead(newQueryClient(), [LOCAL], {
+      userId: USER_ID,
+      enabled: true,
+    });
+    await waitFor(() => {
+      expect(result.current.localHomedTaskIds.has(LOCAL)).toBe(true);
+    });
+    requestA.mockImplementation(
+      () => new Promise<GetTaskContextsResponse>(() => undefined),
+    );
+
+    rerender({ userId: OTHER_USER_ID, enabled: true });
+
+    await waitFor(() => {
+      expect(requestA).toHaveBeenCalledTimes(2);
+    });
+    expect(result.current.homeAnsweredTaskIds.size).toBe(0);
+    expect(result.current.localHomedTaskIds.size).toBe(0);
+  });
+
+  it("sends nothing to A while the cloud verdict holds the read back", async () => {
+    const { result } = renderHostARead(newQueryClient(), [LOCAL], {
+      userId: USER_ID,
+      enabled: false,
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(requestA).not.toHaveBeenCalled();
+    expect(result.current.homeAnsweredTaskIds.size).toBe(0);
+  });
+
+  it("checks the verdict again at dispatch: a read enabled without one sends nothing to A", async () => {
+    useAuthStore.getState().setSignedOut();
+    const { result } = renderHostARead(newQueryClient(), [LOCAL], {
+      userId: USER_ID,
+      enabled: true,
+    });
+    await waitFor(() => {
+      const { error } = result.current;
+      // The refusal the dispatch-time check raises, not a host's answer.
+      expect(error instanceof HostRpcError ? error.requestId : null).toBe(
+        "client-pre-flight",
+      );
+    });
+    expect(requestA).not.toHaveBeenCalled();
+    expect(result.current.homeAnsweredTaskIds.size).toBe(0);
+  });
+});
+
 describe("a task the list reads by id", () => {
+  /** No tab names a host: each task is read on the list's. */
+  const NO_SERVING_HOSTS: ReadonlyMap<string, string> = new Map();
   const FACTORY_ID = "epic-factory";
   const TASK_ID = "epic-task";
   const UNSTATED_ID = "epic-unstated";
@@ -505,15 +734,16 @@ describe("a task the list reads by id", () => {
   });
 
   it("puts a factory no loaded page names under Factories, in its colour", async () => {
-    const { result } = renderHook(() => useOpenTaskFacts([FACTORY_ID]), {
-      wrapper,
-    });
+    const { result } = renderHook(
+      () => useOpenTaskFacts([FACTORY_ID], NO_SERVING_HOSTS),
+      { wrapper },
+    );
     await waitFor(() => {
       expect(result.current.byId.get(FACTORY_ID)?.kind).toBe("factory");
     });
     const model = groupTaskList({
       rows: [...result.current.byId.values()],
-      environments: taskListEnvironments([], "Ada's Mac"),
+      environments: taskListEnvironments([], []),
       viewerId: USER_ID,
       tickedIds: new Set(),
       openTaskId: FACTORY_ID,
@@ -534,9 +764,10 @@ describe("a task the list reads by id", () => {
 
   it("takes a factory's kind from its own read when a loaded page lists it without one", async () => {
     listPage.tasks = [listTaskLight(FACTORY_ID, FACTORY_ID)];
-    const { result } = renderHook(() => useOpenTaskFacts([FACTORY_ID]), {
-      wrapper,
-    });
+    const { result } = renderHook(
+      () => useOpenTaskFacts([FACTORY_ID], NO_SERVING_HOSTS),
+      { wrapper },
+    );
     await waitFor(() => {
       expect(result.current.byId.get(FACTORY_ID)?.kind).toBe("factory");
     });
@@ -569,8 +800,9 @@ describe("a task the list reads by id", () => {
       ],
       items: [{ kind: "tab", id: "item-unread", tab }],
       facts: new Map(),
+      localHostById: new Map(),
       introDrafts: [],
-      environments: taskListEnvironments([], "Ada's Mac"),
+      environments: taskListEnvironments([], []),
       tickedIds: new Set(),
       viewerId: USER_ID,
     });

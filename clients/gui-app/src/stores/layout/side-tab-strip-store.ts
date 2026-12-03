@@ -77,6 +77,14 @@ function persistedIdList(value: unknown): readonly string[] {
   return ids;
 }
 
+/**
+ * The one switcher id every computer's tasks shared before each computer had
+ * its own group (`local:<hostId>`). An exclusion an older build saved under it
+ * names no group now, so it is dropped on load rather than read as any one
+ * computer's.
+ */
+const LEGACY_LOCAL_ENVIRONMENT_ID = "local";
+
 export const useSideTabStripStore = create<SideTabStripState>()(
   persist(
     (set) => ({
@@ -146,7 +154,7 @@ export const useSideTabStripStore = create<SideTabStripState>()(
           collapsed: collapsed === true,
           excludedEnvironmentIds: persistedIdList(
             persistedField(persistedState, "excludedEnvironmentIds"),
-          ),
+          ).filter((id) => id !== LEGACY_LOCAL_ENVIRONMENT_ID),
           factoriesFolded: factoriesFolded === true,
           tasksFolded: tasksFolded === true,
         };

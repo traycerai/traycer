@@ -54,6 +54,14 @@ export interface EpicTaskContexts {
    * negotiation), which reads as cloud-or-unknown and never as local.
    */
   readonly localHomedTaskIds: ReadonlySet<string>;
+  /**
+   * The ids a batch answered about home: those in `tasks` of a batch whose
+   * response carried `localHomedTaskIds`. One of these not in
+   * `localHomedTaskIds` is known not to be local. An id outside it has no
+   * answer: an older host or negotiation sent no marker, or the host could
+   * not decide the id and left it out of `tasks`.
+   */
+  readonly homeAnsweredTaskIds: ReadonlySet<string>;
   readonly isFetching: boolean;
   /**
    * Some batch has not answered yet. Unlike `isFetching`, a background
@@ -166,6 +174,7 @@ function combineTaskContextResults(
   const resolutionsById = new Map<string, TaskContextResult>();
   const pendingTaskIds = new Set<string>();
   const localHomedTaskIds = new Set<string>();
+  const homeAnsweredTaskIds = new Set<string>();
   const batchRefetches = results.map((result) => async () => {
     await result.refetch();
   });
@@ -192,9 +201,7 @@ function combineTaskContextResults(
         });
       }
     }
-    for (const taskId of result.data.localHomedTaskIds ?? []) {
-      localHomedTaskIds.add(taskId);
-    }
+    addHomeAnswers(result.data, { localHomedTaskIds, homeAnsweredTaskIds });
   }
   return {
     tasksById,
@@ -205,6 +212,7 @@ function combineTaskContextResults(
     },
     batchRefetches,
     localHomedTaskIds,
+    homeAnsweredTaskIds,
     isFetching: results.some((result) => result.isFetching),
     isPending: results.some((result) => result.isPending),
     // Older host: method unsupported → degrade silently to an empty map.
@@ -218,6 +226,28 @@ function combineTaskContextResults(
   };
 }
 
+/**
+ * One batch's word on where its tasks live, into the combined sets. Kept per
+ * batch: only a batch that carries the marker answers for its ids.
+ */
+function addHomeAnswers(
+  data: GetTaskContextsResponse,
+  into: {
+    readonly localHomedTaskIds: Set<string>;
+    readonly homeAnsweredTaskIds: Set<string>;
+  },
+): void {
+  for (const taskId of data.localHomedTaskIds ?? []) {
+    into.localHomedTaskIds.add(taskId);
+  }
+  for (const taskId of taskContextHomeAnswers(
+    data.tasks,
+    data.localHomedTaskIds,
+  )?.keys() ?? []) {
+    into.homeAnsweredTaskIds.add(taskId);
+  }
+}
+
 function chunkTaskIds(
   ids: readonly string[],
   maxPerChunk: number,
@@ -227,5 +257,23 @@ function chunkTaskIds(
     { length: Math.ceil(ids.length / maxPerChunk) },
     (_value, index) =>
       ids.slice(index * maxPerChunk, (index + 1) * maxPerChunk),
+  );
+}
+
+/**
+ * What one `epic.getTaskContexts` answer says about where its tasks live: for
+ * each id in `tasks`, whether the host keeps it only on its computer. `null`
+ * for an answer with no home marker (an older host or negotiation), which
+ * says nothing about any id. An id the host could not decide is not in
+ * `tasks`, so it has no entry.
+ */
+export function taskContextHomeAnswers(
+  tasks: Readonly<Record<string, unknown>>,
+  localHomedTaskIds: ReadonlyArray<string> | undefined,
+): ReadonlyMap<string, boolean> | null {
+  if (localHomedTaskIds === undefined) return null;
+  const local = new Set(localHomedTaskIds);
+  return new Map(
+    Object.keys(tasks).map((taskId) => [taskId, local.has(taskId)]),
   );
 }

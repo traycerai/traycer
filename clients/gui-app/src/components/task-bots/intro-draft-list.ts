@@ -119,6 +119,7 @@ const PERSONAL_ENVIRONMENT: IntroDraftEnvironment = {
   id: TASK_LIST_PERSONAL_ID,
   bucket: "personal",
   ownerId: null,
+  hostId: null,
 };
 
 function introEnvironment(
@@ -128,6 +129,7 @@ function introEnvironment(
     id: environment.id,
     bucket: environment.bucket,
     ownerId: environment.ownerId,
+    hostId: environment.hostId,
   };
 }
 

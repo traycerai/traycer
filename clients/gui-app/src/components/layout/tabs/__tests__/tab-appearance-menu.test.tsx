@@ -129,6 +129,7 @@ vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
       resolutionsById: new Map(),
       pendingTaskIds: new Set<string>(),
       localHomedTaskIds: new Set(query.data?.localHomedTaskIds ?? []),
+      homeAnsweredTaskIds: new Set<string>(),
       isFetching: query.isFetching,
       isPending: query.isPending,
       error: query.error,

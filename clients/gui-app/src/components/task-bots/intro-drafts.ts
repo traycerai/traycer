@@ -32,11 +32,16 @@ export type IntroDraftKind = "task" | "factory";
 
 /** The list environment a draft was started under. */
 export interface IntroDraftEnvironment {
-  /** The task list's id for it: `personal`, `local` or a team's directory id. */
+  /**
+   * The task list's id for it: `personal`, a computer's `local:<hostId>` or a
+   * team's directory id.
+   */
   readonly id: string;
   readonly bucket: TaskListBucket;
   /** The team that owns it, for a team environment. */
   readonly ownerId: string | null;
+  /** The computer, for a group of computer-only tasks. */
+  readonly hostId: string | null;
 }
 
 /** What a new task or factory starts with, before its first message. */
