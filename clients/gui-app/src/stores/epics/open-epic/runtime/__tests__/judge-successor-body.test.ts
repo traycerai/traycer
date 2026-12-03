@@ -955,11 +955,167 @@ describe("judgeSuccessorBody: the confirmed changes of mine are in the copy", ()
     },
   ];
 
-  describe.each(scenarios)("$name", (scenario) => {
+  /** A scenario in which each confirmed edit of mine is a step of its own. */
+  interface SteppedScenario {
+    readonly name: string;
+    readonly base: () => Y.Doc;
+    readonly steps: readonly ((doc: Y.Doc) => void)[];
+    readonly twins: readonly Twin[];
+  }
+
+  /**
+   * Text the same in one Unicode form but not in another, an emoji, and a
+   * question mark: a piece that I removed is found in a copy by what it is.
+   */
+  /** A reference: a node without content, whose label is its only text. */
+  const referenceTo = (label: string) => {
+    const reference = new Y.XmlElement("mention");
+    reference.setAttribute("label", label);
+    return reference;
+  };
+  /** The accent as one character (U+00E9). */
+  const COMBINED = `caf${String.fromCharCode(0xe9)}`;
+  /** The accent as a letter and a combining accent (U+0301). */
+  const DECOMPOSED = `cafe${String.fromCharCode(0x301)}`;
+  /** The copy has not taken my deletion, but lost the paragraph on its own. */
+  const withAfter = (text: string) => (doc: Y.Doc) => {
+    removeAt(doc, 1);
+    insertAt(doc, 2, paragraphOf(text));
+    type(doc, [3], "vx");
+  };
+  const steppedScenarios: readonly SteppedScenario[] = [
+    {
+      name: "I delete a paragraph with an accent, composed in one character",
+      base: () => paragraphsOf("alpha", COMBINED, "omega", "tail"),
+      steps: [(doc) => removeAt(doc, 1)],
+      twins: [
+        twin(
+          "the copy has it later, the accent as a letter and a combining mark",
+          "behind",
+          false,
+          withAfter(`${DECOMPOSED} later`),
+        ),
+        twin(
+          "the copy has another word later",
+          "holds",
+          false,
+          withAfter("coffee later"),
+        ),
+      ],
+    },
+    {
+      name: "I change coffee to café and then delete the paragraph",
+      base: () => paragraphsOf("alpha", "coffee", "omega", "tail"),
+      steps: [(doc) => rewrite(doc, 1, COMBINED), (doc) => removeAt(doc, 1)],
+      twins: [
+        twin(
+          "the copy has café later, the accent as a letter and a combining mark",
+          "behind",
+          false,
+          withAfter(`${DECOMPOSED} later`),
+        ),
+        twin(
+          "the copy has coffee later, which I also removed",
+          "behind",
+          false,
+          withAfter("coffee later"),
+        ),
+        twin(
+          "the copy has another word later",
+          "holds",
+          false,
+          withAfter("tea later"),
+        ),
+      ],
+    },
+    {
+      name: "I delete a paragraph that is only an emoji",
+      base: () => paragraphsOf("alpha", "\u{1F389}", "omega", "tail"),
+      steps: [(doc) => removeAt(doc, 1)],
+      twins: [
+        twin(
+          "the copy has the emoji later",
+          "behind",
+          false,
+          withAfter("\u{1F389} later"),
+        ),
+        twin(
+          "the copy has another emoji later",
+          "holds",
+          false,
+          withAfter("\u{1F38A} later"),
+        ),
+      ],
+    },
+    {
+      name: "I delete a paragraph that is only question marks",
+      base: () => paragraphsOf("alpha", "???", "omega", "tail"),
+      steps: [(doc) => removeAt(doc, 1)],
+      twins: [
+        twin(
+          "the copy has question marks later",
+          "behind",
+          false,
+          withAfter("??? later"),
+        ),
+        twin(
+          "the copy has no question mark later",
+          "holds",
+          false,
+          withAfter("later"),
+        ),
+      ],
+    },
+    {
+      name: "I delete a paragraph that holds only a reference",
+      base: () =>
+        documentOf(
+          paragraphOf("alpha"),
+          el("paragraph", referenceTo("Atlas")),
+          paragraphOf("omega"),
+          paragraphOf("tail"),
+        ),
+      steps: [(doc) => removeAt(doc, 1)],
+      twins: [
+        twin(
+          "the copy has its label later as plain text",
+          "behind",
+          false,
+          withAfter("Atlas later"),
+        ),
+        twin(
+          "the copy has another label later",
+          "holds",
+          false,
+          withAfter("Orion later"),
+        ),
+      ],
+    },
+  ];
+
+  const everyScenario: readonly SteppedScenario[] = [
+    ...scenarios.map((scenario) => ({
+      name: scenario.name,
+      base: scenario.base,
+      steps: [scenario.mine],
+      twins: scenario.twins,
+    })),
+    ...steppedScenarios,
+  ];
+
+  describe.each(everyScenario)("$name", (scenario) => {
     it.each(scenario.twins)("$label: $answer", (entry) => {
       const base = scenario.base();
       const mine = fork(base, 2);
-      scenario.mine(mine);
+      const edits: { baseUpdate: Uint8Array; localUpdate: Uint8Array }[] = [];
+      for (const step of scenario.steps) {
+        const before = Y.encodeStateAsUpdate(mine);
+        step(mine);
+        edits.push({
+          baseUpdate: before,
+          localUpdate: Y.encodeStateAsUpdate(mine),
+        });
+      }
       const copy = fork(base, 3);
       if (entry.withMine)
         Y.applyUpdate(
@@ -977,16 +1133,7 @@ describe("judgeSuccessorBody: the confirmed changes of mine are in the copy", ()
             publishedSeq: entry.confirmedSeq,
             body: whole,
             ownChanges: entry.reads
-              ? readBodyChanges({
-                  artifactId: ARTIFACT_ID,
-                  edits: [
-                    {
-                      baseUpdate: Y.encodeStateAsUpdate(base),
-                      localUpdate: Y.encodeStateAsUpdate(mine),
-                    },
-                  ],
-                  whole,
-                })
+              ? readBodyChanges({ artifactId: ARTIFACT_ID, edits, whole })
               : null,
           },
           successor: {
