@@ -24,7 +24,10 @@ import {
   type RefreshFn,
   type RefreshResult,
 } from "../credentials-mutation";
-import { queryPidStartFingerprint } from "../credentials-lock";
+import {
+  acquireCredentialsLock,
+  queryPidStartFingerprint,
+} from "../credentials-lock";
 import { credentialsSignOutGenerationPath } from "../credentials-sign-out";
 import { readSidecar, writeSidecarState } from "../credentials-wal";
 import { createCaseWorkDir, endCaseWorkDir } from "./credentials-run-root";
@@ -235,6 +238,64 @@ describe("credentials mutation store", () => {
   }
 
   describe("rotate", () => {
+    it("does not arm or refresh after demand retires while waiting for the lock", async () => {
+      const refresh = vi.fn(async ({ token }: Parameters<RefreshFn>[0]) =>
+        rotateOk(token),
+      );
+      const store = makeStore(refresh);
+      await seedSignedIn(store);
+      const holder = await acquireCredentialsLock({
+        lockPath,
+        reason: "test holds credentials lock",
+        waitMs: 0,
+        pollIntervalMs: 25,
+        signal: null,
+      });
+      if (!holder.acquired) throw new Error("expected to acquire lock");
+
+      let needed = true;
+      const stillNeeded = vi.fn(() => needed);
+      const rotate = store.rotate({
+        expectedUserId: CREDS.user.id,
+        expectedToken: CREDS.token,
+        refreshTokenOverride: null,
+        signal: null,
+        stillNeeded,
+      });
+      const waiting = new Promise<void>((resolve) => {
+        lockContention.onLockBusy = resolve;
+      });
+      await waiting;
+      needed = false;
+      await holder.handle.release();
+
+      const result = await rotate;
+      expect(result.outcome).toBe("refresh-network");
+      expect(stillNeeded).toHaveBeenCalledTimes(1);
+      expect(refresh).not.toHaveBeenCalled();
+      expect(existsSync(spentBaseMarkerPath(credentialsPath))).toBe(false);
+    });
+
+    it("refreshes when rotate demand is still live after acquiring the lock", async () => {
+      const refresh = vi.fn(async ({ token }: Parameters<RefreshFn>[0]) =>
+        rotateOk(token),
+      );
+      const store = makeStore(refresh);
+      await seedSignedIn(store);
+
+      const result = await store.rotate({
+        expectedUserId: CREDS.user.id,
+        expectedToken: CREDS.token,
+        refreshTokenOverride: null,
+        signal: null,
+        stillNeeded: () => true,
+      });
+
+      expect(result.outcome).toBe("applied");
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(existsSync(spentBaseMarkerPath(credentialsPath))).toBe(false);
+    });
+
     it("sends a 43-character code matching the armed marker", async () => {
       const server = singleUseRefreshServer();
       let markerCode: string | null = null;

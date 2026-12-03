@@ -362,7 +362,7 @@ export interface DialSequence {
    * retired attempt's answer leaves the budget to the next current one.
    */
   readonly spend: (
-    refresh: () => Promise<SignInRefreshOutcome>,
+    refresh: (hasLiveAsker: () => boolean) => Promise<SignInRefreshOutcome>,
     stillAsked: () => boolean,
   ) => Promise<SignInRefreshOutcome | "spent">;
 }
@@ -388,9 +388,10 @@ function dialSequence(owner: HostInstance): DialSequence {
     owner,
     spend: (refresh, stillAsked) => {
       if (spent) return Promise.resolve("spent");
+      if (!stillAsked()) return Promise.resolve("network-error");
       askers.add(stillAsked);
       if (running !== null) return running;
-      const own = refresh()
+      const own = refresh(() => [...askers].some((asked) => asked()))
         .then((outcome) => {
           if (
             outcome !== "network-error" &&
@@ -747,9 +748,9 @@ function createReleasedSignOnSessionAuth(
       // The relay hands over no refusal: none of its sign-ins is identified.
       // One declined for a replaced process is answered as an outage: it
       // spends nothing, and the redial reads the current process.
-      () =>
+      (hasLiveAsker) =>
         recovery
-          .revalidateForReconnect(sequence.owner, null, stillAsked)
+          .revalidateForReconnect(sequence.owner, null, hasLiveAsker)
           .then((outcome) =>
             outcome === "process-replaced"
               ? "network-error"

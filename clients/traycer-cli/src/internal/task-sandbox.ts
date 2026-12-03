@@ -42,6 +42,7 @@ import { flushStdio, writeStderr } from "../runner/std-write";
 import type { TaskSandboxPlan } from "../store/task-create-keys";
 import { cliIapProxyToken } from "./iap-proxy-token";
 import {
+  checkedTaskBearer,
   unreachableTaskHost,
   waitForTaskHost,
   type TaskCloud,
@@ -77,7 +78,7 @@ export async function planTaskSandbox(
   const [catalogue, environment] = await Promise.all([
     fetchSandboxCatalogueViaHttp(
       config.serverBaseUrl,
-      cloud.bearer(),
+      await checkedTaskBearer(cloud),
       proxy,
       null,
     ),
@@ -85,7 +86,7 @@ export async function planTaskSandbox(
       ? null
       : fetchTeamEnvironmentViaHttp(
           cloud.authnBaseUrl,
-          cloud.bearer(),
+          await checkedTaskBearer(cloud),
           team.team.id,
         ),
   ]);
@@ -100,6 +101,7 @@ export async function planTaskSandbox(
   await requireOfferedAgent(cloud, proxy, catalogue.catalogue, selection);
   const environmentId = environment?.environmentId ?? null;
   const defaultsEnvironment = environmentId ?? cloud.user.environments.personal;
+  await checkedTaskBearer(cloud);
   // Desktop uses the catalogue defaults when saved defaults cannot be read.
   const defaults =
     defaultsEnvironment === null
@@ -144,7 +146,7 @@ async function requireOfferedAgent(
   if (selection.harnessId !== "traycer" || selection.model === null) return;
   const models = await fetchTraycerModelsViaHttp(
     config.serverBaseUrl,
-    cloud.bearer(),
+    await checkedTaskBearer(cloud),
     proxy,
   );
   if (models.kind !== "ok") {
@@ -196,7 +198,7 @@ export async function createTaskSandbox(
   await flushStdio();
   const answer = await createSandboxViaHttp(
     config.serverBaseUrl,
-    cloud.bearer(),
+    await checkedTaskBearer(cloud),
     proxy,
     request,
   );
@@ -250,7 +252,7 @@ export async function readyTaskSandbox(
   const read = async () => {
     const result = await listSandboxesViaHttp(
       config.serverBaseUrl,
-      cloud.bearer(),
+      await checkedTaskBearer(cloud),
       proxy,
     );
     return result.kind === "ok"
@@ -264,7 +266,7 @@ export async function readyTaskSandbox(
   if (selection !== null && !initial.frozen && isSandboxAsleep(initial.state)) {
     const catalogue = await fetchSandboxCatalogueViaHttp(
       config.serverBaseUrl,
-      cloud.bearer(),
+      await checkedTaskBearer(cloud),
       proxy,
       null,
     );
@@ -282,10 +284,10 @@ export async function readyTaskSandbox(
       state: initial.state,
       frozen: initial.frozen,
     },
-    wake: (sandboxId, verb, timeoutMs) =>
+    wake: async (sandboxId, verb, timeoutMs) =>
       runSandboxVerbViaHttp(
         config.serverBaseUrl,
-        cloud.bearer(),
+        await checkedTaskBearer(cloud),
         proxy,
         sandboxId,
         verb,

@@ -60,17 +60,23 @@ export function acmeTeamSubscription(): TraycerTeamSubscription {
 }
 
 export function taskCloud(email: string | null): TaskCloud {
-  return taskCloudWithRefresh(
+  return taskCloudWithState(
     email,
-    async () => "not-own",
     () => "tok",
+    async () => true,
+    () => true,
+    async (_refused, _signal, _stillNeeded) => "not-own",
+    () => undefined,
   );
 }
 
-export function taskCloudWithRefresh(
+export function taskCloudWithState(
   email: string | null,
-  refreshSignIn: TaskCloud["refreshSignIn"],
   bearer: TaskCloud["bearer"],
+  synchronize: TaskCloud["synchronize"],
+  accountPresent: TaskCloud["accountPresent"],
+  refreshSignIn: TaskCloud["refreshSignIn"],
+  bindLease: TaskCloud["bindLease"],
 ): TaskCloud {
   const user = createAuthenticatedUserFixture({});
   return {
@@ -82,6 +88,9 @@ export function taskCloudWithRefresh(
     },
     environment: unusedEnvironmentCloud(),
     bearer,
+    synchronize,
+    accountPresent,
+    bindLease,
     refreshSignIn,
   };
 }

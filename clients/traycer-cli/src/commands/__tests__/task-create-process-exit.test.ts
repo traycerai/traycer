@@ -116,6 +116,17 @@ describe("task create process exit over a local remote host", () => {
     expect(result.output).not.toContain("exit stalled 15000ms");
   }, 10_000);
 
+  it("destroys an Undici socket after a rejected local HTTP upgrade", async () => {
+    const result = await runFixture("local-rejected-upgrade");
+    expect(result.code).toBe(1);
+    expect(result.output).toContain('"status":"error"');
+    expect(result.output).toContain("PROXY_MUTATED_101_ACCEPT_VALUE");
+    expect(result.output).toContain(
+      "PROXY_REJECTED_UPGRADE_CLIENT_TCP_CLOSED_PEER_OPEN",
+    );
+    expect(result.output).not.toContain("exit stalled 15000ms");
+  }, 10_000);
+
   it("exits naturally after an incompatible host refusal", async () => {
     const result = await runFixture("remote-incompatible");
     expect(result.code).toBe(1);

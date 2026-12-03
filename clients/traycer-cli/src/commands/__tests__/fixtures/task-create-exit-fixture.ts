@@ -61,6 +61,7 @@ if (
     "remote-no-close",
     "remote-ping",
     "local-no-close",
+    "local-rejected-upgrade",
     "remote-incompatible",
   ].includes(mode)
 ) {
@@ -298,14 +299,47 @@ const proxy = createServer((client) => {
   const upstream = connect(server.port, "127.0.0.1");
   sockets.add(upstream);
   let closeWasSuppressed = false;
+  let rejectedUpgrade = false;
+  let upstreamHandshaking = true;
+  let responseHeader = Buffer.alloc(0);
   let handshaking = true;
   let buffered = Buffer.alloc(0);
   let ticker: NodeJS.Timeout | undefined;
-  upstream.on("data", (data) => client.write(data));
+  upstream.on("data", (data) => {
+    if (!upstreamHandshaking) {
+      client.write(data);
+      return;
+    }
+    const chunk = typeof data === "string" ? Buffer.from(data) : data;
+    responseHeader = Buffer.concat([responseHeader, chunk]);
+    const headerEnd = responseHeader.indexOf("\r\n\r\n");
+    if (headerEnd < 0) return;
+    const headers = responseHeader
+      .subarray(0, headerEnd + 4)
+      .toString("latin1");
+    upstreamHandshaking = false;
+    let response = responseHeader;
+    if (
+      mode === "local-rejected-upgrade" &&
+      /^HTTP\/1\.1 101\b/.test(headers)
+    ) {
+      rejectedUpgrade = /\r\nsec-websocket-accept:/i.test(headers);
+      if (rejectedUpgrade) console.error("PROXY_MUTATED_101_ACCEPT_VALUE");
+      response = Buffer.from(
+        responseHeader
+          .toString("latin1")
+          .replace(/(\r\nsec-websocket-accept:)\s*[^\r\n]+/i, "$1 invalid"),
+        "latin1",
+      );
+    }
+    client.write(response);
+  });
   upstream.on("error", () => undefined);
   client.on("error", () => undefined);
   client.on("close", () => {
     if (ticker) clearInterval(ticker);
+    if (rejectedUpgrade && !upstream.destroyed)
+      console.error("PROXY_REJECTED_UPGRADE_CLIENT_TCP_CLOSED_PEER_OPEN");
     if (closeWasSuppressed && !upstream.destroyed)
       console.error("PROXY_CLIENT_TCP_CLOSED_PEER_OPEN");
     upstream.destroy();
@@ -356,7 +390,7 @@ const proxyAddress = proxy.address();
 if (proxyAddress === null || typeof proxyAddress === "string")
   throw new Error("TCP proxy has no port");
 const proxyPort = proxyAddress.port;
-const localHost = mode === "local-no-close";
+const localHost = mode.startsWith("local");
 const hostDir = join(root, ".traycer/host/dev");
 await mkdir(hostDir, { recursive: true });
 await writeFile(
@@ -373,7 +407,9 @@ await writeFile(
 const baseUrl = `http://127.0.0.1:${server.port}`;
 const environment = {
   HOME: root,
+  USERPROFILE: root,
   PATH: process.env.PATH ?? "/usr/bin:/bin",
+  SystemRoot: process.env.SystemRoot,
   TRAYCER_DEV_AUTHN_BASE_URL: baseUrl,
   TRAYCER_DEV_SERVER_BASE_URL: baseUrl,
   TRAYCER_DEV_CLOUD_UI_BASE_URL: baseUrl,

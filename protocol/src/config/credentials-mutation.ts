@@ -186,6 +186,7 @@ export interface CredentialsMutationStore {
     readonly expectedToken: string;
     readonly refreshTokenOverride: string | null;
     readonly signal: AbortSignal | null;
+    readonly stillNeeded?: () => boolean;
   }): Promise<MutationResult>;
   /**
    * Interactive create/replace; clears the tombstone. Unconditional except for
@@ -974,6 +975,7 @@ export function createCredentialsMutationStore(
     readonly expectedToken: string;
     readonly refreshTokenOverride: string | null;
     readonly signal: AbortSignal | null;
+    readonly stillNeeded?: () => boolean;
   }): Promise<MutationResult> {
     return runMutation(
       args.signal,
@@ -1044,6 +1046,12 @@ export function createCredentialsMutationStore(
         // the gate serializes every competitor either way; keying on the
         // override token would make siblings read the marker as an orphan.
         assertPreflight();
+        if (args.stillNeeded !== undefined && !args.stillNeeded())
+          return {
+            outcome: "refresh-network",
+            credentials: null,
+            rejection: null,
+          };
         const rotationCode = await writeSpentBaseMarker(
           paths.credentialsPath,
           file.token,

@@ -6,6 +6,7 @@ import {
 import {
   MuxFrameType,
   SESSION_CAPABILITY_CREDENTIAL_UPDATE,
+  SESSION_CAPABILITY_RESUME,
 } from "@traycer/protocol/host-transport/mux";
 import {
   CLIENT_REAUTH_INTERVAL_MS,
@@ -58,6 +59,12 @@ interface TransportSettings {
   readonly releasedWay: () => boolean;
   readonly confirmRow: (() => Promise<void>) | null;
   readonly signIn: () => string;
+  readonly revalidateGrant:
+    | ((
+        refused: string,
+        hasLiveAsker: () => boolean,
+      ) => Promise<"rotated" | "adopted" | "rejected" | "network-error">)
+    | null;
 }
 
 const PLAIN_TRANSPORT: TransportSettings = {
@@ -65,6 +72,7 @@ const PLAIN_TRANSPORT: TransportSettings = {
   releasedWay: () => false,
   confirmRow: null,
   signIn: () => SIGN_IN,
+  revalidateGrant: null,
 };
 /** Short of the 15-minute standing bound, so the fake host's sign of life keeps the session. */
 const FEED_STROKE_MS = 5 * 60 * 1000;
@@ -74,6 +82,17 @@ const emptyRpcRegistry: VersionedRpcRegistry = defineVersionedRpcRegistry({});
 
 type MintAnswer = "ok" | "unauthorized" | "not-admitted";
 
+function deferred<T>(): {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+} {
+  let resolve = (_value: T): void => undefined;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
 /**
  * authn's attach-grant endpoint. Request `n` answers with relay pass
  * `relay-pass-n` and host-only token `host-token-n` unless it was scripted,
@@ -81,6 +100,8 @@ type MintAnswer = "ok" | "unauthorized" | "not-admitted";
  */
 interface ScriptedAuthn {
   readonly calls: () => number;
+  readonly authorizations: () => readonly string[];
+  readonly bodyRead: (request: number) => Promise<void>;
   /** Request `n` answers `answer` as soon as it arrives. */
   readonly script: (n: number, answer: MintAnswer) => void;
   /** Request `n` waits for the returned function, which answers it. */
@@ -89,31 +110,63 @@ interface ScriptedAuthn {
 
 function scriptedAuthn(): ScriptedAuthn {
   let calls = 0;
+  const authorizations: string[] = [];
   const scripted = new Map<number, MintAnswer>();
   const held = new Map<number, Promise<MintAnswer>>();
+  const bodyReads = new Map<number, Promise<void>>();
   vi.stubGlobal(
     "fetch",
-    vi.fn<typeof fetch>(async () => {
+    vi.fn<typeof fetch>(async (_input, init) => {
       calls += 1;
+      authorizations.push(
+        new Headers(init?.headers).get("authorization") ?? "",
+      );
       const own = calls;
+      const bodyRead = deferred<void>();
+      bodyReads.set(own, bodyRead.promise);
       const answer = await (held.get(own) ??
         Promise.resolve(scripted.get(own) ?? "ok"));
-      if (answer === "unauthorized") return new Response("", { status: 401 });
-      if (answer === "not-admitted") return new Response("", { status: 404 });
-      return new Response(
-        JSON.stringify({
-          grant: `relay-pass-${own}`,
-          role: "client",
-          expires_in: 300,
-          session_grant: `host-token-${own}`,
-          session_grant_expires_in: 3_600,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
+      const response =
+        answer === "unauthorized"
+          ? new Response(null, { status: 401 })
+          : answer === "not-admitted"
+            ? new Response(null, { status: 404 })
+            : new Response(
+                JSON.stringify({
+                  grant: `relay-pass-${own}`,
+                  role: "client",
+                  expires_in: 300,
+                  session_grant: `host-token-${own}`,
+                  session_grant_expires_in: 3_600,
+                }),
+                {
+                  status: 200,
+                  headers: { "Content-Type": "application/json" },
+                },
+              );
+      const text = response.text.bind(response);
+      const json = response.json.bind(response);
+      vi.spyOn(response, "text").mockImplementation(async () => {
+        const body = await text();
+        bodyRead.resolve();
+        return body;
+      });
+      vi.spyOn(response, "json").mockImplementation(async () => {
+        const body = await json();
+        bodyRead.resolve();
+        return body;
+      });
+      return response;
     }),
   );
   return {
     calls: () => calls,
+    authorizations: () => authorizations,
+    bodyRead: (request) => {
+      const read = bodyReads.get(request);
+      if (read === undefined) throw new Error(`no request ${request}`);
+      return read;
+    },
     script: (n, answer) => {
       scripted.set(n, answer);
     },
@@ -205,6 +258,9 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
       onState: (_hostId, state) => states.push(state),
       cloudAuthorized: () => true,
       auth: recovery,
+      ...(settings.revalidateGrant === null
+        ? {}
+        : { revalidateGrant: settings.revalidateGrant }),
       clock: null,
       rpcRegistry: emptyRpcRegistry,
       streamRegistry: emptyStreamRegistry,
@@ -296,15 +352,13 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     expect(tokens.current(USER_ID, HOST_ID)?.token).toBe("host-token-3");
   }
 
-  /** Waits until the mint's answer has been taken: it re-reads the era once authn answers. */
-  async function untilAnswerTaken(answer: () => void): Promise<void> {
-    const eraReads = vi.spyOn(tokens, "era");
-    const readsBeforeAnswer = eraReads.mock.calls.length;
+  /** Waits until the held mint response body has been consumed by the real grant client. */
+  async function untilAnswerTaken(
+    request: number,
+    answer: () => void,
+  ): Promise<void> {
     answer();
-    await advanceUntil(
-      () => eraReads.mock.calls.length > readsBeforeAnswer,
-      5_000,
-    );
+    await authn.bodyRead(request);
     await advance(0);
   }
 
@@ -312,7 +366,7 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     const { session, answerReauthMint } = await readyWithHeldReauthMint();
     await dropAndRedial(session);
 
-    await untilAnswerTaken(() => answerReauthMint("not-admitted"));
+    await untilAnswerTaken(2, () => answerReauthMint("not-admitted"));
 
     expect(states).toEqual([]);
     expect(session.isReady()).toBe(true);
@@ -323,12 +377,90 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     const { session, answerReauthMint } = await readyWithHeldReauthMint();
     await dropAndRedial(session);
 
-    await untilAnswerTaken(() => answerReauthMint("unauthorized"));
+    await untilAnswerTaken(2, () => answerReauthMint("unauthorized"));
 
     expect(revalidations).toBe(0);
     expect(authn.calls()).toBe(3);
     expect(tokens.current(USER_ID, HOST_ID)?.token).toBe("host-token-3");
     expect(states).toEqual([]);
+  });
+
+  it("keeps a mixed-bearer live joiner on the starter's refresh, then spends for the successor", async () => {
+    relay.openAckCapabilities = [SESSION_CAPABILITY_RESUME];
+    relay.resumeKey = "resume-key-for-live-joiner";
+    authn.script(2, "unauthorized");
+    const answerRelinkMint = authn.hold(3);
+    let signIn = SIGN_IN;
+    let refreshAStarted: () => void = () => undefined;
+    const refreshAStartedPromise = new Promise<void>((resolve) => {
+      refreshAStarted = resolve;
+    });
+    let answerRefreshA: (outcome: "adopted") => void = () => undefined;
+    const refreshA = new Promise<"adopted">((resolve) => {
+      answerRefreshA = resolve;
+    });
+    const refreshAState: { originalAskers: (() => boolean) | null } = {
+      originalAskers: null,
+    };
+    const refreshArguments: string[] = [];
+    const { session } = openTransport({
+      ...PLAIN_TRANSPORT,
+      signIn: () => signIn,
+      revalidateGrant: async (refused, hasLiveAsker) => {
+        refreshArguments.push(refused);
+        if (refused === SIGN_IN) {
+          refreshAState.originalAskers = hasLiveAsker;
+          refreshAStarted();
+          return refreshA;
+        }
+        if (refused === ROTATED_SIGN_IN) {
+          signIn = SECOND_ROTATED_SIGN_IN;
+          return "rotated";
+        }
+        throw new Error(`unexpected refused bearer: ${refused}`);
+      },
+    });
+    session.start();
+    await advanceUntil(() => session.isReady(), 10_000);
+    await advanceFeedingHost(() => refreshArguments.length === 1);
+
+    expect(authn.authorizations()).toEqual([
+      `Bearer ${SIGN_IN}`,
+      `Bearer ${SIGN_IN}`,
+    ]);
+    signIn = ROTATED_SIGN_IN;
+    relay.dropCurrentConnection();
+    await advanceUntil(() => authn.calls() === 3, 30_000);
+    await refreshAStartedPromise;
+    expect(refreshAState.originalAskers?.()).toBe(false);
+
+    answerRelinkMint("unauthorized");
+    await advanceUntil(
+      () =>
+        refreshAState.originalAskers?.() === true ||
+        refreshArguments.length > 1,
+      10_000,
+    );
+    const successorJoined =
+      refreshAState.originalAskers?.() === true &&
+      refreshArguments.length === 1;
+    if (successorJoined) expect(authn.calls()).toBe(3);
+
+    answerRefreshA("adopted");
+    await advanceUntil(() => authn.calls() === 4 && session.isReady(), 30_000);
+
+    expect(relay.urls).toHaveLength(2);
+    expect(relay.urls[1]).toContain(
+      `resume=${encodeURIComponent("1:resume-key-for-live-joiner")}`,
+    );
+    expect(refreshArguments).toEqual([SIGN_IN, ROTATED_SIGN_IN]);
+    expect(authn.authorizations()).toEqual([
+      `Bearer ${SIGN_IN}`,
+      `Bearer ${SIGN_IN}`,
+      `Bearer ${ROTATED_SIGN_IN}`,
+      `Bearer ${SECOND_ROTATED_SIGN_IN}`,
+    ]);
+    expect(successorJoined).toBe(true);
   });
 
   it("gives the next dial's first 401 its own sign-in refresh after a ready leg's re-auth spent one", async () => {
@@ -427,6 +559,7 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
       releasedWay,
       confirmRow,
       signIn,
+      revalidateGrant: null,
     });
     return session;
   }

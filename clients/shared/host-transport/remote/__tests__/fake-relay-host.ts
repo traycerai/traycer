@@ -183,6 +183,7 @@ export class FakeRelayHost {
    */
   sendOptionalRpc = true;
   openAckCapabilities: string[] = [];
+  resumeKey: string | null = null;
   readonly clientFrames: MuxFrame[] = [];
   readonly unaryRequests: {
     method: string;
@@ -223,6 +224,7 @@ export class FakeRelayHost {
     error: FakeUnaryError | null;
   }[] = [];
   readonly closesSent: number[] = [];
+  readonly urls: string[] = [];
   readonly droppedTombstonedFrames: { streamId: number; type: number }[] = [];
   /** Post-reassembly: `clientFrames` carries `json: null` for a chunked body. */
   readonly cloudVerdictUpdates: boolean[] = [];
@@ -240,7 +242,8 @@ export class FakeRelayHost {
   }
 
   readonly factory: IStreamWebSocketFactory = {
-    create: (): StreamWebSocketLike => {
+    create: (url): StreamWebSocketLike => {
+      this.urls.push(url);
       const connection: FakeConnection = {
         socket: new FakeSocket(
           (data) => this.enqueue(connection, data),
@@ -266,7 +269,12 @@ export class FakeRelayHost {
         connection.socket.onopen?.({ type: "open" });
         connection.socket.onmessage?.({
           type: "text",
-          data: JSON.stringify({ type: "attach_ack", role: "client", sid }),
+          data: JSON.stringify({
+            type: "attach_ack",
+            role: "client",
+            sid,
+            ...(this.resumeKey === null ? {} : { resumeKey: this.resumeKey }),
+          }),
         });
       });
       return connection.socket;

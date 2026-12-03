@@ -3,6 +3,7 @@ import { parseStoredCredentials } from "@traycer/protocol/config/credentials";
 import {
   MutableBearerLease,
   readLeaseBearer,
+  type BearerLease,
 } from "@traycer-clients/shared/auth/bearer-source";
 import {
   fetchEnvironmentTransport,
@@ -22,11 +23,24 @@ export interface CliEnvironmentCloud {
   readonly cloud: EnvironmentCloud;
   /** It refused the one refresh, or the one resend after an accepted one; an unreachable refresh judges nothing. */
   readonly signInRejected: () => boolean;
-  readonly refreshSignIn: () => Promise<OwnRefresh>;
+  readonly synchronizeSignIn: () => Promise<boolean>;
+  readonly bindLease: (lease: BearerLease) => void;
+  readonly accountPresent: () => boolean;
+  readonly refreshSignIn: (
+    refused: string,
+    signal: AbortSignal,
+    stillNeeded: () => boolean,
+  ) => Promise<OwnRefresh>;
 }
 
 /** `not-own`: the sign-in no longer matches this operation's identity boundary. */
-type OwnRefresh = "refreshed" | "not-own" | "rejected" | "unreachable";
+type OwnRefresh =
+  | "refreshed"
+  | "pending"
+  | "adopted"
+  | "not-own"
+  | "rejected"
+  | "unreachable";
 
 /** Null when none or unreadable now: a sign-in that cannot be shown to be the same one is not. */
 function storedSignIn(): {
@@ -53,47 +67,142 @@ export function createCliEnvironmentCloud(
   auth: HostAuth,
   followAccount: boolean,
 ): CliEnvironmentCloud {
-  const lease = new MutableBearerLease(auth.token, auth.userId);
+  let lease: BearerLease = new MutableBearerLease(auth.token, auth.userId);
   let refreshSpent = false;
   let rejected = false;
+  let verifiedToken: string | null = followAccount ? null : auth.token;
 
-  // Account-bound task creation follows a token another process saved for the
-  // same account. Operations requiring the original sign-in keep the exact token.
+  // Synchronous consumers may only use a token already verified by the store.
   const onOriginSignIn = (): boolean => {
     const stored = storedSignIn();
-    if (stored === null || stored.userId !== auth.userId) return false;
-    if (followAccount && stored.token !== readLeaseBearer(lease))
-      lease.rotate(stored.token);
-    return stored.token === readLeaseBearer(lease);
+    if (
+      verifiedToken === null ||
+      stored === null ||
+      stored.userId !== auth.userId
+    )
+      return false;
+    return (
+      stored.token === verifiedToken && readLeaseBearer(lease) === verifiedToken
+    );
+  };
+  const accountPresent = (): boolean => {
+    const stored = storedSignIn();
+    return (
+      verifiedToken !== null && stored !== null && stored.userId === auth.userId
+    );
+  };
+
+  // A fresh store has no in-memory mutation overlay; read() also rejects a
+  // quarantined pair. Serialize reads so an older completion cannot restore it.
+  let readTail: Promise<boolean> = Promise.resolve(false);
+  const synchronize = (ownToken: string | null): Promise<boolean> => {
+    const read = async (): Promise<boolean> => {
+      const store = createCliCredentialsStore();
+      try {
+        const stored = await store.read();
+        if (stored === null || stored.user.id !== auth.userId) {
+          verifiedToken = null;
+          return false;
+        }
+        if (
+          !followAccount &&
+          stored.token !== readLeaseBearer(lease) &&
+          stored.token !== ownToken
+        ) {
+          verifiedToken = null;
+          return false;
+        }
+        lease.rotate(stored.token);
+        verifiedToken = stored.token;
+        return true;
+      } catch {
+        verifiedToken = null;
+        return false;
+      } finally {
+        store.dispose();
+      }
+    };
+    const next = readTail.then(read, read);
+    readTail = next;
+    return next;
+  };
+  const synchronizeSignIn = (): Promise<boolean> => synchronize(null);
+
+  const bindLease = (next: BearerLease): void => {
+    const token = readLeaseBearer(lease);
+    if (token !== null) next.rotate(token);
+    lease = next;
   };
 
   // Strict operations keep their original sign-in; account-bound task work can
   // adopt a same-account pair installed by a concurrent refresh.
-  const refresh = async (signal: AbortSignal): Promise<OwnRefresh> => {
-    const held = readLeaseBearer(lease);
-    if (held === null) return "not-own";
+  const refresh = async (
+    refused: string,
+    signal: AbortSignal,
+    stillNeeded: () => boolean,
+  ): Promise<OwnRefresh> => {
     const store = createCliCredentialsStore();
+    let accepted: string | null = null;
     try {
-      const result = await withCommitRetry(
-        () =>
-          store.rotate({
-            expectedUserId: auth.userId,
-            expectedToken: held,
-            refreshTokenOverride: null,
-            signal,
-          }),
-        signal,
-      );
+      const result = await withCommitRetry(async () => {
+        const attempt = await store.rotate({
+          expectedUserId: auth.userId,
+          expectedToken: refused,
+          refreshTokenOverride: null,
+          signal,
+          stillNeeded,
+        });
+        if (
+          (attempt.outcome === "applied" ||
+            attempt.outcome === "commit-failed") &&
+          attempt.credentials !== null
+        )
+          accepted = attempt.credentials.token;
+        return attempt;
+      }, signal);
+      // A separate view reads the durable file, never this store's overlay,
+      // and honors quarantine. A landed file may still have WAL finalization
+      // pending; recovery completes that durable write under the next lock.
+      const ownToken = accepted;
+      if (!followAccount && result.outcome !== "applied") {
+        switch (result.outcome) {
+          case "superseded":
+          case "commit-failed":
+          case "user-mismatch":
+          case "deleted":
+          case "tombstoned":
+            return "not-own";
+          case "refresh-rejected-credential":
+          case "refresh-rejected-account":
+            return "rejected";
+          case "refresh-network":
+          case "lock-busy":
+          case "spend-pending":
+          case "disk-full":
+            return "unreachable";
+        }
+      }
+      if (result.outcome === "commit-failed") {
+        if (!(await synchronize(followAccount ? null : ownToken)))
+          return "not-own";
+        if (accepted === null) return "unreachable";
+        return readLeaseBearer(lease) === refused ? "pending" : "refreshed";
+      }
+      if (!(await synchronize(ownToken))) return "not-own";
+      const current = readLeaseBearer(lease);
+      if (accepted !== null)
+        return current === refused ? "pending" : "refreshed";
+      if (followAccount && current !== refused) {
+        return "adopted";
+      }
       switch (result.outcome) {
         case "applied":
-          if (result.credentials === null) return "not-own";
-          lease.rotate(result.credentials.token);
+          if (ownToken === null || current !== ownToken) return "not-own";
           return "refreshed";
         // A concurrent same-account rotation can be adopted when the caller
         // chose account-bound operation. An unfinished commit cannot.
         case "superseded":
-          return followAccount && onOriginSignIn() ? "refreshed" : "not-own";
-        case "commit-failed":
+          return "not-own";
         case "user-mismatch":
         case "deleted":
         case "tombstoned":
@@ -108,16 +217,27 @@ export function createCliEnvironmentCloud(
           return "unreachable";
       }
     } catch {
-      return "unreachable";
+      if (!followAccount) return "unreachable";
+      if (accepted === null) return "unreachable";
+      if (!(await synchronize(followAccount ? null : accepted)))
+        return "not-own";
+      return readLeaseBearer(lease) === refused ? "pending" : "refreshed";
     } finally {
       store.dispose();
     }
   };
 
-  const refreshSignIn = async (): Promise<OwnRefresh> => {
-    if (!onOriginSignIn()) return "not-own";
-    const outcome = await refresh(new AbortController().signal);
-    if (outcome === "rejected") rejected = true;
+  const refreshSignIn = async (
+    refused: string,
+    signal: AbortSignal,
+    stillNeeded: () => boolean,
+  ): Promise<OwnRefresh> => {
+    if (!(await synchronizeSignIn())) return "not-own";
+    if (!stillNeeded() || signal.aborted) return "unreachable";
+    if (readLeaseBearer(lease) !== refused)
+      return followAccount ? "adopted" : "not-own";
+    const outcome = await refresh(refused, signal, stillNeeded);
+    if (outcome === "rejected" && stillNeeded()) rejected = true;
     return outcome;
   };
 
@@ -125,17 +245,33 @@ export function createCliEnvironmentCloud(
     const answer = await fetchEnvironmentTransport(request);
     if (answer.status !== 401 || refreshSpent) return answer;
     refreshSpent = true;
-    if (!onOriginSignIn()) return answer;
-    const outcome = await refresh(request.signal);
-    if (outcome === "rejected") rejected = true;
-    if (outcome !== "refreshed" || !onOriginSignIn()) return answer;
+    const authorization = Object.entries(request.headers).find(
+      ([name]) => name.toLowerCase() === "authorization",
+    )?.[1];
+    const refused =
+      authorization?.startsWith("Bearer ") === true
+        ? authorization.slice(7)
+        : null;
+    if (refused === null) return answer;
+    const outcome = await refreshSignIn(
+      refused,
+      request.signal,
+      () => !request.signal.aborted,
+    );
+    if ((outcome !== "refreshed" && outcome !== "adopted") || !onOriginSignIn())
+      return answer;
     const token = readLeaseBearer(lease);
     if (token === null) return answer;
     const again = await fetchEnvironmentTransport({
       ...request,
       headers: { ...request.headers, Authorization: `Bearer ${token}` },
     });
-    if (again.status === 401) rejected = true;
+    if (
+      again.status === 401 &&
+      (await synchronizeSignIn()) &&
+      readLeaseBearer(lease) === token
+    )
+      rejected = true;
     return again;
   };
 
@@ -147,6 +283,9 @@ export function createCliEnvironmentCloud(
       onOriginSignIn,
     },
     signInRejected: () => rejected,
+    synchronizeSignIn,
+    bindLease,
+    accountPresent,
     refreshSignIn,
   };
 }

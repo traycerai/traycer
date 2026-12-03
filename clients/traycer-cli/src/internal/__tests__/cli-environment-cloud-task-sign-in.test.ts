@@ -1,19 +1,62 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   writeCredentialsFile,
   type StoredCredentials,
 } from "@traycer/protocol/config/credentials";
+import type { MutationResult } from "@traycer/protocol/config/credentials-mutation";
+import { quarantinePath } from "@traycer/protocol/config/credentials-mutation";
 import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
+import * as credentialsStore from "../../store/credentials-store";
 import { createCliEnvironmentCloud } from "../cli-environment-cloud";
 
+const originalCreateCliCredentialsStore =
+  credentialsStore.createCliCredentialsStore;
+
 const paths = vi.hoisted(() => ({ credentials: "" }));
+const environmentTransport = vi.hoisted(() => ({ fetch: vi.fn() }));
+const refreshCalls = vi.hoisted(() => ({ values: [] as string[] }));
 
 vi.mock("../../store/paths", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../store/paths")>();
   return { ...actual, cliCredentialsPath: () => paths.credentials };
+});
+vi.mock(
+  "@traycer-clients/shared/environment/environment-cloud",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/environment/environment-cloud")
+      >();
+    return {
+      ...actual,
+      fetchEnvironmentTransport: environmentTransport.fetch,
+    };
+  },
+);
+vi.mock("../../../../shared/auth/auth-validation", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../../../shared/auth/auth-validation")
+    >();
+  return {
+    ...actual,
+    refreshOnceAbortable: async (args: { readonly refreshToken: string }) => {
+      refreshCalls.values.push(args.refreshToken);
+      return {
+        kind: "refreshed" as const,
+        token: "refresh-produced-token",
+        refreshToken: "refresh-produced-refresh-token",
+      };
+    },
+    validateAuthTokenIdentityAccessOnly: async () => ({
+      kind: "valid" as const,
+      user: createAuthenticatedUserFixture({}),
+    }),
+  };
 });
 
 const USER_ID = "synthetic-user-for-task-cloud";
@@ -34,7 +77,23 @@ async function storeCredentials(userId: string, token: string): Promise<void> {
   await writeCredentialsFile(paths.credentials, credentials(userId, token), 0);
 }
 
+function scriptCredentialRotations(results: readonly MutationResult[]): void {
+  const remaining = [...results];
+  vi.spyOn(credentialsStore, "createCliCredentialsStore").mockImplementation(
+    () => {
+      const store = originalCreateCliCredentialsStore();
+      const rotate = store.rotate.bind(store);
+      return {
+        ...store,
+        rotate: async (args) => remaining.shift() ?? rotate(args),
+      };
+    },
+  );
+}
+
 beforeEach(async () => {
+  environmentTransport.fetch.mockReset();
+  refreshCalls.values.length = 0;
   home = await mkdtemp(join(tmpdir(), "task-cloud-sign-in-"));
   paths.credentials = join(home, "credentials.json");
   await storeCredentials(USER_ID, ORIGINAL_TOKEN);
@@ -52,31 +111,180 @@ function cloud() {
       authnBaseUrl: "https://authn.test",
     },
     true,
-  ).cloud;
+  );
 }
 
 describe("task placement sign-in boundary", () => {
   it("adopts a stored token rotation for the same user", async () => {
-    const environment = cloud();
+    const service = createCliEnvironmentCloud(
+      {
+        token: ORIGINAL_TOKEN,
+        userId: USER_ID,
+        authnBaseUrl: "https://authn.test",
+      },
+      true,
+    );
     await storeCredentials(USER_ID, ROTATED_TOKEN);
 
-    expect(environment.onOriginSignIn()).toBe(true);
-    expect(environment.bearer.getBearerToken()).toBe(ROTATED_TOKEN);
+    await expect(service.synchronizeSignIn()).resolves.toBe(true);
+    expect(service.cloud.bearer.getBearerToken()).toBe(ROTATED_TOKEN);
+  });
+
+  it("retries an environment 401 with a same-user token installed while the request was in flight", async () => {
+    const environment = createCliEnvironmentCloud(
+      {
+        token: ORIGINAL_TOKEN,
+        userId: USER_ID,
+        authnBaseUrl: "https://authn.test",
+      },
+      true,
+    );
+    environmentTransport.fetch
+      .mockImplementationOnce(async () => {
+        await storeCredentials(USER_ID, ROTATED_TOKEN);
+        return { status: 401, text: null };
+      })
+      .mockResolvedValueOnce({ status: 200, text: null });
+
+    const answer = await environment.cloud.transport({
+      url: "https://authn.test/api/v3/environments",
+      method: "GET",
+      headers: { Authorization: `Bearer ${ORIGINAL_TOKEN}` },
+      body: null,
+      signal: new AbortController().signal,
+    });
+
+    expect(answer.status).toBe(200);
+    expect(
+      environmentTransport.fetch.mock.calls.map(
+        ([request]) => request.headers.Authorization,
+      ),
+    ).toEqual([`Bearer ${ORIGINAL_TOKEN}`, `Bearer ${ROTATED_TOKEN}`]);
+    expect(refreshCalls.values).toEqual([]);
+  });
+
+  it("does not latch a late retry 401 after a newer same-user sign-in is installed", async () => {
+    const environment = createCliEnvironmentCloud(
+      {
+        token: ORIGINAL_TOKEN,
+        userId: USER_ID,
+        authnBaseUrl: "https://authn.test",
+      },
+      true,
+    );
+    environmentTransport.fetch
+      .mockResolvedValueOnce({ status: 401, text: null })
+      .mockImplementationOnce(async () => {
+        await storeCredentials(USER_ID, "synthetic-newest-sign-in");
+        return { status: 401, text: null };
+      });
+
+    const answer = await environment.cloud.transport({
+      url: "https://authn.test/api/v3/environments",
+      method: "GET",
+      headers: { Authorization: `Bearer ${ORIGINAL_TOKEN}` },
+      body: null,
+      signal: new AbortController().signal,
+    });
+
+    expect(answer.status).toBe(401);
+    expect(environment.signInRejected()).toBe(false);
+    expect(environment.cloud.bearer.getBearerToken()).toBe(
+      "synthetic-newest-sign-in",
+    );
+    expect(environmentTransport.fetch).toHaveBeenCalledTimes(2);
+    expect(refreshCalls.values).toEqual([`refresh-${ORIGINAL_TOKEN}`]);
   });
 
   it("does not adopt a sign-in belonging to another user", async () => {
     const environment = cloud();
     await storeCredentials("different-synthetic-user", ROTATED_TOKEN);
 
-    expect(environment.onOriginSignIn()).toBe(false);
-    expect(environment.bearer.getBearerToken()).toBe(ORIGINAL_TOKEN);
+    await expect(environment.synchronizeSignIn()).resolves.toBe(false);
+    expect(environment.cloud.bearer.getBearerToken()).toBe(ORIGINAL_TOKEN);
   });
 
   it("rejects a sign-out instead of retaining the original sign-in", async () => {
     const environment = cloud();
     await rm(paths.credentials);
 
-    expect(environment.onOriginSignIn()).toBe(false);
-    expect(environment.bearer.getBearerToken()).toBe(ORIGINAL_TOKEN);
+    await expect(environment.synchronizeSignIn()).resolves.toBe(false);
+    expect(environment.cloud.bearer.getBearerToken()).toBe(ORIGINAL_TOKEN);
+  });
+
+  it("does not adopt a same-user token still named by credential quarantine", async () => {
+    const environment = cloud();
+    const digest = createHash("sha256").update(ORIGINAL_TOKEN).digest("hex");
+    await writeFile(
+      quarantinePath(paths.credentials),
+      JSON.stringify({ tokenDigests: [digest] }),
+    );
+
+    await expect(environment.synchronizeSignIn()).resolves.toBe(false);
+    expect(environment.cloud.bearer.getBearerToken()).toBe(ORIGINAL_TOKEN);
+  });
+
+  it("keeps a strict Give sign-in when an accepted refresh commit retry hits the lock", async () => {
+    const environment = createCliEnvironmentCloud(
+      {
+        token: ORIGINAL_TOKEN,
+        userId: USER_ID,
+        authnBaseUrl: "https://authn.test",
+      },
+      false,
+    );
+    scriptCredentialRotations([
+      {
+        outcome: "commit-failed",
+        credentials: credentials(USER_ID, "accepted-but-not-landed"),
+        rejection: null,
+        diskPressure: "clear",
+      },
+      {
+        outcome: "lock-busy",
+        credentials: null,
+        rejection: null,
+        diskPressure: null,
+      },
+    ]);
+
+    await expect(
+      environment.refreshSignIn(
+        ORIGINAL_TOKEN,
+        new AbortController().signal,
+        () => true,
+      ),
+    ).resolves.toBe("unreachable");
+    expect(environment.cloud.bearer.getBearerToken()).toBe(ORIGINAL_TOKEN);
+    expect(environment.signInRejected()).toBe(false);
+  });
+
+  it("does not adopt a superseding sign-in for strict Give", async () => {
+    const environment = createCliEnvironmentCloud(
+      {
+        token: ORIGINAL_TOKEN,
+        userId: USER_ID,
+        authnBaseUrl: "https://authn.test",
+      },
+      false,
+    );
+    scriptCredentialRotations([
+      {
+        outcome: "superseded",
+        credentials: credentials(USER_ID, "sibling-sign-in"),
+        rejection: null,
+        diskPressure: null,
+      },
+    ]);
+
+    await expect(
+      environment.refreshSignIn(
+        ORIGINAL_TOKEN,
+        new AbortController().signal,
+        () => true,
+      ),
+    ).resolves.toBe("not-own");
+    expect(environment.cloud.bearer.getBearerToken()).toBe(ORIGINAL_TOKEN);
+    expect(environment.signInRejected()).toBe(false);
   });
 });

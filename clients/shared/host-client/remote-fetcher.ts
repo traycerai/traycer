@@ -80,10 +80,18 @@ export async function fetchRegisteredHostsViaHttp(
   authnBaseUrl: string,
   bearerToken: string,
 ): Promise<HostListFetchResult> {
+  return fetchRegisteredHostsViaHttpWithSignal(authnBaseUrl, bearerToken, null);
+}
+
+export async function fetchRegisteredHostsViaHttpWithSignal(
+  authnBaseUrl: string,
+  bearerToken: string,
+  signal: AbortSignal | null,
+): Promise<HostListFetchResult> {
   // Not `AbortSignal.timeout`, which the iOS WebView floor lacks; see
   // `request-abort.ts`. Cleared once the body is read, which the timeout also
   // bounds.
-  const abort = composeRequestAbort(null, HOST_LIST_FETCH_TIMEOUT_MS);
+  const abort = composeRequestAbort(signal, HOST_LIST_FETCH_TIMEOUT_MS);
   try {
     return await fetchRegisteredHostsWithSignal(
       authnBaseUrl,
@@ -118,9 +126,11 @@ async function fetchRegisteredHostsWithSignal(
   }
 
   if (response.status === 401 || response.status === 403) {
+    void response.body?.cancel().catch(() => undefined);
     return { kind: "unauthorized", status: response.status };
   }
   if (response.status < 200 || response.status >= 300) {
+    void response.body?.cancel().catch(() => undefined);
     return { kind: "network-error" };
   }
 

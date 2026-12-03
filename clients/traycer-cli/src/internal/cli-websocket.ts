@@ -70,6 +70,8 @@ function createCliWebSocket(url: string): WebSocket {
   native.addEventListener("close", () => {
     if (timer !== null) clearTimeout(timer);
     timer = null;
+    graceExpired = true;
+    socket?.destroy();
     socket = null;
   });
   native.close = (code, reason) => {
