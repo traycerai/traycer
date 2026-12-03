@@ -690,8 +690,13 @@ describe("EpicAccessCoordinator", () => {
       userName: "dana.old@example.test",
       sequence: 612,
     },
+    {
+      profile: "the account's id",
+      userName: "user-1",
+      sequence: 613,
+    },
   ])(
-    "closes a task another window of the same account deleted without naming a deleter, or showing the email, when the profile's name is $profile",
+    "closes a task another window of the same account deleted without naming a deleter, or showing an email or an id, when the profile's name is $profile",
     async ({ userName, sequence }) => {
       useAuthStore.getState().setSignedIn(
         {

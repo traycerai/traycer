@@ -528,7 +528,7 @@ const EMAIL_SHAPED = /^\S+@\S+$/;
  * applied. Named as a computer names the deleter of its own delete, by the
  * profile's name (the account's name, else its provider handle), so this
  * window reads the same words whichever of the two closes it first. Never by
- * an email, which a profile without a name can fall back to.
+ * an email, which a profile without a name can fall back to, or the id.
  */
 function deleterOfOwnNotification(
   notification: DeletedEpicNotification,
@@ -536,10 +536,13 @@ function deleterOfOwnNotification(
   const profile = useAuthStore.getState().profile;
   const own = profile?.userId === notification.userId ? profile : null;
   const name = own?.userName.trim() ?? "";
+  const unnamed =
+    name.length === 0 ||
+    name === notification.userId ||
+    EMAIL_SHAPED.test(name);
   return {
     deletedByTraycerUserId: notification.userId,
-    deletedByDisplayName:
-      name.length === 0 || EMAIL_SHAPED.test(name) ? null : name,
+    deletedByDisplayName: unnamed ? null : name,
   };
 }
 
