@@ -29,5 +29,15 @@ export function useCanvasPointer(
     [publisher, awareness],
   );
   useEffect(() => clear, [clear]);
+  // The open canvas is presence for as long as it is mounted, whether or not
+  // the pointer is over it: other windows keep this body loaded while it is
+  // set. The cursor field above only says where the pointer is.
+  useEffect(() => {
+    if (awareness === null) return;
+    awareness.setLocalStateField("user", user);
+    return () => {
+      awareness.setLocalStateField("user", null);
+    };
+  }, [awareness, user]);
   return { publish: publisher.push, clear };
 }

@@ -239,6 +239,19 @@ describe("artifact room presence pin", () => {
     expect(window.tier.peek(ROOM), "the room cools").toBeNull();
   });
 
+  it("a remote canvas that closed does not pin the room", () => {
+    const window = openIdleWindow();
+
+    window.tier.applyAwareness(
+      ROOM,
+      remoteFrame(7003, { user: null, canvasCursor: null }),
+    );
+
+    expect(window.tier.isRoomPinnedByTierState(ROOM)).toBe(false);
+    window.tier.demoteIdle();
+    expect(window.tier.peek(ROOM), "the room cools").toBeNull();
+  });
+
   describe("a remote editor's presence keeps the room pinned", () => {
     const user = { name: "Ada", color: "#3366ff" };
     const cases: readonly {
@@ -255,6 +268,10 @@ describe("artifact room presence pin", () => {
             head: null,
           },
         },
+      },
+      {
+        name: "an open canvas with its pointer away",
+        state: { user, canvasCursor: null },
       },
       {
         name: "a canvas pointer",
