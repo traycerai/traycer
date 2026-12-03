@@ -1096,19 +1096,17 @@ export async function openWaitRig(options: {
     computerSeedsReadOnly: async (computer, artifactId) => {
       const lane = await rig.computerLane(computer, artifactId);
       const d = document(artifactId);
-      const frame = artifactSubscribeServerFrameSchemaV13.parse({
-        kind: "doc",
-        hasBinaryPayload: true,
-        authorityEpoch: computer.epoch,
-        artifactId,
-        docGuid: computerGuid(computer, d),
-        stateVectorBase64: encodeDocStateVectorBase64(d.computerDoc),
-        readOnly: true,
+      await act(async () => {
+        deliverPositionedDoc(lane, computer.epoch, {
+          docGuid: computerGuid(computer, d),
+          doc: d.computerDoc,
+          publishedSeq: positioned
+            ? (computerPosition.get(artifactId) ?? COMPUTER_FIRST_POSITION)
+            : undefined,
+          readOnly: true,
+        });
+        await Promise.resolve();
       });
-      if (frame.kind !== "doc") throw new Error("expected a frame");
-      act(() =>
-        lane.callbacks.onDoc(frame, Y.encodeStateAsUpdate(d.computerDoc)),
-      );
       await flush();
     },
     computerLane: async (computer, artifactId) => {
@@ -1134,6 +1132,7 @@ export async function openWaitRig(options: {
           publishedSeq: positioned
             ? (computerPosition.get(artifactId) ?? COMPUTER_FIRST_POSITION)
             : undefined,
+          readOnly: undefined,
         });
         await Promise.resolve();
       });
@@ -1201,6 +1200,7 @@ function deliverDoc(
     docGuid,
     doc,
     publishedSeq: undefined,
+    readOnly: undefined,
   });
 }
 
@@ -1211,10 +1211,12 @@ function deliverPositionedDoc(
     docGuid,
     doc,
     publishedSeq,
+    readOnly,
   }: {
     readonly docGuid: string;
     readonly doc: Y.Doc;
     readonly publishedSeq: number | undefined;
+    readonly readOnly: true | undefined;
   },
 ): void {
   const frame = artifactSubscribeServerFrameSchemaV15.parse({
@@ -1225,9 +1227,16 @@ function deliverPositionedDoc(
     docGuid,
     stateVectorBase64: encodeDocStateVectorBase64(doc),
     ...(publishedSeq === undefined ? {} : { publishedSeq }),
+    ...(readOnly === undefined ? {} : { readOnly }),
   });
   if (frame.kind !== "doc") throw new Error("expected artifact doc frame");
-  lane.callbacks.onDoc(frame, Y.encodeStateAsUpdate(doc));
+  // A server that states positions speaks stream minor 5, and hands the seed
+  // over with the minor it serves at; a build that does not read it ignores it.
+  const served = { ...frame, servedMinor: 5 };
+  lane.callbacks.onDoc(
+    publishedSeq === undefined ? frame : served,
+    Y.encodeStateAsUpdate(doc),
+  );
 }
 
 function deliverPositionedDocAck(

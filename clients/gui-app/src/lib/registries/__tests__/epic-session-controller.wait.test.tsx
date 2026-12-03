@@ -1085,13 +1085,15 @@ describe("the wait before a pool returns to a computer", () => {
         });
       };
       // Each try ends before its snapshot. The wait before the next one is
-      // none, then 60 s, then twice as long, up to 15 minutes.
+      // none, then 60 s, then twice as long, up to 15 minutes. The pool works
+      // right after the death, which takes the clock a while; the test then
+      // only looks, just before the try and just after it.
       const waits = [0, 60, 120, 240, 480, 900, 900];
       for (const [index, wait] of waits.entries()) {
         const opened = rig.spy.sessions.length;
         if (wait > 0) {
-          await advanceTo(diedAt + wait * 1000 - 2000);
           await poolIsBusy();
+          await advanceTo(diedAt + wait * 1000 - 2000);
           expect(
             rig.spy.sessions,
             `no try in wait ${String(index + 1)}`,
