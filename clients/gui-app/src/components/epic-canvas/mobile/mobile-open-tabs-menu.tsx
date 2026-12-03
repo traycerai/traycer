@@ -4,6 +4,7 @@ import { LayoutList, SquareTerminal, X } from "lucide-react";
 import { MobileNewTerminalDialog } from "@/components/epic-canvas/mobile/mobile-new-terminal-dialog";
 import { MobileTileLabel } from "@/components/epic-canvas/mobile/mobile-tile-label";
 import {
+  tileChatHostId,
   tileChatId,
   tileChatIdentity,
   type MobileEpicTile,
@@ -26,7 +27,11 @@ import type {
   TaskBotSummary,
   TaskChatRow,
 } from "@/components/task-bots/task-panel/task-bots-model";
-import { useOpenTaskBots } from "@/components/task-bots/task-panel/use-task-bots";
+import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-chat-indicator-scope";
+import {
+  useOpenTaskBots,
+  useOpenTaskChatRows,
+} from "@/components/task-bots/task-panel/use-task-bots";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -98,8 +103,25 @@ export function MobileOpenTabsMenu(props: {
   );
 }
 
-/** Mounted with the open menu, so the task's bots are read only while it is. */
+/**
+ * Mounted with the open menu, so the task's bots are read only while it is,
+ * under the notification indicators of the task's chats.
+ */
 function OpenTabsList(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly onNewTerminal: () => void;
+  readonly onPanel: () => void;
+}): ReactNode {
+  const chats = useOpenTaskChatRows();
+  return (
+    <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
+      <OpenTabsListBody {...props} />
+    </TaskChatIndicatorScope>
+  );
+}
+
+function OpenTabsListBody(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly onNewTerminal: () => void;
@@ -108,19 +130,30 @@ function OpenTabsList(props: {
   const { epicId, tabId } = props;
   const { tiles, currentInstanceId, selectTile } = useMobileEpicTiles(tabId);
   const bots = useOpenTaskBots(epicId);
-  // A bot's or a thread's chat, by tile; `null` for every other tile.
+  // A bot's or a thread's chat, by tile; `null` for every other tile. A
+  // tile is that chat only on the host that serves it: another host's chat
+  // of the same id is another chat.
   const taskChatIds = useEpicStore(
     useShallow((state) =>
       tiles.map((tile) => {
         const chatId = tileChatId(tile.ref);
         if (chatId === null) return null;
-        return taskPanelChatList(state, chatId) === null ? null : chatId;
+        if (taskPanelChatList(state, chatId) === null) return null;
+        const chat = Object.hasOwn(state.chats.byId, chatId)
+          ? state.chats.byId[chatId]
+          : undefined;
+        return chat !== undefined &&
+          servedBy(chat.hostId, tileChatHostId(tile.ref))
+          ? chatId
+          : null;
       }),
     ),
   );
   const inTask = tiles.flatMap((tile, index) => {
     const chatId = taskChatIds[index];
-    return chatId === null ? [] : [{ tile, chatId }];
+    return chatId === null
+      ? []
+      : [{ tile, chatId, hostId: tileChatHostId(tile.ref) }];
   });
   const beside = tiles.filter((_, index) => taskChatIds[index] === null);
   const select = (value: string) => {
@@ -142,12 +175,13 @@ function OpenTabsList(props: {
             value={currentInstanceId ?? ""}
             onValueChange={select}
           >
-            {inTask.map(({ tile, chatId }) => (
+            {inTask.map(({ tile, chatId, hostId }) => (
               <TaskTabRow
                 key={tile.instanceId}
                 epicId={epicId}
                 tile={tile}
                 chatId={chatId}
+                hostId={hostId}
                 bots={bots}
                 onClose={close}
               />
@@ -215,6 +249,8 @@ function TaskTabRow(props: {
   readonly epicId: string;
   readonly tile: MobileEpicTile;
   readonly chatId: string;
+  /** The host serving the tile's chat. */
+  readonly hostId: string | null;
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly onClose: (tile: MobileEpicTile) => void;
 }): ReactNode {
@@ -233,7 +269,11 @@ function TaskTabRow(props: {
               fallback={<TaskChatTabMascot chatId={chatId} />}
             />
             <span className="min-w-0 flex-1 truncate">{label.title}</span>
-            <TaskTabState chatId={chatId} bots={props.bots} />
+            <TaskTabState
+              chatId={chatId}
+              hostId={props.hostId}
+              bots={props.bots}
+            />
           </DropdownMenuRadioItem>
           <Button
             type="button"
@@ -259,11 +299,12 @@ function TaskTabRow(props: {
  */
 function TaskTabState(props: {
   readonly chatId: string;
+  readonly hostId: string | null;
   readonly bots: ReadonlyArray<TaskBotSummary>;
 }): ReactNode {
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const now = useSampledNow();
-  const state = tabState(props.bots, props.chatId);
+  const state = tabState(props.bots, props.chatId, props.hostId);
   if (state === null) return null;
   if (state.kind === "needs-you") {
     return (
@@ -333,19 +374,34 @@ type TabState =
       readonly bot: TaskChatRow;
     };
 
+/**
+ * Whether a task chat on `chatHostId` is the chat a tile on `tileHostId`
+ * shows; a chat whose host is not known is not told apart.
+ */
+function servedBy(
+  chatHostId: string | null,
+  tileHostId: string | null,
+): boolean {
+  return chatHostId === null || chatHostId === tileHostId;
+}
+
 function tabState(
   bots: ReadonlyArray<TaskBotSummary>,
   chatId: string,
+  hostId: string | null,
 ): TabState | null {
   for (const bot of bots) {
-    if (bot.chat.id === chatId) {
+    if (bot.chat.id === chatId && servedBy(bot.chat.hostId, hostId)) {
       if (bot.state.kind === "needs-you") return { kind: "needs-you" };
       if (bot.state.kind === "working") {
         return { kind: "working", agents: bot.state.agents };
       }
       return { kind: "at-rest", state: bot.state, bot: bot.chat };
     }
-    const thread = bot.threads.find((entry) => entry.chat.id === chatId);
+    const thread = bot.threads.find(
+      (entry) =>
+        entry.chat.id === chatId && servedBy(entry.chat.hostId, hostId),
+    );
     if (thread === undefined) continue;
     if (thread.needsYou) return { kind: "needs-you" };
     return thread.working ? { kind: "working", agents: 0 } : null;

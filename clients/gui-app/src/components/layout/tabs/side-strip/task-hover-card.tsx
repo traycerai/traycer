@@ -33,6 +33,7 @@ import {
   showTaskPanel,
 } from "@/components/task-bots/task-panel/task-panel-open";
 import { PanelIconButton } from "@/components/task-bots/task-panel/task-panel-parts";
+import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-chat-indicator-scope";
 import {
   useMeetThreads,
   useTaskChatFailures,
@@ -295,7 +296,7 @@ function startThreadWhenReady(task: TaskCardTask, bot: TaskChatRow): void {
   );
 }
 
-function TaskCardView(props: {
+interface TaskCardViewProps {
   readonly task: TaskCardTask;
   readonly chats: ReadonlyArray<TaskChatRow>;
   readonly terminalAgents: ReadonlyArray<TaskAgentLink>;
@@ -305,7 +306,18 @@ function TaskCardView(props: {
   /** The task's computer could not be reached or could not answer. */
   readonly unavailable: boolean;
   readonly sessionHostId: string;
-}): ReactNode {
+}
+
+/** The card, under the notification indicators of the task's chats, which its bots' states read. */
+function TaskCardView(props: TaskCardViewProps): ReactNode {
+  return (
+    <TaskChatIndicatorScope epicId={props.task.id} chats={props.chats}>
+      <TaskCardViewBody {...props} />
+    </TaskChatIndicatorScope>
+  );
+}
+
+function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
   const { task } = props;
   const activity = useEpicAgentActivity(task.id);
   const needsYouPrompts = useNeedsYouPrompts();

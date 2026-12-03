@@ -84,10 +84,12 @@ import {
 } from "./task-panel-sections";
 import { TaskPanelSkillsTab } from "./task-panel-skills-tab";
 import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
+import { TaskChatIndicatorScope } from "./task-chat-indicator-scope";
 import {
   useArchivedTaskBots,
   useFrontBotChatId,
   useOpenTaskBots,
+  useOpenTaskChatRows,
 } from "./use-task-bots";
 
 const TAB_LABELS: Readonly<Record<TaskPanelTab, string>> = {
@@ -138,8 +140,24 @@ function isTaskPanelTab(value: string): value is TaskPanelTab {
   return TASK_PANEL_TABS.some((tab) => tab === value);
 }
 
-/** The "In this task" panel: the task's bots, what they made, and what runs in it. */
+/**
+ * The "In this task" panel: the task's bots, what they made, and what runs in
+ * it, under the notification indicators of the task's chats, which its bots'
+ * states read.
+ */
 export function TaskPanel(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+}): ReactNode {
+  const chats = useOpenTaskChatRows();
+  return (
+    <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
+      <TaskPanelBody epicId={props.epicId} tabId={props.tabId} />
+    </TaskChatIndicatorScope>
+  );
+}
+
+function TaskPanelBody(props: {
   readonly epicId: string;
   readonly tabId: string;
 }): ReactNode {

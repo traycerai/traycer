@@ -15,6 +15,7 @@ import {
 import {
   chatFailureKey,
   notificationIndicatorStateOf,
+  selectUnreadLocalChatFailures,
   selectUnreadLocalFailures,
   type NotificationIndicatorState,
   type SurfaceNotificationIndicators,
@@ -113,17 +114,12 @@ export function useChatFailures(
   entities: ReadonlyArray<ChatFailureEntity>,
 ): ReadonlyMap<string, boolean> {
   const held = useStableValue(entities, sameEntities);
-  // Each answer is one of four shared objects, so a shallow compare of the
-  // list is a compare by value.
+  // One pass over the notices per change, not one per chat. Each answer is
+  // one of four shared objects, so a shallow compare of the list is a compare
+  // by value.
   const selectLocalFailures = useCallback(
     (state: AppLocalNotificationsState) =>
-      held.map((entity) =>
-        selectUnreadLocalFailures(
-          state,
-          { epicId: entity.epicId, chatId: entity.chatId },
-          entity.originHostId,
-        ),
-      ),
+      selectUnreadLocalChatFailures(state, held),
     [held],
   );
   const localFailures = useAppLocalNotificationsStore(

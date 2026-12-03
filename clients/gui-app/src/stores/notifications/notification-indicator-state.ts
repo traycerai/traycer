@@ -7,6 +7,7 @@ import {
   type HostNotificationsIndicatorStateResponse,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
+  notificationEntityFromPayload,
   notificationPayloadBelongsToEntity,
   notificationPayloadBelongsToEpic,
 } from "@/lib/notifications";
@@ -179,6 +180,59 @@ const LOCAL_FAILURES_BOTH: UnreadLocalFailures = {
  */
 export function chatFailureKey(originHostId: string, chatId: string): string {
   return JSON.stringify([originHostId, chatId]);
+}
+
+/** A chat of a task, read under the host that serves it. */
+export interface HostChatEntity {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly originHostId: string;
+}
+
+/**
+ * {@link selectUnreadLocalFailures} for each of `entities`, from one pass over
+ * the notices rather than one per chat: each unread notice from a host is
+ * filed under that host and the chat its payload names, and each chat reads
+ * its own. Equal answers are the same objects, as there.
+ */
+export function selectUnreadLocalChatFailures(
+  state: Pick<AppLocalNotificationsState, "byId">,
+  entities: ReadonlyArray<HostChatEntity>,
+): ReadonlyArray<UnreadLocalFailures> {
+  const byChat = new Map<string, { terminal: boolean; nonTerminal: boolean }>();
+  for (const entry of Object.values(state.byId)) {
+    if (entry.readAt !== null) continue;
+    const originHostId = entry.originHostId;
+    if (originHostId === null || originHostId === undefined) continue;
+    const entity = notificationEntityFromPayload(entry.payload);
+    if (entity === null || entity.chatId === undefined) continue;
+    const key = hostChatKey(originHostId, entity.epicId, entity.chatId);
+    const filed = byChat.get(key) ?? { terminal: false, nonTerminal: false };
+    if (entry.kind === "terminal.closed" || entry.kind === "terminal.crashed") {
+      filed.terminal = true;
+    } else {
+      filed.nonTerminal = true;
+    }
+    byChat.set(key, filed);
+  }
+  return entities.map((entity) => {
+    const filed = byChat.get(
+      hostChatKey(entity.originHostId, entity.epicId, entity.chatId),
+    );
+    if (filed === undefined) return LOCAL_FAILURES_NONE;
+    if (filed.terminal) {
+      return filed.nonTerminal ? LOCAL_FAILURES_BOTH : LOCAL_FAILURES_TERMINAL;
+    }
+    return LOCAL_FAILURES_NON_TERMINAL;
+  });
+}
+
+function hostChatKey(
+  originHostId: string,
+  epicId: string,
+  chatId: string,
+): string {
+  return JSON.stringify([originHostId, epicId, chatId]);
 }
 
 /**

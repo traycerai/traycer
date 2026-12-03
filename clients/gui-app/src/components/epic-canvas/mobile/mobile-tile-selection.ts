@@ -29,6 +29,16 @@ export function tileChatId(tile: EpicCanvasTileRef): string | null {
 }
 
 /**
+ * The host that serves the chat a tile shows, or `null` for a tile that shows
+ * no chat: a live chat tile's own host; a published copy's owning host, which
+ * is the chat's, not the host reading the copy.
+ */
+export function tileChatHostId(tile: EpicCanvasTileRef): string | null {
+  if (isPublishedChatTileRef(tile)) return tile.ownerHostId;
+  return tile.type === "chat" ? tile.hostId : null;
+}
+
+/**
  * The chat a tile shows and whose it is, or `null`: a live chat tile is the
  * viewer's own (`ownerUserId: null`), a published copy names its owner.
  */

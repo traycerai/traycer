@@ -4,7 +4,11 @@ import {
   agentCountWords,
   botStateParts,
 } from "@/components/task-bots/task-panel/task-thread-state";
-import { useOpenTaskBots } from "@/components/task-bots/task-panel/use-task-bots";
+import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-chat-indicator-scope";
+import {
+  useOpenTaskBots,
+  useOpenTaskChatRows,
+} from "@/components/task-bots/task-panel/use-task-bots";
 import { useCompactRelativeTime, useSampledNow } from "@/lib/relative-time";
 import {
   EpicSessionContext,
@@ -30,8 +34,21 @@ export function TaskSummaryIdleLine(props: {
   if (handle === null) return <FallbackLine at={props.fallbackAt} />;
   return (
     <EpicSessionContext.Provider value={handle}>
-      <BotLine taskId={props.taskId} fallbackAt={props.fallbackAt} />
+      <ScopedBotLine taskId={props.taskId} fallbackAt={props.fallbackAt} />
     </EpicSessionContext.Provider>
+  );
+}
+
+/** {@link BotLine} under the notification indicators of the task's chats. */
+function ScopedBotLine(props: {
+  readonly taskId: string;
+  readonly fallbackAt: number;
+}): ReactNode {
+  const chats = useOpenTaskChatRows();
+  return (
+    <TaskChatIndicatorScope epicId={props.taskId} chats={chats}>
+      <BotLine taskId={props.taskId} fallbackAt={props.fallbackAt} />
+    </TaskChatIndicatorScope>
   );
 }
 
