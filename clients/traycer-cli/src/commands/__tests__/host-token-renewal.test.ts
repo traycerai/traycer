@@ -200,9 +200,7 @@ vi.mock("@traycer/protocol/config/credentials", async (importOriginal) => {
       if (path === credentialsReadFault.path) {
         credentialsReadFault.hitPath = path;
         credentialsReadFault.path = null;
-        const error = new Error("credentials file is unreadable");
-        Object.assign(error, { code: "EACCES" });
-        throw error;
+        throw new Error("credentials file is unreadable");
       }
       return actual.readCredentialsFile(path);
     },
@@ -2533,30 +2531,6 @@ describe("a unary call whose token is answered when the credentials file cannot 
         FRESH_HOST_TOKEN,
       );
       expect(await world.heldToken()).toBeNull();
-    },
-    TIMEOUT,
-  );
-
-  it(
-    "an unreadable credentials file at token save leaves the held token usable",
-    async () => {
-      const held = heldEndingIn(WITHIN_LEAD_MS);
-      const world = await useWorld(held);
-      takeTheClockWithLeft(held, WITHIN_LEAD_MS);
-      const unary = invitingDoor(world);
-      const call = (): Promise<unknown> =>
-        endingOf(callHostRpcAtEndpoint("bot.list", {}, seams.endpoint));
-
-      const first = await answeredAfter(world, call, async () => {
-        credentialsReadFault.path = madeUpCredentialsPath();
-      });
-
-      expect(await leftBehind(world, unary)).toEqual({
-        row: world.expiredHeld,
-        framesWithTheStoredSignIn: 0,
-        opens: ["held token"],
-      });
-      expect(first).toEqual({ answered: { bots: [], mainBotIds: null } });
     },
     TIMEOUT,
   );

@@ -573,7 +573,7 @@ export function createHostTokenSource(deps: {
     // fenced by re-checking forever, and the token is this person's for this
     // host id whichever process answers; R1 drops a retired owner's effects
     // at the caller.
-    table = await deps.persistence.update((latest) => {
+    const reloaded = await deps.persistence.update((latest) => {
       if (eraOf(userId) !== write.era || deps.mayStore?.(userId) === false) {
         decided.result = { kind: "era-moved" };
         return latest;
@@ -608,13 +608,36 @@ export function createHostTokenSource(deps: {
       next.set(userId, forUser);
       return next;
     });
+    const { result } = decided;
+    const previous = table;
+    const heldBefore = held(userId, hostId);
+    table = reloaded;
     // Marked only once the file write has landed: a failed write marks
     // nothing. The token held now, written or later-issued, is this era's.
-    const { result } = decided;
     if (result.kind === "kept" || result.kind === "older")
       storedIn.set(key, write.era);
+    // Tokens another process wrote, held from here on: an open connection told
+    // nothing would keep the one before until the host ends it. Collected
+    // before any listener runs, since one may move an era.
+    const changes: HostTokenChange[] = [];
+    for (const [user, byHost] of table)
+      for (const host of byHost.keys()) {
+        const own = keyOf(user, host) === key;
+        if (own && result.kind === "kept" && result.written) continue;
+        const before = own
+          ? heldBefore
+          : (previous.get(user)?.get(host) ?? null);
+        const now = held(user, host);
+        if (now !== null && now.token !== before?.token)
+          changes.push({
+            userId: user,
+            hostId: host,
+            replaced: before?.token ?? null,
+          });
+      }
     if (result.kind === "kept" && result.written && eraOf(userId) === write.era)
       announce({ userId, hostId, replaced: result.replaced });
+    for (const change of changes) announce(change);
     return result;
   };
 

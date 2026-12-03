@@ -319,8 +319,8 @@ export function createRemoteHostTransport<
         readonly era: number;
       } | null = null;
       const hostToken = (): string | null => {
-        // Read first: reading the era can drop the person's tokens, and the
-        // announce of that clears the session's value.
+        // Read first: reading the era can retire it, announced or not, and a
+        // value from before is none.
         const era = options.hostTokens.era(options.userId);
         return isIssuedHostTokenEra(era) &&
           latest !== null &&
@@ -332,9 +332,9 @@ export function createRemoteHostTransport<
       const onState: HostTokenStateSink = (stateHostId, kind) => {
         if (!sessionClosed) options.onState(stateHostId, kind);
       };
-      // `null` when the person signed out or was replaced while authn answered.
-      // A host token it brings while the attach still asks is the session's
-      // the moment it returns, pushed then, and only then saved.
+      // `null` when the person's era moves before authn answers or before the
+      // save settles. A host token it brings while the attach still asks is
+      // the session's the moment it returns, pushed then, and only then saved.
       const mintInEra = async (
         signInToken: string,
         era: number,
@@ -359,6 +359,7 @@ export function createRemoteHostTransport<
             stillAsked,
           )
           .catch(() => undefined);
+        if (options.hostTokens.era(options.userId) !== era) return null;
         // A save that settles with no announce for this host is pushed here,
         // as an announce is: the push at the mint may have carried a sign-in
         // the session no longer sends.
@@ -428,12 +429,9 @@ export function createRemoteHostTransport<
             detail: "signed out while the relay pass was minted",
             context: "",
           };
-        // The session discards this answer: nothing is stored or reported.
-        if (!stillAsked())
-          return minted.kind === "ok"
-            ? { kind: "ok", grant: minted.grant }
-            : minted.provision;
         if (minted.kind === "ok") return { kind: "ok", grant: minted.grant };
+        // An answer for an attach the session has moved past reports nothing.
+        if (!stillAsked()) return minted.provision;
         if (minted.kind === "not-admitted" || minted.kind === "not-a-member")
           onState(options.hostId, minted.kind);
         else if (minted.kind === "unreachable")

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
-import type { HostToken } from "../host-token-store";
+import type { HostToken, HostTokenChange } from "../host-token-store";
 import type { RevalidateOutcome } from "../bearer-revalidator";
 import type { BearerSourceProvider } from "../bearer-source";
 import {
@@ -1252,10 +1252,12 @@ describe("a minted token's write, ordered by the second authn issued it", () => 
   const EARLIER = hostTokenIssuedAt("earlier", 1_000);
   const LATER = hostTokenIssuedAt("later", 2_000);
   const LATEST = hostTokenIssuedAt("latest", 3_000);
+  const HELD_BEFORE_RENEWAL = hostTokenIssuedAt("held-before-renewal", 500);
 
   interface Rig {
     readonly source: HostTokenSource;
     readonly persistence: HostTokenPersistence;
+    readonly mintStarted: Promise<void>;
     readonly mints: Array<{
       readonly answer: (outcome: HostTokenMintOutcome) => void;
     }>;
@@ -1266,6 +1268,7 @@ describe("a minted token's write, ordered by the second authn issued it", () => 
     readonly onWrite: () => Promise<void> | null;
   }): Rig {
     const inner = createMemoryHostTokenPersistence();
+    const mintStarted = deferred<void>();
     const mints: Rig["mints"] = [];
     const source = createHostTokenSource({
       persistence: {
@@ -1278,11 +1281,17 @@ describe("a minted token's write, ordered by the second authn issued it", () => 
       mint: () =>
         new Promise<HostTokenMintOutcome>((resolve) => {
           mints.push({ answer: resolve });
+          if (mints.length === 1) mintStarted.resolve(undefined);
         }),
       signIn: (userId) => (userId === USER_ID ? SIGN_IN_BEFORE : null),
       now: () => 1_000,
     });
-    return { source, mints, persistence: inner };
+    return {
+      source,
+      mints,
+      persistence: inner,
+      mintStarted: mintStarted.promise,
+    };
   }
 
   const NO_FILE_WRITER = { onWrite: () => null };
@@ -1350,6 +1359,108 @@ describe("a minted token's write, ordered by the second authn issued it", () => 
     expect((await rig.persistence.load()).get(USER_ID)?.get(HOST_ID)).toEqual(
       LATER,
     );
+  });
+
+  it("announces the later file token once when a renewal loses to another process's write", async () => {
+    let writeForeignToken: () => Promise<void> | null = () => null;
+    const rig = sourceOverSharedFile({ onWrite: () => writeForeignToken() });
+    const competingSource = createHostTokenSource({
+      persistence: rig.persistence,
+      mint: () => Promise.resolve({ kind: "unavailable", detail: "unused" }),
+      signIn: () => SIGN_IN_BEFORE,
+      now: () => 1_000,
+    });
+    await rig.source.adopt(
+      USER_ID,
+      HOST_ID,
+      HELD_BEFORE_RENEWAL,
+      rig.source.era(USER_ID),
+      () => true,
+    );
+    const changes: HostTokenChange[] = [];
+    rig.source.subscribe((change) => changes.push(change));
+
+    const renewal = rig.source.renew(USER_ID, [HOST_ID]);
+    await rig.mintStarted;
+    writeForeignToken = () => {
+      writeForeignToken = () => null;
+      return competingSource
+        .adopt(
+          USER_ID,
+          HOST_ID,
+          LATER,
+          competingSource.era(USER_ID),
+          () => true,
+        )
+        .then(() => undefined);
+    };
+    rig.mints[0].answer({ kind: "ok", token: EARLIER });
+    await renewal;
+
+    expect(changes).toEqual([
+      {
+        userId: USER_ID,
+        hostId: HOST_ID,
+        replaced: HELD_BEFORE_RENEWAL.token,
+      },
+    ]);
+    expect(rig.source.current(USER_ID, HOST_ID)).toEqual(LATER);
+  });
+
+  it("announces a changed other host once when a write reloads the shared file", async () => {
+    const secondHostId = `${HOST_ID}-second`;
+    const thirdHostId = `${HOST_ID}-third`;
+    const oldFirst = hostTokenIssuedAt("first-before", 500);
+    const newFirst = hostTokenIssuedAt("first-minted", 1_000);
+    const oldSecond = hostTokenIssuedAt("second-before", 600);
+    const newSecond = hostTokenIssuedAt("second-from-another-process", 2_000);
+    const unchangedThird = hostTokenIssuedAt("third-unchanged", 700);
+    let writeForeignToken: () => Promise<void> | null = () => null;
+    const rig = sourceOverSharedFile({ onWrite: () => writeForeignToken() });
+    const competingSource = createHostTokenSource({
+      persistence: rig.persistence,
+      mint: () => Promise.resolve({ kind: "unavailable", detail: "unused" }),
+      signIn: () => SIGN_IN_BEFORE,
+      now: () => 1_000,
+    });
+    const era = rig.source.era(USER_ID);
+    await rig.source.adopt(USER_ID, HOST_ID, oldFirst, era, () => true);
+    await rig.source.adopt(USER_ID, secondHostId, oldSecond, era, () => true);
+    await rig.source.adopt(
+      USER_ID,
+      thirdHostId,
+      unchangedThird,
+      era,
+      () => true,
+    );
+    const changes: HostTokenChange[] = [];
+    rig.source.subscribe((change) => changes.push(change));
+
+    const renewal = rig.source.renew(USER_ID, [HOST_ID]);
+    await rig.mintStarted;
+    writeForeignToken = () => {
+      writeForeignToken = () => null;
+      return competingSource
+        .adopt(
+          USER_ID,
+          secondHostId,
+          newSecond,
+          competingSource.era(USER_ID),
+          () => true,
+        )
+        .then(() => undefined);
+    };
+    rig.mints[0].answer({ kind: "ok", token: newFirst });
+    await renewal;
+
+    expect(changes).toEqual([
+      { userId: USER_ID, hostId: HOST_ID, replaced: oldFirst.token },
+      {
+        userId: USER_ID,
+        hostId: secondHostId,
+        replaced: oldSecond.token,
+      },
+    ]);
   });
 
   it("replaces the held token with a fresh mint's token issued a second earlier, once the ask was sent to replace it", async () => {
