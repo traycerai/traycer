@@ -1,9 +1,18 @@
+import { chatDraftAddressFromKey } from "@traycer-clients/shared/chat-draft-address";
+import { persistedComposerDraftId } from "@traycer-clients/shared/legacy-composer-draft-id";
 import {
   accountSendKeys,
   normalizeLegacySendHeaders,
   undeliveredSendAccountHashes,
 } from "./undelivered-send-retirement";
 import { hasLegacySendPayload } from "@traycer-clients/shared/undelivered-sends-operations";
+import {
+  draftVersionAfter,
+  mirroredDraftFingerprint,
+  parseMirroredDraftRow,
+  rekeyMirroredDraft,
+  type MirroredDraftRetirement,
+} from "@traycer-clients/shared/landing-send-operations";
 import { randomUUID } from "node:crypto";
 import {
   credentialAccountHash as accountHash,
@@ -115,6 +124,10 @@ export type DesktopStateAdmit = (id: DesktopStateRecordId) => void;
 export interface LandingStagingRetirements {
   retiredState(draftId: string): "retired" | "live" | "unknown";
   retirementReady(): boolean;
+  preserveMirroredDraftOwnersForClear?(
+    ownerSourcesReadable: boolean,
+  ): "saved" | "stage" | "owner-unread";
+  mirroredRetirement?(draftId: string): MirroredDraftRetirement | undefined;
   onRetirementChange(listener: () => void): () => void;
 }
 
@@ -411,6 +424,8 @@ interface Cutoffs {
   readonly accountRetirements: ReadonlyMap<string, string>;
   /** Names captured by clear so even set-aside and unopened files are swept. */
   readonly clearFiles: readonly string[];
+  /** Only IDs and host routes a Clear could not join to the send ledger. */
+  readonly clearedMirroredDraftOwners: ReadonlyMap<string, string>;
   /**
    * The clear cutoff when a build whose draft image store follows the ledger
    * first read it: a clear past it was one that store owes a deletion for,
@@ -544,6 +559,7 @@ const EMPTY_CUTOFFS: Cutoffs = {
   accountChoiceCutoffs: new Map(),
   accountRetirements: new Map(),
   clearFiles: [],
+  clearedMirroredDraftOwners: new Map(),
   draftImagesFrom: 0,
   legacyMarks: new Map(),
   receiptsJudgedThrough: 0,
@@ -618,6 +634,7 @@ type ReadResult =
 export class DesktopStateService {
   private readonly options: DesktopStateServiceOptions;
   private readonly routesByKey = new Map<string, DesktopStateRoute>();
+  private readonly heldMirroredDraftRecords = new Set<RecordUnit>();
   private landingStagingRetirements: LandingStagingRetirements | null = null;
   private landingStagingPlacement: LandingStagingPlacement | null = null;
   private heldStagingScans: DesktopStateAccountLoad[] = [];
@@ -1325,8 +1342,27 @@ export class DesktopStateService {
       pending = true;
       start();
     };
-    const stopRetirement = retirements.onRetirementChange(reconcile);
-    reconcile();
+    const reconcileRetirements = (): void => {
+      reconcile();
+      this.runTurn(async () => {
+        for (const unit of this.records.values()) {
+          if (mirroredDraftField(unit) === null) continue;
+          const before = unit.current;
+          const wasHeld = this.heldMirroredDraftRecords.delete(unit);
+          if (retirements.retirementReady()) await this.writeRecord(unit);
+          const { value } = this.servedRecord(unit, unit.current);
+          const isHeld = value !== unit.current.value;
+          if (wasHeld || isHeld || before !== unit.current) {
+            // A visibility change does not dirty the file, but readers still
+            // need a revision newer than any snapshot that served the hold.
+            unit.current = { ...unit.current, revision: this.nextRevision() };
+            this.publishRecord(null, unit, null, true);
+          }
+        }
+      });
+    };
+    const stopRetirement = retirements.onRetirementChange(reconcileRetirements);
+    reconcileRetirements();
     return {
       reconcile,
       dispose: () => {
@@ -1417,10 +1453,15 @@ export class DesktopStateService {
   ): DesktopStateWriteResult {
     this.owe(unit, requestId, null);
     this.settleRefused(requestId, unit);
-    this.publishRecord(requestId, unit, {
-      outcome: "refused",
-      refusal: LIFETIME_REFUSAL,
-    });
+    this.publishRecord(
+      requestId,
+      unit,
+      {
+        outcome: "refused",
+        refusal: LIFETIME_REFUSAL,
+      },
+      false,
+    );
     return {
       requestId,
       record: this.servedRecord(unit, unit.current),
@@ -1453,7 +1494,10 @@ export class DesktopStateService {
       operation !== undefined && isAccountPreferenceOperation(operation)
         ? record
         : this.migrated(unit, record, edit.version);
-    const outcome = preferenceEditOutcome(live, edit);
+    const outcome = preferenceEditOutcome(
+      live,
+      this.admitMirroredDraftEdits(unit, live, edit),
+    );
     if (
       outcome.kind === "applied" &&
       asRouteRecord(unit.route, outcome.record) === null
@@ -1933,6 +1977,8 @@ export class DesktopStateService {
       clearedAccounts,
     );
     // A sign-out still held or queued during the commit is retried on top.
+    const clearedMirroredDraftOwners =
+      await this.keepMirroredDraftOwnersForClear(previous);
     const outcome = await this.commitClear(
       keys,
       {
@@ -1942,6 +1988,7 @@ export class DesktopStateService {
         accountChoiceCutoffs,
         accountRetirements,
         clearFiles: files,
+        clearedMirroredDraftOwners,
         draftImagesFrom: previous.draftImagesFrom,
         receiptsJudgedThrough: previous.receiptsJudgedThrough,
         accountsProven: proven,
@@ -1981,6 +2028,36 @@ export class DesktopStateService {
     if (this.unprovenClear === null) await this.judgeDeferredReceipts();
     if (this.ledgerOwed()) await this.flushLedger();
     return { revision };
+  }
+
+  private async keepMirroredDraftOwnersForClear(
+    previous: Cutoffs,
+  ): Promise<ReadonlyMap<string, string>> {
+    const unread = () =>
+      [...this.records.values()].filter(
+        (unit) =>
+          mirroredDraftField(unit) !== null &&
+          (unit.blocked || unit.rereadOwed),
+      );
+    const retirements = this.landingStagingRetirements;
+    let result = retirements?.preserveMirroredDraftOwnersForClear?.(
+      unread().length === 0,
+    );
+    if (result === "owner-unread") {
+      for (const unit of unread()) {
+        if (unit.rereadOwed) await this.rereadRecord(unit);
+      }
+      result = retirements?.preserveMirroredDraftOwnersForClear?.(
+        unread().length === 0,
+      );
+      if (result === "owner-unread")
+        throw new Error(
+          "The draft owner could not be read. Try clearing local state again.",
+        );
+    }
+    return result === "saved"
+      ? new Map()
+      : this.snapshotMirroredDraftOwners(previous);
   }
 
   private acceptClear(
@@ -4244,6 +4321,18 @@ export class DesktopStateService {
     }
     this.applyHeldEdits(unit);
     this.reconcileStagingRecord(unit);
+    const current = unit.current.value;
+    if (!unit.blocked && current !== null) {
+      const kept = this.withoutUnadmittedMirroredDrafts(
+        unit,
+        current,
+        "persist",
+      );
+      if (kept !== current) {
+        this.applyOrdinary(unit, kept);
+        this.emitRecord(null, unit);
+      }
+    }
     if (!unit.dirty && !unit.unlinkOwed) return;
     const write = unit.current;
     const seq = unit.editSeq;
@@ -4571,6 +4660,13 @@ export class DesktopStateService {
           ),
           accountRetirements: Object.fromEntries(cutoffs.accountRetirements),
           clearFiles: cutoffs.clearFiles,
+          ...(cutoffs.clearedMirroredDraftOwners.size === 0
+            ? {}
+            : {
+                clearedMirroredDraftOwners: Object.fromEntries(
+                  cutoffs.clearedMirroredDraftOwners,
+                ),
+              }),
           draftImagesFrom: cutoffs.draftImagesFrom,
           legacyMarks: Object.fromEntries(cutoffs.legacyMarks),
           receiptsJudgedThrough: cutoffs.receiptsJudgedThrough,
@@ -4775,7 +4871,7 @@ export class DesktopStateService {
         applied = { outcome: "refused", refusal: result.refusal };
         break;
     }
-    this.publishRecord(requestId, unit, applied);
+    this.publishRecord(requestId, unit, applied, false);
     return applied;
   }
 
@@ -4826,10 +4922,15 @@ export class DesktopStateService {
 
   private refuseHeld(unit: RecordUnit, requestId: string): void {
     this.settleRefused(requestId, unit);
-    this.publishRecord(requestId, unit, {
-      outcome: "refused",
-      refusal: LIFETIME_REFUSAL,
-    });
+    this.publishRecord(
+      requestId,
+      unit,
+      {
+        outcome: "refused",
+        refusal: LIFETIME_REFUSAL,
+      },
+      false,
+    );
   }
 
   /**
@@ -4962,7 +5063,10 @@ export class DesktopStateService {
     unit: RecordUnit,
     value: DesktopStateRecordValue,
   ): void {
-    unit.current = { value, revision: this.nextRevision() };
+    unit.current = {
+      value: this.withoutUnadmittedMirroredDrafts(unit, value, "persist"),
+      revision: this.nextRevision(),
+    };
     unit.editSeq += 1;
     unit.dirty = true;
     if (unit.batch !== null || unit.retry !== null) return;
@@ -5075,7 +5179,7 @@ export class DesktopStateService {
         // and every other window still serve.
         continue;
       }
-      records[unit.route.key] = unit.current;
+      records[unit.route.key] = this.servedRecord(unit, unit.current);
       if (this.ledger.retiredOnDisk.has(unit.retireKey)) {
         retiredKeys.push(unit.route.key);
       }
@@ -5095,7 +5199,17 @@ export class DesktopStateService {
     unit: RecordUnit,
     record: DesktopStateRecord,
   ): DesktopStateRecord {
-    if (unit.route.file !== WORKTREE_INTENT_STAGING_FILE) return record;
+    if (unit.route.file !== WORKTREE_INTENT_STAGING_FILE) {
+      if (record.value === null) return record;
+      const visible = this.withoutUnadmittedMirroredDrafts(
+        unit,
+        record.value,
+        "serve",
+      );
+      if (visible === record.value) return record;
+      this.heldMirroredDraftRecords.add(unit);
+      return { ...record, value: visible };
+    }
     if (this.stagingHeld(unit)) return DEFAULT_RECORD;
     const { value } = record;
     if (value === null) return record;
@@ -5106,6 +5220,195 @@ export class DesktopStateService {
     return visible === value
       ? record
       : { value: visible, revision: record.revision };
+  }
+
+  /** The admitted version of this payload at the point a send is recorded. */
+  mirroredDraftRevision(
+    draftId: string,
+    fingerprint: string,
+  ): { readonly revision: number | null; readonly clearGeneration: number } {
+    for (const row of this.admittedMirroredRows(draftId)) {
+      if (mirroredDraftFingerprint(row) === fingerprint)
+        return {
+          revision: row.admittedRevision,
+          clearGeneration: row.admittedClearGeneration,
+        };
+    }
+    return {
+      revision: null,
+      clearGeneration: this.ledger.cutoffs.clearGeneration,
+    };
+  }
+
+  mirroredDraftOwner(draftId: string): string | null {
+    for (const row of this.admittedMirroredRows(draftId)) {
+      if (typeof row.ownerHostId === "string" && row.ownerHostId.length > 0)
+        return row.ownerHostId;
+    }
+    return null;
+  }
+
+  clearedMirroredDraftOwner(draftId: string): string | null {
+    return this.ledger.cutoffs.clearedMirroredDraftOwners.get(draftId) ?? null;
+  }
+
+  private snapshotMirroredDraftOwners(
+    previous: Cutoffs,
+  ): ReadonlyMap<string, string> {
+    const owners = new Map(previous.clearedMirroredDraftOwners);
+    for (const row of this.admittedMirroredRows(null)) {
+      if (typeof row.ownerHostId === "string" && row.ownerHostId.length > 0)
+        owners.set(row.draftId, row.ownerHostId);
+    }
+    return owners;
+  }
+
+  private *admittedMirroredRows(draftId: string | null) {
+    for (const unit of this.records.values()) {
+      const field = mirroredDraftField(unit);
+      if (field === null) continue;
+      const mapped = asRecordValue(unit.current.value?.state ?? null);
+      const rows = asRecordValue(mapped?.[field] ?? null);
+      if (rows === null) continue;
+      for (const [key, raw] of Object.entries(rows)) {
+        const row = serializedDraftRow(raw, mirroredComposerChatId(unit, key));
+        if (row !== null && (draftId === null || row.draftId === draftId))
+          yield row;
+      }
+    }
+  }
+
+  private admitMirroredDraftEdits(
+    unit: RecordUnit,
+    record: DesktopStateRecordValue | null,
+    edit: PreferenceEdit,
+  ): PreferenceEdit {
+    const collection = mirroredDraftField(unit);
+    if (collection === null || this.landingStagingRetirements === null)
+      return edit;
+    const state = asRecordValue(record?.state ?? null);
+    const rows = asRecordValue(state?.[collection] ?? null);
+    return {
+      ...edit,
+      fields: edit.fields.flatMap((field) => {
+        const [map, key] = field.path;
+        if (
+          field.kind === "delete" ||
+          map !== collection ||
+          field.path.length !== 2 ||
+          key === undefined
+        )
+          return [field];
+        const chatId = mirroredComposerChatId(unit, key);
+        const row = serializedDraftRow(field.value, chatId);
+        if (row === null) return [field];
+        const prior = serializedDraftRow(rows?.[key], chatId);
+        const fingerprint = mirroredDraftFingerprint(row);
+        const samePayload =
+          prior !== null && mirroredDraftFingerprint(prior) === fingerprint;
+        const base = field.draftBase;
+        const retirement = this.landingStagingRetirements?.mirroredRetirement?.(
+          row.draftId,
+        );
+        // A caret-only edit must leave the admitted payload alone. Explicit
+        // older host/import writers carry no renderer authorship proof.
+        if (
+          base?.fingerprint === fingerprint &&
+          (!samePayload ||
+            (base.revision > 0 &&
+              prior !== null &&
+              base.revision < prior.admittedRevision))
+        )
+          return [];
+        if (
+          retirement !== undefined &&
+          (base === undefined || base.fingerprint === fingerprint)
+        )
+          return [];
+        // A genuine edit that arrived before this window heard retirement
+        // still belongs to the same successor main would project on a read.
+        if (
+          retirement !== undefined &&
+          prior !== null &&
+          prior.draftId !== row.draftId &&
+          prior.draftId !== retirement.successorId
+        )
+          return [];
+        const admitted =
+          retirement === undefined ? row : rekeyMirroredDraft(row, retirement);
+        const before = prior?.admittedRevision ?? 0;
+        const admittedRevision = samePayload
+          ? before
+          : Math.max(before, retirement?.sentRevision ?? 0) + 1;
+        return [
+          {
+            ...field,
+            value: JSON.stringify({
+              ...admitted,
+              admittedRevision,
+              admittedClearGeneration: this.ledger.cutoffs.clearGeneration,
+            }),
+          },
+        ];
+      }),
+    };
+  }
+
+  private withoutUnadmittedMirroredDrafts(
+    unit: RecordUnit,
+    value: DesktopStateRecordValue,
+    purpose: "persist" | "serve",
+  ): DesktopStateRecordValue {
+    const field = mirroredDraftField(unit);
+    const retirements = this.landingStagingRetirements;
+    if (field === null || retirements === null) return value;
+    const state = asRecordValue(value.state ?? null);
+    if (state === null) return value;
+    const rows = asRecordValue(state[field] ?? null);
+    if (rows === null) return value;
+    const previous = asRecordValue(
+      asRecordValue(unit.current.value?.state ?? null)?.[field] ?? null,
+    );
+    let changed = false;
+    const entries = Object.entries(rows).flatMap(([key, raw]) => {
+      const chatId = mirroredComposerChatId(unit, key);
+      const row = serializedDraftRow(raw, chatId);
+      if (row === null) return [[key, raw] as const];
+      const admission = retirements.retiredState(row.draftId);
+      if (
+        admission === "live" ||
+        (admission === "unknown" && purpose === "persist")
+      )
+        return [[key, raw] as const];
+      changed = true;
+      if (admission === "unknown") return [];
+      const admitted = previous?.[key];
+      const prior = serializedDraftRow(admitted, chatId);
+      // Protect main's current version from a stale whole-record write.
+      const usePrior =
+        prior !== null &&
+        (prior.draftId === row.draftId
+          ? prior.admittedRevision >= row.admittedRevision
+          : purpose === "persist");
+      const authored = usePrior ? prior : row;
+      const live = projectMirroredDraftRetirements(
+        authored,
+        retirements,
+        purpose,
+      );
+      if (live === null) return [];
+      return [
+        [
+          key,
+          live === prior && admitted !== undefined
+            ? admitted
+            : JSON.stringify(live),
+        ] as const,
+      ];
+    });
+    return changed
+      ? { ...value, state: { ...state, [field]: Object.fromEntries(entries) } }
+      : value;
   }
 
   private accountSnapshot(
@@ -5156,6 +5459,8 @@ export class DesktopStateService {
     if (
       this.ledger.blocked ||
       this.openedWhileLedgerBlocked ||
+      (this.landingStagingRetirements !== null &&
+        mirroredDraftField(unit) !== null) ||
       this.hasPendingDelete(unit)
     )
       return false;
@@ -5221,7 +5526,7 @@ export class DesktopStateService {
   }
 
   private emitRecord(requestId: string | null, unit: RecordUnit): void {
-    this.publishRecord(requestId, unit, null);
+    this.publishRecord(requestId, unit, null, false);
   }
 
   /** The record notice, carrying what became of `requestId`'s edit when `applied` says. */
@@ -5229,6 +5534,7 @@ export class DesktopStateService {
     requestId: string | null,
     unit: RecordUnit,
     applied: DesktopStateEditOutcome | null,
+    draftProjection: boolean,
   ): void {
     if (unit.route.scope === "account" && unit.accountId === null) return;
     this.emit({
@@ -5238,7 +5544,10 @@ export class DesktopStateService {
         key: unit.route.key,
         accountId: unit.route.scope === "account" ? unit.accountId : null,
       },
-      record: this.servedRecord(unit, unit.current),
+      record: {
+        ...this.servedRecord(unit, unit.current),
+        ...(draftProjection ? { draftProjection: true } : {}),
+      },
       ...(applied === null ? {} : { applied }),
     });
   }
@@ -5401,6 +5710,89 @@ function retryDelay(attempt: number): number {
   return (
     RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)] ?? 1_000
   );
+}
+
+function mirroredDraftField(unit: RecordUnit): string | null {
+  switch (unit.route.file) {
+    case "new-conversation-drafts":
+      return "draftPatchesByEpicId";
+    case "composer-drafts-by-task":
+    case "interview-drafts-by-task":
+      return "drafts";
+    default:
+      return null;
+  }
+}
+
+function mirroredComposerChatId(
+  unit: RecordUnit,
+  key: string,
+): string | undefined {
+  return unit.route.file === "composer-drafts-by-task"
+    ? chatDraftAddressFromKey(key)?.chatId
+    : undefined;
+}
+
+type SerializedMirroredDraftRow = Readonly<Record<string, unknown>> & {
+  readonly draftId: string;
+  readonly generation: number;
+  readonly admittedRevision: number;
+  readonly admittedClearGeneration: number;
+};
+
+function serializedDraftRow(
+  raw: JsonValue | undefined,
+  composerChatId: string | undefined,
+): SerializedMirroredDraftRow | null {
+  const row = parseMirroredDraftRow(raw);
+  if (row === null) return null;
+  const draftId =
+    composerChatId === undefined
+      ? row.draftId
+      : persistedComposerDraftId(row, composerChatId);
+  return typeof draftId === "string"
+    ? {
+        ...row,
+        draftId,
+        admittedClearGeneration:
+          typeof row.admittedClearGeneration === "number"
+            ? row.admittedClearGeneration
+            : 0,
+        generation: typeof row.generation === "number" ? row.generation : 0,
+        admittedRevision:
+          typeof row.admittedRevision === "number" ? row.admittedRevision : 0,
+      }
+    : null;
+}
+
+/** Resolve every retirement before a record can serve or persist a successor. */
+function projectMirroredDraftRetirements(
+  row: SerializedMirroredDraftRow,
+  retirements: LandingStagingRetirements,
+  purpose: "persist" | "serve",
+): SerializedMirroredDraftRow | null {
+  let current = row;
+  const fingerprint = mirroredDraftFingerprint(row);
+  const version = {
+    revision: row.admittedRevision,
+    clearGeneration: row.admittedClearGeneration,
+  };
+  const visited = new Set([row.draftId]);
+  while (true) {
+    const admission = retirements.retiredState(current.draftId);
+    if (admission === "live") return current;
+    if (admission === "unknown") return purpose === "persist" ? current : null;
+    const retirement = retirements.mirroredRetirement?.(current.draftId);
+    if (
+      retirement === undefined ||
+      !draftVersionAfter(version, retirement) ||
+      fingerprint === retirement.fingerprint ||
+      visited.has(retirement.successorId)
+    )
+      return null;
+    current = rekeyMirroredDraft(current, retirement);
+    visited.add(current.draftId);
+  }
 }
 
 function newRecordUnit(
@@ -5803,6 +6195,16 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     }
     accountsProven = { through, accounts };
   }
+  const clearedMirroredDraftOwners = new Map<string, string>();
+  if (fields.clearedMirroredDraftOwners !== undefined) {
+    const owners = asRecordValue(fields.clearedMirroredDraftOwners);
+    if (owners === null) return null;
+    for (const [id, hostId] of Object.entries(owners)) {
+      if (id.length === 0 || typeof hostId !== "string" || hostId.length === 0)
+        return null;
+      clearedMirroredDraftOwners.set(id, hostId);
+    }
+  }
   return {
     clearGeneration: generation,
     clearCutoff: clear,
@@ -5810,6 +6212,7 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     accountChoiceCutoffs,
     accountRetirements,
     clearFiles,
+    clearedMirroredDraftOwners,
     draftImagesFrom,
     legacyMarks,
     receiptsJudgedThrough: judgedThrough,

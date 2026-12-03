@@ -1,7 +1,12 @@
 import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
-import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
+import {
+  desktopDraftDeliverySchema,
+  landingDraftContentFingerprint,
+} from "@traycer-clients/shared/landing-send-operations";
 import type {
+  ChatDraftSendScope,
+  DesktopDraftDelivery,
   LandingDraftDeleteTarget,
   LandingDraftRetirementSnapshot,
   LandingSendSettlement,
@@ -10,6 +15,7 @@ import type {
   LandingSendsRequest,
   LandingSendsResponse,
   LandingSendsView,
+  QueueEditDraftProof,
 } from "@traycer-clients/shared/landing-send-operations";
 
 import {
@@ -281,6 +287,191 @@ export function importDesktopLandingDraftRetirement(
     );
   if (hostDeleted || ownsDelete) forgetStoredLandingDraftRetirement(draftId);
   return true;
+}
+
+export type { DesktopDraftDelivery } from "@traycer-clients/shared/landing-send-operations";
+
+export function desktopMirroredDraftRevision(
+  draftId: string,
+  fingerprint: string,
+): {
+  readonly revision: number | null;
+  readonly clearGeneration: number;
+} | null {
+  const result = callLandingRetirement({
+    kind: "mirrored-draft-revision",
+    draftId,
+    fingerprint,
+  });
+  return result.kind === "mirrored-draft-revision" ? result : null;
+}
+
+export function saveDesktopSuccessorDraftOwner(
+  draftId: string,
+  hostId: string,
+  accountId: string,
+  clearRevision: number,
+): boolean {
+  if (bridge === null) return true;
+  return (
+    callLandingRetirement({
+      kind: "save-successor-draft-owner",
+      draftId,
+      hostId,
+      accountId,
+      clearRevision,
+    }).kind === "successor-draft-owner-saved"
+  );
+}
+
+export function trackDesktopChatDraftSend(
+  scope: ChatDraftSendScope | null,
+  messageId: string,
+  drafts: readonly DesktopDraftDelivery[] | undefined,
+): boolean {
+  return trackChatDraft(scope, messageId, drafts, {});
+}
+
+export function trackDesktopQueueEditDraft(
+  scope: ChatDraftSendScope | null,
+  actionId: string,
+  drafts: readonly DesktopDraftDelivery[] | undefined,
+  queueEditProof: QueueEditDraftProof | undefined,
+): boolean {
+  return trackChatDraft(scope, actionId, drafts, {
+    queueEdit: true,
+    queueEditProof,
+  });
+}
+
+function trackChatDraft(
+  scope: ChatDraftSendScope | null,
+  messageId: string,
+  drafts: readonly DesktopDraftDelivery[] | undefined,
+  evidence: {
+    readonly queueEdit?: true;
+    readonly queueEditProof?: QueueEditDraftProof | undefined;
+  },
+): boolean {
+  if (bridge === null || drafts === undefined || drafts.length === 0)
+    return true;
+  if (scope === null) return false;
+  const answer = callLandingRetirement({
+    kind: "track-chat-draft-send",
+    send: { ...scope, messageId, ...evidence, drafts: [...drafts] },
+  });
+  return answer.kind === "chat-draft-send-tracked";
+}
+
+export function settleDesktopChatDraftSend(
+  scope: ChatDraftSendScope | null,
+  messageId: string,
+  delivered: boolean,
+): void {
+  if (bridge === null || scope === null) return;
+  if (delivered) {
+    observeDesktopChatDraftSends(scope, [messageId]);
+    return;
+  }
+  heard(
+    callLandingRetirement({ kind: "refuse-chat-draft-send", scope, messageId }),
+  );
+}
+
+export function settleDesktopQueueEditDraft(
+  scope: ChatDraftSendScope | null,
+  actionId: string,
+  accepted: boolean,
+): void {
+  if (bridge === null || scope === null) return;
+  heard(
+    callLandingRetirement(
+      accepted
+        ? {
+            kind: "confirm-chat-draft-sends",
+            scope,
+            messageIds: [actionId],
+            queueEdit: true,
+          }
+        : {
+            kind: "refuse-chat-draft-send",
+            scope,
+            messageId: actionId,
+            queueEdit: true,
+          },
+    ),
+  );
+}
+
+/** A null answer holds proof until main can read its pending edits. */
+export function desktopQueueEditProofTargets(
+  scope: ChatDraftSendScope,
+): ReadonlySet<string> | null {
+  const answer = callLandingRetirement({
+    kind: "queue-edit-proof-targets",
+    scope,
+  });
+  return answer.kind === "queue-edit-proof-targets"
+    ? new Set(answer.messageIds)
+    : null;
+}
+
+export function observeDesktopQueueEditDrafts(
+  scope: ChatDraftSendScope,
+  proofs: QueueEditDraftProof[],
+): void {
+  if (proofs.length === 0) return;
+  heard(
+    callLandingRetirement({ kind: "observe-queue-edit-drafts", scope, proofs }),
+  );
+}
+
+export function observeDesktopChatDraftSends(
+  scope: ChatDraftSendScope | null,
+  messageIds: string[],
+): void {
+  if (bridge === null || scope === null || messageIds.length === 0) return;
+  heard(
+    callLandingRetirement({
+      kind: "confirm-chat-draft-sends",
+      scope,
+      messageIds,
+    }),
+  );
+}
+
+/** Main retains and retries a confirmed delivery even while its ledger is held. */
+export function recordDesktopDraftDelivery({
+  draftId,
+  target,
+  fingerprint,
+  sentRevision,
+  sentClearGeneration,
+}: DesktopDraftDelivery): boolean {
+  if (bridge === null) return false;
+  const answer = callLandingRetirement({
+    kind: "retire-draft",
+    draftId,
+    clearRevision: appliedDraftClear,
+    deleteTarget: target,
+    hostDeleted: false,
+    hostDelivered: true,
+    fingerprint,
+    sentRevision,
+    sentClearGeneration,
+  });
+  heard(answer);
+  return answer.kind === "draft-retired";
+}
+
+export function recordDesktopDraftDeliveries(
+  deliveries: readonly DesktopDraftDelivery[] | undefined,
+): void {
+  if (deliveries === undefined || !Array.isArray(deliveries)) return;
+  for (const delivery of deliveries) {
+    const parsed = desktopDraftDeliverySchema.safeParse(delivery);
+    if (parsed.success) recordDesktopDraftDelivery(parsed.data);
+  }
 }
 
 function heard(response: LandingSendsResponse): void {

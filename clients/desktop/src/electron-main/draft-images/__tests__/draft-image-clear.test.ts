@@ -424,16 +424,27 @@ describe("draft images across a Clear", () => {
     const stuck = image("left behind by the quit");
     const first = await launch();
     await first.images.put(stuck.hash, stuck.bytes, revisionOf(first.service));
+    const releaseUnlink = Promise.withResolvers<void>();
+    storeFs.holdUnlink = (path) =>
+      basename(path) === stuck.hash ? releaseUnlink.promise : null;
     storeFs.failUnlink = (path) => basename(path) === stuck.hash;
     await first.service.clear({ requestId: "clear-1" });
-    await expect(first.images.clearCompleted()).rejects.toThrow();
+    const deletion = expect(
+      first.images.clearCompleted(),
+    ).rejects.toMatchObject({
+      code: "EBUSY",
+    });
+    releaseUnlink.resolve();
+    await deletion;
     first.images.dispose();
     storeFs.failUnlink = null;
+    storeFs.holdUnlink = null;
 
     const second = await launch();
 
     expect((await second.images.get(stuck.hash)).bytes).toBeNull();
     expect(await folder()).toEqual(["cleared.json"]);
+    second.images.dispose();
   });
 
   it("keeps the legacy import open across a sign-out's scoped delete, and retires it at a Clear", async () => {

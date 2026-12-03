@@ -12,6 +12,8 @@ import type { ModelOption } from "@/components/home/data/landing-options";
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import type { FileAttachmentUploadClient } from "@/lib/composer/file-attachment-upload";
+import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
+import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
 
 export const testState = {
   /** The host the modal's placement resolves to. */
@@ -29,6 +31,9 @@ export const testState = {
   editorRef: null as RefObject<ComposerPromptEditorHandle | null> | null,
   /** The body's Send. */
   bodySubmit: null as (() => void) | null,
+  createChat: vi
+    .fn<(input: CreateChatMutationInput) => Promise<CreateChatResponseV12>>()
+    .mockResolvedValue({ chatId: "chat-created", initialTurnStarted: false }),
 };
 
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
@@ -128,7 +133,7 @@ vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   useEpicCreateChatForHostClient: () => ({
     isPending: false,
-    mutateAsync: () => Promise.resolve({ initialTurnStarted: false }),
+    mutateAsync: testState.createChat,
   }),
 }));
 vi.mock("@/hooks/agent/use-create-tui-agent", () => ({

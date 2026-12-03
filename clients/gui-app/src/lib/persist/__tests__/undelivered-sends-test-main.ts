@@ -127,28 +127,25 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
       logger: quietLogger,
     });
     await service.load();
-    return UndeliveredSendsTestMain.attach(
-      { directory: folder, service, clock },
+    return UndeliveredSendsTestMain.attach({
+      service,
+      folder,
+      clock,
       fs,
       staleTombstonesKept,
-    );
+    });
   }
 
-  static async attach(
-    {
-      directory,
-      service,
-      clock,
-    }: {
-      readonly directory: string;
-      readonly service: DesktopStateService;
-      readonly clock: ManualSendsClock;
-    },
-    fs: UndeliveredSendsFs,
-    staleTombstonesKept: number,
-  ): Promise<UndeliveredSendsTestMain> {
+  static async attach(input: {
+    readonly service: DesktopStateService;
+    readonly folder: string;
+    readonly clock: ManualSendsClock;
+    readonly fs: UndeliveredSendsFs;
+    readonly staleTombstonesKept: number;
+  }): Promise<UndeliveredSendsTestMain> {
+    const { service, folder, clock, fs, staleTombstonesKept } = input;
     const store = new UndeliveredSendsStore({
-      directory,
+      directory: folder,
       fs,
       clock,
       logger: quietLogger,
@@ -159,7 +156,7 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
     // As desktop startup registers it.
     service.registerLegacyFamily("sends", sendsLegacyApplier(store));
     await service.recoverLegacy();
-    return new UndeliveredSendsTestMain(directory, service, store, clock);
+    return new UndeliveredSendsTestMain(folder, service, store, clock);
   }
 
   static startDefault(): Promise<UndeliveredSendsTestMain> {

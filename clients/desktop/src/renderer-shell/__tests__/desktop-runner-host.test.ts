@@ -573,6 +573,7 @@ function buildFakeBridge(
     },
     desktopState: {
       noticeFrom: 0,
+      currentClearRevision: () => 0,
       open: async () => {
         throw new Error("not used by the runner host");
       },

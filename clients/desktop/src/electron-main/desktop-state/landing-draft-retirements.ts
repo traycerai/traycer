@@ -1,3 +1,4 @@
+import type { MirroredDraftRetirement } from "@traycer-clients/shared/landing-send-operations";
 import { isRecord } from "../browser-view/guards";
 
 export type LandingDraftRetiredState = "retired" | "live" | "unknown";
@@ -5,6 +6,7 @@ export type LandingDraftRetiredState = "retired" | "live" | "unknown";
 interface LandingDraftRetirement {
   readonly sequence: number;
   readonly hostDeleteConfirmedAt: number | null;
+  readonly mirrored?: MirroredDraftRetirement;
 }
 
 export interface LandingDraftRetirements {
@@ -26,11 +28,16 @@ export const EMPTY_LANDING_DRAFT_RETIREMENTS: LandingDraftRetirements = {
 export function retireLandingDraftId(
   ledger: LandingDraftRetirements,
   draftId: string,
+  mirrored: MirroredDraftRetirement | undefined,
 ): LandingDraftRetirements {
   if (ledger.entries.has(draftId)) return ledger;
   const sequence = ledger.sequence + 1;
   const entries = new Map(ledger.entries);
-  entries.set(draftId, { sequence, hostDeleteConfirmedAt: null });
+  entries.set(draftId, {
+    sequence,
+    hostDeleteConfirmedAt: null,
+    ...(mirrored === undefined ? {} : { mirrored }),
+  });
   return { ...ledger, sequence, entries };
 }
 
@@ -140,7 +147,26 @@ function readEntry(value: unknown, now: number): LandingDraftRetirement | null {
     confirmedAt === null ||
     (typeof confirmedAt === "number" && Number.isFinite(confirmedAt))
   )
-    return { sequence: value.sequence, hostDeleteConfirmedAt: confirmedAt };
+    return {
+      sequence: value.sequence,
+      hostDeleteConfirmedAt: confirmedAt,
+      ...(isRecord(value.mirrored) &&
+      typeof value.mirrored.fingerprint === "string" &&
+      typeof value.mirrored.sentRevision === "number" &&
+      typeof value.mirrored.successorId === "string"
+        ? {
+            mirrored: {
+              fingerprint: value.mirrored.fingerprint,
+              sentRevision: value.mirrored.sentRevision,
+              sentClearGeneration:
+                typeof value.mirrored.sentClearGeneration === "number"
+                  ? value.mirrored.sentClearGeneration
+                  : 0,
+              successorId: value.mirrored.successorId,
+            },
+          }
+        : {}),
+    };
   if (
     confirmedAt === undefined &&
     typeof value.hostDeleteConfirmed === "boolean"

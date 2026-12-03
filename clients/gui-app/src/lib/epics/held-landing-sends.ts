@@ -19,6 +19,7 @@
  */
 import { toast } from "sonner";
 import { v5 as uuidv5 } from "uuid";
+import { desktopDraftDeliverySchema } from "@traycer-clients/shared/landing-send-operations";
 import type {
   HostRequester,
   VersionedHostRequester,
@@ -37,6 +38,7 @@ import {
   desktopLandingSends,
   hasSavedLandingRecovery,
   readLandingSendStamps,
+  recordDesktopDraftDelivery,
   selectLandingSendStamp,
   settleLandingSend,
   stampLandingSend,
@@ -338,7 +340,7 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
         const outcome = await deleteDeliveredLandingDraft(
           deleteTarget,
           draftId,
-          deps.deleteClientFor,
+          deps.deleteClientFor?.(deleteTarget.hostId) ?? null,
         );
         if (
           (outcome === "deleted" || outcome === "absent") &&
@@ -508,7 +510,12 @@ async function settleImportedHandoff(
               )) === "landed";
           }
           if (!current() || !importedPendingStillSaved(handoff)) return;
-          if (!landed && !(await restoreImportedHandoffDraft(handoff))) return;
+          if (
+            landed
+              ? !retireImportedHandoffDrafts(handoff)
+              : !(await restoreImportedHandoffDraft(handoff))
+          )
+            return;
           if (current())
             store.getState().finishImportedPending(handoff, landed);
         },
@@ -519,6 +526,26 @@ async function settleImportedHandoff(
     if (!current()) return;
     await waitFor(settlementRetryDelay(retries), signal);
   }
+}
+
+function retireImportedHandoffDrafts(handoff: InitialChatHandoff): boolean {
+  if (!Array.isArray(handoff.draftDeliveries)) return true;
+  for (const entry of handoff.draftDeliveries) {
+    const proof = desktopDraftDeliverySchema.safeParse(entry);
+    if (!proof.success) continue;
+    const delivery = proof.data;
+    // The old handoff format predates this identity and version evidence.
+    // A positive lookup alone cannot name a draft to retire.
+    if (
+      delivery.target.accountId !== handoff.userId ||
+      delivery.fingerprint === undefined ||
+      delivery.sentRevision === undefined ||
+      delivery.sentClearGeneration === undefined
+    )
+      continue;
+    if (!recordDesktopDraftDelivery(delivery)) return false;
+  }
+  return true;
 }
 
 async function restoreImportedHandoffDraft(

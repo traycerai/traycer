@@ -429,6 +429,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const onDocumentChangeRef = useRef(onDocumentChange);
   const onUserInputRef = useRef(onUserInput);
   const applyingContentRef = useRef(false);
+  const projectingContentRef = useRef(false);
   const onSelectionChangeRef = useRef(onSelectionChange);
   const onEditorReadyRef = useRef(onEditorReady);
   const interceptKeyDownRef = useRef(interceptKeyDown);
@@ -525,6 +526,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         });
       },
       onSelectionUpdate({ editor: updatedEditor }) {
+        if (projectingContentRef.current) return;
         // Never call `getJSON()` here - a selection-only event must not
         // serialize the document, which can carry multi-megabyte inline
         // images.
@@ -746,13 +748,15 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       selection: { readonly from: number; readonly to: number } | null,
     ) => {
       if (editor === null) return;
-      applyContent(content, selection, false);
-      // A fresh state over the same plugins: their states, the history's
-      // undo and redo stacks included, start from this document.
-      const { doc, selection: applied, plugins } = editor.state;
-      editor.view.updateState(
-        EditorState.create({ doc, selection: applied, plugins }),
-      );
+      withoutCaretWrites(projectingContentRef, () => {
+        applyContent(content, selection, false);
+        // A fresh state over the same plugins: their states, the history's
+        // undo and redo stacks included, start from this document.
+        const { doc, selection: applied, plugins } = editor.state;
+        editor.view.updateState(
+          EditorState.create({ doc, selection: applied, plugins }),
+        );
+      });
     },
     [applyContent, editor],
   );
@@ -963,6 +967,19 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
 }
 
 // Keep try/finally outside the component: React Compiler cannot lower it yet.
+function withoutCaretWrites(
+  ref: { current: boolean },
+  apply: () => void,
+): void {
+  const previous = ref.current;
+  ref.current = true;
+  try {
+    apply();
+  } finally {
+    ref.current = previous;
+  }
+}
+
 function setProgrammaticContent(input: {
   readonly editor: Editor;
   readonly content: JsonContent;

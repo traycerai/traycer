@@ -1,3 +1,4 @@
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { HOST_RESTARTING_FATAL_CODE } from "@traycer/protocol/framework/ws-protocol";
 import {
   localShutdownRefusalSource,
@@ -1872,6 +1873,7 @@ export class WsRpcClient<
         });
       }
 
+      throwIfAuthorityAborted(authority, requestId, method);
       const methodRegistry = this.registry[method] as MethodVersionRegistry;
       if (hostCanonical === undefined) {
         return await executeUnavailableMethodDegrade(
@@ -3551,7 +3553,10 @@ function throwIfAuthorityAborted(
   requestId: string,
   method: string,
 ): void {
-  if (!authority.abortSignal.aborted) {
+  if (
+    !authority.abortSignal.aborted &&
+    hostDispatchIsCurrent(authority.abortSignal)
+  ) {
     return;
   }
   throw new HostRequestAbortedError({

@@ -1,4 +1,5 @@
 import { create, type StoreApi } from "zustand";
+import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -66,6 +67,7 @@ export interface InitialChatHandoff {
   readonly updatedAt: number;
   /** Imported from a build that had no main-process landing send stamp. */
   readonly importedPending?: true;
+  readonly draftDeliveries?: readonly DesktopDraftDelivery[];
 }
 
 export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope {
@@ -85,6 +87,7 @@ export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope
   readonly messageId: string;
   readonly clientActionId: string;
   readonly createdAt: number;
+  readonly draftDeliveries?: readonly DesktopDraftDelivery[];
 }
 
 interface InitialChatHandoffStore {
@@ -273,13 +276,21 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
               failureReason: null,
               createdAt: input.createdAt,
               updatedAt: input.createdAt,
+              ...(input.draftDeliveries === undefined
+                ? {}
+                : { draftDeliveries: input.draftDeliveries }),
             },
           },
         }));
       },
       markChatCreated: (scope, chatId) =>
         updateHandoff(set, scope, (handoff) => {
-          if (handoff.status === "failed") return null;
+          if (
+            handoff.status === "failed" ||
+            handoff.status === "sending" ||
+            handoff.importedPending === true
+          )
+            return null;
           if (handoff.chatId !== null && handoff.chatId !== chatId) return null;
           return {
             ...handoff,
@@ -331,12 +342,16 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
           };
         }),
       markFailed: (scope, reason) =>
-        updateHandoff(set, scope, (handoff) => ({
-          ...handoff,
-          status: "failed",
-          failureReason: reason,
-          updatedAt: Date.now(),
-        })),
+        updateHandoff(set, scope, (handoff) =>
+          handoff.importedPending === true
+            ? null
+            : {
+                ...handoff,
+                status: "failed",
+                failureReason: reason,
+                updatedAt: Date.now(),
+              },
+        ),
       markFailedByAction: (scope, chatId, clientActionId, reason) =>
         updateHandoff(set, scope, (handoff) => {
           if (handoff.chatId !== chatId) return null;
@@ -364,7 +379,13 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
           const next = { ...state.handoffs };
           if (landed) {
             const { importedPending: _imported, ...confirmed } = current;
-            next[handoff.key] = confirmed;
+            // Observe the original message's confirmation through the chat
+            // lifecycle. A positive deadline lookup must never resend it.
+            next[handoff.key] = {
+              ...confirmed,
+              status: "sending",
+              updatedAt: Date.now(),
+            };
           } else delete next[handoff.key];
           return { handoffs: next };
         });

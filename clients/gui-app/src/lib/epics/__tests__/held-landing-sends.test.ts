@@ -20,6 +20,7 @@ import {
   UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
 } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { nextHandoffTransition } from "@/lib/chats/next-handoff-transition";
 import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import type { HeldLandingSendClient } from "@/lib/epics/held-landing-sends";
 
@@ -1046,21 +1047,51 @@ describe("a landing Send on the desktop", () => {
     "same window",
     "different window",
     "already landed",
+    "landed with saved drafts",
+    "landed with version evidence",
   ] as const)(
     "settles an imported pending handoff from its original timestamp (%s)",
     async (existing) => {
       const host = new FakeHost();
-      const main = await startMain(null);
-      const sends = await UndeliveredSendsTestMain.attach(
-        main,
-        nodeUndeliveredSendsFs,
-        UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
-      );
+      const original = await startMain(null);
+      const hasSavedDrafts =
+        existing === "landed with saved drafts" ||
+        existing === "landed with version evidence";
+      const identified = existing === "landed with version evidence";
+      const savedDrafts = [
+        [DRAFT, "still my words"],
+        ["equal-content", "still my words"],
+        ["unrelated", "separate work"],
+      ] as const;
+      let createdAt = Date.now() - 30_000;
+      if (hasSavedDrafts) {
+        const sender = await openWindow(original, {
+          id: "w1",
+          userId: ALICE,
+          host,
+        });
+        for (const [id, prompt] of savedDrafts)
+          await writeDraft(sender, id, prompt);
+        createdAt = Date.now();
+        await elapse(30_000);
+        for (const stop of stops.splice(0)) stop();
+        await landed(original.close());
+        mains.splice(mains.indexOf(original), 1);
+      }
+      const main = hasSavedDrafts
+        ? await startMain(original.directory)
+        : original;
+      const sends = await UndeliveredSendsTestMain.attach({
+        folder: main.directory,
+        service: main.service,
+        clock: main.clock,
+        fs: nodeUndeliveredSendsFs,
+        staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
+      });
       stops.push(() => sends.store.dispose());
       const epicId = "legacy-epic";
       const key = `${ALICE}\x1f${epicId}`;
       const sourceKey = "traycer-gui-app:initial-chat-handoffs";
-      const createdAt = Date.now() - 30_000;
       localStorage.setItem(
         sourceKey,
         JSON.stringify({
@@ -1083,6 +1114,19 @@ describe("a landing Send on the desktop", () => {
                 placement: null,
                 worktreeIntent: null,
                 failureReason: null,
+                ...(identified
+                  ? {
+                      draftDeliveries: [
+                        {
+                          draftId: "identified-mirrored-draft",
+                          target: { hostId: HOST, accountId: ALICE },
+                          fingerprint: "submitted-version",
+                          sentRevision: 2,
+                          sentClearGeneration: 0,
+                        },
+                      ],
+                    }
+                  : {}),
               },
             },
           },
@@ -1104,21 +1148,54 @@ describe("a landing Send on the desktop", () => {
       }
       if (existing === "same window")
         await writeDraft(renderer, DRAFT, "still my words");
-      if (existing === "already landed") host.epics.add(epicId);
+      const hostHasEpic = hasSavedDrafts || existing === "already landed";
+      if (hostHasEpic) host.epics.add(epicId);
       const recordKey = `${sourceKey}:records:${encodeURIComponent(key)}`;
       expect(sends.read(recordKey)).toContain("legacy-message");
       renderer.drive();
       await elapse(createdAt + DEADLINE_MS - Date.now() - 1);
       expect(host.asked).toEqual([]);
       await elapse(1);
-      if (existing === "already landed") {
+      if (hostHasEpic) {
         await vi.waitFor(() => {
           const saved = sends.read(recordKey);
           expect(saved).toContain("legacy-message");
           expect(saved).not.toContain("importedPending");
         });
+        const { useInitialChatHandoffStore } =
+          await import("@/stores/epics/initial-chat-handoff-store");
+        const handoff = useInitialChatHandoffStore.getState().handoffs[key];
+        expect(handoff.status).toBe("sending");
+        expect(
+          nextHandoffTransition(handoff, {
+            nodeId: "legacy-chat",
+            snapshotLoaded: true,
+            canAct: true,
+            acceptedActions: {},
+            messages: [],
+            failedSendRestoration: null,
+            deliveryMessageId: null,
+          }),
+        ).toEqual({ kind: "noop" });
         expect(host.asked).toEqual([epicId]);
-        expect(main.windows.landingProjection("w1").landingDrafts).toEqual([]);
+        const expected = hasSavedDrafts
+          ? savedDrafts.map(([id, prompt]) => [id, doc(prompt)])
+          : [];
+        expect(
+          main.windows
+            .landingProjection("w1")
+            .landingDrafts.map(({ id, content }) => [id, content]),
+        ).toEqual(expected);
+        expect(shownDrafts(renderer)).toEqual(expected.map(([id]) => id));
+        if (identified) {
+          expect(
+            main.store.mirroredRetirement("identified-mirrored-draft"),
+          ).toMatchObject({
+            fingerprint: "submitted-version",
+            sentRevision: 2,
+            sentClearGeneration: 0,
+          });
+        }
         return;
       }
       await vi.waitFor(() => expect(sends.read(recordKey)).toBe("null"));

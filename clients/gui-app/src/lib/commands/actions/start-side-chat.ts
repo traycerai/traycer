@@ -20,6 +20,12 @@ import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { isMobileApp } from "@/lib/mobile-app";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
+import {
+  recordDesktopDraftDeliveries,
+  trackDesktopChatDraftSend,
+  settleDesktopChatDraftSend,
+  type DesktopDraftDelivery,
+} from "@/lib/persist/landing-sends-port";
 import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
 import { paneTabRefs } from "@/stores/epics/canvas/actions";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -82,6 +88,7 @@ export interface StartSideChatArgs {
   /** The prompt with the command stripped; empty for a bare `/btw`. */
   readonly content: JsonContent;
   readonly settings: ChatRunSettings;
+  readonly draftDeliveries?: readonly DesktopDraftDelivery[];
   readonly accountContext: CreateChatInitialMessageV14["accountContext"];
   /** The source chat's visible workspace, so the fork works in the same place. */
   readonly worktreeIntent: WorktreeIntent | null;
@@ -111,20 +118,32 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
     userId: args.userId,
     epicId: args.epicId,
   };
+  const draftScope = {
+    hostId: args.hostId,
+    accountId: args.userId,
+    epicId: args.epicId,
+    chatId,
+  };
   if (
     hasMessage &&
-    !registerFirstMessageHandoff({
-      ...scope,
-      chatId,
-      content: args.content,
-      settings: args.settings,
-      worktreeIntent: args.worktreeIntent,
-      placement: args.placement,
-      messageId,
-      clientActionId,
-      createdAt: now,
-    })
+    (!trackDesktopChatDraftSend(draftScope, messageId, args.draftDeliveries) ||
+      !registerFirstMessageHandoff({
+        ...scope,
+        chatId,
+        content: args.content,
+        settings: args.settings,
+        worktreeIntent: args.worktreeIntent,
+        placement: args.placement,
+        messageId,
+        clientActionId,
+        createdAt: now,
+        ...(args.draftDeliveries === undefined
+          ? {}
+          : { draftDeliveries: args.draftDeliveries }),
+      }))
   ) {
+    if (args.draftDeliveries !== undefined)
+      settleDesktopChatDraftSend(draftScope, messageId, false);
     return null;
   }
   const initialMessage: CreateChatInitialMessageV14 | null = hasMessage
@@ -163,6 +182,21 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
       },
       {
         onSuccess: (result) => {
+          if ("refusal" in result && result.refusal !== undefined) {
+            if (args.draftDeliveries !== undefined)
+              settleDesktopChatDraftSend(draftScope, messageId, false);
+            if (hasMessage) {
+              useInitialChatHandoffStore
+                .getState()
+                .markFailedByAction(
+                  scope,
+                  chatId,
+                  clientActionId,
+                  "Couldn't start the side chat.",
+                );
+            }
+            return;
+          }
           Analytics.getInstance().track(AnalyticsEvent.ChatForked, {
             source: "direct_ui",
             include_history: forkSource !== null,
@@ -172,12 +206,15 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
             // the host already started the turn from `initialMessage`, so the
             // tile's driver must not send it again.
             if (result.initialTurnStarted === true) {
+              if (args.draftDeliveries !== undefined)
+                settleDesktopChatDraftSend(draftScope, messageId, true);
               useInitialChatHandoffStore
                 .getState()
                 .markInitialTurnStarted(scope, chatId);
             }
             return;
           }
+          recordDesktopDraftDeliveries(args.draftDeliveries);
           if (cancelled) return;
           projectionCancel = openCreatedChatWhenProjected(
             openIntentForPlacement(args, result.chatId),

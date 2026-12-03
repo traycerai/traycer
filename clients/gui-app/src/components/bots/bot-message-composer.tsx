@@ -310,6 +310,16 @@ const BOX_ONE_ROW = {
  * it; the draft is kept and comes back with the field. The composer
  * microphone's chord starts and ends that call.
  */
+function takeKeptBotDraftForSend(
+  keptDraft: BotKeptDraft | null,
+  unsent: BotUnsentMessage,
+): void {
+  if (keptDraft === null) return;
+  if (unsent.replyTo !== null) keptDraft.setReplyTo(null);
+  // The box can unmount before the editor's ordinary keep effect runs.
+  if (unsent.supersedes === null) keptDraft.keep("", null, NO_MOVES);
+}
+
 export function BotMessageComposer(props: {
   readonly botId: string;
   /** The bot's name, as Call says it. */
@@ -523,7 +533,7 @@ export function BotMessageComposer(props: {
     // The box empties as the send starts, which drops the draft kept outside
     // it and the message it replies to, and the edit it held ends: the row
     // the host writes reaches the list before the host answers.
-    if (unsent.replyTo !== null) keptDraft?.setReplyTo(null);
+    takeKeptBotDraftForSend(keptDraft, unsent);
     loadBox(EMPTY_BOT_BOX, NO_MOVES);
     setLastDelivery(null);
     if (unsent.supersedes !== null) onEditEnd();

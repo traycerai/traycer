@@ -5,6 +5,19 @@ import {
   withPreferenceBaseline,
 } from "./preference-storage";
 
+const projecting = new Set<string>();
+
+/** Change a window's local projection while the durable source remains in main. */
+export function projectRoutedStore(name: string, project: () => void): void {
+  const nested = projecting.has(name);
+  projecting.add(name);
+  try {
+    project();
+  } finally {
+    if (!nested) projecting.delete(name);
+  }
+}
+
 type Mutators = [StoreMutatorIdentifier, unknown][];
 
 /** Re-read a persisted store's record through zustand's own rehydrate. */
@@ -67,6 +80,7 @@ export function persistRouted<
       setItem: (name, value) => {
         const before = previous;
         previous = JSON.stringify(value.state);
+        if (projecting.has(name)) return;
         return withPreferenceBaseline(name, before, () =>
           storage.setItem(name, value),
         );

@@ -16,6 +16,7 @@ import {
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
+  restoreComposerDraftIdentity,
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -393,6 +394,7 @@ function applyInitialChatHandoffStep(
       // optimistic seed in place (and matches the host turn-overlap
       // idempotency gate) rather than rendering a second user message.
       const sent = input.state.sendSeededUserMessage({
+        draftDeliveries: input.handoff.draftDeliveries,
         messageId: input.handoff.messageId,
         clientActionId: input.handoff.clientActionId,
         content: input.sendContent,
@@ -455,6 +457,11 @@ function applyInitialChatHandoffStep(
         composerDraftIsEmpty(input.draftAddress)
       ) {
         input.replaceDraftContent(input.draftAddress, input.step.content, null);
+        restoreComposerDraftIdentity(
+          input.draftAddress,
+          input.builtFrom,
+          input.profileUserId,
+        );
         useComposerDraftStore
           .getState()
           .restoreBrowserAnnotations(

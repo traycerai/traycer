@@ -89,6 +89,11 @@ import {
   subscribeAppliedClear,
 } from "@/lib/persist/preference-storage";
 
+import {
+  draftMirrorWriteIsCurrent,
+  draftMirrorWriteSignal,
+} from "@/lib/drafts/draft-mirror-write-lifetime";
+
 export const IMAGE_MIME_PREFIX = "image/";
 /**
  * The only size a paste refuses outright, and it is a SOURCE bound: anything
@@ -762,6 +767,7 @@ async function resolveAndInsertFilePaths(input: {
   readonly fileUrlPaths: ReadonlyArray<string>;
   readonly filePaths: ComposerFilePathIngestArgs;
   readonly commit: PathInsertionCommit;
+  readonly writeSignal: AbortSignal;
   readonly attachUnresolved: ((files: ReadonlyArray<File>) => void) | null;
   /** Whether the composer's target is still this machine when paths answer. */
   readonly stillReaches: () => boolean;
@@ -774,6 +780,7 @@ async function resolveAndInsertFilePaths(input: {
     fileUrlPaths,
     filePaths.fileDrops,
   );
+  if (!draftMirrorWriteIsCurrent(input.writeSignal)) return;
   const uploadable =
     attachUnresolved === null
       ? []
@@ -1106,8 +1113,9 @@ export function useComposerPasteEvents<Attrs>(args: {
       files: ReadonlyArray<File>,
       insert: FileInsertion,
       route: ComposerFileAttachArgs,
+      writeSignal: AbortSignal,
     ) => {
-      if (files.length === 0) return;
+      if (files.length === 0 || !draftMirrorWriteIsCurrent(writeSignal)) return;
       const admitted: File[] = [];
       let hostRefusal: "no-host" | "host-outdated" | null = null;
       for (const file of files) {
@@ -1127,6 +1135,7 @@ export function useComposerPasteEvents<Attrs>(args: {
         // In pick order, so the chips land in the order the files were
         // chosen, and so only one file's bytes are read for hashing at once.
         for (const file of admitted) {
+          if (!draftMirrorWriteIsCurrent(writeSignal)) return;
           try {
             const placed = await attachFileAttachment({
               file,
@@ -1134,6 +1143,7 @@ export function useComposerPasteEvents<Attrs>(args: {
               put: route.put,
               insert,
               settle: route.settle,
+              writeSignal,
             });
             if (placed === "over-cap") overCap.push(file.name);
           } catch {
@@ -1149,7 +1159,8 @@ export function useComposerPasteEvents<Attrs>(args: {
             );
           }
         }
-        showTooManyFilesToast(overCap);
+        if (draftMirrorWriteIsCurrent(writeSignal))
+          showTooManyFilesToast(overCap);
       })().finally(() => {
         if (!activeRef.current) return;
         setPendingFileCount((count) => Math.max(0, count - 1));
@@ -1166,7 +1177,7 @@ export function useComposerPasteEvents<Attrs>(args: {
       // switch must not land in whatever draft holds the editor then.
       const insert = fileAttach.beginInsertion();
       if (insert === null) return;
-      attachFencedFiles(files, insert, fileAttach);
+      attachFencedFiles(files, insert, fileAttach, draftMirrorWriteSignal());
     },
     [attachFencedFiles, fileAttach],
   );
@@ -1193,15 +1204,18 @@ export function useComposerPasteEvents<Attrs>(args: {
       upload: {
         readonly route: ComposerFileAttachArgs | null;
         readonly fence: () => FileInsertion | null;
+        readonly writeSignal: AbortSignal;
       },
     ) => {
       if (files.length === 0 && fileUrlPaths.length === 0) return;
-      const { route } = upload;
+      const { route, writeSignal } = upload;
+      if (!draftMirrorWriteIsCurrent(writeSignal)) return;
       const sendable =
         route === null ? [] : files.filter((file) => !folders.has(file));
       if (route !== null && sendable.length > 0) {
         const insert = upload.fence();
-        if (insert !== null) attachFencedFiles(sendable, insert, route);
+        if (insert !== null)
+          attachFencedFiles(sendable, insert, route, writeSignal);
       }
       refuseUntypedEntries([
         ...files
@@ -1227,17 +1241,19 @@ export function useComposerPasteEvents<Attrs>(args: {
       // to whatever draft the editor holds once resolution answers.
       const route = fileAttach;
       const fileInsert = route?.beginInsertion() ?? null;
+      const writeSignal = draftMirrorWriteSignal();
       setPendingPathCount((count) => count + 1);
       void resolveAndInsertFilePaths({
         files,
         fileUrlPaths,
         filePaths,
         commit,
+        writeSignal,
         attachUnresolved:
           route === null || fileInsert === null
             ? null
             : (unresolved) => {
-                attachFencedFiles(unresolved, fileInsert, route);
+                attachFencedFiles(unresolved, fileInsert, route, writeSignal);
               },
         stillReaches: () => pathsReachRef.current,
         // The target moved to another machine while the paths resolved: the
@@ -1247,6 +1263,7 @@ export function useComposerPasteEvents<Attrs>(args: {
           attachWithoutPaths(files, fileUrlPaths, folders, {
             route: fileAttachRef.current,
             fence: () => fileInsert,
+            writeSignal,
           });
         },
       }).finally(() => {
@@ -1284,6 +1301,7 @@ export function useComposerPasteEvents<Attrs>(args: {
         attachWithoutPaths(nonImageFiles, fileUrlPaths, folders, {
           route: fileAttach,
           fence: () => fileAttach?.beginInsertion() ?? null,
+          writeSignal: draftMirrorWriteSignal(),
         });
       }
     },

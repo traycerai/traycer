@@ -1,3 +1,9 @@
+import {
+  draftMirrorRequestLifetime,
+  draftMirrorWriteSignal,
+} from "@/lib/drafts/draft-mirror-write-lifetime";
+import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import { openDesktopPreferences } from "../../../../preferences";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
@@ -1498,7 +1504,7 @@ function putBlobDispatchOptions(sha256: string): HostRequestDispatchOptions {
     idempotencyKey: sha256,
     responseTimeoutMs: DRAFT_BLOB_PUT_RESPONSE_TIMEOUT_MS,
     requiredHostMethodVersion: null,
-    signal: undefined,
+    ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
   };
 }
 
@@ -1710,4 +1716,34 @@ describe("whole ordinary draft blob reads", () => {
     releaseReply();
     expect(await pending).toBeNull();
   });
+});
+
+it("does not upload a queued draft image whose local read completes after Clear", async () => {
+  const main = await DesktopStateTestMain.create();
+  try {
+    await openDesktopPreferences(main.bridge);
+    const bytes = pngBytes();
+    const hash = await sha256HexOfBytes(bytes);
+    signedInAs("owner");
+    const started = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<Uint8Array>();
+    localReadMocks.getImageBytes.mockImplementationOnce(() => {
+      started.resolve();
+      return reply.promise;
+    });
+    const counted = countingClient(() => Promise.resolve({ ok: true }));
+    const upload = putDraftBlobs("host-clear", counted.client, [hash], "owner");
+    await started.promise;
+    await main.service.clear({ requestId: "sibling-clear" });
+    expect(await upload).toEqual([]);
+    expect(counted.calls()).toBe(0);
+    localReadMocks.getImageBytes.mockResolvedValueOnce(bytes);
+    expect(
+      await putDraftBlobs("host-clear", counted.client, [hash], "owner"),
+    ).toEqual([hash]);
+    reply.resolve(bytes);
+    expect(counted.calls()).toBe(1);
+  } finally {
+    await main.close();
+  }
 });

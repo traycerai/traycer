@@ -1,3 +1,4 @@
+import { mirroredDraftFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { create } from "zustand";
 import type { DraftDocument } from "@traycer/protocol/host";
 import {
@@ -32,6 +33,12 @@ import {
   type ChatDraftAddress,
 } from "@/lib/drafts/chat-draft-address";
 import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
+import type { LandingDraftDeleteTarget } from "@traycer-clients/shared/landing-send-operations";
+import {
+  desktopLandingDraftAdmission,
+  desktopLandingSends,
+  recordDesktopDraftDelivery,
+} from "@/lib/persist/landing-sends-port";
 
 export interface StoredInterviewDraftAnswer {
   // Stable identity of the question that owned the interaction-time indices.
@@ -83,6 +90,7 @@ interface InterviewDraftStore {
   readonly pruneChatDrafts: (
     address: ChatDraftAddress,
     keepBlockIds: ReadonlySet<string>,
+    target: LandingDraftDeleteTarget | null,
   ) => void;
 }
 
@@ -441,7 +449,7 @@ export const useInterviewDraftStore = create<InterviewDraftStore>()((set) => ({
       };
     });
   },
-  pruneChatDrafts: (address, keepBlockIds) => {
+  pruneChatDrafts: (address, keepBlockIds, target) => {
     const addressKey = chatDraftKey(address);
     // Prune every PERSISTED key for this chat, not just the in-memory
     // mirror: a cross-window write can exist in localStorage before its
@@ -449,9 +457,12 @@ export const useInterviewDraftStore = create<InterviewDraftStore>()((set) => ({
     // snapshot must still be able to remove it - otherwise the delayed event
     // later rehydrates a draft for an interview that already resolved. This
     // runs even when the chat has no in-memory entry yet.
-    persistedBlockIdsForChat(address)
+    const held =
+      ownValue(useInterviewDraftStore.getState().draftsByAddress, addressKey) ??
+      {};
+    [...new Set([...persistedBlockIdsForChat(address), ...Object.keys(held)])]
       .filter((blockId) => !keepBlockIds.has(blockId))
-      .forEach((blockId) => removeStoredDraft(address, blockId));
+      .forEach((blockId) => settleInterviewDraft(address, blockId, target));
     set((state) => {
       const chatDrafts = ownValue(state.draftsByAddress, addressKey);
       if (chatDrafts === undefined) return state;
@@ -524,6 +535,29 @@ export function interviewDraftIsDirty(draftId: string): boolean {
   return found.draft.generation > found.draft.syncedGeneration;
 }
 
+export function settleInterviewDraft(
+  address: ChatDraftAddress,
+  blockId: string,
+  target: LandingDraftDeleteTarget | null,
+): void {
+  if (target !== null && desktopLandingSends()) {
+    const key = interviewDraftKey(address.epicId, address.chatId, blockId);
+    const raw = storedDraftEntries().find(([entry]) => entry === key)?.[1];
+    const draft =
+      (raw === undefined ? null : parseStoredDraftJson(raw)?.draft) ??
+      readInterviewDraftSnapshot(address, blockId);
+    if (draft !== null) {
+      recordDesktopDraftDelivery({
+        draftId: draft.draftId,
+        target,
+        fingerprint: mirroredDraftFingerprint({ ...draft }),
+      });
+      return;
+    }
+  }
+  useInterviewDraftStore.getState().clearDraft(address, blockId);
+}
+
 function withStoredDraft(
   draftsByAddress: StoredInterviewDraftsByAddress,
   address: ChatDraftAddress,
@@ -576,6 +610,7 @@ export function interviewDraftRememberSynced(
 
 export function applyInterviewHostDocument(document: DraftDocument): void {
   if (document.kind !== "interview") return;
+  if (desktopLandingDraftAdmission(document.draftId) !== "allowed") return;
   const { epicId, chatId, blockId } = document.target;
   // A row is its interview in its chat in its task: a document that names no
   // task, or an empty one, has no row to land on. A row saved under an empty
