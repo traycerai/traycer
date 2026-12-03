@@ -21,6 +21,7 @@ import {
 import type { DraftSubmissionSettlement } from "@/stores/home/draft-runtime-registry";
 import {
   landingDraftIntroShown,
+  sameLandingDraftIntro,
   type LandingDraftIntro,
 } from "@/stores/home/landing-draft-intro";
 import {
@@ -381,7 +382,7 @@ export function landIntroDraft(input: {
   if (
     input.settlement.kind === "current" &&
     held !== null &&
-    sameIntro(held, intro)
+    sameLandingDraftIntro(held, intro)
   ) {
     useLandingDraftStore.getState().setDraftIntro(input.draftId, null);
   }
@@ -391,20 +392,6 @@ export function landIntroDraft(input: {
     epicId: input.epicId,
     badgeColor: landedBadgeColor(intro),
   });
-}
-
-function sameIntro(left: LandingDraftIntro, right: LandingDraftIntro): boolean {
-  return (
-    left.kind === right.kind &&
-    left.badgeColor === right.badgeColor &&
-    left.openedAt === right.openedAt &&
-    left.accountId === right.accountId &&
-    left.hostId === right.hostId &&
-    left.environment.id === right.environment.id &&
-    left.environment.bucket === right.environment.bucket &&
-    left.environment.ownerId === right.environment.ownerId &&
-    left.environment.hostId === right.environment.hostId
-  );
 }
 
 /**

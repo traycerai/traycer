@@ -35,6 +35,9 @@ import {
   stageDraftImageHandoff,
 } from "@/lib/composer/landing-image-move";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
 
@@ -144,6 +147,28 @@ function seedDraftTab(draftId: string): void {
   });
 }
 
+/** A New task draft's marker. */
+const TASK_INTRO: LandingDraftIntro = {
+  kind: "task",
+  environment: {
+    id: "personal",
+    bucket: "personal",
+    ownerId: null,
+    hostId: null,
+  },
+  badgeColor: null,
+  openedAt: 1,
+  accountId: null,
+  hostId: null,
+};
+
+function typed(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
 let flowRef: DraftNewWindowFlow | null = null;
 
 function FlowHarness({
@@ -193,6 +218,7 @@ describe("useDraftOpenInNewWindowFlow", () => {
 
   afterEach(() => {
     cleanup();
+    draftRuntimeRegistry.resetForTesting();
     useTabsStore.setState(useTabsStore.getInitialState(), true);
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   });
@@ -265,30 +291,11 @@ describe("useDraftOpenInNewWindowFlow", () => {
     "after a move of a typed draft: %s",
     async (_name, draftId, deviceOnly, left) => {
       seedDraftTab(draftId);
-      useLandingDraftStore.getState().setDraftContent(
-        draftId,
-        {
-          type: "doc",
-          content: [
-            { type: "paragraph", content: [{ type: "text", text: "Typed" }] },
-          ],
-        },
-        null,
-      );
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(draftId, typed("Typed"), null);
       if (deviceOnly) {
-        useLandingDraftStore.getState().setDraftIntro(draftId, {
-          kind: "task",
-          environment: {
-            id: "personal",
-            bucket: "personal",
-            ownerId: null,
-            hostId: null,
-          },
-          badgeColor: null,
-          openedAt: 1,
-          accountId: null,
-          hostId: null,
-        });
+        useLandingDraftStore.getState().setDraftIntro(draftId, TASK_INTRO);
       }
       const windows = buildControllableDraftMoveBridge();
       renderFlow(windows.bridge, draftPathname(draftId));
@@ -306,6 +313,49 @@ describe("useDraftOpenInNewWindowFlow", () => {
       expect(useLandingDraftStore.getState().drafts.map((d) => d.id)).toEqual(
         left,
       );
+      expect(useTabsStore.getState().items).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["written to the draft", "draft-typed-on", false],
+    ["still in its editor", "draft-typed-in-editor", true],
+  ] as const)(
+    "after a move of a New task draft typed into while its window opened (%s): it is kept closed with what was typed",
+    async (_name, draftId, inEditor) => {
+      seedDraftTab(draftId);
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(draftId, typed("Typed"), null);
+      useLandingDraftStore.getState().setDraftIntro(draftId, TASK_INTRO);
+      const windows = buildControllableDraftMoveBridge();
+      renderFlow(windows.bridge, draftPathname(draftId));
+      await flush();
+      act(() => {
+        flowRef?.requestOpenInNewWindow({ draftId: draftId });
+      });
+      await flush();
+      expect(windows.requestedDraftIds).toEqual([draftId]);
+
+      // The new window is slow to open, and typing goes on in this one.
+      if (inEditor) {
+        draftRuntimeRegistry
+          .attach(draftId)
+          ?.setSnapshot(typed("Typed more"), null);
+      } else {
+        useLandingDraftStore
+          .getState()
+          .setDraftContent(draftId, typed("Typed more"), null);
+      }
+      act(() => {
+        windows.resolve({ result: "moved", windowId: "window-b" });
+      });
+      await flush();
+
+      const left = useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId);
+      expect(left?.content).toEqual(typed("Typed more"));
       expect(useTabsStore.getState().items).toEqual([]);
     },
   );

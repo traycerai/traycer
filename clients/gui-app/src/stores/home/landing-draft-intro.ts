@@ -61,6 +61,24 @@ export function parseLandingDraftIntro(
  * signed in. Unmarked drafts, and drafts marked while signed out, show to
  * anyone, as does any draft while no one is signed in.
  */
+/** Whether two markers are the same one, field by field. */
+export function sameLandingDraftIntro(
+  left: LandingDraftIntro,
+  right: LandingDraftIntro,
+): boolean {
+  return (
+    left.kind === right.kind &&
+    left.badgeColor === right.badgeColor &&
+    left.openedAt === right.openedAt &&
+    left.accountId === right.accountId &&
+    left.hostId === right.hostId &&
+    left.environment.id === right.environment.id &&
+    left.environment.bucket === right.environment.bucket &&
+    left.environment.ownerId === right.environment.ownerId &&
+    left.environment.hostId === right.environment.hostId
+  );
+}
+
 export function landingDraftIntroShown(
   intro: LandingDraftIntro | undefined,
   signedInUserId: string | null,
