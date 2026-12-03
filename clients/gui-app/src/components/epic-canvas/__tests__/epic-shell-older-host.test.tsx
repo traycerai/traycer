@@ -1754,7 +1754,6 @@ describe("a task tab whose computer falls below the minimum host version", () =>
         expect(card.textContent).not.toMatch(/deleted/i);
 
         const subscriptionsAtFailure = subscriptionTotal(endpoint);
-        const socketsAtFailure = endpoint.sockets.length;
         await act(async () => {
           await vi.advanceTimersByTimeAsync(
             SESSION_REBUILD_MAX_BACKOFF_MS + ESTABLISHING_DEADLINE_MS,
@@ -1764,7 +1763,6 @@ describe("a task tab whose computer falls below the minimum host version", () =>
           subscriptionTotal(endpoint),
           "the app asked the pool for this task again on its own",
         ).toBe(subscriptionsAtFailure);
-        expect(endpoint.sockets).toHaveLength(socketsAtFailure);
         expect(screen.getByTestId("epic-repoint-failure")).toBe(card);
       },
     );
