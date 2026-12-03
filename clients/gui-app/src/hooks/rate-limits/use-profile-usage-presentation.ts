@@ -1,3 +1,8 @@
+import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
+import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
+import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
+import { profileCommitId } from "@/components/providers/provider-profile-model";
 import { useMemo, useState } from "react";
 import type {
   ProviderId,
@@ -48,6 +53,7 @@ export function useProfileUsagePresentation({
     providerId,
     profiles,
   });
+  const { openSettings } = useSystemTabModalActions();
   const now = useSampledNow();
   const [pendingRefreshKeys, setPendingRefreshKeys] = useState<
     ReadonlySet<string>
@@ -71,23 +77,72 @@ export function useProfileUsagePresentation({
           });
         });
       };
-      projected.set(
-        profileId,
-        projectComparisonEntry(
-          {
-            ...entry,
-            refreshStatus: scopeProfileUsageRefreshStatus(
-              entry.refreshStatus,
-              pendingRefreshKeys.has(refreshKey),
-            ),
-            refresh,
-          },
-          now,
-        ),
+      const presentation = projectComparisonEntry(
+        {
+          ...entry,
+          refreshStatus: scopeProfileUsageRefreshStatus(
+            entry.refreshStatus,
+            pendingRefreshKeys.has(refreshKey),
+          ),
+          refresh,
+        },
+        now,
       );
+      const profile = profiles.find(
+        (candidate) => profileCommitId(candidate) === profileId,
+      );
+      if (
+        providerId === "antigravity" &&
+        presentation.projection.kind === "unavailable" &&
+        presentation.projection.reason === "not_signed_in"
+      ) {
+        const hostId = comparison.hostId;
+        const canSignIn =
+          hostId !== null &&
+          profile !== undefined &&
+          profile.readability?.kind !== "unreadable" &&
+          profile.presence?.kind !== "revoking";
+        projected.set(profileId, {
+          ...presentation,
+          fetchEligible: false,
+          requiresSignIn: true,
+          ...(canSignIn
+            ? {
+                onSignIn: () => {
+                  const focus = useProvidersFocusStore.getState();
+                  focus.setProfileFocus({
+                    harnessId: providerIdToGuiHarnessId(providerId),
+                    hostId,
+                    profileId: profileId ?? "ambient",
+                    startSignIn: true,
+                  });
+                  focus.setFocusTab("usage");
+                  carryViewedHostIntoSettingsScope(hostId);
+                  openSettings({
+                    section: "providers",
+                    resetToGeneral: false,
+                    tab: null,
+                    draft: null,
+                    hostId: null,
+                  });
+                },
+              }
+            : {}),
+        });
+      } else {
+        projected.set(profileId, presentation);
+      }
     });
     return projected;
-  }, [comparison.entries, now, pendingRefreshKeys, providerId]);
+  }, [
+    comparison.entries,
+    comparison.hostId,
+    now,
+    openSettings,
+    pendingRefreshKeys,
+    profiles,
+    providerId,
+  ]);
 
   return useMemo<ProfileDropdownUsagePresentation>(
     () => ({ isHostReady: comparison.isReady, entries }),

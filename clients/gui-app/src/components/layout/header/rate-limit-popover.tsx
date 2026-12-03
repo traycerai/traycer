@@ -979,6 +979,26 @@ function RateLimitPopoverScopedBody({
     [displayedHostId, onClose, openSettings],
   );
 
+  const signInProfile = (providerId: ProviderId, profileId: string): void => {
+    onClose();
+    const focus = useProvidersFocusStore.getState();
+    focus.setProfileFocus({
+      harnessId: providerIdToGuiHarnessId(providerId),
+      hostId: displayedHostId,
+      profileId,
+      startSignIn: true,
+    });
+    focus.setFocusTab("usage");
+    carryViewedHostIntoSettingsScope(displayedHostId);
+    openSettings({
+      section: "providers",
+      resetToGeneral: false,
+      tab: null,
+      draft: null,
+      hostId: null,
+    });
+  };
+
   // Zero-state only when there is genuinely nothing to show: no host-RPC
   // providers AND no eligible Traycer tab.
   if (providers.length === 0 && !traycerSubscription.eligible) {
@@ -1048,6 +1068,7 @@ function RateLimitPopoverScopedBody({
               displayedHostId={displayedHostId}
               openOpenCodeModelProviders={openOpenCodeModelProviders}
               manageProvider={manageProvider}
+              signInProfile={signInProfile}
             />
           ) : (
             <RateLimitDetailPane
@@ -1057,6 +1078,7 @@ function RateLimitPopoverScopedBody({
               displayedHostId={displayedHostId}
               openOpenCodeModelProviders={openOpenCodeModelProviders}
               manageProvider={manageProvider}
+              signInProfile={signInProfile}
             />
           )}
         </div>
@@ -1328,6 +1350,7 @@ function RateLimitDetailPane({
   displayedHostId,
   openOpenCodeModelProviders,
   manageProvider,
+  signInProfile,
 }: {
   readonly tab: Exclude<RateLimitPopoverTab, "overview">;
   readonly providers: ReadonlyArray<VisibleRateLimitProvider>;
@@ -1335,6 +1358,7 @@ function RateLimitDetailPane({
   readonly displayedHostId: string | null;
   readonly openOpenCodeModelProviders: () => void;
   readonly manageProvider: (providerId: ProviderId) => void;
+  readonly signInProfile: (providerId: ProviderId, profileId: string) => void;
 }): ReactNode {
   return tab === "traycer" ? (
     <TraycerRateLimitBlock variant="popover-detail" onReady={null} />
@@ -1361,6 +1385,7 @@ function RateLimitDetailPane({
       displayedHostId={displayedHostId}
       openOpenCodeModelProviders={openOpenCodeModelProviders}
       manageProvider={manageProvider}
+      signInProfile={signInProfile}
     />
   );
 }
@@ -1557,6 +1582,7 @@ function RateLimitOverview({
   displayedHostId,
   openOpenCodeModelProviders,
   manageProvider,
+  signInProfile,
 }: {
   readonly railTabs: ReadonlyArray<RailTabDescriptor>;
   readonly providers: ReadonlyArray<VisibleRateLimitProvider>;
@@ -1564,6 +1590,7 @@ function RateLimitOverview({
   readonly displayedHostId: string | null;
   readonly openOpenCodeModelProviders: () => void;
   readonly manageProvider: (providerId: ProviderId) => void;
+  readonly signInProfile: (providerId: ProviderId, profileId: string) => void;
 }): ReactNode {
   const [readyKeys, setReadyKeys] = useState<ReadonlySet<string>>(new Set());
   const markReady = useCallback((key: string) => {
@@ -1630,6 +1657,7 @@ function RateLimitOverview({
                 displayedHostId={displayedHostId}
                 openOpenCodeModelProviders={openOpenCodeModelProviders}
                 manageProvider={manageProvider}
+                signInProfile={signInProfile}
               />
             )}
           </div>
@@ -1899,6 +1927,7 @@ function RateLimitProviderBlock(props: {
   readonly displayedHostId: string | null;
   readonly openOpenCodeModelProviders: () => void;
   readonly manageProvider: (providerId: ProviderId) => void;
+  readonly signInProfile: (providerId: ProviderId, profileId: string) => void;
 }): ReactNode {
   const { providerId } = props;
   return (
@@ -1986,6 +2015,7 @@ function MappedRateLimitProviderBlock({
   displayedHostId,
   openOpenCodeModelProviders,
   manageProvider,
+  signInProfile,
 }: {
   readonly providerId: RateLimitProviderId;
   readonly authStatus: ProviderAuthStatus;
@@ -1998,6 +2028,7 @@ function MappedRateLimitProviderBlock({
   readonly displayedHostId: string | null;
   readonly openOpenCodeModelProviders: () => void;
   readonly manageProvider: (providerId: ProviderId) => void;
+  readonly signInProfile: (providerId: ProviderId, profileId: string) => void;
 }): ReactNode {
   if (profiles.length > 0) {
     return (
@@ -2012,6 +2043,7 @@ function MappedRateLimitProviderBlock({
         displayedHostId={displayedHostId}
         openOpenCodeModelProviders={openOpenCodeModelProviders}
         manageProvider={manageProvider}
+        signInProfile={signInProfile}
       />
     );
   }
@@ -2025,12 +2057,14 @@ function MappedRateLimitProviderBlock({
       onReady={onReady}
       openOpenCodeModelProviders={openOpenCodeModelProviders}
       manageProvider={manageProvider}
+      onSignIn={() => signInProfile(providerId, "ambient")}
     />
   );
 }
 
 function SingleProfileRateLimitProviderBlock({
   providerId,
+  onSignIn,
   authStatus,
   fetchEligible,
   variant,
@@ -2039,6 +2073,7 @@ function SingleProfileRateLimitProviderBlock({
   manageProvider,
 }: {
   readonly providerId: RateLimitProviderId;
+  readonly onSignIn: () => void;
   readonly authStatus: ProviderAuthStatus;
   readonly fetchEligible: boolean;
   readonly variant: PopoverBlockVariant;
@@ -2154,6 +2189,7 @@ function SingleProfileRateLimitProviderBlock({
         variant={variant}
         profileId={null}
         openOpenCodeModelProviders={openOpenCodeModelProviders}
+        onSignIn={onSignIn}
       />
     </div>
   );
@@ -2170,6 +2206,7 @@ function ProfileRateLimitProviderBlock({
   displayedHostId,
   openOpenCodeModelProviders,
   manageProvider,
+  signInProfile,
 }: {
   readonly providerId: RateLimitProviderId;
   readonly profileRecordsEnvironmentId: string | undefined;
@@ -2182,6 +2219,7 @@ function ProfileRateLimitProviderBlock({
   readonly displayedHostId: string | null;
   readonly openOpenCodeModelProviders: () => void;
   readonly manageProvider: (providerId: ProviderId) => void;
+  readonly signInProfile: (providerId: ProviderId, profileId: string) => void;
 }): ReactNode {
   const queryClient = useQueryClient();
   // Same reason as `RateLimitRefreshAllButton`'s: this provider's own refresh
@@ -2334,6 +2372,9 @@ function ProfileRateLimitProviderBlock({
             <RateLimitProviderProfileRow
               key={target.profile.profileId}
               providerId={providerId}
+              onSignIn={() =>
+                signInProfile(providerId, target.profile.profileId)
+              }
               profile={target.profile}
               profileId={target.profileId}
               providerProfiles={profiles}
@@ -2472,6 +2513,7 @@ function ProfileInventoryUsage(props: {
   readonly variant: PopoverBlockVariant;
   readonly profileId: string | null;
   readonly openOpenCodeModelProviders: () => void;
+  readonly onSignIn: () => void;
 }): ReactNode {
   const { profile } = props;
   const notice = profileInventoryNotice(profile);
@@ -2496,6 +2538,7 @@ function RateLimitProviderProfileUsageMessage({
   variant,
   profileId,
   openOpenCodeModelProviders,
+  onSignIn,
 }: {
   readonly isFetching: boolean;
   readonly disabledWithoutUsage: boolean;
@@ -2504,7 +2547,23 @@ function RateLimitProviderProfileUsageMessage({
   readonly variant: PopoverBlockVariant;
   readonly profileId: string | null;
   readonly openOpenCodeModelProviders: () => void;
+  readonly onSignIn: () => void;
 }): ReactNode {
+  if (
+    state.kind === "unavailable" &&
+    state.provider === "antigravity" &&
+    state.reason === "not_signed_in"
+  ) {
+    return (
+      <button
+        type="button"
+        className="text-left text-ui-xs text-muted-foreground underline"
+        onClick={onSignIn}
+      >
+        Sign in to see usage
+      </button>
+    );
+  }
   if (disabledWithoutUsage) {
     return (
       <p className="text-ui-xs text-muted-foreground">
@@ -2694,6 +2753,7 @@ function RateLimitProviderProfileActions({
 
 function RateLimitProviderProfileRow({
   providerId,
+  onSignIn,
   profile,
   profileId,
   providerProfiles,
@@ -2710,6 +2770,7 @@ function RateLimitProviderProfileRow({
   onSetProfileEnabled,
 }: {
   readonly providerId: RateLimitProviderId;
+  readonly onSignIn: () => void;
   readonly profile: ProviderProfile;
   readonly profileId: string | null;
   /** Every row of this provider, so a reveal armed on an alias finds its row. */
@@ -2736,7 +2797,6 @@ function RateLimitProviderProfileRow({
   };
 }): ReactNode {
   const client = useHostClient();
-  const { openSettings } = useSystemTabModalActions();
   const refreshProfileStatus =
     useProvidersRefreshProfileStatusForClient(client);
   const cardRef = useRevealedProfileCard(
@@ -2813,42 +2873,17 @@ function RateLimitProviderProfileRow({
           onSetProfileEnabled={onSetProfileEnabled}
         />
       </div>
-      {state.kind === "unavailable" &&
-      state.provider === "antigravity" &&
-      state.reason === "not_signed_in" ? (
-        <button
-          type="button"
-          className="text-left text-ui-xs text-muted-foreground underline"
-          onClick={() => {
-            useProvidersFocusStore.getState().setProfileFocus({
-              harnessId: providerIdToGuiHarnessId(providerId),
-              hostId: client.getActiveHostId(),
-              profileId: profile.profileId,
-              startSignIn: true,
-            });
-            openSettings({
-              section: "providers",
-              resetToGeneral: false,
-              tab: null,
-              draft: null,
-              hostId: null,
-            });
-          }}
-        >
-          Sign in to see usage
-        </button>
-      ) : (
-        <ProfileInventoryUsage
-          profile={profile}
-          isFetching={query.isFetching}
-          disabledWithoutUsage={disabledWithoutUsage}
-          signedOutWithoutUsage={signedOutWithoutUsage}
-          state={state}
-          variant={variant}
-          profileId={profileId}
-          openOpenCodeModelProviders={openOpenCodeModelProviders}
-        />
-      )}
+      <ProfileInventoryUsage
+        profile={profile}
+        isFetching={query.isFetching}
+        disabledWithoutUsage={disabledWithoutUsage}
+        signedOutWithoutUsage={signedOutWithoutUsage}
+        state={state}
+        variant={variant}
+        profileId={profileId}
+        openOpenCodeModelProviders={openOpenCodeModelProviders}
+        onSignIn={onSignIn}
+      />
     </div>
   );
 }

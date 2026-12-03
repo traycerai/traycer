@@ -45,12 +45,16 @@ import {
 import { ANTIGRAVITY_USAGE_REQUIREMENT } from "@/lib/rate-limits/antigravity-usage-capability";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
+import { queryKeys } from "@/lib/query-keys";
+import { buildProviderRateLimitEnvelopeFromSnapshot } from "@/lib/rate-limits/rate-limit-envelope";
+import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import { __resetProviderRateLimitFetchesForTests } from "@/lib/rate-limits/provider-rate-limit-fetch";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 
 let harnessClient: HostRequester<
   typeof import("@/lib/host").hostRpcRegistry
@@ -279,7 +283,7 @@ function SettingsUsage(): ReactNode {
   );
 }
 
-function UsagePopover(): ReactNode {
+function UsagePopover(props: { readonly onClose: () => void }): ReactNode {
   const profileSelection = useRateLimitProfileSelection(HOST_ID);
   return (
     <Popover open>
@@ -287,7 +291,7 @@ function UsagePopover(): ReactNode {
       <RateLimitPopover
         side="bottom"
         align="end"
-        onClose={() => undefined}
+        onClose={props.onClose}
         profileSelection={profileSelection}
         scope={hostScopeFixture({})}
         hasExplicitPick={false}
@@ -343,8 +347,11 @@ function StatusBarProbe(): ReactNode {
 describe("Antigravity GUI usage capability", () => {
   beforeEach(() => {
     resetNegotiatedManifests();
-    openSettings.mockClear();
+    openSettings.mockReset();
     useProvidersFocusStore.setState(useProvidersFocusStore.getInitialState());
+    useSettingsHostScopeStore.setState(
+      useSettingsHostScopeStore.getInitialState(),
+    );
   });
 
   afterEach(() => {
@@ -435,7 +442,7 @@ describe("Antigravity GUI usage capability", () => {
     }
   });
 
-  it("offers sign-in for an old-server profile a 6.1 host reports as not signed in", async () => {
+  it("starts sign-in on the viewed host's Profiles tab and closes the popover", async () => {
     negotiateUsageVersion(1);
     const harness = createUsageHarness({
       provider: "antigravity",
@@ -443,8 +450,12 @@ describe("Antigravity GUI usage capability", () => {
       reason: "not_signed_in",
     });
     providerStates = [managedAntigravityProvider(WORK_ACCOUNT)];
+    const events: string[] = [];
+    openSettings.mockImplementation(() => events.push("settings"));
 
-    renderUsage(harness, <UsagePopover />);
+    // The popover views `host-a` while the app's own client addresses
+    // `mock-local`, so the link must carry the VIEWED host.
+    renderUsage(harness, <UsagePopover onClose={() => events.push("close")} />);
 
     const card = await screen.findByTestId(
       "rate-limit-profile-card-antigravity-work",
@@ -453,16 +464,76 @@ describe("Antigravity GUI usage capability", () => {
       await within(card).findByRole("button", { name: "Sign in to see usage" }),
     );
 
+    expect(events).toEqual(["close", "settings"]);
     expect(useProvidersFocusStore.getState()).toMatchObject({
       focusHarnessId: "antigravity",
-      focusHostId: HOST_ID,
+      focusHostId: "host-a",
+      focusTargetHostId: "host-a",
       focusProfileId: "work",
+      focusTab: "usage",
       startSignIn: true,
     });
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-a");
     expect(openSettings).toHaveBeenCalledWith(
       expect.objectContaining({ section: "providers" }),
     );
   });
+
+  it.each([
+    [
+      "an unreadable profile",
+      { readability: { kind: "unreadable", reason: "damaged" } },
+      "Unreadable profile: damaged",
+    ],
+    [
+      "a profile being disconnected",
+      { presence: { kind: "revoking", cause: "signed-out-by-person" } },
+      "Disconnecting: signed out.",
+    ],
+  ] as const)(
+    "keeps the inventory notice and offers no sign-in for %s with a cached not-signed-in reading",
+    async (_name, overrides, notice) => {
+      negotiateUsageVersion(1);
+      const notSignedIn: ProviderRateLimits = {
+        provider: "antigravity",
+        available: false,
+        reason: "not_signed_in",
+      };
+      const harness = createUsageHarness(notSignedIn);
+      // An unreadable or disconnecting profile is never read again, so the
+      // not-signed-in answer is the reading cached from before.
+      harness.queryClient.setQueryData(
+        queryKeys.hostMethod<HostRpcRegistry, "host.getRateLimitUsage">(
+          HOST_ID,
+          "host.getRateLimitUsage",
+          {
+            accountContext: DEFAULT_ACCOUNT_CONTEXT,
+            providerId: "antigravity",
+            profileId: "work",
+          },
+        ),
+        buildProviderRateLimitEnvelopeFromSnapshot(
+          undefined,
+          notSignedIn,
+          Date.now(),
+        ),
+      );
+      providerStates = [
+        managedAntigravityProvider({ ...WORK_ACCOUNT, ...overrides }),
+      ];
+
+      renderUsage(harness, <UsagePopover onClose={() => undefined} />);
+
+      const card = await screen.findByTestId(
+        "rate-limit-profile-card-antigravity-work",
+      );
+      expect(within(card).getByText(notice)).toBeTruthy();
+      expect(
+        within(card).queryByRole("button", { name: "Sign in to see usage" }),
+      ).toBeNull();
+      expect(within(card).queryByText("Sign in to see usage")).toBeNull();
+    },
+  );
 
   it("never reads Antigravity usage from a host older than 6.1", async () => {
     negotiateUsageVersion(0);
@@ -477,7 +548,7 @@ describe("Antigravity GUI usage capability", () => {
       <>
         <StatusBarProbe />
         <SettingsUsage />
-        <UsagePopover />
+        <UsagePopover onClose={() => undefined} />
       </>,
     );
 
