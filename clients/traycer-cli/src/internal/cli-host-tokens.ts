@@ -771,10 +771,8 @@ function createPersonTokens(
     signIn: (id) =>
       id === userId && !leftTheFile.has(id) ? readLeaseBearer(lease) : null,
     now: Date.now,
-    // A file that could not be read is no sign-out: nobody is marked as gone
-    // from it, and the write fails. The failure is thrown here, where a token
-    // is written, not from the read: forgetting a person reads the file too,
-    // and must still go through.
+    // Thrown at the write, not the read: a forget reads the file too, and
+    // must still go through.
     mayStore: (id) => {
       if (fileHolds.kind === "unreadable") throw fileHolds.cause;
       if (id !== fileHolds.userId) leftTheFile.add(id);

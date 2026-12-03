@@ -314,7 +314,7 @@ export function createRemoteHostTransport<
       // assigned in event order: the one a mint returns, before its save is
       // awaited, so the attach the pass was bought for opens with it whatever
       // the save's outcome; and the one a store announce for this host
-      // carries. Until either happens in the person's era, the store's.
+      // carries. A value from an earlier era of the person's is none.
       let latest: {
         readonly token: HostToken;
         readonly era: number;
@@ -323,13 +323,10 @@ export function createRemoteHostTransport<
         // Read first: reading the era can drop the person's tokens, and the
         // announce of that clears the session's value.
         const era = options.hostTokens.era(options.userId);
-        if (!isIssuedHostTokenEra(era)) return null;
-        if (latest === null || latest.era !== era)
-          return (
-            options.hostTokens.current(options.userId, options.hostId)?.token ??
-            null
-          );
-        return isUsableHostToken(latest.token, Date.now())
+        return isIssuedHostTokenEra(era) &&
+          latest !== null &&
+          latest.era === era &&
+          isUsableHostToken(latest.token, Date.now())
           ? latest.token.token
           : null;
       };

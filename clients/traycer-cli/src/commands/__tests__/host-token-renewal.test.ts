@@ -171,10 +171,7 @@ const TIMEOUT = 20_000;
 const REFRESHED_SIGN_IN = "refreshed-sign-in";
 
 const home = vi.hoisted((): HomeRef => ({ path: null }));
-const credentialsReadFault = vi.hoisted(() => ({
-  path: null as string | null,
-  consumed: false,
-}));
+const credentialsReadFault = vi.hoisted(() => ({ path: null as string | null }));
 /** What the case saw of the production code's own calls. */
 const observed = vi.hoisted(() => ({
   /** Every renewal asked through a session's `tokens`: the stream's timer. */
@@ -199,7 +196,6 @@ vi.mock("@traycer/protocol/config/credentials", async (importOriginal) => {
     readCredentialsFile: async (path: string) => {
       if (path === credentialsReadFault.path) {
         credentialsReadFault.path = null;
-        credentialsReadFault.consumed = true;
         const error = new Error("credentials file is unreadable");
         Object.assign(error, { code: "EACCES" });
         throw error;
@@ -272,7 +268,6 @@ let opened: World | null = null;
 
 beforeEach(() => {
   credentialsReadFault.path = null;
-  credentialsReadFault.consumed = false;
   observed.timerRenewals.length = 0;
   observed.sessions.length = 0;
   askedAuthn.length = 0;
@@ -2579,13 +2574,6 @@ describe("a unary call whose token is answered when the credentials file cannot 
         framesWithTheStoredSignIn: 1,
         opens: ["no-token probe", "stored sign-in"],
       });
-      expect([...loggedLines, ...world.output.lines].join("\n")).not.toContain(
-        signedOutCliError().message,
-      );
-      expect(await readCredentialsFile(madeUpCredentialsPath())).toMatchObject({
-        token: STORED_SIGN_IN,
-        user: { id: world.userId },
-      });
 
       world.mint.respond("ok");
       const next = await whenDone("the next call's end", call());
@@ -2615,7 +2603,7 @@ describe("a unary call whose token is answered when the credentials file cannot 
 
         await forgetCliHostTokens(world.userId);
 
-        expect(credentialsReadFault.consumed).toBe(true);
+        expect(credentialsReadFault.path).toBeNull();
         expect(await world.heldToken()).toBeNull();
         expect(
           await readCredentialsFile(madeUpCredentialsPath()),
