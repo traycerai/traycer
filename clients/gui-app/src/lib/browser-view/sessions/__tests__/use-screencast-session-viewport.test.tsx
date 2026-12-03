@@ -640,41 +640,73 @@ describe("useScreencastSession input the browser abandons", () => {
     },
   );
 
+  function commitA(input: HTMLElement): void {
+    fireEvent(
+      input,
+      new InputEvent("input", {
+        bubbles: true,
+        inputType: "insertText",
+        data: "a",
+      }),
+    );
+  }
+
   it.each([
-    ["the same keystroke has sent its text", true],
-    ["the next keystroke starts", false],
+    [
+      "it has sent its text",
+      "KeyA",
+      (input: HTMLElement) => {
+        // Another key's release says nothing of this one.
+        fireEvent.keyUp(input, { code: "ShiftLeft", key: "Shift" });
+        commitA(input);
+      },
+      ["absent", null],
+    ],
+    [
+      "its release",
+      "KeyA",
+      (input: HTMLElement) => {
+        fireEvent.keyUp(input, { code: "KeyA", key: "a" });
+      },
+      [null],
+    ],
+    [
+      "its release, with no code and its case changed since",
+      "",
+      (input: HTMLElement) => {
+        fireEvent.keyUp(input, { code: "", key: "A" });
+      },
+      [null],
+    ],
+    [
+      // A soft keyboard's key: its text comes as input alone.
+      "the next keystroke",
+      "KeyA",
+      (input: HTMLElement) => {
+        fireEvent.keyDown(input, { keyCode: 229, key: "Unidentified" });
+      },
+      [null],
+    ],
   ] as const)(
     "sends a dropped key's late text as typed where the key was, until %s",
-    (_until, textComes) => {
+    (_until, code, end, expected) => {
       const { harness, input, grant } = openTile();
       grant();
-      const commit = (): void => {
-        fireEvent(
-          input,
-          new InputEvent("input", {
-            bubbles: true,
-            inputType: "insertText",
-            data: "a",
-          }),
-        );
-      };
       act(() => {
         harness.emitServerFrame({
           kind: "captureMode",
           hasBinaryPayload: false,
           mode: "video",
         });
-        fireEvent.keyDown(input, { code: "KeyA", key: "a" });
+        fireEvent.keyDown(input, { code, key: "a" });
         harness.emitServerFrame({
           kind: "captureMode",
           hasBinaryPayload: false,
           mode: "jpeg",
         });
         __setBrowserDocumentHiddenForTests(true);
-        if (textComes) commit();
-        // A soft keyboard's key: its text comes as input alone.
-        else fireEvent.keyDown(input, { keyCode: 229, key: "Unidentified" });
-        commit();
+        end(input);
+        commitA(input);
       });
 
       const stamps = harness.sentClientFrames.flatMap((frame) =>
@@ -682,7 +714,7 @@ describe("useScreencastSession input the browser abandons", () => {
           ? ["castSequence" in frame ? frame.castSequence : "absent"]
           : [],
       );
-      expect(stamps).toEqual(textComes ? ["absent", null] : [null]);
+      expect(stamps).toEqual(expected);
     },
   );
 
@@ -870,6 +902,26 @@ describe("useScreencastSession input the browser abandons", () => {
       });
 
       expect(pointers(harness)).toEqual(["down", "up", "down"]);
+    },
+  );
+
+  it.each([
+    ["the same mouse", MOUSE, MOUSE],
+    ["a pen back under a new id", PEN, { ...PEN, pointerId: 5 }],
+  ] as const)(
+    "sends only the next press of %s when a lost one was held for the grant too",
+    (_pointer, lost, next) => {
+      const { harness, overlay, grant } = openTile();
+      act(() => {
+        fireEvent.pointerDown(overlay, { ...lost, buttons: 1 });
+        fireEvent.pointerDown(overlay, { ...next, buttons: 1 });
+      });
+      grant();
+      act(() => {
+        fireEvent.pointerUp(overlay, { ...next, buttons: 0 });
+      });
+
+      expect(pointers(harness)).toEqual(["down", "up"]);
     },
   );
 

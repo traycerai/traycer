@@ -680,8 +680,9 @@ export function createScreencastController(options: {
   let pendingKey: PendingKey | null = null;
   /**
    * The held key dropped when the window left (`abandonKeystrokes`), until
-   * the next keystroke. Its input may keep focus, so its text can still come,
-   * and goes as typed where the key was, not on what is painted by then.
+   * its keyup or the next keystroke. Its input may keep focus, so its text can
+   * still come, and goes as typed where the key was, not on what is painted by
+   * then.
    */
   let abandonedKey: PendingKey | null = null;
   /**
@@ -1521,11 +1522,17 @@ export function createScreencastController(options: {
     releaseForwardedPageKeys();
   };
 
-  /** Lets go, on the page, of each button whose own release will not come. */
-  const releaseButtons = (
+  /**
+   * Ends each press whose own release will not come: drops one still held for
+   * the grant, and lets go, on the page, of each button it was sent.
+   */
+  const endLostPresses = (
     lost: (pointer: PressPointer) => boolean,
     modifiers: number,
   ): void => {
+    if (bufferedMousePointer !== null && lost(bufferedMousePointer)) {
+      armBuffer.drop();
+    }
     if (activeArmEpoch === null) return;
     for (const [button, accepted] of acceptedPointerDowns) {
       if (!lost(accepted)) continue;
@@ -1538,11 +1545,8 @@ export function createScreencastController(options: {
   const endPresses = (pointerId: number | null, modifiers: number): void => {
     const ends = (id: number): boolean =>
       pointerId === null || id === pointerId;
-    releaseButtons((pointer) => ends(pointer.pointerId), modifiers);
+    endLostPresses((pointer) => ends(pointer.pointerId), modifiers);
     // Dropping a press suppresses the rest of it, which is not coming either.
-    if (bufferedMousePointer !== null && ends(bufferedMousePointer.pointerId)) {
-      armBuffer.drop();
-    }
     if (suppressPointerId !== null && ends(suppressPointerId)) {
       suppressPointerId = null;
     }
@@ -1658,15 +1662,15 @@ export function createScreencastController(options: {
   const onPointerDown = (event: ReactPointerEvent<HTMLButtonElement>): void => {
     event.preventDefault();
     commitCompositionForPress();
-    if (suppressPointerId === event.pointerId) suppressPointerId = null;
     // A primary press begins only with no other press of its pointer type
     // under way, so one still held here lost its release.
     if (event.isPrimary) {
-      releaseButtons(
+      endLostPresses(
         ({ pointerType }) => pointerType === event.pointerType,
         inputModifiers(event),
       );
     }
+    if (suppressPointerId === event.pointerId) suppressPointerId = null;
     if (activeArmEpoch === null) armForGesture();
     else engageControl();
     const frame = pressFrame(event, "down", false);
@@ -2198,6 +2202,12 @@ export function createScreencastController(options: {
   };
 
   const onImeKeyUp = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+    // A key's text comes before its keyup. One with no code cannot be told
+    // from another's, whose glyph Shift may have changed.
+    const abandonedCode = abandonedKey?.down.frame.code;
+    if (abandonedCode === "" || abandonedCode === screencastKeyCode(event)) {
+      abandonedKey = null;
+    }
     const claimed = claimedLocalCodes.delete(event.code);
     const pressesRefused =
       claimed ||
