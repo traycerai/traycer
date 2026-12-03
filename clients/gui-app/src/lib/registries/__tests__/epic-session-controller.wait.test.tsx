@@ -7,7 +7,7 @@
  * The pool answers late, and the computer takes in the pool's save later
  * still. A person types without a pause through all of it.
  */
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, waitFor } from "@testing-library/react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
@@ -22,8 +22,44 @@ import {
 
 const COMPUTER = "host-a";
 
+const remoteReadiness = vi.hoisted(() => ({
+  override: null as {
+    ready: boolean;
+    listeners: Set<() => void>;
+  } | null,
+}));
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote",
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-transport/remote")
+      >();
+    return {
+      ...original,
+      hasReadyRemoteSession: (hostId: string): boolean =>
+        remoteReadiness.override === null
+          ? original.hasReadyRemoteSession(hostId)
+          : remoteReadiness.override.ready,
+      subscribeRemoteSessionReadiness: (listener: () => void): (() => void) => {
+        const override = remoteReadiness.override;
+        if (override === null) {
+          return original.subscribeRemoteSessionReadiness(listener);
+        }
+        override.listeners.add(listener);
+        return () => {
+          override.listeners.delete(listener);
+        };
+      },
+    };
+  },
+);
+
 describe("the wait before a pool returns to a computer", () => {
   useWaitRigHooks();
+  afterEach(() => {
+    remoteReadiness.override = null;
+  });
 
   /** A fixed-width word no other key of the run repeats. */
   const keyWords = () => {
@@ -777,7 +813,7 @@ describe("the wait before a pool returns to a computer", () => {
       expect(rig.hasUnsyncedEdits()).toBe(false);
     });
 
-    it("stays typeable on the pool when the computer's session dies before its first snapshot, and tries again", async () => {
+    it("stays typeable on the pool, with no failure card, when the computer's session dies before its first snapshot", async () => {
       const rig = await open("explicit-dies-first", 1);
       const { artifactId } = rig.documents[0];
       const word = keyWords();
@@ -792,14 +828,6 @@ describe("the wait before a pool returns to a computer", () => {
       expect(rig.servingHostId()).toBe(POOL_HOST_ID);
       expect(rig.presentation().kind).toBe("ready");
       expect(rig.hasUnsyncedEdits(), "saved by the pool").toBe(false);
-
-      await waitFor(() => expect(rig.spy.sessions.length).toBeGreaterThan(3));
-      const again = await rig.openCandidate(rig.spy.sessions.length - 1);
-      await rig.computerSeeds(again, artifactId);
-      await rig.computerTakesPoolSave(again, artifactId);
-      await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
-      await rig.computerServes(again, artifactId);
-      expectKeysOnce(rig, artifactId);
     });
   });
 
@@ -926,6 +954,137 @@ describe("the wait before a pool returns to a computer", () => {
     await rig.computerServes(computer, artifactId);
     expectKeysOnce(rig, artifactId);
     expect(rig.hasUnsyncedEdits()).toBe(false);
+  });
+
+  describe("a computer whose session ends, tried again", () => {
+    /** Advances the fake clock a second at a time, and says when a session was opened. */
+    const advanceUntil = async (
+      elapsedMs: number,
+      onSecond: ((elapsedSecond: number) => Promise<void> | void) | null,
+    ): Promise<void> => {
+      for (let second = 1; second <= elapsedMs / 1000; second += 1) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+        });
+        await onSecond?.(second);
+      }
+    };
+
+    /** Every session the controller opens from here on ends before its first snapshot. */
+    const failingTries = (rig: WaitRig, start: number) => {
+      const opened: number[] = [0];
+      let known = 3;
+      const tick = (): void => {
+        while (rig.spy.sessions.length > known) {
+          opened.push(Date.now() - start);
+          rig.computerDies(rig.candidateAt(known));
+          known += 1;
+        }
+      };
+      return { opened, tick };
+    };
+
+    it("tries at once, then after 60 s, then after twice as long, up to 15 minutes, while the pool is busy, and the window stays typeable on the pool; a try that loads and serves ends on the computer with every key once", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const rig = await open("tries", 1);
+      const { artifactId } = rig.documents[0];
+      const word = keyWords();
+      await sendFirstBatch(rig, word);
+      await rig.poolAnswers(artifactId);
+      const start = Date.now();
+      await rig.triggerReturn({ sessionIndex: 2, explicit: false });
+      const { opened, tick } = failingTries(rig, start);
+      rig.computerDies(rig.candidateAt(2));
+
+      // 15 minutes at the cap, twice over, with the pool busy all the while.
+      const waits = [0, 60, 120, 240, 480, 900, 900];
+      const total = waits.reduce((sum, wait) => sum + wait, 0) + 30;
+      await advanceUntil(total * 1000, async (second) => {
+        tick();
+        if (second % 150 === 0) {
+          rig.type(artifactId, word());
+          await rig.poolSettles(artifactId);
+          await rig.poolTaskStateChanges(artifactId);
+          expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+          expect(rig.presentation().kind).toBe("ready");
+        }
+      });
+      const gaps = opened
+        .slice(1)
+        .map((at, index) => at - (opened[index] ?? 0));
+      expect(gaps).toHaveLength(waits.length);
+      for (const [index, wait] of waits.entries()) {
+        const gap = gaps[index] ?? -1;
+        expect(gap, `gap ${String(index + 1)}`).toBeGreaterThanOrEqual(
+          wait * 1000,
+        );
+        expect(gap, `gap ${String(index + 1)}`).toBeLessThan(
+          wait * 1000 + 5000,
+        );
+      }
+
+      // The next try is left alone: it loads and serves.
+      await advanceUntil(905_000, null);
+      const lastIndex = rig.spy.sessions.length - 1;
+      const last = rig.candidateAt(lastIndex);
+      await rig.openCandidate(lastIndex);
+      await rig.computerSeeds(last, artifactId);
+      await rig.poolSettles(artifactId);
+      await rig.computerTakesPoolSave(last, artifactId);
+      await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
+      await rig.computerServes(last, artifactId);
+      expectKeysOnce(rig, artifactId);
+    });
+
+    it("starts a new try at once when the computer's connection recovers", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const readiness = { ready: false, listeners: new Set<() => void>() };
+      remoteReadiness.override = readiness;
+      const rig = await open("recovers", 1);
+      const { artifactId } = rig.documents[0];
+      const word = keyWords();
+      await sendFirstBatch(rig, word);
+      const start = Date.now();
+      await rig.triggerReturn({ sessionIndex: 2, explicit: false });
+      const { tick } = failingTries(rig, start);
+      rig.computerDies(rig.candidateAt(2));
+      // The tries back off: after some of them the next one is far away.
+      await advanceUntil(200_000, tick);
+      const before = rig.spy.sessions.length;
+      await advanceUntil(30_000, tick);
+      expect(rig.spy.sessions.length, "no try in the wait").toBe(before);
+
+      readiness.ready = true;
+      act(() => {
+        for (const listener of [...readiness.listeners]) listener();
+      });
+      await waitFor(() =>
+        expect(rig.spy.sessions.length).toBeGreaterThan(before),
+      );
+      expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+      expect(rig.shown(artifactId)).toEqual([
+        `${WAIT_RIG_BASE_TEXT}${rig.doc(artifactId).typed}`,
+      ]);
+    });
+
+    it("a session that had loaded and then ends is tried again after 15 s", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const rig = await open("loaded-then-ends", 1);
+      const word = keyWords();
+      await sendFirstBatch(rig, word);
+      const computer = await rig.beginReturn({
+        sessionIndex: 2,
+        explicit: false,
+      });
+      expect(rig.servingHostId(), "loaded and not served").toBe(POOL_HOST_ID);
+      rig.computerDies(computer);
+      const ended = Date.now();
+      await advanceUntil(13_000, null);
+      expect(rig.spy.sessions, "not yet").toHaveLength(3);
+      await advanceUntil(4_000, null);
+      await waitFor(() => expect(rig.spy.sessions).toHaveLength(4));
+      expect(Date.now() - ended).toBeGreaterThanOrEqual(15_000);
+    });
   });
 
   // GUARDS: these pass on the base, and the brief says nothing changes.
