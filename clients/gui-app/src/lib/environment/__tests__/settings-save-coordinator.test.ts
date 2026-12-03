@@ -8,6 +8,7 @@ import type {
 } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentProposalsResponse } from "@traycer/protocol/host/environment/settings-proposals";
 import type { SettingsSaveMapping } from "@traycer/protocol/host/environment/settings-save-mapping";
+import type { SettingsShownCopy } from "@traycer/protocol/host/environment/settings-shown-copy";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { settingValueDigest } from "@traycer-clients/shared/environment/environment-review";
 import * as environmentReview from "@traycer-clients/shared/environment/environment-review";
@@ -27,6 +28,12 @@ const ACCOUNT_ID = "account-a";
 const ENVIRONMENT_ID = "environment-a";
 const HOST_ID = "host-a";
 const SHARING_GENERATION = 3;
+const SHOWN_COPY: SettingsShownCopy = {
+  environmentId: ENVIRONMENT_ID,
+  bindingGeneration: 1,
+  sharingGeneration: SHARING_GENERATION,
+  revision: 7,
+};
 const KEY = "memory";
 const KIND = "agent_memory";
 
@@ -51,6 +58,20 @@ function mappingAtKey(value: Value, key: string): SettingsSaveMapping {
       kind: KIND,
       key,
       os: null,
+      operation: "put",
+      value,
+      canonicalValue: JSON.stringify(value),
+    },
+  };
+}
+
+function variableMappingAtOs(value: Value, os: "linux" | null): SettingsSaveMapping {
+  return {
+    kind: "proposal",
+    edit: {
+      kind: "variable",
+      key: "API_URL",
+      os,
       operation: "put",
       value,
       canonicalValue: JSON.stringify(value),
@@ -87,7 +108,7 @@ function proposals(proposalId: string) {
         },
         localOverride: false,
         deliveredRevision: 7,
-        copyRevision: 7,
+        copy: SHOWN_COPY,
       },
     ],
   } satisfies EnvironmentProposalsResponse;
@@ -207,6 +228,115 @@ afterEach(() => {
 });
 
 describe("settings save edit fence", () => {
+  it("retires a based save at the newer intent before its digest resolves", async () => {
+    const coordinator = createSettingsSaveCoordinator({
+      accountId: () => ACCOUNT_ID,
+      cloud: () => null,
+      readProposals: async () => ({ proposals: [] }),
+      now: () => 100,
+      schedule: noFollowUp,
+    });
+    await beginTicket(coordinator, { enabled: false });
+    const digestGate = deferred<string>();
+    const digestSpy = vi
+      .spyOn(environmentReview, "settingValueDigest")
+      .mockImplementationOnce(() => digestGate.promise);
+
+    const newer = coordinator.begin(
+      mapping({ enabled: true }),
+      context,
+      () => undefined,
+    );
+
+    expect(digestSpy).toHaveBeenCalledTimes(1);
+    expect(currentRecord()).toBeNull();
+    digestGate.resolve(await settingValueDigest({ enabled: true }));
+    const result = await newer;
+
+    expect(result.kind).toBe("remembered");
+    expect(currentRecord()?.valueDigest).toBe(
+      await settingValueDigest({ enabled: true }),
+    );
+  });
+
+  it("retires an earlier per-OS save when the newer save's OS is unknown", async () => {
+    const coordinator = createSettingsSaveCoordinator({
+      accountId: () => ACCOUNT_ID,
+      cloud: () => null,
+      readProposals: async () => ({ proposals: [] }),
+      now: () => 100,
+      schedule: noFollowUp,
+    });
+    await coordinator.begin(
+      variableMappingAtOs({ enabled: false }, "linux"),
+      context,
+      () => undefined,
+    );
+    const digestGate = deferred<string>();
+    const digestSpy = vi
+      .spyOn(environmentReview, "settingValueDigest")
+      .mockImplementationOnce(() => digestGate.promise);
+
+    const newer = coordinator.begin(
+      variableMappingAtOs({ enabled: true }, null),
+      context,
+      () => undefined,
+    );
+
+    expect(digestSpy).toHaveBeenCalledTimes(1);
+    expect(useSettingsSaveMemoryStore.getState().records).toEqual({});
+    digestGate.resolve(await settingValueDigest({ enabled: true }));
+    const result = await newer;
+
+    expect(result.kind).toBe("remembered");
+    const records = Object.values(useSettingsSaveMemoryStore.getState().records);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      os: null,
+      key: "API_URL",
+      valueDigest: await settingValueDigest({ enabled: true }),
+    });
+  });
+
+  it("sends nothing for an Apply retired while it is on its way", async () => {
+    const applyStarted = deferred<void>();
+    const allowApply = deferred<void>();
+    const sent: EnvironmentTransportRequest[] = [];
+    let proposalId = "";
+    const originalApply = environmentReview.applyHeldChange;
+    const applySpy = vi
+      .spyOn(environmentReview, "applyHeldChange")
+      .mockImplementationOnce(async (...args) => {
+        applyStarted.resolve(undefined);
+        await allowApply.promise;
+        return originalApply(...args);
+      });
+    const coordinator = createSettingsSaveCoordinator({
+      accountId: () => ACCOUNT_ID,
+      cloud: () =>
+        makeCloud((request) => {
+          sent.push(request);
+          return request.method === "GET"
+            ? Promise.resolve(review({ enabled: false }, [proposalId]))
+            : Promise.resolve({ status: 200, text: "" });
+        }),
+      readProposals: () => Promise.resolve(proposals(proposalId)),
+      now: () => 100,
+      schedule: noFollowUp,
+    });
+    const first = await beginTicket(coordinator, { enabled: false });
+    proposalId = first.id;
+    const reconciling = coordinator.reconcile(HOST_ID);
+    await applyStarted.promise;
+    const newer = await beginTicket(coordinator, { enabled: true });
+    allowApply.resolve(undefined);
+    await reconciling;
+
+    expect(applySpy).toHaveBeenCalledTimes(1);
+    expect(sent.filter((request) => request.method === "POST")).toEqual([]);
+    expect(currentRecord()?.editId).toBe(newer.id);
+  });
+
   it("does not remember an older save whose digest finishes after a newer intent", async () => {
     const digestGate = deferred<string>();
     const digestSpy = vi
@@ -367,7 +497,7 @@ describe("settings save edit fence", () => {
           },
           localOverride: false,
           deliveredRevision: 7,
-          copyRevision: 7,
+          copy: SHOWN_COPY,
         },
       ],
     });

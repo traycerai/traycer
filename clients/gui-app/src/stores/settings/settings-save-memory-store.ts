@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { basePersistOptions, settingsSaveMemoryKey } from "@/lib/persist";
 import { createRecordMapStorage } from "@/lib/persist/record-map-storage";
+import type { SettingsShownCopy } from "@traycer/protocol/host/environment/settings-shown-copy";
 
 /** How long a remembered save waits for its hold before it is forgotten. */
 export const SETTINGS_SAVE_MEMORY_TTL_MS = 24 * 60 * 60 * 1000;
@@ -40,7 +41,7 @@ export interface SettingsSaveMemoryRecord {
 
 export interface SettingsSaveReceiptBase {
   /** The copy the editor was shown; the receipt's copy must be this one. */
-  readonly shownCopy: number;
+  readonly shownCopy: NonNullable<SettingsShownCopy>;
   /** The OS the save's request names; null where the computer's rows decide it. */
   readonly statedOs: string | null;
 }

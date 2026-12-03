@@ -19,6 +19,7 @@ import type {
   EnvironmentProposal,
   EnvironmentProposalsResponse,
 } from "@traycer/protocol/host/environment/settings-proposals";
+import type { SettingsShownCopy } from "@traycer/protocol/host/environment/settings-shown-copy";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -61,6 +62,14 @@ const ACCOUNT_B = "account-b";
 const ENVIRONMENT_ID = "environment-a";
 const HOST_ID = "host-a";
 const SHARING_GENERATION = 3;
+function shownCopy(revision: number): SettingsShownCopy {
+  return {
+    environmentId: ENVIRONMENT_ID,
+    bindingGeneration: 1,
+    sharingGeneration: SHARING_GENERATION,
+    revision,
+  };
+}
 const EMPTY_PROPOSALS: EnvironmentProposalsResponse = { proposals: [] };
 const START_MS = 1_000_000;
 const SECOND = 1_000;
@@ -125,7 +134,7 @@ function signedInServiceCloud(service: ReviewServiceFixture): EnvironmentCloud {
   return {
     authnBaseUrl: "https://authn.example/",
     bearer: { kind: "cloud", getBearerToken: () => "bearer-signed-in" },
-    onOriginSignIn: () => true,
+    onOriginSignIn: () => useAuthStore.getState().status === "signed-in",
     transport: (request) =>
       service
         .cloudFor(useAuthStore.getState().contextMetadata?.userId ?? "")
@@ -150,7 +159,7 @@ function proposedReceipt(proposalId: string): EnvironmentProposalsResponse {
         },
         localOverride: false,
         deliveredRevision: null,
-        copyRevision: 7,
+        copy: shownCopy(7),
       },
     ],
   };
@@ -158,7 +167,7 @@ function proposedReceipt(proposalId: string): EnvironmentProposalsResponse {
 
 function proposedReceiptWith(
   proposalId: string,
-  copyRevision: number | null,
+  copy: SettingsShownCopy,
   deliveredRevision: number | null,
   proposalOverrides: {
     readonly kind?: EnvironmentProposal["proposal"]["kind"];
@@ -167,12 +176,11 @@ function proposedReceiptWith(
   },
 ): EnvironmentProposalsResponse {
   const listed = proposedReceipt(proposalId).proposals[0];
-  if (listed === undefined) throw new Error("The receipt fixture has no row");
   return {
     proposals: [
       {
         ...listed,
-        copyRevision,
+        copy,
         deliveredRevision,
         proposal: { ...listed.proposal, ...proposalOverrides },
       },
@@ -399,8 +407,8 @@ function proposeHold(
 }
 
 /**
- * A window of the saving person makes the save while the service is down;
- * its computer is read (`connected`) with `proposals`, or not at all.
+ * A window of the saving person makes the save while the sign-in service is
+ * down; the local computer answers `proposals` only when `connected` is true.
  */
 async function saveWhileServiceDown(
   service: ReviewServiceFixture,
@@ -426,7 +434,7 @@ async function saveWhileServiceDown(
       accountId: ACCOUNT_A,
       environmentId: ENVIRONMENT_ID,
       hostId: HOST_ID,
-      shownCopy: 7,
+      shownCopy: shownCopy(7),
       statedOs: "linux",
     },
     applied,
@@ -467,7 +475,7 @@ beforeEach(() => {
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   setAccount(ACCOUNT_A);
   recordNegotiatedHostManifest(HOST_ID, {
-    "environment.proposals": { major: 1, minor: 0 },
+    "environment.proposals": { major: 1, minor: 1 },
   });
   vi.useFakeTimers({ now: START_MS });
 });
@@ -488,7 +496,7 @@ describe("SettingsSaveCoordinatorProvider", () => {
     const service = serviceDown();
     const { applied, proposalId } = await saveWhileServiceDown(
       service,
-      false,
+      true,
       proposedReceipt("receipt-placeholder"),
     );
     const hold = proposeHold(service, ownProposal(proposalId, undefined));
@@ -515,13 +523,25 @@ describe("SettingsSaveCoordinatorProvider", () => {
     const { probe, proposalId } = await saveWhileServiceDown(
       service,
       true,
-      proposedReceiptWith("receipt-placeholder", 7, beforeDelete.revision, {}),
+      proposedReceiptWith(
+        "receipt-placeholder",
+        shownCopy(7),
+        beforeDelete.revision,
+        {},
+      ),
     );
     const hold = proposeHold(service, ownProposal(proposalId, undefined));
     service.reachable = true;
     await probe.held().reconcile(HOST_ID);
 
-    expect(service.applyAttempts).toEqual([]);
+    expect(service.applyAttempts).toEqual([
+      {
+        userId: ACCOUNT_A,
+        heldId: hold.heldId,
+        status: 409,
+        replayed: false,
+      },
+    ]);
     expect(service.live(address)).toBeNull();
     expect(service.holds()).toEqual([hold]);
   });
@@ -531,7 +551,12 @@ describe("SettingsSaveCoordinatorProvider", () => {
     const { probe, proposalId } = await saveWhileServiceDown(
       service,
       true,
-      proposedReceiptWith("receipt-placeholder", 8, null, {}),
+      proposedReceiptWith(
+        "receipt-placeholder",
+        shownCopy(8),
+        null,
+        {},
+      ),
     );
     const hold = proposeHold(service, ownProposal(proposalId, undefined));
     service.reachable = true;
@@ -541,6 +566,52 @@ describe("SettingsSaveCoordinatorProvider", () => {
     expect(service.holds()).toEqual([hold]);
     expect(useSettingsSaveMemoryStore.getState().records).toEqual({});
   });
+
+  it.each([
+    ["environment", { ...shownCopy(7), environmentId: "environment-other" }],
+    ["binding", { ...shownCopy(7), bindingGeneration: 2 }],
+    ["sharing", { ...shownCopy(7), sharingGeneration: 4 }],
+  ] as const)(
+    "leaves a save in Review when the receipt's %s identity differs from the editor",
+    async (_identityPart, receiptCopy) => {
+      const service = serviceDown();
+      const probe = coordinatorProbe();
+      const harness = bindingHarness(
+        true,
+        signedInServiceCloud(service),
+        EMPTY_PROPOSALS,
+      );
+      render(tree(harness.binding, probe));
+      await memoryOf(ACCOUNT_A);
+      const saved = await probe.held().beginUnread(
+        VARIABLE_PUT,
+        {
+          accountId: ACCOUNT_A,
+          environmentId: ENVIRONMENT_ID,
+          hostId: HOST_ID,
+          shownCopy: shownCopy(7),
+          statedOs: "linux",
+        },
+        vi.fn<() => void>(),
+      );
+      if (saved.kind !== "remembered") {
+        throw new Error("Expected the save to be remembered at intent");
+      }
+      const hold = proposeHold(
+        service,
+        ownProposal(saved.ticket.id, undefined),
+      );
+      harness.setProposals(
+        proposedReceiptWith(saved.ticket.id, receiptCopy, null, {}),
+      );
+      service.reachable = true;
+      await probe.held().reconcile(HOST_ID);
+
+      expect(service.applyAttempts).toEqual([]);
+      expect(service.holds()).toEqual([hold]);
+      expect(useSettingsSaveMemoryStore.getState().records).toEqual({});
+    },
+  );
 
   it("forgets setup saves when the receipt OS differs from the stated OS", async () => {
     const service = serviceDown();
@@ -570,7 +641,7 @@ describe("SettingsSaveCoordinatorProvider", () => {
         accountId: ACCOUNT_A,
         environmentId: ENVIRONMENT_ID,
         hostId: HOST_ID,
-        shownCopy: 7,
+        shownCopy: shownCopy(7),
         statedOs: "linux",
       },
       vi.fn<() => void>(),
@@ -579,7 +650,7 @@ describe("SettingsSaveCoordinatorProvider", () => {
       throw new Error("Expected the setup save to be remembered at intent");
     }
     harness.setProposals(
-      proposedReceiptWith(saved.ticket.id, 7, null, {
+      proposedReceiptWith(saved.ticket.id, shownCopy(7), null, {
         kind: "setup_script",
         key: "setup",
         os: "macos",
@@ -595,7 +666,7 @@ describe("SettingsSaveCoordinatorProvider", () => {
     const service = serviceDown();
     const { probe, proposalId } = await saveWhileServiceDown(
       service,
-      false,
+      true,
       proposedReceipt("receipt-placeholder"),
     );
     const oldHold = proposeHold(service, ownProposal(proposalId, undefined));
@@ -706,7 +777,7 @@ describe("SettingsSaveCoordinatorProvider", () => {
         accountId: ACCOUNT_A,
         environmentId: ENVIRONMENT_ID,
         hostId: HOST_ID,
-        shownCopy: 7,
+        shownCopy: shownCopy(7),
         statedOs: "linux",
       },
       vi.fn<() => void>(),
@@ -762,7 +833,7 @@ describe("SettingsSaveCoordinatorProvider", () => {
     const service = serviceDown();
     const { proposalId } = await saveWhileServiceDown(
       service,
-      false,
+      true,
       proposedReceipt("receipt-placeholder"),
     );
     // Still a member, so the review reads; no longer allowed to change it.
@@ -789,7 +860,7 @@ describe("SettingsSaveCoordinatorProvider", () => {
     const service = serviceDown();
     const { proposalId } = await saveWhileServiceDown(
       service,
-      false,
+      true,
       proposedReceipt("receipt-placeholder"),
     );
     const address = { kind: "variable", key: "API_URL", os: "linux" } as const;
@@ -851,11 +922,11 @@ describe("SettingsSaveCoordinatorProvider", () => {
     },
   );
 
-  it("reads again as soon as the sign-in is confirmed, not at the next five-minute follow-up", async () => {
+  it("waits for sign-in confirmation before applying the offline save", async () => {
     const service = serviceDown();
     const { proposalId } = await saveWhileServiceDown(
       service,
-      false,
+      true,
       proposedReceipt("receipt-placeholder"),
     );
     act(() =>
@@ -868,24 +939,14 @@ describe("SettingsSaveCoordinatorProvider", () => {
         { userId: ACCOUNT_A, username: ACCOUNT_A },
       ),
     );
-    // The outage outlasts the follow-ups' growth: they now come five minutes
-    // apart. Wait for one, so the next is five minutes away.
-    await vi.advanceTimersByTimeAsync(30 * MINUTE);
-    const before = service.requestCount();
-    for (let waited = 0; waited < 5 * MINUTE; waited += SECOND) {
-      if (service.requestCount() > before) break;
-      await vi.advanceTimersByTimeAsync(SECOND);
-    }
-    const followedUp = service.requestCount();
-    expect(followedUp).toBeGreaterThan(before);
-
     const hold = proposeHold(service, ownProposal(proposalId, undefined));
     service.reachable = true;
     await vi.advanceTimersByTimeAsync(10 * SECOND);
-    expect(service.requestCount()).toBe(followedUp);
+    expect(service.applies).toEqual([]);
 
     const confirmedAt = Date.now();
     act(() => setAccount(ACCOUNT_A));
+    await vi.advanceTimersByTimeAsync(2 * SECOND);
     await service.whenApplied(1);
 
     expect(Date.now() - confirmedAt).toBeLessThan(10 * SECOND);
@@ -898,7 +959,7 @@ describe("SettingsSaveCoordinatorProvider", () => {
     const service = serviceDown();
     const { probe, proposalId } = await saveWhileServiceDown(
       service,
-      false,
+      true,
       proposedReceipt("receipt-placeholder"),
     );
     const later = await probe
@@ -927,11 +988,11 @@ describe("SettingsSaveCoordinatorProvider", () => {
     expect(service.live(replaced)?.value).toEqual(LATER_VALUE);
   });
 
-  it("takes the replayed answer when two windows apply the same hold", async () => {
+  it("keeps a concurrent superseded Apply from changing the committed row", async () => {
     const service = serviceDown();
     const { probe, proposalId } = await saveWhileServiceDown(
       service,
-      false,
+      true,
       proposedReceipt("receipt-placeholder"),
     );
     const otherWindow = coordinatorProbe();
@@ -960,8 +1021,10 @@ describe("SettingsSaveCoordinatorProvider", () => {
     ]);
     expect(service.applyAttempts).toEqual([
       { userId: ACCOUNT_A, heldId: hold.heldId, status: 200, replayed: false },
-      { userId: ACCOUNT_A, heldId: hold.heldId, status: 200, replayed: true },
+      { userId: ACCOUNT_A, heldId: hold.heldId, status: 409, replayed: false },
     ]);
+    expect(service.live({ kind: "variable", key: "API_URL", os: "linux" }))
+      .toMatchObject({ value: VARIABLE_VALUE });
   });
 
   it("follows up a save, left unanswered, that began before a new binding through the new binding", async () => {
@@ -1026,7 +1089,7 @@ describe("SettingsSaveCoordinatorProvider", () => {
         accountId: ACCOUNT_A,
         environmentId: ENVIRONMENT_ID,
         hostId: HOST_ID,
-        shownCopy: 7,
+        shownCopy: shownCopy(7),
         statedOs: "linux",
       },
       vi.fn<() => void>(),

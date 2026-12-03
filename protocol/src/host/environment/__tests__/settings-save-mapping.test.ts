@@ -7,6 +7,7 @@ import {
   configShellAddV12,
   configShellGetResponseSchema,
   configShellGetUpgradeV10ToV11,
+  configShellGetV12,
   configShellGetV11,
   configShellRemoveRequestSchema,
   configShellRemoveUpgradeV11ToV12,
@@ -31,6 +32,7 @@ import {
 } from "@traycer/protocol/host/environment/settings-save-mapping";
 import {
   environmentProposalsV10,
+  environmentProposalsV11,
   readSettingsProposalRefusalReason,
 } from "@traycer/protocol/host/environment/settings-proposals";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
@@ -1680,8 +1682,9 @@ describe("stated-item contracts", () => {
 
   it("registers each stated-item version under the minor that carries the save's proposal id", () => {
     const shellGet = hostRpcRegistry["config.shell.get"][1];
-    expect(shellGet.latestMinor).toEqual(1);
+    expect(shellGet.latestMinor).toEqual(2);
     expect(shellGet.versions[1].contract).toBe(configShellGetV11);
+    expect(shellGet.versions[2].contract).toBe(configShellGetV12);
 
     const shellSet = hostRpcRegistry["config.shell.set"][1];
     expect(shellSet.latestMinor).toEqual(3);
@@ -1719,8 +1722,9 @@ describe("stated-item contracts", () => {
 
     const proposals = hostRpcRegistry["environment.proposals"];
     expect(proposals.degrade).toEqual({ kind: "unsupported" });
-    expect(proposals[1].latestMinor).toEqual(0);
+    expect(proposals[1].latestMinor).toEqual(1);
     expect(proposals[1].versions[0].contract).toBe(environmentProposalsV10);
+    expect(proposals[1].versions[1].contract).toBe(environmentProposalsV11);
   });
 
   it("upgrades a 1.0 shell set to the registered 1.2 with no selection stated", () => {

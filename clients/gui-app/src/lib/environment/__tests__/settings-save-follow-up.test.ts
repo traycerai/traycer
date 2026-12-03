@@ -15,6 +15,7 @@ import {
   canonicalSettingValue,
   type SettingsSaveMapping,
 } from "@traycer/protocol/host/environment/settings-save-mapping";
+import { settingValueDigest } from "@traycer-clients/shared/environment/environment-review";
 import {
   afterEach,
   beforeEach,
@@ -243,7 +244,7 @@ function proposalsOf(
         proposal,
         localOverride: false,
         deliveredRevision: LIVE_REVISION,
-        copyRevision: null,
+        copy: null,
       },
     ],
   };
@@ -472,6 +473,19 @@ describe("settings save follow-up reads", () => {
       expect(world.applies[0].body).toEqual({
         revision: HELD_REVISION,
         expectedLiveRevision: LIVE_REVISION,
+        proposedAs: {
+          proposalId: ticket.id,
+          hostId: HOST_ID,
+          sharingGeneration: SHARING_GENERATION,
+          kind: item.kind,
+          key: item.key,
+          os: item.os,
+          op: item.operation,
+          valueDigest:
+            item.operation === "delete"
+              ? null
+              : await settingValueDigest(item.value),
+        },
       });
       expect(world.applied).toHaveBeenCalledTimes(1);
     },

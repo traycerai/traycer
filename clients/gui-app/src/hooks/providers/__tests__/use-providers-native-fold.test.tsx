@@ -160,6 +160,7 @@ describe("native response mappers", () => {
       "notices",
       "refreshError",
       "servers",
+      "shownCopy",
     ]);
     expect(mapped.servers).toEqual([]);
     expect(mapped.notices).toEqual([]);
@@ -249,6 +250,7 @@ describe("useProvidersMcpList fold", () => {
       "notices",
       "refreshError",
       "servers",
+      "shownCopy",
     ]);
     expect(cached?.servers).toEqual([EMPTY_SERVER]);
     expect(cached?.notices).toEqual([]);

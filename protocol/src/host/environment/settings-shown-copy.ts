@@ -4,15 +4,45 @@
 import { z } from "zod";
 
 /**
- * The revision of the computer's copy of the configuration that a read
- * answered from: the copy it received, once every item of it is in place on
- * the computer, unchanged from the read's start to its end. Null when the read
- * answered from anything else, or the copy moved while it ran. A save made
- * from an editor that could not read the service is applied by itself only
- * when the copy at the save is this same revision.
+ * The computer's copy of the configuration that a read answered from: the
+ * copy it received, once every item of it is in place on the computer,
+ * unchanged from the read's start to its end, named by the binding it was
+ * received under and its revision. Null when the read answered from anything
+ * else, or the copy moved while it ran. A save made from an editor that could
+ * not read the service is applied by itself only when the copy at the save is
+ * this same copy.
  */
 export function settingsShownCopySchema() {
-  return z.number().int().nonnegative().nullable();
+  return z
+    .object({
+      environmentId: z.string().min(1),
+      bindingGeneration: z.number().int().nonnegative(),
+      sharingGeneration: z.number().int().nonnegative(),
+      revision: z.number().int().nonnegative(),
+    })
+    .nullable();
+}
+
+export type SettingsShownCopy = {
+  readonly environmentId: string;
+  readonly bindingGeneration: number;
+  readonly sharingGeneration: number;
+  readonly revision: number;
+} | null;
+
+/** Whether two named copies are the same one; a copy nobody named is no one's. */
+export function sameShownCopy(
+  left: SettingsShownCopy,
+  right: SettingsShownCopy,
+): boolean {
+  return (
+    left !== null &&
+    right !== null &&
+    left.environmentId === right.environmentId &&
+    left.bindingGeneration === right.bindingGeneration &&
+    left.sharingGeneration === right.sharingGeneration &&
+    left.revision === right.revision
+  );
 }
 
 /** A read an editor shows at its next minor: the same fields, and the copy they came from. */

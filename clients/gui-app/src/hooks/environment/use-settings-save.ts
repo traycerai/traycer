@@ -1,5 +1,6 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  partialMatchKey,
   queryOptions,
   skipToken,
   useQueries,
@@ -21,6 +22,10 @@ import {
 } from "@traycer-clients/shared/environment/settings-save-target";
 import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
 import { settingValueSchema } from "@traycer/protocol/host/environment/settings-proposals";
+import {
+  settingsShownCopySchema,
+  type SettingsShownCopy,
+} from "@traycer/protocol/host/environment/settings-shown-copy";
 import {
   canonicalSettingValue,
   settingsSaveBaseAddress,
@@ -207,33 +212,81 @@ const SHOWN_READS: Record<SettingsSaveMethod, ShownRead> = {
   },
 };
 
+/** The copies each save's display read named on one computer, keyed by their spelling. */
+type SeenCopies = Map<string, Map<string, SettingsShownCopy>>;
+
+function noteShownCopy(
+  seen: SeenCopies,
+  hostId: string,
+  queryKey: QueryKey,
+  answer: unknown,
+): void {
+  if (typeof answer !== "object" || answer === null) return;
+  for (const [method, read] of Object.entries(SHOWN_READS)) {
+    if (
+      !partialMatchKey(
+        queryKey,
+        hostQueryKeys.methodScope(hostId, read.method),
+      ) ||
+      !read.shows(answer)
+    ) {
+      continue;
+    }
+    const named =
+      "shownCopy" in answer
+        ? settingsShownCopySchema().safeParse(answer.shownCopy)
+        : null;
+    const copy: SettingsShownCopy = named?.success === true ? named.data : null;
+    const copies = seen.get(method) ?? new Map<string, SettingsShownCopy>();
+    copies.set(JSON.stringify(copy), copy);
+    seen.set(method, copies);
+  }
+}
+
 /**
- * The copy the editor showed when its save was pressed: the one named by
- * every cached answer of the read it shows, any of which it may be showing.
- * Null when one names none (an older computer's), or two differ.
+ * Every copy the reads an editor shows named on its computer while the editor
+ * was open: a draft can be built on any answer the editor received, and
+ * keeps its values through a later one.
+ */
+function useSeenCopies(
+  queryClient: QueryClient,
+  hostId: string | null,
+): SeenCopies | null {
+  const seen = useMemo<SeenCopies | null>(
+    () => (hostId === null ? null : new Map()),
+    [hostId],
+  );
+  useEffect(() => {
+    if (seen === null || hostId === null) return;
+    const cache = queryClient.getQueryCache();
+    for (const query of cache.getAll()) {
+      noteShownCopy(seen, hostId, query.queryKey, query.state.data);
+    }
+    return cache.subscribe((event) => {
+      const query = cache.get(event.query.queryHash);
+      if (query === undefined) return;
+      noteShownCopy(seen, hostId, query.queryKey, query.state.data);
+    });
+  }, [queryClient, hostId, seen]);
+  return seen;
+}
+
+/**
+ * The copy the editor showed when its save was pressed: the one every answer
+ * of the read it shows named while it was open, any of which its draft may be
+ * built on. Null when one named none (an older computer's), or two differ.
  */
 function shownCopyAtPress(
   queryClient: QueryClient,
   hostId: string,
   method: SettingsSaveMethod,
-): number | null {
-  const read = SHOWN_READS[method];
-  const copies = queryClient
-    .getQueryCache()
-    .findAll({ queryKey: hostQueryKeys.methodScope(hostId, read.method) })
-    .flatMap((query) => {
-      const answer: unknown = query.state.data;
-      return typeof answer === "object" &&
-        answer !== null &&
-        read.shows(answer) &&
-        "shownCopy" in answer
-        ? [answer.shownCopy]
-        : [];
-    });
-  const [first] = copies;
-  return typeof first === "number" && copies.every((copy) => copy === first)
-    ? first
-    : null;
+  seen: SeenCopies,
+): NonNullable<SettingsShownCopy> | null {
+  for (const query of queryClient.getQueryCache().getAll()) {
+    noteShownCopy(seen, hostId, query.queryKey, query.state.data);
+  }
+  const copies = [...(seen.get(method)?.values() ?? [])];
+  return copies.length === 1 ? copies[0] : null;
 }
 
 /**
@@ -284,6 +337,7 @@ interface SaveScope {
   readonly viewerId: string;
   readonly session: string;
   readonly ledger: SaveLedger;
+  readonly seen: SeenCopies;
 }
 
 /** A delete is ordered as a put: an absent row says nothing of which save removed it. */
@@ -362,7 +416,7 @@ interface SaveOperation {
   readonly cloud: EnvironmentCloud;
   readonly order: number;
   readonly opening: OpeningReads;
-  readonly shownCopy: number | null;
+  readonly shownCopy: NonNullable<SettingsShownCopy> | null;
 }
 
 /** The service's base as the editor's opening read it: null when it holds none for this host. */
@@ -438,7 +492,7 @@ function serviceBase(
 
 /**
  * A save from an editor that opened without the service: its base is the
- * receipt of its own proposal, no newer than the copy the editor was shown.
+ * receipt of its own proposal, made in the copy the editor was shown.
  */
 async function followUnread(
   scope: SaveScope,
@@ -552,12 +606,14 @@ function useSaveScope(
   const viewerId = useCloudChatViewerId();
   const source = useEnvironmentCloud();
   const queryClient = useQueryClient();
+  const seen = useSeenCopies(queryClient, hostId);
   const scope = useMemo<SaveScope | null>(
     () =>
       coordinator === null ||
       source === null ||
       environmentId === null ||
       hostId === null ||
+      seen === null ||
       viewerId.length === 0
         ? null
         : {
@@ -569,6 +625,7 @@ function useSaveScope(
             viewerId,
             session,
             ledger,
+            seen,
           },
     [
       coordinator,
@@ -579,6 +636,7 @@ function useSaveScope(
       viewerId,
       session,
       ledger,
+      seen,
     ],
   );
 
@@ -641,6 +699,7 @@ export function useSettingsSave(
           scope.queryClient,
           scope.hostId,
           save.method,
+          scope.seen,
         ),
       };
       let pending: PendingSettingsSave;

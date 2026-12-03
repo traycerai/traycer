@@ -50,6 +50,7 @@ describe("MCP list/mutate mappers keep host notices", () => {
       notices: [BLOCKING],
       coverage: null,
       refreshError: null,
+      shownCopy: null,
     });
   });
 
@@ -67,6 +68,7 @@ describe("MCP list/mutate mappers keep host notices", () => {
       notices: [],
       coverage: null,
       refreshError: null,
+      shownCopy: null,
     });
   });
 
@@ -75,7 +77,13 @@ describe("MCP list/mutate mappers keep host notices", () => {
       mapProvidersListToMcpServers({
         response: { providers: [], native: null, shownCopy: null },
       }),
-    ).toEqual({ servers: [], notices: [], coverage: null, refreshError: null });
+    ).toEqual({
+      servers: [],
+      notices: [],
+      coverage: null,
+      refreshError: null,
+      shownCopy: null,
+    });
   });
 
   it("retains mutation notices and defaults them for an old host", () => {
@@ -95,6 +103,7 @@ describe("MCP list/mutate mappers keep host notices", () => {
       notices: [BLOCKING],
       coverage: null,
       refreshError: null,
+      shownCopy: null,
     });
     expect(
       mapNativeMutateToMcpMutate({
@@ -105,6 +114,7 @@ describe("MCP list/mutate mappers keep host notices", () => {
       notices: [],
       coverage: null,
       refreshError: null,
+      shownCopy: null,
     });
   });
 

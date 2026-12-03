@@ -5,6 +5,10 @@ import type {
 } from "@traycer-clients/shared/environment/environment-cloud";
 import type { SettingValue } from "@traycer/protocol/host/environment/settings-proposals";
 import { canonicalSettingValue } from "@traycer/protocol/host/environment/settings-save-mapping";
+import {
+  settingValueDigest,
+  type HeldApplyProposedAs,
+} from "@traycer-clients/shared/environment/environment-review";
 
 /**
  * authn's review as the app reaches it, answering as its routes do:
@@ -130,13 +134,52 @@ function refusal(
 function readApplyBody(body: unknown): {
   readonly revision: number;
   readonly expectedLiveRevision: number | null;
+  readonly proposedAs: HeldApplyProposedAs | null;
 } | null {
   if (typeof body !== "object" || body === null) return null;
   const revision: unknown = Reflect.get(body, "revision");
   const expected: unknown = Reflect.get(body, "expectedLiveRevision");
+  const proposed: unknown = Reflect.get(body, "proposedAs");
   if (typeof revision !== "number") return null;
   if (typeof expected !== "number" && expected !== null) return null;
-  return { revision, expectedLiveRevision: expected };
+  if (proposed === undefined || proposed === null) {
+    return { revision, expectedLiveRevision: expected, proposedAs: null };
+  }
+  if (typeof proposed !== "object") return null;
+  const proposalId: unknown = Reflect.get(proposed, "proposalId");
+  const hostId: unknown = Reflect.get(proposed, "hostId");
+  const sharingGeneration: unknown = Reflect.get(proposed, "sharingGeneration");
+  const kind: unknown = Reflect.get(proposed, "kind");
+  const key: unknown = Reflect.get(proposed, "key");
+  const os: unknown = Reflect.get(proposed, "os");
+  const op: unknown = Reflect.get(proposed, "op");
+  const valueDigest: unknown = Reflect.get(proposed, "valueDigest");
+  if (
+    typeof proposalId !== "string" ||
+    typeof hostId !== "string" ||
+    typeof sharingGeneration !== "number" ||
+    typeof kind !== "string" ||
+    typeof key !== "string" ||
+    (typeof os !== "string" && os !== null) ||
+    (op !== "put" && op !== "delete") ||
+    (typeof valueDigest !== "string" && valueDigest !== null)
+  ) {
+    return null;
+  }
+  return {
+    revision,
+    expectedLiveRevision: expected,
+    proposedAs: {
+      proposalId,
+      hostId,
+      sharingGeneration,
+      kind,
+      key,
+      os,
+      op,
+      valueDigest,
+    },
+  };
 }
 
 export function createReviewServiceFixture(
@@ -150,6 +193,7 @@ export function createReviewServiceFixture(
     {
       readonly holdRevision: number;
       readonly answer: Readonly<Record<string, unknown>>;
+      readonly proposalIds: readonly string[];
     }
   >();
   const applies: ReviewServiceApply[] = [];
@@ -229,11 +273,11 @@ export function createReviewServiceFixture(
     });
   };
 
-  const apply = (
+  const apply = async (
     userId: string,
     heldId: string,
     body: unknown,
-  ): EnvironmentTransportAnswer => {
+  ): Promise<EnvironmentTransportAnswer> => {
     if (!fixture.members.has(userId)) {
       return refusal(404, "Not Found", "environment_not_found");
     }
@@ -259,6 +303,12 @@ export function createReviewServiceFixture(
     const hold = held.get(heldId);
     if (hold === undefined) {
       const replay = consumed.get(heldId);
+      if (
+        sent.proposedAs !== null &&
+        replay?.proposalIds.includes(sent.proposedAs.proposalId) !== true
+      ) {
+        return attempted(409, false, json(409, { code: "superseded" }));
+      }
       return replay !== undefined && replay.holdRevision === sent.revision
         ? attempted(200, true, json(200, { ...replay.answer, replayed: true }))
         : attempted(
@@ -266,6 +316,25 @@ export function createReviewServiceFixture(
             false,
             refusal(404, "Not Found", "held_entry_not_found"),
           );
+    }
+    if (sent.proposedAs !== null) {
+      const proposedAs = sent.proposedAs;
+      const valueDigest =
+        hold.op === "delete" || hold.value === null
+          ? null
+          : await settingValueDigest(hold.value);
+      if (
+        !hold.proposalIds.includes(proposedAs.proposalId) ||
+        proposedAs.hostId !== hold.hostId ||
+        proposedAs.sharingGeneration !== hold.sharingGeneration ||
+        proposedAs.kind !== hold.kind ||
+        proposedAs.key !== hold.key ||
+        proposedAs.os !== hold.os ||
+        proposedAs.op !== hold.op ||
+        proposedAs.valueDigest !== valueDigest
+      ) {
+        return attempted(409, false, json(409, { code: "superseded" }));
+      }
     }
     const refused = applyConflict(hold, sent);
     if (refused !== null) return attempted(409, false, json(409, refused));
@@ -281,7 +350,11 @@ export function createReviewServiceFixture(
       item = itemRow(hold, written);
     }
     const answer = { item, revision: environmentRevision };
-    consumed.set(heldId, { holdRevision: hold.revision, answer });
+    consumed.set(heldId, {
+      holdRevision: hold.revision,
+      answer,
+      proposalIds: hold.proposalIds,
+    });
     applies.push({ userId, heldId });
     for (const waiter of waiters) {
       if (applies.length >= waiter.count) waiter.resolve();

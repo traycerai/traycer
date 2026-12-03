@@ -17,6 +17,7 @@ import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/ho
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import { nativeErrorMessage } from "@/lib/providers/native-error-copy";
+import type { SettingsShownCopy } from "@traycer/protocol/host/environment/settings-shown-copy";
 
 export type ProvidersListWireResponse = ResponseOfMethod<
   HostRpcRegistry,
@@ -39,7 +40,7 @@ export type McpListData = {
   /** A failed full-list refresh retained when other responses update rows. */
   readonly refreshError: HostRpcError | null;
   /** The copy a full list read answered from (`settings-shown-copy.ts`); null once any row came from elsewhere. */
-  readonly shownCopy: number | null;
+  readonly shownCopy: SettingsShownCopy;
 };
 export type PluginsListData = { readonly plugins: readonly ProviderPlugin[] };
 export type SkillsListData = { readonly skills: readonly ProviderSkill[] };
@@ -146,7 +147,7 @@ function completeMcpList(
   servers: readonly ProviderMcpServer[],
   notices: readonly ProviderMcpNotice[],
   coverage: ProviderMcpCoverage | null,
-  shownCopy: number | null,
+  shownCopy: SettingsShownCopy,
 ): McpListData {
   return {
     servers,

@@ -179,6 +179,22 @@ function choiceOutcome(
 }
 
 /** Of two windows applying one hold, one writes it; the other gets a replay of that write or `gone`. */
+/**
+ * The save an app applies by itself, as it remembered it. The service lands
+ * the hold only if that save's own proposal placed it, exactly as it was
+ * made; `valueDigest` is `settingValueDigest` of the value, null for a delete.
+ */
+export interface HeldApplyProposedAs {
+  readonly proposalId: string;
+  readonly hostId: string;
+  readonly sharingGeneration: number;
+  readonly kind: string;
+  readonly key: string;
+  readonly os: string | null;
+  readonly op: "put" | "delete";
+  readonly valueDigest: string | null;
+}
+
 export async function applyHeldChange(
   cloud: EnvironmentCloud,
   environmentId: string,
@@ -186,6 +202,8 @@ export async function applyHeldChange(
     readonly heldId: string;
     readonly revision: number;
     readonly expectedLiveRevision: number | null;
+    /** Null for a person's own Approve, which applies whatever they were shown. */
+    readonly proposedAs: HeldApplyProposedAs | null;
   },
 ): Promise<ReviewChoiceOutcome> {
   return choiceOutcome(
@@ -196,6 +214,7 @@ export async function applyHeldChange(
       {
         revision: hold.revision,
         expectedLiveRevision: hold.expectedLiveRevision,
+        ...(hold.proposedAs === null ? {} : { proposedAs: hold.proposedAs }),
       },
       REVIEW_OFFLINE_MESSAGE,
     ),
@@ -214,6 +233,7 @@ export async function applyReviewChoice(
       heldId: entry.entryId,
       revision: entry.heldRevision,
       expectedLiveRevision: entry.liveRevision,
+      proposedAs: null,
     });
   }
   return choiceOutcome(

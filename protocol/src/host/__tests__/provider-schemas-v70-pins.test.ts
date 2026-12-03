@@ -209,10 +209,24 @@ describe("the v7-era schemas are distinct objects from the canonical live ones",
     // only the shown copy to the 10.14 response, which names live.
     expect(stateLine.responseSchema).toBe(providersListResponseSchema);
     expect(
-      head.responseSchema.parse({ providers: [], native: null, shownCopy: 3 }),
+      head.responseSchema.parse({
+        providers: [],
+        native: null,
+        shownCopy: {
+          environmentId: "env-fixture",
+          bindingGeneration: 1,
+          sharingGeneration: 2,
+          revision: 3,
+        },
+      }),
     ).toEqual({
       ...providersListResponseSchema.parse({ providers: [], native: null }),
-      shownCopy: 3,
+      shownCopy: {
+        environmentId: "env-fixture",
+        bindingGeneration: 1,
+        sharingGeneration: 2,
+        revision: 3,
+      },
     });
     // ...and nothing below it does, on any major. 9.1 is listed explicitly
     // because it is the line this guard was written too late for: it held the

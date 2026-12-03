@@ -118,15 +118,15 @@ const environmentProposalSchemaV10 = lazySchema(() =>
 );
 
 /**
- * `deliveredRevision` and `copyRevision` are fixed when the edit was made: the
- * revision of the row the save was made over, and of the computer's copy it
+ * `deliveredRevision` and `copy` are fixed when the edit was made: the
+ * revision of the row the save was made over, and the computer's copy it
  * was in (`settings-shown-copy.ts`). An app applies a save from an editor that
  * could not read the service against that row only when the copy is the one
  * the editor was shown.
  */
 export const environmentProposalSchema = lazySchema(() =>
   environmentProposalSchemaV10.extend({
-    copyRevision: settingsShownCopySchema(),
+    copy: settingsShownCopySchema(),
   }),
 );
 export type EnvironmentProposal = z.infer<typeof environmentProposalSchema>;
@@ -170,7 +170,7 @@ export const environmentProposalsUpgradeV10ToV11 = defineUpgradePath<
   upgradeResponse: (response) => ({
     proposals: response.proposals.map((listed) => ({
       ...listed,
-      copyRevision: null,
+      copy: null,
     })),
   }),
 });

@@ -20,6 +20,10 @@ import type {
   SettingsItemEdit,
   SettingsSaveMapping,
 } from "@traycer/protocol/host/environment/settings-save-mapping";
+import {
+  sameShownCopy,
+  type SettingsShownCopy,
+} from "@traycer/protocol/host/environment/settings-shown-copy";
 import { settingsSaveMemoryKey } from "@/lib/persist";
 import {
   SETTINGS_SAVE_MEMORY_TTL_MS,
@@ -95,7 +99,7 @@ export interface SettingsSaveUnreadContext {
   readonly environmentId: string;
   readonly hostId: string;
   /** The copy the editor was shown (`settings-shown-copy.ts`). */
-  readonly shownCopy: number;
+  readonly shownCopy: NonNullable<SettingsShownCopy>;
   /** The OS the save's request names; null where the computer's rows decide it. */
   readonly statedOs: EnvironmentOs | null;
 }
@@ -205,7 +209,12 @@ function baseFromReceipt(
       ? // The edit leaves a per-OS item's OS to its receipt.
         (record.os === null) === (receipt.os === null)
       : receipt.os === awaited.statedOs);
-  return sameItem && listed.copyRevision === awaited.shownCopy
+  const copy = listed.copy;
+  return sameItem &&
+    copy !== null &&
+    sameShownCopy(copy, awaited.shownCopy) &&
+    copy.environmentId === record.environmentId &&
+    copy.sharingGeneration === receipt.sharingGeneration
     ? {
         sharingGeneration: receipt.sharingGeneration,
         os: receipt.os,
@@ -220,6 +229,8 @@ interface SentSave {
   readonly accountId: string;
   readonly applied: () => void;
 }
+
+class RetiredSave extends Error {}
 
 function isCurrent(id: string): boolean {
   return Object.hasOwn(useSettingsSaveMemoryStore.getState().records, id);
@@ -334,6 +345,9 @@ export function createSettingsSaveCoordinator(
     const watched: EnvironmentCloud = {
       ...cloud,
       transport: async (request) => {
+        // A later save of the item, in this window or another, retired this
+        // one while the apply was on its way: nothing is sent for it.
+        if (!isCurrent(id)) throw new RetiredSave();
         const answer = await cloud.transport(request);
         answered.status = answer.status;
         return answer;
@@ -344,10 +358,22 @@ export function createSettingsSaveCoordinator(
         heldId: hold.heldId,
         revision: hold.revision,
         expectedLiveRevision: record.expectedLiveRevision,
+        // The service lands only the hold this save placed, as it was made.
+        proposedAs: {
+          proposalId: record.editId,
+          hostId: record.hostId,
+          sharingGeneration: record.sharingGeneration,
+          kind: record.kind,
+          key: record.key,
+          os: record.os,
+          op: record.operation,
+          valueDigest: record.valueDigest,
+        },
       });
       // A conflict, gone or forbidden decides this hold for this save too.
       return outcome === "applied" ? "applied" : "decided";
-    } catch {
+    } catch (error) {
+      if (error instanceof RetiredSave) return "stays";
       if (!passingFailure(answered.status)) {
         store().noteUnanswered(id, hold.revision);
       }
@@ -574,19 +600,24 @@ export function createSettingsSaveCoordinator(
     followUps.clear();
   };
 
-  /** Every save of the item on the host that awaits its receipt is an earlier one: this save retires it. */
-  const retireAwaiting = (
-    environmentId: string,
-    hostId: string,
-    edit: SettingsItemEdit,
+  /**
+   * A save's intent ends every earlier save's claim on its item at once, before
+   * anything it waits for: an OS still unknown on either side may be the same
+   * row.
+   */
+  const retireAtIntent = (
+    saving: Pick<
+      SettingsSaveMemoryRecord,
+      "environmentId" | "hostId" | "kind" | "key" | "os"
+    >,
   ): void => {
     for (const [id, record] of Object.entries(store().records)) {
       if (
-        record.receiptBase !== null &&
-        record.environmentId === environmentId &&
-        record.hostId === hostId &&
-        record.kind === edit.kind &&
-        record.key === edit.key
+        record.environmentId === saving.environmentId &&
+        record.hostId === saving.hostId &&
+        record.kind === saving.kind &&
+        record.key === saving.key &&
+        (saving.os === null || record.os === null || record.os === saving.os)
       ) {
         forget(id);
       }
@@ -603,13 +634,13 @@ export function createSettingsSaveCoordinator(
     const begun = generation;
     const address = itemAddress(record.environmentId, record.hostId, edit);
     const intent = claimIntent(address);
+    retireAtIntent(record);
     const valueDigest =
       edit.operation === "put" ? await settingValueDigest(edit.value) : null;
     if (!isLatestIntent(address, intent)) return NOTHING_TO_REMEMBER;
     // The memory may be another account's by now: an edit is remembered only
     // in the memory of the account it was made for.
     if (memoryAccount() !== accountId) return ACCOUNT_CHANGED;
-    retireAwaiting(record.environmentId, record.hostId, edit);
     const id = store().remember({
       ...record,
       valueDigest,

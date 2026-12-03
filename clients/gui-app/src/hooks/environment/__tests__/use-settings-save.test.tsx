@@ -1,5 +1,9 @@
 import "../../../../__tests__/test-browser-apis";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  queryOptions,
+} from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -24,6 +28,7 @@ import type {
 } from "@traycer-clients/shared/environment/environment-cloud";
 import type { AuthnItemRow } from "@traycer-clients/shared/environment/authn-environment-schemas";
 import type { EnvironmentProposalsResponse } from "@traycer/protocol/host/environment/settings-proposals";
+import type { SettingsShownCopy } from "@traycer/protocol/host/environment/settings-shown-copy";
 import type { SetupScript } from "@traycer/protocol/host/environment-schemas";
 import type { ConfigShellGetResponseV11 } from "@traycer/protocol/host/config/index";
 import { hostRpcRegistry } from "@traycer/protocol/host";
@@ -53,6 +58,7 @@ import { useRenameProviderProfile } from "@/hooks/providers/use-rename-provider-
 import { useRecolorProviderProfile } from "@/hooks/providers/use-recolor-provider-profile-mutation";
 import { useRpcShellConfigController } from "@/components/settings/panels/shell/use-rpc-shell-config-controller";
 import type { ShellConfigController } from "@/components/settings/panels/shell/shell-config-controller";
+import { EnvOverrideEditor } from "@/components/settings/panels/env-override-editor";
 import {
   everyAnswerProposes,
   sendFollowedSave,
@@ -135,8 +141,22 @@ const ENVIRONMENT_ID = "environment-a";
 const HOST_ID = "host-a";
 const OTHER_HOST_ID = "host-b";
 const SHARING_GENERATION = 4;
+function shownCopyFor(
+  sharingGeneration: number,
+  revision: number,
+): SettingsShownCopy {
+  return {
+    environmentId: ENVIRONMENT_ID,
+    bindingGeneration: 1,
+    sharingGeneration,
+    revision,
+  };
+}
+const SHOWN_COPY = shownCopyFor(SHARING_GENERATION, 7);
 const PROVIDER_ID = "codex";
 const ITEM_KEY = `${PROVIDER_ID}:CODEX_API_KEY`;
+const EDITOR_VARIABLE_KEY = "APP_MODE";
+const EDITOR_ITEM_KEY = `${PROVIDER_ID}:${EDITOR_VARIABLE_KEY}`;
 const ROW_ORDER_KEY = "SAVE_ORDERING_CASE";
 let authIdentityGeneration = 0;
 type SetEnvOverrideResponse = ResponseOfMethod<
@@ -341,6 +361,7 @@ interface SaveHarness {
   readonly recordsAtSend: (SettingsSaveMemoryRecord | null)[];
   readonly cloud: EnvironmentCloud;
   readonly environmentCloud: () => EnvironmentCloud;
+  readonly refetchShownCopy: (copy: SettingsShownCopy) => Promise<void>;
   readonly rotateBearerToken: () => void;
   /** Takes the host's address out of its row and tells the registry the row moved. */
   readonly disconnectHost: () => void;
@@ -409,7 +430,7 @@ function makeSaveHarness(overrides: {
   readonly hostListed?: boolean;
   readonly failHosts?: boolean;
   readonly failItems?: boolean;
-  readonly shownCopies?: readonly (number | null)[];
+  readonly shownCopies?: readonly SettingsShownCopy[];
   readonly itemsGate?: Deferred<EnvironmentTransportAnswer> | null;
   readonly rowsByKind?: Readonly<Record<string, readonly AuthnItemRow[]>>;
   readonly localHostId?: string | null;
@@ -698,17 +719,34 @@ function makeSaveHarness(overrides: {
       mutations: { retry: false },
     },
   });
-  const shownCopies = overrides.shownCopies ?? [7];
+  const shownCopies = overrides.shownCopies ?? [SHOWN_COPY];
   shownCopies.forEach((shownCopy, index) => {
-    queryClient.setQueryData(
-      [
+    const answer = { providers: [], native: null, shownCopy };
+    const options = queryOptions({
+      queryKey: [
         ...hostQueryKeys.methodScope(HOST_ID, "providers.list"),
         "settings-save-test-answer",
         index,
       ],
-      { providers: [], native: null, shownCopy },
-    );
+      queryFn: () => Promise.resolve(answer),
+      initialData: answer,
+    });
+    queryClient.getQueryCache().build(queryClient, options);
   });
+  const refetchShownCopy = async (copy: SettingsShownCopy): Promise<void> => {
+    const answer = { providers: [], native: null, shownCopy: copy };
+    await queryClient.fetchQuery(
+      queryOptions({
+        queryKey: [
+          ...hostQueryKeys.methodScope(HOST_ID, "providers.list"),
+          "settings-save-test-answer",
+          0,
+        ],
+        queryFn: () => Promise.resolve(answer),
+        staleTime: 0,
+      }),
+    );
+  };
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://auth.test/sign-in",
     authnBaseUrl: "https://authn.test",
@@ -783,6 +821,7 @@ function makeSaveHarness(overrides: {
     recordsAtSend,
     cloud,
     environmentCloud,
+    refetchShownCopy,
     rotateBearerToken: () => {
       bearerToken = "rotated-test-token";
     },
@@ -835,6 +874,33 @@ function useEnvOverrideEditor() {
   );
 }
 
+function SettingsSaveEnvOverrideEditor(props: {
+  readonly onSaved: () => void;
+}): ReactNode {
+  const save = useEnvOverrideEditor();
+  return (
+    <EnvOverrideEditor
+      overrides={[{ key: EDITOR_VARIABLE_KEY, value: "old-value" }]}
+      disabled={save.isPending}
+      namePlaceholder="VARIABLE_NAME"
+      emptyLabel="No variables."
+      rowNotes={new Map()}
+      staleRefusal={null}
+      onCommit={async (_oldKey, key, value) => {
+        if (value === null) throw new Error("Expected a saved value");
+        typedValue = value;
+        await save.mutateAsync({
+          providerId: PROVIDER_ID,
+          key,
+          executableWriteGrant: null,
+        });
+        props.onSaved();
+      }}
+      onDelete={() => Promise.resolve()}
+    />
+  );
+}
+
 function setTarget(value: string) {
   typedValue = value;
   return {
@@ -876,20 +942,67 @@ function proposalForEdit(
         },
         localOverride: false,
         deliveredRevision,
-        copyRevision: 7,
+        copy: shownCopyFor(sharingGeneration, 7),
       },
     ],
   };
 }
 
-function withCopyRevision(
+function proposalForEditor(copy: SettingsShownCopy): EnvironmentProposalsResponse {
+  const receipt = proposalForEdit(
+    "receipt-placeholder",
+    3,
+    copy.sharingGeneration,
+  ).proposals[0];
+  if (receipt === undefined) throw new Error("Expected a proposal receipt");
+  return {
+    proposals: [
+      {
+        ...receipt,
+        proposal: { ...receipt.proposal, key: EDITOR_ITEM_KEY },
+        copy,
+      },
+    ],
+  };
+}
+
+function editorReviewAnswer(heldId: string): EnvironmentTransportAnswer {
+  return {
+    status: 200,
+    text: JSON.stringify({
+      review: {
+        hosts: [],
+        needsYou: [
+          {
+            type: "held",
+            heldId,
+            revision: 9,
+            kind: "env_override",
+            key: EDITOR_ITEM_KEY,
+            os: "macos",
+            hostId: HOST_ID,
+            sharingGeneration: SHARING_GENERATION,
+            hostName: "Local host",
+            heldAt: 2,
+            live: { revision: 3, value: { value: "old-value" } },
+            op: "put",
+            value: { value: "saved-offline" },
+            proposalIds: [],
+          },
+        ],
+      },
+    }),
+  };
+}
+
+function withCopy(
   response: EnvironmentProposalsResponse,
-  copyRevision: number | null,
+  copy: SettingsShownCopy,
 ): EnvironmentProposalsResponse {
   return {
     proposals: response.proposals.map((listed) => ({
       ...listed,
-      copyRevision,
+      copy,
     })),
   };
 }
@@ -957,7 +1070,7 @@ function setupProposalForEdit(
         },
         localOverride: false,
         deliveredRevision: 9,
-        copyRevision: 7,
+        copy: SHOWN_COPY,
       },
     ],
   };
@@ -1016,7 +1129,7 @@ function variableProposalForEdit(
         },
         localOverride: false,
         deliveredRevision: 9,
-        copyRevision: 7,
+        copy: SHOWN_COPY,
       },
     ],
   };
@@ -1244,6 +1357,7 @@ describe("settings-save callers", () => {
     const harness = makeSaveHarness({
       rows: [row("macos", "old-value", 3)],
       proposals: proposalForEdit("receipt-placeholder", 3, 17),
+      shownCopies: [shownCopyFor(17, 7)],
       reviewAnswer: reviewAnswerForEdit({
         heldId: "held-cold-save",
         value: "saved-offline",
@@ -1291,7 +1405,7 @@ describe("settings-save callers", () => {
             state: "proposed",
           },
           deliveredRevision: 3,
-          copyRevision: 7,
+          copy: shownCopyFor(17, 7),
         },
       ],
     });
@@ -1305,12 +1419,94 @@ describe("settings-save callers", () => {
     expect(records()).toEqual([]);
   });
 
+  it("leaves an open environment-variable draft in Review after a newer display read", async () => {
+    const newerCopy = shownCopyFor(SHARING_GENERATION, SHOWN_COPY.revision + 1);
+    const harness = makeSaveHarness({
+      rows: [
+        itemRow(
+          { kind: "env_override", key: EDITOR_ITEM_KEY },
+          "macos",
+          { value: "old-value" },
+          3,
+        ),
+      ],
+      proposals: proposalForEditor(newerCopy),
+      reviewAnswer: editorReviewAnswer("held-newer-display-copy"),
+      failHosts: true,
+      failItems: true,
+    });
+    const saved = deferred<void>();
+    render(
+      harness.wrapper({
+        children: <SettingsSaveEnvOverrideEditor onSaved={() => saved.resolve(undefined)} />,
+      }),
+    );
+    await waitForPreparedReads(harness, "env_override");
+
+    const valueInput = screen.getByRole("textbox", {
+      name: `Value for ${EDITOR_VARIABLE_KEY}`,
+    });
+    fireEvent.change(valueInput, { target: { value: "saved-offline" } });
+    await act(async () => harness.refetchShownCopy(newerCopy));
+    fireEvent.blur(valueInput);
+    await act(async () => saved.promise);
+
+    expect(harness.savePayloads[0]?.request).toMatchObject({
+      key: EDITOR_VARIABLE_KEY,
+      value: "saved-offline",
+    });
+    expect(records()).toEqual([]);
+    expect(reviewApplyRequests(harness)).toEqual([]);
+  });
+
+  it("remembers and applies an editor draft opened and saved without a refetch", async () => {
+    const harness = makeSaveHarness({
+      rows: [
+        itemRow(
+          { kind: "env_override", key: EDITOR_ITEM_KEY },
+          "macos",
+          { value: "old-value" },
+          3,
+        ),
+      ],
+      proposals: proposalForEditor(SHOWN_COPY),
+      reviewAnswer: editorReviewAnswer("held-no-refetch"),
+      failHosts: true,
+      failItems: true,
+    });
+    const saved = deferred<void>();
+    render(
+      harness.wrapper({
+        children: <SettingsSaveEnvOverrideEditor onSaved={() => saved.resolve(undefined)} />,
+      }),
+    );
+    await waitForPreparedReads(harness, "env_override");
+
+    const valueInput = screen.getByRole("textbox", {
+      name: `Value for ${EDITOR_VARIABLE_KEY}`,
+    });
+    fireEvent.change(valueInput, { target: { value: "saved-offline" } });
+    fireEvent.blur(valueInput);
+    await act(async () => saved.promise);
+
+    expect(harness.savePayloads[0]?.request).toMatchObject({
+      key: EDITOR_VARIABLE_KEY,
+      value: "saved-offline",
+    });
+    await waitFor(() => expect(reviewApplyRequests(harness)).toHaveLength(1));
+    expect(requestBody(reviewApplyRequests(harness)[0])).toMatchObject({
+      revision: 9,
+      expectedLiveRevision: 3,
+    });
+    expect(records()).toEqual([]);
+  });
+
   it("keeps a cold editor save in Review when its receipt copy differs from the shown copy", async () => {
     const harness = makeSaveHarness({
       rows: [row("macos", "old-value", 3)],
-      proposals: withCopyRevision(
+      proposals: withCopy(
         proposalForEdit("receipt-placeholder", 6, SHARING_GENERATION),
-        6,
+        shownCopyFor(SHARING_GENERATION, 6),
       ),
       reviewAnswer: reviewAnswerForEdit({
         heldId: "held-newer-receipt",
@@ -1340,9 +1536,29 @@ describe("settings-save callers", () => {
   it("keeps a cold save in Review when cached answers of the shown read disagree", async () => {
     const harness = makeSaveHarness({
       proposals: proposalForEdit("receipt-placeholder", 3, SHARING_GENERATION),
-      shownCopies: [7, 8],
+      shownCopies: [SHOWN_COPY, shownCopyFor(SHARING_GENERATION, 8)],
       failHosts: true,
       failItems: true,
+    });
+    const { result } = renderHook(() => useEnvOverrideEditor(), {
+      wrapper: harness.wrapper,
+    });
+    await waitForPreparedReads(harness, "env_override");
+
+    await act(async () => {
+      await result.current.mutateAsync(setTarget("saved-offline"));
+    });
+
+    expect(harness.savePayloads).toHaveLength(1);
+    expect(records()).toEqual([]);
+    expect(reviewApplyRequests(harness)).toEqual([]);
+  });
+
+  it("does not remember a save when only part of the service base was read", async () => {
+    const harness = makeSaveHarness({
+      rows: [row("macos", "old-value", 3)],
+      proposals: proposalForEdit("receipt-placeholder", 3, SHARING_GENERATION),
+      failHosts: true,
     });
     const { result } = renderHook(() => useEnvOverrideEditor(), {
       wrapper: harness.wrapper,
@@ -1394,6 +1610,7 @@ describe("settings-save callers", () => {
     const harness = makeSaveHarness({
       rows: [row("macos", "old-value", 3)],
       proposals: proposalForEdit("receipt-placeholder", 3, 17),
+      shownCopies: [shownCopyFor(17, 7)],
       reviewAnswer: reviewAnswerForEdit({
         heldId: "held-cold-conflict",
         value: "saved-offline",
@@ -1746,6 +1963,7 @@ describe("settings-save callers", () => {
     const harness = makeSaveHarness({
       rows: [row("macos", "old-value", 3)],
       itemsGate,
+      shownCopies: [],
     });
     const { result } = renderHook(() => useProvidersDeleteEnvOverride(), {
       wrapper: harness.wrapper,
@@ -2335,7 +2553,7 @@ describe("settings-save callers", () => {
           },
           localOverride: false,
           deliveredRevision: 3,
-          copyRevision: 7,
+          copy: SHOWN_COPY,
         },
       ],
     };
