@@ -84,6 +84,7 @@ describe("the wait before a pool returns to a computer", () => {
       deletedOnComputerCount: 0,
       withUnchangedParagraph: false,
       statesPositions: { pool: true, computer: true },
+      withoutPositionCount: 0,
     });
   const open = (name: string, documentCount: number) =>
     openColumnWait(name, documentCount, 0);
@@ -492,6 +493,7 @@ describe("the wait before a pool returns to a computer", () => {
       deletedOnComputerCount: 0,
       withUnchangedParagraph: false,
       statesPositions: { pool: true, computer: true },
+      withoutPositionCount: 0,
     });
     const [a, b] = rig.documents;
     const word = keyWords();
@@ -574,6 +576,7 @@ describe("the wait before a pool returns to a computer", () => {
         deletedOnComputerCount: 0,
         withUnchangedParagraph: true,
         statesPositions: { pool: true, computer: true },
+        withoutPositionCount: 0,
       });
       const [a, b] = rig.documents;
       const word = keyWords();
@@ -848,6 +851,7 @@ describe("the wait before a pool returns to a computer", () => {
         deletedOnComputerCount: 1,
         withUnchangedParagraph: false,
         statesPositions: { pool: true, computer: true },
+        withoutPositionCount: 0,
       });
       expect(name.length).toBeGreaterThan(0);
       const [a, b] = rig.documents;
@@ -1103,6 +1107,7 @@ describe("the wait before a pool returns to a computer", () => {
         deletedOnComputerCount: 1,
         withUnchangedParagraph: false,
         statesPositions: { pool: true, computer: true },
+        withoutPositionCount: 0,
       });
       const [a, b] = rig.documents;
       const word = keyWords();
@@ -1186,6 +1191,7 @@ describe("the wait before a pool returns to a computer", () => {
         deletedOnComputerCount: 0,
         withUnchangedParagraph: true,
         statesPositions: { pool: true, computer: true },
+        withoutPositionCount: 0,
       });
       const { artifactId } = rig.documents[0];
       const word = keyWords();

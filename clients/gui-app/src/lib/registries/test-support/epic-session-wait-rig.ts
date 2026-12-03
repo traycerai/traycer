@@ -453,6 +453,11 @@ export async function openWaitRig(options: {
     readonly pool: boolean;
     readonly computer: boolean;
   };
+  /**
+   * How many documents, from the last, have no position on either server,
+   * whatever `statesPositions` says: their seeds, answers and saves state none.
+   */
+  readonly withoutPositionCount: number;
 }): Promise<WaitRig> {
   const { name } = options;
   const epicId = `epic-${name}`;
@@ -472,7 +477,13 @@ export async function openWaitRig(options: {
   let poolStateSeq = 0;
   // The pool's last answered position per document, and the position the
   // computer's copy stands at, for the servers that state positions.
-  const { statesPositions } = options;
+  const withoutPosition = new Set(
+    artifactIds.slice(artifactIds.length - options.withoutPositionCount),
+  );
+  const poolStatesPosition = (artifactId: string): boolean =>
+    options.statesPositions.pool && !withoutPosition.has(artifactId);
+  const computerStatesPosition = (artifactId: string): boolean =>
+    options.statesPositions.computer && !withoutPosition.has(artifactId);
   const poolPosition = new Map<string, number>();
   const computerPosition = new Map<string, number>();
   const poolStandsAt = (artifactId: string): number =>
@@ -488,13 +499,13 @@ export async function openWaitRig(options: {
   };
   /** The computer's copy takes in the pool's text, and stands where that text stands. */
   const takesInPoolText = (artifactId: string): number | undefined => {
-    if (!statesPositions.computer) return undefined;
+    if (!computerStatesPosition(artifactId)) return undefined;
     const position = positionOfPoolText(artifactId);
     computerPosition.set(artifactId, position);
     return position;
   };
   const computerStates = (artifactId: string): number | undefined =>
-    statesPositions.computer
+    computerStatesPosition(artifactId)
       ? (computerPosition.get(artifactId) ?? COMPUTER_FIRST_POSITION)
       : undefined;
   useAuthStore.setState({
@@ -663,7 +674,7 @@ export async function openWaitRig(options: {
     deliverPositionedDoc(lane, poolEpoch, {
       docGuid: d.poolGuid,
       doc: d.poolDoc,
-      publishedSeq: statesPositions.pool
+      publishedSeq: poolStatesPosition(d.artifactId)
         ? poolStandsAt(d.artifactId)
         : undefined,
       readOnly: undefined,
@@ -867,7 +878,7 @@ export async function openWaitRig(options: {
       const d = document(artifactId);
       d.poolAnsweredTook = d.poolTook;
       let position: number | undefined;
-      if (statesPositions.pool) {
+      if (poolStatesPosition(artifactId)) {
         position = poolStandsAt(artifactId) + 1;
         poolPosition.set(artifactId, position);
       }
