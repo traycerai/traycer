@@ -1,4 +1,3 @@
-import * as Y from "yjs";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { appLogger } from "@/lib/logger";
 import { judgeSuccessorBody } from "@/stores/epics/open-epic/runtime/judge-successor-body";
@@ -20,24 +19,10 @@ import type {
  */
 const FIRST_PAUSE_LIMIT_MS = 30_000;
 
-/** One server's copy of a document, and how often that server changed it. */
-interface WatchedCopy {
-  doc: Y.Doc | null;
-  updates: number;
-}
-
 /** One document that is open in the window, held open on the computer. */
 interface OpenDocument {
   readonly docKey: string;
   readonly release: () => void;
-  readonly onComputer: WatchedCopy;
-  readonly onPool: WatchedCopy;
-  /**
-   * The pool's copy as last read, and whether it is being read. Kept with this
-   * opening of the document: nothing counts its changes while it is closed.
-   */
-  confirmed: { readonly stamp: string; readonly body: Uint8Array } | null;
-  readsConfirmed: boolean;
   /**
    * `unknown`: the computer refused the document before it knew the artifact,
    * which this window has. `asked-again`: it knows it now and was asked again.
@@ -45,16 +30,10 @@ interface OpenDocument {
   refusal: "unknown" | "asked-again" | null;
 }
 
-/** A document the computer had not reached when a try ended. */
-interface MissedTarget {
-  readonly publishedSeq: number | null;
-  readonly computerStamp: string;
-  readonly poolStamp: string;
-}
-
 /** What the last try that ended short of a move was still waiting for. */
 interface MissedTry {
-  readonly behind: Map<string, MissedTarget>;
+  /** The position the computer had not reached, for each document behind. */
+  readonly behind: Map<string, number | null>;
   /** The confirmed revision of each document with an unanswered batch. */
   readonly unanswered: ReadonlyMap<string, number | null>;
 }
@@ -191,12 +170,13 @@ export function createEpicSessionReturnWait({
     return needsCloud ? computerUp() : computerConnected();
   }
 
-  function computerCopy(artifactId: string): Y.Doc | null {
+  function computerServes(artifactId: string): boolean {
     const state = successor.store.getState();
-    return state.artifactRooms.stateByArtifactId[artifactId] === "ready" &&
-      !state.isArtifactBodyReconnecting(artifactId)
-      ? (state.getArtifactFragment(artifactId)?.doc ?? null)
-      : null;
+    return (
+      state.artifactRooms.stateByArtifactId[artifactId] === "ready" &&
+      !state.isArtifactBodyReconnecting(artifactId) &&
+      state.getArtifactFragment(artifactId) !== null
+    );
   }
 
   function servesReadOnly(artifactId: string): boolean {
@@ -218,64 +198,10 @@ export function createEpicSessionReturnWait({
     );
   }
 
-  function computerMinor(artifactId: string) {
-    return successor.documentStreamMinor?.(artifactId) ?? "unknown";
-  }
-
-  function isOnChain(artifactId: string): boolean {
-    return outgoing.bodiesOnChain?.().has(artifactId) === true;
-  }
-
-  /** Changes with everything the proof reads of the computer. */
-  function computerStamp(artifactId: string, document: OpenDocument): string {
-    return JSON.stringify([
-      successor.store.getState().artifactRooms.bodyGenerationByArtifactId?.[
-        artifactId
-      ],
-      document.onComputer.updates,
-      readSeq(successor, artifactId),
-      computerMinor(artifactId),
-    ]);
-  }
-
-  /** Changes with everything the proof reads of the pool. */
-  function poolStamp(artifactId: string, document: OpenDocument): string {
-    return JSON.stringify([
-      confirmedRevision(artifactId),
-      document.onPool.updates,
-      readSeq(outgoing, artifactId),
-      isOnChain(artifactId),
-    ]);
-  }
-
   function closeDocument(artifactId: string, document: OpenDocument): void {
     documents.delete(artifactId);
     missed?.behind.delete(artifactId);
-    document.onComputer.doc?.off("update", noteServerUpdate);
-    document.onPool.doc?.off("update", noteServerUpdate);
     document.release();
-  }
-
-  function noteServerUpdate(
-    _update: Uint8Array,
-    _origin: unknown,
-    doc: Y.Doc,
-    transaction: Y.Transaction,
-  ): void {
-    if (transaction.local) return;
-    for (const { onComputer, onPool } of documents.values()) {
-      for (const copy of [onComputer, onPool])
-        if (copy.doc === doc) copy.updates += 1;
-    }
-    noteChange();
-  }
-
-  function watchCopy(copy: WatchedCopy, doc: Y.Doc | null): void {
-    if (doc === copy.doc) return;
-    copy.doc?.off("update", noteServerUpdate);
-    doc?.on("update", noteServerUpdate);
-    copy.doc = doc;
-    copy.updates += 1;
   }
 
   /** Holds exactly the documents that are open in the window now. */
@@ -295,19 +221,9 @@ export function createEpicSessionReturnWait({
         documents.set(artifactId, {
           docKey,
           release: state.acquireArtifactBodyLease(artifactId),
-          onComputer: { doc: null, updates: 0 },
-          onPool: { doc: null, updates: 0 },
-          confirmed: null,
-          readsConfirmed: false,
           refusal: null,
         });
       }
-      const document = documents.get(artifactId);
-      if (document === undefined) continue;
-      const readDoc = (handle: OpenEpicStoreHandle) =>
-        handle.store.getState().getArtifactFragment(artifactId)?.doc ?? null;
-      watchCopy(document.onComputer, readDoc(successor));
-      watchCopy(document.onPool, readDoc(outgoing));
     }
   }
 
@@ -347,100 +263,52 @@ export function createEpicSessionReturnWait({
   // ── Proof ─────────────────────────────────────────────────────────────────
 
   /**
-   * The pool's copy as it stands now, with other people's words in it, or null
-   * while it is being read. The computer's copy has those words too, so an
-   * older read would not compare as the same text.
+   * The position the computer's copy must have before the move: that of the
+   * edits the pool confirmed to this window, or of the copy this window typed
+   * on when none of its typing was sent. Null when this window has written
+   * nothing here, or the pool states none.
    */
-  function confirmedBody(
-    artifactId: string,
-    document: OpenDocument,
-  ): Uint8Array | null {
-    const stamp = poolStamp(artifactId, document);
-    if (document.confirmed?.stamp === stamp) return document.confirmed.body;
-    if (document.readsConfirmed) return null;
-    document.readsConfirmed = true;
-    void (outgoing.readConfirmedBody?.(artifactId) ?? Promise.resolve(null))
-      .catch((cause: unknown) => {
-        appLogger.error(
-          "[epic-return] could not read the confirmed document",
-          { epicId, artifactId },
-          cause,
-        );
-        return null;
-      })
-      .then((answer) => {
-        document.readsConfirmed = false;
-        if (documents.get(artifactId) !== document) return;
-        // A change during the read can be missing from it: read once more.
-        const isCurrent = poolStamp(artifactId, document) === stamp;
-        if (answer !== null && isCurrent)
-          document.confirmed = { stamp, body: answer.body };
-        if (answer !== null || !isCurrent) noteChange();
-      });
-    return null;
-  }
-
-  /**
-   * What the computer's copy must hold before the move: the edits the pool
-   * confirmed to this window, or the copy this window typed on when none of
-   * its typing was sent. Null when this window has written nothing here.
-   */
-  function requiredCopy(
-    artifactId: string,
-  ): { readonly publishedSeq: number | null } | null {
+  function requiredPosition(artifactId: string): number | null {
     const delivery = outgoing.readBodyDelivery?.(artifactId);
     if (delivery === undefined) return null;
-    if (delivery.confirmed !== null) return delivery.confirmed;
-    return delivery.owed
-      ? { publishedSeq: readSeq(outgoing, artifactId) }
-      : null;
+    if (delivery.confirmed !== null) return delivery.confirmed.publishedSeq;
+    return delivery.owed ? readSeq(outgoing, artifactId) : null;
   }
 
   /**
    * The same for everything the pool's copy has, other people's words
-   * included: the position of the whole copy, or null without one.
+   * included.
    */
-  function wholeCopy(artifactId: string): {
-    readonly publishedSeq: number | null;
-  } {
+  function wholePosition(artifactId: string): number | null {
     const stated = readSeq(outgoing, artifactId);
     const confirmed = outgoing.readBodyDelivery?.(artifactId).confirmed ?? null;
-    if (confirmed === null) return { publishedSeq: stated };
-    return {
-      publishedSeq:
-        confirmed.publishedSeq === null
-          ? null
-          : Math.max(confirmed.publishedSeq, stated ?? 0),
-    };
+    if (confirmed === null) return stated;
+    return confirmed.publishedSeq === null
+      ? null
+      : Math.max(confirmed.publishedSeq, stated ?? 0);
   }
 
-  function computerHolds(
-    artifactId: string,
-    document: OpenDocument,
-    copy: Y.Doc,
-    required: { readonly publishedSeq: number | null } | null,
-  ): boolean {
+  /**
+   * Only two positions show whether a copy has taken in an edit. Where one is
+   * missing there is nothing to wait for: the window moves once the pool has
+   * answered, and what it confirmed is settled after the move.
+   */
+  function computerHolds(artifactId: string, position: number | null): boolean {
     const publishedSeq = readSeq(successor, artifactId);
-    const comparesText =
-      required !== null &&
-      (required.publishedSeq === null || publishedSeq === null);
     return (
       judgeSuccessorBody({
         artifactId,
-        onChain: isOnChain(artifactId),
+        onChain: outgoing.bodiesOnChain?.().has(artifactId) === true,
         confirmed:
-          required === null
+          position === null || publishedSeq === null
             ? null
-            : {
-                hostId: POOL_HOST_ID,
-                publishedSeq: required.publishedSeq,
-                body: comparesText ? confirmedBody(artifactId, document) : null,
-              },
+            : { hostId: POOL_HOST_ID, publishedSeq: position, body: null },
         successor: {
           hostId: successorHostId,
-          documentMinor: computerMinor(artifactId),
+          documentMinor:
+            successor.documentStreamMinor?.(artifactId) ?? "unknown",
           publishedSeq,
-          body: comparesText ? Y.encodeStateAsUpdate(copy) : null,
+          body: null,
         },
       }) === "holds"
     );
@@ -454,14 +322,16 @@ export function createEpicSessionReturnWait({
   function provedSuccessions(): BodySuccession[] {
     const guidOf = (handle: OpenEpicStoreHandle, artifactId: string) =>
       handle.store.getState().artifactRooms.docGuidByArtifactId?.[artifactId];
-    return [...documents].flatMap(([artifactId, document]) => {
-      const copy = computerCopy(artifactId);
+    return [...documents.keys()].flatMap((artifactId) => {
+      const position = wholePosition(artifactId);
       const sourceDocGuid = guidOf(outgoing, artifactId);
       const successorDocGuid = guidOf(successor, artifactId);
-      return copy !== null &&
+      return position !== null &&
+        readSeq(successor, artifactId) !== null &&
+        computerServes(artifactId) &&
         sourceDocGuid !== undefined &&
         successorDocGuid !== undefined &&
-        computerHolds(artifactId, document, copy, wholeCopy(artifactId))
+        computerHolds(artifactId, position)
         ? [{ source: outgoing, artifactId, sourceDocGuid, successorDocGuid }]
         : [];
     });
@@ -472,14 +342,12 @@ export function createEpicSessionReturnWait({
    * not. The pool still has to answer for it.
    */
   function documentsBehind(): string[] {
-    return [...documents].flatMap(([artifactId, document]) => {
-      const copy = computerCopy(artifactId);
-      return copy !== null &&
+    return [...documents.keys()].filter(
+      (artifactId) =>
+        computerServes(artifactId) &&
         !servesReadOnly(artifactId) &&
-        !computerHolds(artifactId, document, copy, requiredCopy(artifactId))
-        ? [artifactId]
-        : [];
-    });
+        !computerHolds(artifactId, requiredPosition(artifactId)),
+    );
   }
 
   function involvedDocuments(open: Iterable<string>): string[] {
@@ -517,16 +385,12 @@ export function createEpicSessionReturnWait({
   }
 
   function missedNow(): MissedTry {
-    const behind = new Map<string, MissedTarget>();
-    for (const artifactId of documentsBehind()) {
-      const document = documents.get(artifactId);
-      if (document === undefined) continue;
-      behind.set(artifactId, {
-        publishedSeq: requiredCopy(artifactId)?.publishedSeq ?? null,
-        computerStamp: computerStamp(artifactId, document),
-        poolStamp: poolStamp(artifactId, document),
-      });
-    }
+    const behind = new Map(
+      documentsBehind().map((artifactId) => [
+        artifactId,
+        requiredPosition(artifactId),
+      ]),
+    );
     const unanswered = new Map(
       involvedDocuments(documents.keys())
         .filter((artifactId) => !poolAnswered(artifactId))
@@ -547,23 +411,14 @@ export function createEpicSessionReturnWait({
     noteChange();
   }
 
-  function reachedTarget(
+  function reachedPosition(
     artifactId: string,
-    document: OpenDocument,
-    copy: Y.Doc,
-    target: MissedTarget,
+    position: number | null,
   ): boolean {
-    const seq = readSeq(successor, artifactId);
-    if (target.publishedSeq !== null && seq !== null)
-      return seq >= target.publishedSeq;
-    // By text the pool can be the one that had to catch up. The person's own
-    // typing changes the pool too, so there only a proof counts: a computer
-    // that is stuck would otherwise be paused for at every answer.
-    return (
-      computerStamp(artifactId, document) !== target.computerStamp ||
-      (poolStamp(artifactId, document) !== target.poolStamp &&
-        computerHolds(artifactId, document, copy, requiredCopy(artifactId)))
-    );
+    const publishedSeq = readSeq(successor, artifactId);
+    return position === null || publishedSeq === null
+      ? computerHolds(artifactId, position)
+      : publishedSeq >= position;
   }
 
   /**
@@ -579,14 +434,16 @@ export function createEpicSessionReturnWait({
       )
         return false;
     }
-    for (const [artifactId, target] of missed.behind) {
-      const document = documents.get(artifactId);
-      const copy = computerCopy(artifactId);
+    for (const [artifactId, position] of missed.behind) {
       // Closed since, or one the window no longer waits for: every document
-      // without a copy has been refused for good by now.
-      if (document === undefined || copy === null || servesReadOnly(artifactId))
-        continue;
-      if (!reachedTarget(artifactId, document, copy, target)) return false;
+      // that is not served has been refused for good by now.
+      if (
+        documents.has(artifactId) &&
+        computerServes(artifactId) &&
+        !servesReadOnly(artifactId) &&
+        !reachedPosition(artifactId, position)
+      )
+        return false;
     }
     return true;
   }
@@ -606,8 +463,7 @@ export function createEpicSessionReturnWait({
     return (
       !computerUp() &&
       involved.every(poolAnswered) &&
-      documentsBehind().length > 0 &&
-      [...documents.values()].every(({ readsConfirmed }) => !readsConfirmed)
+      documentsBehind().length > 0
     );
   }
 
@@ -621,8 +477,7 @@ export function createEpicSessionReturnWait({
     const open = new Set(outgoing.mountedBodyIds?.() ?? []);
     holdOpenDocuments(open);
     const served = [...open].every(
-      (artifactId) =>
-        computerCopy(artifactId) !== null || computerRefused(artifactId),
+      (artifactId) => computerServes(artifactId) || computerRefused(artifactId),
     );
     const involved = involvedDocuments(open);
     if (

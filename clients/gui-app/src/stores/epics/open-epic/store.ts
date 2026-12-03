@@ -1531,15 +1531,6 @@ export interface OpenEpicStoreHandle {
   readonly undeliveredBodyIds?: () => readonly string[];
   /** Called when an answer of the two reads above can have changed. */
   readonly observeBodyDelivery?: (listener: () => void) => () => void;
-  /**
-   * The document as this session's server confirmed it, with nothing in flight
-   * or never sent in it, and the `confirmed.revision` it was read at. Null when
-   * the worker cannot give it, or an edit was confirmed during the read.
-   */
-  readonly readConfirmedBody?: (artifactId: string) => Promise<{
-    readonly revision: number;
-    readonly body: Uint8Array;
-  } | null>;
   readonly isBodyWriterSealed?: (artifactId: string) => boolean;
   readonly sealBodyWriter?: (artifactId: string) => () => void;
   readonly pinBodyCarry?: (
@@ -2790,25 +2781,6 @@ export function createOpenEpicStore(
     return answer.seedRequirements;
   }
 
-  async function readConfirmedBody(
-    artifactId: string,
-  ): Promise<{ readonly revision: number; readonly body: Uint8Array } | null> {
-    const revision = namedBodies.acknowledgedCarryRevision(artifactId);
-    const requirements = await callOrNullOnTeardown(() =>
-      readBodySeedRequirements(artifactId),
-    );
-    const docGuid = bodyDocs.docGuid(artifactId);
-    const body = requirements?.findLast(
-      ({ sourceDocGuid }) =>
-        sourceDocGuid !== null && sourceDocGuid === docGuid,
-    )?.coveredUpdate;
-    return body === null ||
-      body === undefined ||
-      revision !== namedBodies.acknowledgedCarryRevision(artifactId)
-      ? null
-      : { revision, body };
-  }
-
   /** Submits `written` again with the new edits: its answer may never come. */
   function stageBeyondWritten(
     artifactId: string,
@@ -3474,8 +3446,7 @@ export function createOpenEpicStore(
      * acknowledged, so one is settled when a seed holds it and never replayed
      * onto another seed: the body waits for that seed. `confirmedCopy` names a
      * document whose whole confirmed copy the seed is proved to hold, and so
-     * every cut acknowledged on it. The same was recorded for a document that
-     * was proved in the step of the move, and no later seed need show it.
+     * every cut acknowledged on it.
      */
     function proveArchivedSources(
       archived: readonly AcknowledgedSource[],
@@ -3492,16 +3463,7 @@ export function createOpenEpicStore(
           (confirmedCopy?.origin === origin &&
             archive.every(
               ({ source }) => source.sourceDocGuid === confirmedCopy.docGuid,
-            )) ||
-          archive.every(
-            ({ source }) =>
-              provedBodyPlacement({
-                source: origin,
-                artifactId,
-                sourceDocGuid: source.sourceDocGuid,
-                successorDocGuid: seed.docGuid,
-              }) === "by-word",
-          );
+            ));
         const proof = held
           ? proveArchiveServedAgain(artifactId, archive, seed)
           : proveAcknowledgedArchive(artifactId, archive, seed);
@@ -5780,7 +5742,6 @@ export function createOpenEpicStore(
     readBodyDelivery: (artifactId) => namedBodies.readDelivery(artifactId),
     undeliveredBodyIds: () => namedBodies.undeliveredKeys(),
     observeBodyDelivery: (listener) => namedBodies.observeDelivery(listener),
-    readConfirmedBody,
     isBodyWriterSealed: (artifactId) => sealedBodyWriters.has(artifactId),
     sealBodyWriter,
     pinBodyCarry,
