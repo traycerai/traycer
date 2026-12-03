@@ -3684,6 +3684,8 @@ describe("<ProvidersSettingsPanel />", () => {
         },
       ],
       native: null,
+      shownCopy: null,
+      shownRows: null,
       offersSignIns: true,
       profileRecordsEnvironmentId: "record-environment",
     };

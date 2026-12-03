@@ -126,7 +126,7 @@ const environmentProposalSchemaV10 = lazySchema(() =>
  */
 export const environmentProposalSchema = lazySchema(() =>
   environmentProposalSchemaV10.extend({
-    copy: settingsShownCopySchema(),
+    copy: settingsShownCopySchema,
   }),
 );
 export type EnvironmentProposal = z.infer<typeof environmentProposalSchema>;

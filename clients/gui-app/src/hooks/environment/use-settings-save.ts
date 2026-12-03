@@ -294,12 +294,12 @@ function noteShownCopy(
     }
     const named =
       "shownCopy" in answer
-        ? settingsShownCopySchema().safeParse(answer.shownCopy)
+        ? settingsShownCopySchema.safeParse(answer.shownCopy)
         : null;
     const copy: SettingsShownCopy = named?.success === true ? named.data : null;
     const listed =
       "shownRows" in answer
-        ? settingsShownRowsSchema().safeParse(answer.shownRows)
+        ? settingsShownRowsSchema.safeParse(answer.shownRows)
         : null;
     const rows: SettingsShownRows =
       copy !== null && listed?.success === true ? listed.data : null;

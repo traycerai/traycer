@@ -2,6 +2,7 @@
 // editor shows its values from carries it through this file, and so does the
 // receipt of a save, so the two are compared as the same thing.
 import { z } from "zod";
+import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   environmentOsSchema,
   type EnvironmentOs,
@@ -16,16 +17,16 @@ import {
  * not read the service is applied by itself only when the copy at the save is
  * this same copy.
  */
-export function settingsShownCopySchema() {
-  return z
+export const settingsShownCopySchema = lazySchema(() =>
+  z
     .object({
       environmentId: z.string().min(1),
       bindingGeneration: z.number().int().nonnegative(),
       sharingGeneration: z.number().int().nonnegative(),
       revision: z.number().int().nonnegative(),
     })
-    .nullable();
-}
+    .nullable(),
+);
 
 export type SettingsShownCopy = {
   readonly environmentId: string;
@@ -53,7 +54,7 @@ export function sameShownCopy(
 export function withSettingsShownCopy<Shape extends z.ZodRawShape>(
   response: z.ZodObject<Shape>,
 ) {
-  return response.extend({ shownCopy: settingsShownCopySchema() });
+  return response.extend({ shownCopy: settingsShownCopySchema });
 }
 
 /** An older computer's answer names no copy. */
@@ -68,9 +69,9 @@ export function withNoShownCopy<Response extends object>(
  * the shown copy holds for each item, by item key. An item the copy holds no
  * row for is absent. Null whenever `shownCopy` is.
  */
-export function settingsShownRowsSchema() {
-  return z.record(z.string(), environmentOsSchema).nullable();
-}
+export const settingsShownRowsSchema = lazySchema(() =>
+  z.record(z.string(), environmentOsSchema).nullable(),
+);
 
 export type SettingsShownRows = Readonly<Record<string, EnvironmentOs>> | null;
 
@@ -79,7 +80,7 @@ export function withSettingsShownRows<Shape extends z.ZodRawShape>(
   response: z.ZodObject<Shape>,
 ) {
   return withSettingsShownCopy(response).extend({
-    shownRows: settingsShownRowsSchema(),
+    shownRows: settingsShownRowsSchema,
   });
 }
 
