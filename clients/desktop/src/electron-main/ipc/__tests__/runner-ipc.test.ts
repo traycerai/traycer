@@ -605,7 +605,11 @@ class FakeWindowRegistry implements IpcWindowRegistry {
     return Promise.resolve();
   }
 
-  forceCloseById(windowId: string): Promise<void> {
+  forceCloseById(
+    windowId: string,
+    beforeDestroy: (() => void) | undefined,
+  ): Promise<void> {
+    beforeDestroy?.();
     this.forceCloseRequests.push(windowId);
     const record = this.recordsByWindowId.get(windowId);
     if (record === undefined) {
@@ -3911,7 +3915,7 @@ describe("RunnerIpcBridge", () => {
     bridge.dispose();
   });
 
-  it("aggregates per-window unsynced snapshots and asks only the MRU window for quit", async () => {
+  it("aggregates unsynced snapshots and asks each window about its own work", async () => {
     const mod = await import("../register-runner-ipc");
     const registry = new FakeWindowRegistry();
     const windowA = buildWindow();
@@ -3980,59 +3984,55 @@ describe("RunnerIpcBridge", () => {
       },
     ]);
 
-    windowA.sentMessages.length = 0;
-    windowB.sentMessages.length = 0;
     registry.focusById("window-b");
     windowA.sentMessages.length = 0;
     windowB.sentMessages.length = 0;
-    const decision = bridge.requestQuitDecision(
-      bridge.getUnsyncedEditsSnapshot(),
+    const decision = bridge.unsyncedExitGate.run(
+      { kind: "quit", timeoutMs: 0 },
+      () => "authorized",
     );
-
-    // Revealing the target window (already-focused windowB) touches the
-    // registry's MRU and can fan a windows-list change out to every window,
-    // windowA included - that fan-out is not what this test is about. What
-    // matters is that windowA never gets pulled into the quit prompt itself.
-    expect(
-      windowA.sentMessages.filter(
-        (message) =>
-          message.channel === RunnerHostEvent.quitRequested ||
-          message.channel === RunnerHostEvent.hostQuitRequest,
-      ),
-    ).toEqual([]);
-    // windowB may also see the same reveal's windows-list fan-out; what
-    // matters is that it got exactly one quitRequested, with this snapshot.
-    expect(
-      windowB.sentMessages.filter(
+    const questionFor = (window: CapturingWindow) =>
+      window.sentMessages.find(
         (message) => message.channel === RunnerHostEvent.quitRequested,
-      ),
-    ).toEqual([
-      {
-        channel: RunnerHostEvent.quitRequested,
-        payload: {
-          requestId: expect.any(String),
-          snapshot: [
-            {
-              epicId: "epic-a",
-              title: "Alpha",
-              queueSize: 0,
-              isDirty: true,
-              unsyncable: false,
-            },
-            {
-              epicId: "epic-b",
-              title: "Beta",
-              queueSize: 2,
-              isDirty: true,
-              unsyncable: false,
-            },
-          ],
-        },
-      },
-    ]);
+      );
+    await vi.waitFor(() => {
+      expect(questionFor(windowA)?.payload).toEqual({
+        requestId: expect.any(String),
+        kind: "quit",
+        snapshot: [
+          {
+            epicId: "epic-a",
+            title: "Alpha",
+            queueSize: 0,
+            isDirty: true,
+            unsyncable: false,
+          },
+        ],
+      });
+      expect(questionFor(windowB)?.payload).toEqual({
+        requestId: expect.any(String),
+        kind: "quit",
+        snapshot: [
+          {
+            epicId: "epic-b",
+            title: "Beta",
+            queueSize: 2,
+            isDirty: true,
+            unsyncable: false,
+          },
+        ],
+      });
+    });
 
-    await respondHandler(sender(202), "userConfirmedDiscard");
-    await expect(decision).resolves.toBe("userConfirmedDiscard");
+    await respondHandler(sender(202), {
+      requestId: readQuitRequestId(questionFor(windowB)),
+      decision: "userConfirmedDiscard",
+    });
+    await respondHandler(sender(101), {
+      requestId: readQuitRequestId(questionFor(windowA)),
+      decision: "userConfirmedDiscard",
+    });
+    await expect(decision).resolves.toBe("authorized");
     bridge.dispose();
   });
 
@@ -4337,7 +4337,7 @@ describe("RunnerIpcBridge", () => {
     });
     bridge.dispose();
   });
-  it("fails closed when dirty snapshots exist but the MRU renderer is not lifecycle-ready", async () => {
+  it("fails closed when the requested renderer is not lifecycle-ready", async () => {
     const mod = await import("../register-runner-ipc");
     const registry = new FakeWindowRegistry();
     registry.add("window-a", 101, buildWindow());
@@ -4376,7 +4376,11 @@ describe("RunnerIpcBridge", () => {
     registry.focusById("window-b");
 
     await expect(
-      bridge.requestQuitDecision(bridge.getUnsyncedEditsSnapshot()),
+      bridge.requestQuitDecision(
+        registry.getRecordById("window-b"),
+        "quit",
+        bridge.getUnsyncedEditsSnapshot(),
+      ),
     ).rejects.toThrow(/app-lifecycle readiness/);
     bridge.dispose();
   });
@@ -5165,14 +5169,25 @@ describe("RunnerIpcBridge", () => {
     await freshResponseHandler(bareEvent(), { requestId, snapshot });
     await expect(fresh).resolves.toEqual(snapshot);
 
-    const decision = bridge.requestQuitDecision(snapshot);
+    const decision = bridge.requestQuitDecision(
+      bridge.windowRegistry.getRecordById("primary"),
+      "quit",
+      snapshot,
+    );
 
     expect(sentMessages).toContainEqual({
       channel: RunnerHostEvent.quitRequested,
-      payload: { requestId: expect.any(String), snapshot },
+      payload: { requestId: expect.any(String), kind: "quit", snapshot },
     });
 
-    await respondHandler(bareEvent(), "not-a-quit-decision");
+    await respondHandler(bareEvent(), {
+      requestId: readQuitRequestId(
+        sentMessages.find(
+          (message) => message.channel === RunnerHostEvent.quitRequested,
+        ),
+      ),
+      decision: "not-a-quit-decision",
+    });
 
     await expect(decision).resolves.toBe("userCancelled");
     expect(log.warn).toHaveBeenCalledWith(
@@ -5220,15 +5235,19 @@ describe("RunnerIpcBridge", () => {
 
       expect(sentMessages).toEqual([]);
       await expect(
-        bridge.requestQuitDecision([
-          {
-            epicId: "e-1",
-            title: "Alpha",
-            queueSize: 1,
-            isDirty: true,
-            unsyncable: false,
-          },
-        ]),
+        bridge.requestQuitDecision(
+          bridge.windowRegistry.getRecordById("primary"),
+          "quit",
+          [
+            {
+              epicId: "e-1",
+              title: "Alpha",
+              queueSize: 1,
+              isDirty: true,
+              unsyncable: false,
+            },
+          ],
+        ),
       ).rejects.toThrow(/cannot receive quit interception/);
       bridge.dispose();
     } finally {
@@ -5236,7 +5255,7 @@ describe("RunnerIpcBridge", () => {
     }
   });
 
-  it("fails closed when the MRU renderer receives quitRequested but never services it", async () => {
+  it("fails closed when the target renderer receives quitRequested but never services it", async () => {
     vi.useFakeTimers();
     try {
       const mod = await import("../register-runner-ipc");
@@ -5270,12 +5289,16 @@ describe("RunnerIpcBridge", () => {
       await setSnapshotHandler(bareEvent(), snapshot);
       sentMessages.length = 0;
 
-      const decision = bridge.requestQuitDecision(snapshot);
+      const decision = bridge.requestQuitDecision(
+        bridge.windowRegistry.getRecordById("primary"),
+        "quit",
+        snapshot,
+      );
 
       expect(sentMessages).toEqual([
         {
           channel: RunnerHostEvent.quitRequested,
-          payload: { requestId: expect.any(String), snapshot },
+          payload: { requestId: expect.any(String), kind: "quit", snapshot },
         },
       ]);
 
@@ -5335,7 +5358,11 @@ describe("RunnerIpcBridge", () => {
       await setSnapshotHandler(bareEvent(), snapshot);
       sentMessages.length = 0;
 
-      const first = bridge.requestQuitDecision(snapshot);
+      const first = bridge.requestQuitDecision(
+        bridge.windowRegistry.getRecordById("primary"),
+        "quit",
+        snapshot,
+      );
       const firstRequestId = readQuitRequestId(sentMessages.at(-1));
       await acknowledgeHandler(bareEvent(), firstRequestId);
       await vi.advanceTimersByTimeAsync(5_000);
@@ -5346,7 +5373,11 @@ describe("RunnerIpcBridge", () => {
       ).resolves.toBe(sentinel);
 
       const firstRejection = expect(first).rejects.toThrow(/superseded/);
-      const second = bridge.requestQuitDecision(snapshot);
+      const second = bridge.requestQuitDecision(
+        bridge.windowRegistry.getRecordById("primary"),
+        "quit",
+        snapshot,
+      );
       await firstRejection;
       await respondHandler(bareEvent(), {
         requestId: firstRequestId,
@@ -5358,7 +5389,11 @@ describe("RunnerIpcBridge", () => {
       await vi.advanceTimersByTimeAsync(1_000);
       await secondRejection;
 
-      const third = bridge.requestQuitDecision(snapshot);
+      const third = bridge.requestQuitDecision(
+        bridge.windowRegistry.getRecordById("primary"),
+        "quit",
+        snapshot,
+      );
       const thirdRequestId = readQuitRequestId(sentMessages.at(-1));
       await acknowledgeHandler(bareEvent(), thirdRequestId);
       await respondHandler(bareEvent(), {
