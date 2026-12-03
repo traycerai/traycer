@@ -38,6 +38,19 @@ export function releaseUnsyncedExitFence(fenceId: string): void {
   unblock?.();
 }
 
+export function isUnsyncedExitFenceHeld(): boolean {
+  return released !== undefined;
+}
+
+/** A body update or demote may resume if the exit attempt releases its seal. */
+export function deferUntilUnsyncedExitFenceReleased(
+  resume: () => void,
+): boolean {
+  if (released === undefined) return false;
+  void released.then(resume);
+  return true;
+}
+
 const writes = new Set<Promise<unknown>>();
 
 export async function runEpicWrite<T>(operation: () => Promise<T>): Promise<T> {

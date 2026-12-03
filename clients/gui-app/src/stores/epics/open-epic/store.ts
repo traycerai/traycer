@@ -1,4 +1,7 @@
-import { runEpicWrite } from "@/lib/windows/unsynced-exit-fence";
+import {
+  deferUntilUnsyncedExitFenceReleased,
+  runEpicWrite,
+} from "@/lib/windows/unsynced-exit-fence";
 import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 /**
  * The zustand adapter over the epic replica runtime.
@@ -2040,6 +2043,7 @@ export function createOpenEpicStore(
       retireBodyDoc(docKey);
     },
     onLocalDocUpdate: (docKey, update) => {
+      const dispatchedGeneration = bodyDocGenerationForDispatch(docKey);
       // A lane-level transport refusal does NOT reach this caller as loss.
       // The worker first applies the update to its tier; that tier marks the
       // room dirty and either sends or queues the bytes, then answers `sent`
@@ -2054,52 +2058,58 @@ export function createOpenEpicStore(
       // retires it. The edit remains visually successful; state and the log
       // make the recovery obligation observable without turning typing into a
       // rejected user action.
-      const dispatchedGeneration = bodyDocGenerationForDispatch(docKey);
-      // Latched BEFORE the call, synchronously - see
-      // `pendingBodyUpdateCallCountByGeneration`'s own doc for the window
-      // this closes. Cleared in `finally` regardless of outcome: by settle
-      // time ownership has resolved one way or the other, through the paths
-      // below.
-      notePendingBodyUpdate(dispatchedGeneration);
-      storeApi?.setState((state) => ({
-        isDirty: true,
-        localBodyEditRevision: state.localBodyEditRevision + 1,
-      }));
-      void runtime.port
-        .call("body/update", { docKey, update }, NO_TRANSFER)
-        .then((answer) => {
-          if (answer.outcome.kind !== "dropped") return;
-          markBodyUpdateRefused(docKey, dispatchedGeneration);
-          appLogger.error(
-            "[open-epic] body update refused by the runtime worker",
-            { docKey },
-            new Error(answer.outcome.reason),
-          );
-        })
-        .catch((cause: unknown) => {
-          // Teardown, not a failure: the session is going away and this edit
-          // is already in main's live doc. Narrowed on the error type so a
-          // real fault is still reported rather than being swallowed as "the
-          // session closed".
-          if (cause instanceof BridgeDisposedError) return;
-          markBodyUpdateRefused(docKey, dispatchedGeneration);
-          // LOGGED, not rethrown. Rethrowing from inside a `.catch` returns a
-          // freshly rejected promise, and this chain is `void`ed - so the
-          // rethrow did not reach the console the comment above promised, it
-          // became an unhandled rejection. In this app it does not even
-          // surface: `vitest.config.ts` ignores them under test and a
-          // process-level handler swallows them at runtime. And because this
-          // fires on EVERY local Yjs update, one broken worker handler
-          // produced one per edit for as long as the person kept typing.
-          appLogger.error(
-            "[open-epic] body update refused by the runtime worker",
-            { docKey },
-            cause,
-          );
-        })
-        .finally(() => {
-          clearPendingBodyUpdate(dispatchedGeneration);
-        });
+      const dispatch = (): void => {
+        if (bodyDocGenerationByDocKey.get(docKey) !== dispatchedGeneration)
+          return;
+        if (deferUntilUnsyncedExitFenceReleased(dispatch)) return;
+
+        // Latched BEFORE the call, synchronously - see
+        // `pendingBodyUpdateCallCountByGeneration`'s own doc for the window
+        // this closes. Cleared in `finally` regardless of outcome: by settle
+        // time ownership has resolved one way or the other, through the paths
+        // below.
+        notePendingBodyUpdate(dispatchedGeneration);
+        storeApi?.setState((state) => ({
+          isDirty: true,
+          localBodyEditRevision: state.localBodyEditRevision + 1,
+        }));
+        void runtime.port
+          .call("body/update", { docKey, update }, NO_TRANSFER)
+          .then((answer) => {
+            if (answer.outcome.kind !== "dropped") return;
+            markBodyUpdateRefused(docKey, dispatchedGeneration);
+            appLogger.error(
+              "[open-epic] body update refused by the runtime worker",
+              { docKey },
+              new Error(answer.outcome.reason),
+            );
+          })
+          .catch((cause: unknown) => {
+            // Teardown, not a failure: the session is going away and this edit
+            // is already in main's live doc. Narrowed on the error type so a
+            // real fault is still reported rather than being swallowed as "the
+            // session closed".
+            if (cause instanceof BridgeDisposedError) return;
+            markBodyUpdateRefused(docKey, dispatchedGeneration);
+            // LOGGED, not rethrown. Rethrowing from inside a `.catch` returns a
+            // freshly rejected promise, and this chain is `void`ed - so the
+            // rethrow did not reach the console the comment above promised, it
+            // became an unhandled rejection. In this app it does not even
+            // surface: `vitest.config.ts` ignores them under test and a
+            // process-level handler swallows them at runtime. And because this
+            // fires on EVERY local Yjs update, one broken worker handler
+            // produced one per edit for as long as the person kept typing.
+            appLogger.error(
+              "[open-epic] body update refused by the runtime worker",
+              { docKey },
+              cause,
+            );
+          })
+          .finally(() => {
+            clearPendingBodyUpdate(dispatchedGeneration);
+          });
+      };
+      dispatch();
     },
     onLocalAwareness: (docKey, frame, localClientId) => {
       runtime.awarenessOut(docKey, frame, localClientId);

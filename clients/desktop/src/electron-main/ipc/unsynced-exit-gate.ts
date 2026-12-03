@@ -2,7 +2,16 @@ import { randomUUID } from "node:crypto";
 import { log } from "../app/logger";
 import { applyQuitDecision } from "../startup/quit-decision";
 import { appIconBadgeWindows } from "../windows/app-icon-badge-windows";
-import type { IpcManagedWindow, RunnerIpcBridge } from "./runner-ipc-bridge";
+import type {
+  QuitDecision,
+  UnsyncedEditsSnapshotEntry,
+} from "../../ipc-contracts/app-lifecycle-types";
+import type {
+  IpcManagedWindow,
+  IpcWindowRecord,
+  RunnerIpcBridge,
+  WindowUnsyncedSnapshot,
+} from "./runner-ipc-bridge";
 
 type OwnerExit =
   | { readonly kind: "quit"; readonly timeoutMs: number }
@@ -21,10 +30,27 @@ type UnsyncedExitScope =
       readonly confirm: () => Promise<boolean>;
     };
 
-type ApprovedWork = Map<IpcManagedWindow, Map<string, string | number>>;
+interface WindowWork {
+  readonly record: IpcWindowRecord;
+  readonly fresh: boolean;
+  readonly rows: readonly {
+    readonly row: UnsyncedEditsSnapshotEntry;
+    readonly revision: string | number;
+  }[];
+}
+
+interface AnsweredWork {
+  readonly owner: WindowWork;
+  readonly decision: QuitDecision | "native-close";
+}
+
+interface SealedExit {
+  readonly release: () => void;
+  readonly nativeClose: boolean;
+}
 interface UnsyncedExitAttempt {
   run<T>(proceed: () => T | Promise<T>): Promise<T | undefined>;
-  seal(): Promise<(() => void) | undefined>;
+  seal(): Promise<SealedExit | undefined>;
   restorePresentation(): void;
 }
 
@@ -33,19 +59,29 @@ export class UnsyncedExitGate {
 
   constructor(private readonly bridge: RunnerIpcBridge) {}
 
-  run<T>(
+  async run<T>(
     scope: UnsyncedExitScope,
     proceed: () => T | Promise<T>,
   ): Promise<T | undefined> {
     if (scope.kind === "custom") {
       return this.runWithDecision(scope.windowId, scope.confirm, proceed);
     }
-    return this.createAttempt(scope).run(proceed);
+    const attempt = this.createAttempt(scope);
+    const sealed = await attempt.run(attempt.seal);
+    if (sealed === undefined) {
+      attempt.restorePresentation();
+      return undefined;
+    }
+    try {
+      return await proceed();
+    } finally {
+      sealed.release();
+    }
   }
 
   createAttempt(scope: OwnerExit): UnsyncedExitAttempt {
     const windowId = scope.kind === "quit" ? null : scope.windowId;
-    const discardApproved: ApprovedWork = new Map();
+    let approved: readonly AnsweredWork[] | null = null;
     const windows = this.bridge.windowRegistry.records();
     const hidden = windows.filter(({ window }) => !window.isVisible());
     const focused = windows.find(({ window }) => window.isFocused());
@@ -55,21 +91,108 @@ export class UnsyncedExitGate {
     ): boolean =>
       this.bridge.windowRegistry.getRecordById(windowId)?.window === window &&
       !window.isDestroyed();
+    const readWork = (
+      snapshots: readonly WindowUnsyncedSnapshot[],
+    ): readonly WindowWork[] =>
+      snapshots.flatMap(({ record, snapshot, fresh }) => {
+        const rows = snapshot
+          .filter((row) => row.isDirty)
+          .map((row) => ({
+            row,
+            revision: this.bridge.workRevision(record.windowId, row),
+          }));
+        return rows.length === 0 ? [] : [{ record, rows, fresh }];
+      });
+    const read = (fenceId: string | undefined) =>
+      this.bridge.requestWindowUnsyncedSnapshots(windowId, scope.timeoutMs, {
+        reviewOnly: true,
+        ...(fenceId === undefined ? {} : { fenceId }),
+      });
     return {
       run: (proceed) =>
         this.runWithDecision(
           windowId,
-          () => this.confirm(scope, windowId, discardApproved, undefined),
+          async () => {
+            approved = await this.ask(scope, readWork(await read(undefined)));
+            return approved !== null;
+          },
           proceed,
         ),
       seal: async () => {
         const fenceId = randomUUID();
         const release = () =>
           this.bridge.releaseUnsyncedExitFence(windowId, fenceId);
+        let nativeClose = false;
         const held = await this.runWithDecision(
           windowId,
-          () => this.confirm(scope, windowId, discardApproved, fenceId),
-          () => release,
+          async () => {
+            while (approved !== null) {
+              // Review without holding input first. The final fenced read
+              // also catches edits admitted while this read was in flight.
+              const review = readWork(await read(undefined));
+              if (!coversWork(approved, review)) {
+                approved = await this.ask(scope, review);
+                continue;
+              }
+              const snapshots = await read(fenceId);
+              const sampled = new Set(
+                snapshots.map(({ record }) => record.window),
+              );
+              const joined = this.bridge.windowRegistry
+                .records()
+                .some(
+                  ({ windowId: id, window }) =>
+                    (windowId === null || windowId === id) &&
+                    this.bridge.appLifecycleReadyWindowIds.has(id) &&
+                    !sampled.has(window),
+                );
+              if (joined) {
+                release();
+                continue;
+              }
+
+              const work = readWork(snapshots);
+              if (!coversWork(approved, work)) {
+                release();
+                approved = await this.ask(scope, work);
+                continue;
+              }
+
+              const unsealed = snapshots.find(
+                ({ record, heldFenceId }) =>
+                  this.bridge.exitFenceCapableWindowIds.has(record.windowId) &&
+                  heldFenceId !== fenceId,
+              );
+              const nativeApproval = approved.find(
+                ({ decision }) => decision === "native-close",
+              );
+              if (
+                scope.kind === "close-window" &&
+                nativeApproval !== undefined &&
+                snapshots.some(
+                  (sample) =>
+                    sample.record.window ===
+                      nativeApproval.owner.record.window &&
+                    (!sample.fresh || sample === unsealed),
+                )
+              ) {
+                nativeClose = true;
+                return true;
+              }
+              if (unsealed === undefined) return true;
+              release();
+              if (scope.kind !== "close-window" || !(await scope.askNatively()))
+                return false;
+              const owner = work[0] ?? {
+                record: unsealed.record,
+                fresh: unsealed.fresh,
+                rows: [],
+              };
+              approved = [{ owner, decision: "native-close" }];
+            }
+            return false;
+          },
+          () => ({ release, nativeClose }),
         );
         if (held === undefined) release();
         return held;
@@ -122,96 +245,64 @@ export class UnsyncedExitGate {
     return proceed();
   }
 
-  private async confirm(
+  private async ask(
     scope: OwnerExit,
-    windowId: string | null,
-    discardApproved: ApprovedWork,
-    fenceId: string | undefined,
-  ): Promise<boolean> {
-    const synced: ApprovedWork = new Map();
-    for (;;) {
-      const snapshots = await this.bridge.requestWindowUnsyncedSnapshots(
-        windowId,
-        scope.timeoutMs,
-        { reviewOnly: true, ...(fenceId === undefined ? {} : { fenceId }) },
-      );
-      const affected = snapshots.flatMap(({ record, snapshot, fresh }) => {
-        const consent = discardApproved.get(record.window);
-        const supersededCache = fresh ? undefined : synced.get(record.window);
-        const pending = snapshot.flatMap((row) => {
-          if (!row.isDirty) return [];
-          const revision = this.bridge.workRevision(record.windowId, row);
-          if (
-            consent?.get(row.epicId) === revision ||
-            supersededCache?.get(row.epicId) === revision
-          )
-            return [];
-          return [{ row, revision }];
-        });
-        return pending.length > 0 ? [{ record, pending }] : [];
-      });
-      if (affected.length === 0) {
-        if (fenceId === undefined) return true;
-        const sampled = new Set(snapshots.map(({ record }) => record.window));
-        const joined = this.bridge.windowRegistry
-          .records()
-          .some(
-            ({ windowId: id, window }) =>
-              (windowId === null || windowId === id) &&
-              this.bridge.appLifecycleReadyWindowIds.has(id) &&
-              !sampled.has(window),
-          );
-        if (joined) continue;
-        return snapshots.every(
-          ({ record, heldFenceId }) =>
-            !this.bridge.exitFenceCapableWindowIds.has(record.windowId) ||
-            heldFenceId === fenceId,
-        );
-      }
-
-      if (fenceId !== undefined) {
-        this.bridge.releaseUnsyncedExitFence(windowId, fenceId);
-      }
-      const cancelled = new Error("Unsynced exit cancelled");
-      try {
-        await Promise.all(
-          affected.map(async ({ record, pending }) => {
-            const decision = await this.bridge
-              .requestQuitDecision(
-                record,
-                scope.kind,
-                pending.map(({ row }) => row),
-              )
-              .catch(async (error: unknown) => {
-                if (scope.kind !== "close-window") throw error;
-                return (await scope.askNatively())
-                  ? "userConfirmedDiscard"
-                  : "userCancelled";
-              });
+    work: readonly WindowWork[],
+  ): Promise<readonly AnsweredWork[] | null> {
+    const cancelled = new Error("Unsynced exit cancelled");
+    try {
+      return await Promise.all(
+        work.map(async (owner) => {
+          const { record, rows } = owner;
+          const decision = await this.bridge
+            .requestQuitDecision(
+              record,
+              scope.kind,
+              rows.map(({ row }) => row),
+            )
+            .catch(async (error: unknown) => {
+              if (scope.kind !== "close-window") throw error;
+              return (await scope.askNatively())
+                ? "native-close"
+                : "userCancelled";
+            });
+          if (decision !== "native-close") {
             applyQuitDecision(decision, {
               authorizeQuitAfterFlush: () => undefined,
               stayOpen: () => {
                 throw cancelled;
               },
             });
-            const approvals =
-              decision === "userConfirmedDiscard" ? discardApproved : synced;
-            const consent =
-              approvals.get(record.window) ??
-              new Map<string, string | number>();
-            for (const { row, revision } of pending) {
-              consent.set(row.epicId, revision);
-            }
-            approvals.set(record.window, consent);
-          }),
-        );
-      } catch (error) {
-        for (const { record } of affected) {
-          this.bridge.quitDecisions.rejectWindow(record.windowId, cancelled);
-        }
-        if (error === cancelled) return false;
-        throw error;
+          }
+          return { owner, decision };
+        }),
+      );
+    } catch (error) {
+      for (const { record } of work) {
+        this.bridge.quitDecisions.rejectWindow(record.windowId, cancelled);
       }
+      if (error === cancelled) return null;
+      throw error;
     }
   }
+}
+
+function coversWork(
+  approved: readonly AnsweredWork[],
+  current: readonly WindowWork[],
+): boolean {
+  return current.every(({ record, rows, fresh }) => {
+    const covered = approved.find(
+      ({ owner, decision }) =>
+        owner.record.window === record.window &&
+        (!fresh || decision !== "proceed"),
+    );
+    return rows.every(
+      ({ row, revision }) =>
+        covered?.owner.rows.some(
+          (entry) =>
+            entry.row.epicId === row.epicId && entry.revision === revision,
+        ) === true,
+    );
+  });
 }

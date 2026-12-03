@@ -1,5 +1,7 @@
-import type { AnyExtension, Editor } from "@tiptap/core";
-import Collaboration from "@tiptap/extension-collaboration";
+import { Extension, type AnyExtension, type Editor } from "@tiptap/core";
+import { Plugin } from "@tiptap/pm/state";
+import { isUnsyncedExitFenceHeld } from "@/lib/windows/unsynced-exit-fence";
+import Collaboration, { isChangeOrigin } from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import { Placeholder } from "@tiptap/extensions";
 import * as Y from "yjs";
@@ -14,6 +16,20 @@ import { CommentDecorationsExtension } from "./comment-decorations-extension";
 import { CommentShortcutExtension } from "./comment-shortcut-extension";
 import { MarkdownClipboard } from "./markdown-clipboard-extension";
 import { ArtifactFindExtension } from "./artifact-find-extension";
+
+const ExitBodyEditFence = Extension.create({
+  name: "exitBodyEditFence",
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        filterTransaction: (transaction) =>
+          !transaction.docChanged ||
+          isChangeOrigin(transaction) ||
+          !isUnsyncedExitFenceHeld(),
+      }),
+    ];
+  },
+});
 
 /**
  * `@tiptap/extension-collaboration-caret` only reads `provider.awareness` off
@@ -104,6 +120,7 @@ export function buildArtifactExtensions(
     // and double-spaces every block. Registered right after `Markdown` so the
     // manager its serializer reads is already in storage.
     MarkdownClipboard,
+    ExitBodyEditFence,
     Collaboration.configure({ document: doc, fragment }),
     CollaborationCaret.configure({
       provider,

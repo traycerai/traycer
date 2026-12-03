@@ -717,13 +717,13 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   let closeToTray: CloseToTray | null = null;
   async function requestWindowClose(
     windowId: string,
-    close: () => void,
+    close: (nativeClose: boolean) => void,
   ): Promise<void> {
     const bridge = state.bridge;
     const window = windowRegistry?.getWindowById(windowId);
     if (window == null || window.isDestroyed()) return;
     if (bridge === null || appExitAuthorized) {
-      close();
+      close(false);
       return;
     }
     if (shellQuitState.isQuitting()) return;
@@ -753,8 +753,8 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     });
     try {
       if (!(await attempt.run(() => true))) return;
-      const release = await attempt.seal();
-      if (release === undefined) return;
+      const sealed = await attempt.seal();
+      if (sealed === undefined) return;
       try {
         if (
           shellQuitState.isQuitting() ||
@@ -763,11 +763,13 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
         )
           return;
         closing = true;
-        await bridge.requestWindowUnsyncedSnapshots(
-          windowId,
-          QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
-          { reviewOnly: false },
-        );
+        if (!sealed.nativeClose) {
+          await bridge.requestWindowUnsyncedSnapshots(
+            windowId,
+            QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
+            { reviewOnly: false },
+          );
+        }
         if (bridge.needsFinalBrowserCaptureForWindow(windowId)) {
           await bridge
             .prepareBrowserWindowClose(windowId)
@@ -782,9 +784,9 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
           windowRegistry?.getWindowById(windowId) === window &&
           !window.isDestroyed()
         )
-          close();
+          close(sealed.nativeClose);
       } finally {
-        release();
+        sealed.release();
       }
     } finally {
       if (!closing) attempt.restorePresentation();
@@ -806,7 +808,11 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     const window = windowRegistry.getWindowById(windowId);
     if (window === null) return;
     event.preventDefault();
-    void requestWindowClose(windowId, () => {
+    void requestWindowClose(windowId, (nativeClose) => {
+      if (nativeClose) {
+        window.destroy();
+        return;
+      }
       approvedNativeCloses.add(windowId);
       try {
         window.close();
@@ -1835,7 +1841,7 @@ function wireAppLifecycle(
       });
       return {
         check: async () => (await attempt.run(() => true)) === true,
-        seal: attempt.seal,
+        seal: async () => (await attempt.seal())?.release,
         restorePresentation: attempt.restorePresentation,
       };
     },
