@@ -315,7 +315,6 @@ describe("the agents list across an in-place session swap", () => {
             epicId: swapped.epicId,
             nodeId: CHAT_A,
             nodeName: "A",
-            openableType: "chat",
             ownerHostId,
             ownerUserId,
             sessionHostId: controller.readTabSnapshot(

@@ -758,7 +758,8 @@ describe("open-session durability status in the connection pill", () => {
         throw new Error("the title command was not queued");
       expect(sending.delivery).toBe("sending");
       expect(pill().getAttribute("aria-label")).toBe("Saving changes");
-      expect(epicHasUnsyncedEdits(EPIC_ID)).toBe(false);
+      // Closing now asks: the title is not saved until its answer comes.
+      expect(epicHasUnsyncedEdits(EPIC_ID)).toBe(true);
 
       await act(async () => {
         stateCallbacks.onDelta(titleDelta(POOL_EPOCH, title));
@@ -766,7 +767,8 @@ describe("open-session durability status in the connection pill", () => {
       });
       expect(handle.store.getState().epic.title).toBe(title);
       expect(pill().getAttribute("aria-label")).toBe("Saving changes");
-      expect(epicHasUnsyncedEdits(EPIC_ID)).toBe(false);
+      // Closing now asks: the title is not saved until its answer comes.
+      expect(epicHasUnsyncedEdits(EPIC_ID)).toBe(true);
 
       await act(async () => {
         answer.resolve({ hostId: POOL_HOST_ID });
@@ -814,7 +816,8 @@ describe("open-session durability status in the connection pill", () => {
       });
       expect(handle.store.getState().epic.title).toBe(title);
       expect(pill().getAttribute("aria-label")).toBe("Saving changes");
-      expect(epicHasUnsyncedEdits(EPIC_ID)).toBe(false);
+      // Closing now asks: the title is not saved until its answer comes.
+      expect(epicHasUnsyncedEdits(EPIC_ID)).toBe(true);
 
       await act(async () => {
         answer.reject(

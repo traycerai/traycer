@@ -16,6 +16,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { UnsyncedCloseDialog } from "@/components/layout/dialogs/unsynced-close-dialog";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import type { UnsyncedExitRow } from "@/stores/epics/open-epic/session-registry";
 import {
   useRegistryUnsyncedEdits,
   type UnsyncedEditsEntry,
@@ -197,10 +198,7 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     // Each held fence with the work it was answered with. Main acts on that
     // answer until it lets go: an edit that lands meanwhile is held, not new
     // work under the same seal.
-    const fences = new Map<
-      string,
-      ReturnType<typeof registry.getUnsyncedExitSnapshot> | null
-    >();
+    const fences = new Map<string, ReadonlyArray<UnsyncedExitRow> | null>();
     const exitSnapshot = (fenceId: string | undefined) => {
       const sealed = fenceId === undefined ? null : fences.get(fenceId);
       const snapshot = sealed ?? registry.getUnsyncedExitSnapshot();

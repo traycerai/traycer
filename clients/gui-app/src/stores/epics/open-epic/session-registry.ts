@@ -669,7 +669,7 @@ export interface UnsyncedEditsEntry {
  * wire does not need, and because a name for "the row before it is narrowed"
  * is what keeps `toWireEntry` an explicit projection rather than a spread.
  */
-interface UnsyncedExitRow extends UnsyncedEditsEntry {
+export interface UnsyncedExitRow extends UnsyncedEditsEntry {
   readonly workRevision: string;
 }
 

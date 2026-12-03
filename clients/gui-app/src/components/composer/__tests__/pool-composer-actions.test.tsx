@@ -182,6 +182,7 @@ vi.mock("@/lib/host", () => {
   };
   const directory = {
     knownHostIds: () => [],
+    getLocalEntry: () => null,
     refresh: vi.fn(),
     findById: (hostId: string) =>
       harness.entry?.hostId === hostId ? harness.entry : null,

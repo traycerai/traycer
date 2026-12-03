@@ -566,7 +566,6 @@ describe("a chat row whose owner host reads unreachable", () => {
           epicId: "epic-1",
           nodeId: "chat-1",
           nodeName: "Team chat",
-          openableType: "chat",
           ownerHostId: OWNER_HOST_ID,
           ownerUserId: OWNER_USER_ID,
           sessionHostId: SESSION_HOST_ID,
@@ -579,7 +578,6 @@ describe("a chat row whose owner host reads unreachable", () => {
           epicId: "epic-1",
           nodeId: "chat-1",
           name: "Team chat",
-          type: "chat",
         }),
       { wrapper: WithWitness },
     );
@@ -620,7 +618,6 @@ describe("a chat row whose owner host reads unreachable", () => {
           epicId: "epic-1",
           nodeId: "chat-1",
           nodeName: "Team chat",
-          openableType: "chat",
           ownerHostId: OWNER_HOST_ID,
           ownerUserId: OWNER_USER_ID,
           sessionHostId: SESSION_HOST_ID,
