@@ -1,6 +1,7 @@
 import type {
   ArtifactBodyCarryManifest,
   BodyCutCoverage,
+  BodyOffered,
   ArtifactBodyTakeoverSeed,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { RuntimeWorkerCallRequest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -168,6 +169,7 @@ export interface EpicReplicaRuntimeOptions {
    */
   readonly delivery: EpicRuntimeDelivery;
   readonly onBodyCutCoverage?: (coverage: BodyCutCoverage) => void;
+  readonly onBodyOffered?: (offered: BodyOffered) => void;
   /**
    * Where this runtime's bytes are reported.
    *
@@ -781,6 +783,7 @@ export function createEpicReplicaRuntime(
     // inbound room frame, and the closure gated them for that reason.
     onDivergenceChanged: () => records.refreshDivergence(),
     onBodyCutCoverage: (coverage) => options.onBodyCutCoverage?.(coverage),
+    onBodyOffered: (offered) => options.onBodyOffered?.(offered),
     onSentBatchRevoked: (artifactId) => {
       if (installedArm === "lanes")
         laneArm?.bodies.retireAfterPermissionLoss(artifactId);

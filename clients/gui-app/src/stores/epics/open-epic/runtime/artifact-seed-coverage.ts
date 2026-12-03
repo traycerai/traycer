@@ -300,7 +300,7 @@ function proveArchiveStructure(
  * placed on the seed as such.
  */
 function coversConfirmedBasis(
-  requirement: ArtifactSeedRequirement,
+  requirement: Omit<ArtifactSeedRequirement, "offered">,
   receipt: ArtifactSeedCoverage | undefined,
 ): boolean {
   if (receipt === undefined || requirement.coveredUpdate === null) return false;
@@ -323,7 +323,7 @@ function coversConfirmedBasis(
 }
 
 export function seedCoversOutgoingBody(
-  requirement: ArtifactSeedRequirement,
+  requirement: Omit<ArtifactSeedRequirement, "offered">,
   receipt: ArtifactSeedCoverage | undefined,
   seedUpdate: Uint8Array,
 ): boolean {
