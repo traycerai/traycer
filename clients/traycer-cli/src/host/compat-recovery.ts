@@ -301,10 +301,13 @@ export function compatRecoveryHint(
     return "both the host and this CLI are out of date - run 'traycer host update' and update the CLI via your install method";
   }
   if (host) {
-    return "the host is out of date - run 'traycer host update' to reinstall the latest host";
+    return HOST_UPDATE_COMPATIBILITY_HINT;
   }
   if (client) {
     return `this CLI is out of date - update it via your install method (e.g. 'traycer cli upgrade', '${PACKAGE_MANAGER_UPGRADE_COMMAND.homebrew}', or '${PACKAGE_MANAGER_UPGRADE_COMMAND.npm}')`;
   }
   return "try 'traycer host restart'; if it persists, update the host and CLI";
 }
+
+export const HOST_UPDATE_COMPATIBILITY_HINT =
+  "the host is out of date - run 'traycer host update' to reinstall the latest host";

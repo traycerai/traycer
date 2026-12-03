@@ -2822,6 +2822,33 @@ describe("provisionInstalledHostCredential", () => {
     expectCleanTeardown();
   });
 
+  it("names the host as the side to update when a released computer refuses the probe", async () => {
+    mocks.readHostPidMetadataMock.mockResolvedValue({
+      ...localHostMetadata(),
+      version: "1.5.4",
+    });
+    mocks.onSessionCreated = (session): void => {
+      setTimeout(() => {
+        const reason = fatalReason("Incompatible methods", "INCOMPATIBLE");
+        if (reason.kind !== "fatalError") throw new Error("expected refusal");
+        capturedClientOptions().door.refused(
+          reason.details,
+          processReleasedHosts.currentInstance("host-1"),
+        );
+        session.emitStatus("closed", reason, null);
+      }, 0);
+    };
+
+    const outcome = await provisionInstalledHostCredential(
+      makeOptions({ deadlineMs: 2_000, progress: vi.fn() }),
+    );
+
+    expect(outcome).toEqual({ kind: "host-update-required" });
+    expect(formatCredentialProvisionNote(outcome)).toBe(
+      "the host is out of date - run 'traycer host update' to reinstall the latest host",
+    );
+  });
+
   it("reports not-adopted on a fatal close after a mint was invoked", async () => {
     const hostId = "host-1";
     mocks.mintFlowMock.mockResolvedValueOnce(provisionedOutcome());

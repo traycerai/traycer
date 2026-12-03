@@ -130,6 +130,11 @@ vi.mock("../../../host/cgroup-relocation", async (importOriginal) => {
 
 vi.mock("../../../internal/host-rpc", () => ({
   callHostRpcAtEndpoint: MOCKS.callHostRpcAtEndpoint,
+  callHostUpdateRpcAtEndpoint: (
+    method: string,
+    params: unknown,
+    endpoint: unknown,
+  ) => MOCKS.callHostRpcAtEndpoint(method, params, endpoint),
   callHostRpcAtEndpointRequiringCapability:
     MOCKS.callHostRpcAtEndpointRequiringCapability,
   requireHostRpcCapabilityAtEndpoint: MOCKS.requireHostRpcCapabilityAtEndpoint,

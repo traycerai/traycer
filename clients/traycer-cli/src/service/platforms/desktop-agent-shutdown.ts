@@ -1,4 +1,6 @@
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
+import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
+import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import { randomUUID } from "node:crypto";
 import type { BeforeCooperativeCommit } from "../index";
 import {
@@ -26,6 +28,7 @@ import {
 import {
   callHostRpcAtEndpoint,
   callHostRpcAtEndpointRequiringCapability,
+  callHostUpdateRpcAtEndpoint,
 } from "../../internal/host-rpc";
 import { createCliLogger, type ILogger } from "../../logger";
 import { reportBoundedWait } from "../../runner/bounded-wait-progress";
@@ -362,6 +365,23 @@ async function beginShutdownClaim(
   }
   const { hostId, websocketUrl, pid } = metadata;
   const endpoint = { hostId, websocketUrl };
+  const sendShutdownRpc = <
+    Method extends
+      | "lifecycle.claimShutdown"
+      | "lifecycle.commitShutdown"
+      | "lifecycle.releaseShutdown",
+  >(
+    method: Method,
+    params: RequestOfMethod<HostRpcRegistry, Method>,
+  ) =>
+    requireExact
+      ? callHostUpdateRpcAtEndpoint(
+          method,
+          params,
+          { ...endpoint, hostVersion: metadata.version },
+          null,
+        )
+      : callHostRpcAtEndpoint(method, params, endpoint);
   const transitionId = `cli-${operation}-${randomUUID()}`;
   const failedRpc = (
     error: unknown,
@@ -397,11 +417,7 @@ async function beginShutdownClaim(
     };
     const claimed =
       gate === undefined
-        ? await callHostRpcAtEndpoint(
-            "lifecycle.claimShutdown",
-            params,
-            endpoint,
-          )
+        ? await sendShutdownRpc("lifecycle.claimShutdown", params)
         : await callHostRpcAtEndpointRequiringCapability(
             "lifecycle.claimShutdown",
             params,
@@ -414,11 +430,9 @@ async function beginShutdownClaim(
     const releaseClaim = async (): Promise<boolean> => {
       reportBoundedWait("releasing the host's shutdown claim");
       try {
-        const released = await callHostRpcAtEndpoint(
-          "lifecycle.releaseShutdown",
-          { token },
-          endpoint,
-        );
+        const released = await sendShutdownRpc("lifecycle.releaseShutdown", {
+          token,
+        });
         return "released" in released;
       } catch (error) {
         // A lost release is bounded by the grant's remaining lifetime.
@@ -479,11 +493,9 @@ async function beginShutdownClaim(
           reportBoundedWait("confirming the host's shutdown");
           if (gate !== undefined) noteStopTargetProgress("stop-ran");
           commitSent = true;
-          const committed = await callHostRpcAtEndpoint(
-            "lifecycle.commitShutdown",
-            { token },
-            endpoint,
-          );
+          const committed = await sendShutdownRpc("lifecycle.commitShutdown", {
+            token,
+          });
           if ("denied" in committed) {
             commitSent = false;
             await undo?.();

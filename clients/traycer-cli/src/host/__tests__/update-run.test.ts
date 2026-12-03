@@ -9368,34 +9368,6 @@ describe("fixup: cold review B", () => {
   });
 });
 
-it("updates a running 1.5.4 host that refuses the authenticated RPC handshake", async () => {
-  await seedInstalled("1.5.4");
-  world.runningVersion = "1.5.4";
-  mocks.observeAttemptRecoveryEvidence.mockImplementation(async () => {
-    const observed = observationOfWorld();
-    if (world.runningVersion !== "1.5.4") return observed;
-    const evidence: AttemptRecoveryEvidenceObservation["evidence"] = {
-      ...observed.evidence,
-      running: { kind: "absent" },
-    };
-    return {
-      ...observed,
-      evidence,
-      fingerprint: JSON.stringify(evidence),
-      identityCompared: false,
-      runningDiagnosis: "host-refuses-authenticated-rpc",
-      runningRefusal: "INCOMPATIBLE: Incompatible methods",
-    };
-  });
-
-  const result = await runUpdate({});
-
-  expect(mocks.applyHostWithAttempt).toHaveBeenCalledOnce();
-  expect(result.legacy.version).toBe("2.0.0");
-  expect(world.runningVersion).toBe("2.0.0");
-  expect((await requireRecord()).phase).toBe("complete");
-});
-
 describe("E13: the verify leg says WHY the host never became healthy", () => {
   /**
    * The applied-but-unhealthy shape every case below shares: the swap

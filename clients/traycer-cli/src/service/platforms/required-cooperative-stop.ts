@@ -1,8 +1,38 @@
 import type { ShutdownClaimIntent } from "@traycer/protocol/host/lifecycle/schemas";
-import type { StopServiceOptions } from "../index";
+import type { StopServiceOptions, UpdateShutdownOptions } from "../index";
+import { isHostBelowCompatibilityFloor } from "../../host/compat-recovery";
+import {
+  publishedHostProcessGoneAsync,
+  readHostPidMetadata,
+} from "../../host/pid-metadata";
 import type { Environment } from "../../runner/environment";
 import { CLI_ERROR_CODES, cliError, type CliError } from "../../runner/errors";
 import { requestStrictCooperativeShutdown } from "./desktop-agent-shutdown";
+
+/** Keep a released host's busy decision in the swap path for apply and ensure. */
+export async function releasedHostUpdateShutdown(
+  environment: Environment,
+): Promise<UpdateShutdownOptions | undefined> {
+  const metadata = await readHostPidMetadata(environment);
+  if (
+    metadata === null ||
+    !isHostBelowCompatibilityFloor(metadata.version) ||
+    (await publishedHostProcessGoneAsync(metadata))
+  ) {
+    return undefined;
+  }
+  return {
+    shutdownMode: "require-cooperative",
+    ...(metadata.processStartIdentity === null
+      ? {}
+      : {
+          expectedShutdownHost: {
+            pid: metadata.pid,
+            startIdentity: metadata.processStartIdentity,
+          },
+        }),
+  };
+}
 
 export function updateShutdownDeferred(): CliError {
   return cliError({

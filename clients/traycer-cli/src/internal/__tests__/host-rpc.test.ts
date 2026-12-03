@@ -1726,6 +1726,34 @@ describe("callHostRpc", () => {
     });
   });
 
+  it("keeps a sent request's outcome unknown when a below-floor host reports incompatibility", async () => {
+    const metadata = await pidMock(config.environment);
+    if (metadata === null) throw new Error("expected a running host");
+    pidMock.mockResolvedValue({ ...metadata, version: "1.5.4" });
+    const error = new HostRpcError({
+      code: "INCOMPATIBLE",
+      message: "the session ended with the request pending",
+      requestId: "r1",
+      method: METHOD,
+      fatalDetails: null,
+    });
+    markMayHaveReachedHost(error);
+    requestMock.mockRejectedValue(error);
+
+    await expect(
+      toAgentCliError(
+        callHostRpc(METHOD, {
+          epicId: "e",
+          senderAgentId: "agent-1",
+          scope: "user",
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+      message: expect.stringContaining("check before sending it again"),
+    });
+  });
+
   it.each([
     [
       "E_HOST_UNREACHABLE",

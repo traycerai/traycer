@@ -14,7 +14,8 @@ import type { ConnectionManifest } from "@traycer/protocol/framework/ws-protocol
  * host it has just installed.
  *
  * Never edit it: `status-only-floor.test.ts` fails on any change. It is not
- * the live floor and is read for nothing but reaching `host.status`.
+ * the live floor. The CLI also offers it on update-only connections to a
+ * host whose published version is below the current host floor.
  *
  * @see RELEASED_FLOOR_MINIMUM_EPOCH in `released-floor.ts`
  */

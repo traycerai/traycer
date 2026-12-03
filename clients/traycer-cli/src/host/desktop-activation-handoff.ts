@@ -8,7 +8,7 @@ import {
 import { hostStatusSupportsIdleActivation } from "@traycer/protocol/framework/host-update-idle-capability";
 import { resolveHostAuth } from "../internal/host-auth";
 import {
-  callHostRpcAtResolvedEndpoint,
+  callHostUpdateRpcAtEndpoint,
   PLAIN_DISPATCH,
   resolveEndpoint,
 } from "../internal/host-rpc";
@@ -55,12 +55,18 @@ async function readIdleActivationHost(
       initial.websocketUrl !== endpoint.websocketUrl
     )
       return null;
-    const status = await callHostRpcAtResolvedEndpoint(
+    const status = await callHostUpdateRpcAtEndpoint(
       "host.status",
       {},
       endpoint,
-      auth,
-      { ...PLAIN_DISPATCH, failFast: true, responseTimeoutMs: 5_000 },
+      {
+        auth,
+        dispatch: {
+          ...PLAIN_DISPATCH,
+          failFast: true,
+          responseTimeoutMs: 5_000,
+        },
+      },
     );
     if (
       status.updatesExternallyManaged === true ||

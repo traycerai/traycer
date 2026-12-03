@@ -47,6 +47,7 @@ import {
   readHostPidMetadata,
 } from "./pid-metadata";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
+import { hostFloorRefusal } from "./compat-recovery";
 
 // Post-install host-credential provisioning: the short-lived stream
 // connection that leaves a freshly-installed host holding its own
@@ -104,6 +105,7 @@ export type HostCredentialProvisionOutcome =
   // host's id predates the UUID format authn requires - no client can mint
   // for that last one.
   | { readonly kind: "unsupported" }
+  | { readonly kind: "host-update-required" }
   // The host asked, this run did not hand it a credential - authn
   // unreachable, mint rejected, another client superseded us, or the mint
   // simply never settled inside the budget - AND no later ack reported
@@ -225,6 +227,7 @@ export async function provisionInstalledHostCredential(
   // `null` until it appears. A good endpoint is never overwritten with null -
   // a momentarily-absent pid file keeps the last-known URL.
   let endpoint: HostTransportEndpoint | null = null;
+  const hostVersions = new WeakMap<HostInstance, string>();
   let pollInFlight = false;
   const refreshEndpoint = async (): Promise<void> => {
     if (pollInFlight) return;
@@ -239,6 +242,10 @@ export async function provisionInstalledHostCredential(
         isValidLocalHostWebsocketUrl(metadata.websocketUrl)
       ) {
         observeHostInstance(metadata);
+        hostVersions.set(
+          processReleasedHosts.currentInstance(metadata.hostId),
+          metadata.version,
+        );
         endpoint = {
           hostId: metadata.hostId,
           websocketUrl: metadata.websocketUrl,
@@ -812,6 +819,14 @@ export async function provisionInstalledHostCredential(
           // `unsupported` through the withheld-mint path instead.)
           const reason = observation.reason;
           if (reason !== null && reason.kind === "fatalError") {
+            const owner = refusedBy.get(reason.details);
+            if (
+              owner !== undefined &&
+              hostFloorRefusal(reason.details.code, hostVersions.get(owner)) !==
+                null
+            ) {
+              return { kind: "host-update-required" };
+            }
             const admissionError = localTeamAdmissionCliError(reason.details);
             if (admissionError !== null)
               return { kind: "error", message: admissionError.message };

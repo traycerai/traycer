@@ -280,6 +280,8 @@ export interface WsRpcClientOptions<Registry extends VersionedRpcRegistry> {
    * it is a construction dependency rather than something resolved per call.
    */
   readonly clientIdentity: FirstPartyClientIdentity;
+  /** An update call to a released peer can advertise its frozen floor on a one-shot open. */
+  readonly oneShotOpenManifest?: ConnectionManifest;
   readonly localOpenAuth?: LocalOpenAuth;
   readonly doorFor?: (hostId: string) => HostDoorObserver;
   /**
@@ -484,6 +486,7 @@ export class WsRpcClient<
    * per-request sockets would allocate an identical object per RPC.
    */
   private readonly clientIdentity: ClientHandshakeIdentity;
+  private readonly oneShotOpenManifest: ConnectionManifest | undefined;
   private readonly sessions = new LocalUnarySessionDirectory<Registry>();
   private readonly localOpenAuth: LocalOpenAuth | undefined;
   /** The only door this client answers to: an answer from a host instance that is no longer current reaches none. */
@@ -571,6 +574,7 @@ export class WsRpcClient<
     this.evidence = options.evidence;
     this.liveness = new LocalHostLiveness(options.evidence);
     this.clientIdentity = toClientHandshakeIdentity(options.clientIdentity);
+    this.oneShotOpenManifest = options.oneShotOpenManifest;
   }
 
   /**
@@ -1342,10 +1346,14 @@ export class WsRpcClient<
         options.authority.bearer.identity.userId,
         websocketUrl,
       ) + (this.localOpenAuth === undefined ? "" : `\u0000${revision}`);
-    // The probe is answered at open, so it dials its own socket: a session
+    // A frozen manifest must never be shared with ordinary calls. The probe
+    // is answered at open, so it also dials its own socket: a session
     // another call opened would dispatch it, and the probe catch would take
     // that dispatched call's error for the host's answer to the probe.
-    if (this.probeAuthorities.has(options.authority))
+    if (
+      this.oneShotOpenManifest !== undefined ||
+      this.probeAuthorities.has(options.authority)
+    )
       return this.requestOnFreshSocket(
         { kind: "request", method, params },
         responseTimeoutMs,
@@ -1541,6 +1549,7 @@ export class WsRpcClient<
 
     try {
       const clientManifest = this.buildManifest();
+      const openManifest = this.oneShotOpenManifest ?? clientManifest.manifest;
       const probe = this.probeAuthorities.has(authority);
       const usesSessionGrant =
         !(
@@ -1659,7 +1668,7 @@ export class WsRpcClient<
         // or expire meanwhile. `prepareDiscoveryOpen` still reads it first,
         // so a call with no bearer fails before it dials.
         token,
-        manifest: clientManifest.manifest,
+        manifest: openManifest,
         optionalManifest: clientManifest.optionalManifest,
         capabilities:
           publish === null
@@ -1874,7 +1883,7 @@ export class WsRpcClient<
       ) {
         const sessionCompat = checkCompatibility(
           this.registry,
-          clientManifest.manifest,
+          openManifest,
           ackFrame.manifest,
           "client",
         );
@@ -2023,7 +2032,7 @@ export class WsRpcClient<
 
       const compat = checkCompatibility(
         this.registry,
-        clientManifest.manifest,
+        openManifest,
         ackFrame.manifest,
         "client",
       );
