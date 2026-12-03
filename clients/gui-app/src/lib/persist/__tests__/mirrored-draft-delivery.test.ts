@@ -773,7 +773,7 @@ function readSuccessor(renderer: Renderer, predecessorId: string) {
 
 async function beginSuccessorUpsert(
   renderer: Renderer,
-  draftId: string,
+  draft: string | (() => Promise<string>),
   owner: string,
 ): Promise<() => Promise<void>> {
   const sent = Promise.withResolvers<DraftWrite>();
@@ -819,7 +819,8 @@ async function beginSuccessorUpsert(
   });
   cleanup.push(() => renderer.mirror.releaseDraftMirrorSession(owner));
   renderer.mirror.bindComposerDraftHost(address, owner);
-  const upload = session.flush([draftId]);
+  const draftId = typeof draft === "string" ? draft : await draft();
+  const upload = session.flush(typeof draft === "string" ? [draftId] : null);
   const write = await Promise.race([
     sent.promise,
     upload.then(() => {
@@ -849,6 +850,80 @@ async function beginSuccessorUpsert(
     return upload;
   };
 }
+
+it("publishes a refused hosted draft under its fresh ID before deleting the old row", async () => {
+  const { main, ledger, renderer: first } = await start();
+  first.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  const { draftId } = first.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected a task composer draft");
+  const acknowledgeOriginal = await beginSuccessorUpsert(
+    first,
+    draftId,
+    target.hostId,
+  );
+  await acknowledgeOriginal();
+  await main.flush();
+
+  const second = await openRenderer(main, ledger, "w2");
+  const acknowledgeReturn = await beginSuccessorUpsert(
+    second,
+    async () => {
+      const messageId = dispatchCaptured(second);
+      second.port.settleDesktopChatDraftSend(
+        { ...target, ...address },
+        messageId,
+        false,
+      );
+      await main.flush();
+      const returned = second.composer.readComposerDraftSnapshot(address);
+      expect(returned.content).toEqual(MESSAGE_CONTENT);
+      if (returned.draftId === null)
+        throw new Error("expected the returned draft");
+      expect(returned.draftId).not.toBe(draftId);
+      return returned.draftId;
+    },
+    target.hostId,
+  );
+  expect(ledger.view().deliveries).toEqual([]);
+  await acknowledgeReturn();
+  await main.flush();
+  ledger.clock.advance(1_000);
+  expect(ledger.view().deliveries).toMatchObject([
+    { draftId, deleteTarget: target },
+  ]);
+});
+
+it("restores a refused chat draft while the already loaded ledger is unreadable", async () => {
+  const { main, ledger, renderer } = await start();
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  await main.flush();
+  const messageId = dispatchCaptured(renderer);
+  await main.flush();
+  const read = vi.spyOn(ledger.fs, "readFile").mockImplementation(() => {
+    throw new Error("temporarily unreadable landing sends");
+  });
+  try {
+    ledger.store.load();
+    expect(ledger.store.retirementReady()).toBe(false);
+    renderer.port.settleDesktopChatDraftSend(
+      { ...target, ...address },
+      messageId,
+      false,
+    );
+  } finally {
+    read.mockRestore();
+  }
+  ledger.store.load();
+  await main.flush();
+  const reopened = await openRenderer(main, ledger, "w2");
+  expect(reopened.composer.readComposerDraftSnapshot(address).content).toEqual(
+    MESSAGE_CONTENT,
+  );
+});
 
 async function clearWithUnreadSendLedger(
   main: DesktopStateTestMain,

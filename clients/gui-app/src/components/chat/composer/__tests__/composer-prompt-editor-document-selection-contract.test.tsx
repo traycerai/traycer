@@ -424,7 +424,10 @@ describe("ComposerPromptEditor document vs selection contract", () => {
       handle.setContent(textDoc("hydrated"), { from: 1, to: 1 });
       handle.syncContent(textDoc("projected"), { from: 1, to: 1 });
       handle.resetContent(emptyDoc(), { from: 1, to: 1 });
+      handle.setContent(textDoc("discarded"), { from: 1, to: 1 });
+      handle.clear();
     });
+    expect(handle.isEmpty()).toBe(true);
     expect(authored).not.toHaveBeenCalled();
 
     act(() => {

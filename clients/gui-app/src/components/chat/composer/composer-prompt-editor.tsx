@@ -737,12 +737,9 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     // Whatever async work was filling THIS draft (a cross-host tab screenshot
     // still in flight) must not write into the empty one that replaces it.
     bumpComposerDraftGeneration(editor);
-    applyingContentRef.current = true;
-    try {
-      editor.chain().clearContent().focus().run();
-    } finally {
-      applyingContentRef.current = false;
-    }
+    withEditorGuard(applyingContentRef, () =>
+      editor.chain().clearContent().focus().run(),
+    );
   }, [editor]);
 
   const applyContent = useCallback(
@@ -757,12 +754,9 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         selection,
       );
       bumpComposerDraftGeneration(editor);
-      setProgrammaticContent({
-        editor,
-        content: normalized.content,
-        emitUpdate,
-        applyingContent: applyingContentRef,
-      });
+      withEditorGuard(applyingContentRef, () =>
+        editor.commands.setContent(normalized.content, { emitUpdate }),
+      );
       if (normalized.selection !== null) {
         editor.commands.setTextSelection({
           from: normalized.selection.from,
@@ -790,7 +784,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       content: JsonContent,
       selection: { readonly from: number; readonly to: number } | null,
     ) => {
-      withoutCaretWrites(projectingContentRef, () =>
+      withEditorGuard(projectingContentRef, () =>
         applyContent(content, selection, false),
       );
     },
@@ -803,7 +797,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       selection: { readonly from: number; readonly to: number } | null,
     ) => {
       if (editor === null) return;
-      withoutCaretWrites(projectingContentRef, () => {
+      withEditorGuard(projectingContentRef, () => {
         applyContent(content, selection, false);
         // A fresh state over the same plugins: their states, the history's
         // undo and redo stacks included, start from this document.
@@ -1042,32 +1036,13 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
 }
 
 // Keep try/finally outside the component: React Compiler cannot lower it yet.
-function withoutCaretWrites(
-  ref: { current: boolean },
-  apply: () => void,
-): void {
+function withEditorGuard(ref: { current: boolean }, apply: () => void): void {
   const previous = ref.current;
   ref.current = true;
   try {
     apply();
   } finally {
     ref.current = previous;
-  }
-}
-
-function setProgrammaticContent(input: {
-  readonly editor: Editor;
-  readonly content: JsonContent;
-  readonly emitUpdate: boolean;
-  readonly applyingContent: { current: boolean };
-}): void {
-  input.applyingContent.current = true;
-  try {
-    input.editor.commands.setContent(input.content, {
-      emitUpdate: input.emitUpdate,
-    });
-  } finally {
-    input.applyingContent.current = false;
   }
 }
 

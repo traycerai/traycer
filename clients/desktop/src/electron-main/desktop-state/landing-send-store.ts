@@ -113,6 +113,10 @@ type TakenDraftOffer = Extract<
   LandingSendsRequest,
   { kind: "observe-taken-draft" }
 >;
+type RefusedChatSend = Extract<
+  LandingSendsRequest,
+  { kind: "refuse-chat-draft-send" }
+>;
 type RetireDraftRequest = Extract<
   LandingSendsRequest,
   { kind: "retire-draft" }
@@ -235,6 +239,7 @@ export class LandingSendStore {
   private fileGeneration = 0;
   private readonly takenDraftReceipts = new Map<string, TakenDraftReceipt>();
   private readonly pendingTakenOffers = new Map<string, TakenDraftOffer>();
+  private readonly unreadRefusals = new Map<string, RefusedChatSend>();
   private takenDeliveryRevision = 0;
   private knownChatSends: readonly TrackedChatSend[] = [];
   private readonly pendingRetirements = new Map<string, PendingRetirement>();
@@ -397,6 +402,9 @@ export class LandingSendStore {
       const offers = [...this.pendingTakenOffers.values()];
       this.pendingTakenOffers.clear();
       for (const offer of offers) this.observeTakenDraft(offer);
+      const refused = [...this.unreadRefusals.values()];
+      this.unreadRefusals.clear();
+      for (const refusal of refused) this.refuseChatDraftSend(refusal);
     }
     this.replayChatDeliveries();
     this.settleReturnedChatDrafts();
@@ -952,9 +960,7 @@ export class LandingSendStore {
     return unchanged({ kind: "chat-draft-send-tracked" });
   }
 
-  private refuseChatDraftSend(
-    request: Extract<LandingSendsRequest, { kind: "refuse-chat-draft-send" }>,
-  ): LandingSendsAnswer {
+  private refuseChatDraftSend(request: RefusedChatSend): LandingSendsAnswer {
     const state = this.readyState();
     const send = {
       ...request.scope,
@@ -966,7 +972,21 @@ export class LandingSendStore {
         ({ send: held, outcome }) =>
           outcome !== "refused" && sameChatSendAction(held, send),
       )?.send ??
-      state.chatSends.find((tracked) => sameChatSendAction(tracked, send));
+      this.knownChatSends.find((tracked) => sameChatSendAction(tracked, send));
+    if (draftSend === undefined && !this.retirementReady()) {
+      const { accountId, hostId, epicId, chatId } = request.scope;
+      this.unreadRefusals.set(
+        JSON.stringify([
+          accountId,
+          hostId,
+          epicId,
+          chatId,
+          request.messageId,
+          request.queueEdit,
+        ]),
+        request,
+      );
+    }
     const take = draftSend?.drafts.find(
       (draft) => draft.take !== undefined,
     )?.take;

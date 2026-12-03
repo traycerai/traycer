@@ -18,6 +18,7 @@ import { preferenceStorage } from "@/lib/persist/preference-storage";
 import {
   draftsServedByMainProcess,
   hydrateWhenDraftRecordServed,
+  mirrorNewlyProjectedDrafts,
   sendDraftFieldEdits,
 } from "@/lib/persist/desktop-drafts";
 import { deserializedEntries } from "@/lib/persist/serialized-entries";
@@ -668,6 +669,13 @@ function serializedOnDesktop<T>(patch: T): T | string {
 }
 
 if (draftsOnDesktop) {
+  useNewConversationModalStore.subscribe((next, previous) => {
+    mirrorNewlyProjectedDrafts(
+      NEW_CONVERSATION_DRAFTS_KEY,
+      previous.draftPatchesByEpicId,
+      next.draftPatchesByEpicId,
+    );
+  });
   hydrateWhenDraftRecordServed(NEW_CONVERSATION_DRAFTS_KEY, () => {
     void useNewConversationModalStore.persist.rehydrate();
   });

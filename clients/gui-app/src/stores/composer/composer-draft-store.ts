@@ -21,6 +21,7 @@ import { deserializedEntries } from "@/lib/persist/serialized-entries";
 import {
   draftsServedByMainProcess,
   hydrateWhenDraftRecordServed,
+  mirrorNewlyProjectedDrafts,
   sendDraftEdit,
   sendDraftFieldEdits,
   servedDraftRecord,
@@ -1483,6 +1484,13 @@ function normalizedNonNegative(value: unknown): number {
 }
 
 if (draftHome.kind === "desktop") {
+  useComposerDraftStore.subscribe((next, previous) => {
+    mirrorNewlyProjectedDrafts(
+      COMPOSER_DRAFTS_KEY,
+      previous.drafts,
+      next.drafts,
+    );
+  });
   hydrateWhenDraftRecordServed(COMPOSER_DRAFTS_KEY, () => {
     void useComposerDraftStore.persist.rehydrate();
   });
