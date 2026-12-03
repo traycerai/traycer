@@ -5458,7 +5458,15 @@ export class DesktopStateService {
           typeof row.hostRevision === "number" &&
           row.hostRevision > 0)
       );
-    return unit.durableSeq >= unit.editSeq && row?.draftId !== take.draftId;
+    if (unit.durableSeq < unit.editSeq) return false;
+    if (row !== null) return row.draftId !== take.draftId;
+    const leases = asRecordValue(state?.draftSlotsByAddress ?? null);
+    const lease = asRecordValue(leases?.[take.address.key] ?? null);
+    return (
+      typeof lease?.draftId === "string" &&
+      lease.draftId !== take.draftId &&
+      (lease.draftId !== take.freshId || lease.used === true)
+    );
   }
 
   private *admittedMirroredRows(draftId: string | null) {

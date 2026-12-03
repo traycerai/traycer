@@ -1894,6 +1894,7 @@ export function NewConversationModalBody(props: {
         epicId,
         chatId,
         content,
+        browserAnnotations,
         settings,
         worktreeIntent,
         placement,

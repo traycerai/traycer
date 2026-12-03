@@ -1,3 +1,5 @@
+import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { create, type StoreApi } from "zustand";
 import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -44,6 +46,7 @@ export interface InitialChatHandoff {
   readonly chatId: string | null;
   readonly status: InitialChatHandoffStatus;
   readonly content: JsonContent;
+  readonly browserAnnotations?: readonly BrowserAnnotationRecord[] | undefined;
   readonly settings: ChatRunSettings;
   /**
    * Resolved worktree intent captured at landing-composer Send time. The
@@ -78,6 +81,7 @@ export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope
    */
   readonly chatId: string;
   readonly content: JsonContent;
+  readonly browserAnnotations?: readonly BrowserAnnotationRecord[] | undefined;
   readonly settings: ChatRunSettings;
   readonly worktreeIntent: WorktreeIntent | null;
   readonly placement: ExplicitTilePlacement | null;
@@ -268,6 +272,9 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
               chatId: input.chatId,
               status: "pending",
               content: input.content,
+              ...(input.browserAnnotations === undefined
+                ? {}
+                : { browserAnnotations: input.browserAnnotations }),
               settings: input.settings,
               worktreeIntent: input.worktreeIntent,
               placement: input.placement,
@@ -691,6 +698,10 @@ registerExtraImageRootSource({
     )) {
       if (handoff.status === "failed") continue;
       hashes.push(...blobHashesFromContent(handoff.content));
+      if (handoff.browserAnnotations !== undefined)
+        hashes.push(
+          ...collectAnnotationImageHashes(handoff.browserAnnotations),
+        );
     }
     return hashes;
   },

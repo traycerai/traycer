@@ -399,6 +399,7 @@ function applyInitialChatHandoffStep(
         messageId: input.handoff.messageId,
         clientActionId: input.handoff.clientActionId,
         content: input.sendContent,
+        browserAnnotations: input.handoff.browserAnnotations,
         sender,
         settings: input.handoff.settings,
         worktreeIntent: input.handoff.worktreeIntent,

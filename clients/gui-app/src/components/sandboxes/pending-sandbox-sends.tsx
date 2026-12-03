@@ -2226,7 +2226,20 @@ async function createSandboxChat(
   const scope =
     accountId === null ? null : { hostId, epicId, chatId, accountId };
   const { messageId } = initialMessage;
-  if (!trackDesktopChatDraftSend(scope, messageId, drafts, initialMessage))
+  if (
+    !trackDesktopChatDraftSend(scope, messageId, drafts, {
+      ...initialMessage,
+      settings: input.settings ?? null,
+      worktreeIntent:
+        send.request.kind === "message"
+          ? send.request.worktreeIntent
+          : input.worktreeIntent,
+      deliveryPolicy:
+        send.request.kind === "message"
+          ? send.request.deliveryPolicy
+          : undefined,
+    })
+  )
     throw new Error("Draft send association was not saved");
 
   const response = await createChat(input);

@@ -1,3 +1,7 @@
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { createHash } from "node:crypto";
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
+import { fileNodeAttrs } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -577,6 +581,8 @@ it.each([
 
 it.each([
   "after showing the last-copy notice",
+  "after a displaced image is cleared",
+  "after a displaced file is cleared",
   "after Clear",
   "cleared while displaced",
 ])(
@@ -585,13 +591,55 @@ it.each([
     const { main, ledger, renderer } = await start();
     const path = join(main.directory, "landing-sends.json");
     const store = renderer.session.handle.store;
+    const hash = "a".repeat(64);
+    let attachment: JsonContent | null = null;
+    if (outcome === "after a displaced image is cleared") {
+      attachment = {
+        type: "imageAttachment",
+        attrs: {
+          id: "image-1",
+          hash,
+          fileName: "example.png",
+          size: 5,
+          mimeType: "image/png",
+        },
+      };
+    } else if (outcome === "after a displaced file is cleared") {
+      attachment = {
+        type: "fileAttachment",
+        attrs: { ...fileNodeAttrs({ hash }) },
+      };
+    }
+    const content =
+      attachment === null
+        ? MESSAGE_CONTENT
+        : {
+            type: "doc",
+            content: [
+              { type: "paragraph", content: [attachment] },
+              ...(MESSAGE_CONTENT.content ?? []),
+            ],
+          };
     renderer.composer.useComposerDraftStore
       .getState()
-      .replaceDraft(address, MESSAGE_CONTENT, null);
+      .replaceDraft(address, content, null);
     await main.flush();
     const { draftId } = renderer.composer.readComposerDraftSnapshot(address);
     if (draftId === null) throw new Error("expected a draft");
-    const messageId = dispatchCaptured(renderer);
+    const sent = store.getState().sendMessage({
+      content,
+      settings: PICKED_SETTINGS,
+      sender: { type: "user", userId: "account-a" },
+      attachments: [],
+      deliveryPolicy: "auto",
+      restore: {
+        content,
+        browserAnnotations: [],
+        ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
+      },
+    });
+    if (sent === null) throw new Error("expected Send");
+    const { messageId } = sent;
     const action = Object.values(store.getState().pendingActions).find(
       (pending) => pending.messageId === messageId,
     );
@@ -628,7 +676,10 @@ it.each([
       backgroundStopTaskIds: [],
       token: null,
     });
-    if (outcome === "after showing the last-copy notice") {
+    if (
+      outcome === "after showing the last-copy notice" ||
+      attachment !== null
+    ) {
       expect(await readFile(path, "utf8")).toContain(messageId);
       store.getState().stateFailedSendRestoration(action.clientActionId);
       const notice = store
@@ -641,6 +692,18 @@ it.each([
       if (notice === undefined)
         throw new Error("expected the displaced prompt notice");
       store.getState().markNoticeDelivered(notice);
+      if (attachment !== null) {
+        expect(
+          store.getState().lastCopyPrompts[action.clientActionId]?.content,
+        ).toEqual(content);
+        expect(ledger.store.chatDraftRootHashes().has(hash)).toBe(true);
+        expect(await readFile(path, "utf8")).toContain(hash);
+        expect(ledger.view().deliveries).toEqual([]);
+        await main.service.clear({
+          requestId: "clear-after-attachment-refusal",
+        });
+        expect(ledger.store.chatDraftRootHashes().has(hash)).toBe(false);
+      }
     } else if (outcome === "cleared while displaced") {
       expect(await readFile(path, "utf8")).toContain(messageId);
       await main.service.clear({ requestId: "clear-after-refusal" });
@@ -828,9 +891,107 @@ it("preserves the independently authored row when a refused take has separate sa
   );
 });
 
-it("does not hand back a late refusal into the newly signed-in account's composer", async () => {
-  const { main, ledger, renderer } = await harness.start();
+async function openChatWithMainAuth() {
+  window.localStorage.clear();
+  const session = new DesktopStateTestAuthSession();
+  const main = await DesktopStateTestMain.createWithSession(session);
+  harness.preferences = main;
+  const ledger = await LandingSendsTestMain.attachWithDraftAccount(
+    main.service,
+    main.directory,
+    new ManualSendsClock(),
+    session,
+  );
+  harness.retirements = ledger;
   main.setSignedIn("account-a", "a@example.test");
+  const renderer = await openRenderer(main, ledger, "w1");
+  return { main, ledger, renderer, session };
+}
+
+it("admits an edit and sends once while the same account is unverified, then restores on refusal", async () => {
+  const { main, ledger, renderer, session } = await openChatWithMainAuth();
+  session.set({ ...session.get(), status: "unverified" });
+  const { useAuthStore } = await import("@/stores/auth/auth-store");
+  useAuthStore.setState({ status: "unverified" });
+
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  renderer.composer.recordComposerAuthoredEdit(address);
+  const original = renderer.composer.readComposerDraftSnapshot(address);
+  expect(original.draftEditId).toEqual(expect.any(String));
+  await main.flush();
+
+  const messageId = dispatchCaptured(renderer);
+  const sends = renderer.session.sent.filter((frame) => frame.kind === "send");
+  expect(sends).toMatchObject([{ messageId, content: MESSAGE_CONTENT }]);
+  const [wire] = sends;
+  renderer.session.callbacks().onActionAck({
+    ...base,
+    kind: "actionAck",
+    action: "send",
+    status: "rejected",
+    clientActionId: wire.clientActionId,
+    code: "SEND_REFUSED",
+    reason: "Refused",
+    backgroundStopTaskIds: [],
+    token: null,
+  });
+  await main.flush();
+  const replacement = await openRenderer(main, ledger, "w2");
+  const returned = replacement.composer.readComposerDraftSnapshot(address);
+  expect(returned.content).toEqual(MESSAGE_CONTENT);
+  expect(returned.draftId).toEqual(expect.any(String));
+  expect(returned.draftId).not.toBe(original.draftId);
+});
+
+it.each(["signed-in", "unverified", "signing-in", "signed-out"])(
+  "refuses stale composer edits and sends when main is %s without the editor's account",
+  async (status) => {
+    const { main, renderer, session } = await openChatWithMainAuth();
+    const source = renderer.composer.useComposerDraftStore;
+    source.getState().replaceDraft(address, MESSAGE_CONTENT, null);
+    await main.flush();
+
+    switch (status) {
+      case "signed-in":
+        main.setSignedIn("account-b", "b@example.test");
+        break;
+      case "unverified":
+        main.setSignedIn("account-b", "b@example.test");
+        session.set({ ...session.get(), status: "unverified" });
+        break;
+      case "signing-in":
+        main.setSigningIn();
+        break;
+      case "signed-out":
+        main.setSignedOut();
+        break;
+    }
+    renderer.composer.recordComposerAuthoredEdit(address);
+    expect(
+      renderer.composer.readComposerDraftSnapshot(address).draftEditId,
+    ).toBeUndefined();
+    const result = renderer.session.handle.store
+      .getState()
+      .sendSeededUserMessage({
+        messageId: "stale-session-message",
+        clientActionId: "stale-session-action",
+        sender: { type: "user", userId: "account-a" },
+        content: MESSAGE_CONTENT,
+        settings: PICKED_SETTINGS,
+        worktreeIntent: null,
+        ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
+      });
+    expect(result).toBeNull();
+    expect(
+      renderer.session.sent.filter((frame) => frame.kind === "send"),
+    ).toEqual([]);
+  },
+);
+
+it("does not hand back a late refusal into the newly signed-in account's composer", async () => {
+  const { main, ledger, renderer } = await openChatWithMainAuth();
   renderer.composer.useComposerDraftStore
     .getState()
     .replaceDraft(address, MESSAGE_CONTENT, null);
@@ -843,12 +1004,7 @@ it("does not hand back a late refusal into the newly signed-in account's compose
   renderer.composer.detachComposerDraftAfterDispatch(address);
   await main.flush();
 
-  let activeAccount = "account-a";
-  ledger.store.setDraftAccountAdmission(
-    (accountId) => accountId === activeAccount,
-  );
   main.setSignedIn("account-b", "b@example.test");
-  activeAccount = "account-b";
   const replacement = await harness.openRenderer(main, ledger, "w2");
   const { useAuthStore } = await import("@/stores/auth/auth-store");
   useAuthStore.setState({
@@ -881,6 +1037,62 @@ it("does not hand back a late refusal into the newly signed-in account's compose
   ).toBeNull();
 });
 
+it("permits the same image bytes on an inline retry and refuses different bytes", async () => {
+  const { main, renderer } = await start();
+  const bytes = Uint8Array.of(1, 2, 3);
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  const attrs = {
+    id: "same-image",
+    fileName: "paste.png",
+    mimeType: "image/png",
+    size: bytes.length,
+  };
+  const imagePrompt = (
+    payload: { readonly hash: string } | { readonly b64content: string },
+  ) => ({
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "imageAttachment", attrs: { ...attrs, ...payload } }],
+      },
+    ],
+  });
+  const original = imagePrompt({ hash });
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, original, null);
+  renderer.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  const session = renderer.session.handle.store.getState();
+  const send = {
+    messageId: "image-message",
+    clientActionId: "image-action",
+    sender: { type: "user" as const, userId: "account-a" },
+    settings: PICKED_SETTINGS,
+    worktreeIntent: null,
+    ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
+  };
+  expect(
+    session.sendSeededUserMessage({ ...send, content: original }),
+  ).not.toBeNull();
+  const inline = imagePrompt({
+    b64content: Buffer.from(bytes).toString("base64"),
+  });
+  expect(
+    session.sendSeededUserMessage({ ...send, content: inline }),
+  ).not.toBeNull();
+  const changed = imagePrompt({
+    b64content: Buffer.from([3, 2, 1]).toString("base64"),
+  });
+  expect(
+    session.sendSeededUserMessage({ ...send, content: changed }),
+  ).toBeNull();
+  expect(
+    renderer.session.sent.filter((frame) => frame.kind === "send"),
+  ).toMatchObject([{ content: original }, { content: inline }]);
+});
+
 it("rejects a changed payload reused with the already taken action", async () => {
   const { main, renderer } = await harness.start();
   const ids = { messageId: "handoff-id", clientActionId: "handoff-action-id" };
@@ -898,11 +1110,18 @@ it("rejects a changed payload reused with the already taken action", async () =>
   const original = {
     ...args,
     content: MESSAGE_CONTENT,
+    browserAnnotations: [annotationRecord("a".repeat(64))],
     ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
   };
   const session = renderer.session.handle.store.getState();
   expect(session.sendSeededUserMessage(original)).not.toBeNull();
   expect(session.sendSeededUserMessage(original)).not.toBeNull();
+  expect(
+    session.sendSeededUserMessage({
+      ...original,
+      browserAnnotations: [annotationRecord("b".repeat(64))],
+    }),
+  ).toBeNull();
   renderer.composer.detachComposerDraftAfterDispatch(address);
   await main.flush();
   const later = {
@@ -950,3 +1169,127 @@ it("rejects a changed payload reused with the already taken action", async () =>
     }),
   ).not.toBeNull();
 });
+
+it("retains a durable slot refusal until its descendant row is saved and its account resumes", async () => {
+  let refusedWrites = false;
+  const initialAccount = new DesktopStateTestAuthSession();
+  const main = await DesktopStateTestMain.createWithSessionAndFs(
+    initialAccount,
+    {
+      ...nodeDesktopStateFs,
+      writeFile: (path, data) =>
+        refusedWrites && path.includes("/composer-drafts-by-task.")
+          ? Promise.reject(
+              Object.assign(new Error("composer file unwritable"), {
+                code: "EACCES",
+              }),
+            )
+          : nodeDesktopStateFs.writeFile(path, data),
+    },
+  );
+  harness.preferences = main;
+  const clock = new ManualSendsClock();
+  main.setSignedIn("account-a", "a@example.test");
+  const sends = await LandingSendsTestMain.attachWithDraftAccount(
+    main.service,
+    main.directory,
+    clock,
+    initialAccount,
+  );
+  harness.retirements = sends;
+  const renderer = await harness.openRenderer(main, sends, "w1");
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  renderer.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  const messageId = dispatchCaptured(renderer);
+  renderer.composer.detachComposerDraftAfterDispatch(address);
+  await main.flush();
+  const action = renderer.session.sent.find(
+    (f) => f.kind === "send" && f.messageId === messageId,
+  );
+  if (action?.kind !== "send") throw new Error("expected dispatch");
+  refusedWrites = true;
+  renderer.session.callbacks().onActionAck({
+    ...base,
+    kind: "actionAck",
+    clientActionId: action.clientActionId,
+    action: "send",
+    status: "rejected",
+    reason: "host refused",
+    code: "SEND_REFUSED",
+    backgroundStopTaskIds: [],
+    token: null,
+  });
+  await main.flush();
+  const path = join(main.directory, "landing-sends.json");
+  expect(await readFile(path, "utf8")).toContain('"returned":"slot"');
+  expect(sends.view().deliveries).toEqual([]);
+  await sends.close();
+  await main.quit();
+  const resumedSession = new DesktopStateTestAuthSession();
+  const restarted = await DesktopStateTestMain.createIn(
+    main.directory,
+    resumedSession,
+    nodeDesktopStateFs,
+  );
+  harness.preferences = restarted;
+  const resumedClock = new ManualSendsClock();
+  const active = await LandingSendsTestMain.attachWithDraftAccount(
+    restarted.service,
+    main.directory,
+    resumedClock,
+    resumedSession,
+  );
+  harness.retirements = active;
+  expect(active.view().deliveries).toEqual([]);
+  expect(await readFile(path, "utf8")).toContain('"returned":"slot"');
+
+  restarted.setSignedIn("account-b", "b@example.test");
+  const unrelated = await openRenderer(restarted, active, "w2");
+  expect(
+    unrelated.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+  expect(active.view().deliveries).toEqual([]);
+  const row = await readFile(path, "utf8");
+  expect(row).toContain(messageId);
+  expect(row).toContain("fix the login bug");
+
+  restarted.setSignedIn("account-a", "a@example.test");
+  await restarted.flush();
+  resumedClock.advance(1_000);
+  const restored = await openRenderer(restarted, active, "w3");
+  expect(restored.composer.readComposerDraftSnapshot(address).content).toEqual(
+    MESSAGE_CONTENT,
+  );
+  expect(active.view().deliveries).toHaveLength(1);
+  expect(await readFile(path, "utf8")).not.toContain(messageId);
+});
+
+function annotationRecord(imageHash: string): BrowserAnnotationRecord {
+  return {
+    kind: "browser-annotation",
+    annotationId: "ann-r6f4",
+    tabId: "tab-1",
+    sessionId: "session-1",
+    origin: "https://example.test",
+    pageUrl: "https://example.test/checkout",
+    pageTitle: "Checkout",
+    source: {
+      kind: "browser",
+      tabId: "tab-1",
+      sessionId: "session-1",
+      origin: "https://example.test",
+      pageUrl: "https://example.test/checkout",
+      pageTitle: "Checkout",
+    },
+    capturedAt: 1_700_000_000_000,
+    comment: "the button is misaligned",
+    counts: { elements: 1, regions: 0, strokes: 2 },
+    elements: [],
+    imageFileName: "crop.png",
+    imageHash,
+    droppedElementCount: 0,
+  };
+}

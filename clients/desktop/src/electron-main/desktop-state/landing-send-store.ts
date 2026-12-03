@@ -19,6 +19,10 @@ import type {
   LandingSendsView,
 } from "@traycer-clients/shared/landing-send-operations";
 import { isRecord } from "../browser-view/guards";
+import {
+  desktopLocalAccountId,
+  type DesktopStateAdmissionSession,
+} from "./desktop-state-admissions";
 import type {
   DesktopStateClock,
   DesktopStateLogger,
@@ -238,6 +242,7 @@ export class LandingSendStore {
   };
   private readonly retirementListeners = new Set<() => void>();
   private readonly stopLedger: () => void;
+  private stopDraftAccountSession: (() => void) | null = null;
   private retry: DesktopStateTimer | null = null;
   private retryAttempt = 0;
   private pendingDirectorySync = false;
@@ -401,13 +406,9 @@ export class LandingSendStore {
       if (!this.removeRetiredSends(fence)) return;
       this.freshDraftIds.clear();
     }
-    for (const { accountId, drafts, returned } of this.readyState().chatSends)
+    for (const { drafts } of this.readyState().chatSends)
       for (const { take } of drafts)
-        if (take !== undefined) {
-          this.options.ledger.applyChatDraftTake?.(take);
-          if (returned === "slot" && this.isCurrentDraftAccount(accountId))
-            this.options.ledger.restoreChatDraftTake?.(take);
-        }
+        if (take !== undefined) this.options.ledger.applyChatDraftTake?.(take);
     this.replayHeldChatSends();
     if (this.retirementReady()) {
       const offers = [...this.pendingTakenOffers.values()];
@@ -503,6 +504,8 @@ export class LandingSendStore {
 
   dispose(): void {
     this.stopLedger();
+    this.stopDraftAccountSession?.();
+    this.stopDraftAccountSession = null;
     this.retry?.cancel();
     this.retry = null;
     this.retirementRetry?.cancel();
@@ -579,8 +582,15 @@ export class LandingSendStore {
     this.retryCommitted = listener;
   }
 
-  setDraftAccountAdmission(check: (accountId: string) => boolean): void {
-    this.isCurrentDraftAccount = check;
+  bindDraftAccountSession(session: DesktopStateAdmissionSession): void {
+    this.stopDraftAccountSession?.();
+    this.isCurrentDraftAccount = (accountId) =>
+      desktopLocalAccountId(session.get()) === accountId;
+    const resume = (): void => {
+      if (this.settleReturnedChatDrafts()) this.emit();
+    };
+    session.on("change", resume);
+    this.stopDraftAccountSession = () => session.off("change", resume);
   }
 
   noteServedMirroredDraft(draftId: string): void {
@@ -1465,6 +1475,7 @@ export class LandingSendStore {
 
   private settleReturnedChatDrafts(): boolean {
     let changed = false;
+    let retry = false;
     for (const send of [
       ...this.knownChatSends,
       ...[...this.heldChatSends.values()].map(({ send }) => send),
@@ -1480,19 +1491,32 @@ export class LandingSendStore {
           continue;
         if (!this.chatDraftTakeWasCleared(take)) {
           if (send.returned === "displaced") continue;
+          const mayRestore =
+            send.returned === "slot" &&
+            this.isCurrentDraftAccount(send.accountId);
+          if (
+            mayRestore &&
+            this.options.ledger.restoreChatDraftTake?.(take) === true
+          ) {
+            retry = true;
+            continue;
+          }
           if (
             (send.returned === "slot" || take.kept !== null) &&
             this.options.ledger.keptChatDraftIsSafe?.(
               take,
               hadHostCopy ? target.hostId : undefined,
             ) === false
-          )
+          ) {
+            retry ||= mayRestore || send.returned === "saved";
             continue;
+          }
         }
         this.oweTakenDraftDelete(draftId, target, 0);
         changed = true;
       }
     }
+    if (retry) this.scheduleRetirementRetry();
     return changed;
   }
 
@@ -1909,13 +1933,12 @@ export class LandingSendStore {
       if (
         this.pendingRetirements.size > 0 ||
         this.takenDraftReceipts.size > 0 ||
-        this.knownChatSends.some(({ returned }) => returned === "slot") ||
         [...this.heldChatSends.values()].some(
           ({ send }) => !this.isRetiredAccount(send.accountId),
         )
       )
         this.scheduleRetirementRetry();
-      else this.retirementRetryAttempt = 0;
+      else if (this.retirementRetry === null) this.retirementRetryAttempt = 0;
     });
   }
 
@@ -2637,14 +2660,14 @@ function sameChatDraftSubmission(
 ): boolean {
   if (
     current.clientActionId !== requested.clientActionId ||
-    current.contentFingerprint !== requested.contentFingerprint ||
+    current.submissionFingerprint !== requested.submissionFingerprint ||
     current.queueEditProof?.messageId !== requested.queueEditProof?.messageId ||
     current.queueEditProof?.fingerprint !==
       requested.queueEditProof?.fingerprint
   )
     return false;
   const hasWireProof =
-    current.contentFingerprint !== undefined ||
+    current.submissionFingerprint !== undefined ||
     current.queueEditProof !== undefined;
   if (!hasWireProof && current.drafts.length !== requested.drafts.length)
     return false;

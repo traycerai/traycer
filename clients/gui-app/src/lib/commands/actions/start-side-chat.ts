@@ -144,6 +144,8 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
       !trackDesktopChatDraftSend(draftScope, messageId, args.draftDeliveries, {
         clientActionId,
         content: args.content,
+        settings: args.settings,
+        worktreeIntent: args.worktreeIntent,
       })
     ) {
       useInitialChatHandoffStore.getState().consume(scope);

@@ -12628,7 +12628,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             lastCopyPrompts,
           };
         });
-        if (quoted && shown !== null && shown.browserAnnotations.length === 0)
+        if (handedBack)
           finishDesktopDisplacedDraftReturn(chatDraftScope, clientActionId);
       },
       stateFailedSendRestoration: (clientActionId) => {

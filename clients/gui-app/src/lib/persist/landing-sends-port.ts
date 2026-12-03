@@ -1,7 +1,9 @@
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
 import {
-  chatDraftContentFingerprint,
+  chatDraftSubmissionFingerprint,
   desktopDraftDeliverySchema,
   landingDraftContentFingerprint,
 } from "@traycer-clients/shared/landing-send-operations";
@@ -415,12 +417,29 @@ export function trackDesktopChatDraftSend(
   scope: ChatDraftSendScope | null,
   messageId: string,
   drafts: readonly DesktopDraftDelivery[] | undefined,
-  submission: { readonly clientActionId: string; readonly content: unknown },
+  submission: {
+    readonly clientActionId: string;
+    readonly content: JsonContent;
+    readonly browserAnnotations?: readonly unknown[] | undefined;
+    readonly settings: unknown;
+    readonly worktreeIntent: unknown;
+    readonly deliveryPolicy?: string | undefined;
+    readonly accountContext?: unknown;
+  },
 ): boolean {
   if (bridge === null) return true;
   return trackChatDraft(scope, messageId, drafts, {
     clientActionId: submission.clientActionId,
-    contentFingerprint: chatDraftContentFingerprint(submission.content),
+    submissionFingerprint: chatDraftSubmissionFingerprint({
+      content: submission.content,
+      browserAnnotations: submission.browserAnnotations ?? [],
+      settings: submission.settings,
+      worktreeIntent: submission.worktreeIntent ?? null,
+      deliveryPolicy: submission.deliveryPolicy ?? "auto",
+      accountContext:
+        submission.accountContext ??
+        useAccountContextStore.getState().accountContext,
+    }),
   });
 }
 
@@ -482,7 +501,7 @@ function trackChatDraft(
   evidence: {
     readonly queueEdit?: true;
     readonly clientActionId?: string;
-    readonly contentFingerprint?: string;
+    readonly submissionFingerprint?: string;
     readonly queueEditProof?: QueueEditDraftProof | undefined;
   },
 ): boolean {

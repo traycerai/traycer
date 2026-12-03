@@ -1,3 +1,4 @@
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { isFieldRecord } from "./preference-field-edits";
@@ -61,8 +62,43 @@ export function queueEditDraftFingerprint(canonicalContent: string): string {
   return bytesToHex(sha256(utf8ToBytes(canonicalContent)));
 }
 
-export function chatDraftContentFingerprint(content: unknown): string {
-  return queueEditDraftFingerprint(canonicalJson(content));
+export function chatDraftSubmissionFingerprint(submission: {
+  readonly content: JsonContent;
+  readonly browserAnnotations: readonly unknown[];
+  readonly settings: unknown;
+  readonly worktreeIntent: unknown;
+  readonly deliveryPolicy: string;
+  readonly accountContext: unknown;
+}): string {
+  return queueEditDraftFingerprint(
+    canonicalJson({
+      ...submission,
+      content: draftSubmissionContent(submission.content),
+    }),
+  );
+}
+
+function draftSubmissionContent(node: JsonContent): JsonContent {
+  if (node.type === "imageAttachment" && node.attrs !== undefined) {
+    const { b64content, byHashEligible: _transport, ...attrs } = node.attrs;
+    if (typeof b64content === "string") {
+      try {
+        const bytes = Uint8Array.from(atob(b64content), (byte) =>
+          byte.charCodeAt(0),
+        );
+        return {
+          ...node,
+          attrs: { ...attrs, hash: bytesToHex(sha256(bytes)) },
+        };
+      } catch {
+        return node;
+      }
+    }
+    if (typeof attrs.hash === "string") return { ...node, attrs };
+  }
+  return node.content === undefined
+    ? node
+    : { ...node, content: node.content.map(draftSubmissionContent) };
 }
 
 export const chatDraftSendSchema = z.strictObject({
@@ -70,7 +106,7 @@ export const chatDraftSendSchema = z.strictObject({
   /** The edit action ID when queueEdit is set, otherwise the new message ID. */
   messageId: idSchema,
   clientActionId: idSchema.optional(),
-  contentFingerprint: queueEditDraftProofSchema.shape.fingerprint.optional(),
+  submissionFingerprint: queueEditDraftProofSchema.shape.fingerprint.optional(),
   queueEdit: z.literal(true).optional(),
   queueEditProof: queueEditDraftProofSchema.optional(),
   sandboxReservation: idSchema.optional(),
