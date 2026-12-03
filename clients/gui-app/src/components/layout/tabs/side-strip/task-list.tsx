@@ -82,7 +82,7 @@ import {
 } from "./task-list-grouping";
 import { FactoryExplainerDialog, TaskListEmptyCard } from "./task-list-empty";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
-import { TaskListFoldMark } from "./task-list-row";
+import { TaskListFoldMark, TaskListFoldMarkWords } from "./task-list-row";
 import { TaskListTabItem } from "./task-list-tab-item";
 import {
   taskListTabRows,
@@ -405,6 +405,9 @@ function TaskListCategoryRows(props: {
   const newLabel = category.kind === "factory" ? "New factory" : "New task";
   const startNew = category.kind === "task" ? startNewTask : openNewFactory;
   const countId = useId();
+  const markId = useId();
+  // Folded, the header's mark stands for its rows, and describes the toggle.
+  const marked = props.folded && (needsYou || working);
   const box = useTaskListInDrawer()
     ? DRAWER_CATEGORY_HEADER_BOX
     : STRIP_CATEGORY_HEADER_BOX;
@@ -420,7 +423,7 @@ function TaskListCategoryRows(props: {
           )}
           aria-expanded={!props.folded}
           aria-label={showLabel}
-          aria-describedby={countId}
+          aria-describedby={marked ? `${countId} ${markId}` : countId}
           onClick={props.onToggleFold}
         >
           <span className="truncate">{name}</span>
@@ -445,6 +448,11 @@ function TaskListCategoryRows(props: {
         {props.folded ? (
           <span className="ms-auto flex shrink-0 items-center px-1.5">
             <TaskListFoldMark needsYou={needsYou} working={working} />
+            <TaskListFoldMarkWords
+              id={markId}
+              needsYou={needsYou}
+              working={working}
+            />
           </span>
         ) : null}
         <TooltipWrapper

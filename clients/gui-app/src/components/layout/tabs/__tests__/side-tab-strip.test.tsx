@@ -30,6 +30,7 @@ import {
 } from "@tanstack/react-router";
 import { pointerEvent } from "@/components/epic-canvas/canvas/__tests__/test-pointer-events";
 import { useLandingPaneAnchorStore } from "@/components/home/terminal-panel/landing-pane-anchor-store";
+import { TaskListInDrawerContext } from "@/components/layout/tabs/side-strip/task-list-in-drawer";
 import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import { SampleSceneContext } from "@/components/sample-workspace/sample-scene-context";
 import { useStripDisclosureStore } from "@/components/layout/tabs/side-strip/strip-disclosure";
@@ -390,6 +391,9 @@ const PHONE_EXPANDED_STRIP: StripOptions = {
 /** The phone shell's rail, where the expanded strip has no room. */
 const PHONE_RAIL_STRIP: StripOptions = { ...LEFT_STRIP, phoneForm: "rail" };
 
+/** Whether the strip is drawn as the phone's drawer draws the task list. */
+const drawer = { value: false };
+
 function buildRouter(
   initialPath: string,
   strip: StripOptions,
@@ -409,10 +413,12 @@ function buildRouter(
             <SheetJoinScope>
               <MobileStripFormContext.Provider value={phoneForm}>
                 <MobileExpandedStripFitsContext.Provider value={expandedFits}>
-                  <SideTabStrip
-                    edge={strip.edge}
-                    ownsTitleBar={strip.ownsTitleBar}
-                  />
+                  <TaskListInDrawerContext.Provider value={drawer.value}>
+                    <SideTabStrip
+                      edge={strip.edge}
+                      ownsTitleBar={strip.ownsTitleBar}
+                    />
+                  </TaskListInDrawerContext.Provider>
                 </MobileExpandedStripFitsContext.Provider>
               </MobileStripFormContext.Provider>
             </SheetJoinScope>
@@ -3640,6 +3646,161 @@ describe("<SideTabStrip />", () => {
           expect(pairPane()).toBe(pane);
         },
       );
+    });
+  });
+
+  describe("the task list's state marks, as a screen reader hears them", () => {
+    afterEach(() => {
+      drawer.value = false;
+      useSideTabStripStore.setState({ tasksFolded: false, collapsed: false });
+    });
+
+    function approvalOn(
+      epicId: string,
+      chatId: string,
+    ): HostNotificationEntryV23 {
+      const approvalId = `approval-${chatId}`;
+      return {
+        id: approvalId,
+        updatedAt: 10,
+        readAt: null,
+        kind: "approval.requested",
+        sourceRef: approvalId,
+        severity: "needs_action",
+        outcome: null,
+        resolvedAt: null,
+        epicId,
+        chatId,
+        payload: {
+          kind: "approval",
+          epicId,
+          chatId,
+          chatTitle: "Deploy agent",
+          taskTitle: "Task",
+          approvalId,
+        },
+      };
+    }
+
+    /** Beta waits on the person and Gamma works; Alpha is selected. */
+    function markTasks(alphaToo: boolean): void {
+      const entries = [approvalOn("e-beta", "c-beta")];
+      if (alphaToo) entries.push(approvalOn("e-alpha", "c-alpha"));
+      act(() => {
+        useHostNotificationsStore.getState().applySnapshot({
+          attention: { entries, nextCursor: null },
+          recent: { entries, nextCursor: null },
+          summary: { unreadCount: entries.length, attentionCount: 0 },
+        });
+      });
+      __setAgentActivityStateForTests(
+        { "e-gamma": { working: ["c-gamma"], turn: ["c-gamma"] } },
+        "local",
+        "connected",
+      );
+    }
+
+    const tab = (id: string): HTMLElement =>
+      screen.getByTestId(`tab-epic-${id}`);
+
+    /** Each tab's accessible name, by its test id, as the role query computes it. */
+    function tabNames(): ReadonlyMap<string, string> {
+      const names = new Map<string, string>();
+      screen.queryAllByRole("tab", {
+        name: (name, element) => {
+          names.set(element.getAttribute("data-testid") ?? "", name);
+          return true;
+        },
+      });
+      return names;
+    }
+
+    /** `element`'s accessible description, as the role query computes it. */
+    function descriptionOf(
+      role: "tab" | "button",
+      element: HTMLElement,
+    ): string {
+      let found = "";
+      screen.queryAllByRole(role, {
+        description: (description, candidate) => {
+          if (candidate === element) found = description;
+          return true;
+        },
+      });
+      return found;
+    }
+
+    it("describes an unselected row's tab by its dot, keeping the tab's name", async () => {
+      openEpicTabs(["Alpha", "Beta", "Gamma"]);
+      await renderStrip("/elsewhere", LEFT_STRIP);
+      const before = tabNames();
+      expect(descriptionOf("tab", tab("e-beta"))).toBe("");
+      cleanup();
+
+      markTasks(false);
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      const after = tabNames();
+      expect(after.get("tab-epic-e-beta")).toBe(before.get("tab-epic-e-beta"));
+      expect(after.get("tab-epic-e-gamma")).toBe(
+        before.get("tab-epic-e-gamma"),
+      );
+      expect(descriptionOf("tab", tab("e-beta"))).toBe("Needs you");
+      expect(descriptionOf("tab", tab("e-gamma"))).toBe("Working");
+    });
+
+    it("reads the selected row's state once, in its words, with no description", async () => {
+      openEpicTabs(["Alpha", "Beta", "Gamma"]);
+      markTasks(true);
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      const alpha = tab("e-alpha");
+      expect(alpha.getAttribute("aria-selected")).toBe("true");
+      expect(descriptionOf("tab", alpha)).toBe("");
+      const name = tabNames().get("tab-epic-e-alpha") ?? "";
+      expect(name.match(/needs? you/gi)).toHaveLength(1);
+    });
+
+    it("describes the folded Tasks toggle by the mark it shows, after its count", async () => {
+      openEpicTabs(["Alpha", "Beta", "Gamma"]);
+      markTasks(false);
+      useSideTabStripStore.setState({ tasksFolded: true });
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      const toggle = screen.getByRole("button", { name: "Show tasks" });
+      // Its count first, as before, then the mark.
+      expect(descriptionOf("button", toggle)).toBe("3 open tasks Needs you");
+    });
+
+    it("in the phone's drawer, keeps the card opener's name and describes it by the row's dot", async () => {
+      drawer.value = true;
+      openEpicTabs(["Alpha", "Beta", "Gamma"]);
+      markTasks(false);
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      const opener = within(tab("e-beta")).getByRole("button", {
+        name: "Show its card",
+      });
+      expect(descriptionOf("button", opener)).toBe("Needs you");
+      expect(
+        descriptionOf(
+          "button",
+          within(tab("e-gamma")).getByRole("button", { name: "Show its card" }),
+        ),
+      ).toBe("Working");
+      // The opener says it; the tab around it does not say it again.
+      expect(descriptionOf("tab", tab("e-beta"))).toBe("");
+    });
+
+    it("leaves the collapsed strip's tabs undescribed", async () => {
+      openEpicTabs(["Alpha", "Beta", "Gamma"]);
+      markTasks(false);
+      useSideTabStripStore.setState({ collapsed: true });
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      for (const rail of screen.getAllByRole("tab")) {
+        expect(descriptionOf("tab", rail)).toBe("");
+      }
     });
   });
 

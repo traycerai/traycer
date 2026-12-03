@@ -1,4 +1,4 @@
-import { useState, type ReactElement, type ReactNode } from "react";
+import { useId, useState, type ReactElement, type ReactNode } from "react";
 import { LayoutList, X } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -90,6 +90,7 @@ export function TaskListRow(props: {
   const { frame } = props;
   const mark = rowMark(props.needsYouCount, props.workingCount, props.failed);
   const inDrawer = useTaskListInDrawer();
+  const described = useRowStateDescription(mark, props.selected, inDrawer);
   const box = rowBox(inDrawer, props.selected);
   const toggle = props.selected ? props.onTogglePanel : null;
   const [cardOpen, setCardOpen] = useState(false);
@@ -127,6 +128,7 @@ export function TaskListRow(props: {
       <SideTabAccent variant="expanded" color={props.accentColor} />
       <div
         {...frame}
+        aria-describedby={described.tab}
         className={cn(
           "flex min-w-0 flex-1 items-center rounded-lg text-start outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
           box.frame,
@@ -154,6 +156,7 @@ export function TaskListRow(props: {
               <CardOpener
                 selected={props.selected}
                 open={cardOpen}
+                describedBy={described.opener}
                 onOpen={() => {
                   setCardOpen(true);
                 }}
@@ -166,6 +169,9 @@ export function TaskListRow(props: {
           }
         />
       </div>
+      {/* Outside the tab element, so it describes the control and adds
+          nothing to the tab's name. */}
+      {described.words}
       {toggle === null ? null : (
         <PanelToggle
           expanded={props.panelExpanded}
@@ -294,6 +300,8 @@ const DRAWER_CARD_WIDTH_CLASS = "w-[calc(min(82vw,24rem)-1rem)]";
 function CardOpener(props: {
   readonly selected: boolean;
   readonly open: boolean;
+  /** The id of the row's state words, which the mark it holds stands for. */
+  readonly describedBy: string | null;
   readonly onOpen: () => void;
   readonly children: ReactNode;
 }): ReactNode {
@@ -301,6 +309,7 @@ function CardOpener(props: {
     <button
       type="button"
       aria-label="Show its card"
+      aria-describedby={props.describedBy ?? undefined}
       aria-expanded={props.open}
       data-testid="task-list-row-card-opener"
       className={cn(
@@ -381,6 +390,26 @@ export function TaskListFoldMark(props: {
   return null;
 }
 
+/**
+ * The words {@link TaskListFoldMark} stands for, hidden, for the control it
+ * sits beside to be described by (`id`); nothing while it shows no mark.
+ */
+export function TaskListFoldMarkWords(props: {
+  readonly id: string;
+  readonly needsYou: boolean;
+  readonly working: boolean;
+}): ReactNode {
+  const words = markWords(
+    rowMark(props.needsYou ? 1 : 0, props.working ? 1 : 0, false),
+  );
+  if (words === null) return null;
+  return (
+    <span id={props.id} hidden>
+      {words}
+    </span>
+  );
+}
+
 type RowMarkKind =
   | { readonly kind: "needs-you"; readonly count: number }
   | { readonly kind: "failed" }
@@ -398,6 +427,49 @@ function rowMark(
   if (workingCount > 0) return { kind: "working" };
   return { kind: "time" };
 }
+
+/**
+ * How an unselected row's dot is read: the words it stands for, hidden, and
+ * which control they describe, the tab or, in the drawer, the card opener
+ * that holds the dot. The selected row's own words say its state, so it has
+ * none.
+ */
+function useRowStateDescription(
+  mark: RowMarkKind,
+  selected: boolean,
+  inDrawer: boolean,
+): {
+  readonly words: ReactNode;
+  readonly tab: string | undefined;
+  readonly opener: string | null;
+} {
+  const id = useId();
+  const words = selected ? null : markWords(mark);
+  if (words === null) return { words: null, tab: undefined, opener: null };
+  return {
+    words: (
+      <span id={id} hidden>
+        {words}
+      </span>
+    ),
+    tab: inDrawer ? undefined : id,
+    opener: inDrawer ? id : null,
+  };
+}
+
+/**
+ * What a row's dot stands for, in words: "Needs you" or "Working"; `null`
+ * for a mark that says itself (the Failed chip's text) or says nothing.
+ */
+function markWords(mark: RowMarkKind): string | null {
+  if (mark.kind === "needs-you") return NEEDS_YOU_WORDS;
+  if (mark.kind === "working") return WORKING_WORDS;
+  return null;
+}
+
+/** A dot's words: what a screen reader hears for it. */
+const NEEDS_YOU_WORDS = "Needs you";
+const WORKING_WORDS = "Working";
 
 /** A row's time, drawn only once some read has said when the task moved. */
 function knownTime(recentAt: number): boolean {
