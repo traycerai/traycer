@@ -782,14 +782,13 @@ export async function openReleaseRig(
       await serveComputer();
     },
     poolLeaves: async () => {
-      act(() =>
-        pool().lane.callbacks.onConnectionStatus(
-          "reconnecting",
-          null,
-          null,
-          null,
-        ),
-      );
+      const { session, lane } = pool();
+      assertPoolTaskLanes(session, "expected the pool's task lanes");
+      act(() => {
+        lane.callbacks.onConnectionStatus("reconnecting", null, null, null);
+        session.status.onConnectionStatus("reconnecting", null, null, null);
+        session.state.onConnectionStatus("reconnecting", null, null, null);
+      });
       await flushAll();
     },
     computerSeeds: async (seed) => {
