@@ -116,6 +116,7 @@ import {
   seedCoversOutgoingBody,
   positionProvesArchive,
   proveAcknowledgedArchive,
+  proveArchiveByOwnChanges,
   proveArchiveServedAgain,
   type AcknowledgedArchiveProof,
 } from "./runtime/artifact-seed-coverage";
@@ -2922,6 +2923,11 @@ export function createOpenEpicStore(
       readonly update: Uint8Array;
     } | null = null;
     const watch = {};
+    /** The copy each source's server confirmed, read at that archived cut. */
+    const confirmedBodies = new WeakMap<
+      OpenEpicStoreHandle,
+      { readonly cutId: string; readonly update: Uint8Array }
+    >();
 
     let seedRead: Promise<ArtifactBodyTakeoverSeed | null> | null = null;
     const readGeneration = () =>
@@ -3153,15 +3159,25 @@ export function createOpenEpicStore(
           readonly seed: ArtifactBodyTakeoverSeed | null;
           readonly archives: ReadonlyMap<object, AcknowledgedArchiveProof>;
           readonly isFresh: () => boolean;
+          /**
+           * Whether the seed holds all of what a held display's server
+           * confirmed, and not only this window's words in it.
+           */
+          readonly coversDisplay: boolean;
         }
       | HeldBodyFollow
       | { readonly kind: "wait"; readonly for: "capture" | "proof" }
       | { readonly kind: "unreadable"; readonly content: string }
     > {
       const archived = readAcknowledgedSources();
-      const archives = new Map<object, AcknowledgedArchiveProof>();
       if (held === null && archived.length === 0)
-        return { kind: "ready", seed: null, archives, isFresh: isCurrent };
+        return {
+          kind: "ready",
+          seed: null,
+          archives: new Map(),
+          isFresh: isCurrent,
+          coversDisplay: true,
+        };
       const reading = (seedRead ??= readBodyProgressSeed(
         artifactId,
         watch,
@@ -3212,21 +3228,135 @@ export function createOpenEpicStore(
         isFresh,
       });
       if (byPosition !== null) return byPosition;
-      if (held !== null) {
-        const requirement = await held.readRequirement(isFresh);
-        if (!isFresh()) return { kind: "wait", for: "proof" };
-        if (requirement === null) return { kind: "wait", for: "capture" };
-        const unreadableHeld = undeclaredBodyContentIn(artifactId, [
-          requirement.coveredUpdate,
-        ]);
-        if (unreadableHeld !== null)
-          return { kind: "unreadable", content: unreadableHeld };
-        if (!seedCoversOutgoingBody(requirement, seed.receipt, seed.update))
-          return { kind: "wait", for: "proof" };
+      const proved = await proveSources({
+        held,
+        archived,
+        owedCuts,
+        seed,
+        isFresh,
+      });
+      return "kind" in proved
+        ? proved
+        : { kind: "ready", seed, isFresh, ...proved };
+    }
+
+    /** What a seed has to be proved for, and the read it belongs to. */
+    interface SeedProofInput {
+      readonly held: HeldArtifactBody | null;
+      readonly archived: readonly AcknowledgedSource[];
+      readonly owedCuts: number;
+      readonly seed: ArtifactBodyTakeoverSeed;
+      readonly isFresh: () => boolean;
+    }
+
+    type SeedProofWait =
+      | { readonly kind: "wait"; readonly for: "capture" | "proof" }
+      | { readonly kind: "unreadable"; readonly content: string };
+
+    /** Proves the held display and every archive on the seed, or says why not. */
+    async function proveSources(input: SeedProofInput): Promise<
+      | {
+          readonly archives: ReadonlyMap<object, AcknowledgedArchiveProof>;
+          readonly coversDisplay: boolean;
+        }
+      | SeedProofWait
+    > {
+      const { held, archived, seed, isFresh } = input;
+      const coverage =
+        held === null ? "whole" : await readDisplayCoverage(held, input);
+      if (typeof coverage !== "string") return coverage;
+      const coversDisplay = coverage === "whole";
+      const archives = new Map<object, AcknowledgedArchiveProof>();
+      if (coversDisplay && proveArchivedSources(archived, seed, archives))
+        return { archives, coversDisplay };
+      const confirmed = await readConfirmedBodies(archived);
+      if (!isFresh()) return { kind: "wait", for: "proof" };
+      for (const source of archived) {
+        const { origin, archive } = source;
+        // An archive can be on the seed as this window left it and not as
+        // somebody else left it after. That is enough for a source with no
+        // display, and not to release one.
+        const isDisplayed = !coversDisplay && origin === held?.source;
+        const body = confirmed.get(origin);
+        const proof =
+          (isDisplayed ? null : proveArchivedSource(source, seed)) ??
+          (body === undefined
+            ? null
+            : proveArchiveByOwnChanges(artifactId, archive, seed, body));
+        if (proof === null) return { kind: "wait", for: "proof" };
+        archives.set(origin, proof);
       }
-      if (!proveArchivedSources(archived, seed, archives))
+      return { archives, coversDisplay };
+    }
+
+    /**
+     * How much of a held display the seed has to hold, or what it waits for.
+     * `whole`: the seed holds all its server confirmed. `own-changes`: it does
+     * not, and the display owes nothing but words that server confirmed, so it
+     * needs no more than those on the seed and takes the rest as served.
+     */
+    async function readDisplayCoverage(
+      held: HeldArtifactBody,
+      { archived, owedCuts, seed, isFresh }: SeedProofInput,
+    ): Promise<"whole" | "own-changes" | SeedProofWait> {
+      const requirement = await held.readRequirement(isFresh);
+      if (!isFresh()) return { kind: "wait", for: "proof" };
+      if (requirement === null) return { kind: "wait", for: "capture" };
+      const unreadable = undeclaredBodyContentIn(artifactId, [
+        requirement.coveredUpdate,
+      ]);
+      if (unreadable !== null)
+        return { kind: "unreadable", content: unreadable };
+      if (seedCoversOutgoingBody(requirement, seed.receipt, seed.update))
+        return "whole";
+      const cutId = archived
+        .find(({ origin }) => origin === held.source)
+        ?.archive.at(-1)?.cutId;
+      if (
+        requirement.coveredUpdate === null ||
+        cutId === undefined ||
+        owedCuts > 0 ||
+        held.source.mountedBodyOwesUnacknowledgedWork?.(artifactId) !== false
+      )
         return { kind: "wait", for: "proof" };
-      return { kind: "ready", seed, archives, isFresh };
+      confirmedBodies.set(held.source, {
+        cutId,
+        update: requirement.coveredUpdate,
+      });
+      return "own-changes";
+    }
+
+    /**
+     * The whole copy each source's server confirmed. Its lane is gone, so the
+     * copy does not change any more, and it is kept: the worker lets go of it
+     * some time after the document's last editor left. The last archived edit
+     * stands in where that was before the first read.
+     */
+    async function readConfirmedBodies(
+      archived: readonly AcknowledgedSource[],
+    ): Promise<ReadonlyMap<OpenEpicStoreHandle, Uint8Array>> {
+      const bodies = new Map<OpenEpicStoreHandle, Uint8Array>();
+      for (const { origin, archive } of archived) {
+        const last = archive.at(-1);
+        if (last === undefined) continue;
+        const known = confirmedBodies.get(origin);
+        if (known?.cutId === last.cutId) {
+          bodies.set(origin, known.update);
+          continue;
+        }
+        const requirements = await callOrNullOnTeardown(
+          () =>
+            origin.readScopedBodySeedRequirements?.(artifactId) ??
+            Promise.resolve(undefined),
+        );
+        const covered = requirements?.findLast(
+          ({ sourceDocGuid }) => sourceDocGuid === last.source.sourceDocGuid,
+        )?.coveredUpdate;
+        const update = covered ?? last.source.localUpdate;
+        confirmedBodies.set(origin, { cutId: last.cutId, update });
+        bodies.set(origin, update);
+      }
+      return bodies;
     }
 
     /**
@@ -3240,19 +3370,27 @@ export function createOpenEpicStore(
       seed: ArtifactBodyTakeoverSeed,
       archives: Map<object, AcknowledgedArchiveProof>,
     ): boolean {
-      for (const { origin, archive } of archived) {
-        const proof = isServedAgain(origin)
-          ? proveArchiveServedAgain(artifactId, archive, seed)
-          : proveAcknowledgedArchive(artifactId, archive, seed);
-        if (
-          proof === null ||
-          archive.some(({ cutId }) => proof.cuts.get(cutId) !== true)
-        )
-          return false;
-        archives.set(origin, proof);
+      for (const source of archived) {
+        const proof = proveArchivedSource(source, seed);
+        if (proof === null) return false;
+        archives.set(source.origin, proof);
       }
       return true;
     }
+
+    function proveArchivedSource(
+      { origin, archive }: AcknowledgedSource,
+      seed: ArtifactBodyTakeoverSeed,
+    ): AcknowledgedArchiveProof | null {
+      const proof = isServedAgain(origin)
+        ? proveArchiveServedAgain(artifactId, archive, seed)
+        : proveAcknowledgedArchive(artifactId, archive, seed);
+      return proof !== null &&
+        archive.every(({ cutId }) => proof.cuts.get(cutId) === true)
+        ? proof
+        : null;
+    }
+
     return createBodyProgressDestination({
       readBinding: () =>
         storeApi?.getState().installedArm === "lanes" &&
@@ -3333,11 +3471,14 @@ export function createOpenEpicStore(
         if (qualified.kind === "follow")
           return followHeldBody(qualified, signal);
         if (qualified.kind !== "ready") return qualified;
-        const { seed, archives, isFresh } = qualified;
+        const { seed, archives, isFresh, coversDisplay } = qualified;
         if (!isFresh()) return { kind: "wait", for: "proof" };
         if (held !== null && seed !== null) {
           const handedOff = await handOffProvedArchive(held, seed);
           if (handedOff !== null) return handedOff;
+          // A key since the proof. It was typed on the whole display, so what
+          // the seed lacks of that counts again.
+          if (!coversDisplay) return { kind: "wait", for: "capture" };
         }
         let releaseWriter = held?.source.sealBodyWriter?.(artifactId);
         let adopted = false;

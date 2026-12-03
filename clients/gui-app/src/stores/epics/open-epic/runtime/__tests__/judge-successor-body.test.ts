@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
+import { readBodyChanges } from "../body-change-in-copy";
 import { judgeSuccessorBody } from "../judge-successor-body";
 
 type Answer = "holds" | "holds-own-copy" | "behind" | "never";
@@ -253,6 +254,7 @@ describe("judgeSuccessorBody", () => {
                 hostId: row.confirmed.hostId,
                 publishedSeq: row.confirmed.publishedSeq,
                 body: body(row.confirmed.text, row.confirmed.bold),
+                ownChanges: null,
               },
         successor: {
           hostId: row.successor.hostId,
@@ -262,5 +264,739 @@ describe("judgeSuccessorBody", () => {
         },
       }),
     ).toBe(row.answer);
+  });
+});
+
+// The words I changed, each as two whole histories (the document before it and
+// after it), against a copy that also holds other people's changes. No side
+// states a position unless a row says so. Each negative row has a positive twin
+// that differs in one thing, and an unrelated change in the copy, so that the
+// equality of the whole body cannot answer for it.
+describe("judgeSuccessorBody: the confirmed changes of mine are in the copy", () => {
+  const fragmentOf = (doc: Y.Doc) =>
+    doc.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID));
+
+  const el = (name: string, ...children: Y.XmlElement[]) => {
+    const element = new Y.XmlElement(name);
+    element.insert(0, children);
+    return element;
+  };
+  const paragraphOf = (text: string) => {
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.insert(0, [new Y.XmlText(text)]);
+    return paragraph;
+  };
+  const itemOf = (...texts: string[]) =>
+    el("listItem", ...texts.map(paragraphOf));
+  const listOf = (...items: (readonly string[])[]) =>
+    el("bulletList", ...items.map((texts) => itemOf(...texts)));
+
+  const documentOf = (...blocks: Y.XmlElement[]) => {
+    const doc = new Y.Doc();
+    doc.clientID = 1;
+    fragmentOf(doc).insert(0, blocks);
+    return doc;
+  };
+  const paragraphsOf = (...texts: string[]) =>
+    documentOf(...texts.map(paragraphOf));
+
+  const fork = (doc: Y.Doc, clientId: number): Y.Doc => {
+    const copy = new Y.Doc();
+    copy.clientID = clientId;
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc));
+    return copy;
+  };
+
+  const elementAt = (doc: Y.Doc, path: readonly number[]): Y.XmlElement => {
+    let node: Y.XmlFragment | Y.XmlElement = fragmentOf(doc);
+    for (const index of path) {
+      const child: unknown = node.get(index);
+      if (!(child instanceof Y.XmlElement))
+        throw new Error("expected an element");
+      node = child;
+    }
+    if (!(node instanceof Y.XmlElement)) throw new Error("expected an element");
+    return node;
+  };
+  const textAt = (doc: Y.Doc, path: readonly number[]): Y.XmlText => {
+    const text = elementAt(doc, path).get(0);
+    if (!(text instanceof Y.XmlText))
+      throw new Error("expected paragraph text");
+    return text;
+  };
+
+  // What a person does to a body.
+  const type = (doc: Y.Doc, path: readonly number[], word: string) => {
+    const text = textAt(doc, path);
+    text.insert(text.length, ` ${word}`);
+  };
+  const removeAt = (doc: Y.Doc, index: number) =>
+    fragmentOf(doc).delete(index, 1);
+  const insertAt = (doc: Y.Doc, index: number, block: Y.XmlElement) =>
+    fragmentOf(doc).insert(index, [block]);
+  const bold = (doc: Y.Doc, index: number, on: boolean) => {
+    const text = textAt(doc, [index]);
+    text.format(0, text.length, { bold: on ? true : null });
+  };
+  const insertBold = (doc: Y.Doc, index: number, text: string) => {
+    insertAt(doc, index, paragraphOf(text));
+    bold(doc, index, true);
+  };
+  const rewrite = (doc: Y.Doc, index: number, text: string) => {
+    const run = textAt(doc, [index]);
+    run.delete(0, run.length);
+    run.insert(0, text);
+  };
+
+  interface Twin {
+    readonly label: string;
+    readonly answer: Answer;
+    /** The copy has my change, or is the document before it. */
+    readonly withMine: boolean;
+    /** What the copy holds besides: other people's changes. */
+    readonly others: (doc: Y.Doc) => void;
+    readonly confirmedSeq: number | null;
+    readonly successorSeq: number | null;
+    /** The changes of mine are given to the judge. */
+    readonly reads: boolean;
+  }
+  const twin = (
+    label: string,
+    answer: Answer,
+    withMine: boolean,
+    others: (doc: Y.Doc) => void,
+  ): Twin => ({
+    label,
+    answer,
+    withMine,
+    others,
+    confirmedSeq: null,
+    successorSeq: null,
+    reads: true,
+  });
+  interface Scenario {
+    readonly name: string;
+    readonly base: () => Y.Doc;
+    readonly mine: (doc: Y.Doc) => void;
+    readonly twins: readonly Twin[];
+  }
+
+  const FIVE = () => paragraphsOf("alpha", "beta", "gamma", "delta", "omega");
+  const typeInBeta = (doc: Y.Doc) => type(doc, [1], "vm");
+  const nothing = () => undefined;
+  /** A block, then `omega` and `tail`: somebody types in the tail. */
+  const withTail = (block: Y.XmlElement) =>
+    documentOf(block, paragraphOf("omega"), paragraphOf("tail"));
+  const typeInTail = (doc: Y.Doc) => type(doc, [2], "vx");
+
+  const scenarios: readonly Scenario[] = [
+    {
+      name: "I type in the second of five paragraphs",
+      base: FIVE,
+      mine: typeInBeta,
+      twins: [
+        twin(
+          "somebody else types in the last paragraph, with fixed blocks between us",
+          "holds",
+          true,
+          (doc) => type(doc, [4], "vx"),
+        ),
+        twin("the copy reads as the body", "holds", true, nothing),
+        twin("somebody else types in the next block", "behind", true, (doc) => {
+          type(doc, [2], "vx");
+          type(doc, [4], "vx");
+        }),
+        twin(
+          "somebody else types in the block before",
+          "behind",
+          true,
+          (doc) => {
+            type(doc, [0], "vx");
+            type(doc, [4], "vx");
+          },
+        ),
+        twin("somebody else types in my paragraph", "behind", true, (doc) => {
+          type(doc, [1], "vo");
+          type(doc, [4], "vx");
+        }),
+        twin("the copy lacks my change", "behind", false, (doc) =>
+          type(doc, [4], "vx"),
+        ),
+        twin(
+          "the copy has my words with another mark",
+          "behind",
+          true,
+          (doc) => {
+            bold(doc, 1, true);
+            type(doc, [4], "vx");
+          },
+        ),
+        twin(
+          "my word stands only in another paragraph of the copy",
+          "behind",
+          false,
+          (doc) => {
+            type(doc, [0], "vm");
+            type(doc, [4], "vx");
+          },
+        ),
+      ],
+    },
+    {
+      name: "I add a paragraph after the second of five",
+      base: FIVE,
+      mine: (doc) => insertAt(doc, 2, paragraphOf("new")),
+      twins: [
+        twin(
+          "the copy has it, somebody else types in the last paragraph",
+          "holds",
+          true,
+          (doc) => type(doc, [5], "vx"),
+        ),
+        twin("the copy lacks it", "behind", false, (doc) =>
+          type(doc, [4], "vx"),
+        ),
+      ],
+    },
+    {
+      name: "I delete the second of five paragraphs",
+      base: FIVE,
+      mine: (doc) => removeAt(doc, 1),
+      twins: [
+        twin(
+          "the copy lost it, somebody else types in the last paragraph",
+          "holds",
+          true,
+          (doc) => type(doc, [3], "vx"),
+        ),
+        twin("it is still there in the copy", "behind", false, (doc) =>
+          type(doc, [4], "vx"),
+        ),
+        twin(
+          "somebody else changed the block beside it",
+          "behind",
+          true,
+          (doc) => {
+            type(doc, [1], "vx");
+            type(doc, [3], "vy");
+          },
+        ),
+        twin(
+          "the copy has it rewritten in its place",
+          "behind",
+          false,
+          (doc) => {
+            rewrite(doc, 1, "beta2");
+            type(doc, [4], "vx");
+          },
+        ),
+        twin(
+          "the copy has it moved past its neighbour, with words added",
+          "behind",
+          true,
+          (doc) => {
+            insertAt(doc, 2, paragraphOf("beta more"));
+            type(doc, [4], "vx");
+          },
+        ),
+        twin(
+          "the copy has it moved past its neighbour, as it was",
+          "behind",
+          true,
+          (doc) => {
+            insertAt(doc, 2, paragraphOf("beta"));
+            type(doc, [4], "vx");
+          },
+        ),
+      ],
+    },
+    {
+      name: "I delete a divider",
+      base: () =>
+        documentOf(
+          paragraphOf("alpha"),
+          el("horizontalRule"),
+          paragraphOf("omega"),
+          paragraphOf("tail"),
+        ),
+      mine: (doc) => removeAt(doc, 1),
+      twins: [
+        twin(
+          "the copy lost it, somebody else types in the tail",
+          "holds",
+          true,
+          (doc) => type(doc, [2], "vx"),
+        ),
+        twin("the copy has it after omega", "behind", true, (doc) => {
+          insertAt(doc, 2, el("horizontalRule"));
+          type(doc, [3], "vx");
+        }),
+      ],
+    },
+    {
+      name: "I delete an empty paragraph",
+      base: () => paragraphsOf("alpha", "", "omega", "tail"),
+      mine: (doc) => removeAt(doc, 1),
+      twins: [
+        twin(
+          "the copy lost it, somebody else types in the tail",
+          "holds",
+          true,
+          (doc) => type(doc, [2], "vx"),
+        ),
+        twin(
+          "the copy has an empty paragraph after omega",
+          "behind",
+          true,
+          (doc) => {
+            insertAt(doc, 2, paragraphOf(""));
+            type(doc, [3], "vx");
+          },
+        ),
+      ],
+    },
+    {
+      name: "I take the bold off a paragraph",
+      base: () => {
+        const doc = paragraphsOf("alpha", "beta", "omega", "tail");
+        bold(doc, 1, true);
+        return doc;
+      },
+      mine: (doc) => bold(doc, 1, false),
+      twins: [
+        twin(
+          "the copy has it plain, somebody else types in the tail",
+          "holds",
+          true,
+          (doc) => type(doc, [3], "vx"),
+        ),
+        twin(
+          "the copy has the bold paragraph after omega and a plain one in its place",
+          "behind",
+          true,
+          (doc) => {
+            insertBold(doc, 3, "beta");
+            type(doc, [4], "vx");
+          },
+        ),
+      ],
+    },
+    {
+      name: "I change Ready? to Ready",
+      base: () => paragraphsOf("alpha", "Ready?", "omega", "tail"),
+      mine: (doc) => textAt(doc, [1]).delete(5, 1),
+      twins: [
+        twin(
+          "the copy has Ready at its place, somebody else types in the tail",
+          "holds",
+          true,
+          (doc) => type(doc, [3], "vx"),
+        ),
+        twin(
+          "the copy has Ready at its place and Ready? after omega",
+          "behind",
+          true,
+          (doc) => {
+            insertAt(doc, 3, paragraphOf("Ready?"));
+            type(doc, [4], "vx");
+          },
+        ),
+      ],
+    },
+    {
+      name: "I split a list item of two paragraphs",
+      base: () => withTail(listOf(["alpha", "beta"])),
+      mine: (doc) => {
+        elementAt(doc, [0, 0]).delete(1, 1);
+        elementAt(doc, [0]).insert(1, [itemOf("beta")]);
+      },
+      twins: [
+        twin(
+          "the copy has two items, somebody else types in the tail",
+          "holds",
+          true,
+          typeInTail,
+        ),
+        twin("the copy has one item", "behind", false, typeInTail),
+        twin(
+          "the copy has the old list after omega and the new one in its place",
+          "behind",
+          true,
+          (doc) => {
+            insertAt(doc, 2, listOf(["alpha", "beta"]));
+            type(doc, [3], "vx");
+          },
+        ),
+      ],
+    },
+    {
+      name: "I join two items",
+      base: () => withTail(listOf(["alpha"], ["beta"])),
+      mine: (doc) => {
+        elementAt(doc, [0]).delete(1, 1);
+        elementAt(doc, [0, 0]).insert(1, [paragraphOf("beta")]);
+      },
+      twins: [
+        twin(
+          "the copy has one item, somebody else types in the tail",
+          "holds",
+          true,
+          typeInTail,
+        ),
+        twin("the copy has two items", "behind", false, typeInTail),
+      ],
+    },
+    {
+      name: "I split a list into two lists",
+      base: () => withTail(listOf(["alpha"], ["beta"])),
+      mine: (doc) => {
+        elementAt(doc, [0]).delete(1, 1);
+        insertAt(doc, 1, listOf(["beta"]));
+      },
+      twins: [
+        twin(
+          "the copy has two lists, somebody else types in the tail",
+          "holds",
+          true,
+          (doc) => type(doc, [3], "vx"),
+        ),
+        twin("the copy has one list", "behind", false, typeInTail),
+      ],
+    },
+    {
+      name: "I change the first cell of a table",
+      base: () =>
+        withTail(
+          el(
+            "table",
+            el(
+              "tableRow",
+              el("tableCell", paragraphOf("cell one")),
+              el("tableCell", paragraphOf("cell two")),
+            ),
+          ),
+        ),
+      mine: (doc) => type(doc, [0, 0, 0, 0], "vm"),
+      twins: [
+        twin("somebody else types in the tail", "holds", true, typeInTail),
+        twin("somebody else changes the second cell", "behind", true, (doc) => {
+          type(doc, [0, 0, 1, 0], "vx");
+          typeInTail(doc);
+        }),
+        twin("the copy lacks my change", "behind", false, typeInTail),
+      ],
+    },
+    {
+      name: "I change the inner item of a list in a list item",
+      base: () =>
+        withTail(
+          el(
+            "bulletList",
+            el(
+              "listItem",
+              paragraphOf("outer"),
+              el("bulletList", itemOf("inner")),
+            ),
+          ),
+        ),
+      mine: (doc) => type(doc, [0, 0, 1, 0, 0], "vm"),
+      twins: [
+        twin("somebody else types in the tail", "holds", true, typeInTail),
+        twin("somebody else changes the outer item", "behind", true, (doc) => {
+          type(doc, [0, 0, 0], "vx");
+          typeInTail(doc);
+        }),
+      ],
+    },
+    {
+      name: "I change the first item of a plain list of two",
+      base: () => withTail(listOf(["one"], ["two"])),
+      mine: (doc) => type(doc, [0, 0, 0], "vm"),
+      twins: [
+        twin("somebody else types in the tail", "holds", true, typeInTail),
+        twin("somebody else changes the second item", "behind", true, (doc) => {
+          type(doc, [0, 1, 0], "vx");
+          typeInTail(doc);
+        }),
+      ],
+    },
+    {
+      name: "I change the first paragraph of a quote",
+      base: () =>
+        withTail(el("blockquote", paragraphOf("one"), paragraphOf("two"))),
+      mine: (doc) => type(doc, [0, 0], "vm"),
+      twins: [
+        twin("somebody else types in the tail", "holds", true, typeInTail),
+        twin(
+          "somebody else changes the second paragraph of the quote",
+          "behind",
+          true,
+          (doc) => {
+            type(doc, [0, 1], "vx");
+            typeInTail(doc);
+          },
+        ),
+      ],
+    },
+    {
+      name: "I add an item to the end of the first of two lists",
+      base: () =>
+        documentOf(
+          listOf(["alpha"]),
+          listOf(["beta"]),
+          paragraphOf("mid"),
+          paragraphOf("omega"),
+        ),
+      mine: (doc) => elementAt(doc, [0]).insert(1, [itemOf("mine")]),
+      twins: [
+        twin(
+          "the copy has it there, somebody else types in the last paragraph",
+          "holds",
+          true,
+          (doc) => type(doc, [3], "vx"),
+        ),
+        twin("the copy has it in the second list", "behind", false, (doc) => {
+          elementAt(doc, [1]).insert(0, [itemOf("mine")]);
+          type(doc, [3], "vx");
+        }),
+        twin(
+          "somebody else added an item after mine in the same list",
+          "behind",
+          true,
+          (doc) => {
+            elementAt(doc, [0]).insert(2, [itemOf("theirs")]);
+            type(doc, [3], "vx");
+          },
+        ),
+        twin("somebody else changed the second list", "behind", true, (doc) => {
+          type(doc, [1, 0, 0], "more");
+          type(doc, [3], "vx");
+        }),
+      ],
+    },
+    {
+      name: "I add an item to the start of the second of two lists",
+      base: () =>
+        documentOf(
+          listOf(["alpha"]),
+          listOf(["beta"]),
+          paragraphOf("mid"),
+          paragraphOf("omega"),
+        ),
+      mine: (doc) => elementAt(doc, [1]).insert(0, [itemOf("mine")]),
+      twins: [
+        twin(
+          "the copy has it there, somebody else types in the last paragraph",
+          "holds",
+          true,
+          (doc) => type(doc, [3], "vx"),
+        ),
+        twin("the copy has it in the first list", "behind", false, (doc) => {
+          elementAt(doc, [0]).insert(1, [itemOf("mine")]);
+          type(doc, [3], "vx");
+        }),
+      ],
+    },
+    {
+      name: "I delete the first of two equal paragraphs",
+      base: () => paragraphsOf("alpha", "same", "same", "tail", "omega"),
+      mine: (doc) => removeAt(doc, 1),
+      twins: [
+        twin(
+          "the copy lost the second one, somebody else types in the last paragraph",
+          "holds",
+          false,
+          (doc) => {
+            removeAt(doc, 2);
+            type(doc, [3], "vx");
+          },
+        ),
+        twin(
+          "the copy lost the first one, somebody else types in the last paragraph",
+          "holds",
+          true,
+          (doc) => type(doc, [3], "vx"),
+        ),
+        twin("the copy still has both", "behind", false, (doc) =>
+          type(doc, [4], "vx"),
+        ),
+      ],
+    },
+    {
+      name: "I change the second of two equal paragraphs",
+      base: () => paragraphsOf("same", "same", "tail", "end"),
+      mine: (doc) => type(doc, [1], "vm"),
+      twins: [
+        twin(
+          "the copy has it, somebody else types in the last paragraph",
+          "holds",
+          true,
+          (doc) => type(doc, [3], "vx"),
+        ),
+        twin("the copy has only the first changed", "behind", false, (doc) => {
+          type(doc, [0], "vm");
+          type(doc, [3], "vx");
+        }),
+      ],
+    },
+    {
+      name: "blank lines between all paragraphs, I type in a",
+      base: () => paragraphsOf("a", "", "b", "", "c"),
+      mine: (doc) => type(doc, [0], "vm"),
+      twins: [
+        twin("somebody else types in b", "behind", true, (doc) =>
+          type(doc, [2], "vx"),
+        ),
+        twin(
+          "b is unchanged and somebody else types in c",
+          "holds",
+          true,
+          (doc) => type(doc, [4], "vx"),
+        ),
+      ],
+    },
+    {
+      name: "blank lines between all paragraphs, I type in b",
+      base: () => paragraphsOf("a", "", "b", "", "c"),
+      mine: (doc) => type(doc, [2], "vm"),
+      twins: [
+        twin("somebody else types in a and c", "behind", true, (doc) => {
+          type(doc, [0], "vx");
+          type(doc, [4], "vy");
+        }),
+        twin("the copy reads as the body", "holds", true, nothing),
+      ],
+    },
+    {
+      name: "I delete b among blank lines",
+      base: () => paragraphsOf("", "b", "", "d", "", "f"),
+      mine: (doc) => removeAt(doc, 1),
+      twins: [
+        twin(
+          "the copy lacks it, where somebody else added words to b and deleted d",
+          "behind",
+          false,
+          (doc) => {
+            type(doc, [1], "more");
+            removeAt(doc, 3);
+          },
+        ),
+        twin(
+          "the copy lost it, somebody else types in the last paragraph",
+          "holds",
+          true,
+          (doc) => type(doc, [4], "vx"),
+        ),
+      ],
+    },
+    {
+      name: "I delete a blank line while somebody types further away",
+      base: () =>
+        paragraphsOf("alpha", "", "beta", "", "gamma", "mid", "omega"),
+      mine: (doc) => removeAt(doc, 1),
+      twins: [
+        twin(
+          "the copy lost it, somebody else types in the last paragraph",
+          "holds",
+          true,
+          (doc) => type(doc, [5], "vx"),
+        ),
+        twin("the copy still has it", "behind", false, (doc) =>
+          type(doc, [6], "vx"),
+        ),
+      ],
+    },
+    {
+      name: "both sides state positions",
+      base: () => paragraphsOf("alpha", "beta", "gamma"),
+      mine: typeInBeta,
+      twins: [
+        {
+          ...twin(
+            "the copy's is earlier, with my change in it",
+            "behind",
+            true,
+            (doc) => type(doc, [0], "vx"),
+          ),
+          confirmedSeq: 12,
+          successorSeq: 11,
+        },
+        {
+          ...twin(
+            "the copy's is later, without my change in it",
+            "holds",
+            false,
+            (doc) => type(doc, [0], "vx"),
+          ),
+          confirmedSeq: 12,
+          successorSeq: 13,
+        },
+      ],
+    },
+    {
+      name: "no changes of mine are given",
+      base: FIVE,
+      mine: typeInBeta,
+      twins: [
+        {
+          ...twin(
+            "the copy has them, with another change far away, but not the body",
+            "behind",
+            true,
+            (doc) => type(doc, [4], "vx"),
+          ),
+          reads: false,
+        },
+        {
+          ...twin("the copy reads as the body", "holds", true, nothing),
+          reads: false,
+        },
+      ],
+    },
+  ];
+
+  describe.each(scenarios)("$name", (scenario) => {
+    it.each(scenario.twins)("$label: $answer", (entry) => {
+      const base = scenario.base();
+      const mine = fork(base, 2);
+      scenario.mine(mine);
+      const copy = fork(base, 3);
+      if (entry.withMine)
+        Y.applyUpdate(
+          copy,
+          Y.encodeStateAsUpdate(mine, Y.encodeStateVector(base)),
+        );
+      entry.others(copy);
+      const whole = Y.encodeStateAsUpdate(mine);
+      expect(
+        judgeSuccessorBody({
+          artifactId: ARTIFACT_ID,
+          onChain: false,
+          confirmed: {
+            hostId: POOL_HOST_ID,
+            publishedSeq: entry.confirmedSeq,
+            body: whole,
+            ownChanges: entry.reads
+              ? readBodyChanges({
+                  artifactId: ARTIFACT_ID,
+                  edits: [
+                    {
+                      baseUpdate: Y.encodeStateAsUpdate(base),
+                      localUpdate: Y.encodeStateAsUpdate(mine),
+                    },
+                  ],
+                  whole,
+                })
+              : null,
+          },
+          successor: {
+            hostId: COMPUTER,
+            documentMinor: 5,
+            publishedSeq: entry.successorSeq,
+            body: Y.encodeStateAsUpdate(copy),
+          },
+        }),
+      ).toBe(entry.answer);
+    });
   });
 });
