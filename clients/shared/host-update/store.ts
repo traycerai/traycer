@@ -116,6 +116,7 @@ export {
   __setRecordOpenPlatformForTest,
   readRegularFileNoFollow,
   readUpdateAttemptRecord,
+  readUpdateAttemptRecordProvingAbsence,
 } from "@traycer/protocol/config/host-update-attempt-fs";
 export type { RegularFileNoFollowRead } from "@traycer/protocol/config/host-update-attempt-fs";
 
