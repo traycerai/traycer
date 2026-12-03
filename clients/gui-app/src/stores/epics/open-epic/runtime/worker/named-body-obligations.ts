@@ -22,6 +22,7 @@ import type {
   MainThreadBodyDocs,
 } from "./artifact-body-lease-bridge";
 import { bodyOwesWork, type BodyWorkHolders } from "../body-work-custody";
+import { joinUpdates } from "./join-updates";
 import type { MainThreadBodyDocStore } from "./main-thread-body-docs";
 import * as Y from "yjs";
 import { findUndeclaredBodyContent } from "./stage-artifact-body-replay";
@@ -101,6 +102,8 @@ interface AcknowledgedEdit {
   readonly docGuid: string;
   readonly basis: RendererBodyBasis;
   readonly updates: Uint8Array[];
+  /** The first `count` of `updates` as one, kept from the last read. */
+  joined: { readonly update: Uint8Array; readonly count: number };
   cutId: string;
   sequence: number;
   /**
@@ -164,6 +167,20 @@ function acknowledgedPosition(
   )
     return null;
   return acknowledgement.publishedSeq;
+}
+
+/** Everything in an entry as one update. Each edit is joined only once. */
+function joinAcknowledged(edit: AcknowledgedEdit): Uint8Array {
+  const { updates, joined } = edit;
+  if (joined.count < updates.length)
+    edit.joined = {
+      update: joinUpdates([
+        joined.update,
+        joinUpdates(updates.slice(joined.count)),
+      ]),
+      count: updates.length,
+    };
+  return edit.joined.update;
 }
 
 type BindingEnd = "replace" | "revoke" | "dispose";
@@ -674,6 +691,7 @@ export function createNamedBodyObligations(options: Options) {
         sequence,
         basis,
         updates: [update],
+        joined: { update, count: 1 },
         publishedSeq,
       });
       acknowledgedEdits.set(room.key, retained);
@@ -1400,30 +1418,19 @@ export function createNamedBodyObligations(options: Options) {
     ): readonly AcknowledgedBodyCarry[] {
       return [...acknowledgedEdits].flatMap(([artifactId, edits]) =>
         includes(artifactId)
-          ? edits.map(
-              ({
-                binding,
-                attachment,
-                cutId,
-                docGuid,
-                sequence,
-                basis,
-                updates,
-                publishedSeq,
-              }) => ({
-                binding,
-                attachment,
-                cutId,
-                artifactId,
-                publishedSeq,
-                source: captureRendererBodyCut(
-                  docGuid,
-                  sequence,
-                  basis,
-                  Y.mergeUpdates(updates),
-                ),
-              }),
-            )
+          ? edits.map((edit) => ({
+              binding: edit.binding,
+              attachment: edit.attachment,
+              cutId: edit.cutId,
+              artifactId,
+              publishedSeq: edit.publishedSeq,
+              source: captureRendererBodyCut(
+                edit.docGuid,
+                edit.sequence,
+                edit.basis,
+                joinAcknowledged(edit),
+              ),
+            }))
           : [],
       );
     },
