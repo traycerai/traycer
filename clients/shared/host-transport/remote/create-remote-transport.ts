@@ -311,13 +311,13 @@ export function createRemoteHostTransport<
       // A closed session's mints report nothing: its grant mint and its
       // fresh-mint recovery can answer after the last consumer has left.
       let sessionClosed = false;
-      // The host token this session presents over the store's: the one it
+      // The host token this session presents in its person's era: the one it
       // minted last, set when the mint returns and before its save is
       // awaited, so the attach the pass was bought for opens with it whatever
-      // the save's outcome; or a usable token the store holds that was issued
-      // later, which another process can put in this process's table with no
-      // change announced for this host. A save's outcome sets nothing, and a
-      // token issued earlier never replaces it, even once it has ended.
+      // the save's outcome. The store's token replaces it when announced for
+      // this host, unless the session's was issued later, and, announced or
+      // not (another process can put one in this process's table with no
+      // change announced for this host), when it is usable and issued later.
       let latest: {
         readonly token: HostToken;
         readonly era: number;
@@ -336,15 +336,6 @@ export function createRemoteHostTransport<
         )
           latest = { token: held, era };
         return isUsableHostToken(latest.token, now) ? latest.token.token : null;
-      };
-      // The token last pushed to the host, so each reaches it once. One that
-      // changed while an `open` was out is pushed by the session at its ack.
-      let pushed: string | null = null;
-      const pushHostToken = (): void => {
-        const token = hostToken();
-        if (token === null || token === pushed) return;
-        pushed = token;
-        created.notifyBearerRotated();
       };
       const onState: HostTokenStateSink = (stateHostId, kind) => {
         if (!sessionClosed) options.onState(stateHostId, kind);
@@ -432,8 +423,7 @@ export function createRemoteHostTransport<
         if (minted.kind === "ok") {
           latest = { token: minted.hostToken, era };
           // An open session takes it now, however long its save takes.
-          pushHostToken();
-          // A refusal can read in a later token another process saved.
+          created.notifyBearerRotated();
           await options.hostTokens
             .adopt(
               options.userId,
@@ -442,7 +432,11 @@ export function createRemoteHostTransport<
               era,
               stillAsked,
             )
-            .then(pushHostToken, pushHostToken);
+            .catch(() => false);
+          // A save can read in a later token another process saved, with no
+          // change announced for this host.
+          if (hostToken() !== minted.hostToken.token)
+            created.notifyBearerRotated();
           return { kind: "ok", grant: minted.grant };
         }
         if (minted.kind === "not-admitted" || minted.kind === "not-a-member")
@@ -505,8 +499,18 @@ export function createRemoteHostTransport<
           change.userId === options.userId &&
           change.hostId === options.hostId
         ) {
-          latest = null;
-          pushHostToken();
+          // What the store was just told replaces the session's own, in
+          // event order, unless the session's was issued later.
+          const held = options.hostTokens.current(
+            options.userId,
+            options.hostId,
+          );
+          if (
+            latest !== null &&
+            (held === null || !hostTokenIssuedLater(latest.token, held))
+          )
+            latest = null;
+          created.notifyBearerRotated();
         }
       });
       // A team host ends a removed member's session with this fatal; the app
