@@ -40,6 +40,14 @@ import {
 // abandoned files land under it.
 const osHome = vi.hoisted(() => ({ current: "" }));
 const osTmp = vi.hoisted(() => ({ current: "" }));
+vi.mock("../../store/cli-binary-version", () => ({
+  readCliBinaryVersion: async (binaryPath: string) => {
+    if (!existsSync(binaryPath)) return null;
+    const contents = readFileSync(binaryPath, "utf8");
+    return /^staged-(?:new-)?bytes-(1\.5\.[01])$/.exec(contents)?.[1] ?? null;
+  },
+}));
+
 const directoryReadFailure = vi.hoisted(() => ({
   path: null as string | null,
   error: null as NodeJS.ErrnoException | null,
@@ -1632,7 +1640,7 @@ describe("reconcilePostFinalizeMarker", () => {
     mkdirSync(join(workHome, "bin"), { recursive: true });
     // The real helper would have moved staged → live by now; mirror
     // that.
-    writeFileSync(liveBinaryPath, "staged-bytes");
+    writeFileSync(liveBinaryPath, "staged-bytes-1.5.0");
     const manifestPath = writeManifest({
       liveBinaryPath,
       stagedBinaryPath,

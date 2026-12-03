@@ -56,19 +56,15 @@ function treeIndexFromParents(): EpicTreeIndex {
  */
 let deletedNodeIds: ReadonlySet<string> = new Set<string>();
 
-// Both lookup hooks run unconditionally (rules-of-hooks) with the id gated to
-// `null` for the kind that doesn't apply, so each owner resolves through
-// exactly one of them. Titled from the id so every chip is distinguishable.
+// Titled from the id so every chip is distinguishable.
 //
-// `useEpicAgentNodeIds` and the two lookups are driven by ONE fixture: a real
+// `useEpicAgentNodeIds` and the chat lookup are driven by ONE fixture: a real
 // projection cannot hold a node in its id list and fail to resolve its title,
 // and a mock that let those disagree would test a state the app cannot reach.
 vi.mock("@/lib/epic-selectors", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/epic-selectors")>()),
   useChatById: (id: string | null) =>
     id === null || deletedNodeIds.has(id) ? null : { title: `Chat ${id}` },
-  useEpicTerminalAgent: (id: string | null) =>
-    id === null || deletedNodeIds.has(id) ? null : { title: `Agent ${id}` },
   useEpicNodeHostId: () => "host-1",
   useEpicTreeIndex: () => {
     treeIndexReads += 1;
@@ -226,20 +222,20 @@ describe("PrOwnerBadges overflow", () => {
     expect(screen.getByLabelText("Show all 12 chats")).toBeTruthy();
   });
 
-  it("uses 'terminal agents' for an overflow chip's name and heading when every owner is a terminal agent", () => {
+  it("labels a set of terminal-agent owners as chats", () => {
     renderBadges(terminalAgentOwners(12));
 
-    expect(screen.getByLabelText("Show all 12 terminal agents")).toBeTruthy();
+    expect(screen.getByLabelText("Show all 12 chats")).toBeTruthy();
     fireEvent.click(screen.getByTestId("pr-owner-overflow"));
-    expect(screen.getByText("Terminal agents this PR came from")).toBeTruthy();
+    expect(screen.getByText("Chats this PR came from")).toBeTruthy();
   });
 
-  it("falls back to the kind-neutral 'owners' for a mixed chat/terminal-agent set", () => {
+  it("labels a mixed chat and terminal-agent set as chats", () => {
     renderBadges([...chatOwners(6), ...terminalAgentOwners(6)]);
 
-    expect(screen.getByLabelText("Show all 12 owners")).toBeTruthy();
+    expect(screen.getByLabelText("Show all 12 chats")).toBeTruthy();
     fireEvent.click(screen.getByTestId("pr-owner-overflow"));
-    expect(screen.getByText("Owners this PR came from")).toBeTruthy();
+    expect(screen.getByText("Chats this PR came from")).toBeTruthy();
   });
 });
 

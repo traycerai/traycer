@@ -109,8 +109,8 @@ export type SignInRotationResult = {
  *
  * Satisfies both transport consumers with one shape (`Promise<RevalidateOutcome>`,
  * assignable to the unary `AuthRevalidator`'s `Promise<unknown>`): the unary
- * auth-aware messenger observes the rotated lease; the stream monitor + proactive
- * scheduler key on the outcome kind.
+ * auth-aware messenger observes the rotated lease; stream consumers key on the
+ * outcome kind.
  *
  * The injected refresh closes over this process's configured authn origin and
  * the store reads the file's `refreshToken`, so — unlike the old revalidator —
@@ -193,7 +193,7 @@ export function createStoreBackedRevalidator(args: {
   const rotateSignIn = async (): Promise<SignInRotationResult> => {
     // Boundary contract (matches the retired `createBearerRevalidator`): NEVER
     // throws — every failure, including a released lease or a store I/O fault,
-    // maps to an outcome so the unary messenger and the stream monitor decide
+    // maps to an outcome so the unary messenger and stream consumers decide
     // recovery without a try/catch and without risking an unhandled rejection.
     // Declared outside the try, so a throw after authn accepted (an aborted
     // commit retry's wait) still reports it.
@@ -358,7 +358,7 @@ export function createStoreBackedRevalidator(args: {
  * Create a CLI credentials store, run `fn` against it, and dispose it — the
  * one-shot lifecycle for a short-lived command (`login`, `whoami`, `logout`).
  * `dispose` stops any `commit-failed` continuation timer `fn`'s mutations armed.
- * (host-rpc / monitor manage the store's lifetime themselves — the store must
+ * (host-rpc and stream commands manage the store's lifetime themselves — the store must
  * outlive a single call there, so they don't use this wrapper.)
  */
 export async function runWithCliStore<T>(

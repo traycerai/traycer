@@ -91,6 +91,11 @@ vi.mock("../../config", async (importOriginal) => {
   };
 });
 
+const readCliBinaryVersion = vi.hoisted(() =>
+  vi.fn<() => Promise<string | null>>(),
+);
+vi.mock("../../store/cli-binary-version", () => ({ readCliBinaryVersion }));
+
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
@@ -391,6 +396,7 @@ aroundEach(commandTest.run);
 
 describe("buildCliUpgradeCommand downgrade floor", () => {
   beforeEach(async () => {
+    readCliBinaryVersion.mockClear().mockResolvedValue(null);
     osHome.current = mkdtempSync(
       join(tmpdir(), "traycer-cli-upgrade-floor-test-"),
     );
@@ -434,6 +440,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
   // 1.5.1 while reporting `replaced`.
   it("leaves an installed prerelease alone when the feed publishes an older stable, without downloading anything", async () => {
     writeManifest("1.5.2-rc.1");
+    readCliBinaryVersion.mockResolvedValue("unknown");
     await setFeedVersion("1.5.1");
 
     const result = await runUpgrade({
@@ -658,8 +665,9 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
     expect(result.human).toContain("upgraded cli 1.5.2-rc.1 → 1.5.2");
   });
 
-  it("keeps the already-current reading when the feed matches the installed version", async () => {
-    writeManifest("1.5.1");
+  it("reports already current when the binary matches the feed despite an older manifest", async () => {
+    writeManifest("1.4.0");
+    readCliBinaryVersion.mockResolvedValue("1.5.1");
     await setFeedVersion("1.5.1");
 
     const result = await runUpgrade({
@@ -675,6 +683,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
     });
     expect(mocks.downloadCalls).toEqual([]);
     expect(readFileSync(mocks.liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
+    expect(readManifest().version).toBe("1.5.1");
   });
 
   // An installed version the comparator cannot parse - what `cli re-anchor
@@ -914,7 +923,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
       });
     });
 
-    it("refuses a markerless release above the recorded version when the authenticated installed CLI is higher", async () => {
+    it("reports the authenticated installed Windows version above a stale manifest without executing it", async () => {
       const signingKey = createFeedSigningKey();
       mocks.pinnedKey = signingKey.publicKeyText;
       try {
@@ -931,16 +940,18 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
         await setWindowsFeedVersion("1.5.1");
 
         await withWindowsTaskDefinition("boot", async (reads) => {
-          await expect(
-            runUpgrade({
-              dryRun: false,
-              targetVersion: null,
-              allowDowngrade: false,
-            }),
-          ).rejects.toMatchObject({
-            code: "E_CLI_UPGRADE_BOOT_TASK_UNSUPPORTED",
+          const result = await runUpgrade({
+            dryRun: false,
+            targetVersion: null,
+            allowDowngrade: false,
           });
-          expect(reads).toHaveLength(1);
+          expect(result.data).toMatchObject({
+            status: "installed-newer",
+            currentVersion: "2.0.0",
+            targetVersion: "1.5.1",
+          });
+          expect(readCliBinaryVersion).not.toHaveBeenCalled();
+          expect(reads).toHaveLength(0);
           expect(readFileSync(mocks.liveBinaryPath)).toEqual(installed);
           expect(readManifest()).toMatchObject({
             version: "1.0.0",

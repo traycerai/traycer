@@ -72,10 +72,6 @@ export function useStartSimulatorSetupAgent(hostId: string | null): {
           settings: useComposerRunSettingsStore
             .getState()
             .getGlobalRunSettings(hostId),
-          // A chat agent, whatever mode the person last used: only a chat
-          // agent gets the simulator tools on a host where they are not on
-          // yet, and can ask the person to turn them on.
-          composerMode: "chat",
           workspace: emptyLandingDraftWorkspaceSnapshot(),
           closed: false,
           returnedSandbox: null,

@@ -37,7 +37,7 @@ function entry(overrides: Partial<HostDirectoryEntry>): HostDirectoryEntry {
     label: "Host A",
     kind: "remote",
     websocketUrl: "wss://relay.example/host-a",
-    version: "1.4.2",
+    version: "2.0.0",
     transportDialability: "dialable",
     ...overrides,
   };
@@ -90,7 +90,7 @@ function registryItem(displayName: string | null): HostListItem {
       viewerReachability: "unknown",
       clientCloud: "ok",
       updateState: "current",
-      appVersion: "1.4.2",
+      appVersion: "2.0.0",
       lastSeenAt: "2026-01-01T00:00:00Z",
     },
   };
@@ -202,7 +202,7 @@ describe("buildHostScopeOptions connectable — composed against real mapped ent
         viewerReachability: "unknown",
         clientCloud: "ok",
         updateState: "current",
-        appVersion: "1.4.2",
+        appVersion: "2.0.0",
         lastSeenAt: "2026-01-01T00:00:00Z",
       },
     };

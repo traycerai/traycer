@@ -122,11 +122,11 @@ describe("buildFocusTasks", () => {
       agentIdentities: new Map([
         [
           focusAgentKey("epic-1", "turn-named-a"),
-          makeFocusAgentIdentity({ surface: "chat", title: "Alpha" }),
+          makeFocusAgentIdentity({ title: "Alpha" }),
         ],
         [
           focusAgentKey("epic-1", "bg-named-b"),
-          makeFocusAgentIdentity({ surface: "chat", title: "Beta" }),
+          makeFocusAgentIdentity({ title: "Beta" }),
         ],
         // "turn-unnamed" and "bg-unnamed" deliberately have no identity entry.
       ]),
@@ -174,8 +174,7 @@ describe("buildFocusTasks", () => {
         [
           focusAgentKey("epic-1", "agent-1"),
           makeFocusAgentIdentity({
-            surface: "terminal-agent",
-            title: "Terminal Agent",
+            title: "Named Agent",
             parentId: "parent-1",
           }),
         ],
@@ -187,8 +186,8 @@ describe("buildFocusTasks", () => {
     expect(task.mountedHere).toBe(true);
     expect(task.agents[0]).toMatchObject({
       agentId: "agent-1",
-      title: "Terminal Agent",
-      surface: "terminal-agent",
+      title: "Named Agent",
+      surface: "chat",
       parentId: "parent-1",
     });
   });
@@ -201,7 +200,7 @@ describe("buildFocusTasks", () => {
         agentIdentities: new Map([
           [
             focusAgentKey("epic-1", "agent-1"),
-            makeFocusAgentIdentity({ surface: "chat", hostId: null }),
+            makeFocusAgentIdentity({ hostId: null }),
           ],
         ]),
         // A cold-epic guess is available too, but the resolved identity - even
@@ -221,7 +220,7 @@ describe("buildFocusTasks", () => {
         agentIdentities: new Map([
           [
             focusAgentKey("epic-1", "agent-1"),
-            makeFocusAgentIdentity({ surface: "chat", hostId: "host-known" }),
+            makeFocusAgentIdentity({ hostId: "host-known" }),
           ],
         ]),
       });
@@ -286,7 +285,7 @@ describe("buildFocusTasks", () => {
         agentIdentities: new Map([
           [
             focusAgentKey("epic-1", "agent-1"),
-            makeFocusAgentIdentity({ surface: "chat", hostId: null }),
+            makeFocusAgentIdentity({ hostId: null }),
           ],
         ]),
         activeHostId: "host-active",
@@ -351,12 +350,11 @@ describe("buildFocusTasks", () => {
         agentIdentities: new Map([
           [
             focusAgentKey("epic-1", "agent-stoppable"),
-            makeFocusAgentIdentity({ surface: "chat", hostId: "host-active" }),
+            makeFocusAgentIdentity({ hostId: "host-active" }),
           ],
           [
             focusAgentKey("epic-1", "agent-stuck"),
             makeFocusAgentIdentity({
-              surface: "chat",
               hostId: "host-unreachable",
             }),
           ],

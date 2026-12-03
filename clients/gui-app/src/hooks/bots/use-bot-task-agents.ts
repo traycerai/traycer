@@ -58,21 +58,16 @@ export function useBotTaskAgents(taskId: string): BotTaskAgents | null {
   const sort = useChatSort(taskId);
   const tree = state?.tree ?? null;
   const chats = state?.chats ?? null;
-  const tuiAgents = state?.tuiAgents ?? null;
   return useMemo(() => {
     if (handle === null || tree === null || chats === null) return null;
-    if (tuiAgents === null) return null;
     const comparator = isDefaultSort(sort) ? null : makeNodeComparator(sort);
-    const archivedIds = [
-      ...chats.allIds.filter((id) => chats.byId[id].archivedAt !== null),
-      ...tuiAgents.allIds.filter(
-        (id) => tuiAgents.byId[id].archivedAt !== null,
-      ),
-    ];
+    const archivedIds = chats.allIds.filter(
+      (id) => chats.byId[id].archivedAt !== null,
+    );
     return {
       nodes: treeOrder(
         tree,
-        (id) => ownerHostOf(chats, tuiAgents, id),
+        (id) => ownerHostOf(chats, id),
         sidebarTreeRootIds({
           tree,
           treeFilter: CHATS_TREE_FILTER,
@@ -84,16 +79,11 @@ export function useBotTaskAgents(taskId: string): BotTaskAgents | null {
       tree,
       sessionHostId: getEpicSessionHandleHostId(handle),
     };
-  }, [chats, handle, sort, tree, tuiAgents]);
+  }, [chats, handle, sort, tree]);
 }
 
-function ownerHostOf(
-  chats: OpenEpicState["chats"],
-  tuiAgents: OpenEpicState["tuiAgents"],
-  id: string,
-): string | null {
+function ownerHostOf(chats: OpenEpicState["chats"], id: string): string | null {
   if (Object.hasOwn(chats.byId, id)) return chats.byId[id].hostId;
-  if (Object.hasOwn(tuiAgents.byId, id)) return tuiAgents.byId[id].hostId;
   return null;
 }
 

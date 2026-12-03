@@ -110,25 +110,22 @@ describe("parseTileRef / serializeTileRef", () => {
     expect(parseTileRef(serializeTileRef(ref))).toEqual(ref);
   });
 
-  it("keeps terminal-agent refs on the record-backed schema unchanged", () => {
-    const ref: EpicArtifactRef = {
+  it("decodes a persisted terminal-agent tile as the chat with the same id and host", () => {
+    const parsed = parseTileRef({
       id: "terminal-agent-1",
       instanceId: "inst-terminal-agent-1",
       type: "terminal-agent",
       name: "Agent",
       hostId: HOST,
-    };
-    const serialized = serializeTileRef(ref);
-
-    expect(serialized).toEqual({
-      id: ref.id,
-      instanceId: ref.instanceId,
-      type: ref.type,
-      name: ref.name,
-      hostId: ref.hostId,
     });
-    expect(parseTileRef(serialized)).toEqual(ref);
-    expect(isTileRefRecordBacked(ref)).toBe(true);
+
+    expect(parsed).toEqual({
+      id: "terminal-agent-1",
+      instanceId: "inst-terminal-agent-1",
+      type: "chat",
+      name: "Agent",
+      hostId: HOST,
+    });
   });
 
   it("round-trips a terminal ref with a cwd", () => {

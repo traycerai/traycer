@@ -46,7 +46,7 @@ export function focusTierWord(tier: FocusAgentRow["tier"]): string {
  * to be, which only ever appeared mid-sentence.
  *
  * Read off the surface where the surface is known, which is the one other fact
- * the row could put here. The two named cases cover a MOUNTED agent whose
+ * the row could put here. The named case covers a MOUNTED agent whose
  * projection has not filled a title in yet; `Agent` is the rarer mounted agent
  * whose projection has no surface yet either.
  */
@@ -54,7 +54,6 @@ const AGENT_SURFACE_NAMES: Readonly<
   Record<NonNullable<FocusAgentRow["surface"]>, string>
 > = {
   chat: "Chat",
-  "terminal-agent": "Terminal agent",
 };
 
 export function focusAgentDisplayName(agent: FocusAgentRow): string {

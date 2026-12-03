@@ -26,7 +26,6 @@ import type { TileKindId } from "./tile-kinds";
  */
 export interface TileKindToRefMap {
   readonly chat: EpicArtifactRef;
-  readonly "terminal-agent": EpicArtifactRef;
   readonly spec: EpicArtifactRef;
   readonly ticket: EpicArtifactRef;
   readonly story: EpicArtifactRef;

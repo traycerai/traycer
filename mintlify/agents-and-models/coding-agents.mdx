@@ -1,6 +1,6 @@
 ---
 title: "Agents & Models"
-description: "Compare Traycer's coding agents: interfaces, fast mode, profiles, steering, permission modes, and how each one connects."
+description: "Compare Traycer's coding agents: fast mode, profiles, steering, permission modes, and how each one connects."
 ---
 
 import { FeatureVideo } from "/snippets/feature-video.jsx";
@@ -13,33 +13,32 @@ For the agent surface itself, including composer controls, permissions, attachme
 
 Traycer supports 22 coding agents. The first table shows what each one can do; the second shows how each one connects.
 
-| Coding agent          | Chat | Terminal | Fast mode       | Profiles | Steer mid-turn | Permission modes      |
-| --------------------- | ---- | -------- | --------------- | -------- | -------------- | --------------------- |
-| **Claude Code**       | Yes  | Yes      | Model-dependent | Yes      | Yes            | All                   |
-| **Codex**             | Yes  | Yes      | Model-dependent | Yes      | Yes            | All                   |
-| **OpenCode**          | Yes  | Yes      | No              | No       | Yes            | All                   |
-| **Traycer Inference** | Yes  | No       | No              | No       | Yes            | All                   |
-| **Cursor**            | Yes  | No       | Model-dependent | No       | No             | Full access only      |
-| **Grok**              | Yes  | No       | No              | Yes      | Yes            | All                   |
-| **Qwen Code**         | Yes  | No       | No              | No       | Yes            | All                   |
-| **Kiro**              | Yes  | No       | No              | No       | Yes            | All                   |
-| **Droid**             | Yes  | No       | No              | No       | No             | All                   |
-| **Kimi**              | Yes  | No       | No              | No       | No             | All                   |
-| **Copilot**           | Yes  | No       | No              | No       | Yes            | All                   |
-| **Kilo Code**         | Yes  | No       | No              | No       | No             | All                   |
-| **OpenRouter**        | Yes  | No       | No              | No       | Yes            | All                   |
-| **Amp**               | Yes  | No       | No              | No       | No             | Full access only      |
-| **Devin**             | Yes  | No       | Model-dependent | No       | Version-dependent | All except Supervised |
-| **Pi**                | Yes  | No       | No              | No       | Yes            | All                   |
-| **Hermes Agent**      | Yes  | No       | No              | No       | Yes            | All except Supervised |
-| **Oh My Pi**          | Yes  | No       | No              | No       | Yes            | All                   |
-| **Hugging Face**      | Yes  | No       | No              | No       | Yes            | All                   |
-| **Reasonix**          | Yes  | No       | No              | No       | Yes            | All                   |
-| **Antigravity**       | Yes  | No       | No              | Yes      | No             | All                   |
-| **Command Code**      | Yes  | No       | No              | No       | No             | All                   |
+| Coding agent          | Fast mode       | Profiles | Steer mid-turn | Permission modes      |
+| --------------------- | --------------- | -------- | -------------- | --------------------- |
+| **Claude Code**       | Model-dependent | Yes      | Yes            | All                   |
+| **Codex**             | Model-dependent | Yes      | Yes            | All                   |
+| **OpenCode**          | No              | No       | Yes            | All                   |
+| **Traycer Inference** | No              | No       | Yes            | All                   |
+| **Cursor**            | Model-dependent | No       | No             | Full access only      |
+| **Grok**              | No              | Yes      | Yes            | All                   |
+| **Qwen Code**         | No              | No       | Yes            | All                   |
+| **Kiro**              | No              | No       | Yes            | All                   |
+| **Droid**             | No              | No       | No             | All                   |
+| **Kimi**              | No              | No       | No             | All                   |
+| **Copilot**           | No              | No       | Yes            | All                   |
+| **Kilo Code**         | No              | No       | No             | All                   |
+| **OpenRouter**        | No              | No       | Yes            | All                   |
+| **Amp**               | No              | No       | No             | Full access only      |
+| **Devin**             | Model-dependent | No       | Version-dependent | All except Supervised |
+| **Pi**                | No              | No       | Yes            | All                   |
+| **Hermes Agent**      | No              | No       | Yes            | All except Supervised |
+| **Oh My Pi**          | No              | No       | Yes            | All                   |
+| **Hugging Face**      | No              | No       | Yes            | All                   |
+| **Reasonix**          | No              | No       | Yes            | All                   |
+| **Antigravity**       | No              | Yes      | No             | All                   |
+| **Command Code**      | No              | No       | No             | All                   |
 
 <Info>
-  - **Chat** and **Terminal** say which [interface](/concepts/terminal-agents-vs-terminals) the coding agent can back. A coding agent that uses a CLI behind its Chat integration is not automatically available on the Terminal interface.
   - **Fast mode** appears only when the selected model offers a fast tier.
   - **Profiles** means you can add more than one account for that coding agent. See [Managed Profiles](/settings/providers#managed-profiles).
   - **Steer mid-turn** means a message can go into the running turn. For the others, a steered message waits for the next turn. See [Message queue](/panels/agents/message-queue).
@@ -72,7 +71,7 @@ Traycer supports 22 coding agents. The first table shows what each one can do; t
 | **Command Code**      | After credential check | You install it                           | Sign in from a terminal (runs `cmd login`)                           | None                                                |
 
 - **Turned on.** Claude Code and Codex start enabled; Traycer Inference is opt-in. Other providers can turn on at host startup after credential verification, unless you have already chosen their setting. See [Turn A Provider On Or Off](/settings/providers#turn-a-provider-on-or-off).
-- **CLI.** Traycer downloads and updates the CLIs it manages; see [CLI Binary And Arguments](/settings/providers#cli-binary-and-arguments). Install the Amp, Hermes Agent, and Command Code CLIs yourself. Command Code installs with `npm i -g command-code`; its command is `cmd`, or `cmdc` on Windows. On Macs, Antigravity needs macOS 14 or later.
+- **CLI.** Traycer downloads and updates the CLIs it manages; see [CLI Binary](/settings/providers#cli-binary). Install the Amp, Hermes Agent, and Command Code CLIs yourself. Command Code installs with `npm i -g command-code`; its command is `cmd`, or `cmdc` on Windows. On Macs, Antigravity needs macOS 14 or later.
 - **Settings tabs.** Every provider also has **CLI & Args**, **Env**, and **Permissions**. What each tab holds is in [Provider Tabs](/settings/providers#provider-tabs).
 
 ## Models
@@ -104,7 +103,7 @@ When a coding agent hits a usage limit, Traycer can offer another profile or swi
 
 ## Provider Setup
 
-Configure credentials, environment variables, CLI binaries, profiles, and default Terminal interface CLI arguments in [Settings > Providers](/settings/providers).
+Configure credentials, environment variables, CLI binaries, and profiles in [Settings > Providers](/settings/providers).
 
 For OpenCode 2, choose **Managed 2.x** in **CLI & Args**. This also changes existing chats from their next message when they can switch safely. See [OpenCode versions](/settings/providers#opencode-versions).
 
