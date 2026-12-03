@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
+import { readBodyChanges } from "../body-change-in-copy";
 import { judgeSuccessorBody } from "../judge-successor-body";
 
 type Answer = "holds" | "holds-own-copy" | "behind" | "never";
@@ -253,12 +254,244 @@ describe("judgeSuccessorBody", () => {
                 hostId: row.confirmed.hostId,
                 publishedSeq: row.confirmed.publishedSeq,
                 body: body(row.confirmed.text, row.confirmed.bold),
+                ownChanges: null,
               },
         successor: {
           hostId: row.successor.hostId,
           documentMinor: row.successor.documentMinor,
           publishedSeq: row.successor.publishedSeq,
           body: body(row.successor.text, row.successor.bold),
+        },
+      }),
+    ).toBe(row.answer);
+  });
+});
+
+// The words I changed, each as two whole histories (the document before it and
+// after it), against a copy that also holds other people's changes.
+describe("judgeSuccessorBody: the confirmed changes of mine are in the copy", () => {
+  const fragmentOf = (doc: Y.Doc) =>
+    doc.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID));
+
+  function documentOf(texts: readonly string[], clientId: number): Y.Doc {
+    const doc = new Y.Doc();
+    doc.clientID = clientId;
+    fragmentOf(doc).insert(
+      0,
+      texts.map((text) => {
+        const paragraph = new Y.XmlElement("paragraph");
+        paragraph.insert(0, [new Y.XmlText(text)]);
+        return paragraph;
+      }),
+    );
+    return doc;
+  }
+
+  function fork(doc: Y.Doc, clientId: number): Y.Doc {
+    const copy = new Y.Doc();
+    copy.clientID = clientId;
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc));
+    return copy;
+  }
+
+  function textAt(doc: Y.Doc, index: number): Y.XmlText {
+    const paragraph = fragmentOf(doc).get(index);
+    if (!(paragraph instanceof Y.XmlElement))
+      throw new Error("expected a paragraph");
+    const text = paragraph.get(0);
+    if (!(text instanceof Y.XmlText))
+      throw new Error("expected paragraph text");
+    return text;
+  }
+
+  function type(doc: Y.Doc, index: number, word: string): void {
+    const text = textAt(doc, index);
+    text.insert(text.length, ` ${word}`);
+  }
+
+  interface OwnRow {
+    readonly name: string;
+    readonly answer: Answer;
+    readonly confirmedSeq: number | null;
+    readonly successorSeq: number | null;
+    /** The ownChanges the old server's confirmation gives, or null for none. */
+    readonly reads: boolean;
+    /** The document before my change, my change on it, and what the copy holds besides. */
+    readonly paragraphs: readonly string[];
+    readonly edit: (doc: Y.Doc) => void;
+    /** The copy: from the base, with my change when `withMine`, then by `others`. */
+    readonly withMine: boolean;
+    readonly others: (doc: Y.Doc) => void;
+  }
+
+  const THREE = ["alpha", "beta", "gamma"];
+  const typeInSecond = (doc: Y.Doc) => type(doc, 1, "vm");
+  const rows: readonly OwnRow[] = [
+    {
+      name: "my changed paragraph is in the copy and another paragraph differs: holds",
+      answer: "holds",
+      confirmedSeq: null,
+      successorSeq: null,
+      reads: true,
+      paragraphs: THREE,
+      edit: typeInSecond,
+      withMine: true,
+      others: (doc) => type(doc, 0, "vx"),
+    },
+    {
+      name: "my new paragraph is there and another differs: holds",
+      answer: "holds",
+      confirmedSeq: null,
+      successorSeq: null,
+      reads: true,
+      paragraphs: THREE,
+      edit: (doc) => {
+        const paragraph = new Y.XmlElement("paragraph");
+        paragraph.insert(0, [new Y.XmlText("delta")]);
+        fragmentOf(doc).insert(3, [paragraph]);
+      },
+      withMine: true,
+      others: (doc) => type(doc, 0, "vx"),
+    },
+    {
+      name: "my deleted paragraph is gone and another differs: holds",
+      answer: "holds",
+      confirmedSeq: null,
+      successorSeq: null,
+      reads: true,
+      paragraphs: THREE,
+      edit: (doc) => fragmentOf(doc).delete(1, 1),
+      withMine: true,
+      others: (doc) => type(doc, 1, "vz"),
+    },
+    {
+      name: "my deleted paragraph is still there: behind",
+      answer: "behind",
+      confirmedSeq: null,
+      successorSeq: null,
+      reads: true,
+      paragraphs: THREE,
+      edit: (doc) => fragmentOf(doc).delete(1, 1),
+      withMine: false,
+      others: (doc) => type(doc, 2, "vz"),
+    },
+    {
+      name: "my paragraph has the same characters and another mark: behind",
+      answer: "behind",
+      confirmedSeq: null,
+      successorSeq: null,
+      reads: true,
+      paragraphs: THREE,
+      edit: typeInSecond,
+      withMine: true,
+      others: (doc) => textAt(doc, 1).format(0, 4, { bold: true }),
+    },
+    {
+      name: "somebody else changed my paragraph in the copy: behind",
+      answer: "behind",
+      confirmedSeq: null,
+      successorSeq: null,
+      reads: true,
+      paragraphs: THREE,
+      edit: typeInSecond,
+      withMine: true,
+      others: (doc) => type(doc, 1, "vo"),
+    },
+    {
+      name: "my word stands only in another paragraph of the copy: behind",
+      answer: "behind",
+      confirmedSeq: null,
+      successorSeq: null,
+      reads: true,
+      paragraphs: THREE,
+      edit: typeInSecond,
+      withMine: false,
+      others: (doc) => type(doc, 0, "vm"),
+    },
+    {
+      name: "two equal paragraphs, I changed the second, and the copy has the second changed: holds",
+      answer: "holds",
+      confirmedSeq: null,
+      successorSeq: null,
+      reads: true,
+      paragraphs: ["same", "same", "tail"],
+      edit: typeInSecond,
+      withMine: true,
+      others: (doc) => type(doc, 2, "vx"),
+    },
+    {
+      name: "two equal paragraphs, I changed the second, and the copy has only the first changed: behind",
+      answer: "behind",
+      confirmedSeq: null,
+      successorSeq: null,
+      reads: true,
+      paragraphs: ["same", "same", "tail"],
+      edit: typeInSecond,
+      withMine: false,
+      others: (doc) => type(doc, 0, "vm"),
+    },
+    {
+      name: "both sides state positions and the copy's is earlier, with my change in it: behind",
+      answer: "behind",
+      confirmedSeq: 12,
+      successorSeq: 11,
+      reads: true,
+      paragraphs: THREE,
+      edit: typeInSecond,
+      withMine: true,
+      others: (doc) => type(doc, 0, "vx"),
+    },
+    {
+      name: "the same copy as in the first row, with no changes of mine given: behind",
+      answer: "behind",
+      confirmedSeq: null,
+      successorSeq: null,
+      reads: false,
+      paragraphs: THREE,
+      edit: typeInSecond,
+      withMine: true,
+      others: (doc) => type(doc, 0, "vx"),
+    },
+  ];
+
+  it.each(rows)("$name", (row) => {
+    const base = documentOf(row.paragraphs, 1);
+    const mine = fork(base, 2);
+    row.edit(mine);
+    const copy = fork(base, 3);
+    if (row.withMine)
+      Y.applyUpdate(
+        copy,
+        Y.encodeStateAsUpdate(mine, Y.encodeStateVector(base)),
+      );
+    row.others(copy);
+    const whole = Y.encodeStateAsUpdate(mine);
+    expect(
+      judgeSuccessorBody({
+        artifactId: ARTIFACT_ID,
+        onChain: false,
+        confirmed: {
+          hostId: POOL_HOST_ID,
+          publishedSeq: row.confirmedSeq,
+          body: whole,
+          ownChanges: row.reads
+            ? readBodyChanges({
+                artifactId: ARTIFACT_ID,
+                edits: [
+                  {
+                    baseUpdate: Y.encodeStateAsUpdate(base),
+                    localUpdate: Y.encodeStateAsUpdate(mine),
+                  },
+                ],
+                whole,
+              })
+            : null,
+        },
+        successor: {
+          hostId: COMPUTER,
+          documentMinor: 5,
+          publishedSeq: row.successorSeq,
+          body: Y.encodeStateAsUpdate(copy),
         },
       }),
     ).toBe(row.answer);
