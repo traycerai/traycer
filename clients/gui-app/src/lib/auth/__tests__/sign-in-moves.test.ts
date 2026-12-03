@@ -270,10 +270,7 @@ describe("sign-in read re-asking", () => {
     firstRead.reject(new Error("refused under the old bearer"));
     await oldAwaiter;
 
-    await observerResultWhen(
-      observer,
-      (result) => result.data === "recovered",
-    );
+    await observerResultWhen(observer, (result) => result.data === "recovered");
     expect(reads.count()).toBe(2);
   });
 
@@ -299,10 +296,7 @@ describe("sign-in read re-asking", () => {
     expect(observer.getCurrentResult().data).toEqual({ kind: "unauthorized" });
     move("verified");
     await reads.whenAtLeast(2);
-    await observerResultWhen(
-      observer,
-      (result) => result.data?.kind === "ok",
-    );
+    await observerResultWhen(observer, (result) => result.data?.kind === "ok");
   });
 
   it("leaves unmarked, other-viewer, inactive and settled-success queries alone", async () => {
@@ -344,10 +338,7 @@ describe("sign-in read re-asking", () => {
         return Promise.resolve("current");
       },
     });
-    await observerResultWhen(
-      settled,
-      (result) => result.status === "success",
-    );
+    await observerResultWhen(settled, (result) => result.status === "success");
 
     expect(
       queryClient

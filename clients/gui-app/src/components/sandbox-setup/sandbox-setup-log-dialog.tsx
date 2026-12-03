@@ -130,7 +130,10 @@ function SandboxSetupLog({
       if (scroll.current === null) return;
       // A fresh tail starts a new cursor chain only once it is available. A
       // read of the old chain still out is cancelled, so it replaces nothing.
-      void queryClient.cancelQueries({ queryKey: options.queryKey, exact: true });
+      void queryClient.cancelQueries({
+        queryKey: options.queryKey,
+        exact: true,
+      });
       anchor.current = null;
       mountedPage.current = false;
       cursors.clear();

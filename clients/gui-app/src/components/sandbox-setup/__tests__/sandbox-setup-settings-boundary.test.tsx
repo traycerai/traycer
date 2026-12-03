@@ -71,7 +71,10 @@ const state = vi.hoisted(() => ({
   logPages: new Map<string | null, SandboxSetupBuildLogPage>(),
   logReadGates: new Map<
     string | null,
-    () => Promise<{ readonly kind: "ok"; readonly value: SandboxSetupBuildLogPage }>
+    () => Promise<{
+      readonly kind: "ok";
+      readonly value: SandboxSetupBuildLogPage;
+    }>
   >(),
   logReads: [] as Array<{
     environmentId: string;
@@ -821,7 +824,11 @@ describe("sandbox setup Settings boundary", () => {
       failureKind: "replaced",
     });
     state.builds = [build];
-    state.logPages.set(null, { text: "initial tail\n", before: null, detail: null });
+    state.logPages.set(null, {
+      text: "initial tail\n",
+      before: null,
+      detail: null,
+    });
     const client = queryClient();
     renderSettings(client);
     expect(await screen.findByText("Replaced")).toBeTruthy();
@@ -832,7 +839,8 @@ describe("sandbox setup Settings boundary", () => {
       .getQueryCache()
       .findAll()
       .find((query) => query.queryKey[0] === "sandbox-setup-build-log");
-    if (logQuery === undefined) throw new Error("Build log query was not cached");
+    if (logQuery === undefined)
+      throw new Error("Build log query was not cached");
     client.setQueryData(logQuery.queryKey, {
       pages: [
         {

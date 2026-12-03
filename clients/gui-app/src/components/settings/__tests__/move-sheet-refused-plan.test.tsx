@@ -1031,8 +1031,7 @@ describe("<TeamGiveDialog /> after a refused plan read", () => {
     let readNumber = 0;
     harness.setOwnershipReader(() => {
       readNumber += 1;
-      if (readNumber === 1)
-        return Promise.resolve({ kind: "unauthorized" });
+      if (readNumber === 1) return Promise.resolve({ kind: "unauthorized" });
       if (readNumber === 2) return recovery.promise;
       return Promise.resolve({ kind: "unauthorized" });
     });
@@ -1066,17 +1065,19 @@ describe("<TeamGiveDialog /> after a refused plan read", () => {
     });
     if (query === undefined) throw new Error("Ownership read is not cached");
     let movedAfterConfirmation = false;
-    const unsubscribe = harness.queryClient.getQueryCache().subscribe((event) => {
-      if (
-        event.type === "updated" &&
-        event.query.queryHash === query.queryHash &&
-        event.action.type === "success" &&
-        event.query.state.data === "confirmed"
-      ) {
-        movedAfterConfirmation = true;
-        harness.rotateBearer();
-      }
-    });
+    const unsubscribe = harness.queryClient
+      .getQueryCache()
+      .subscribe((event) => {
+        if (
+          event.type === "updated" &&
+          event.query.queryHash === query.queryHash &&
+          event.action.type === "success" &&
+          event.query.state.data === "confirmed"
+        ) {
+          movedAfterConfirmation = true;
+          harness.rotateBearer();
+        }
+      });
     await act(async () => {
       recovery.resolve({
         kind: "ok",

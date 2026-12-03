@@ -642,7 +642,9 @@ describe("CreditsSettingsPanel claiming offers", () => {
       name: CREDITS_PAGE.offerClaim,
     });
     await waitFor(() =>
-      expect(queryClient.isFetching({ queryKey: offerKey, exact: true })).toBe(1),
+      expect(queryClient.isFetching({ queryKey: offerKey, exact: true })).toBe(
+        1,
+      ),
     );
     expect(mocks.auth.listCreditOffers).toHaveBeenCalledTimes(1);
     fireEvent.click(claimButton);

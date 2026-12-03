@@ -3020,7 +3020,6 @@ describe("settings-save callers", () => {
         baseQuery.queryKey,
       ),
     ).toEqual([row("macos", "saved-value", 4)]);
-
   });
 
   it("keeps an external change visible to a second edit in the same editor", async () => {
