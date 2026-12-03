@@ -115,11 +115,12 @@ describe("epic session release lines", () => {
     ).not.toBeNull();
 
     vi.setSystemTime(Date.now() - 60 * 60_000);
+    await vi.advanceTimersByTimeAsync(60_000);
     setEpicDraftHeld("epic-log-clock", "draft-log-clock", false);
 
     expect(info).toHaveBeenCalledWith("[epic-parking] parked a hidden epic", {
       epicId: "epic-log-clock",
-      hiddenForMs: PARK_HIDDEN_EPIC_AFTER_MS,
+      hiddenForMs: PARK_HIDDEN_EPIC_AFTER_MS + 60_000,
     });
   });
 
