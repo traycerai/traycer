@@ -1,15 +1,17 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { subscribeHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostDirectoryEntryForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostStreamClientBindingFor } from "@/hooks/host/use-host-stream-client-for";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
-import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import {
   acquireDraftMirrorSession,
-  hasDraftMirrorStopped,
+  readDraftMirrorRetryVersion,
   releaseDraftMirrorSession,
+  retryDraftMirrorSession,
+  type AcquireDraftMirrorArgs,
   subscribeDraftMirrorStopped,
 } from "@/lib/drafts/draft-mirror-coordinator";
 
@@ -25,33 +27,45 @@ export function useDraftMirrorForHost(hostId: string | null): void {
   const streamBinding = useHostStreamClientBindingFor(entry, auth);
   const unarySupport = useHostMethodSupport(hostId, "drafts.upsert");
   const readiness = useReactiveHostReadiness(client);
-  const stopped = useSyncExternalStore(
-    subscribeDraftMirrorStopped,
-    () => hostId !== null && hasDraftMirrorStopped(hostId),
-    () => false,
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (hostId === null) return () => undefined;
+      const unsubscribeRow = subscribeHostRowChanged(hostId, listener);
+      const unsubscribeStopped = subscribeDraftMirrorStopped(listener);
+      return () => {
+        unsubscribeRow();
+        unsubscribeStopped();
+      };
+    },
+    [hostId],
   );
-  const hostUpdateRetries = useRetryOnHostUpdate(hostId, () => stopped);
-
-  useEffect(() => {
-    void hostUpdateRetries;
-    if (hostId === null) return;
-    if (client === null || streamBinding === null) return;
-    if (unarySupport !== true || !readiness.isReady) return;
-    acquireDraftMirrorSession({
+  const retryVersion = useSyncExternalStore(
+    subscribe,
+    () => (hostId === null ? null : readDraftMirrorRetryVersion(hostId)),
+    () => null,
+  );
+  const mirror = useMemo((): AcquireDraftMirrorArgs | null => {
+    if (hostId === null || client === null || streamBinding === null)
+      return null;
+    if (unarySupport !== true || !readiness.isReady) return null;
+    return {
       hostId,
       client,
       streamClient: streamBinding.client,
       timing: undefined,
-    });
-    return () => {
-      releaseDraftMirrorSession(hostId);
     };
-  }, [
-    client,
-    hostId,
-    hostUpdateRetries,
-    readiness.isReady,
-    streamBinding,
-    unarySupport,
-  ]);
+  }, [client, hostId, readiness.isReady, streamBinding, unarySupport]);
+
+  useEffect(() => {
+    if (mirror === null) return;
+    acquireDraftMirrorSession(mirror);
+    return () => {
+      releaseDraftMirrorSession(mirror.hostId);
+    };
+  }, [mirror]);
+
+  useEffect(() => {
+    if (mirror !== null && retryVersion !== null)
+      retryDraftMirrorSession(mirror);
+  }, [mirror, retryVersion]);
 }

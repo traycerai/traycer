@@ -4,6 +4,7 @@ import { use, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import type { DraftsListResponse } from "@traycer/protocol/host/drafts/schemas";
 import {
   FakeStreamClient,
   type FakeStreamSession,
@@ -33,7 +34,7 @@ vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
 
 // Only the draft mirror lists before it subscribes.
 const hostClient = vi.hoisted(() => ({
-  requestAsVersion: vi.fn(() =>
+  requestAsVersion: vi.fn((): Promise<DraftsListResponse> =>
     Promise.resolve({ drafts: [], tombstones: [], snapshotSeq: 0 }),
   ),
 }));
@@ -73,6 +74,7 @@ import { HIDDEN_PIP_SNAPSHOT } from "@/lib/browser-view/pip/pip-store";
 import { useScreencastSession } from "@/lib/browser-view/sessions/use-screencast-session";
 import { GlobalResourcesStreamMount } from "@/providers/resources-stream-mount";
 import { resourcesRegistry } from "@/stores/resources/resources-registry";
+import { draftsCloudScopeId } from "@/lib/drafts/draft-mirror-coordinator";
 
 const SCOPE = { kind: "epic", epicId: "epic-1" } as const;
 const ignore = (): void => undefined;
@@ -212,6 +214,7 @@ interface MountedReader {
   readonly refuse: () => void;
   readonly refuseAndReport: (version: string) => void;
   readonly hostReports: (version: string | null) => void;
+  readonly setReaders: (keys: readonly number[]) => void;
 }
 
 /** `readers` surfaces on one stream: a retry must open one, not one each. */
@@ -228,16 +231,20 @@ async function mount(
     unpin: ignore,
   };
   const host = installHostRow({ ...mockLocalHostEntry, version: "1.0.0" });
-  render(
-    <QueryClientProvider client={new QueryClient()}>
+  const queryClient = new QueryClient();
+  const tree = (keys: readonly number[]) => (
+    <QueryClientProvider client={queryClient}>
       <StreamRuntimeContext
         value={{ wsStreamClient: client, hostId: HOST_ID, retain: null }}
       >
-        {Array.from({ length: readers }, (_, index) => (
-          <Reader key={index} />
+        {keys.map((key) => (
+          <Reader key={key} />
         ))}
       </StreamRuntimeContext>
-    </QueryClientProvider>,
+    </QueryClientProvider>
+  );
+  const view = render(
+    tree(Array.from({ length: readers }, (_, index) => index)),
   );
   await vi.waitFor(() => expect(client.sessions).not.toHaveLength(0));
   const refuse = (): void =>
@@ -256,6 +263,7 @@ async function mount(
         report(version);
       }),
     hostReports: (version) => act(() => report(version)),
+    setReaders: (keys) => view.rerender(tree(keys)),
   };
 }
 
@@ -264,6 +272,7 @@ describe("useRetryOnHostUpdate, through the streams that keep their client acros
     cleanup();
     resetHostConnectionRegistryForTest();
     stream.binding = null;
+    hostClient.requestAsVersion.mockReset();
   });
 
   const READERS = [
@@ -348,6 +357,75 @@ describe("useRetryOnHostUpdate, through the streams that keep their client acros
 
     expect(reader.sessions).toHaveLength(2);
     expect(reader.sessions[1].closed).toBe(false);
+  });
+
+  it.each([0, 1])(
+    "replaces the shared draft mirror after a late join and keeps it when reader %i leaves",
+    async (leavingReader) => {
+      const reader = await mount(DraftMirror, 1);
+      const original = reader.sessions[0];
+      act(() => original.emitStatus("open"));
+      reader.hostReports("2.0.0");
+      reader.setReaders([0, 1]);
+      expect(reader.sessions).toEqual([original]);
+
+      await act(() => Promise.resolve().then(reader.refuse));
+
+      expect(reader.sessions).toHaveLength(2);
+      expect(original.closed).toBe(true);
+      const replacement = reader.sessions[1];
+      expect(replacement.closed).toBe(false);
+
+      reader.hostReports("3.0.0");
+      reader.setReaders([1 - leavingReader]);
+      expect(reader.sessions).toEqual([original, replacement]);
+      expect(replacement.closed).toBe(false);
+
+      reader.setReaders([]);
+      expect(replacement.closed).toBe(true);
+    },
+  );
+
+  it("keeps the replacement mirror's scope when a retired mirror finishes listing", async () => {
+    hostClient.requestAsVersion.mockResolvedValueOnce({
+      drafts: [],
+      tombstones: [],
+      snapshotSeq: 0,
+      scopeId: "initial-scope",
+    });
+    const reader = await mount(DraftMirror, 1);
+    const original = reader.sessions[0];
+    act(() => original.emitStatus("open"));
+    const oldListing = Promise.withResolvers<DraftsListResponse>();
+    hostClient.requestAsVersion.mockReturnValueOnce(oldListing.promise);
+    act(() => {
+      original.emitStatus("reconnecting");
+      original.emitStatus("open");
+    });
+    expect(hostClient.requestAsVersion).toHaveBeenCalledTimes(2);
+
+    reader.hostReports("2.0.0");
+    hostClient.requestAsVersion.mockResolvedValueOnce({
+      drafts: [],
+      tombstones: [],
+      snapshotSeq: 0,
+      scopeId: "replacement-scope",
+    });
+    await act(() => Promise.resolve().then(reader.refuse));
+    expect(reader.sessions).toHaveLength(2);
+    expect(draftsCloudScopeId(HOST_ID)).toBe("replacement-scope");
+
+    await act(() => {
+      oldListing.resolve({
+        drafts: [],
+        tombstones: [],
+        snapshotSeq: 0,
+        scopeId: "retired-scope",
+      });
+      return oldListing.promise;
+    });
+
+    expect(draftsCloudScopeId(HOST_ID)).toBe("replacement-scope");
   });
 
   it.each(READERS)(
