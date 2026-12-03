@@ -510,6 +510,46 @@ describe("republishSupervisorRecords after giving records up", () => {
       code: "ENOENT",
     });
   });
+
+  it("keeps the owed mark a supervisor writes on its way out while the tick is judging it", async () => {
+    const other = 4242;
+    const exit = { mark: async (): Promise<void> => undefined };
+    vi.doMock("../../store/process-identity", async (importOriginal) => ({
+      ...(await importOriginal<
+        typeof import("../../store/process-identity")
+      >()),
+      getPublishedProcessIdentityVerdict: async () => {
+        await exit.mark();
+        return "dead" as const;
+      },
+    }));
+    const {
+      writeSupervisorRecords,
+      republishSupervisorRecords,
+      supervisorRunStatePath,
+    } = await import("../lifecycle-files");
+    const { supervisorRecordPath } =
+      await import("@traycer/protocol/config/supervisor-record");
+    const { hostHomeDir } = await import("../../store/paths");
+    const fs = await import("node:fs/promises");
+    const runPath = supervisorRunStatePath(ENVIRONMENT);
+    const recordPath = supervisorRecordPath(hostHomeDir(ENVIRONMENT));
+    await writeSupervisorRecords(ENVIRONMENT, buildRecords(process.pid));
+    const runState = buildRecords(other).runState;
+    const marked = JSON.stringify({ ...runState, owesSuccessor: true });
+    await fs.writeFile(runPath, JSON.stringify(runState));
+    exit.mark = async () => {
+      await fs.writeFile(runPath, marked);
+      await fs.rm(recordPath, { force: true });
+    };
+
+    await republishSupervisorRecords(ENVIRONMENT);
+
+    expect(await fs.readFile(runPath, "utf8")).toBe(marked);
+    await expect(fs.access(recordPath)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
 });
 
 describe("parseSupervisorRunStateText", () => {
