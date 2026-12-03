@@ -126,12 +126,19 @@ export type RecordIsGone = (text: string) => Promise<boolean>;
  */
 export type RecordListing = "claim-held" | "record-listed" | "neither";
 
-/**
- * No listing to decide on, with the cause: the directory could not be listed,
- * or a stale claim could not be read.
- */
+/** The directory could not be listed, with the cause. */
 interface UnprovenListing {
   readonly unproven: string;
+}
+
+interface ListedRecord {
+  readonly listing: RecordListing;
+  /**
+   * Why the listings cannot prove the record absent: the directory could not
+   * be listed, or a stale claim could not be read. `null` when they can.
+   * Whatever they did show still counts.
+   */
+  readonly unproven: string | null;
 }
 
 /** The directory's entries; `[]` when it is missing. */
@@ -177,15 +184,17 @@ function settleListing(
 async function listRecord(
   recordPath: string,
   recordIsGone: RecordIsGone,
-): Promise<RecordListing | UnprovenListing> {
+): Promise<ListedRecord> {
   const first = await readEntries(recordPath);
-  if ("unproven" in first) return first;
+  if ("unproven" in first) {
+    return { listing: "neither", unproven: first.unproven };
+  }
   const recordName = basename(recordPath);
   const claims = claimsAmong(recordName, first);
-  let unproven: UnprovenListing | null = null;
+  let unproven: string | null = null;
   for (const { entry, holder } of claims) {
     if (!(await holderProvablyDead(holder.pid, holder.fingerprint))) {
-      return "claim-held";
+      return { listing: "claim-held", unproven: null };
     }
     const read = await readRegularFileNoFollow(
       join(dirname(recordPath), entry),
@@ -193,15 +202,19 @@ async function listRecord(
     // A claim gone since the listing is settled by the second one.
     if (read.kind === "absent") continue;
     if (read.kind === "unreadable") {
-      unproven ??= { unproven: read.cause };
+      unproven ??= read.cause;
     } else if (!(await recordIsGone(read.text))) {
-      return "claim-held";
+      return { listing: "claim-held", unproven: null };
     }
   }
-  if (unproven !== null) return unproven;
   const second = claims.length === 0 ? first : await readEntries(recordPath);
-  if ("unproven" in second) return second;
-  return settleListing(recordName, first, claims, second);
+  if ("unproven" in second) {
+    return { listing: "neither", unproven: unproven ?? second.unproven };
+  }
+  return {
+    listing: settleListing(recordName, first, claims, second),
+    unproven,
+  };
 }
 
 /**
@@ -214,7 +227,8 @@ async function listRecord(
  * showed but the last read did not (`record-moved-during-read`): a claimer
  * put it back before the listing, and another claimed it again after. A
  * directory that cannot be listed, or a stale claim that cannot be read,
- * proves nothing either way: `unreadable` with that failure's cause.
+ * proves nothing either way: `unreadable` with that failure's cause, unless
+ * what could be listed or the last read shows the record after all.
  *
  * Every put-back links the record to its name before it removes its claim,
  * so a record that is there throughout - under its name or a held claim - is
@@ -229,18 +243,16 @@ export async function readRecordProvingAbsence(
 ): Promise<RegularFileNoFollowRead> {
   const read = await readRegularFileNoFollowProvingAbsence(recordPath);
   if (read.kind !== "absent") return read;
-  const listing = await listRecord(recordPath, recordIsGone);
-  if (typeof listing === "object") {
-    return { kind: "unreadable", cause: listing.unproven };
-  }
+  const { listing, unproven } = await listRecord(recordPath, recordIsGone);
   if (listing === "claim-held") {
     return { kind: "unreadable", cause: "record-claimed-aside" };
   }
   const again = await readRegularFileNoFollowProvingAbsence(recordPath);
-  if (again.kind === "absent" && listing === "record-listed") {
+  if (again.kind !== "absent") return again;
+  if (listing === "record-listed") {
     return { kind: "unreadable", cause: "record-moved-during-read" };
   }
-  return again;
+  return unproven === null ? again : { kind: "unreadable", cause: unproven };
 }
 
 /** The `unreadable` causes {@link readRecordProvingAbsence} adds to its read's. */

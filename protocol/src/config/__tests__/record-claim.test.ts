@@ -293,6 +293,31 @@ describe("record absence proof", () => {
     });
   });
 
+  it.each([
+    {
+      shown: "a record published",
+      expected: { kind: "text", text: "published" },
+      publish: (path: string) => writeFileSync(path, "published"),
+    },
+    {
+      shown: "a claim made",
+      expected: { kind: "unreadable", cause: "record-claimed-aside" },
+      publish: (path: string) =>
+        writeFileSync(claim(path, process.pid), "published"),
+    },
+  ])(
+    "counts $shown after the listing beside a dead claimer's claim that cannot be read",
+    async ({ expected, publish }) => {
+      const path = join(workDir, "record.json");
+      mkdirSync(claim(path, await exitedPid()));
+      hooks.afterRead = async () => publish(path);
+
+      expect(await readRecordProvingAbsence(path, async () => true)).toEqual(
+        expected,
+      );
+    },
+  );
+
   it("does not treat a claim removed after the listing as presence", async () => {
     const path = join(workDir, "record.json");
     const stale = claim(path, await exitedPid());
