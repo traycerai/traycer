@@ -9,6 +9,7 @@ import {
   queryPidStartFingerprint,
 } from "./credentials-lock";
 import {
+  errorCode,
   NOT_REGULAR_CAUSES,
   readRegularFileNoFollow,
   readRegularFileNoFollowProvingAbsence,
@@ -464,21 +465,25 @@ export async function reclaimOwnRecord(
       return;
     }
   }
-  try {
-    await link(own, recordPath);
-    await rm(own, { force: true }).catch(() => undefined);
-  } catch {
-    // A record written to the name meanwhile wins; the owner's stays claimed.
-  }
-  if (displaced !== null) {
-    await rm(displaced, { force: true }).catch(() => undefined);
-  }
+  const installed = await link(own, recordPath).then(
+    () => true,
+    () => false,
+  );
+  if (installed) await rm(own, { force: true }).catch(() => undefined);
+  if (displaced === null) return;
+  // Not installed: a record written to the name meanwhile wins, and the
+  // owner's stays claimed; any other failure leaves the name vacant, so the
+  // superseded record goes back rather than leaving nothing to read.
+  if (installed) await rm(displaced, { force: true }).catch(() => undefined);
+  else await putBack(displaced, recordPath, classify);
 }
 
 /**
  * Link a record this process claimed aside back to its vacant name. When a
  * record took the name meanwhile, the claimed one is removed only when its
- * owner would call it `superseded`; otherwise it stays under the claim.
+ * owner would call it `superseded`; otherwise, and when the link fails for
+ * any other reason, it stays under the claim, which reads as in motion
+ * rather than absent.
  */
 async function putBack(
   claimed: string,
@@ -487,7 +492,8 @@ async function putBack(
 ): Promise<void> {
   try {
     await link(claimed, recordPath);
-  } catch {
+  } catch (err) {
+    if (errorCode(err) !== "EEXIST") return;
     const read = await readRegularFileNoFollow(claimed).catch(() => null);
     if (read?.kind !== "text" || (await classify(read.text)) !== "superseded") {
       return;
