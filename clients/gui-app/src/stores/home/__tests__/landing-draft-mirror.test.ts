@@ -126,7 +126,7 @@ function frozenLandingHostDocument(
   draftId: string,
   revision: number,
   runSettings: DraftComposerPortable["runSettings"],
-): DraftDocument {
+): Extract<DraftDocument, { readonly kind: "landing" }> {
   return {
     draftId,
     kind: "landing",
@@ -430,12 +430,14 @@ describe("landing draft host-mirror bookkeeping", () => {
       ownerHostId: hostId,
       adoption: { state: "adopted" as const, hostId },
     };
-    expect(
-      applyLandingHostDocument(held, EMPTY_LANDING_DRAFT_CONTENT),
-    ).toBe(true);
+    expect(applyLandingHostDocument(held, EMPTY_LANDING_DRAFT_CONTENT)).toBe(
+      true,
+    );
     useLandingDraftStore.setState((state) => ({
       drafts: state.drafts.map((draft) =>
-        draft.id === draftId ? { ...draft, accountFollowsDefault: true } : draft,
+        draft.id === draftId
+          ? { ...draft, accountFollowsDefault: true }
+          : draft,
       ),
     }));
     const rowOf = () =>

@@ -237,6 +237,21 @@ function createRpc(handlers: {
   };
 }
 
+/**
+ * A fake sink's `queueUpsert`. A fake apply has no install apart from itself,
+ * so its queue waits for it and, like the coordinator's, never rejects but
+ * hands back the outcome as `installed`.
+ */
+function queueThroughApply(
+  applyUpsert: DraftMirrorSink["applyUpsert"],
+): DraftMirrorSink["queueUpsert"] {
+  return async (document) => {
+    const installed = applyUpsert(document);
+    await installed.then(undefined, () => undefined);
+    return { installed };
+  };
+}
+
 function createSink(options: {
   readonly dirty: Set<string>;
   readonly writes: DraftDirtyWrite[];
@@ -296,13 +311,7 @@ function createSink(options: {
       options.pendingDeletes?.delete(draftId);
     },
     applyUpsert,
-    // A fake apply has no install apart from itself: its queue waits for it
-    // and, like the coordinator's, never rejects but hands back the outcome.
-    queueUpsert: async (document) => {
-      const installed = applyUpsert(document);
-      await installed.then(undefined, () => undefined);
-      return { installed };
-    },
+    queueUpsert: queueThroughApply(applyUpsert),
     applyDelete: (draftId) => {
       deletes.push(draftId);
     },
@@ -356,6 +365,10 @@ function createRetractTrackingSink(
     readonly draftId: string;
     readonly outcome: DraftDeleteOutcome;
   }> = [];
+  const applyUpsert: DraftMirrorSink["applyUpsert"] = (_document) => {
+    void _document;
+    return Promise.resolve();
+  };
   return {
     settles,
     isDirty: (_draftId) => {
@@ -377,10 +390,8 @@ function createRetractTrackingSink(
       );
       if (index !== -1) pendingEntries.splice(index, 1);
     },
-    applyUpsert: (_document) => {
-      void _document;
-      return Promise.resolve();
-    },
+    applyUpsert,
+    queueUpsert: queueThroughApply(applyUpsert),
     applyDelete: (_draftId) => {
       void _draftId;
     },
@@ -1642,6 +1653,10 @@ describe("DraftMirrorSession", () => {
     });
     const boundHostByChatId = new Map([["chat-x", "host-a"]]);
     let hostBDropped = false;
+    const applyComposerUpsert: DraftMirrorSink["applyUpsert"] = (document) => {
+      applyComposerHostDocument(document);
+      return Promise.resolve();
+    };
     const sink: DraftMirrorSink = {
       isDirty: (draftId) => composerDraftIsDirty(draftId),
       isDeletePending: () => false,
@@ -1651,10 +1666,8 @@ describe("DraftMirrorSession", () => {
         void _draftId;
         void _outcome;
       },
-      applyUpsert: (document) => {
-        applyComposerHostDocument(document);
-        return Promise.resolve();
-      },
+      applyUpsert: applyComposerUpsert,
+      queueUpsert: queueThroughApply(applyComposerUpsert),
       applyDelete: (draftId) => {
         applyComposerHostDelete(draftId);
       },
@@ -1795,6 +1808,10 @@ describe("DraftMirrorSession", () => {
       },
     });
     const boundHostByChatId = new Map([["chat-x", HOST_ID]]);
+    const applyComposerUpsert: DraftMirrorSink["applyUpsert"] = (document) => {
+      applyComposerHostDocument(document);
+      return Promise.resolve();
+    };
     const sink: DraftMirrorSink = {
       isDirty: (draftId) => composerDraftIsDirty(draftId),
       isDeletePending: () => false,
@@ -1804,10 +1821,8 @@ describe("DraftMirrorSession", () => {
         void _draftId;
         void _outcome;
       },
-      applyUpsert: (document) => {
-        applyComposerHostDocument(document);
-        return Promise.resolve();
-      },
+      applyUpsert: applyComposerUpsert,
+      queueUpsert: queueThroughApply(applyComposerUpsert),
       applyDelete: (draftId) => {
         applyComposerHostDelete(draftId);
       },
@@ -2010,6 +2025,7 @@ describe("DraftMirrorSession", () => {
       },
       isDirty: (draftId) => landingDraftIsDirty(draftId),
       applyUpsert: () => Promise.resolve(),
+      queueUpsert: queueThroughApply(() => Promise.resolve()),
       applyDelete: () => undefined,
       collectDirtyWrites: (hostId) =>
         Promise.resolve(
