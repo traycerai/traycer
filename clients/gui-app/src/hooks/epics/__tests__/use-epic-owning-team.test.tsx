@@ -9,7 +9,11 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type {
   ListTaskLight,
@@ -123,7 +127,7 @@ describe("useEpicOwningTeamId and usePersonHasTeamTask", () => {
     expect(result.current).toBe("t1");
   });
 
-  it("drops the team when the cached list is removed, with no other re-render", () => {
+  it("drops the team when the cached list is removed, with no other re-render", async () => {
     const queryClient = new QueryClient();
     seed(queryClient, [epicTask("e-team", TEAM_PERMISSION)]);
     const { result } = renderHook(() => useEpicOwningTeamId("e-team"), {
@@ -131,14 +135,15 @@ describe("useEpicOwningTeamId and usePersonHasTeamTask", () => {
     });
     expect(result.current).toBe("t1");
 
-    act(() => {
+    await act(async () => {
       queryClient.removeQueries({ queryKey: TASKS_KEY });
+      await new Promise<void>((resolve) => notifyManager.schedule(resolve));
     });
 
     expect(result.current).toBeNull();
   });
 
-  it("picks up an epic that a list written after mount adds", () => {
+  it("picks up an epic that a list written after mount adds", async () => {
     const queryClient = new QueryClient();
     seed(queryClient, [epicTask("e-other", null)]);
     const { result } = renderHook(() => useEpicOwningTeamId("e-team"), {
@@ -146,11 +151,12 @@ describe("useEpicOwningTeamId and usePersonHasTeamTask", () => {
     });
     expect(result.current).toBeNull();
 
-    act(() => {
+    await act(async () => {
       seed(queryClient, [
         epicTask("e-other", null),
         epicTask("e-team", TEAM_PERMISSION),
       ]);
+      await new Promise<void>((resolve) => notifyManager.schedule(resolve));
     });
 
     expect(result.current).toBe("t1");
@@ -165,7 +171,7 @@ describe("useEpicOwningTeamId and usePersonHasTeamTask", () => {
     expect(result.current).toBeNull();
   });
 
-  it("drops the person's team task when the cached list is removed", () => {
+  it("drops the person's team task when the cached list is removed", async () => {
     const queryClient = new QueryClient();
     seed(queryClient, [epicTask("e-team", TEAM_PERMISSION)]);
     const { result } = renderHook(() => usePersonHasTeamTask("t1"), {
@@ -173,8 +179,9 @@ describe("useEpicOwningTeamId and usePersonHasTeamTask", () => {
     });
     expect(result.current).toBe(true);
 
-    act(() => {
+    await act(async () => {
       queryClient.removeQueries({ queryKey: TASKS_KEY });
+      await new Promise<void>((resolve) => notifyManager.schedule(resolve));
     });
 
     expect(result.current).toBe(false);

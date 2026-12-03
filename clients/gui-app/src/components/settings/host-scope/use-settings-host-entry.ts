@@ -23,6 +23,7 @@ import { useHostOptions } from "@/components/settings/host-scope/use-host-option
 import { useHostEnvironmentBindings } from "@/hooks/bots/use-host-environment-bindings-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
+import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -56,10 +57,7 @@ export function useSettingsHostEntry(): {
   );
   const target = scope.hosts.find((host) => host.hostId === targetHostId);
   const queryClient = useQueryClient();
-  const subscribe = useCallback(
-    (onChange: () => void) => queryClient.getQueryCache().subscribe(onChange),
-    [queryClient],
-  );
+  const subscribe = useQueryEntrySubscribe(statusQueryKeyOf(targetHostId));
   const readStatusState = useCallback((): "ready" | "failed" | "retrying" => {
     if (targetHostId === null || target?.connectable !== true || statusAbsent)
       return "ready";
@@ -169,6 +167,10 @@ export function useSettingsHostEntry(): {
   };
 }
 
+function statusQueryKeyOf(hostId: string | null) {
+  return hostId === null ? null : statusQueryKey(hostId);
+}
+
 function statusQueryKey(hostId: string) {
   return queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
     hostId,
@@ -197,10 +199,7 @@ function useRereadLostStatusOnReturn(
   // lost read was already read again on it.
   const seen = useRef({ hostId, connectable, ready, epoch: 0, reread: -1 });
   const lostStatusError = useSyncExternalStore(
-    useCallback(
-      (onChange: () => void) => queryClient.getQueryCache().subscribe(onChange),
-      [queryClient],
-    ),
+    useQueryEntrySubscribe(statusQueryKeyOf(hostId)),
     () => {
       if (hostId === null) return 0;
       const state = queryClient.getQueryState(statusQueryKey(hostId));
