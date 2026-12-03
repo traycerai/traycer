@@ -1256,25 +1256,15 @@ describe("a minted token's write, ordered by the second authn issued it", () => 
   const EARLIER = hostTokenIssuedAt("earlier", 1_000, {});
   const LATER = hostTokenIssuedAt("later", 2_000, {});
   const LATEST = hostTokenIssuedAt("latest", 3_000, {});
-  const PERSONAL_GENERATION_2 = hostTokenIssuedAt(
-    "personal-generation-2",
-    1_000,
-    {
-      sharingGeneration: 2,
-    },
-  );
-  const TEAM_GENERATION_1 = hostTokenIssuedAt("team-generation-1", 1_000, {
-    team: { id: "team-a", role: "editor", accessRevision: 1 },
-    sharingGeneration: 1,
+  const TEAM = { id: "team-a", role: "editor", accessRevision: 1 };
+  const AFTER_CLAIM = hostTokenIssuedAt("after-claim", 1_000, {
+    sharingGeneration: 2,
   });
-  const LATER_TEAM_GENERATION_1 = hostTokenIssuedAt(
-    "later-team-generation-1",
-    1_001,
-    {
-      team: { id: "team-a", role: "editor", accessRevision: 1 },
+  const beforeClaimSignedAt = (issuedAtSeconds: number): HostToken =>
+    hostTokenIssuedAt("before-claim", issuedAtSeconds, {
+      team: TEAM,
       sharingGeneration: 1,
-    },
-  );
+    });
 
   interface Rig {
     readonly source: HostTokenSource;
@@ -1347,23 +1337,30 @@ describe("a minted token's write, ordered by the second authn issued it", () => 
     {
       description:
         "does not overwrite a token of a later ownership issued in the same second",
-      held: PERSONAL_GENERATION_2,
-      writing: TEAM_GENERATION_1,
-      expected: PERSONAL_GENERATION_2,
+      held: AFTER_CLAIM,
+      writing: beforeClaimSignedAt(1_000),
+      expected: AFTER_CLAIM,
     },
     {
       description:
-        "overwrites a token of an earlier ownership issued in the same second",
-      held: TEAM_GENERATION_1,
-      writing: PERSONAL_GENERATION_2,
-      expected: PERSONAL_GENERATION_2,
+        "does not overwrite a token of a later ownership with one authn read before the change and signed after it",
+      held: AFTER_CLAIM,
+      writing: beforeClaimSignedAt(1_010),
+      expected: AFTER_CLAIM,
     },
     {
       description:
-        "overwrites an earlier-issued token whatever ownership it names",
-      held: PERSONAL_GENERATION_2,
-      writing: LATER_TEAM_GENERATION_1,
-      expected: LATER_TEAM_GENERATION_1,
+        "overwrites a token of an earlier ownership that authn signed after the change",
+      held: beforeClaimSignedAt(1_010),
+      writing: AFTER_CLAIM,
+      expected: AFTER_CLAIM,
+    },
+    {
+      description:
+        "overwrites an earlier-issued token whatever ownership it names, once no mint can span the two",
+      held: AFTER_CLAIM,
+      writing: beforeClaimSignedAt(1_012),
+      expected: beforeClaimSignedAt(1_012),
     },
   ])("$description", async ({ held, writing, expected }) => {
     let writeForeignToken: () => Promise<void> | null = () => null;

@@ -133,14 +133,25 @@ type TableWriteResult =
   | { readonly kind: "older"; readonly held: HostToken };
 
 /**
+ * How far apart authn's issue seconds can be for a mint that read the host's
+ * owner before a change of it and a token bought after: a mint is abandoned 10
+ * seconds after it is sent (`mintHostTokenViaHttp`), and `iat` drops the
+ * fraction.
+ */
+const OWNER_CHANGE_OVERLAP_SECONDS = 11;
+
+/**
  * Whether `held` was issued after `writing`, by authn's issue second (`iat`,
  * read unverified). Every write of a token orders by it: none replaces a held
  * token issued later (in this source, unless it is the very token the writer
- * asked to replace). A token with no readable `iat` on either side is written
- * as before. Within one second, one issued for a later ownership of the host
- * counts as later, because the host refuses the earlier one; otherwise equal may
- * replace. Two tokens issued within authn's clock skew of each other may be
- * written in either order.
+ * asked to replace). Equal may replace, and a token with no readable `iat` on
+ * either side is written as before. Two tokens issued within authn's clock skew
+ * of each other may be written in either order.
+ *
+ * Within {@link OWNER_CHANGE_OVERLAP_SECONDS} a token of a later ownership of
+ * the host counts as the later one: the host refuses the other, which authn can
+ * still sign with the later second. Further apart the second decides, because a
+ * host that enrolls afresh can start its ownership count again.
  */
 export function hostTokenIssuedLater(
   held: HostToken,
@@ -149,14 +160,16 @@ export function hostTokenIssuedLater(
   const heldAt = readTokenIssuedAtSeconds(held.token);
   const writingAt = readTokenIssuedAtSeconds(writing.token);
   if (heldAt === null || writingAt === null) return false;
-  if (heldAt !== writingAt) return heldAt > writingAt;
   const heldGeneration = readHostTokenGeneration(held.token);
   const writingGeneration = readHostTokenGeneration(writing.token);
-  return (
+  if (
     heldGeneration !== null &&
     writingGeneration !== null &&
-    heldGeneration > writingGeneration
-  );
+    heldGeneration !== writingGeneration &&
+    Math.abs(heldAt - writingAt) <= OWNER_CHANGE_OVERLAP_SECONDS
+  )
+    return heldGeneration > writingGeneration;
+  return heldAt > writingAt;
 }
 
 // An observed process's own flight key: the pair's flight key and that process.
