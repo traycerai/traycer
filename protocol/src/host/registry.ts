@@ -1714,6 +1714,9 @@ import {
   providersClaudeAgentLaunchGetRequestSchema,
   providersClaudeAgentLaunchResponseSchema,
   providersClaudeAgentLaunchSetRequestSchema,
+  providersClaudeArtifactsGetRequestSchema,
+  providersClaudeArtifactsResponseSchema,
+  providersClaudeArtifactsSetRequestSchema,
   providersSetNativeMemoryRequestSchema,
   providersSetNativeMemoryResponseSchema,
   providersSetModelProviderHiddenRequestSchema,
@@ -5696,6 +5699,20 @@ const providersClaudeAgentLaunchSetV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: providersClaudeAgentLaunchSetRequestSchema,
   responseSchema: providersClaudeAgentLaunchResponseSchema,
+});
+
+const providersClaudeArtifactsGetV10 = defineRpcContract({
+  method: "providers.claudeArtifacts.get",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: providersClaudeArtifactsGetRequestSchema,
+  responseSchema: providersClaudeArtifactsResponseSchema,
+});
+
+const providersClaudeArtifactsSetV10 = defineRpcContract({
+  method: "providers.claudeArtifacts.set",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: providersClaudeArtifactsSetRequestSchema,
+  responseSchema: providersClaudeArtifactsResponseSchema,
 });
 
 /**
@@ -13776,6 +13793,32 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       versions: {
         0: {
           contract: providersClaudeAgentLaunchSetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "providers.claudeArtifacts.get": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: providersClaudeArtifactsGetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "providers.claudeArtifacts.set": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: providersClaudeArtifactsSetV10,
           upgradeFromPreviousVersion: null,
         },
       },
