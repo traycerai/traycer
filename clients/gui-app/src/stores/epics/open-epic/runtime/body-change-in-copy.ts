@@ -19,11 +19,13 @@ interface Stretch {
   readonly own: boolean;
 }
 
-/**
- * The changes one window made to a body: the whole body, cut where this window
- * changed it.
- */
-export type BodyChanges = readonly Stretch[];
+/** The changes one window made to a body. */
+export interface BodyChanges {
+  /** The whole body, cut where this window changed it. */
+  readonly stretches: readonly Stretch[];
+  /** {@link Outline.shared} of the whole body. */
+  readonly shared: readonly number[];
+}
 
 /** A body before and after an edit of this window. */
 export interface BodyEdit {
@@ -35,32 +37,58 @@ const DOCUMENT_START = "start";
 const DOCUMENT_END = "end";
 
 /**
- * The paragraphs of a body in document order, each with the containers it
- * stands in. A list item, a table cell and a plain paragraph are each one, so
- * a change to one of them is told apart from a change to the next.
+ * A body as the list of its paragraphs. Each is written with the containers it
+ * stands in and whether it starts the innermost one, so a list item, a table
+ * cell and a plain paragraph are each one, and a change to one of them is told
+ * apart from a change to the next.
  */
-function paragraphsOf(body: ProseMirrorNode): readonly string[] {
+interface Outline {
+  readonly paragraphs: readonly string[];
+  /**
+   * How many containers each paragraph has in common with the one before it.
+   * Two items of one list and one item in each of two lists differ only here.
+   */
+  readonly shared: readonly number[];
+}
+
+function outlineOf(body: ProseMirrorNode): Outline {
   const paragraphs: string[] = [];
-  const visit = (node: ProseMirrorNode, containers: readonly unknown[]) => {
+  const shared: number[] = [];
+  let previous: readonly object[] = [];
+  const visit = (
+    node: ProseMirrorNode,
+    containers: readonly unknown[],
+    path: readonly object[],
+  ) => {
     if (node.isTextblock || node.isAtom || node.childCount === 0) {
-      paragraphs.push(JSON.stringify([containers, node.toJSON()]));
+      const apart = path.findIndex((step, depth) => previous[depth] !== step);
+      const common = apart === -1 ? path.length : apart;
+      const startsContainer = common < path.length;
+      paragraphs.push(
+        JSON.stringify([[...containers, startsContainer], node.toJSON()]),
+      );
+      shared.push(common);
+      previous = path;
       return;
     }
     const within = [...containers, node.type.name, node.attrs];
+    const inside = [...path, {}];
     node.forEach((child) => {
-      visit(child, within);
+      visit(child, within, inside);
     });
   };
   body.forEach((child) => {
-    visit(child, []);
+    visit(child, [], []);
   });
-  return paragraphs;
+  return { paragraphs, shared };
 }
 
+/** `from` to `to` before an edit became `start` to `end` after it. */
 interface Replacement {
   readonly from: number;
   readonly to: number;
-  readonly added: readonly string[];
+  readonly start: number;
+  readonly end: number;
 }
 
 /** What turns `before` into `after`, in order, with no two replacements touching. */
@@ -75,7 +103,8 @@ function replacementsOf(
   while (tail < limit - head && before.at(-1 - tail) === after.at(-1 - tail))
     tail += 1;
   const replacements: Replacement[] = [];
-  let at = head;
+  let from = head;
+  let start = head;
   let open: Replacement | null = null;
   for (const { value, added, removed } of diffArrays(
     before.slice(head, before.length - tail),
@@ -84,72 +113,171 @@ function replacementsOf(
     if (!added && !removed) {
       if (open !== null) replacements.push(open);
       open = null;
-      at += value.length;
+      from += value.length;
+      start += value.length;
       continue;
     }
-    open ??= { from: at, to: at, added: [] };
-    if (added) open = { ...open, added: [...open.added, ...value] };
-    if (removed) {
-      at += value.length;
-      open = { ...open, to: at };
-    }
+    open ??= { from, to: from, start, end: start };
+    if (added) start += value.length;
+    if (removed) from += value.length;
+    open = { ...open, to: from, end: start };
   }
   return open === null ? replacements : [...replacements, open];
 }
 
 /**
- * `changes` after the body came to read as `next`. Where somebody else wrote
- * in a stretch of this window, the stretch stays this window's and reads as
- * both of them left it.
+ * `replacement` with the paragraph next to it wherever the edit also changed
+ * which containers the two stand in together.
  */
-function afterEdit(
-  changes: BodyChanges,
-  next: readonly string[],
+function withRegroupedNeighbours(
+  { from, to, start, end }: Replacement,
+  before: Outline,
+  after: Outline,
+): Replacement {
+  const was = before.shared.slice(from, to + 1);
+  const is = after.shared.slice(start, end + 1);
+  if (to === before.paragraphs.length) was.push(0);
+  if (end === after.paragraphs.length) is.push(0);
+  const replacesAny = from < to && start < end;
+  const acrossChanged = Math.min(...was) !== Math.min(...is);
+  const left = replacesAny ? was[0] !== is[0] : acrossChanged;
+  const right = replacesAny ? was.at(-1) !== is.at(-1) : acrossChanged;
+  const back = left && from > 0 ? 1 : 0;
+  const on = right && to < before.paragraphs.length ? 1 : 0;
+  return {
+    from: from - back,
+    to: to + on,
+    start: start - back,
+    end: end + on,
+  };
+}
+
+/**
+ * What this window's edit replaced. A list or a list item that it split or
+ * joined reads the same paragraph by paragraph, so the two paragraphs at that
+ * place count as replaced.
+ */
+function ownReplacementsOf(
+  before: Outline,
+  after: Outline,
+): readonly Replacement[] {
+  const found: Replacement[] = [];
+  let from = 0;
+  let start = 0;
+  const addRegroupedUpTo = (to: number) => {
+    for (let kept = 1; from + kept < to; kept += 1)
+      if (before.shared[from + kept] !== after.shared[start + kept])
+        found.push({
+          from: from + kept - 1,
+          to: from + kept + 1,
+          start: start + kept - 1,
+          end: start + kept + 1,
+        });
+  };
+  for (const replacement of replacementsOf(
+    before.paragraphs,
+    after.paragraphs,
+  )) {
+    addRegroupedUpTo(replacement.from);
+    found.push(withRegroupedNeighbours(replacement, before, after));
+    from = replacement.to;
+    start = replacement.end;
+  }
+  addRegroupedUpTo(before.paragraphs.length);
+  const joined: Replacement[] = [];
+  for (const next of found) {
+    const last = joined.at(-1);
+    if (last === undefined || last.to < next.from) joined.push(next);
+    else
+      joined.splice(-1, 1, {
+        from: Math.min(last.from, next.from),
+        to: Math.max(last.to, next.to),
+        start: Math.min(last.start, next.start),
+        end: Math.max(last.end, next.end),
+      });
+  }
+  return joined;
+}
+
+/**
+ * `stretches` after one replacement. Where somebody else wrote in a stretch of
+ * this window, the stretch stays this window's and reads as both of them left
+ * it.
+ */
+function afterReplacement(
+  stretches: readonly Stretch[],
+  { from, to }: Replacement,
+  added: readonly string[],
   own: boolean,
-): BodyChanges {
-  const result: Stretch[] = [];
+): readonly Stretch[] {
   let index = 0;
-  let position = 0;
-  const current = changes.flatMap(({ is }) => is);
-  for (const { from, to, added } of replacementsOf(current, next)) {
-    while (
-      index < changes.length &&
-      position + changes[index].is.length <= from
-    ) {
-      result.push(changes[index]);
-      position += changes[index].is.length;
-      index += 1;
-    }
-    const start = position;
-    const touched: Stretch[] = [];
-    while (index < changes.length && position < to) {
-      touched.push(changes[index]);
-      position += changes[index].is.length;
-      index += 1;
-    }
-    if (!own && !touched.some((stretch) => stretch.own)) {
-      result.push(
-        ...added.map((paragraph) => ({
+  let start = 0;
+  while (
+    index < stretches.length &&
+    start + stretches[index].is.length <= from
+  ) {
+    start += stretches[index].is.length;
+    index += 1;
+  }
+  let next = index;
+  let end = start;
+  // What is written where this window deleted belongs to that deletion: on
+  // which side of it the new paragraph stands is not sure.
+  if (from === to && start === from)
+    while (index > 0 && stretches[index - 1].is.length === 0) index -= 1;
+  while (next < stretches.length && end < to) {
+    end += stretches[next].is.length;
+    next += 1;
+  }
+  // Inside a stretch, even where nothing of it is replaced.
+  if (next === index && start < from) {
+    end += stretches[next].is.length;
+    next += 1;
+  }
+  const touched = stretches.slice(index, next);
+  const read = touched.flatMap(({ is }) => is);
+  const is = [
+    ...read.slice(0, from - start),
+    ...added,
+    ...read.slice(to - start),
+  ];
+  const replaced: readonly Stretch[] =
+    own || touched.some((stretch) => stretch.own)
+      ? [
+          {
+            was: touched.flatMap(({ was }) => was),
+            past: touched.flatMap(({ past, is: until }) => [...past, ...until]),
+            is,
+            own: true,
+          },
+        ]
+      : is.map((paragraph) => ({
           was: [paragraph],
           past: [],
           is: [paragraph],
           own: false,
-        })),
-      );
-      continue;
-    }
-    result.push({
-      was: touched.flatMap(({ was }) => was),
-      past: touched.flatMap(({ past, is }) => [...past, ...is]),
-      is: [
-        ...current.slice(start, from),
-        ...added,
-        ...current.slice(to, position),
-      ],
-      own: true,
-    });
-  }
-  return [...result, ...changes.slice(index)];
+        }));
+  return [...stretches.slice(0, index), ...replaced, ...stretches.slice(next)];
+}
+
+/** `stretches` after the body came to read as `next`. */
+function afterEdit(
+  stretches: readonly Stretch[],
+  replacements: readonly Replacement[],
+  next: Outline,
+  own: boolean,
+): readonly Stretch[] {
+  // From the last one, so that the places of the others stay as they are.
+  return replacements.reduceRight<readonly Stretch[]>(
+    (result, replacement) =>
+      afterReplacement(
+        result,
+        replacement,
+        next.paragraphs.slice(replacement.start, replacement.end),
+        own,
+      ),
+    stretches,
+  );
 }
 
 /**
@@ -161,12 +289,31 @@ export function changesOfEdits(
   edits: readonly BodyEdit[],
   whole: ProseMirrorNode,
 ): BodyChanges {
-  let changes: BodyChanges = [];
-  for (const { before, after } of edits) {
-    changes = afterEdit(changes, paragraphsOf(before), false);
-    changes = afterEdit(changes, paragraphsOf(after), true);
+  let stretches: readonly Stretch[] = [];
+  let current: Outline = { paragraphs: [], shared: [] };
+  const takeFromOthers = (next: Outline) => {
+    stretches = afterEdit(
+      stretches,
+      replacementsOf(current.paragraphs, next.paragraphs),
+      next,
+      false,
+    );
+    current = next;
+  };
+  for (const edit of edits) {
+    const before = outlineOf(edit.before);
+    const after = outlineOf(edit.after);
+    takeFromOthers(before);
+    stretches = afterEdit(
+      stretches,
+      ownReplacementsOf(before, after),
+      after,
+      true,
+    );
+    current = after;
   }
-  return joinDeletions(afterEdit(changes, paragraphsOf(whole), false));
+  takeFromOthers(outlineOf(whole));
+  return { stretches: joinDeletions(stretches), shared: current.shared };
 }
 
 function countOf(paragraphs: readonly string[]): (paragraph: string) => number {
@@ -176,16 +323,31 @@ function countOf(paragraphs: readonly string[]): (paragraph: string) => number {
   return (paragraph) => counts.get(paragraph) ?? 0;
 }
 
-/** Where `run` starts in `paragraphs`, each place it does. */
-function placesOf(
-  run: readonly string[],
-  paragraphs: readonly string[],
-): readonly number[] {
-  return paragraphs.flatMap((_, at) =>
-    run.every((paragraph, offset) => paragraphs[at + offset] === paragraph)
+/**
+ * Where `run` starts in `outline`, each place it does: the same paragraphs, each
+ * with as many containers in common with the one before it.
+ */
+function placesOf(run: Outline, outline: Outline): readonly number[] {
+  return outline.paragraphs.flatMap((_, at) =>
+    run.paragraphs.every(
+      (paragraph, offset) =>
+        outline.paragraphs[at + offset] === paragraph &&
+        (offset === 0 || outline.shared[at + offset] === run.shared[offset]),
+    )
       ? [at]
       : [],
   );
+}
+
+function sliceOutline(
+  { paragraphs, shared }: Outline,
+  from: number,
+  to: number,
+): Outline {
+  return {
+    paragraphs: paragraphs.slice(from, to),
+    shared: shared.slice(from, to),
+  };
 }
 
 interface ParagraphJson {
@@ -215,14 +377,17 @@ function wordsOf(paragraph: string): readonly string[] {
 }
 
 /** A whole body, with its two ends as paragraphs to stand next to. */
-interface BoundedBody {
-  readonly paragraphs: readonly string[];
+interface BoundedBody extends Outline {
   readonly count: (paragraph: string) => number;
 }
 
-function bounded(paragraphs: readonly string[]): BoundedBody {
+function bounded({ paragraphs, shared }: Outline): BoundedBody {
   const withEnds = [DOCUMENT_START, ...paragraphs, DOCUMENT_END];
-  return { paragraphs: withEnds, count: countOf(withEnds) };
+  return {
+    paragraphs: withEnds,
+    shared: [0, ...shared, 0],
+    count: countOf(withEnds),
+  };
 }
 
 /** One stretch of this window, and where it stands in the body it belongs to. */
@@ -255,20 +420,18 @@ function holdsOutcome(
 }
 
 /** `run` is in the copy at as many places as in the body, or more. */
-function holdsRun(
-  run: readonly string[],
-  body: BoundedBody,
-  copy: BoundedBody,
-): boolean {
-  return (
-    placesOf(run, copy.paragraphs).length >=
-    placesOf(run, body.paragraphs).length
-  );
+function holdsRun(run: Outline, body: BoundedBody, copy: BoundedBody): boolean {
+  return placesOf(run, copy).length >= placesOf(run, body).length;
+}
+
+interface Span {
+  readonly from: number;
+  readonly to: number;
 }
 
 interface Landmarks {
   /** In the body, and in the copy: the paragraphs strictly between the two. */
-  readonly between: readonly [readonly string[], readonly string[]];
+  readonly between: readonly [Span, Span];
   /** Whether at least one of the two is a paragraph, not an end of the body. */
   readonly hasParagraph: boolean;
 }
@@ -298,8 +461,8 @@ function landmarksAround(
     ? null
     : {
         between: [
-          body.paragraphs.slice(left + 1, right),
-          copy.paragraphs.slice(start + 1, end),
+          { from: left + 1, to: right },
+          { from: start + 1, to: end },
         ],
         hasParagraph: left > 0 || right < body.paragraphs.length - 1,
       };
@@ -328,9 +491,9 @@ function deletesParagraph({ was, is }: Pick<Stretch, "was" | "is">): boolean {
  * Stretches of this window that stand next to each other are one where it
  * deleted in either: which of them the deleted paragraph stood in is not sure.
  */
-function joinDeletions(changes: BodyChanges): BodyChanges {
+function joinDeletions(stretches: readonly Stretch[]): readonly Stretch[] {
   const joined: Stretch[] = [];
-  for (const stretch of changes) {
+  for (const stretch of stretches) {
     const last = joined.at(-1);
     if (
       last?.own === true &&
@@ -349,41 +512,96 @@ function joinDeletions(changes: BodyChanges): BodyChanges {
 }
 
 /**
+ * Whether `now` is `once` with words of somebody else in one place, and with
+ * none of `gone` among them. All of `once` has to be in it: a paragraph that
+ * was rewritten can be any of those that stood there.
+ */
+function reads(now: string, once: string, gone: ReadonlySet<string>): boolean {
+  const words = wordsOf(now);
+  const kept = wordsOf(once);
+  const added = words.length - kept.length;
+  if (kept.length === 0 || added < 0) return false;
+  let head = 0;
+  while (head < kept.length && words[head] === kept[head]) head += 1;
+  return (
+    kept.slice(head).every((word, at) => words[head + added + at] === word) &&
+    !words.slice(head, head + added).some((word) => gone.has(word))
+  );
+}
+
+/**
+ * Every paragraph of `found` is one of `wanted`, in the same order, as it was or
+ * with somebody else's words added.
+ */
+function hasNothingElse(
+  found: readonly string[],
+  wanted: readonly string[],
+  gone: ReadonlySet<string>,
+): boolean {
+  let at = 0;
+  return found.every((paragraph) => {
+    while (
+      at < wanted.length &&
+      wanted[at] !== paragraph &&
+      !reads(paragraph, wanted[at], gone)
+    )
+      at += 1;
+    at += 1;
+    return at <= wanted.length;
+  });
+}
+
+/** Both share as many containers with what stands before and after them. */
+function isGroupedAlike(
+  { from, to }: OwnStretch,
+  body: BoundedBody,
+  at: number,
+  copy: BoundedBody,
+): boolean {
+  return (
+    copy.shared[at] === body.shared[from] &&
+    copy.shared[at + to - from] === body.shared[to]
+  );
+}
+
+/**
  * Nothing else stands where the window deleted: the paragraphs around it are
  * next to what it left there, or to each other. One that reads as the deleted
  * one did cannot tell which of them is gone, so the next one that reads
  * differently is taken.
  *
- * Where others changed those, what stands there must be no more than there was,
- * and nothing new there may share a word with what was deleted: that could be
- * the deleted paragraph with somebody else's words in it.
+ * Where others changed those too, whatever is between the next paragraphs that
+ * are still there must have stood there after the deletion. One that did not
+ * can be the deleted paragraph as somebody else rewrote it, however little the
+ * two have in common.
  */
 function holdsDeletion(
   stretch: OwnStretch,
   body: BoundedBody,
   copy: BoundedBody,
 ): boolean {
-  const { past, is, from, to } = stretch;
+  const { past, from, to } = stretch;
   let left = from - 1;
   let right = to;
   while (past.includes(body.paragraphs[left])) left -= 1;
   while (past.includes(body.paragraphs[right])) right += 1;
-  if (holdsRun(body.paragraphs.slice(left, right + 1), body, copy)) return true;
+  if (holdsRun(sliceOutline(body, left, right + 1), body, copy)) return true;
   const around = landmarksAround(stretch, body, copy);
   if (around === null || !around.hasParagraph) return false;
   const [wanted, found] = around.between;
-  const wantedCount = countOf(wanted);
-  const foundCount = countOf(found);
-  const deleted = new Set(past.flatMap(wordsOf));
   return (
-    found.length <= wanted.length &&
-    (is.length === 0 || placesOf(is, found).length > 0) &&
-    past.every((paragraph) => wordsOf(paragraph).length > 0) &&
-    found.every(
-      (paragraph) =>
-        foundCount(paragraph) <= wantedCount(paragraph) ||
-        !wordsOf(paragraph).some((word) => deleted.has(word)),
-    )
+    hasNothingElse(
+      copy.paragraphs.slice(found.from, found.to),
+      body.paragraphs.slice(wanted.from, wanted.to),
+      new Set(past.flatMap(wordsOf)),
+    ) &&
+    (from === to ||
+      placesOf(sliceOutline(body, from, to), copy).some(
+        (at) =>
+          at >= found.from &&
+          at + to - from <= found.to &&
+          isGroupedAlike(stretch, body, at, copy),
+      ))
   );
 }
 
@@ -398,11 +616,12 @@ function holdsBetweenSameParagraphs(
   body: BoundedBody,
   copy: BoundedBody,
 ): boolean {
-  const { was, is } = stretch;
+  const { was, is, from, to } = stretch;
+  const run = sliceOutline(body, from, to);
   if (
     is.every(isEmptyParagraph) ||
-    placesOf(is, body.paragraphs).length !== 1 ||
-    placesOf(is, copy.paragraphs).length !== 1
+    placesOf(run, body).length !== 1 ||
+    placesOf(run, copy).length !== 1
   )
     return false;
   const replaced = was.filter((paragraph) => !isEmptyParagraph(paragraph));
@@ -415,7 +634,10 @@ function holdsBetweenSameParagraphs(
   return (
     around !== null &&
     (replaced.length > 0 || around.hasParagraph) &&
-    placesOf(is, around.between[1]).length === 1
+    placesOf(run, copy).every(
+      (at) =>
+        at >= around.between[1].from && at + to - from <= around.between[1].to,
+    )
   );
 }
 
@@ -424,18 +646,16 @@ function holdsStretch(
   body: BoundedBody,
   copy: BoundedBody,
 ): boolean {
-  const { is, from, to } = stretch;
+  const { from, to } = stretch;
   if (!holdsOutcome(stretch, body, copy)) return false;
   if (deletesParagraph(stretch)) return holdsDeletion(stretch, body, copy);
   const standsAtSameIndex =
     copy.paragraphs.length === body.paragraphs.length &&
-    is.every(
-      (paragraph, offset) => copy.paragraphs[from + offset] === paragraph,
-    );
+    placesOf(sliceOutline(body, from, to), copy).includes(from);
   return (
     standsAtSameIndex ||
-    holdsRun(body.paragraphs.slice(from - 1, to), body, copy) ||
-    holdsRun(body.paragraphs.slice(from, to + 1), body, copy) ||
+    holdsRun(sliceOutline(body, from - 1, to), body, copy) ||
+    holdsRun(sliceOutline(body, from, to + 1), body, copy) ||
     holdsBetweenSameParagraphs(stretch, body, copy)
   );
 }
@@ -443,7 +663,7 @@ function holdsStretch(
 /**
  * Whether `copy` holds every change this window made, each at its own place:
  * the paragraphs it changed read there as they do in the body the changes were
- * read from, marks included, and those it deleted are gone. What else differs
+ * read from, marks and containers included, and those it deleted are gone. What else differs
  * does not matter. Somebody else's change in one of its paragraphs makes the
  * answer false, and a word elsewhere in the copy is never taken for it.
  *
@@ -454,10 +674,13 @@ export function copyHoldsChanges(
   changes: BodyChanges,
   copy: ProseMirrorNode,
 ): boolean {
-  const body = bounded(changes.flatMap(({ is }) => is));
-  const held = bounded(paragraphsOf(copy));
+  const body = bounded({
+    paragraphs: changes.stretches.flatMap(({ is }) => is),
+    shared: changes.shared,
+  });
+  const held = bounded(outlineOf(copy));
   let from = 1;
-  return changes.every(({ was, past, is, own }) => {
+  return changes.stretches.every(({ was, past, is, own }) => {
     const stretch = { was, past, is, from, to: from + is.length };
     from = stretch.to;
     return !own || holdsStretch(stretch, body, held);
