@@ -1434,11 +1434,15 @@ export function createEpicReplicaRuntime(
                 laneSelection.statusStreamClientFactory(id, {
                   ...callbacks,
                   onSnapshot: (frame, durability) => {
-                    callbacks.onSnapshot(frame, durability);
-                    poolStatusAuthority = frame.authorityEpoch;
-                    notePoolTaskReady();
-                    if (hasCarriedWritesToSend())
-                      drainWritePathsAfterReconnect();
+                    // A deleted snapshot also clears permission. Publish both
+                    // facts before a first-open candidate chooses how to close.
+                    delivery.batch(() => {
+                      callbacks.onSnapshot(frame, durability);
+                      poolStatusAuthority = frame.authorityEpoch;
+                      notePoolTaskReady();
+                      if (hasCarriedWritesToSend())
+                        drainWritePathsAfterReconnect();
+                    });
                   },
                   onTransition: (frame, durability) => {
                     poolPermissionTransition =
