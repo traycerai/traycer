@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import type { SandboxGrantsSummary } from "@traycer/protocol/host/sandbox-secrets";
 import type { AuthService } from "@/lib/auth/auth-service";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -35,6 +36,7 @@ function sandboxGrantsQueryOptions(
       target.environmentId,
       target.hostId,
     ),
+    meta: signInReadMeta(userId, null),
     queryFn: async () => {
       const result = await auth.getSandboxGrants(
         target.environmentId,

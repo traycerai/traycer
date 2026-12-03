@@ -18,7 +18,7 @@ import {
   parseUserInput,
   toAgentCliError,
 } from "../internal/host-rpc";
-import { readEpicId, readTuiAgentId } from "../internal/agent-context";
+import { readAgentId, readEpicId } from "../internal/agent-context";
 import {
   PROCESS_AGENT_ENVIRONMENT,
   readAgentCommandCredential,
@@ -44,7 +44,7 @@ export function buildAgentListHarnessModelsCommand(opts: {
 }): CommandFn {
   return async () => {
     const epicId = readEpicId(opts.epicId);
-    const senderAgentId = readTuiAgentId(opts.senderAgentId);
+    const senderAgentId = readAgentId(opts.senderAgentId);
     const response = await listSingleHarnessModels(
       opts.harnessId,
       epicId,

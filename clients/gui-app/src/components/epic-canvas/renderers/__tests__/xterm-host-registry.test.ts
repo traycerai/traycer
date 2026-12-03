@@ -71,7 +71,6 @@ function createOwnedHandle(sessionId: string): {
     cols: 80,
     rows: 24,
     reattachMode: "fresh",
-    kind: "terminal",
     viewer: "presentation",
     streamClientFactory: () => ({
       supportsViewerFrames: () => false,

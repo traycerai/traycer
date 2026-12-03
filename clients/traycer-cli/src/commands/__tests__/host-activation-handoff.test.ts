@@ -10,7 +10,7 @@ import type { ResponseOfMethod } from "../../../../shared/host-transport/host-me
 import type { HostAuth } from "../../internal/host-auth";
 import type { HostPidMetadata } from "../../host/pid-metadata";
 import type { HostInstallRecord } from "../../manifest/host-install";
-import type { RestartStop } from "../../service";
+import type { RestartStop, ServiceController } from "../../service";
 
 type HostStatusResponse = ResponseOfMethod<HostRpcRegistry, "host.status">;
 
@@ -22,11 +22,39 @@ const fixture = vi.hoisted(() => ({
   resolveHostAuth: vi.fn(),
   hostRpc: vi.fn(),
   activityBusy: vi.fn(),
+  // The macOS controller on a Mac whose host the Desktop app's agent runs:
+  // `status` reports that registration as `externally-managed`. A member the
+  // activation path never calls fails the test if it is reached.
   serviceController: {
-    stopForRestart: vi.fn(async () => ({ forcedRecycle: false })),
+    install: async () => {
+      throw new Error("install is not on the activation path");
+    },
+    uninstall: async () => {
+      throw new Error("uninstall is not on the activation path");
+    },
+    status: vi.fn<ServiceController["status"]>(),
+    stop: async () => {
+      throw new Error("stop is not on the activation path");
+    },
+    start: async () => {
+      throw new Error("start is not on the activation path");
+    },
+    restart: async () => {
+      throw new Error("restart is not on the activation path");
+    },
     hostStartAdoptionLabel: async (label: { readonly id: string }) => label.id,
+    stopForRestart: vi.fn(async (): Promise<RestartStop> => ({
+      forcedRecycle: false,
+    })),
     relaunchAfterRestart: vi.fn(async (): Promise<void> => {}),
-  },
+    relaunchRegistration: vi.fn<ServiceController["relaunchRegistration"]>(),
+    takeoverDesktopRegistration: async () => {
+      throw new Error("takeover is not on the activation path");
+    },
+    retireCompetingRegistration: async () => ({
+      kind: "not-applicable" as const,
+    }),
+  } satisfies ServiceController,
 }));
 
 vi.mock("node:os", async (importOriginal) => {
@@ -174,6 +202,7 @@ import {
 } from "@traycer-clients/shared/host-update";
 import type { CommandContext } from "../../runner/runner";
 import type { HostStagedRecord } from "../../manifest/host-staged";
+import { createMacosController } from "../../service/platforms/macos";
 import { buildHostActivationHandoffCommand } from "../host-activation-handoff";
 import { buildHostApplyCommand } from "../host-apply";
 import { buildHostUpdateCommand } from "../host-update";
@@ -349,6 +378,15 @@ beforeEach(async () => {
     return Promise.resolve(status);
   });
   fixture.activityBusy.mockReset().mockResolvedValue(true);
+  fixture.serviceController.status.mockReset().mockResolvedValue({
+    state: "externally-managed",
+    version: null,
+    listenUrl: null,
+    pid: null,
+  });
+  fixture.serviceController.relaunchRegistration
+    .mockReset()
+    .mockResolvedValue({ kind: "registered" });
   fixture.serviceController.stopForRestart
     .mockReset()
     .mockResolvedValue({ forcedRecycle: false });
@@ -369,6 +407,8 @@ afterEach(async () => {
   fixture.resolveHostAuth.mockReset();
   fixture.hostRpc.mockReset();
   fixture.activityBusy.mockReset();
+  fixture.serviceController.status.mockReset();
+  fixture.serviceController.relaunchRegistration.mockReset();
   fixture.serviceController.stopForRestart.mockReset();
   fixture.serviceController.relaunchAfterRestart.mockReset();
   __setAsyncProcessLivenessReaderForTest(null);
@@ -456,6 +496,104 @@ describe("host activation-handoff command", () => {
       expect.objectContaining({ id: "ai.traycer.host" }),
       stopped,
     );
+  });
+
+  it("refuses activation when no service registration can relaunch the host", async () => {
+    const installed = await writeVerifiedInstalledHost();
+    const startIdentity = formatDarwinProcessStartIdentity(
+      "Sun Jan  1 00:00:00 2023",
+    );
+    if (startIdentity === null)
+      throw new Error("the exact process stamp fixture is invalid");
+    await publishHostProcess(
+      process.pid,
+      RUNNING_RUNTIME_VERSION,
+      startIdentity,
+    );
+    __setProcessStartIdentityReaderForTest((pid) =>
+      pid === process.pid ? startIdentity : null,
+    );
+    __setAsyncProcessStartIdentityReaderForTest(async (pid) =>
+      pid === process.pid ? startIdentity : null,
+    );
+    fixture.serviceController.relaunchRegistration.mockResolvedValue({
+      kind: "none",
+    });
+
+    await expect(
+      buildHostActivationHandoffCommand(
+        INSTALLED_VERSION,
+        encodeInstallGeneration(installed),
+        true,
+      )(commandContext()),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UPDATE_RESTART_REQUIRED,
+    });
+
+    expect(fixture.activityBusy).not.toHaveBeenCalled();
+    expect(fixture.serviceController.stopForRestart).not.toHaveBeenCalled();
+    expect(
+      fixture.serviceController.relaunchAfterRestart,
+    ).not.toHaveBeenCalled();
+  });
+
+  it("does not refuse a CLI registration launchd still holds loaded after its plist is gone", async () => {
+    const installed = await writeVerifiedInstalledHost();
+    const startIdentity = formatDarwinProcessStartIdentity(
+      "Sun Jan  1 00:00:00 2023",
+    );
+    if (startIdentity === null)
+      throw new Error("the exact process stamp fixture is invalid");
+    await publishHostProcess(
+      process.pid,
+      RUNNING_RUNTIME_VERSION,
+      startIdentity,
+    );
+    __setProcessStartIdentityReaderForTest((pid) =>
+      pid === process.pid ? startIdentity : null,
+    );
+    __setAsyncProcessStartIdentityReaderForTest(async (pid) =>
+      pid === process.pid ? startIdentity : null,
+    );
+    // No plist under the fixture home; launchd holds the CLI label loaded and
+    // has no agent label.
+    const macos = createMacosController(async (_command, args) => {
+      const target = args[0] === "print" ? (args[1] ?? "") : "";
+      if (target === "" || target.endsWith(".agent")) {
+        return {
+          stdout: "",
+          stderr: "Could not find service in domain for port",
+          exitCode: 113,
+        };
+      }
+      const labelId = target.slice(target.lastIndexOf("/") + 1);
+      return {
+        stdout: [
+          `${target} = {`,
+          `\tpath = /Users/fixture/Library/LaunchAgents/${labelId}.plist`,
+          "\ttype = LaunchAgent",
+          "\tstate = running",
+          `\tpid = ${process.pid}`,
+          "}",
+          "",
+        ].join("\n"),
+        stderr: "",
+        exitCode: 0,
+      };
+    });
+    fixture.serviceController.status.mockImplementation(macos.status);
+    fixture.serviceController.relaunchRegistration.mockImplementation(
+      macos.relaunchRegistration,
+    );
+
+    await buildHostActivationHandoffCommand(
+      INSTALLED_VERSION,
+      encodeInstallGeneration(installed),
+      true,
+    )(commandContext());
+
+    // Past the refusal: it is asked before the busy probe, which parks here.
+    expect(fixture.activityBusy).toHaveBeenCalled();
   });
 
   it.each(["missing", "unverified"] as const)(

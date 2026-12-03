@@ -62,12 +62,15 @@ import {
   HostRpcError,
   HostTransportFailureError,
   markMayHaveReachedHost,
+  markNeverSent,
   markUpdateRestartRefusedBeforeEntry,
   markTargetAnswer,
   negotiatedVersionMeetsRequirement,
+  remoteTerminalRpcErrorCode,
   selectUnaryPeerVersion,
   transportFailureBeforeSend,
   RetryableTransportError,
+  SESSION_CLOSE_REQUEST_ID,
   type RequestOfMethod,
   type UnaryRequestVersionSelection,
   type ResponseOfMethod,
@@ -2151,23 +2154,29 @@ export class RemoteSession<
     requestId: string,
     method: string,
   ): HostTransportFailureError {
+    const fatalDetails = this.isClosed() ? this.terminalFatalDetails : null;
     const notReady = {
-      code: "RPC_ERROR" as const,
+      code: remoteTerminalRpcErrorCode(fatalDetails?.code),
       message: this.isClosed()
         ? "Remote session is closed"
         : "Remote session is not ready",
       requestId,
       method,
-      fatalDetails: this.isClosed() ? this.terminalFatalDetails : null,
+      fatalDetails,
     };
-    return this.isClosed()
-      ? new HostTransportFailureError(notReady)
-      : new RetryableTransportError({
-          ...notReady,
-          // "Not ready" is decided before anything is enqueued, so this
-          // retryability is the no-dispatch guarantee, not a key.
-          replaySafetyFromKey: false,
-        });
+    if (!this.isClosed()) {
+      return new RetryableTransportError({
+        ...notReady,
+        // "Not ready" is decided before anything is enqueued, so this
+        // retryability is the no-dispatch guarantee, not a key.
+        replaySafetyFromKey: false,
+      });
+    }
+    const closed = new HostTransportFailureError(notReady);
+    // Closed by its caller it carries no verdict, so only the mark tells it
+    // from a post-send drop.
+    markNeverSent(closed);
+    return closed;
   }
 
   /**
@@ -2603,7 +2612,7 @@ export class RemoteSession<
         new HostRpcError({
           code: "RPC_ERROR",
           message: "Remote session closed",
-          requestId: "session-close",
+          requestId: SESSION_CLOSE_REQUEST_ID,
           method: "",
           fatalDetails: null,
         }),

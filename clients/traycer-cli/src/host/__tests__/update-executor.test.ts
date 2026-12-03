@@ -799,6 +799,7 @@ function claimOptions(
     // test in this file keeps asserting exactly the behaviour it always did.
     recoveredActivation: "park",
     afterRecovery: "report",
+    recoveryConclusions: "any",
     readRecoveryEvidence: () =>
       Promise.reject(new Error("recovery evidence not configured")),
     nowIso: () => "2026-01-01T00:00:00.000Z",
@@ -2355,6 +2356,7 @@ describe("runAttemptExecutorSegment - lock-scoped claim selection, reselect-vs-r
         // selector call.
         recoveredActivation: "execute",
         afterRecovery: "reselect",
+        recoveryConclusions: "any",
         request: async () => {
           selectorCalls += 1;
           if (selectorCalls === 1) {
@@ -2750,6 +2752,7 @@ describe("runAttemptExecutorSegment - lock-scoped claim selection, reselect-vs-r
       claimOptions(hostHomeDir, {
         request: selector,
         afterRecovery: "reselect",
+        recoveryConclusions: "any",
         readRecoveryEvidence: () =>
           Promise.resolve(
             observation({
@@ -2821,6 +2824,7 @@ describe("runAttemptExecutorSegment - lock-scoped claim selection, reselect-vs-r
         claimOptions(hostHomeDir, {
           request: selector,
           afterRecovery: "reselect",
+          recoveryConclusions: "any",
           readRecoveryEvidence: () =>
             Promise.resolve(
               observation({
@@ -2876,6 +2880,7 @@ describe("runAttemptExecutorSegment - lock-scoped claim selection, reselect-vs-r
         claimOptions(hostHomeDir, {
           request: selector,
           afterRecovery: "reselect",
+          recoveryConclusions: "any",
           readRecoveryEvidence: () =>
             Promise.resolve(
               observation({
@@ -2941,6 +2946,7 @@ describe("runAttemptExecutorSegment - lock-scoped claim selection, reselect-vs-r
       claimOptions(hostHomeDir, {
         request: selector,
         afterRecovery: "reselect",
+        recoveryConclusions: "any",
         readRecoveryEvidence: () =>
           Promise.resolve(
             observation({
@@ -3965,7 +3971,8 @@ describe("execute()'s complete() closure - fault points around the terminal writ
 // Three invariants, deliberately three separate loud failures:
 //
 //   1. Only the dedicated host-layer owners may import the executor directly:
-//      `host/update-run.ts` and `host/update-verify.ts`, an exact set.
+//      `host/update-run.ts`, `host/update-verify.ts` and
+//      `host/update-delivered-close.ts`, an exact set.
 //      Against every other module this is exactly as strong as the empty set
 //      was.
 //   2. Only the listed command shells may reach the executor, and each
@@ -3991,13 +3998,19 @@ describe("execute()'s complete() closure - fault points around the terminal writ
 const CLI_SRC_ROOT = join(__dirname, "..", "..");
 const FENCE_SOURCE_EXTENSIONS = new Set([".ts", ".js", ".cjs", ".mjs"]);
 const EXECUTOR_MODULE = join(CLI_SRC_ROOT, "host", "update-executor.ts");
+// `host/update-delivered-close.ts` is the third owner: the close a download
+// makes before it admits, which can write only `terminalize-complete`
+// (`recoveryConclusions: "delivered-only"`). `commands/host-download.ts`
+// reaches the executor through it and nothing else.
 const AUTHORIZED_EXECUTOR_OWNERS = [
+  "host/update-delivered-close.ts",
   "host/update-run.ts",
   "host/update-verify.ts",
 ];
 const AUTHORIZED_EXECUTOR_COMMANDS = [
   "commands/host-activation-handoff.ts",
   "commands/host-apply.ts",
+  "commands/host-download.ts",
   "commands/host-install.ts",
   "commands/host-update-verify.ts",
   "commands/host-update.ts",

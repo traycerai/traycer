@@ -823,7 +823,7 @@ function useA2ASendReceiver(
     // anchor: park a jump for the receiver's tile, which picks it up whether
     // it is already mounted or is being opened by the call above. The receipt
     // is the receiver's own transcript message id, so this lands on the exact
-    // row the message was delivered as. A send without one (TUI receiver, or
+    // row the message was delivered as. A send without one (a terminal receiver, or
     // a block persisted before the host carried receipts) just opens the tile,
     // and a bot's session opens the bot's channel, which lands no jump.
     if (

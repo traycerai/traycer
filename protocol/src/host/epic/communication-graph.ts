@@ -3,8 +3,7 @@
  * for the per-epic communication event log that backs the Communication Graph
  * tile (agent nodes, A2A edges, playback timeline).
  *
- * Shape follows the established `chat.subscribe` / `agent.inbox.subscribe`
- * stream pattern: the client opens with `{ epicId, sinceCursor }`, the host
+ * Shape follows the established `chat.subscribe` stream pattern: the client opens with `{ epicId, sinceCursor }`, the host
  * emits exactly one `snapshot` frame, then `event` frames for as long as the
  * subscription is open.
  *
@@ -226,9 +225,8 @@ export const epicCommunicationGraphEventSchema = lazySchema(() =>
      * `a2a_notice` ONLY: why the broker gave up on the thread (`turn-ended`,
      * `errored`, `awaiting-input`, ...). Null on every other kind.
      *
-     * Deliberately an open `string`, NOT the closed `reason` enum on
-     * `agentInboxNoticeSchema`: that enum belongs to the live broker and has
-     * grown before, and this log is HISTORICAL - a row captured today must still
+     * Deliberately an open `string`, NOT the broker's closed notice-reason
+     * enum: that enum has grown before, and this log is HISTORICAL - a row captured today must still
      * parse years later, and a reason added after this minor froze must not make
      * old rows unreadable or force a new minor. Consumers should switch on the
      * values they know and fall back to showing the raw string.

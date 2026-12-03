@@ -4,7 +4,7 @@ import type { HostSwitcherComposerMode } from "@/components/settings/host-scope/
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
 import { useRefreshHostDirectoryOnOpen } from "@/hooks/host/use-refresh-host-directory-on-open";
-import { useSurfaceHostPin } from "@/hooks/host/use-surface-host-pin";
+import { useSurfaceHostPinWithDefault } from "@/hooks/host/use-surface-host-pin";
 import { useHostBinding } from "@/lib/host";
 
 /**
@@ -18,6 +18,7 @@ import { useHostBinding } from "@/lib/host";
  */
 export interface WorktreePickerHostSectionProps {
   readonly surfaceKey: string;
+  readonly defaultHostId?: string | null;
   /**
    * The terminal picker's composer mode, where a New sandbox row stages a
    * create the terminal open runs; `null` for the git diff panel and the
@@ -30,7 +31,10 @@ export function WorktreePickerHostSection(
   props: WorktreePickerHostSectionProps,
 ): ReactNode {
   const options = useHostOptions();
-  const pin = useSurfaceHostPin(props.surfaceKey);
+  const pin = useSurfaceHostPinWithDefault(
+    props.surfaceKey,
+    props.defaultHostId ?? null,
+  );
   const binding = useHostBinding();
   const directory = binding === null ? null : binding.directory;
   useRefreshHostDirectoryOnOpen(true, directory);

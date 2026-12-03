@@ -22,10 +22,6 @@ import { isProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import { readFeatureSettingsSync } from "@traycer/protocol/config/store";
 import { config } from "./config";
-import {
-  assertCommandAllowedOnSurface,
-  resolveAgentCliSurface,
-} from "./agent-surface";
 import { resolveCliVersion } from "./cli-version";
 import {
   admitCliInvocation,
@@ -36,6 +32,7 @@ import {
   selectsDataControlCommand,
 } from "./data-migration/commands/data-control-entry";
 import { buildCliFinalizeUpgradeCommand } from "./commands/cli-finalize-upgrade";
+import { cliIdentityCommand } from "./commands/cli-identity";
 import {
   buildCliMarkSourceCommand,
   buildPublishDesktopSlotCommand,
@@ -50,7 +47,6 @@ import { buildAgentForkCommand } from "./commands/agent-fork";
 import { buildAgentStopCommand } from "./commands/agent-stop";
 import { buildAgentListProfilesCommand } from "./commands/agent-list-profiles";
 import { buildAgentProfileRateLimitsCommand } from "./commands/agent-profile-rate-limits";
-import { buildAgentActivityFromHookCommand } from "./commands/agent-activity-from-hook";
 import { buildAgentListHarnessesCommand } from "./commands/agent-list-harnesses";
 import { buildAgentListHarnessModelsCommand } from "./commands/agent-list-harness-models";
 import { buildAgentListCommand } from "./commands/agent-list";
@@ -65,11 +61,7 @@ import { buildBotCheckinsCommand } from "./commands/bot-checkins";
 import { buildBotListCommand } from "./commands/bot-list";
 import { buildBotThreadsCommand } from "./commands/bot-threads";
 import { buildBotPostCommand, buildBotReplyCommand } from "./commands/bot-post";
-import { buildAgentTitleFromHookCommand } from "./commands/agent-title-from-hook";
-import { buildAgentTurnEndedFromHookCommand } from "./commands/agent-turn-ended-from-hook";
-import { buildAgentSessionObservedFromHookCommand } from "./commands/agent-session-observed-from-hook";
 import { buildAgentTranscriptCommand } from "./commands/agent-transcript";
-import { buildAgentInboxCommand } from "./commands/agent-inbox";
 import { buildTerminalListCommand } from "./commands/terminal-list";
 import { buildTerminalOutputCommand } from "./commands/terminal-output";
 import { buildProfileListCommand } from "./commands/profile-list";
@@ -91,7 +83,10 @@ import {
   buildCommentsListCommand,
   buildCommentsSetStatusCommand,
 } from "./commands/comments";
-import { runMonitor } from "./commands/monitor";
+import {
+  runRetiredTerminalAgentCommand,
+  selectsRetiredTerminalAgentCommand,
+} from "./commands/retired-terminal-agent-commands";
 import { buildConfigEnvDeleteCommand } from "./commands/config-env-delete";
 import { buildConfigEnvGetCommand } from "./commands/config-env-get";
 import { buildConfigEnvListCommand } from "./commands/config-env-list";
@@ -446,34 +441,14 @@ function withRunner(
     const positionals = extractActionPositionals(actionArgs);
     const optsBag = command.optsWithGlobals() as Record<string, unknown>;
     const commandPath = commanderCommandPath(command);
-    // THE capability check for every runner-backed command (CLI-019).
-    //
-    // It runs here, once, rather than in each mutating handler: hiding a
-    // command on the readonly surface is presentation only - Commander still
-    // runs the action when the subcommand is typed explicitly - and a
-    // per-handler guard is a check every new command has to remember. Keyed by
-    // command path off `READONLY_REFUSED_COMMANDS`, so no Commander route to a
-    // gated action skips it.
-    //
-    // A rail, not an authorization boundary: the surface is a variable in the
-    // caller's own environment, so this constrains a cooperative caller, not
-    // one that clears it. See `AgentCliSurface` in `agent-surface.ts`.
-    //
-    // The surface is read at invocation (not at registration) so it reflects
-    // the environment this process was actually launched with, and the check
-    // is wrapped INSIDE the CommandFn so a refusal renders through the runner's
+    // Wrapped INSIDE the CommandFn so a refusal renders through the runner's
     // normal error path: NDJSON envelope under `--json`, stderr otherwise, and
     // a non-zero exit either way. Building `fn` lazily keeps the refusal ahead
-    // of any argument parsing the builder does, so a readonly session is told
-    // it may not do this rather than which flag it also got wrong.
+    // of any argument parsing the builder does.
     const guarded: CommandFn = async (ctx) => {
-      assertCommandAllowedOnSurface(
-        commandPath,
-        resolveAgentCliSurface(readonlyEnv()),
-      );
       // The user's Agent worktrees setting, for `worktree create` typed inside
-      // an agent session. Here for the reason the check above is: hiding the
-      // command does not stop an agent that types it.
+      // an agent session. Here, not in the handler: hiding the command does
+      // not stop an agent that types it.
       assertAgentWorktreeCreateAllowed(
         commandPath,
         readonlyEnv(),
@@ -542,16 +517,6 @@ export function isTraycerCliEntrypoint(argv1: string | undefined): boolean {
 // and would close a cycle). Re-exported here because this is where every
 // existing caller and test looks for them.
 export { LOCAL_CLI_VERSION, resolveCliVersion } from "./cli-version";
-
-// The surface type, its resolver, and the readonly capability table live in
-// the leaf `agent-surface.ts` so a command can import the policy without
-// importing this module (which builds the whole program and would close a
-// cycle). Re-exported here because this is where existing callers look.
-export {
-  READONLY_REFUSED_COMMANDS,
-  resolveAgentCliSurface,
-  type AgentCliSurface,
-} from "./agent-surface";
 
 // Construct the full commander program. Exported as a builder so tests
 // can assert command registration (subject of the
@@ -987,7 +952,6 @@ function registerCommands(program: Command, agentRolesEnabled: boolean): void {
   registerTaskCommands(program);
   registerAgentCommands(program, agentRolesEnabled);
   registerBotCommands(program);
-  registerMonitorCommand(program);
 }
 
 function registerAuthCommands(program: Command): void {
@@ -2814,6 +2778,15 @@ function registerCliCommands(program: Command): void {
 
   withRunner(
     cli
+      .command("identity", { hidden: true })
+      .description(
+        "Internal: print the client identity this CLI declares to a host (kind, compatibility epoch, version). Read by the host to decide whether to refresh the CLI.",
+      ),
+    () => cliIdentityCommand,
+  );
+
+  withRunner(
+    cli
       .command("re-anchor")
       .description(
         "Point Traycer's upgrade tracking at a CLI binary you installed or moved by hand, so future 'cli upgrade' runs update the right file. " +
@@ -3090,9 +3063,7 @@ function registerTerminalCommands(program: Command): void {
 }
 
 // The terminal counterpart of the GUI's provider settings: both drive the same
-// `providers.*` host methods, so a change made in one shows in the other. The
-// mutating commands are refused on the readonly agent surface
-// (`READONLY_REFUSED_COMMANDS`); `list` is a read and is not.
+// `providers.*` host methods, so a change made in one shows in the other.
 function registerProfileCommands(program: Command): void {
   const profile = program
     .command("profile")
@@ -3266,18 +3237,8 @@ function registerCommentsCommands(program: Command): void {
 }
 
 function registerWorktreeCommands(program: Command): void {
-  // `worktree delete` mutates on-disk state, so it is a capability boundary in
-  // the readonly agent surface: hidden from help (like `agent create`) AND
-  // refused at runtime, because Commander's `hidden` flag still runs the action
-  // when the subcommand is typed explicitly. The refusal is the shared one -
-  // `worktree delete` is a `READONLY_REFUSED_COMMANDS` entry that `withRunner`
-  // enforces - so only the hiding is decided here. `worktree list` is a read
-  // and stays available in both surfaces.
-  const deleteHidden = {
-    hidden: resolveAgentCliSurface(readonlyEnv()) === "readonly",
-  };
   // Hidden for an agent session whose user turned agent-created worktrees off
-  // (Settings > Worktrees). Presentation only, like `deleteHidden`: the refusal
+  // (Settings > Worktrees). Presentation only: the refusal
   // is `assertAgentWorktreeCreateAllowed` in `withRunner`.
   const worktreeCreateOffered = agentWorktreeCreateOffered(
     readonlyEnv(),
@@ -3317,7 +3278,7 @@ function registerWorktreeCommands(program: Command): void {
 
   withRunner(
     worktree
-      .command("delete", deleteHidden)
+      .command("delete")
       .description(
         "Remove a Traycer-managed worktree by path (runs its teardown script, streams output)",
       )
@@ -3364,8 +3325,7 @@ function registerWorktreeCommands(program: Command): void {
 
 // For a person at a shell or a scheduled job: an agent starts a Task with
 // its `traycer_create_task` tool, and the command refuses inside an agent
-// session. Hidden on the readonly surface, where `READONLY_REFUSED_COMMANDS`
-// refuses it too.
+// session.
 function registerTaskCommands(program: Command): void {
   const task = program
     .command("task")
@@ -3373,10 +3333,10 @@ function registerTaskCommands(program: Command): void {
 
   withRunner(
     task
-      .command("create", {
-        hidden: resolveAgentCliSurface(readonlyEnv()) === "readonly",
-      })
-      .description("Start a Task and send its first message.")
+      .command("create")
+      .description(
+        "Start a Task and send its first message. The first agent starts working at once and uses your provider plan.",
+      )
       .requiredOption("--message <text>", "The first agent's first message")
       .requiredOption(
         "--harness <id>",
@@ -3455,15 +3415,6 @@ function registerAgentCommands(
   program: Command,
   agentRolesEnabled: boolean,
 ): void {
-  // Presentation only, and a WIDER set than the capability boundary: the
-  // readonly surface hides the whole agent-to-agent surface, reads included, so
-  // a session that cannot act is not offered the vocabulary to try. What a
-  // readonly session may not RUN is decided by `READONLY_REFUSED_COMMANDS` and
-  // enforced in `withRunner`, so the hidden reads below stay runnable and the
-  // hidden mutations are refused whether or not they were ever listed.
-  const readonlyHidden = {
-    hidden: resolveAgentCliSurface(readonlyEnv()) === "readonly",
-  };
   // `--cwd` help points at `traycer worktree create` only for a caller that
   // command will run for; see `registerWorktreeCommands`, which hides it on
   // the same predicate.
@@ -3515,12 +3466,11 @@ function registerAgentCommands(
 
   withRunner(
     agent
-      .command("create", readonlyHidden)
+      .command("create")
       .description(
         "Create a child agent. When some params are omitted, they are inherited from the sender or default values used.",
       )
       .option("--host <name-or-id>", "Run on an existing computer or sandbox.")
-      .option("--surface <surface>", "Child surface: 'gui' or 'tui'")
       .option("--name <name>", "Display name for the child agent")
       .option("--harness <id>", harnessHelp)
       .option("--model <id>", "Model id for the child agent")
@@ -3530,7 +3480,7 @@ function registerAgentCommands(
       )
       .option(
         "--fast",
-        "Request fast mode for supported models. Only available for gui surface. May consume additional credits - set it only when the user asks for it or the agent selection guide recommends it.",
+        "Request fast mode for supported models. May consume additional credits - set it only when the user asks for it or the agent selection guide recommends it.",
       )
       .option(
         "--service-tier <id>",
@@ -3555,7 +3505,7 @@ function registerAgentCommands(
       )
       .option(
         "--permission-mode <mode>",
-        `GUI permission mode. ${A2A_PERMISSION_MODE_INSTRUCTION} Omit this flag to use \`full_access\`.`,
+        `Permission mode. ${A2A_PERMISSION_MODE_INSTRUCTION} Omit this flag to use \`full_access\`.`,
       ),
     (opts) =>
       buildAgentCreateCommand({
@@ -3565,7 +3515,6 @@ function registerAgentCommands(
           typeof opts.permissionMode === "string" ? opts.permissionMode : null,
         senderAgentId: null,
         name: typeof opts.name === "string" ? opts.name : null,
-        surface: typeof opts.surface === "string" ? opts.surface : null,
         harness: typeof opts.harness === "string" ? opts.harness : null,
         model: typeof opts.model === "string" ? opts.model : null,
         reasoningEffort:
@@ -3592,9 +3541,9 @@ function registerAgentCommands(
 
   withRunner(
     agent
-      .command("fork", readonlyHidden)
+      .command("fork")
       .description(
-        "Clone an existing local agent (GUI chat or Claude Code terminal session) into a new agent seeded from its latest available checkpoint.",
+        "Clone an existing local agent into a new agent seeded from its latest available checkpoint.",
       )
       .requiredOption(
         "--agent-id <id>",
@@ -3603,7 +3552,7 @@ function registerAgentCommands(
       .option("--name <name>", "Display name for the forked agent")
       .option(
         "--permission-mode <mode>",
-        `GUI permission mode for the forked agent. ${A2A_PERMISSION_MODE_INSTRUCTION} Omit this flag to use \`full_access\`.`,
+        `Permission mode for the forked agent. ${A2A_PERMISSION_MODE_INSTRUCTION} Omit this flag to use \`full_access\`.`,
       )
       .option("--profile <ambient|id>", forkProfileHelp)
       .option(
@@ -3662,7 +3611,7 @@ function registerAgentCommands(
 
   withRunner(
     agent
-      .command("selection-guide", readonlyHidden)
+      .command("selection-guide")
       .description(
         "Get instructions for choosing Traycer agents’ harnesses, models, and reasoning effort. Does not configure provider-native subagents.",
       ),
@@ -3674,15 +3623,13 @@ function registerAgentCommands(
   );
 
   withRunner(
-    agent
-      .command("list-harnesses", readonlyHidden)
-      .description("List enabled harnesses."),
+    agent.command("list-harnesses").description("List enabled harnesses."),
     () => buildAgentListHarnessesCommand(),
   );
 
   withRunner(
     agent
-      .command("list-harness-models", readonlyHidden)
+      .command("list-harness-models")
       .description("List available models (and params) for one harness.")
       .argument("<harness>", harnessHelp)
       .option(
@@ -3705,7 +3652,7 @@ function registerAgentCommands(
 
   withRunner(
     agent
-      .command("list-profiles", readonlyHidden)
+      .command("list-profiles")
       .description(
         "List the provider profiles available for one harness, with their cached rate-limit status.",
       )
@@ -3720,7 +3667,7 @@ function registerAgentCommands(
 
   withRunner(
     agent
-      .command("profile-rate-limits", readonlyHidden)
+      .command("profile-rate-limits")
       .description(
         "Read fresh, detailed rate limits for one provider profile of a harness.",
       )
@@ -3737,11 +3684,11 @@ function registerAgentCommands(
 
   withRunner(
     agent
-      .command("configure", readonlyHidden)
+      .command("configure")
       .description(
-        "Switch the harness, model, and provider profile an existing GUI agent uses for future turns.",
+        "Switch the harness, model, and provider profile an existing agent uses for future turns.",
       )
-      .requiredOption("--agent-id <id>", "GUI agent to configure")
+      .requiredOption("--agent-id <id>", "Agent to configure")
       .requiredOption("--harness <id>", harnessHelp)
       .requiredOption("--model <id>", "Model id for future turns")
       .requiredOption("--profile <ambient|id>", profileRequiredHelp)
@@ -3783,7 +3730,7 @@ function registerAgentCommands(
 
   withRunner(
     agent
-      .command("stop", readonlyHidden)
+      .command("stop")
       .description(
         "Stop another agent's in-progress turn. Not terminal - a later message wakes the agent again; this halts work, it does not delete anything.",
       )
@@ -3805,13 +3752,13 @@ function registerAgentCommands(
 
   withRunner(
     agent
-      .command("archive", readonlyHidden)
+      .command("archive")
       .description(
-        "Archive or unarchive a GUI chat or terminal agent. Archived agents stay addressable - any later message to them auto-unarchives the record. Archiving a still-working agent is refused; stop it first with 'traycer agent stop', or wait for it to settle. That busy check never blocks unarchiving.",
+        "Archive or unarchive an agent. Archived agents stay addressable - any later message to them auto-unarchives the record. Archiving a still-working agent is refused; stop it first with 'traycer agent stop', or wait for it to settle. That busy check never blocks unarchiving.",
       )
       .requiredOption(
         "--agent-id <id>",
-        "Full id of the chat or terminal agent to archive/unarchive. No prefix resolution - the id must be exact.",
+        "Full id of the agent to archive/unarchive. No prefix resolution - the id must be exact.",
       )
       .option(
         "--unarchive",
@@ -3827,13 +3774,13 @@ function registerAgentCommands(
 
   withRunner(
     agent
-      .command("rename", readonlyHidden)
+      .command("rename")
       .description(
-        "Set the display name of a GUI chat or terminal agent on this host. The name is marked as user-set, so automatic titles never replace it.",
+        "Set the display name of an agent on this host. The name is marked as user-set, so automatic titles never replace it.",
       )
       .argument(
         "<id>",
-        "Full id of the chat or terminal agent to rename. No prefix resolution - the id must be exact.",
+        "Full id of the agent to rename. No prefix resolution - the id must be exact.",
       )
       .argument(
         "<name>",
@@ -3850,7 +3797,7 @@ function registerAgentCommands(
 
   withRunner(
     agent
-      .command("send", readonlyHidden)
+      .command("send")
       .description("Send a prompt to another agent")
       .requiredOption("--to <agentId>", "Receiver agent id")
       .requiredOption("--message <text>", "Prompt to deliver")
@@ -3900,7 +3847,7 @@ function registerAgentCommands(
 
     withRunner(
       role
-        .command("claim", readonlyHidden)
+        .command("claim")
         .description(
           "Claim a named role for yourself in this Task, so other agents can see who owns what",
         )
@@ -3939,7 +3886,7 @@ function registerAgentCommands(
 
     withRunner(
       role
-        .command("relinquish", readonlyHidden)
+        .command("relinquish")
         .description("Give up a role you are currently holding in this Task")
         .requiredOption(
           "--claim-id <id>",
@@ -3957,147 +3904,6 @@ function registerAgentCommands(
         }),
     );
   }
-
-  withRunner(
-    agent
-      .command("inbox", readonlyHidden)
-      .description(
-        "Print your recently-delivered inbox messages in full (recovery for a truncated monitor notification).",
-      )
-      .option(
-        "--agent-id <id>",
-        "Agent whose inbox to read (defaults to $TRAYCER_AGENT_ID)",
-      )
-      .option(
-        "--after <createdAt:eventId>",
-        "Resume after the cursor from the prior inbox page",
-      ),
-    (opts) =>
-      buildAgentInboxCommand({
-        epicId: null,
-        agentId: typeof opts.agentId === "string" ? opts.agentId : null,
-        after: typeof opts.after === "string" ? opts.after : null,
-      }),
-  );
-
-  withRunner(
-    agent
-      .command("title-from-hook", { hidden: true })
-      .description(
-        "Submit a TUI agent's first user prompt (read as hook JSON on stdin) to the host title flow.",
-      )
-      .requiredOption(
-        "--provider <provider>",
-        "Provider hook firing this call: 'claude', 'codex', or 'opencode'",
-      )
-      .option(
-        "--agent-id <id>",
-        "TUI agent id whose title to generate (defaults to $TRAYCER_AGENT_ID)",
-      )
-      .option(
-        "--harness-session-id <id>",
-        "Provider session id for hooks that run outside per-agent env",
-      ),
-    (opts) =>
-      buildAgentTitleFromHookCommand({
-        provider: typeof opts.provider === "string" ? opts.provider : "",
-        epicId: null,
-        agentId: typeof opts.agentId === "string" ? opts.agentId : null,
-        harnessSessionId:
-          typeof opts.harnessSessionId === "string"
-            ? opts.harnessSessionId
-            : null,
-      }),
-  );
-
-  withRunner(
-    agent
-      .command("activity-from-hook", { hidden: true })
-      .description(
-        "Submit a TUI agent turn lifecycle event from a provider hook.",
-      )
-      // Codex's `notify` (the only turn-end edge it exposes) invokes this as the
-      // `stop` program and appends its `agent-turn-complete` JSON as a trailing
-      // argv. The stop reads its `turn-id` from it; anything past it is
-      // tolerated rather than an error.
-      .argument(
-        "[notify-payload]",
-        "Codex notify payload (JSON) appended to the stop program",
-      )
-      .allowExcessArguments(true)
-      .requiredOption(
-        "--provider <provider>",
-        "Provider hook firing this call: 'claude', 'codex', or 'opencode'",
-      )
-      .requiredOption(
-        "--event <event>",
-        "Lifecycle event: 'start', 'stop', 'idle' or 'started'",
-      )
-      .option(
-        "--agent-id <id>",
-        "TUI agent id whose activity changed (defaults to $TRAYCER_AGENT_ID)",
-      )
-      .option(
-        "--harness-session-id <id>",
-        "Provider session id for hooks that run outside per-agent env",
-      ),
-    (opts, args) =>
-      buildAgentActivityFromHookCommand({
-        provider: typeof opts.provider === "string" ? opts.provider : "",
-        event: typeof opts.event === "string" ? opts.event : "",
-        epicId: null,
-        agentId: typeof opts.agentId === "string" ? opts.agentId : null,
-        harnessSessionId:
-          typeof opts.harnessSessionId === "string"
-            ? opts.harnessSessionId
-            : null,
-        notifyPayload: args[0] ?? null,
-      }),
-  );
-
-  withRunner(
-    agent
-      .command("turn-ended-from-hook", { hidden: true })
-      .description(
-        "Signal the host that a TUI agent's turn ended (provider Stop hook) so inter-agent inactivity notices fire accurately.",
-      )
-      .requiredOption(
-        "--provider <provider>",
-        "Provider hook firing this call: 'claude', 'codex', or 'opencode'",
-      )
-      .option(
-        "--agent-id <id>",
-        "TUI agent id whose turn ended (defaults to $TRAYCER_AGENT_ID)",
-      ),
-    (opts) =>
-      buildAgentTurnEndedFromHookCommand({
-        provider: typeof opts.provider === "string" ? opts.provider : "",
-        epicId: null,
-        agentId: typeof opts.agentId === "string" ? opts.agentId : null,
-      }),
-  );
-
-  withRunner(
-    agent
-      .command("session-observed-from-hook", { hidden: true })
-      .description(
-        "Report the live provider session id (read as hook JSON on stdin) so the host resyncs the stored harness session id (Claude SessionStart hook).",
-      )
-      .requiredOption(
-        "--provider <provider>",
-        "Provider hook firing this call: 'claude', 'codex', or 'opencode'",
-      )
-      .option(
-        "--agent-id <id>",
-        "TUI agent id whose session id to resync (defaults to $TRAYCER_AGENT_ID)",
-      ),
-    (opts) =>
-      buildAgentSessionObservedFromHookCommand({
-        provider: typeof opts.provider === "string" ? opts.provider : "",
-        epicId: null,
-        agentId: typeof opts.agentId === "string" ? opts.agentId : null,
-      }),
-  );
 }
 
 function registerBotCommands(program: Command): void {
@@ -4117,14 +3923,11 @@ function registerBotCommands(program: Command): void {
     () => buildBotListCommand(),
   );
 
-  // Posting and replying are hidden and refused on the readonly surface (see
-  // `READONLY_REFUSED_COMMANDS`); the reads stay offered.
-  const hideSends = resolveAgentCliSurface(readonlyEnv()) === "readonly";
   const waitOption =
     "Wait up to this long for the bot to answer, e.g. 30s, 5m or 2h. Works only on the host the bot runs on.";
   withRunner(
     bot
-      .command("post", { hidden: hideSends })
+      .command("post")
       .description(
         "Post to a bot and print the request it opens. The bot answers in a new thread, in turns that count toward your usage like any other agent's.",
       )
@@ -4174,7 +3977,7 @@ function registerBotCommands(program: Command): void {
 
   withRunner(
     bot
-      .command("reply", { hidden: hideSends })
+      .command("reply")
       .description(
         "Write in one of a bot's threads and print the request it opens. The bot answers there, in turns that count toward your usage like any other agent's.",
       )
@@ -4207,71 +4010,6 @@ function registerBotCommands(program: Command): void {
   );
 }
 
-// `monitor` is the long-running inbox subscriber the Claude Code plugin
-// spawns. Like `host start` it owns its own lifecycle and does NOT go
-// through the shared NDJSON runner - `addRunnerFlags` is applied only so
-// the shared globals still parse if present.
-//
-// Because it bypasses the runner, it also bypasses the readonly capability
-// check `withRunner` applies - and it is absent from
-// `READONLY_REFUSED_COMMANDS` as an EXPLICIT EXCEPTION, for the reason
-// recorded in `MONITOR_SURFACE_NOTE` (CLI-021). Not because it is out of
-// reach: this is a registered command an agent can type, with its own
-// `--agent-id`, so leaving it open does leave a mutation reachable. It is
-// granted because refusing it would break inbox delivery for any session the
-// host spawns a monitor for, and would buy little against a caller who can
-// clear the surface variable anyway. It stays hidden on the readonly surface,
-// as before.
-//
-// It is not read-only, and the description now says so: printing a message
-// durably acknowledges it, and the process maintains this machine's stored
-// credentials for as long as it runs.
-function registerMonitorCommand(program: Command): void {
-  addRunnerFlags(
-    program
-      .command("monitor", {
-        hidden: resolveAgentCliSurface(readonlyEnv()) === "readonly",
-      })
-      .description(
-        "Stream this agent's inter-agent inbox messages to stdout. Long-running: each message it prints is acknowledged as delivered on the host, and it refreshes this machine's stored Traycer credentials (and provisions a host credential if one is missing) while it runs.",
-      )
-      .option(
-        "--agent-id <id>",
-        "Agent to monitor (defaults to $TRAYCER_AGENT_ID)",
-      ),
-  ).action(async (opts: Record<string, unknown>) => {
-    const logger = createCliLogger(config.environment);
-    logger.info("Monitor command invoked", {
-      environment: config.environment,
-      hasAgentIdArg: typeof opts.agentId === "string",
-      hasAgentIdEnv: typeof process.env.TRAYCER_AGENT_ID === "string",
-      hasEpicIdEnv: typeof process.env.TRAYCER_EPIC_ID === "string",
-    });
-    try {
-      await runMonitor({
-        agentId: typeof opts.agentId === "string" ? opts.agentId : null,
-        epicId: null,
-      });
-    } catch (err) {
-      logger.error(
-        "Monitor command failed",
-        { exitCode: 1 },
-        errorFromUnknown(err),
-      );
-      writeStderr(
-        `[traycer monitor] fatal: ${
-          err instanceof Error ? err.message : String(err)
-        }\n`,
-      );
-      await finishAndExit(1);
-      return;
-    }
-    // `runMonitor` returns only once stdout's reader has closed the pipe (an
-    // orphaned monitor): that is a normal end, not a failure.
-    await finishAndExit(0);
-  });
-}
-
 // Script entry. Skipped when this module is imported (e.g. by the
 // command-registration smoke test) so `buildProgram()` consumers don't
 // trigger `parseAsync` against `process.argv`. The check matches
@@ -4291,7 +4029,20 @@ const dataControl =
 if (dataControl) {
   void runDataControlEntry(process.argv);
 }
-if (isTraycerCliEntrypoint(entryArgv) && !dataControl) {
+// The hidden commands a 1.5.x host's terminal-agent plugins still run take
+// their own silent entry too; see `retired-terminal-agent-commands.ts`.
+const retiredCommand =
+  isTraycerCliEntrypoint(entryArgv) && !dataControl
+    ? selectsRetiredTerminalAgentCommand(process.argv)
+    : null;
+if (retiredCommand !== null) {
+  void runRetiredTerminalAgentCommand(retiredCommand);
+}
+if (
+  isTraycerCliEntrypoint(entryArgv) &&
+  !dataControl &&
+  retiredCommand === null
+) {
   const entryLogger = createCliLogger(config.environment);
   // Before any command runs, so every writer is covered - including the ones
   // that bypass std-write (bare `process.stdout.write`, `console.error`). A

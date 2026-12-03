@@ -42,7 +42,6 @@ describe("mentionAttachmentFromDragSource", () => {
       store: {
         getState: () => ({
           epic: { title: "Drag attachments" },
-          tuiAgents: { byId: {} },
         }),
       },
     });
@@ -82,7 +81,6 @@ describe("mentionAttachmentFromDragSource", () => {
       store: {
         getState: () => ({
           epic: { title: "Drag attachments" },
-          tuiAgents: { byId: {} },
         }),
       },
     });
@@ -148,7 +146,6 @@ describe("mentionAttachmentFromDragSource", () => {
       store: {
         getState: () => ({
           epic: { title: "Drag attachments" },
-          tuiAgents: { byId: {} },
         }),
       },
     });
@@ -223,7 +220,7 @@ describe("mentionAttachmentFromDragSource", () => {
     });
   });
 
-  it("turns artifact and terminal-interface agent sources into entity mentions", () => {
+  it("turns artifact and chat agent sources into entity mentions", () => {
     const artifactSource: EpicCanvasDragSourceData = {
       kind: CHAT_ARTIFACT_DND_TYPE,
       ...SCOPE,
@@ -239,10 +236,9 @@ describe("mentionAttachmentFromDragSource", () => {
       ...SCOPE,
       agent: {
         id: "agent-1",
-        type: "terminal-agent",
+        type: "chat",
         name: "Implementation agent",
         hostId: "host-1",
-        harnessId: "claude",
       },
     };
 
@@ -258,10 +254,11 @@ describe("mentionAttachmentFromDragSource", () => {
     expect(
       mentionAttachmentFromDragSource(agentSource, TARGET_HOST_ID),
     ).toMatchObject({
-      contextType: "terminal-agent",
-      path: "terminal-agent:epic-1/agent-1",
+      contextType: "chat",
+      path: "chat:epic-1/agent-1",
       epicId: "epic-1",
-      terminalAgentId: "agent-1",
+      chatId: "agent-1",
+      terminalAgentId: null,
       label: "Implementation agent",
     });
   });
@@ -353,7 +350,7 @@ describe("mentionAttachmentFromDragSource", () => {
     ).toBeNull();
   });
 
-  it("rejects host-local paths from a different host and Cursor TUI agents", () => {
+  it("rejects host-local paths from a different host", () => {
     const fileSource: EpicCanvasDragSourceData = {
       kind: WORKSPACE_FILE_DND_TYPE,
       ...SCOPE,
@@ -367,23 +364,9 @@ describe("mentionAttachmentFromDragSource", () => {
         filePath: "src/app.ts",
       },
     };
-    const cursorAgentSource: EpicCanvasDragSourceData = {
-      kind: ACTIVE_AGENT_DND_TYPE,
-      ...SCOPE,
-      agent: {
-        id: "cursor-agent",
-        type: "terminal-agent",
-        name: "Cursor",
-        hostId: TARGET_HOST_ID,
-        harnessId: "cursor",
-      },
-    };
 
     expect(
       mentionAttachmentFromDragSource(fileSource, TARGET_HOST_ID),
-    ).toBeNull();
-    expect(
-      mentionAttachmentFromDragSource(cursorAgentSource, TARGET_HOST_ID),
     ).toBeNull();
   });
 });

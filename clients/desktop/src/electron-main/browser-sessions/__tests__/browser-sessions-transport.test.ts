@@ -113,7 +113,7 @@ function remoteEntry(
       viewerReachability: "ok",
       clientCloud: "ok",
       updateState: "current",
-      appVersion: "1.5.0",
+      appVersion: "2.0.0",
       lastSeenAt: null,
     },
     ...(kind === "sandbox"

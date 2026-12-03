@@ -95,7 +95,6 @@ export function SampleWorkspaceBody() {
       reasoningFallback: "model-default",
       values: SAMPLE_TOOLBAR_VALUES,
       onSettingsChange: null,
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       hostId: null,

@@ -73,8 +73,7 @@ const ALWAYS_STOPS: HostStopReachable = () => true;
 /**
  * The commands whose bodies reach a host stop, keyed by Commander command path.
  *
- * Checked once in `withRunner`, the same shape as `READONLY_REFUSED_COMMANDS`,
- * rather than at each stop site: the relocation has to happen BEFORE the
+ * Checked once in `withRunner` rather than at each stop site: the relocation has to happen BEFORE the
  * command body so the relocated child - not the parent that is about to die -
  * owns the CLI lock, the update contender claim, the dispatch ACK and the
  * progress marker.
@@ -91,8 +90,8 @@ const ALWAYS_STOPS: HostStopReachable = () => true;
  * script as a protocol `refused` frame with nothing touched.
  *
  * `host start` is deliberately absent: it IS the unit's main process and never
- * stops anything. So are the `agent *-from-hook` commands, which run inside an
- * agent process and are supposed to die with the host.
+ * stops anything. So are the hidden `monitor` and `agent *-from-hook`
+ * commands, which do nothing.
  *
  * The three conditional entries, each traced to the branch that decides it.
  * They are Linux answers, which is all this map is ever asked for - the caller

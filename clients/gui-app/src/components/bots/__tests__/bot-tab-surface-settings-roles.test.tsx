@@ -340,7 +340,6 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", async () => {
             serviceTier: "",
           },
           onSettingsChange: null,
-          tuiOnly: false,
           chatLineCarriesAutoMode: null,
           ultracodeCarried: false,
           hostId: "host-1",

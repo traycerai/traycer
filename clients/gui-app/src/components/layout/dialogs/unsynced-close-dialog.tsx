@@ -16,7 +16,7 @@ import {
 interface UnsyncedCloseDialogProps {
   readonly open: boolean;
   readonly epicId: string | null;
-  readonly mode?: "reload-window";
+  readonly mode?: "reload-window" | "close-window";
   readonly onWait: () => void;
   readonly onDiscard: () => void;
 }
@@ -25,6 +25,7 @@ export function UnsyncedCloseDialog(props: UnsyncedCloseDialogProps) {
   const keepOpenRef = useRef<HTMLButtonElement | null>(null);
   const { onDiscard, onWait, open, epicId } = props;
   const reload = props.mode === "reload-window";
+  const closeWindow = props.mode === "close-window";
 
   useEffect(() => {
     if (epicId === null) return;
@@ -49,6 +50,7 @@ export function UnsyncedCloseDialog(props: UnsyncedCloseDialogProps) {
       }}
     >
       <DialogContent
+        {...(closeWindow ? { "aria-describedby": undefined } : {})}
         data-testid={
           reload ? "window-reload-unsynced-dialog" : "epic-tab-unsynced-dialog"
         }
@@ -78,22 +80,28 @@ export function UnsyncedCloseDialog(props: UnsyncedCloseDialogProps) {
       >
         <DialogHeader>
           <DialogTitle>
-            {reload
+            {reload || closeWindow
               ? "You have unsynced changes."
               : "You have unsynced changes for this Epic."}
           </DialogTitle>
-          <DialogDescription>
-            {reload
-              ? "They'll be discarded if you reload this window now."
-              : "They'll be discarded if you close the tab now. Keep it open and they'll sync as soon as the connection returns."}
-          </DialogDescription>
+          {!closeWindow ? (
+            <DialogDescription>
+              {reload
+                ? "They'll be discarded if you reload this window now."
+                : "They'll be discarded if you close the tab now. Keep it open and they'll sync as soon as the connection returns."}
+            </DialogDescription>
+          ) : null}
         </DialogHeader>
         <DialogFooter>
           <Button
             type="button"
             variant="destructive"
             onClick={onDiscard}
-            data-testid="epic-tab-unsynced-discard"
+            data-testid={
+              closeWindow
+                ? "quit-intercept-discard"
+                : "epic-tab-unsynced-discard"
+            }
           >
             {reload ? "Reload anyway" : "Close anyway"}
           </Button>

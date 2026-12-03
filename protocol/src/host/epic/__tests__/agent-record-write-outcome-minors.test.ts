@@ -9,8 +9,6 @@ import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-flo
 import {
   deleteChatResponseSchema,
   deleteChatResponseSchemaV11,
-  deleteTuiAgentResponseSchema,
-  deleteTuiAgentResponseSchemaV10,
   setChatArchivedResponseSchema,
   setChatArchivedResponseSchemaV10,
 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -21,12 +19,11 @@ import {
 } from "@traycer/protocol/host/agent/archive";
 import {
   epicDeleteChatUpgradeV11ToV12,
-  epicDeleteTuiAgentUpgradeV10ToV11,
   epicSetChatArchivedUpgradeV10ToV11,
 } from "@traycer/protocol/host/epic/contracts";
 
 /**
- * `outcome` on the three agent-record writes (#1628): `applied` when the
+ * `outcome` on the agent-record writes (#1628): `applied` when the
  * receiving host enacted the change on its own record, `requested` when it is
  * not the owner and wrote the change to the cloud row instead. Each method gets
  * a NEW minor; the shipped minor below it is frozen so a released line never
@@ -54,17 +51,6 @@ describe("agent-record write outcome minors", () => {
     );
     expect(line.versions[1].contract.responseSchema).toBe(
       setChatArchivedResponseSchema,
-    );
-  });
-
-  it("registers epic.deleteTuiAgent@1.1 above the frozen 1.0 line", () => {
-    const line = hostRpcRegistry["epic.deleteTuiAgent"][1];
-    expect(line.latestMinor).toBe(1);
-    expect(line.versions[0].contract.responseSchema).toBe(
-      deleteTuiAgentResponseSchemaV10,
-    );
-    expect(line.versions[1].contract.responseSchema).toBe(
-      deleteTuiAgentResponseSchema,
     );
   });
 
@@ -98,12 +84,6 @@ describe("agent-record write outcome minors", () => {
         outcome: "requested",
       }),
     ).toEqual({ updated: true });
-    expect(
-      deleteTuiAgentResponseSchemaV10.parse({
-        deleted: true,
-        outcome: "requested",
-      }),
-    ).toEqual({ deleted: true });
   });
 
   it("the live lines require `outcome` and accept only applied | requested", () => {
@@ -115,9 +95,6 @@ describe("agent-record write outcome minors", () => {
     ).toBe(false);
     expect(
       setChatArchivedResponseSchema.safeParse({ updated: true }).success,
-    ).toBe(false);
-    expect(
-      deleteTuiAgentResponseSchema.safeParse({ deleted: true }).success,
     ).toBe(false);
     expect(
       setChatArchivedResponseSchema.safeParse({
@@ -137,9 +114,6 @@ describe("agent-record write outcome minors", () => {
         setChatArchivedResponseSchema.parse({ updated: false, outcome })
           .outcome,
       ).toBe(outcome);
-      expect(
-        deleteTuiAgentResponseSchema.parse({ deleted: true, outcome }).outcome,
-      ).toBe(outcome);
     }
   });
 
@@ -155,13 +129,6 @@ describe("agent-record write outcome minors", () => {
     expect(
       setChatArchivedResponseSchema.parse({
         updated: true,
-        outcome: "requested",
-        ownerHostId: "host-b",
-      }).ownerHostId,
-    ).toBe("host-b");
-    expect(
-      deleteTuiAgentResponseSchema.parse({
-        deleted: true,
         outcome: "requested",
         ownerHostId: "host-b",
       }).ownerHostId,
@@ -208,13 +175,6 @@ describe("agent-record write outcome minors", () => {
       }),
     ).toEqual({ updated: true });
     expect(
-      deleteTuiAgentResponseSchemaV10.parse({
-        deleted: true,
-        outcome: "requested",
-        ownerHostId: "host-b",
-      }),
-    ).toEqual({ deleted: true });
-    expect(
       agentArchiveResponseSchemaV10.parse({
         agentId: "agent-1",
         archived: true,
@@ -252,14 +212,6 @@ describe("agent-record write outcome minors", () => {
     expect(
       epicSetChatArchivedUpgradeV10ToV11.upgradeResponse({ updated: true }),
     ).toEqual({ updated: true, outcome: "applied" });
-
-    const tuiRequest = { epicId: "epic-1", tuiAgentId: "tui-1" };
-    expect(epicDeleteTuiAgentUpgradeV10ToV11.upgradeRequest(tuiRequest)).toBe(
-      tuiRequest,
-    );
-    expect(
-      epicDeleteTuiAgentUpgradeV10ToV11.upgradeResponse({ deleted: false }),
-    ).toEqual({ deleted: false, outcome: "applied" });
   });
 
   // Added during build (#1628 F7): the A2A archive tool dials this method on

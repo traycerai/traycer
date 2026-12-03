@@ -52,6 +52,7 @@ import {
 } from "./update-mutation";
 import {
   readUpdateAttemptRecord,
+  readUpdateAttemptRecordProvingAbsence,
   commitAttemptMutationWithCapability,
   deriveAttemptLiveness,
   isTerminalRetentionExpired,
@@ -5498,7 +5499,12 @@ export class HostController {
     target: BoundIdleTarget,
   ): Promise<BoundIdlePark> {
     if (await isHostRemovedByUser()) return { kind: "gone" };
-    const read = await readUpdateAttemptRecord(this.layout.rootDir);
+    // `gone` ends the bound retry for good, so absence has to be proven: a
+    // record that lands between the failed open and the look after it is
+    // `wait`, read again on the next tick.
+    const read = await readUpdateAttemptRecordProvingAbsence(
+      this.layout.rootDir,
+    );
     if (read.kind === "absent") return { kind: "gone" };
     if (read.kind !== "valid") return { kind: "wait" };
     const { value } = read;

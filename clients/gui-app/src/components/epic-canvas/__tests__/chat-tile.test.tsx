@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { stubImmediateImage } from "@/__tests__/immediate-avatar-image";
@@ -88,6 +88,8 @@ const workspaceRpcTestState = vi.hoisted(() => ({
     readonly hostId: string;
     readonly chatId: string;
   }>,
+  writtenRunSettings: [] as ChatRunSettings[],
+  prestartSettings: [] as ChatRunSettings[],
 }));
 const forkCreateTestState = vi.hoisted(() => ({
   mutate: vi.fn<(input: ForkCreateRequest, options: object) => void>(),
@@ -176,9 +178,14 @@ vi.mock(
 const MOCK_HOST_CLIENT = {
   request: (
     method: string,
-    params: { readonly chatId?: string } | undefined,
+    params:
+      | { readonly chatId?: string; readonly settings?: ChatRunSettings }
+      | undefined,
   ) => {
     workspaceRpcTestState.methods.push(method);
+    if (method === "chat.prestartRuntime" && params?.settings !== undefined) {
+      workspaceRpcTestState.prestartSettings.push(params.settings);
+    }
     if (
       method === "epic.updateChatRunSettings" &&
       params?.chatId !== undefined
@@ -187,6 +194,9 @@ const MOCK_HOST_CLIENT = {
         hostId: HOST_ID,
         chatId: params.chatId,
       });
+      if (params.settings !== undefined) {
+        workspaceRpcTestState.writtenRunSettings.push(params.settings);
+      }
       return Promise.resolve({ updated: true });
     }
     return new Promise(() => {});
@@ -591,6 +601,56 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importActual) => ({
   }),
 }));
 
+// The composer's client-scoped `providers.list`. `null` leaves the real query,
+// which `MOCK_HOST_CLIENT` never answers.
+const composerProvidersTestState = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  const state = {
+    providers: null as ReadonlyArray<ProviderCliState> | null,
+    subscribe: (listener: () => void): (() => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    /** A new list answer for tiles already mounted. */
+    publish: (providers: ReadonlyArray<ProviderCliState>): void => {
+      state.providers = providers;
+      listeners.forEach((listener) => listener());
+    },
+  };
+  return state;
+});
+vi.mock(
+  "@/hooks/providers/use-providers-list-query",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/providers/use-providers-list-query")
+      >();
+    const { useSyncExternalStore } = await import("react");
+    return {
+      ...actual,
+      useProvidersListForClient: (
+        client: Parameters<typeof actual.useProvidersListForClient>[0],
+        activity: Parameters<typeof actual.useProvidersListForClient>[1],
+      ) => {
+        const query = actual.useProvidersListForClient(client, activity);
+        const providers = useSyncExternalStore(
+          composerProvidersTestState.subscribe,
+          () => composerProvidersTestState.providers,
+        );
+        if (providers === null) return query;
+        return {
+          ...query,
+          data: { providers },
+          status: "success" as const,
+          isStale: false,
+          fetchStatus: "idle" as const,
+        };
+      },
+    };
+  },
+);
+
 // `useGuiHarnessCatalogForClient` supplies the lower next-step surfaces. The
 // composer toolbar's host/model query stays pending unless a test explicitly
 // supplies a settled target catalog below.
@@ -668,6 +728,11 @@ import {
 import * as chatPrewarmHandoff from "@/components/epic-canvas/chat-prewarm-handoff";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import {
+  legacyProfile,
+  providerState,
+} from "@/components/providers/__tests__/profile-pin-fixtures";
+import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import {
   chatTranscriptJumpKey,
@@ -687,6 +752,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { TestEpicSessionWrapper } from "./test-epic-session";
 import { createEpicSessionTestHarness } from "./test-epic-session-harness";
+import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { ChatAccumulatedFileChange } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
@@ -714,10 +780,7 @@ import type {
 } from "@traycer/protocol/host/worktree-schemas";
 import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/senders";
-import type {
-  ChatRecordSummaryV12,
-  ChatRecordSummaryV15,
-} from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import {
   readStagedWorktreeIntent,
   useWorktreeIntentStagingStore,
@@ -731,6 +794,7 @@ import type { GuiHarnessCatalogEntry } from "@/hooks/harnesses/use-gui-harness-c
 import { guiAgentModelOptionSchema } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import {
   recordNegotiatedHostManifest,
+  recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { agentGuiListHarnessesV91 } from "@traycer/protocol/host/agent/gui/contracts";
@@ -754,6 +818,24 @@ const CHAT_ARTIFACT = {
   name: "Chat 1",
   hostId: HOST_ID,
 };
+let pendingTabShellMounts = 0;
+
+function PendingMoveTabShell() {
+  const [mountId] = useState(() => {
+    pendingTabShellMounts += 1;
+    return pendingTabShellMounts;
+  });
+  return (
+    <div data-testid="pending-move-tab-shell" data-mount-id={mountId}>
+      <ChatTile
+        node={CHAT_ARTIFACT}
+        viewTabId="tab-test"
+        tileId="pane-test"
+        isActive
+      />
+    </div>
+  );
+}
 const CHAT_ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id };
 const RESTING_COPY_SANDBOX = {
   kind: "resting" as const,
@@ -1128,9 +1210,7 @@ function userSenderMessage(
   };
 }
 
-function chatStarterRecord(
-  starterUserId: string | null,
-): ChatRecordSummaryV12 & Pick<ChatRecordSummaryV15, "starterUserId"> {
+function chatStarterRecord(starterUserId: string | null): ChatRecordSummaryV17 {
   return {
     chatId: CHAT_ARTIFACT.id,
     ownerUserId: "owner-1",
@@ -1147,6 +1227,8 @@ function chatStarterRecord(
     visibility: "private",
     origin: "own",
     docResident: false,
+    evicted: false,
+    pendingMove: false,
     head: null,
     ...(starterUserId === null ? {} : { starterUserId }),
   };
@@ -1779,6 +1861,140 @@ function approvalState(
   };
 }
 
+function signInProfile(
+  profileId: string,
+  kind: "ambient" | "managed",
+  authStatus: "authenticated" | "unauthenticated",
+) {
+  return legacyProfile({
+    profileId,
+    label: kind === "ambient" ? "Terminal account" : profileId,
+    kind,
+    enabled: true,
+    authStatus,
+  });
+}
+
+function signedOutTerminalProvider(
+  providerId: "claude-code" | "codex",
+  accountIds: readonly string[],
+): ProviderCliState {
+  return providerState({
+    providerId,
+    authStatus: "unauthenticated",
+    profiles: [
+      signInProfile("ambient", "ambient", "unauthenticated"),
+      ...accountIds.map((profileId) =>
+        signInProfile(profileId, "managed", "authenticated"),
+      ),
+    ],
+  });
+}
+
+function installSignedOutCodexAccounts(): void {
+  installResolvedToolbarCatalog();
+  composerProvidersTestState.providers = [
+    signedOutTerminalProvider("codex", ["profile-work", "profile-home"]),
+  ];
+}
+
+function signedInTerminalCodex(): ProviderCliState {
+  return providerState({
+    providerId: "codex",
+    authStatus: "authenticated",
+    profiles: [
+      signInProfile("ambient", "ambient", "authenticated"),
+      signInProfile("profile-work", "managed", "authenticated"),
+      signInProfile("profile-home", "managed", "authenticated"),
+    ],
+  });
+}
+
+/** Picks a Codex account through the composer's model picker. */
+async function pickCodexAccount(name: string): Promise<void> {
+  fireEvent.click(screen.getByRole("button", { name: /^queued-model/ }));
+  fireEvent.keyDown(await screen.findByRole("button", { name: / profile: / }), {
+    key: "Enter",
+  });
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: new RegExp(`^${name}`) }),
+  );
+  expect(
+    await screen.findByRole("button", {
+      name: new RegExp(` profile: ${name}`),
+    }),
+  ).not.toBeNull();
+}
+
+interface HydratedChat {
+  readonly settings: ChatRunSettings | null;
+  readonly messages: ReadonlyArray<Message>;
+  readonly queueItems: ReadonlyArray<ChatQueuedItem>;
+}
+
+const BLANK_CHAT: HydratedChat = {
+  settings: null,
+  messages: [],
+  queueItems: [],
+};
+
+/** Mounts the tile on a new session whose first snapshot is `chat`. */
+async function openHydratedChat(chat: HydratedChat) {
+  chatHarness.teardown();
+  chatHarness.installDeferred();
+  const rendered = renderChatTile();
+  await advanceLegendListTime(0);
+  act(() => {
+    chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+    emitChatSnapshotWithMessages({
+      callbacks: chatHarness.callbacks(),
+      access: "owner",
+      queueItems: chat.queueItems,
+      settings: chat.settings,
+      messages: chat.messages,
+      activeTurn: null,
+    });
+  });
+  await settleLegendList();
+  return rendered;
+}
+
+/** Replaces every local draft with the suite's typed one, and nothing else. */
+function seedTypedDraft(): void {
+  useComposerDraftStore.setState({
+    drafts: {
+      [chatDraftKey(CHAT_ADDRESS)]: {
+        content: PENDING_DRAFT_CONTENT,
+        selection: null,
+        browserAnnotations: [],
+        resetEpoch: 0,
+        revision: 0,
+        draftId: null,
+        hostRevision: 0,
+        lastTouchedAt: 0,
+        generation: 0,
+        syncedGeneration: 0,
+        ownerHostId: null,
+        origin: null,
+        publication: null,
+        supersedes: null,
+        chatTitle: null,
+        epicTitle: null,
+      },
+    },
+  });
+}
+
+/** Presses Send and returns the settings on the outgoing frame. */
+async function sendDraft(): Promise<ChatRunSettings> {
+  const send = await screen.findByRole("button", { name: "Send" });
+  await waitFor(() => expect(send).toHaveProperty("disabled", false));
+  fireEvent.click(send);
+  const frame = chatHarness.sent.find((sent) => sent.kind === "send");
+  if (frame === undefined) throw new Error("expected send frame");
+  return frame.settings;
+}
+
 function renderChatTile() {
   return renderChatTileWithNode(CHAT_ARTIFACT);
 }
@@ -2086,28 +2302,7 @@ describe("<ChatTile />", () => {
       },
       contextMetadata: { userId: "owner-1", username: "Owner" },
     });
-    useComposerDraftStore.setState({
-      drafts: {
-        [chatDraftKey(CHAT_ADDRESS)]: {
-          content: PENDING_DRAFT_CONTENT,
-          selection: null,
-          browserAnnotations: [],
-          resetEpoch: 0,
-          revision: 0,
-          draftId: null,
-          hostRevision: 0,
-          lastTouchedAt: 0,
-          generation: 0,
-          syncedGeneration: 0,
-          ownerHostId: null,
-          origin: null,
-          publication: null,
-          supersedes: null,
-          chatTitle: null,
-          epicTitle: null,
-        },
-      },
-    });
+    seedTypedDraft();
     useComposerRunSettingsStore.getState().resetForTests();
     useComposerHarnessMemoryStore.getState().resetForTests();
     loadingSurfaceTestState.unresolvedWorkspaceRenderCount = 0;
@@ -2119,6 +2314,8 @@ describe("<ChatTile />", () => {
     workspaceSelectorTestState.hasActiveTurn = null;
     workspaceRpcTestState.methods.length = 0;
     workspaceRpcTestState.settingsWrites.length = 0;
+    workspaceRpcTestState.writtenRunSettings.length = 0;
+    workspaceRpcTestState.prestartSettings.length = 0;
     forkCreateTestState.mutate.mockReset();
     forkCreateTestState.reset.mockReset();
     // The composer gates Send on a resolved (non-empty) model slug. Without a
@@ -2140,6 +2337,7 @@ describe("<ChatTile />", () => {
     teamDirectoryPeople.clear();
     harnessCatalogTestState.harnesses = [];
     harnessCatalogTestState.toolbarModelsReady = false;
+    composerProvidersTestState.providers = null;
     resetNegotiatedManifests();
   });
 
@@ -2203,6 +2401,144 @@ describe("<ChatTile />", () => {
         .getByTestId("chat-tile-pre-content-chat-1")
         .getAttribute("data-has-handle"),
     ).toBe("false");
+  });
+
+  it("holds a pending tile without a session or fork surfaces, then becomes live in the same tab", async () => {
+    pendingTabShellMounts = 0;
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const epicSession = newEmptyEpicSessionForUser(EPIC_ID, HOST_ID, "owner-1");
+    epicSession.store
+      .getState()
+      .applyChatRecords(
+        [{ ...chatStarterRecord(null), pendingMove: true }],
+        null,
+      );
+    expect(
+      epicSession.store.getState().chats.byId[CHAT_ARTIFACT.id]?.pendingMove,
+    ).toBe(true);
+    render(chatTileProviders(queryClient, <PendingMoveTabShell />));
+    await advanceLegendListTime(0);
+
+    const shell = screen.getByTestId("pending-move-tab-shell");
+    const mountId = shell.getAttribute("data-mount-id");
+    expect(screen.getByTestId("chat-tile-pending-move-chat-1")).toBeTruthy();
+    expect(chatHarness.streamCreations()).toBe(0);
+    expect(
+      screen.queryByRole("button", { name: /fork|clone|continue/i }),
+    ).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    act(() => {
+      epicSession.store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: {
+          ...chatStarterRecord(null),
+          revision: 2,
+          pendingMove: false,
+        },
+      });
+    });
+    await advanceLegendListTime(0);
+    await waitForChatTileLoaded();
+
+    expect(screen.queryByTestId("chat-tile-pending-move-chat-1")).toBeNull();
+    expect(screen.getByText("Host chat content")).toBeTruthy();
+    expect(screen.getByTestId("pending-move-tab-shell")).toBe(shell);
+    expect(
+      screen
+        .getByTestId("pending-move-tab-shell")
+        .getAttribute("data-mount-id"),
+    ).toBe(mountId);
+    expect(pendingTabShellMounts).toBe(1);
+    expect(chatHarness.streamCreations()).toBe(1);
+  });
+
+  it("seeds settings-less composers from the initial permission mode before remembered settings", async () => {
+    useComposerRunSettingsStore.setState({
+      globalLastRunSettingsByHostId: { [HOST_ID]: QUEUED_SETTINGS },
+    });
+    const epicSession = newEmptyEpicSessionForUser(EPIC_ID, HOST_ID, "owner-1");
+    epicSession.store.getState().applyChatRecords(
+      [
+        {
+          ...chatStarterRecord(null),
+          initialPermissionMode: "full_access",
+        },
+      ],
+      null,
+    );
+    chatHarness.teardown();
+    chatHarness.installWithSettings("owner", [], null);
+
+    renderChatTile();
+    await waitForChatTileLoaded();
+
+    const handle = __getChatSessionRegistryForTests().peek(
+      EPIC_ID,
+      CHAT_ARTIFACT.id,
+      HOST_ID,
+    );
+    if (handle === null) throw new Error("expected chat session handle");
+    expect(handle.store.getState().currentComposerSettings).toEqual({
+      ...QUEUED_SETTINGS,
+      permissionMode: "full_access",
+    });
+  });
+
+  it("keeps the remembered composer settings when the row has no initial mode", async () => {
+    useComposerRunSettingsStore.setState({
+      globalLastRunSettingsByHostId: { [HOST_ID]: QUEUED_SETTINGS },
+    });
+    const epicSession = newEmptyEpicSessionForUser(EPIC_ID, HOST_ID, "owner-1");
+    epicSession.store
+      .getState()
+      .applyChatRecords([chatStarterRecord(null)], null);
+    chatHarness.teardown();
+    chatHarness.installWithSettings("owner", [], null);
+
+    renderChatTile();
+    await waitForChatTileLoaded();
+
+    const handle = __getChatSessionRegistryForTests().peek(
+      EPIC_ID,
+      CHAT_ARTIFACT.id,
+      HOST_ID,
+    );
+    if (handle === null) throw new Error("expected chat session handle");
+    expect(handle.store.getState().currentComposerSettings).toEqual(
+      QUEUED_SETTINGS,
+    );
+  });
+
+  it("uses persisted chat settings ahead of an initial permission mode", async () => {
+    const epicSession = newEmptyEpicSessionForUser(EPIC_ID, HOST_ID, "owner-1");
+    epicSession.store.getState().applyChatRecords(
+      [
+        {
+          ...chatStarterRecord(null),
+          initialPermissionMode: "full_access",
+        },
+      ],
+      null,
+    );
+    chatHarness.teardown();
+    chatHarness.installWithSettings("owner", [], SESSION_SETTINGS);
+
+    renderChatTile();
+    await waitForChatTileLoaded();
+
+    const handle = __getChatSessionRegistryForTests().peek(
+      EPIC_ID,
+      CHAT_ARTIFACT.id,
+      HOST_ID,
+    );
+    if (handle === null) throw new Error("expected chat session handle");
+    expect(handle.store.getState().currentComposerSettings).toEqual(
+      SESSION_SETTINGS,
+    );
   });
 
   it("opens chat.subscribe for a record-less chat that is still cloud-known (ticket 49)", async () => {
@@ -2627,6 +2963,274 @@ describe("<ChatTile />", () => {
     ).toBe("true");
   });
 
+  const queuedBeforeFirstTurn: ChatQueuedItem = {
+    kind: "prompt",
+    queueItemId: "queue-first",
+    messageId: "message-queue-first",
+    message: { kind: "user", content: QUEUED_CONTENT, browserAnnotations: [] },
+    sender: { type: "user", userId: "owner-1" },
+    settings: QUEUED_SETTINGS,
+    accountContext: { type: "PERSONAL" },
+    sentFromHostId: null,
+    delivery: "next_turn",
+    status: "pending",
+    targetTurnId: null,
+    steerRequest: null,
+    fallbackReason: null,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  it.each([
+    {
+      chat: "a blank chat",
+      settings: null,
+      messages: [],
+      queueItems: [],
+      sentProfileId: "profile-work",
+    },
+    {
+      chat: "a chat with a transcript",
+      settings: null,
+      messages: [hostUserMessage()],
+      queueItems: [],
+      sentProfileId: null,
+    },
+    {
+      chat: "a blank chat with its own settings",
+      settings: QUEUED_SETTINGS,
+      messages: [],
+      queueItems: [],
+      sentProfileId: null,
+    },
+    {
+      chat: "a chat with a queued prompt",
+      settings: null,
+      messages: [],
+      queueItems: [queuedBeforeFirstTurn],
+      sentProfileId: null,
+    },
+  ])(
+    "sends from $chat on a signed-out Terminal login with account $sentProfileId",
+    async ({ settings, messages, queueItems, sentProfileId }) => {
+      installSignedOutCodexAccounts();
+
+      await openHydratedChat({ settings, messages, queueItems });
+
+      const sent = await sendDraft();
+      expect(sent.harnessId).toBe("codex");
+      expect(sent.profileId).toBe(sentProfileId);
+    },
+  );
+
+  it.each(["epic", "global"] as const)(
+    "a blank chat takes the picked account over the one in the %s last-run settings, keeping its model and effort",
+    async (tier) => {
+      installSignedOutCodexAccounts();
+      const lastRun: ChatRunSettings = {
+        ...QUEUED_SETTINGS,
+        reasoningEffort: "high",
+        profileId: "profile-work",
+      };
+      const runSettings = useComposerRunSettingsStore.getState();
+      if (tier === "epic") {
+        runSettings.setEpicRunSettings(EPIC_ID, HOST_ID, lastRun, 1);
+      } else {
+        runSettings.setGlobalRunSettings(HOST_ID, lastRun, 1);
+      }
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordExplicitProfilePick("codex", "profile-home");
+
+      await openHydratedChat(BLANK_CHAT);
+
+      expect(await sendDraft()).toMatchObject({
+        harnessId: "codex",
+        model: "queued-model",
+        reasoningEffort: "high",
+        profileId: "profile-home",
+      });
+    },
+  );
+
+  it("an unedited blank chat returns to Terminal when it signs in, saving nothing", async () => {
+    installSignedOutCodexAccounts();
+    // A model the catalog lists: a healed one is only shown, never saved.
+    useComposerRunSettingsStore
+      .getState()
+      .setEpicRunSettings(EPIC_ID, HOST_ID, QUEUED_SETTINGS, 1);
+    await openHydratedChat(BLANK_CHAT);
+    await waitFor(() =>
+      expect(getFocusedComposerControls()?.catalogSelection.profileId).toBe(
+        "profile-work",
+      ),
+    );
+
+    act(() => composerProvidersTestState.publish([signedInTerminalCodex()]));
+
+    await waitFor(() =>
+      expect(
+        getFocusedComposerControls()?.catalogSelection.profileId,
+      ).toBeNull(),
+    );
+    await waitFor(() => expect(__chainCountForTests()).toBe(0));
+    expect(workspaceRpcTestState.writtenRunSettings).toEqual([]);
+    expect((await sendDraft()).profileId).toBeNull();
+  });
+
+  it("the first edit of a blank chat saves the shown account, which outlasts cleared drafts and a Terminal sign-in", async () => {
+    installSignedOutCodexAccounts();
+    recordNegotiatedHostMethods(HOST_ID, [
+      "chat.prestartRuntime",
+      "epic.updateChatRunSettings",
+    ]);
+    const lastRun: ChatRunSettings = {
+      ...QUEUED_SETTINGS,
+      reasoningEffort: "high",
+      profileId: "profile-work",
+    };
+    const runSettings = useComposerRunSettingsStore.getState();
+    runSettings.setGlobalRunSettings(HOST_ID, lastRun, 1);
+    runSettings.setEpicRunSettings(EPIC_ID, HOST_ID, lastRun, 1);
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordExplicitProfilePick("codex", "profile-home");
+    const first = await openHydratedChat(BLANK_CHAT);
+    await waitFor(() =>
+      expect(getFocusedComposerControls()?.catalogSelection.profileId).toBe(
+        "profile-home",
+      ),
+    );
+    await waitFor(() => expect(__chainCountForTests()).toBe(0));
+    expect(workspaceRpcTestState.writtenRunSettings).toEqual([]);
+    const composer = getFocusedComposerControls();
+    if (composer === null) {
+      throw new Error("expected focused composer controls");
+    }
+
+    // The suite's seeded draft holds text, so an edit pre-starts the runtime.
+    act(() => composer.controls.setReasoning("medium"));
+
+    const edited = { reasoningEffort: "medium", profileId: "profile-home" };
+    await waitFor(() => {
+      expect(workspaceRpcTestState.writtenRunSettings[0]).toMatchObject(edited);
+      expect(workspaceRpcTestState.prestartSettings.at(-1)).toMatchObject(
+        edited,
+      );
+    });
+    const recorded = useComposerRunSettingsStore.getState();
+    expect(recorded.getGlobalRunSettings(HOST_ID)?.profileId).toBe(
+      "profile-work",
+    );
+    expect(recorded.getEpicRunSettings(EPIC_ID, HOST_ID)?.profileId).toBe(
+      "profile-work",
+    );
+    await waitFor(() => expect(__chainCountForTests()).toBe(0));
+    const saved = workspaceRpcTestState.writtenRunSettings.at(-1);
+    if (saved === undefined) throw new Error("expected a settings write");
+    first.unmount();
+    seedTypedDraft();
+
+    await openHydratedChat({ ...BLANK_CHAT, settings: saved });
+    act(() => composerProvidersTestState.publish([signedInTerminalCodex()]));
+
+    expect(await sendDraft()).toMatchObject(edited);
+  });
+
+  it("typing into a blank chat before the account list answers pre-starts once, on the account it then shows", async () => {
+    installSignedOutCodexAccounts();
+    const accounts = composerProvidersTestState.providers ?? [];
+    // The real query, which this suite's host never answers.
+    composerProvidersTestState.providers = null;
+    recordNegotiatedHostMethods(HOST_ID, [
+      "chat.prestartRuntime",
+      "epic.updateChatRunSettings",
+    ]);
+    useComposerRunSettingsStore
+      .getState()
+      .setEpicRunSettings(
+        EPIC_ID,
+        HOST_ID,
+        { ...QUEUED_SETTINGS, profileId: "profile-work" },
+        1,
+      );
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordExplicitProfilePick("codex", "profile-home");
+    useComposerDraftStore.setState({ drafts: {} });
+    await openHydratedChat(BLANK_CHAT);
+    const editor = screen.getByTestId("composer-editor");
+
+    // The editor reports an edit as the person's only while it is focused.
+    fireEvent.focus(editor);
+    fireEvent.paste(editor, {
+      clipboardData: {
+        files: [],
+        items: [],
+        types: ["text/plain"],
+        getData: (type: string) => (type === "text/plain" ? "first words" : ""),
+      },
+    });
+    expect(editor.textContent).toBe("first words");
+    await advanceLegendListTime(50);
+    expect(workspaceRpcTestState.prestartSettings).toEqual([]);
+
+    act(() => composerProvidersTestState.publish(accounts));
+
+    await waitFor(() =>
+      expect(
+        workspaceRpcTestState.prestartSettings.map((sent) => sent.profileId),
+      ).toEqual(["profile-home"]),
+    );
+    expect(await sendDraft()).toMatchObject({
+      model: "queued-model",
+      profileId: "profile-home",
+    });
+    expect(workspaceRpcTestState.prestartSettings).toHaveLength(1);
+  });
+
+  it("a blank chat keeps an explicit Terminal login through an edit and cleared drafts", async () => {
+    installSignedOutCodexAccounts();
+    harnessCatalogTestState.harnesses = harnessCatalogTestState.harnesses.map(
+      (row) =>
+        row.id === "codex"
+          ? {
+              ...row,
+              models: [...row.models, modelCatalogRow("codex", "next-model")],
+            }
+          : row,
+    );
+    const first = await openHydratedChat(BLANK_CHAT);
+    await pickCodexAccount("Terminal account");
+    const composer = getFocusedComposerControls();
+    if (composer === null) {
+      throw new Error("expected focused composer controls");
+    }
+    act(() => {
+      composer.controls.selectModel("codex", "next-model");
+      composer.controls.setReasoning("high");
+    });
+    const edited = {
+      model: "next-model",
+      reasoningEffort: "high",
+      profileId: null,
+    };
+    await waitFor(() => {
+      expect(workspaceRpcTestState.writtenRunSettings.at(-1)).toMatchObject(
+        edited,
+      );
+    });
+    await waitFor(() => expect(__chainCountForTests()).toBe(0));
+    const saved = workspaceRpcTestState.writtenRunSettings.at(-1);
+    if (saved === undefined) throw new Error("expected a settings write");
+    first.unmount();
+    seedTypedDraft();
+
+    await openHydratedChat({ ...BLANK_CHAT, settings: saved });
+
+    expect(await sendDraft()).toMatchObject(edited);
+  });
+
   it("renders host chat content and sends through chat.subscribe", async () => {
     renderChatTile();
 
@@ -2893,9 +3497,24 @@ describe("<ChatTile />", () => {
     useStagedSandboxStore.getState().clearAll();
   });
 
-  it.each(["owner", "viewer"] as const)(
-    "keeps a suspended live tile's footer as its only availability line for the %s before copy substitution",
-    async (role) => {
+  it.each([
+    { role: "owner", ownsChat: true, rest: "suspended" },
+    { role: "viewer", ownsChat: true, rest: "suspended" },
+    { role: "viewer", ownsChat: true, rest: "stopped" },
+    { role: "viewer", ownsChat: false, rest: "suspended" },
+  ] as const)(
+    "keeps the resting tile sendable only for the owner ($role, owns chat: $ownsChat, $rest)",
+    async ({ role, ownsChat, rest }) => {
+      if (!ownsChat) {
+        useAuthStore.setState({
+          profile: {
+            userId: "guest",
+            userName: "Guest",
+            email: "guest@example.com",
+          },
+          contextMetadata: { userId: "guest", username: "Guest" },
+        });
+      }
       chatHarness.teardown();
       chatHarness.install(role, []);
       taskSandboxTestState.personalEnvironmentId = PERSONAL_SANDBOX_ENVIRONMENT;
@@ -2918,7 +3537,7 @@ describe("<ChatTile />", () => {
           hostId: HOST_ID,
           displayName: "resting-box",
           environmentId: PERSONAL_SANDBOX_ENVIRONMENT,
-          state: "suspended",
+          state: rest,
         }),
       ];
       act(() => {
@@ -2930,7 +3549,9 @@ describe("<ChatTile />", () => {
       await waitFor(() => {
         expect(
           screen.getAllByText(
-            /resting-box is suspended · your next message resumes it/,
+            rest === "suspended"
+              ? /resting-box is suspended · your next message resumes it/
+              : /resting-box is stopped · your next message starts it from a cold boot/,
           ),
         ).toHaveLength(1);
       });
@@ -2939,13 +3560,28 @@ describe("<ChatTile />", () => {
         "No sandbox is running this agent",
       );
       expect(document.body.textContent).not.toContain("is offline");
-      if (role === "owner") {
+      if (ownsChat) {
         expect(document.body.textContent).not.toContain("Read-only viewer");
         const send = screen.getByRole("button", { name: "Send" });
         if (!(send instanceof HTMLButtonElement)) {
           throw new Error("expected send button");
         }
         expect(send.disabled).toBe(false);
+        onTestFinished(() => {
+          usePendingSandboxSendStore.setState({ sends: {} });
+          useStagedSandboxStore.getState().clearAll();
+        });
+        fireEvent.click(send);
+        const pending = Object.values(
+          usePendingSandboxSendStore.getState().sends,
+        );
+        expect(pending).toHaveLength(1);
+        expect(pending[0]?.request).toMatchObject({
+          kind: "message",
+          chatId: CHAT_ARTIFACT.id,
+          hostId: HOST_ID,
+        });
+        expect(chatHarness.sent).toHaveLength(0);
       } else {
         expect(screen.getByText("Read-only viewer.")).not.toBeNull();
         expect(

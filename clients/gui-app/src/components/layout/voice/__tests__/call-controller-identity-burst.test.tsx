@@ -204,12 +204,18 @@ vi.mock("@/lib/host", async (importOriginal) => ({
         voiceSelection: null,
       }),
     isVoiceCallAuthorityLive: () => true,
+    // The call's sign-in stands: what these cases name is the voice store's
+    // own sign-in and the controller's switch handling, not the auth service's
+    // standing.
+    voiceCallStanding: () => "live" as const,
+    onVoiceCallStandingChange: () => ({ dispose: () => undefined }),
     mintVoiceSession: fake.mint,
     endVoiceSession: fake.endVoiceSession,
   }),
   useHostClient: () => null,
 }));
 vi.mock("@/hooks/bots/use-bot-mutations", () => ({
+  isCallSendSuspended: () => false,
   useBotConversationSendMutation: () => ({ mutateAsync: fake.sendMock }),
   // A call's send names its host; the host each went to is kept in order.
   useBotCallSendMutation: () => ({

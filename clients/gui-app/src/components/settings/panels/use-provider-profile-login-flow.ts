@@ -815,6 +815,11 @@ export function useProviderDestinationLoginFlow(
   // unmount is latched into `attemptAbandoned` too. Reset on every effect run
   // rather than only at declaration: StrictMode's dev double-invoke unmounts
   // and remounts, which would otherwise leave this latched on for good.
+  //
+  // The wait itself is dropped too, or a wait whose host is away would go on
+  // being asked again with nobody left to read its answer. Only once the
+  // unmount is real: StrictMode's setup runs again before a queued microtask,
+  // and that setup is not the end of the attempt.
   useEffect(() => {
     unmountedRef.current = false;
     return () => {
@@ -822,6 +827,10 @@ export function useProviderDestinationLoginFlow(
       clearRepollTimer();
       releaseLeaveOnUnmountRef.current();
       settleOwedReleasesRef.current();
+      const wait = awaitAbortRef.current;
+      queueMicrotask(() => {
+        if (unmountedRef.current) wait?.abort();
+      });
     };
   }, [clearRepollTimer]);
 
@@ -1539,8 +1548,9 @@ export function useProviderDestinationLoginFlow(
             }
             // The await rejected without a host verdict, so the attempt ends
             // on the "did not finish" copy; the reason is the only record of
-            // why. A closed word set: the coordinator's control-flow reason,
-            // or `rpc-error` for any other rejection.
+            // why. A host that went away is not among these: the hook asks
+            // again once it is back. A closed word set: the coordinator's
+            // control-flow reason, or `rpc-error` for any other rejection.
             appLogger.warn("[provider-login] await ended without a verdict", {
               provider: providerId,
               mode,

@@ -8,11 +8,10 @@
  *
  * ## Only chat rows are gated
  *
- * Every surface here is polymorphic - one row component renders chats,
- * terminal agents and artifacts - and `routeChatWrite` reads the CHAT union.
- * Handing it a terminal agent's id finds no row, which the predicate correctly
- * reads as unaddressable, so an ungated call would disable every terminal-agent
- * and artifact affordance on any host that serves a chat record plane. The kind
+ * Every surface here is polymorphic - one row component renders chats
+ * and artifacts - and `routeChatWrite` reads the CHAT union. Handing it an
+ * artifact's id finds no row, which the predicate correctly reads as
+ * unaddressable, so an ungated call would disable every artifact affordance on any host that serves a chat record plane. The kind
  * check is therefore part of the contract, not a caller's optimisation: the dnd
  * commit's `agentReparentRoute` guards the same way for the same reason.
  *
@@ -51,8 +50,7 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
  * union it already holds.
  *
  * A non-chat row is `"registry-rpc"`: it is not what this gate is about, and
- * its own routing (`isDocOnlyTerminalAgent` for terminal agents, the artifact
- * RPCs for artifacts) is unchanged.
+ * its own routing (the artifact RPCs) is unchanged.
  */
 export function resolveChatWriteRoute(args: {
   /**

@@ -344,6 +344,47 @@ describe("createCliHostTokens refusals that end a command", () => {
     );
   });
 
+  it("does not end the command on an earlier 404 after registration settles", async () => {
+    const hostId = "host-registering-old-404";
+    const instance = processReleasedHosts.currentInstance(hostId);
+    const { tokens } = await signedInHandle();
+    const ending: string[] = [];
+    tokens.onRefusalEndingCommand((evidence) => {
+      ending.push(`${evidence.hostId}:${evidence.failure.kind}`);
+    });
+    const late = Promise.withResolvers<{ readonly kind: "not-admitted" }>();
+    state.mintOutcomes.push(late.promise);
+    const started = tokens.mintFresh(hostId, null);
+    await vi.waitFor(() => expect(state.mint).toHaveBeenCalledTimes(1));
+
+    instance.probeAnswered(userId, true);
+    instance.probeAnswered(userId, false);
+    nameReason(hostId);
+    late.resolve({ kind: "not-admitted" });
+    await started;
+
+    expect(ending).toEqual([]);
+    await expect(tokens.refusalEndingCommandNow(hostId)).resolves.toBeNull();
+  });
+
+  it("ends on a fresh 404 after registration settles", async () => {
+    const hostId = "host-registering-fresh-404";
+    const instance = processReleasedHosts.currentInstance(hostId);
+    const { tokens } = await signedInHandle();
+    const ending: string[] = [];
+    tokens.onRefusalEndingCommand((evidence) => {
+      ending.push(`${evidence.hostId}:${evidence.failure.kind}`);
+    });
+    instance.probeAnswered(userId, true);
+    instance.probeAnswered(userId, false);
+    nameReason(hostId);
+    state.mintOutcomes.push({ kind: "not-admitted" });
+
+    await tokens.mintFresh(hostId, null);
+
+    expect(ending).toEqual([`${hostId}:not-admitted`]);
+  });
+
   it("asks once more for the host process observed now when the process was replaced before the mint started, and the command goes on", async () => {
     const hostId = "host-replaced-before-mint";
     processReleasedHosts.observeInstance(hostId, "process-a");

@@ -22,7 +22,7 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
  * The words a tile shows while it is waiting on its host, and the words it
  * shows when that wait ends without content (invariant 6).
  *
- * This is the surface that retires the BARE SKELETON. Terminal, TUI and
+ * This is the surface that retires the BARE SKELETON. Terminal and
  * shell-output tiles rendered an animated placeholder with no text at all for
  * `checking` and `host-starting` - a person watching one could not
  * tell a host booting from a host that would never answer, and neither state

@@ -8,15 +8,6 @@ import type { PermissionMode } from "@/components/home/data/landing-options";
 const chatSettings = vi.hoisted(() => ({
   current: null as ChatRunSettings | null,
 }));
-const tuiAgent = vi.hoisted(() => ({
-  current: null as {
-    readonly harnessId: "claude";
-    readonly model: string | null;
-    readonly reasoningEffort: string | null;
-    readonly profileId: string | null;
-    readonly updatedAt: number;
-  } | null,
-}));
 const wireProfiles = vi.hoisted(() => ({
   current: [] as ReadonlyArray<ProviderProfile>,
 }));
@@ -68,14 +59,6 @@ vi.mock("@/lib/epic-selectors", () => ({
     chatSettings.current === null
       ? null
       : { settings: chatSettings.current, updatedAt: 1_700_000 },
-}));
-vi.mock("@/hooks/use-epic-store", () => ({
-  useEpicStore: (select: (state: unknown) => unknown) =>
-    select({
-      tuiAgents: {
-        byId: tuiAgent.current === null ? {} : { "owner-1": tuiAgent.current },
-      },
-    }),
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) => {
@@ -231,37 +214,12 @@ function renderChatHeader(args: {
     agentMode: "regular",
     profileId: args.profileId,
   };
-  tuiAgent.current = null;
   wireProfiles.current = args.profiles;
   render(
     <WorktreeOwnerSettingsHeader
       ownerId="owner-1"
       hostId="host-1"
       epicId="epic-1"
-      ownerKind="chat"
-    />,
-  );
-}
-
-function renderTuiHeader(args: {
-  readonly profileId: string | null;
-  readonly profiles: ReadonlyArray<ProviderProfile>;
-}): void {
-  chatSettings.current = null;
-  tuiAgent.current = {
-    harnessId: "claude",
-    model: "sonnet-4.5",
-    reasoningEffort: "high",
-    profileId: args.profileId,
-    updatedAt: 1_700_000,
-  };
-  wireProfiles.current = args.profiles;
-  render(
-    <WorktreeOwnerSettingsHeader
-      ownerId="owner-1"
-      hostId="host-1"
-      epicId="epic-1"
-      ownerKind="terminal-agent"
     />,
   );
 }
@@ -294,7 +252,6 @@ describe("WorktreeOwnerSettingsHeader", () => {
   afterEach(() => {
     cleanup();
     chatSettings.current = null;
-    tuiAgent.current = null;
     wireProfiles.current = [];
     fetchedSettings.current = null;
     fetchedSettings.answered = false;
@@ -538,50 +495,6 @@ describe("WorktreeOwnerSettingsHeader", () => {
     expect(screen.queryByLabelText(/^Speed:/)).toBeNull();
     expect(screen.queryByText("Fast")).toBeNull();
   });
-
-  it("shows managed TUI profile badge, model, and effort", () => {
-    renderTuiHeader({
-      profileId: "profile-1",
-      profiles: TWO_PROFILES,
-    });
-
-    expect(
-      screen.getByRole("img", { name: "Claude Code, Work account" }),
-    ).toBeTruthy();
-    expect(accentDotText()).toBe("W");
-    expect(screen.getByTestId("owner-settings-model").textContent).toContain(
-      "Claude Sonnet 4.5",
-    );
-    expect(screen.getByTestId("owner-settings-reasoning").textContent).toBe(
-      "High",
-    );
-    expect(screen.queryByTestId("owner-settings-permissions")).toBeNull();
-    expect(screen.queryByLabelText(/^Speed:/)).toBeNull();
-  });
-
-  it("keeps ambient TUI harness bare (no profile badge)", () => {
-    renderTuiHeader({
-      profileId: null,
-      profiles: TWO_PROFILES,
-    });
-
-    expect(screen.getByRole("img", { name: "Claude Code" })).toBeTruthy();
-    expect(accentDotText()).toBeNull();
-  });
-
-  it("degrades a tombstoned TUI profile to bare harness without error text", () => {
-    renderTuiHeader({
-      profileId: "missing-profile",
-      profiles: TWO_PROFILES,
-    });
-
-    expect(screen.getByRole("img", { name: "Claude Code" })).toBeTruthy();
-    expect(accentDotText()).toBeNull();
-    expect(screen.queryByText(/error|missing|unknown/i)).toBeNull();
-    expect(screen.getByTestId("owner-settings-model").textContent).toContain(
-      "Claude Sonnet 4.5",
-    );
-  });
 });
 
 /**
@@ -596,7 +509,6 @@ describe("chat settings sourced from the host", () => {
   afterEach(() => {
     cleanup();
     chatSettings.current = null;
-    tuiAgent.current = null;
     wireProfiles.current = [];
     fetchedSettings.current = null;
     fetchedSettings.answered = false;
@@ -613,14 +525,12 @@ describe("chat settings sourced from the host", () => {
     // A registry-only chat: the projection exists (so the row renders and has
     // an `updatedAt`) but carries no settings tuple.
     chatSettings.current = null;
-    tuiAgent.current = null;
     wireProfiles.current = [];
     render(
       <WorktreeOwnerSettingsHeader
         ownerId="owner-1"
         hostId="host-1"
         epicId="epic-1"
-        ownerKind="chat"
       />,
     );
   }
@@ -735,11 +645,5 @@ describe("chat settings sourced from the host", () => {
 
     expect(fetchedSettings.lastEnabled).toBe(true);
     expect(screen.queryByTestId("owner-settings-header")).toBeNull();
-  });
-
-  it("does not ask the host for a terminal agent", () => {
-    renderTuiHeader({ profileId: null, profiles: [] });
-
-    expect(fetchedSettings.lastEnabled).toBe(false);
   });
 });

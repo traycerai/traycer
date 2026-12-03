@@ -30,14 +30,17 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import { negotiateMethods } from "./mcp-skills-test-support";
 import {
   mountTeamPage,
+  mountVerifiedTeamProvidersPage,
   poolSource,
   requireTeamHostClient,
   resetTeamPageHarness,
   teamHostBoundary,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
+import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
 
 const viewerUserId = vi.hoisted(() => ({ current: "user-me" }));
+const signInReadSubscriptions: Array<() => void> = [];
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -56,6 +59,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
 
 afterEach(() => {
   cleanup();
+  for (const unsubscribe of signInReadSubscriptions.splice(0)) unsubscribe();
   resetTeamPageHarness();
   useSelectionAuthorityStore.getState().reset();
   resetNegotiatedManifests();
@@ -577,6 +581,77 @@ describe("the invited rows of the Environment dropdown", () => {
         screen.queryByTestId("environment-invitation-env-beta"),
       ).toBeNull();
     });
+  });
+
+  it("re-reads a refused invitation list under the refreshed bearer", async () => {
+    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
+      "environment.list": () => NO_ENVIRONMENTS,
+    });
+    await waitFor(() =>
+      expect(harness.auth.currentAuthEra().identity).toBe("team-test-user"),
+    );
+    const fixture = createAuthenticatedUserFixture(undefined);
+    const user = {
+      ...fixture,
+      user: { ...fixture.user, id: "team-test-user" },
+      userSubscription: {
+        ...fixture.userSubscription,
+        userID: "team-test-user",
+      },
+    };
+    const refreshBearer = (token: string): void =>
+      harness.auth.applyExternalSession({
+        status: "signed-in",
+        token,
+        profile: {
+          userId: "team-test-user",
+          userName: "Team Test User",
+          email: "team-test@example.invalid",
+          avatarUrl: null,
+        },
+        user,
+      });
+    refreshBearer("token-a");
+    viewerUserId.current = "team-test-user";
+    signInReadSubscriptions.push(
+      subscribeSignInReadsReask({
+        auth: harness.auth,
+        queryClient: harness.queryClient,
+      }),
+    );
+
+    const bearers: string[] = [];
+    const baseFetch = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      let url: URL;
+      if (typeof input === "string") url = new URL(input);
+      else if (input instanceof URL) url = input;
+      else url = new URL(input.url);
+      if (url.pathname !== "/api/v3/environments/me/invitations")
+        return baseFetch(input, init);
+      const authorization = new Headers(init?.headers).get("authorization");
+      bearers.push(authorization ?? "");
+      return Promise.resolve(
+        authorization === "Bearer token-a"
+          ? new Response(null, { status: 401 })
+          : new Response(JSON.stringify({ invitations: [INVITATION] }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }),
+      );
+    });
+
+    renderRows(vi.fn(), () => undefined, "controlled")(harness.Wrapper);
+    expect(
+      await screen.findByText("Your teams couldn't be read from here."),
+    ).toBeTruthy();
+
+    refreshBearer("token-a2");
+
+    expect(
+      await screen.findByTestId("environment-invitation-env-beta"),
+    ).toBeTruthy();
+    expect(bearers).toEqual(["Bearer token-a", "Bearer token-a2"]);
   });
 });
 

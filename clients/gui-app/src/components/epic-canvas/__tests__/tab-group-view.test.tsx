@@ -152,7 +152,6 @@ interface TestState {
   cloudListState: "pending" | "success" | "error" | "unsupported";
   /** Whether `epic.listChatRecords` has answered for this epic session. */
   chatRecordListAuthoritative: boolean;
-  tuiAgentRecordListAuthoritative: boolean;
   /**
    * Per-chat record-plane retraction, as `useEpicChatRetraction` reads it off
    * `OpenEpicState.chatRetractions` (multi-host-chats record layer). Unlisted
@@ -160,8 +159,6 @@ interface TestState {
    * fixture in this file.
    */
   readonly chatRetractionByChatId: Map<string, "deleted" | "revoked">;
-  /** The terminal twin, as `useEpicTuiAgentRetraction` reads it. */
-  readonly tuiAgentRetractionById: Map<string, "deleted" | "revoked">;
   /** Directory rows the `useHostDirectoryEntry` mock answers; unlisted hosts
    * answer `null`, as a suite with no host runtime has always seen. */
   readonly directoryEntries: Map<string, HostDirectoryEntry>;
@@ -183,9 +180,7 @@ const testState = vi.hoisted((): TestState => ({
   cloudKnownChatIds: new Set(),
   cloudListState: "success",
   chatRecordListAuthoritative: true,
-  tuiAgentRecordListAuthoritative: true,
   chatRetractionByChatId: new Map(),
-  tuiAgentRetractionById: new Map(),
   directoryEntries: new Map(),
   poolConfigured: false,
 }));
@@ -282,13 +277,6 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicSnapshotLoaded: () => true,
   useEpicChatRecordListAuthoritative: () =>
     testState.chatRecordListAuthoritative,
-  useEpicTuiAgentRecordListAuthoritative: () =>
-    testState.tuiAgentRecordListAuthoritative,
-  useEpicTuiAgentRetraction: (tuiAgentId: string | null) =>
-    tuiAgentId === null
-      ? null
-      : (testState.tuiAgentRetractionById.get(tuiAgentId) ?? null),
-  useMaybeEpicTuiAgentHarnessId: () => null,
   useRegisteredEpicActiveAgentIds: () => new Set<string>(),
   useRegisteredEpicNodeArchived: () => false,
   useRegisteredEpicFileArtifactViewer: () => null,
@@ -499,14 +487,6 @@ vi.mock("@/components/epic-canvas/renderers/epic-node-tile", async () => {
     ),
   };
 });
-
-const TERMINAL_AGENT: EpicCanvasTileRef = {
-  id: "agent-1",
-  instanceId: "inst-agent-1",
-  type: "terminal-agent",
-  name: "Codex",
-  hostId: "host-A",
-};
 
 const SPEC: EpicCanvasTileRef = {
   id: "spec-1",
@@ -737,24 +717,6 @@ describe("<TabGroupView />", () => {
     usePaneEmphasisStore.setState({ outlinedInstanceId: null, flash: null });
   });
 
-  it("keeps terminal-agent tiles mounted when another tab is selected", async () => {
-    const tabs = [TERMINAL_AGENT, SPEC];
-    seedCanvas(tabs, TERMINAL_AGENT.instanceId);
-    const { rerender } = render(
-      groupView(tabs, TERMINAL_AGENT.instanceId, true),
-    );
-
-    await waitFor(() => {
-      expect(testState.mounts.get("agent-1")).toBe(1);
-    });
-
-    seedCanvas(tabs, SPEC.instanceId);
-    rerender(groupView(tabs, SPEC.instanceId, true));
-
-    expect(testState.mounts.get("agent-1")).toBe(1);
-    expect(testState.unmounts.get("agent-1")).toBeUndefined();
-  });
-
   it("defers pane activation until after activation-safe child clicks run", async () => {
     const tabs = [SPEC];
     seedCanvasWithActivePane(tabs, SPEC.instanceId, "other-group");
@@ -916,7 +878,7 @@ describe("<TabGroupView />", () => {
   });
 
   it("collapses a hidden pane to the active tab plus terminals", async () => {
-    const tabs = [TERMINAL_AGENT, specTab(1), specTab(2)];
+    const tabs = [TERMINAL, specTab(1), specTab(2)];
     seedCanvas(tabs, "inst-spec-1");
     const { rerender } = render(groupView(tabs, "inst-spec-1", true));
 
@@ -932,7 +894,7 @@ describe("<TabGroupView />", () => {
     rerender(groupView(tabs, "inst-spec-2", false));
     expect(testState.unmounts.get("spec-1")).toBe(1);
     expect(testState.unmounts.get("spec-2")).toBeUndefined();
-    expect(testState.unmounts.get("agent-1")).toBeUndefined();
+    expect(testState.unmounts.get("terminal-1")).toBeUndefined();
   });
 
   it("draws the strip's outline and flash on the pane whose visible tile they name, not on a tab behind it", async () => {
@@ -1028,7 +990,6 @@ describe("<TabGroupView /> stable tile surface host routing (switch ON)", () => 
     testState.cloudKnownChatIds.clear();
     testState.cloudListState = "success";
     testState.chatRecordListAuthoritative = true;
-    testState.tuiAgentRecordListAuthoritative = true;
     testState.chatRetractionByChatId.clear();
     testState.sessionHostId = null;
     testState.stableTileSurfaceHostEnabled = false;
@@ -1488,7 +1449,6 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
     testState.cloudKnownChatIds.clear();
     testState.cloudListState = "success";
     testState.chatRecordListAuthoritative = true;
-    testState.tuiAgentRecordListAuthoritative = true;
     testState.chatRetractionByChatId.clear();
     testState.sessionHostId = null;
     testState.stableTileSurfaceHostEnabled = false;
@@ -1796,7 +1756,6 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     testState.cloudKnownChatIds.clear();
     testState.cloudListState = "success";
     testState.chatRecordListAuthoritative = true;
-    testState.tuiAgentRecordListAuthoritative = true;
     testState.chatRetractionByChatId.clear();
     testState.sessionHostId = null;
   });
@@ -2014,34 +1973,6 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     ).toBeNull();
   });
 
-  it("keeps a same-host terminal agent's surface until its own list answers", async () => {
-    testState.missingArtifactIds.add(TERMINAL_AGENT.id);
-    testState.sessionHostId = TERMINAL_AGENT.hostId;
-    testState.tuiAgentRecordListAuthoritative = false;
-    seedCanvas([TERMINAL_AGENT], TERMINAL_AGENT.instanceId);
-    const { container, rerender } = render(
-      groupView([TERMINAL_AGENT], TERMINAL_AGENT.instanceId, true),
-    );
-
-    await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${TERMINAL_AGENT.id}"]`),
-      ).not.toBeNull();
-    });
-    expect(
-      container.querySelector('[data-testid="deleted-node-body"]'),
-    ).toBeNull();
-
-    testState.tuiAgentRecordListAuthoritative = true;
-    rerender(groupView([TERMINAL_AGENT], TERMINAL_AGENT.instanceId, true));
-
-    await waitFor(() => {
-      expect(
-        container.querySelector('[data-testid="deleted-node-body"]'),
-      ).not.toBeNull();
-    });
-  });
-
   it("does not convict a chat while the active host identity is unresolved", async () => {
     testState.missingArtifactIds.add(CHAT.id);
     testState.sessionHostId = null;
@@ -2127,7 +2058,6 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
 describe("<TabGroupView /> open-tab retraction from the record plane", () => {
   afterEach(() => {
     cleanup();
-    testState.tuiAgentRetractionById.clear();
     testState.mounts.clear();
     testState.unmounts.clear();
     testState.missingArtifactIds.clear();
@@ -2136,7 +2066,6 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
     testState.cloudKnownChatIds.clear();
     testState.cloudListState = "success";
     testState.chatRecordListAuthoritative = true;
-    testState.tuiAgentRecordListAuthoritative = true;
     testState.chatRetractionByChatId.clear();
     testState.sessionHostId = null;
     testState.stableTileSurfaceHostEnabled = false;
@@ -2149,70 +2078,6 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
   });
 
   const PUBLISHED_COPY_TILE_ID = "published-chat:epic-1:user-1:chat-1";
-
-  /**
-   * A terminal agent bound to another host, whose absence proves nothing and
-   * whose list has not answered: only a delete the host announced can end it.
-   */
-  function renderRecordlessCrossHostAgent(): {
-    readonly container: HTMLElement;
-    readonly rerenderAfterRetraction: () => void;
-  } {
-    testState.missingArtifactIds.add(TERMINAL_AGENT.id);
-    testState.sessionHostId = "host-B";
-    testState.tuiAgentRecordListAuthoritative = false;
-    seedCanvas([TERMINAL_AGENT], TERMINAL_AGENT.instanceId);
-    const { container, rerender } = render(
-      groupView([TERMINAL_AGENT], TERMINAL_AGENT.instanceId, true),
-    );
-    return {
-      container,
-      rerenderAfterRetraction: () => {
-        rerender(groupView([TERMINAL_AGENT], TERMINAL_AGENT.instanceId, true));
-      },
-    };
-  }
-
-  it("shows a terminal agent the record plane DELETED as deleted, even on another host", async () => {
-    const { container, rerenderAfterRetraction } =
-      renderRecordlessCrossHostAgent();
-    await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${TERMINAL_AGENT.id}"]`),
-      ).not.toBeNull();
-    });
-
-    testState.tuiAgentRetractionById.set(TERMINAL_AGENT.id, "deleted");
-    rerenderAfterRetraction();
-
-    await waitFor(() => {
-      expect(
-        container.querySelector('[data-testid="deleted-node-close"]'),
-      ).not.toBeNull();
-    });
-    expect(
-      container.querySelector(`[data-testid="tile-${TERMINAL_AGENT.id}"]`),
-    ).toBeNull();
-  });
-
-  it("does not put a terminal agent on the chat-shaped revoked surface", async () => {
-    const { container, rerenderAfterRetraction } =
-      renderRecordlessCrossHostAgent();
-
-    testState.tuiAgentRetractionById.set(TERMINAL_AGENT.id, "revoked");
-    rerenderAfterRetraction();
-
-    await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${TERMINAL_AGENT.id}"]`),
-      ).not.toBeNull();
-    });
-    expect(
-      container.querySelector(
-        `[data-testid="chat-dead-tile-${TERMINAL_AGENT.id}"]`,
-      ),
-    ).toBeNull();
-  });
 
   it("routes a DELETED retraction into the existing remote-deleted close flow", async () => {
     // The chat is cloud-known and its host is reachable - the exact shape

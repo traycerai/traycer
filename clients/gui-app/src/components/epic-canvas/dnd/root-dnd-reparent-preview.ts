@@ -136,9 +136,9 @@ function isSidebarReparentValid(
   target: SidebarReparentTarget,
   newParentId: string | null,
 ): boolean {
-  // Against the PROJECTED tree, not the doc maps: registry-backed chats and
-  // terminal agents have no doc entry, and the doc evaluator would read a row
-  // the user is dragging as `missing-node`. See `reparent-projection-rules`.
+  // Against the PROJECTED tree, not the doc maps: registry-backed chats
+  // have no doc entry, and the doc evaluator would read a row the user is
+  // dragging as `missing-node`. See `reparent-projection-rules`.
   if (
     target.kind === "sidebar-reparent-panel" &&
     resolveProjectedReparentNode(tree, sourceNodeId)?.family !==

@@ -204,6 +204,13 @@ export const RPC_ERROR_CODES = [
   // must never be reported as "still syncing". Same additive degrade story
   // as E_INVALID_ARGUMENT.
   "E_FORK_BOUNDARY_NOT_PUBLISHED",
+  // The chat is a terminal agent the host is still moving into chats: it is
+  // listed (`pendingMove: true`) but cannot be opened, sent to or forked
+  // until the move completes, when the same call succeeds. Answered by every
+  // path that would start a session on it or copy its history, so a client
+  // gets one pending state from all of them. Same additive degrade story as
+  // E_INVALID_ARGUMENT.
+  "E_CHAT_PENDING_MOVE",
   // `worktree.setAutoCleanupPolicy` was called with an `expectedRevision` the
   // host no longer holds - another surface changed this host's automatic
   // cleanup policy first. A precondition failure on the CALLER's stale read,

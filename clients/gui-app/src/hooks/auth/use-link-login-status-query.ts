@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import type { LinkLoginStatusResponse } from "@traycer/protocol/auth/link-login";
 import type { AuthService } from "@/lib/auth/auth-service";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import { authQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -33,6 +34,7 @@ function linkLoginStatusQueryOptions(
   }
   return queryOptions<LinkLoginStatusDatum | null>({
     queryKey: authQueryKeys.linkLoginStatus(auth, userId, code),
+    meta: signInReadMeta(userId, null),
     queryFn: async ({ signal }) => {
       const result = await auth.fetchLinkLoginStatus(code, signal);
       if (result.kind === "ok") {

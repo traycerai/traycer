@@ -2630,10 +2630,7 @@ describe("retained unsynced buffers across a host re-point (F10)", () => {
     const next = buildRetentionHandle(EPIC, false, 0);
     expect(repoint(registry, rig.handle, next.handle, IDENTITY_A)).toBe(true);
 
-    // The retention gate is DELIBERATELY unchanged: a clean outgoing handle
-    // is still not retained, even though it has a pending write command - the
-    // two are different questions (unsynced Y.Doc edits vs. an in-flight
-    // command), and this dispose sibling only extends the write-command side.
+    // The outgoing handle and its command have both been retired.
     expect(registry.getUnsyncedEdits()).toHaveLength(0);
 
     const outcome = await raceAgainstHang(waiter);

@@ -21,7 +21,6 @@ export const PROVIDER_INVALIDATIONS: ReadonlyArray<
 > = [
   "providers.list",
   "agent.gui.listHarnesses",
-  "agent.tui.listHarnesses",
   "agent.selectionGuide.getGlobal",
   "agent.selectionGuide.getGlobalOnboardingDraft",
   // `autoJudge.get` answers a `blocked` verdict whose first reason is literally

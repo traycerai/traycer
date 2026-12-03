@@ -26,7 +26,7 @@ import {
 } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { remoteEntry as fixtureRemoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
@@ -39,6 +39,7 @@ import type {
   UpdateHostVersionPolicyInput,
 } from "@traycer-clients/shared/host-client/host-version-policy-fetcher";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { ServiceStatusSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
@@ -113,19 +114,36 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
     await import("@/components/settings/host-scope/host-scope-fixture");
   const { buildHostScopeOptions } =
     await import("@/components/settings/host-scope/host-scope-model");
-  const { localEntry, remoteEntry } =
+  const { localEntry, remoteEntry: fixtureRemoteEntry } =
     await import("@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures");
   const { useSelectionAuthorityStore: useAuthority } =
     await import("@/stores/host/selection-authority-store");
   const hostAItem = fixtures.registryItem("host-a", "Host A", "connectable");
   // Listed with no route, so nothing dials A.
   const hostAEntry: HostDirectoryEntry = {
-    ...remoteEntry("host-a", null),
+    ...fixtureRemoteEntry("host-a", null),
     websocketUrl: null,
+  };
+  const remoteEntry = (
+    hostId: string,
+    sandbox: null,
+  ): RemoteHostDirectoryEntry => {
+    const entry = fixtureRemoteEntry(hostId, sandbox);
+    const version = "2.0.0";
+    return {
+      ...entry,
+      version,
+      remoteStatus: { ...entry.remoteStatus, appVersion: version },
+    };
   };
   const xEntry = (): HostDirectoryEntry =>
     harness.xIsLocalMachine
-      ? { ...localEntry, hostId: "host-x", label: "Host X" }
+      ? {
+          ...localEntry,
+          hostId: "host-x",
+          label: "Host X",
+          version: "2.0.0",
+        }
       : remoteEntry("host-x", null);
   // One object per account record, so X keeps its identity across renders.
   let cached: {
@@ -408,7 +426,7 @@ function localService(
   const running = state === "running";
   return {
     state,
-    version: state === "not-installed" ? null : "1.0.0",
+    version: state === "not-installed" ? null : "2.0.0",
     listenUrl: running ? "ws://127.0.0.1:4917/rpc" : null,
     pid: running ? 4242 : null,
   };
@@ -507,8 +525,16 @@ function makeClients(): void {
       const spine = new HostClient<HostRpcRegistry>({
         registry: hostRpcRegistry,
         invalidator: { invalidateHostScope: () => undefined },
-        findHostById: (requestedHostId) =>
-          requestedHostId === hostId ? remoteEntry(hostId, null) : null,
+        findHostById: (requestedHostId): RemoteHostDirectoryEntry | null => {
+          if (requestedHostId !== hostId) return null;
+          const entry = fixtureRemoteEntry(hostId, null);
+          const version = "2.0.0";
+          return {
+            ...entry,
+            version,
+            remoteStatus: { ...entry.remoteStatus, appVersion: version },
+          };
+        },
         messenger,
       });
       spine.setRequestContext(

@@ -37,7 +37,7 @@ function sessionOwnerOf(
  * piece of evidence that says the agent is the viewer's: a chat projection's
  * `ownedByViewer` and a live session's `role: "owner"`. A team host's
  * environment-owned chat names the environment as its owner and is still the
- * viewer's own. A terminal agent stays member-owned and answers by its owner.
+ * viewer's own.
  */
 function knownOwnerOfAgent(
   agentId: string,
@@ -48,9 +48,7 @@ function knownOwnerOfAgent(
   const owners = new Set<string>();
   const chat = epicState?.chats.byId[agentId];
   const chatOwner = chat?.ownedByViewer === true ? userId : chat?.userId;
-  const terminalOwner = epicState?.tuiAgents.byId[agentId]?.userId;
   if (chatOwner) owners.add(chatOwner);
-  if (terminalOwner) owners.add(terminalOwner);
   for (const handle of warm) {
     if (handle.chatId !== agentId) continue;
     const owner = sessionOwnerOf(handle.store.getState().access, userId);
@@ -89,10 +87,7 @@ function hasOwnedTurn(
   warm: readonly ChatSessionStoreHandle[],
 ): boolean {
   const epicState = EPIC_REGISTRY.peek(epicId)?.store.getState() ?? null;
-  const liveIds =
-    epicState === null
-      ? null
-      : new Set([...epicState.chats.allIds, ...epicState.tuiAgents.allIds]);
+  const liveIds = epicState === null ? null : new Set(epicState.chats.allIds);
   const warmTiers = ownedWarmTiers(userId, epicState, warm, liveIds);
   if (warmTiers.turn) return true;
   for (const agentId of getEpicAgentActivity(epicId).turn) {
@@ -188,12 +183,7 @@ function subscribeOwnTurnEpicIds(
       epicSubscriptions,
       (handle) =>
         handle.store.subscribe((state, previous) => {
-          if (
-            state.chats !== previous.chats ||
-            state.tuiAgents !== previous.tuiAgents
-          ) {
-            emitIfChanged();
-          }
+          if (state.chats !== previous.chats) emitIfChanged();
         }),
     );
     emitIfChanged();

@@ -29,9 +29,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 // dropping that callback while its own mutation-level toast still fires.
 //
 // `providers.awaitLogin` is the one call here that is not a plain `request`:
-// the login flow hands each wait its attempt's `AbortSignal`, and a wait with a
-// signal is dispatched through `requestWithOptions` (a wait without one stays
-// on `requestWithResponseTimeout`, which no flow in this suite uses).
+// the login flow hands each wait its attempt's `AbortSignal` through
+// `requestWithOptions`.
 const host = vi.hoisted(() => ({
   request: vi.fn<(method: string, params: unknown) => Promise<unknown>>(),
   signInRecordingService: {
@@ -51,6 +50,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   const client = Object.assign({} as HostClient<HostRpcRegistry>, {
     getActiveHostId: () => "host-local",
+    getRequestContext: () => null,
     onChange: () => () => undefined,
     request: host.request,
     requestWithSignal: host.request,
@@ -578,6 +578,7 @@ function renderAntigravityAddDialog(
   });
   const client = Object.assign({} as HostClient<HostRpcRegistry>, {
     getActiveHostId: () => "host-local",
+    getRequestContext: () => null,
     onChange: () => () => undefined,
     request: host.request,
     requestWithSignal: host.request,
