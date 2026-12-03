@@ -110,6 +110,7 @@ export interface EpicRouteFocusIntent {
   readonly focusThreadId: string | undefined;
   readonly focusPaneId: string | undefined;
   readonly focusTileInstanceId: string | undefined;
+  readonly poolChats?: readonly CloudChatSummary[] | null;
 }
 
 /**
@@ -162,20 +163,20 @@ export function useEpicRouteSynchronization(
   const armChats = useEnvironmentArmChats(epicId);
   const sessionHostId = useEpicSessionHostId();
   const poolServesTask = sessionHostId === POOL_HOST_ID;
+  const poolChats = intent.poolChats ?? null;
   // The pool projects published chats through epic.listChatRecords and
   // does not serve epic.listCloudChats. That projection settles the landing.
   const cloudLandingChat = useMemo(
     () =>
-      poolServesTask ? null : landingCloudChat(cloudChats.data?.chats ?? []),
-    [poolServesTask, cloudChats.data],
+      landingCloudChat(
+        (poolServesTask ? poolChats : cloudChats.data?.chats) ?? [],
+      ),
+    [poolServesTask, poolChats, cloudChats.data],
   );
   const hasLandingCandidate = records.length > 0 || cloudLandingChat !== null;
-  const landingChatsAnswered = areLandingChatsAnswered(
-    chatRecordListAuthoritative,
-    records,
-    cloudChats,
-    poolServesTask,
-  );
+  const landingChatsAnswered = poolServesTask
+    ? chatRecordListAuthoritative && poolChats !== null
+    : areLandingChatsAnswered(chatRecordListAuthoritative, records, cloudChats);
   const servingWitnessPresent = use(ChatServingWitnessContext) !== null;
   // A chat a member creates on a team host is environment-owned, so its row
   // reaches this client only as the arm's published cloud row - never as a
@@ -1014,10 +1015,8 @@ function areLandingChatsAnswered(
     readonly isSuccess: boolean;
     readonly isError: boolean;
   },
-  poolServesTask: boolean,
 ): boolean {
   if (!chatRecordListAuthoritative) return false;
-  if (poolServesTask) return true;
   if (records.some((record) => record.type === "chat")) return true;
   return !cloudChats.isEnabled || cloudChats.isSuccess || cloudChats.isError;
 }
@@ -1070,10 +1069,12 @@ function landingTileRef(
     name: displayTitle(chat.title ?? "", "agent"),
     // Read as the landing opens: the owner can come or go while the lists
     // are still answering.
-    opensLive: cloudChatOpensLive(
-      readHostDirectoryEntry(chat.ownerHostId),
-      session.servingWitnessPresent,
-    ),
+    opensLive:
+      chat.ownerHostId !== POOL_HOST_ID &&
+      cloudChatOpensLive(
+        readHostDirectoryEntry(chat.ownerHostId),
+        session.sessionHostId !== POOL_HOST_ID && session.servingWitnessPresent,
+      ),
     sessionHostId: session.sessionHostId ?? UNKNOWN_HOST_PLACEHOLDER,
   });
 }

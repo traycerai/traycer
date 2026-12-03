@@ -125,9 +125,6 @@ interface TestState {
   cloudAuthorized: boolean;
   canvasStore: CanvasStoreSlice;
   openEpicState: {
-    chats: {
-      readonly byId: Readonly<Record<string, { readonly userId: string }>>;
-    };
     readonly setLastFocusedArtifactId: Mock;
     readonly setLastFocusedThreadId: Mock;
   };
@@ -168,7 +165,6 @@ const testState = vi.hoisted<TestState>(() => ({
     pendingCreateArtifactIds: new Set<string>(),
   },
   openEpicState: {
-    chats: { byId: {} },
     setLastFocusedArtifactId: vi.fn(),
     setLastFocusedThreadId: vi.fn(),
   },
@@ -360,29 +356,6 @@ vi.mock("@/lib/host", async (importOriginal) => {
 // consumer starts reading fails `compile` here rather than silently reading
 // `undefined`.
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
-  const cloudRow = (
-    chatId: string,
-    isOwnedByViewer: boolean,
-  ): CloudChatSummary => ({
-    identity: {
-      taskId: EPIC_ID,
-      chatId,
-      ownerUserId: isOwnedByViewer ? "user-1" : "collaborator-1",
-    },
-    ownerHostId: testState.cloudOwnerHostId,
-    createdAt: 1,
-    visibility: "task",
-    title: null,
-    isTitleEditedByUser: false,
-    parentChatId: null,
-    isArchived: false,
-    runSettingsSummary: null,
-    metadataUpdatedAt: testState.cloudChatActivity[chatId] ?? 1,
-    headSha256: null,
-    publishedAt: null,
-    throughRecordSeq: null,
-    isOwnedByViewer,
-  });
   // Keeps one identity while the fixture does, as the query's own `data` does.
   // A fresh object per render would re-fire the sweep on any rerender, which
   // hides a dependency the effect is missing.
@@ -534,7 +507,6 @@ function resetStores(): void {
     closedTilePayloadsByTabId: {},
     pendingCreateArtifactIds: new Set<string>(),
   });
-  testState.openEpicState.chats = { byId: {} };
   testState.openEpicState.setLastFocusedArtifactId.mockClear();
   testState.openEpicState.setLastFocusedThreadId.mockClear();
   useTabRecoveryHistory.setState({ entries: [], ready: true });
@@ -653,6 +625,29 @@ function routeIntent(
     focusThreadId: undefined,
     focusPaneId,
     focusTileInstanceId,
+  };
+}
+
+function cloudRow(chatId: string, isOwnedByViewer: boolean): CloudChatSummary {
+  return {
+    identity: {
+      taskId: EPIC_ID,
+      chatId,
+      ownerUserId: isOwnedByViewer ? "user-1" : "collaborator-1",
+    },
+    ownerHostId: testState.cloudOwnerHostId,
+    createdAt: 1,
+    visibility: "task",
+    title: null,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: testState.cloudChatActivity[chatId] ?? 1,
+    headSha256: null,
+    publishedAt: null,
+    throughRecordSeq: null,
+    isOwnedByViewer,
   };
 }
 
@@ -1860,7 +1855,7 @@ describe("useEpicRouteSynchronization", () => {
     });
   });
 
-  it("opens an offline owner's published copy from pool records and keeps it open on handback", async () => {
+  it("opens a collaborator's published copy from pool records and preserves the first-open choice on handback", async () => {
     await withRealCanvas("Pool-served task", async ({ tabId, mount }) => {
       testState.useRealResolver = true;
       testState.sessionHostId = POOL_HOST_ID;
@@ -1868,19 +1863,14 @@ describe("useEpicRouteSynchronization", () => {
       testState.cloudChatListAnswered = false;
       testState.records = [landingRecord("spec-1", "spec")];
       const intent = routeIntent(tabId, undefined, undefined);
-      const hook = mount(intent);
+      const poolChats = [cloudRow("theirs-1", false)];
+      const hook = mount({ ...intent, poolChats });
       expect(openedTileRefs()).toEqual([]);
 
+      // The collaborator's foreign row is in the pool list and is absent
+      // from the editable projection, even after that projection is settled.
       testState.chatRecordListAuthoritative = true;
-      testState.records = [
-        ...testState.records,
-        { ...landingRecord("theirs-1", "chat"), hostId: "owner-host" },
-      ];
-      testState.nodeRecency = { "theirs-1": 100 };
-      testState.openEpicState.chats = {
-        byId: { "theirs-1": { userId: "collaborator-1" } },
-      };
-      hook.rerender(intent);
+      hook.rerender({ ...intent, poolChats });
       const copy = {
         id: `published-chat:${EPIC_ID}:collaborator-1:theirs-1`,
         type: "published-chat",
@@ -1903,7 +1893,11 @@ describe("useEpicRouteSynchronization", () => {
       testState.sessionHostId = POOL_HOST_ID;
       testState.cloudChatListAnswered = false;
       testState.records = [landingRecord("spec-1", "spec")];
-      mount(routeIntent(tabId, undefined, undefined));
+      const intent = routeIntent(tabId, undefined, undefined);
+      const hook = mount(intent);
+      expect(openedTileIds()).toEqual([]);
+
+      hook.rerender({ ...intent, poolChats: [] });
       expect(openedTileIds()).toEqual(["spec-1"]);
     });
   });

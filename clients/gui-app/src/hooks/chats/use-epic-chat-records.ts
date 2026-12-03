@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type {
   RecordListRecencyPatch,
@@ -157,7 +159,9 @@ interface ChatRecordListAnswer {
  * has no per-epic wire channel to this renderer - the epic Y.Doc's update stream
  * is the only one, and it is precisely what stopped carrying them.
  */
-export function useEpicSyncChatRecords(epicId: string): void {
+export function useEpicSyncChatRecords(
+  epicId: string,
+): readonly CloudChatSummary[] | null {
   // The EPIC SESSION's host - the one `handle` was acquired against - never the
   // app-wide one. The two used to be read as the same thing ("the session is
   // acquired for the addressable host and rebuilt when it changes"), but the
@@ -435,6 +439,35 @@ export function useEpicSyncChatRecords(epicId: string): void {
     store,
     viewerUserId,
   ]);
+
+  // The pool lists the viewer's chats and task-visible collaborator chats in
+  // the same snapshot. The editable projection below the poll keeps only the
+  // viewer's records. First-open also needs the readable collaborator rows.
+  return useMemo(() => {
+    if (hostId !== POOL_HOST_ID) return null;
+    if (recordListUnsupported) return [];
+    if (answer?.chats == null) return null;
+    return answer.chats.map((row): CloudChatSummary => ({
+      identity: {
+        taskId: epicId,
+        chatId: row.chatId,
+        ownerUserId: row.ownerUserId,
+      },
+      ownerHostId: row.originHostId,
+      createdAt: row.createdAt,
+      visibility: row.visibility,
+      title: row.title,
+      isTitleEditedByUser: row.isTitleEditedByUser,
+      parentChatId: row.parentChatId,
+      isArchived: row.archived,
+      runSettingsSummary: row.runSettingsSummary,
+      metadataUpdatedAt: row.updatedAt,
+      headSha256: row.head?.headSha256 ?? null,
+      publishedAt: row.head?.publishedAt ?? null,
+      throughRecordSeq: row.head?.throughRecordSeq ?? null,
+      isOwnedByViewer: row.ownerUserId === viewerUserId,
+    }));
+  }, [answer, epicId, hostId, recordListUnsupported, viewerUserId]);
 }
 
 /**
