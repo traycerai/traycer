@@ -51,7 +51,10 @@ type BlockKey = (block: Block) => string;
  *   both changed is combined as under `"append"`.
  * - `"by-word"`: also, two changes to one text block are merged inside it.
  */
-export type BodyCombining = "append" | "by-block" | "by-word";
+type BodyCombining = "append" | ProvedBodyPlacement;
+
+/** How a change made on text the seed is proved to hold is combined with it. */
+export type ProvedBodyPlacement = "by-block" | "by-word";
 
 interface Placing {
   readonly key: BlockKey;
@@ -89,7 +92,7 @@ export function placeProvedBodyChanges(
   base: Block,
   local: Block,
   seed: Block,
-  combining: Exclude<BodyCombining, "append">,
+  combining: ProvedBodyPlacement,
 ): BodyChangePlacement {
   return placeBodyChanges(base, local, seed, combining);
 }

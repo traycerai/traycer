@@ -130,6 +130,7 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
       }
       placements.push({
         artifactId,
+        origin,
         source: capture.source,
         authored: authoredBodyCarry(capture, origin, pin, position),
         ...(capture.acknowledged === true && capture.cutId !== undefined

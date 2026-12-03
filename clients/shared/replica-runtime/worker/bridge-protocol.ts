@@ -1440,6 +1440,8 @@ export interface ArtifactBodyCarryManifest {
     readonly coveredUpdate: Uint8Array | null;
     /** The server was given edits of this body that it has not answered. */
     readonly offered: boolean;
+    /** The highest chain position the server stated on this document. */
+    readonly publishedSeq: number | null;
   }[];
 }
 
@@ -2333,6 +2335,11 @@ export const CALL_RESPONSE_PARSERS: {
         return null;
       if (coveredUpdate !== null && !isUint8Array(coveredUpdate)) return null;
       if (typeof cut.offered !== "boolean") return null;
+      if (
+        cut.publishedSeq !== null &&
+        !(isBodySequence(cut.publishedSeq) && cut.publishedSeq > 0)
+      )
+        return null;
       const receipt = artifactSeedCoverageSchema.safeParse(cut.receipt);
       seedRequirements.push({
         artifactId,
@@ -2341,6 +2348,7 @@ export const CALL_RESPONSE_PARSERS: {
         coveredUpdate,
         receipt: receipt.success ? receipt.data : null,
         offered: cut.offered,
+        publishedSeq: cut.publishedSeq,
       });
     }
     return { ...manifest, seedRequirements };

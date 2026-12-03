@@ -679,9 +679,10 @@ export interface ArtifactRoomTier {
     publishedSeq: number | undefined,
   ): void;
   /**
-   * The server stated a chain position for this document. Told to the window
-   * in order with the acknowledgements, and only when one before it named no
-   * position: the window decides what the later position proves about it.
+   * The server stated a chain position for this document. Kept with the
+   * document, past the lane that stated it. Told to the window in order with
+   * the acknowledgements, and only when one before it named no position: the
+   * window decides what the later position proves about it.
    */
   notePublishedPosition(
     artifactRoomId: string,
@@ -937,6 +938,8 @@ export function createArtifactRoomTier(
     string,
     { readonly docGuid: string; readonly binding: WriteBinding }
   >();
+  /** The highest chain position this server stated on each document. */
+  const statedPositions = new Map<string, number>();
   const replacedBodies = new Map<string, Map<CutId, ArchivedBody>>();
   /** The rooms {@link publishOffered} last stated as offered. */
   const offeredRooms = new Set<string>();
@@ -1399,6 +1402,10 @@ export function createArtifactRoomTier(
         ? {}
         : { sourceAttachment: entry.sourceAttachment }),
       offered: holdsUnansweredOffer(entry),
+      publishedSeq:
+        sourceDocGuid === null
+          ? null
+          : (statedPositions.get(sourceDocGuid) ?? null),
     };
     const covered =
       entry.coveredDoc ?? (hasLocalWork(entry) ? null : entry.doc);
@@ -3513,6 +3520,10 @@ export function createArtifactRoomTier(
     },
 
     notePublishedPosition(artifactRoomId, docGuid, publishedSeq) {
+      statedPositions.set(
+        docGuid,
+        Math.max(statedPositions.get(docGuid) ?? 0, publishedSeq),
+      );
       const unpositioned = unpositionedAcks.get(artifactRoomId);
       if (unpositioned?.docGuid !== docGuid) return;
       const acknowledgement = docAckOf(artifactRoomId, docGuid, publishedSeq);

@@ -1,16 +1,20 @@
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
+import type { ProvedBodyPlacement } from "@/lib/editor/place-uncovered-body-changes";
 import * as Y from "yjs";
 import type { ArtifactBodyReplaySource } from "../artifact-room-tier";
 import type { AuthoredBodyCarry } from "./renderer-body-cut";
 import {
   readMarkdownBodyProof,
   stageArtifactBodyReplay,
+  stageProvedBodyReplay,
 } from "./stage-artifact-body-replay";
 
 interface BodyCarryPlacement {
   readonly source: ArtifactBodyReplaySource;
   readonly authored?: AuthoredBodyCarry | undefined;
   readonly isCurrent?: () => boolean;
+  /** Set when the copy is proved to hold the text the edit was made on. */
+  readonly proved?: ProvedBodyPlacement;
 }
 
 export interface StagedBodyCarryBatch<Placement> {
@@ -42,7 +46,10 @@ export function stageBodyCarries<Placement extends BodyCarryPlacement>(
   const unplacedCarries: Placement[] = [];
   for (const carry of carries) {
     if (carry.isCurrent?.() === false) continue;
-    const placed = stageArtifactBodyReplay(artifactId, doc, carry.source, []);
+    const placed =
+      carry.proved === undefined
+        ? stageArtifactBodyReplay(artifactId, doc, carry.source, [])
+        : stageProvedBodyReplay(artifactId, doc, carry.source, carry.proved);
     if (placed.kind === "unplaced") {
       unplacedCarries.push(carry);
       continue;

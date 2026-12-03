@@ -1,4 +1,8 @@
-import { placeUncoveredBodyChanges } from "@/lib/editor/place-uncovered-body-changes";
+import {
+  placeProvedBodyChanges,
+  placeUncoveredBodyChanges,
+  type ProvedBodyPlacement,
+} from "@/lib/editor/place-uncovered-body-changes";
 import {
   artifactProofSchema,
   artifactReplaySchema,
@@ -54,12 +58,34 @@ export function stageArtifactBodyReplay(
   source: ArtifactBodyReplaySource,
   tail: readonly Uint8Array[],
 ): ArtifactBodyReplayPlacement {
+  return stageBodyReplay(artifactId, fresh, { ...source, tail }, null);
+}
+
+/**
+ * Stages an edit whose base `fresh` is proved to hold, as
+ * `placeProvedBodyChanges` places it.
+ */
+export function stageProvedBodyReplay(
+  artifactId: string,
+  fresh: Y.Doc,
+  source: ArtifactBodyReplaySource,
+  placement: ProvedBodyPlacement,
+): ArtifactBodyReplayPlacement {
+  return stageBodyReplay(artifactId, fresh, { ...source, tail: [] }, placement);
+}
+
+function stageBodyReplay(
+  artifactId: string,
+  fresh: Y.Doc,
+  source: ArtifactBodyReplaySource & { readonly tail: readonly Uint8Array[] },
+  proved: ProvedBodyPlacement | null,
+): ArtifactBodyReplayPlacement {
   const base = new Y.Doc();
   const local = new Y.Doc();
   try {
     Y.applyUpdate(base, source.baseUpdate);
     Y.applyUpdate(local, source.localUpdate);
-    for (const update of tail) Y.applyUpdate(local, update);
+    for (const update of source.tail) Y.applyUpdate(local, update);
 
     if (![base, local, fresh].every(hasCompleteHistory)) {
       return { kind: "unplaced" };
@@ -77,7 +103,7 @@ export function stageArtifactBodyReplay(
     }
     const applyMarkdown =
       base.share.has(bodyName) || local.share.has(bodyName)
-        ? prepareMarkdownPlacement(base, local, fresh, bodyName)
+        ? prepareMarkdownPlacement({ base, local, fresh, bodyName, proved })
         : undefined;
     if (applyMarkdown === null) return { kind: "unplaced" };
 
@@ -546,21 +572,27 @@ export function readArtifactBodyReplayProof(
   return { body: body?.doc ?? null, canvas, snapshot: Y.snapshot(doc) };
 }
 
-function prepareMarkdownPlacement(
-  base: Y.Doc,
-  local: Y.Doc,
-  fresh: Y.Doc,
-  bodyName: string,
-): (() => void) | null {
+function prepareMarkdownPlacement({
+  base,
+  local,
+  fresh,
+  bodyName,
+  proved,
+}: {
+  readonly base: Y.Doc;
+  readonly local: Y.Doc;
+  readonly fresh: Y.Doc;
+  readonly bodyName: string;
+  readonly proved: ProvedBodyPlacement | null;
+}): (() => void) | null {
   const original = readReplayBody(base, bodyName, artifactReplaySchema);
   const edited = readReplayBody(local, bodyName, artifactReplaySchema);
   const seed = readReplayBody(fresh, bodyName, artifactReplaySchema);
   if (original === null || edited === null || seed === null) return null;
-  const placement = placeUncoveredBodyChanges(
-    original.doc,
-    edited.doc,
-    seed.doc,
-  );
+  const placement =
+    proved === null
+      ? placeUncoveredBodyChanges(original.doc, edited.doc, seed.doc)
+      : placeProvedBodyChanges(original.doc, edited.doc, seed.doc, proved);
   if (placement.unplaced.length > 0) return null;
   if (placement.steps.length === 0) return () => {};
   let merged = seed.doc;

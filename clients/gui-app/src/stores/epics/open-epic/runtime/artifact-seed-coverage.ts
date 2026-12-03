@@ -73,6 +73,11 @@ export type ArtifactSeedRequirement = NonNullable<
   ArtifactBodyCarryManifest["seedRequirements"]
 >[number];
 
+type SeedCoverageRequirement = Omit<
+  ArtifactSeedRequirement,
+  "offered" | "publishedSeq"
+>;
+
 function decodeArchiveAuthority(
   artifactId: string,
   update: Uint8Array,
@@ -300,7 +305,7 @@ function proveArchiveStructure(
  * placed on the seed as such.
  */
 function coversConfirmedBasis(
-  requirement: Omit<ArtifactSeedRequirement, "offered">,
+  requirement: SeedCoverageRequirement,
   receipt: ArtifactSeedCoverage | undefined,
 ): boolean {
   if (receipt === undefined || requirement.coveredUpdate === null) return false;
@@ -323,7 +328,7 @@ function coversConfirmedBasis(
 }
 
 export function seedCoversOutgoingBody(
-  requirement: Omit<ArtifactSeedRequirement, "offered">,
+  requirement: SeedCoverageRequirement,
   receipt: ArtifactSeedCoverage | undefined,
   seedUpdate: Uint8Array,
 ): boolean {

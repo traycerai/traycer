@@ -113,12 +113,25 @@ import {
   type ProgressCapture,
 } from "./runtime/worker/capture-body-progress";
 import {
-  seedCoversOutgoingBody,
   positionProvesArchive,
   proveAcknowledgedArchive,
   proveArchiveServedAgain,
   type AcknowledgedArchiveProof,
+  type ArtifactSeedRequirement,
 } from "./runtime/artifact-seed-coverage";
+import {
+  ruleOnOutgoingBody,
+  type OutgoingBodyRuling,
+  type SuccessorCopy,
+} from "./runtime/held-window-rule";
+import type { ProvedBodyPlacement } from "@/lib/editor/place-uncovered-body-changes";
+import {
+  notePlacedBodyEdits,
+  noteProvedBodySource,
+  noteSettledBodyEdits,
+  provedBodyPlacement,
+  readUnplacedBodyEdits,
+} from "./runtime/worker/proved-body-sources";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   servedByItsConfirmer,
@@ -1388,10 +1401,14 @@ interface ManagedHeldBodyCarry {
 
 export interface OpenEpicBodyCarryPlacement {
   readonly artifactId: string;
+  /** The session the edits were typed in. */
+  readonly origin?: object;
   readonly source: ArtifactBodyReplaySource;
   readonly authored?: AuthoredBodyCarry | undefined;
   readonly acknowledged?: { readonly origin: object; readonly cutId: string };
   readonly isCurrent?: () => boolean;
+  /** Set when the copy is proved to hold the text the edits were made on. */
+  readonly proved?: ProvedBodyPlacement;
   readonly covered: () => void;
 }
 
@@ -2716,18 +2733,46 @@ export function createOpenEpicStore(
       : { revision, body };
   }
 
+  /** Submits `written` again with the new edits: its answer may never come. */
+  function stageBeyondWritten(
+    artifactId: string,
+    candidate: Y.Doc,
+    captures: readonly OpenEpicBodyCarryPlacement[],
+    written: readonly Uint8Array[],
+  ): StagedBodyCarries {
+    if (written.length === 0)
+      return stageBodyCarries(artifactId, candidate, captures);
+    const seedSnapshot = Y.encodeSnapshot(Y.snapshot(candidate));
+    for (const update of written) Y.applyUpdate(candidate, update);
+    const staged = stageBodyCarries(artifactId, candidate, captures);
+    return {
+      ...staged,
+      seedSnapshot,
+      update: Y.mergeUpdates(
+        staged.update === null ? [...written] : [...written, staged.update],
+      ),
+    };
+  }
+
   function stageHeldCarryCandidate(
     artifactId: string,
     resident: Y.Doc,
     captures: readonly OpenEpicBodyCarryPlacement[],
-    placedUpdate: Uint8Array | null,
+    {
+      placedUpdate,
+      written,
+    }: {
+      readonly placedUpdate: Uint8Array | null;
+      /** Written before for the same sources, and not in `captures`. */
+      readonly written: readonly Uint8Array[];
+    },
   ): StagedBodyCarries | null {
     const candidate = new Y.Doc();
     try {
       Y.applyUpdate(candidate, Y.encodeStateAsUpdate(resident));
       const staged =
         placedUpdate === null
-          ? stageBodyCarries(artifactId, candidate, captures)
+          ? stageBeyondWritten(artifactId, candidate, captures, written)
           : {
               seedSnapshot: Y.encodeSnapshot(Y.snapshot(candidate)),
               update: placedUpdate,
@@ -2790,7 +2835,10 @@ export function createOpenEpicStore(
 
     const staged =
       managed === undefined
-        ? stageHeldCarryCandidate(artifactId, resident, captures, null)
+        ? stageHeldCarryCandidate(artifactId, resident, captures, {
+            placedUpdate: null,
+            written: [],
+          })
         : managed.stage(resident);
     if (staged === null || staged.unplacedCarries.length > 0) {
       managed?.onBlocked();
@@ -3096,7 +3144,7 @@ export function createOpenEpicStore(
       if (
         held === null ||
         !positionProvesHeldDisplay(held, owedCuts, archived, seed) ||
-        !proveArchivedSources(archived, seed, new Map())
+        !proveArchivedSources(archived, seed, new Map(), null)
       )
         return null;
       const awaitsService = () =>
@@ -3116,6 +3164,44 @@ export function createOpenEpicStore(
           ),
         awaitsService,
       };
+    }
+
+    /**
+     * What `copy` allows for the edits `origin` left of one document. A proof
+     * is kept: no later copy of the same document loses what it showed.
+     */
+    function ruleOnSource(
+      origin: OpenEpicStoreHandle,
+      requirement: ArtifactSeedRequirement,
+      successorDocGuid: string,
+      copy: Pick<SuccessorCopy, "update" | "receipt" | "publishedSeq">,
+    ): OutgoingBodyRuling {
+      const ruling = ruleOnOutgoingBody({
+        artifactId,
+        onChain: bodiesOnChain().has(artifactId),
+        outgoing: {
+          hostId: origin.hostId,
+          requirement,
+          confirmed: origin.readAcknowledgedBodyCarry?.(artifactId) ?? [],
+        },
+        copy: {
+          ...copy,
+          hostId,
+          documentMinor: documentStreamMinor(artifactId),
+        },
+      });
+      const { sourceDocGuid } = requirement;
+      if (ruling.kind === "unanswered" || sourceDocGuid === null) return ruling;
+      const succession = {
+        source: origin,
+        artifactId,
+        sourceDocGuid,
+        successorDocGuid,
+      };
+      if (ruling.kind === "proved")
+        noteProvedBodySource(succession, ruling.placement);
+      const placement = provedBodyPlacement(succession);
+      return placement === null ? ruling : { kind: "proved", placement };
     }
 
     /** The held display, when it has no acknowledged archive and owes nothing. */
@@ -3191,6 +3277,7 @@ export function createOpenEpicStore(
           readonly seed: ArtifactBodyTakeoverSeed | null;
           readonly archives: ReadonlyMap<object, AcknowledgedArchiveProof>;
           readonly isFresh: () => boolean;
+          readonly heldRuling: HeldBodyRuling | null;
         }
       | HeldBodyFollow
       | { readonly kind: "wait"; readonly for: "capture" | "proof" }
@@ -3199,7 +3286,13 @@ export function createOpenEpicStore(
       const archived = readAcknowledgedSources();
       const archives = new Map<object, AcknowledgedArchiveProof>();
       if (held === null && archived.length === 0)
-        return { kind: "ready", seed: null, archives, isFresh: isCurrent };
+        return {
+          kind: "ready",
+          seed: null,
+          archives,
+          isFresh: isCurrent,
+          heldRuling: null,
+        };
       const reading = (seedRead ??= readBodyProgressSeed(
         artifactId,
         watch,
@@ -3250,36 +3343,80 @@ export function createOpenEpicStore(
         isFresh,
       });
       if (byPosition !== null) return byPosition;
-      if (held !== null) {
-        const requirement = await held.readRequirement(isFresh);
-        if (!isFresh()) return { kind: "wait", for: "proof" };
-        if (requirement === null) return { kind: "wait", for: "capture" };
-        const unreadableHeld = undeclaredBodyContentIn(artifactId, [
-          requirement.coveredUpdate,
-        ]);
-        if (unreadableHeld !== null)
-          return { kind: "unreadable", content: unreadableHeld };
-        if (!seedCoversOutgoingBody(requirement, seed.receipt, seed.update))
-          return { kind: "wait", for: "proof" };
-      }
-      if (!proveArchivedSources(archived, seed, archives))
+      const heldRuling =
+        held === null ? null : await ruleOnHeldDisplay(held, seed, isFresh);
+      if (heldRuling !== null && heldRuling.kind !== "ruled") return heldRuling;
+      const confirmedCopy =
+        heldRuling?.ruling.kind === "proved" ? heldRuling : null;
+      if (!proveArchivedSources(archived, seed, archives, confirmedCopy))
         return { kind: "wait", for: "proof" };
-      return { kind: "ready", seed, archives, isFresh };
+      return { kind: "ready", seed, archives, isFresh, heldRuling };
+    }
+
+    /** The held display's document, and what the seed allows for it. */
+    interface HeldBodyRuling {
+      readonly kind: "ruled";
+      readonly origin: OpenEpicStoreHandle;
+      readonly docGuid: string | null;
+      readonly ruling: OutgoingBodyRuling;
+    }
+
+    /** The ruling, or what the held display waits for before it can be taken. */
+    async function ruleOnHeldDisplay(
+      held: HeldArtifactBody,
+      seed: ArtifactBodyTakeoverSeed,
+      isFresh: () => boolean,
+    ): Promise<
+      | HeldBodyRuling
+      | { readonly kind: "wait"; readonly for: "capture" | "proof" }
+      | { readonly kind: "unreadable"; readonly content: string }
+    > {
+      const requirement = await held.readRequirement(isFresh);
+      if (!isFresh()) return { kind: "wait", for: "proof" };
+      if (requirement === null) return { kind: "wait", for: "capture" };
+      const unreadable = undeclaredBodyContentIn(artifactId, [
+        requirement.coveredUpdate,
+      ]);
+      if (unreadable !== null)
+        return { kind: "unreadable", content: unreadable };
+      const { source: origin } = held;
+      const ruling = ruleOnSource(origin, requirement, seed.docGuid, seed);
+      return ruling.kind === "unproved" ||
+        (ruling.kind === "unanswered" && !ruling.covered)
+        ? { kind: "wait", for: "proof" }
+        : {
+            kind: "ruled",
+            origin,
+            docGuid: requirement.sourceDocGuid,
+            ruling,
+          };
     }
 
     /**
      * Proves each acknowledged archive against the seed into `archives`, false
      * until the seed holds every acknowledged cut. A host keeps the words it
      * acknowledged, so one is settled when a seed holds it and never replayed
-     * onto another seed: the body waits for that seed.
+     * onto another seed: the body waits for that seed. `confirmedCopy` names a
+     * document whose whole confirmed copy the seed is proved to hold, and so
+     * every cut acknowledged on it.
      */
     function proveArchivedSources(
       archived: readonly AcknowledgedSource[],
       seed: ArtifactBodyTakeoverSeed,
       archives: Map<object, AcknowledgedArchiveProof>,
+      confirmedCopy: {
+        readonly origin: OpenEpicStoreHandle;
+        readonly docGuid: string | null;
+      } | null,
     ): boolean {
       for (const { origin, archive } of archived) {
-        const proof = isServedAgain(origin)
+        const held =
+          isServedAgain(origin) ||
+          (confirmedCopy?.origin === origin &&
+            archive.every(
+              ({ source }) => source.sourceDocGuid === confirmedCopy.docGuid,
+            ));
+        const proof = held
           ? proveArchiveServedAgain(artifactId, archive, seed)
           : proveAcknowledgedArchive(artifactId, archive, seed);
         if (
@@ -3371,13 +3508,18 @@ export function createOpenEpicStore(
         if (qualified.kind === "follow")
           return followHeldBody(qualified, signal);
         if (qualified.kind !== "ready") return qualified;
-        const { seed, archives, isFresh } = qualified;
+        const { seed, archives, isFresh, heldRuling } = qualified;
         if (!isFresh()) return { kind: "wait", for: "proof" };
         if (held !== null && seed !== null) {
           const handedOff = await handOffProvedArchive(held, seed);
           if (handedOff !== null) return handedOff;
         }
-        let releaseWriter = held?.source.sealBodyWriter?.(artifactId);
+        // Typing that no server was given is placed with the editor open. The
+        // last check and the adoption are one step, so a key before it makes
+        // the capture stale and is in the next one, and a key after it is a
+        // new edit of the outgoing source, carried by itself.
+        const writerOpen = heldRuling?.ruling.kind === "proved";
+        let releaseWriter = writerOpen ? undefined : sealHeldWriter();
         let adopted = false;
         const unseal = () => {
           if (adopted) return;
@@ -3403,6 +3545,7 @@ export function createOpenEpicStore(
             retainedSources: heldContext.readCarrySources(),
             retireCoveredSource: (source) =>
               heldContext.retireCoveredSource(source),
+            ...(writerOpen ? { writerOpen } : {}),
           });
           if (!isFresh()) return { kind: "wait", for: "proof" };
           if (capture.kind !== "captured") return capture;
@@ -3413,6 +3556,10 @@ export function createOpenEpicStore(
           unseal();
         }
         return settlement;
+
+        function sealHeldWriter(): (() => void) | undefined {
+          return held?.source.sealBodyWriter?.(artifactId);
+        }
 
         /**
          * The unsealed hand-off for a held display when every carry source's
@@ -3515,11 +3662,14 @@ export function createOpenEpicStore(
                 adoption,
               );
               if (!adoptedClean)
-                return { settlement: { kind: "wait", for: "proof" } };
+                return { settlement: waitAfterRefusedAdoption(capture) };
             }
             if (isCurrent()) capture.covered();
             return { settlement: { kind: "wait", for: "coverage" } };
           }
+          const readRuling = await readSourceRulings(capture);
+          if (!ownsPlacement())
+            return { settlement: waitAfterRefusedAdoption(capture) };
           const unreadableCapture = undeclaredBodyContentIn(
             artifactId,
             capture.placements.flatMap(({ source }) =>
@@ -3565,11 +3715,15 @@ export function createOpenEpicStore(
                 ))
                 ? stagedCarry.update
                 : null;
+            const { carries, written } = placeBeyondSettled(
+              capture.placements,
+              readRuling,
+            );
             const staged = stageHeldCarryCandidate(
               artifactId,
               resident,
-              capture.placements,
-              reuse,
+              carries,
+              { placedUpdate: reuse, written },
             );
             if (
               staged !== null &&
@@ -3627,6 +3781,7 @@ export function createOpenEpicStore(
                 return staged;
               },
               commit: (request, staged) => {
+                notePlaced(staged);
                 state.pending = dispatchBodyProgressCarry(
                   request,
                   staged,
@@ -3643,11 +3798,175 @@ export function createOpenEpicStore(
           if (state.blocked)
             return { settlement: { kind: "wait", for: "proof" } };
           return {
-            settlement: {
-              kind: "wait",
-              for: state.attemptedNoOp ? "coverage" : "proof",
-            },
+            settlement: state.attemptedNoOp
+              ? { kind: "wait", for: "coverage" }
+              : waitAfterRefusedAdoption(capture),
           };
+        }
+
+        /** A key that landed first is in the next capture, not in a new seed. */
+        function waitAfterRefusedAdoption(
+          capture: ProgressCapture,
+        ): BodyProgressResult {
+          return {
+            kind: "wait",
+            for: isFresh() && !capture.isCurrent() ? "capture" : "proof",
+          };
+        }
+
+        /**
+         * What this copy allows for each captured edit that no server
+         * confirmed, or null where nothing is known of its document: it is then
+         * placed as it always was. A proof already made is read from its
+         * record: it outlives the source, which closes once its editor has left.
+         */
+        async function readSourceRulings(
+          capture: ProgressCapture,
+        ): Promise<
+          (carry: OpenEpicBodyCarryPlacement) => OutgoingBodyRuling | null
+        > {
+          const rulings = new Map<object, Map<string, OutgoingBodyRuling>>();
+          const unknown = new Map<object, Set<string>>();
+          for (const carry of capture.placements) {
+            const ruling = knownRuling(carry);
+            if (carry.origin === undefined || ruling === "none") continue;
+            const { origin, source } = carry;
+            if (ruling === "unknown") {
+              const documents = unknown.get(origin) ?? new Set<string>();
+              unknown.set(origin, documents.add(source.sourceDocGuid));
+              continue;
+            }
+            const known =
+              rulings.get(origin) ?? new Map<string, OutgoingBodyRuling>();
+            rulings.set(origin, known.set(source.sourceDocGuid, ruling));
+          }
+          for (const origin of heldContext.readCarrySources()) {
+            const documents = unknown.get(origin);
+            if (documents === undefined) continue;
+            const requirements = await readOutgoingRequirements(origin);
+            const copy = readSuccessorCopy();
+            if (copy === null) break;
+            const known =
+              rulings.get(origin) ?? new Map<string, OutgoingBodyRuling>();
+            rulings.set(origin, known);
+            for (const requirement of requirements) {
+              const { sourceDocGuid } = requirement;
+              if (sourceDocGuid !== null && documents.has(sourceDocGuid))
+                known.set(
+                  sourceDocGuid,
+                  ruleOnSource(origin, requirement, target.docGuid, copy),
+                );
+            }
+          }
+          return ({ origin, acknowledged, source }) =>
+            origin === undefined || acknowledged !== undefined
+              ? null
+              : (rulings.get(origin)?.get(source.sourceDocGuid) ?? null);
+        }
+
+        function knownRuling(
+          carry: OpenEpicBodyCarryPlacement,
+        ): OutgoingBodyRuling | "unknown" | "none" {
+          const succession = successionOf(carry);
+          if (succession === null || carry.acknowledged !== undefined)
+            return "none";
+          const placement = provedBodyPlacement(succession);
+          if (placement !== null) return { kind: "proved", placement };
+          if (carry.origin !== held?.source) return "unknown";
+          return heldRuling?.docGuid === carry.source.sourceDocGuid
+            ? heldRuling.ruling
+            : "none";
+        }
+
+        async function readOutgoingRequirements(
+          origin: OpenEpicStoreHandle,
+        ): Promise<readonly ArtifactSeedRequirement[]> {
+          try {
+            return (
+              (await origin.readScopedBodySeedRequirements?.(artifactId)) ?? []
+            );
+          } catch (cause: unknown) {
+            appLogger.error(
+              "[open-epic] could not read what an outgoing session confirmed",
+              { artifactId },
+              cause,
+            );
+            return [];
+          }
+        }
+
+        /** The copy read for the proof, or the one this window shows. */
+        function readSuccessorCopy(): Pick<
+          SuccessorCopy,
+          "update" | "receipt" | "publishedSeq"
+        > | null {
+          if (seed !== null) return seed;
+          const resident = bodyDocs.fragment(artifactId, artifactId)?.doc;
+          if (resident === null || resident === undefined) return null;
+          return {
+            update: Y.encodeStateAsUpdate(resident),
+            receipt: undefined,
+            publishedSeq:
+              storeApi?.getState().artifactRooms.bodyPublishedSeqByArtifactId?.[
+                artifactId
+              ],
+          };
+        }
+
+        function placeBeyondSettled(
+          placements: readonly OpenEpicBodyCarryPlacement[],
+          readRuling: (
+            carry: OpenEpicBodyCarryPlacement,
+          ) => OutgoingBodyRuling | null,
+        ): {
+          readonly carries: readonly OpenEpicBodyCarryPlacement[];
+          readonly written: readonly Uint8Array[];
+        } {
+          const written: Uint8Array[] = [];
+          const carries = placements.map((carry) => {
+            const ruling = readRuling(carry);
+            const succession = successionOf(carry);
+            if (
+              ruling === null ||
+              ruling.kind === "unanswered" ||
+              succession === null
+            )
+              return carry;
+            const unplaced = readUnplacedBodyEdits(succession, carry.source);
+            if (unplaced.written !== null) written.push(unplaced.written);
+            return {
+              ...carry,
+              source: unplaced.source,
+              ...(ruling.kind === "proved" ? { proved: ruling.placement } : {}),
+              covered: () => {
+                carry.covered();
+                noteSettledBodyEdits(succession, carry.source.localUpdate);
+              },
+            };
+          });
+          return { carries, written };
+        }
+
+        function successionOf({ origin, source }: OpenEpicBodyCarryPlacement) {
+          return origin === undefined
+            ? null
+            : {
+                source: origin,
+                artifactId,
+                sourceDocGuid: source.sourceDocGuid,
+                successorDocGuid: target.docGuid,
+              };
+        }
+
+        function notePlaced(staged: StagedBodyCarries): void {
+          for (const carry of staged.placedCarries) {
+            const succession = successionOf(carry);
+            if (carry.proved === undefined || succession === null) continue;
+            notePlacedBodyEdits(succession, {
+              localUpdate: carry.source.localUpdate,
+              update: staged.update,
+            });
+          }
         }
 
         function tryAcknowledgeArchivePrefix(
@@ -3832,6 +4151,7 @@ export function createOpenEpicStore(
             writableCarryGeneration(artifactId, target.docGuid) !== generation
           )
             return { settlement: { kind: "wait", for: "proof" } };
+          notePlaced(staged);
           const result = dispatchBodyProgressCarry(
             {
               artifactId,
