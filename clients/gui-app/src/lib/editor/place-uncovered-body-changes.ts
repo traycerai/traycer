@@ -4,6 +4,11 @@ import {
   Slice,
 } from "@tiptap/pm/model";
 import { ReplaceStep, type Step } from "@tiptap/pm/transform";
+import {
+  mergeRegionWords,
+  splitMergeRegions,
+  type MergeRegion,
+} from "./three-way-merge";
 
 export interface UnplacedBodyChange {
   readonly from: number;
@@ -18,11 +23,7 @@ export interface BodyChangePlacement {
 
 type Block = ProseMirrorNode;
 
-interface BodyRun {
-  readonly base: readonly Block[];
-  readonly local: readonly Block[];
-  readonly seed: readonly Block[];
-}
+type BodyRun = MergeRegion;
 
 interface Slot {
   readonly base: number;
@@ -44,6 +45,20 @@ interface PlacementPlan {
 type BlockKey = (block: Block) => string;
 
 /**
+ * How a gap both sides changed is combined:
+ * - `"append"`: the seed's blocks stay and every changed local block follows.
+ * - `"by-block"`: each block is taken from the side that changed it. A block
+ *   both changed is combined as under `"append"`.
+ * - `"by-word"`: also, two changes to one text block are merged inside it.
+ */
+export type BodyCombining = "append" | "by-block" | "by-word";
+
+interface Placing {
+  readonly key: BlockKey;
+  readonly combining: BodyCombining;
+}
+
+/**
  * Replay whole blocks from a covered body onto a fresh body of the same schema.
  * Keep both writers' words when they changed the same block or its slot cannot
  * be identified. Preserve seeded blocks except to replace or delete a proven
@@ -59,6 +74,31 @@ export function placeUncoveredBodyChanges(
   base: Block,
   local: Block,
   seed: Block,
+): BodyChangePlacement {
+  return placeBodyChanges(base, local, seed, "append");
+}
+
+/**
+ * The same, for a local change that was never given to a server, made on a
+ * `base` the seed is proved to hold. What the seed has besides is saved, and
+ * none of it is the local change come back, so a second copy of a block would
+ * only repeat words typed once. `"by-word"` needs a seed that holds the words
+ * of `base`; `"by-block"` reads that from the block itself.
+ */
+export function placeProvedBodyChanges(
+  base: Block,
+  local: Block,
+  seed: Block,
+  combining: Exclude<BodyCombining, "append">,
+): BodyChangePlacement {
+  return placeBodyChanges(base, local, seed, combining);
+}
+
+function placeBodyChanges(
+  base: Block,
+  local: Block,
+  seed: Block,
+  combining: BodyCombining,
 ): BodyChangePlacement {
   if (base.eq(local) || local.eq(seed)) return { steps: [], unplaced: [] };
   const unplaced = [
@@ -76,7 +116,8 @@ export function placeUncoveredBodyChanges(
     return encoded;
   };
   const run = childrenOf(base, local, seed);
-  const plan = validateSplices(seed, run.seed, planSplices(run, key));
+  const placing = { key, combining };
+  const plan = validateSplices(seed, run.seed, planSplices(run, placing));
   if (plan === null) return { steps: [], unplaced };
 
   const offsets: number[] = [0];
@@ -106,27 +147,38 @@ function childrenOf(base: Block, local: Block, seed: Block): BodyRun {
   return { base: children(base), local: children(local), seed: children(seed) };
 }
 
-function planSplices(run: BodyRun, key: BlockKey): Splice[] {
-  return visitGaps(run, key, (gap, bounds) => {
+function planSplices(run: BodyRun, placing: Placing): Splice[] {
+  return visitGaps(run, placing.key, (gap, bounds) => {
     if (equalBlocks(gap.base, gap.local) || equalBlocks(gap.local, gap.seed))
       return [];
-    const blocks = placeGap(gap, key);
+    const blocks = placeGap(gap, placing);
     const splice = trimSplice(gap.seed, blocks, bounds);
     return splice === null ? [] : [splice];
   });
 }
 
-function placeGap(run: BodyRun, key: BlockKey): readonly Block[] {
+function placeGap(run: BodyRun, placing: Placing): readonly Block[] {
+  const regions =
+    placing.combining === "append"
+      ? [run]
+      : (splitMergeRegions(run, placing.key) ?? [run]);
+  return regions.flatMap((region) => placeRegion(region, placing));
+}
+
+function placeRegion(run: BodyRun, placing: Placing): readonly Block[] {
   const { base, local, seed } = run;
   if (equalBlocks(seed, base)) return local;
+  if (equalBlocks(local, base) || equalBlocks(local, seed)) return seed;
   if (base.length === 1 && local.length === 1 && seed.length === 1) {
-    const nested = mergeContainer(base[0], local[0], seed[0], key);
+    const nested = mergeContainer(base[0], local[0], seed[0], placing);
     if (nested !== null) return [nested];
   }
+  const merged = placing.combining === "by-word" ? mergeRegionWords(run) : null;
+  if (merged !== null) return merged;
 
   // An ambiguous run has no counterpart we may remove. Its suffix is the
   // anchored placement of an earlier additive replay, including multiplicity.
-  const changed = changedBlocks(base, local, key);
+  const changed = changedBlocks(base, local, placing.key);
   const covered = suffixCoverage(seed, changed);
   return [...seed, ...changed.slice(covered)];
 }
@@ -135,12 +187,12 @@ function mergeContainer(
   base: Block,
   local: Block,
   seed: Block,
-  key: BlockKey,
+  placing: Placing,
 ): Block | null {
   if (
     base.isLeaf ||
     base.isTextblock ||
-    listItem(base) ||
+    (listItem(base) && placing.combining === "append") ||
     !base.sameMarkup(local) ||
     !base.sameMarkup(seed)
   )
@@ -153,7 +205,7 @@ function mergeContainer(
   }
 
   const run = childrenOf(base, local, seed);
-  const plan = validateSplices(seed, run.seed, planSplices(run, key));
+  const plan = validateSplices(seed, run.seed, planSplices(run, placing));
   if (plan === null) return null;
   if (
     (base.type.name === "table" || base.type.name === "tableRow") &&
