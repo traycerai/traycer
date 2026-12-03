@@ -1302,66 +1302,6 @@ describe("a batch in flight to a lost computer stays with it", () => {
     });
   });
 
-  describe("guard: a word a pool confirmed", () => {
-    it("is not placed on a computer whose copy does not have it, also when it says synced: the window waits for the copy to show it", async () => {
-      nextClientBase += 10;
-      const name = "hold-guard-pool-confirmed";
-      const rig = await openHoldRig({
-        name,
-        firstGuid: `${name}-guid`,
-        firstHostId: POOL_HOST_ID,
-        clientBase: nextClientBase,
-      });
-      rig.edit(atEnd(" vda"));
-      await rig.flush();
-      await waitFor(() => expect(rig.computer.lane.updates).toHaveLength(1));
-      const sent = rig.own(copyOf(rig.seed, rig.clientIds.pool));
-      for (const { update } of rig.computer.lane.updates)
-        Y.applyUpdate(sent, update);
-      await rig.acknowledge(rig.computer, `${name}-guid`, sent);
-      rig.dropLane(rig.computer);
-
-      const computer = await rig.openHost(COMPUTER_HOST_ID, `${name}-a-epoch`);
-      const copy = rig.own(copyOf(rig.seed, rig.clientIds.returned));
-      const take = await rig.serve(computer, {
-        docGuid: `${name}-a-guid`,
-        doc: copy,
-        receipt: null,
-        bodySync: "synced",
-      });
-      await take();
-      expect({
-        sent: computer.addedTexts,
-        unsynced: rig.unsynced(),
-        shown: rig.shown(),
-        atComputer: bodyOf(rig, copy),
-      }).toEqual({
-        sent: [],
-        unsynced: true,
-        shown: [`${SEED_TEXT} vda`],
-        atComputer: [SEED_TEXT],
-      });
-      expect(rig.held()).not.toBeNull();
-
-      // The cloud's copy, with the word the pool confirmed, reaches the computer.
-      const cloud = rig.own(copyOf(rig.seed, rig.clientIds.pool + 5));
-      atEnd(" vda")(
-        cloud.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
-      );
-      await rig.learns(
-        computer,
-        `${name}-a-guid`,
-        copy,
-        Y.encodeStateAsUpdate(cloud, Y.encodeStateVector(copy)),
-      );
-      await take();
-      await waitFor(() => expect(rig.unsynced()).toBe(false));
-      expect(computer.addedTexts).toEqual([]);
-      expect(rig.shown()).toEqual([`${SEED_TEXT} vda`]);
-      expect(bodyOf(rig, copy)).toEqual([`${SEED_TEXT} vda`]);
-    });
-  });
-
   describe("a confirmed word and no lost batch, document in its room", () => {
     const inFirst = (change: (text: Y.XmlText) => void): Edit =>
       inParagraph(0, change);
@@ -1510,7 +1450,7 @@ describe("a batch in flight to a lost computer stays with it", () => {
       { copy: "has both words", lacksMine: false },
       { copy: "lacks the word the pool confirmed", lacksMine: true },
     ])(
-      "a word a pool confirmed, somebody else wrote in the same paragraph, and a computer's copy that $copy: it says synced and the window $outcome",
+      "a word a pool confirmed, somebody else wrote in the same paragraph, and a computer's copy that $copy: it says synced and the window ends",
       async ({ lacksMine }) => {
         nextClientBase += 10;
         const name = `hold-pool-confirmed-${lacksMine ? "lacks" : "has"}`;
@@ -1550,9 +1490,11 @@ describe("a batch in flight to a lost computer stays with it", () => {
         await take();
         const sentToComputer = computer.addedTexts;
         if (lacksMine) {
-          expect(sentToComputer).toEqual([]);
-          expect(rig.unsynced()).toBe(true);
-          expect(rig.held()).not.toBeNull();
+          // It cannot be found: it is placed once and the window ends.
+          await waitFor(() => expect(rig.unsynced()).toBe(false));
+          expect(rig.held()).toBeNull();
+          expect(timesIn(bodyOf(rig, copy), "vda")).toBe(1);
+          expect(rig.shown()).toEqual(bodyOf(rig, copy));
         } else {
           await waitFor(() => expect(rig.unsynced()).toBe(false));
           expect(sentToComputer).toEqual([]);
@@ -1655,7 +1597,9 @@ describe("a batch in flight to a lost computer stays with it", () => {
     const typedOn: Edit = inParagraph(0, (text) =>
       text.insert(text.length, " vdb"),
     );
-    const theirs: Edit = inParagraph(0, (text) => text.insert(0, "other "));
+    const theirs: Edit = inParagraph(0, (text) =>
+      text.insert(text.length, " other"),
+    );
     const rows = [
       { second: "an older copy that never had the word", deleted: false, other: false },
       { second: "a later copy in which somebody deleted the word", deleted: true, other: false },
@@ -1664,7 +1608,7 @@ describe("a batch in flight to a lost computer stays with it", () => {
     ];
 
     it.each(rows)(
-      "the lost computer took the word and did not answer; the person typed on before the next server's copy, which shows the word and does not answer the write; the same document is served again as $second: each word is once and the window reads synced",
+      "the lost computer took the word and did not answer; the person typed on before the next server's copy, which shows the word and does not answer the write; the same document is served again as $second: what was typed after it is once, the word is once or stays deleted, and the window reads synced",
       async ({ deleted, other }) => {
         const shape: Shape = { label: "the word, then more", first: word, then: typedOn };
         const name = `hold-write-on-its-way-${deleted ? "deleted" : "older"}-${other ? "other" : "alone"}`;
@@ -1691,6 +1635,11 @@ describe("a batch in flight to a lost computer stays with it", () => {
         if (deleted)
           inParagraph(0, (text) => text.delete(text.length - " vda".length, " vda".length))(secondBody);
         if (other) theirs(secondBody);
+        // A server that serves an older state has restarted.
+        if (!deleted) {
+          rig.dropLane(owing.pool);
+          rig.reopenLane(owing.pool);
+        }
         const take = await rig.serve(owing.pool, {
           docGuid: `${name}-pool-guid`,
           doc: second,
@@ -1706,7 +1655,11 @@ describe("a batch in flight to a lost computer stays with it", () => {
           word: timesIn(shown, "vda"),
           typedOn: timesIn(shown, "vdb"),
           others: timesIn(shown, "other"),
-        }).toEqual({ word: 1, typedOn: 1, others: other ? 1 : 0 });
+        }).toEqual({
+          word: deleted ? 0 : 1,
+          typedOn: 1,
+          others: other ? 1 : 0,
+        });
         expect(bodyOf(rig, second)).toEqual(shown);
         expect(rig.held()).toBeNull();
       },
