@@ -201,12 +201,12 @@ export class HostLifecycleService {
    */
   private viewRunAdmission: HostLifecycleRunAdmission | null = null;
   /**
-   * The same, as the last OBSERVATION read it: what `observe` compares the
-   * next read against to see a terminal run end. Kept apart from
+   * The supervisor pid of the terminal run the last OBSERVATION found, or
+   * `null`: what `observe` follows to see that run end. Kept apart from
    * `viewRunAdmission` so a `getView` between two observations cannot consume
    * that edge.
    */
-  private observedRunAdmission: HostLifecycleRunAdmission | null = null;
+  private followedTerminalSupervisorPid: number | null = null;
   private observationQueued = false;
   private lastEmittedViewKey: string | null = null;
   private readonly listeners = new Set<(view: HostLifecycleView) => void>();
@@ -296,21 +296,25 @@ export class HostLifecycleService {
   }
 
   /**
-   * How the running supervisor's run was started, read fresh: `foreground`
-   * for a host a person started in a terminal, which this app leaves alone.
-   * `null` when no live supervisor record says (none, a dead one's leftover,
-   * or one from a CLI that predates the field). Never rejects.
+   * Whether the running host is to be left as a terminal run is, read fresh
+   * for the quit: its supervisor admitted `foreground` (a person's `traycer
+   * host start`, which this app leaves alone), or its record in a writer's
+   * hand (`readSupervisorRunProvingAbsence`'s `in-motion`), when the run may
+   * be that. `false` when no live supervisor record says so (none, a dead
+   * one's leftover, one from a CLI that predates the field, or one unreadable
+   * for a lasting reason). Never rejects.
    */
-  async readRunAdmission(): Promise<HostLifecycleRunAdmission | null> {
+  async readRunIsTerminal(): Promise<boolean> {
     try {
-      return (await this.store.readSupervisorRun()).admittedAs;
+      const run = await this.store.readSupervisorRunProvingAbsence();
+      return run === "in-motion" || run.admittedAs === "foreground";
     } catch {
-      return null;
+      return false;
     }
   }
 
   /**
-   * `readRunAdmission` as the last derived view read it, for a caller that
+   * The run's admission as the last derived view read it, for a caller that
    * cannot wait (the tray and app menus): `null` before the first view. Every
    * `onChange` notification is derived after it is updated.
    */
@@ -321,6 +325,11 @@ export class HostLifecycleService {
   /** See `HostLifecyclePolicyStore.readIdentifiedSupervisorPid`. */
   readIdentifiedSupervisorPid(): Promise<number | null> {
     return this.store.readIdentifiedSupervisorPid();
+  }
+
+  /** See `HostLifecyclePolicyStore.terminalRunHolds`. */
+  terminalRunHolds(heldPid: number): Promise<boolean> {
+    return this.store.terminalRunHolds(heldPid);
   }
 
   onChange(listener: (view: HostLifecycleView) => void): () => void {
@@ -463,7 +472,9 @@ export class HostLifecycleService {
    * make (`E_HOST_NOT_SERVICE_RUN`), so a stage that is ready while it runs
    * waits on it, and the renderer says "stop it to finish the update". When
    * an observation finds that run ended - its record gone, stale, or a
-   * service run in its place - this runs the launch reconcile's own step,
+   * service run in its place, or its supervisor provably dead while the
+   * record cannot be read (`readTerminalRun`) - this runs the launch
+   * reconcile's own step,
    * `applyStaged("launch")` (`host apply --respect-hold`): a no-op with
    * nothing staged, and a deliberately held version stays. Without it the
    * next start - the selection authority's or the health monitor's, both
@@ -475,10 +486,12 @@ export class HostLifecycleService {
    * logged.
    */
   private async followTerminalRun(): Promise<void> {
-    const previous = this.observedRunAdmission;
-    const run = await this.store.readSupervisorRun();
-    this.observedRunAdmission = run.admittedAs;
-    if (previous !== "foreground" || run.admittedAs === "foreground") return;
+    const followed = this.followedTerminalSupervisorPid;
+    const run = await this.store.readTerminalRun(followed);
+    if (run.kind === "unknown") return;
+    this.followedTerminalSupervisorPid =
+      run.kind === "terminal" ? run.supervisorPid : null;
+    if (followed === null || run.kind === "terminal") return;
     if (!this.lanesActive()) return;
     log.info("[host-lifecycle] terminal host run ended", {
       reason: "terminal-run-ended",

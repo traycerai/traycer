@@ -47,14 +47,33 @@ export interface LiveServiceSupervisor {
  * pid, a pid the OS reused, a record whose identity could not be read, a run
  * state an exit left for its successor, or no record at all all read as
  * `null`: those starts behave exactly as before.
+ *
+ * A record in a writer's hand (`readLiveSupervisorRun`'s `in-motion`) may be
+ * a relaunching supervisor's, so the answer waits for it to settle, read
+ * again every `IN_MOTION_POLL_MS` within the relaunch wait's own bound,
+ * `SUPERVISOR_RELAUNCH_WAIT_MS`; a record still in motion then reads `null`.
  */
 export async function findLiveServiceSupervisor(
   environment: Environment,
 ): Promise<LiveServiceSupervisor | null> {
-  const run = await readLiveSupervisorRun(environment);
-  if (run === null || run.admission === "foreground") return null;
-  return { supervisorPid: run.supervisorPid };
+  const deadline = Date.now() + SUPERVISOR_RELAUNCH_WAIT_MS;
+  for (;;) {
+    const run = await readLiveSupervisorRun(environment);
+    if (run !== "in-motion") {
+      return run === null || run.admission === "foreground"
+        ? null
+        : { supervisorPid: run.supervisorPid };
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return null;
+    await new Promise((resolve) => {
+      setTimeout(resolve, Math.min(IN_MOTION_POLL_MS, remaining));
+    });
+  }
 }
+
+/** How often a supervisor record in motion is read again. */
+const IN_MOTION_POLL_MS = 100;
 
 /**
  * How long a start waits for a live supervisor's relaunch: the longest single

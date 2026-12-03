@@ -6,6 +6,7 @@ import {
   readdir,
   readFile,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -706,6 +707,46 @@ describe("HostLifecyclePolicyStore.readSupervisorRun", () => {
       admittedAs: null,
       cliVersion: null,
     });
+  });
+});
+
+describe("HostLifecyclePolicyStore proving reads and terminal hold", () => {
+  it("reports a held supervisor record in motion and keeps the live pid held", async () => {
+    const store = makeStore(OWN_IDENTITY);
+    await mkdir(hostHome, { recursive: true });
+    await writeFile(
+      recordClaimPath(store.supervisorPath, "release", {
+        pid: process.pid,
+        fingerprint: await ownPidStartFingerprintAsync(),
+      }),
+      "record",
+      "utf8",
+    );
+
+    expect(await store.readSupervisorRunProvingAbsence()).toBe("in-motion");
+    expect(await store.terminalRunHolds(process.pid)).toBe(true);
+  });
+
+  it("treats a lasting symlink as no run while retaining the hold for a live pid", async () => {
+    const store = makeStore(OWN_IDENTITY);
+    await mkdir(hostHome, { recursive: true });
+    await symlink("missing-target", store.supervisorPath);
+
+    expect(await store.readSupervisorRunProvingAbsence()).toMatchObject({
+      state: "not-running",
+      supervisorPid: null,
+    });
+    expect(await store.terminalRunHolds(process.pid)).toBe(true);
+  });
+
+  it("ends a terminal hold on a proven absence", async () => {
+    const store = makeStore(OWN_IDENTITY);
+
+    expect(await store.readSupervisorRunProvingAbsence()).toMatchObject({
+      state: "not-running",
+      supervisorPid: null,
+    });
+    expect(await store.terminalRunHolds(process.pid)).toBe(false);
   });
 });
 

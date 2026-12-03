@@ -1,4 +1,11 @@
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -20,6 +27,7 @@ import {
   type DesktopPresenceOnExit,
 } from "@traycer/protocol/config/desktop-presence";
 import { recordClaimPath } from "@traycer/protocol/config/record-claim";
+import { ownPidStartFingerprintAsync } from "@traycer/protocol/config/credentials-lock";
 import {
   __setAsyncProcessLivenessReaderForTest,
   __setAsyncProcessStartIdentityReaderForTest,
@@ -855,6 +863,7 @@ describe("presence reclaim during observation", () => {
         code: "ENOENT",
       });
     });
+    await harness.service.writeLaunchPresence();
   });
 });
 
@@ -1848,12 +1857,36 @@ describe("getView surfaces admittedAs, and a foreground run pends a restart unde
     expect(view.pending).toBe("none");
   });
 
-  it("readRunAdmission() freshly reads the live foreground record", async () => {
+  it("readRunIsTerminal() freshly reads the live foreground record", async () => {
     const harness = makeHarness("managed", POLL_MS);
     await writeRawSupervisorRun(harness.store, RECORDED_PID, "foreground");
     stubLiveIdentityMatch();
 
-    expect(await harness.service.readRunAdmission()).toBe("foreground");
+    expect(await harness.service.readRunIsTerminal()).toBe(true);
+  });
+
+  it("readRunIsTerminal() keeps the host for an in-motion supervisor record", async () => {
+    const harness = makeHarness("managed", POLL_MS);
+    await writeRawSupervisorRun(harness.store, RECORDED_PID, "foreground");
+    await writeFile(
+      recordClaimPath(harness.store.supervisorPath, "release", {
+        pid: process.pid,
+        fingerprint: await ownPidStartFingerprintAsync(),
+      }),
+      "terminal record",
+      "utf8",
+    );
+    await rm(harness.store.supervisorPath);
+
+    expect(await harness.service.readRunIsTerminal()).toBe(true);
+  });
+
+  it("readRunIsTerminal() treats a lasting unreadable record as no terminal run", async () => {
+    const harness = makeHarness("managed", POLL_MS);
+    await mkdir(hostHome, { recursive: true });
+    await symlink("missing-target", harness.store.supervisorPath);
+
+    expect(await harness.service.readRunIsTerminal()).toBe(false);
   });
 
   it("currentRunAdmission() is null before any view is derived, and reflects the last derived view after", async () => {
@@ -1937,7 +1970,7 @@ describe("→ none commits on a not-service-run stop (the review's ruling)", () 
 // that was waiting behind the foreground run lands as soon as it ends.
 // ---------------------------------------------------------------------------
 describe("a terminal run ending applies a ready launch stage", () => {
-  const RECORDED_PID = 777_003;
+  const RECORDED_PID = process.pid;
   const RECORDED_IDENTITY = requireIdentity(
     formatDarwinProcessStartIdentity("Sun Jul 6 12:00:00 2026"),
   );
@@ -1998,7 +2031,7 @@ describe("a terminal run ending applies a ready launch stage", () => {
     );
   });
 
-  it("case 2: a foreground record observed twice with no edge does not call applyStaged", async () => {
+  it("does not apply a launch stage while the followed terminal record is in motion", async () => {
     const harness = makeHarness("managed", POLL_MS);
     await writeCliPolicy(harness.store, 4, "background");
     await writeRawSupervisorRun(harness.store, RECORDED_PID, "foreground");
@@ -2009,6 +2042,15 @@ describe("a terminal run ending applies a ready launch stage", () => {
       expect(harness.views.length).toBeGreaterThan(0);
     });
 
+    await writeFile(
+      recordClaimPath(harness.store.supervisorPath, "release", {
+        pid: process.pid,
+        fingerprint: await ownPidStartFingerprintAsync(),
+      }),
+      "terminal record",
+      "utf8",
+    );
+    await rm(harness.store.supervisorPath);
     harness.records.fire();
     await settle();
 

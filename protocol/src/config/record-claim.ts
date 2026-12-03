@@ -8,8 +8,10 @@ import {
   queryPidStartFingerprint,
 } from "./credentials-lock";
 import {
+  NOT_REGULAR_CAUSES,
   readRegularFileNoFollow,
   readRegularFileNoFollowProvingAbsence,
+  type NotRegularCause,
   type RegularFileNoFollowRead,
 } from "./host-update-attempt-fs";
 
@@ -192,6 +194,70 @@ export async function readRecordProvingAbsence(
     return { kind: "unreadable", cause: "record-moved-during-read" };
   }
   return again;
+}
+
+/** The `unreadable` causes {@link readRecordProvingAbsence} adds to its read's. */
+export const RECORD_MOTION_CAUSES = [
+  "record-claimed-aside",
+  "record-moved-during-read",
+] as const;
+
+type NamedUnreadableCause =
+  | NotRegularCause
+  | (typeof RECORD_MOTION_CAUSES)[number];
+
+/**
+ * What an `unreadable` answer of {@link readRecordProvingAbsence} says.
+ *
+ * - `in-motion`: a writer is at work on the name - the record is claimed
+ *   aside, was moved during the read, or appeared or was replaced at the
+ *   open. It clears when that writer finishes, within its few operations;
+ *   only a claim on Windows or from 1.5.4, whose dead claimer's pid another
+ *   process now has, holds until that process exits.
+ * - `lasting`: the name holds something none of our writers leaves there (a
+ *   link, a directory or another special file), or the read failed (a
+ *   permission or I/O error). Waiting does not clear it; the next
+ *   supervisor's write replaces any of them but a directory.
+ *
+ * A decision that would refuse or wait on a record it cannot read does so
+ * only on `in-motion`, and takes `lasting` as it takes no record.
+ */
+export type UnreadableRecordVerdict = "in-motion" | "lasting";
+
+const NAMED_UNREADABLE_CAUSES: ReadonlySet<string> = new Set<string>([
+  ...NOT_REGULAR_CAUSES,
+  ...RECORD_MOTION_CAUSES,
+]);
+
+function isNamedUnreadableCause(cause: string): cause is NamedUnreadableCause {
+  return NAMED_UNREADABLE_CAUSES.has(cause);
+}
+
+function namedUnreadableVerdict(
+  cause: NamedUnreadableCause,
+): UnreadableRecordVerdict {
+  switch (cause) {
+    case "record-claimed-aside":
+    case "record-moved-during-read":
+    case "attempt-record-appeared-at-open":
+    case "attempt-record-swapped-at-open":
+      return "in-motion";
+    case "attempt-record-is-symlink":
+    case "attempt-record-not-a-regular-file":
+      return "lasting";
+  }
+}
+
+/**
+ * The verdict on an `unreadable` cause. Every cause the reads name has one
+ * here; any other cause is the error a failed open or read threw, `lasting`.
+ */
+export function unreadableRecordVerdict(
+  cause: string,
+): UnreadableRecordVerdict {
+  return isNamedUnreadableCause(cause)
+    ? namedUnreadableVerdict(cause)
+    : "lasting";
 }
 
 /**

@@ -116,6 +116,8 @@ import {
   isProcessAlive,
 } from "../../store/process-identity";
 import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
+import { ownPidStartFingerprintAsync } from "@traycer/protocol/config/credentials-lock";
+import { recordClaimPath } from "@traycer/protocol/config/record-claim";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
@@ -189,6 +191,18 @@ function writeLiveForegroundRun(): void {
     supervisorStartIdentity: ownProcessStartIdentity(),
     admission: "foreground",
   });
+}
+
+async function claimSupervisorRecord(): Promise<void> {
+  writeLiveForegroundRun();
+  writeFileSync(
+    recordClaimPath(join(hostRoot(), "supervisor.json"), "release", {
+      pid: process.pid,
+      fingerprint: await ownPidStartFingerprintAsync(),
+    }),
+    "held",
+  );
+  rmSync(join(hostRoot(), "supervisor.json"));
 }
 
 /**
@@ -295,6 +309,51 @@ afterEach(() => {
 });
 
 describe("host stop - foreground-run refusal", () => {
+  it("desktop stop refuses an in-motion run before touching the pid, intent, or service", async () => {
+    await claimSupervisorRecord();
+    mocks.findLiveIncumbentHostMock.mockResolvedValue(LIVE_INCUMBENT_HOST);
+    const pidPath = join(hostRoot(), "pid.json");
+    writeFileSync(pidPath, "pid metadata");
+    writeStopIntentFile();
+    const intentBefore = readFileSync(stopIntentPath(), "utf8");
+
+    const { buildHostStopCommand } = await import("../host-stop");
+    await expect(
+      buildHostStopCommand({
+        force: false,
+        ifIdle: false,
+        lifecycleOrigin: "desktop",
+      })(fakeCtx()),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_RUN_UNCONFIRMED,
+      message:
+        "host stop: couldn't tell whether the running host was started in a terminal, so nothing changed. Try again in a moment.",
+    });
+
+    expect(readFileSync(pidPath, "utf8")).toBe("pid metadata");
+    expect(readFileSync(stopIntentPath(), "utf8")).toBe(intentBefore);
+    expect(mocks.controllerCalls).toEqual([]);
+  });
+
+  it("plain terminal stop refuses an in-motion run", async () => {
+    await claimSupervisorRecord();
+    mocks.findLiveIncumbentHostMock.mockResolvedValue(LIVE_INCUMBENT_HOST);
+
+    const { buildHostStopCommand } = await import("../host-stop");
+    await expect(
+      buildHostStopCommand({
+        force: false,
+        ifIdle: false,
+        lifecycleOrigin: "terminal",
+      })(fakeCtx()),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_RUN_UNCONFIRMED,
+      message:
+        "host stop: couldn't tell whether the running host was started in a terminal, so nothing changed. Try again in a moment.",
+    });
+    expect(mocks.controllerCalls).toEqual([]);
+  });
+
   it("a plain stop rejects E_HOST_NOT_SERVICE_RUN over a live foreground run, naming the supervisor and host pids", async () => {
     writeLiveForegroundRun();
     mocks.findLiveIncumbentHostMock.mockResolvedValue(LIVE_INCUMBENT_HOST);
@@ -399,7 +458,7 @@ describe("host stop - foreground-run refusal", () => {
   });
 
   it("--force is never refused, even over the same live foreground run", async () => {
-    writeLiveForegroundRun();
+    await claimSupervisorRecord();
     mocks.findLiveIncumbentHostMock.mockResolvedValue(LIVE_INCUMBENT_HOST);
 
     const { buildHostStopCommand } = await import("../host-stop");

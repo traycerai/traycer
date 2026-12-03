@@ -1,9 +1,11 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import type { SupervisorRecord } from "@traycer/protocol/config/supervisor-record";
+import { ownPidStartFingerprintAsync } from "@traycer/protocol/config/credentials-lock";
+import { recordClaimPath } from "@traycer/protocol/config/record-claim";
 
 // `findLiveServiceSupervisor` (host/service-supervisor-relaunch.ts, NEW for
 // the crash-relaunch race with `host ensure`) narrows `readLiveSupervisorRun` to "the
@@ -23,7 +25,10 @@ import {
   type SupervisorRunState,
 } from "../lifecycle-files";
 import { readLiveSupervisorRun } from "../live-supervisor-run";
-import { findLiveServiceSupervisor } from "../service-supervisor-relaunch";
+import {
+  findLiveServiceSupervisor,
+  SUPERVISOR_RELAUNCH_WAIT_MS,
+} from "../service-supervisor-relaunch";
 
 const roots: string[] = [];
 
@@ -36,6 +41,7 @@ async function freshHome(): Promise<string> {
 }
 
 afterEach(async () => {
+  vi.useRealTimers();
   homeRef.current = "";
   await Promise.all(
     roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
@@ -127,5 +133,31 @@ describe("findLiveServiceSupervisor", () => {
     homeRef.current = hostHomeDir;
 
     expect(await findLiveServiceSupervisor("production")).toBeNull();
+  });
+
+  it("stops waiting when an in-motion supervisor record outlasts the relaunch bound", async () => {
+    const hostHomeDir = await freshHome();
+    await writePairedRecords(
+      hostHomeDir,
+      process.pid,
+      "granted",
+      readProcessStartIdentity(process.pid),
+    );
+    const recordPath = join(hostHomeDir, "supervisor.json");
+    await rename(
+      recordPath,
+      recordClaimPath(recordPath, "release", {
+        pid: process.pid,
+        fingerprint: await ownPidStartFingerprintAsync(),
+      }),
+    );
+    expect(await readLiveSupervisorRun("production")).toBe("in-motion");
+
+    vi.useFakeTimers();
+    const pending = findLiveServiceSupervisor("production");
+    await vi.advanceTimersByTimeAsync(SUPERVISOR_RELAUNCH_WAIT_MS);
+
+    await expect(pending).resolves.toBeNull();
+    vi.useRealTimers();
   });
 });

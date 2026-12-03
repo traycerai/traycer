@@ -88,6 +88,8 @@ function startMonitor(deps: {
     }),
     readLiveness: DEAD,
     readLiveSupervisorPid: () => Promise.resolve(null),
+    terminalRunHolds: () => Promise.resolve(false),
+
     onHostUnresponsive: () => undefined,
   });
 }
@@ -225,6 +227,8 @@ describe("startHostHealthMonitor", () => {
       }),
       readLiveness: DEAD,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
+
       onHostUnresponsive: () => undefined,
     });
     await ticks(6);
@@ -296,6 +300,7 @@ describe("startHostHealthMonitor", () => {
       }),
       readLiveness: ALIVE,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive: () => undefined,
     });
 
@@ -687,6 +692,7 @@ describe("startHostHealthMonitor", () => {
       }),
       readLiveness: liveness,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive: () => undefined,
     });
 
@@ -720,6 +726,7 @@ describe("startHostHealthMonitor", () => {
       }),
       readLiveness: ALIVE,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive: () => undefined,
     });
 
@@ -754,6 +761,7 @@ describe("startHostHealthMonitor", () => {
       }),
       readLiveness: ALIVE,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive,
     };
     publishThroughPidJson(() => SNAPSHOT, PUBLISHED_IDENTITY);
@@ -799,6 +807,7 @@ describe("startHostHealthMonitor", () => {
       }),
       readLiveness: ALIVE,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive,
     });
 
@@ -840,6 +849,7 @@ describe("startHostHealthMonitor", () => {
       }),
       readLiveness: ALIVE,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive,
     });
 
@@ -868,6 +878,7 @@ describe("startHostHealthMonitor", () => {
       }),
       readLiveness: ALIVE,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive,
     });
 
@@ -907,6 +918,7 @@ describe("startHostHealthMonitor", () => {
       }),
       readLiveness: ALIVE,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive,
     });
 
@@ -955,6 +967,7 @@ describe("startHostHealthMonitor", () => {
       }),
       readLiveness: ALIVE,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive,
     });
 
@@ -985,6 +998,7 @@ describe("startHostHealthMonitor", () => {
       }),
       readLiveness: ALIVE,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive,
     });
 
@@ -1039,6 +1053,7 @@ describe("startHostHealthMonitor", () => {
       }),
       readLiveness: ALIVE,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive,
     });
 
@@ -1122,6 +1137,7 @@ describe("startHostHealthMonitor", () => {
         }),
         readLiveness: ALIVE,
         readLiveSupervisorPid: () => Promise.resolve(null),
+        terminalRunHolds: () => Promise.resolve(false),
         onHostUnresponsive: (next) => {
           told.push(next);
         },
@@ -1317,6 +1333,7 @@ describe("startHostHealthMonitor", () => {
         }),
         readLiveness: ALIVE,
         readLiveSupervisorPid: () => Promise.resolve(null),
+        terminalRunHolds: () => Promise.resolve(false),
         onHostUnresponsive: (next) => {
           told.push(next);
         },
@@ -1549,6 +1566,7 @@ describe("startHostHealthMonitor", () => {
           }),
           readLiveness: ALIVE,
           readLiveSupervisorPid: () => Promise.resolve(null),
+          terminalRunHolds: () => Promise.resolve(false),
           onHostUnresponsive: (next) => {
             told.push(next);
           },
@@ -1631,6 +1649,7 @@ describe("startHostHealthMonitor", () => {
           }),
           readLiveness: ALIVE,
           readLiveSupervisorPid: () => Promise.resolve(null),
+          terminalRunHolds: () => Promise.resolve(false),
           onHostUnresponsive: (next) => {
             told.push(next);
           },
@@ -1684,6 +1703,7 @@ describe("startHostHealthMonitor", () => {
           }),
           readLiveness: ALIVE,
           readLiveSupervisorPid: () => Promise.resolve(null),
+          terminalRunHolds: () => Promise.resolve(false),
           onHostUnresponsive: (next) => {
             told.push(next);
           },
@@ -1759,6 +1779,7 @@ describe("startHostHealthMonitor", () => {
       }),
       readLiveness,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive: () => undefined,
     });
 
@@ -1790,6 +1811,7 @@ describe("startHostHealthMonitor", () => {
       governor: createHostRecoveryGovernor({ readLiveness, now: undefined }),
       readLiveness,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive: () => undefined,
     });
     try {
@@ -1829,6 +1851,7 @@ describe("startHostHealthMonitor", () => {
       governor: createHostRecoveryGovernor({ readLiveness, now: undefined }),
       readLiveness,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive: () => undefined,
     });
     try {
@@ -1879,6 +1902,7 @@ describe("startHostHealthMonitor", () => {
       governor: createHostRecoveryGovernor({ readLiveness, now: undefined }),
       readLiveness,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive: () => undefined,
     });
     try {
@@ -1926,6 +1950,7 @@ describe("startHostHealthMonitor", () => {
       governor: createHostRecoveryGovernor({ readLiveness, now: undefined }),
       readLiveness,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive: () => undefined,
     });
     try {
@@ -1983,6 +2008,7 @@ describe("startHostHealthMonitor", () => {
         governor: createHostRecoveryGovernor({ readLiveness, now: undefined }),
         readLiveness,
         readLiveSupervisorPid: () => Promise.resolve(null),
+        terminalRunHolds: () => Promise.resolve(false),
         onHostUnresponsive: () => undefined,
       });
       try {
@@ -2103,6 +2129,7 @@ describe("startHostHealthMonitor", () => {
       }),
       readLiveness,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive: () => undefined,
     });
 
@@ -2153,6 +2180,7 @@ describe("startHostHealthMonitor", () => {
       governor: createHostRecoveryGovernor({ readLiveness, now: undefined }),
       readLiveness,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive: () => undefined,
     });
 
@@ -2209,6 +2237,7 @@ describe("startHostHealthMonitor", () => {
       governor: createHostRecoveryGovernor({ readLiveness, now: undefined }),
       readLiveness,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive: () => undefined,
     });
 
@@ -2263,6 +2292,7 @@ describe("startHostHealthMonitor", () => {
       governor: createHostRecoveryGovernor({ readLiveness, now: undefined }),
       readLiveness,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive: () => undefined,
     });
 
@@ -2333,6 +2363,7 @@ describe("startHostHealthMonitor", () => {
       governor: createHostRecoveryGovernor({ readLiveness, now: undefined }),
       readLiveness,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive: () => undefined,
     });
 
@@ -2396,6 +2427,7 @@ describe("startHostHealthMonitor", () => {
       governor: createHostRecoveryGovernor({ readLiveness, now: undefined }),
       readLiveness,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive: () => undefined,
     });
 
@@ -2476,6 +2508,7 @@ describe("startHostHealthMonitor", () => {
       governor: createHostRecoveryGovernor({ readLiveness, now: undefined }),
       readLiveness,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive: () => undefined,
     });
 
@@ -2568,6 +2601,7 @@ describe("startHostHealthMonitor", () => {
       governor: createHostRecoveryGovernor({ readLiveness, now: undefined }),
       readLiveness,
       readLiveSupervisorPid,
+      terminalRunHolds: async (heldPid) => liveSupervisorPid === heldPid,
       onHostUnresponsive: () => undefined,
     });
 
@@ -2647,6 +2681,7 @@ describe("startHostHealthMonitor", () => {
       governor: createHostRecoveryGovernor({ readLiveness, now: undefined }),
       readLiveness,
       readLiveSupervisorPid: () => Promise.resolve(null),
+      terminalRunHolds: () => Promise.resolve(false),
       onHostUnresponsive: () => undefined,
     });
 

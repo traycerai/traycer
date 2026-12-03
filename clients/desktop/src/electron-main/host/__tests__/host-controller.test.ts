@@ -114,6 +114,7 @@ vi.mock("../../app/host-login-item", () => ({
   hasUnappliedPendingLoginItemRevision: vi.fn(async () => false),
   readHostLaunchdJobs: vi.fn(async () => "loaded"),
   readHostLoginItemStatus: vi.fn(() => "enabled"),
+  readHostLaunchdJobTarget: vi.fn(async () => ({ kind: "absent" })),
   readParkedRegistrationTakeover: vi.fn(async () => ({
     kind: "no-takeover",
     reason: "primary-manageable",
@@ -373,7 +374,7 @@ import {
   HOST_NOT_SERVICE_RUN_MESSAGE,
   HOST_REMOVED_BY_USER_MESSAGE,
   HOST_RESTART_TARGET_CHANGED_MESSAGE,
-  HOST_TEARDOWN_RUN_UNCONFIRMED_MESSAGE,
+  HOST_RUN_UNCONFIRMED_MESSAGE,
   HOST_STARTUP_TURNED_OFF_NOTE,
   HOST_UNINSTALL_HOST_BUSY_MESSAGE,
   HOST_UNINSTALL_HOST_RUNNING_MESSAGE,
@@ -469,7 +470,7 @@ const readSupervisorRunMock = vi.fn<() => Promise<SupervisorRunRead>>();
 // The teardown's proving read. Answers what `readSupervisorRunMock` answers
 // unless a test reads through a real store.
 const readSupervisorRunProvingAbsenceMock =
-  vi.fn<() => Promise<SupervisorRunRead | "unreadable">>();
+  vi.fn<() => Promise<SupervisorRunRead | "in-motion">>();
 const SUPERVISOR_RUN_PORT = {
   readSupervisorRun: readSupervisorRunMock,
   readSupervisorRunProvingAbsence: readSupervisorRunProvingAbsenceMock,
@@ -8687,13 +8688,48 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
 
       expect(outcome).toEqual({
         kind: "deferred",
-        message: HOST_TEARDOWN_RUN_UNCONFIRMED_MESSAGE,
+        message: HOST_RUN_UNCONFIRMED_MESSAGE,
       });
       expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
       expect(uninstallSpawnCount()).toBe(0);
       expect(await isHostRemovedByUser()).toBe(false);
     },
   );
+
+  it("Disable refuses on packaged macOS while supervisor.json is claimed aside", async () => {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    readRunThroughRealStore();
+    const rootDir = getHostFsLayout("production").rootDir;
+    mkdirSync(rootDir, { recursive: true });
+    writeFileSync(
+      recordClaimPath(supervisorRecordPath(rootDir), "release", {
+        pid: process.pid,
+        fingerprint: await ownPidStartFingerprintAsync(),
+      }),
+      "claimed",
+    );
+    writePidMetadata("production", {
+      version: "1.7.0",
+      pid: 4243,
+      processStartIdentity: "linux:boot-a 4243",
+    });
+
+    const outcome = await newController("production").deregisterService();
+
+    expect(outcome).toEqual({
+      kind: "deferred",
+      message: HOST_RUN_UNCONFIRMED_MESSAGE,
+    });
+    expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
+    expect(
+      JSON.parse(
+        readFileSync(getHostFsLayout("production").pidMetadataFile, "utf8"),
+      ),
+    ).toMatchObject({ pid: 4243 });
+    expect(
+      existsSync(hostStopIntentPath(getHostFsLayout("production").rootDir)),
+    ).toBe(false);
+  });
 
   it("uninstallHost(true) on packaged macOS refuses over the terminal run its proving read found, though a later read would find none", async () => {
     vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
@@ -9818,6 +9854,54 @@ describe("E_HOST_NOT_SERVICE_RUN classification", () => {
     });
 
     expectDeferredNotServiceRun(outcome);
+  });
+});
+
+describe("E_HOST_RUN_UNCONFIRMED classification", () => {
+  it("defers an ensure lane job with the run-unconfirmed message", async () => {
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      new TraycerCliError(
+        "E_HOST_RUN_UNCONFIRMED",
+        "host ensure: couldn't tell whether the running host was started in a terminal, so nothing changed. Try again in a moment.",
+      ),
+    );
+
+    const outcome = await controller.convergeReady(
+      false,
+      { kind: "background" },
+      "keep-installed",
+    );
+
+    expect(outcome).toEqual({
+      kind: "deferred",
+      message: HOST_RUN_UNCONFIRMED_MESSAGE,
+    });
+  });
+
+  it("fails a stop outcome with the run-unconfirmed message", async () => {
+    const controller = newController("production");
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      new TraycerCliError(
+        "E_HOST_RUN_UNCONFIRMED",
+        "host stop: couldn't tell whether the running host was started in a terminal, so nothing changed. Try again in a moment.",
+      ),
+    );
+
+    const outcome = await controller.stopHost({
+      mode: "force",
+      spawn: "attached",
+      withdrawal: null,
+    });
+
+    expect(outcome).toEqual({
+      kind: "failed",
+      message: HOST_RUN_UNCONFIRMED_MESSAGE,
+    });
   });
 });
 

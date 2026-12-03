@@ -1,7 +1,14 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  mkdirSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { access } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -14,6 +21,8 @@ import {
   recordClaimPath,
   removeStaleRecordClaims,
 } from "../record-claim";
+import { NOT_REGULAR_CAUSES } from "../host-update-attempt-fs";
+import { RECORD_MOTION_CAUSES, unreadableRecordVerdict } from "../record-claim";
 
 const listing = vi.hoisted(() => ({
   before: null as (() => Promise<void>) | null,
@@ -46,7 +55,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 let workDir: string;
 
 beforeEach(() => {
-  workDir = mkdtempSync(join(tmpdir(), "record-claim-test-"));
+  const root = "/home/hardikshingala/.traycer/t34c";
+  mkdirSync(root, { recursive: true });
+  workDir = mkdtempSync(join(root, "record-claim-test-"));
 });
 
 afterEach(() => {
@@ -67,6 +78,118 @@ async function exitedPid(): Promise<number> {
 }
 
 describe("record claim absence proof", () => {
+  it.each(NOT_REGULAR_CAUSES)("classifies %s", (cause) => {
+    const inMotion =
+      cause === "attempt-record-appeared-at-open" ||
+      cause === "attempt-record-swapped-at-open";
+    expect(unreadableRecordVerdict(cause)).toBe(
+      inMotion ? "in-motion" : "lasting",
+    );
+  });
+
+  it.each(RECORD_MOTION_CAUSES)(
+    "classifies %s as an in-motion record",
+    (cause) => {
+      expect(unreadableRecordVerdict(cause)).toBe("in-motion");
+    },
+  );
+
+  it("classifies an errno cause as lasting", () => {
+    expect(unreadableRecordVerdict("EIO")).toBe("lasting");
+  });
+
+  it("reads a held claim as in motion", async () => {
+    const path = join(workDir, "supervisor.json");
+    writeFileSync(
+      recordClaimPath(path, "release", {
+        pid: process.pid,
+        fingerprint: await ownPidStartFingerprintAsync(),
+      }),
+      "owner",
+    );
+
+    const read = await readRecordProvingAbsence(path);
+    expect(read).toMatchObject({
+      kind: "unreadable",
+      cause: "record-claimed-aside",
+    });
+    if (read.kind === "unreadable")
+      expect(unreadableRecordVerdict(read.cause)).toBe("in-motion");
+  });
+
+  it("reads a record moved during claim listing as in motion", async () => {
+    const path = join(workDir, "supervisor.json");
+    const holder = {
+      pid: process.pid,
+      fingerprint: await ownPidStartFingerprintAsync(),
+    };
+    const first = recordClaimPath(path, "release", holder);
+    const second = recordClaimPath(path, "owed", holder);
+    writeFileSync(first, "owner");
+    const { link, rm } =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    listing.before = async () => {
+      await link(first, path);
+      await rm(first);
+    };
+    listing.after = async () => renameSync(path, second);
+
+    const read = await readRecordProvingAbsence(path);
+    expect(read).toMatchObject({
+      kind: "unreadable",
+      cause: "record-moved-during-read",
+    });
+    if (read.kind === "unreadable")
+      expect(unreadableRecordVerdict(read.cause)).toBe("in-motion");
+  });
+
+  it("classifies lasting filesystem causes produced by the proving read", async () => {
+    const symlink = join(workDir, "symlink.json");
+    const directory = join(workDir, "directory.json");
+    symlinkSync("missing-target", symlink);
+    mkdirSync(directory);
+    const symlinkRead = await readRecordProvingAbsence(symlink);
+    const directoryRead = await readRecordProvingAbsence(directory);
+    expect(symlinkRead).toMatchObject({
+      kind: "unreadable",
+      cause: "attempt-record-is-symlink",
+    });
+    expect(directoryRead).toMatchObject({
+      kind: "unreadable",
+      cause: "attempt-record-not-a-regular-file",
+    });
+    if (symlinkRead.kind === "unreadable")
+      expect(unreadableRecordVerdict(symlinkRead.cause)).toBe("lasting");
+    if (directoryRead.kind === "unreadable")
+      expect(unreadableRecordVerdict(directoryRead.cause)).toBe("lasting");
+
+    if (process.platform !== "win32") {
+      const fifo = join(workDir, "fifo.json");
+      const { execFileSync } = await import("node:child_process");
+      execFileSync("mkfifo", [fifo]);
+      const fifoRead = await readRecordProvingAbsence(fifo);
+      expect(fifoRead).toMatchObject({
+        kind: "unreadable",
+        cause: "attempt-record-not-a-regular-file",
+      });
+      if (fifoRead.kind === "unreadable")
+        expect(unreadableRecordVerdict(fifoRead.cause)).toBe("lasting");
+    }
+
+    if (typeof process.getuid === "function" && process.getuid() !== 0) {
+      const unreadable = join(workDir, "unreadable.json");
+      writeFileSync(unreadable, "record");
+      chmodSync(unreadable, 0);
+      const unreadableRead = await readRecordProvingAbsence(unreadable);
+      expect(unreadableRead.kind).toBe("unreadable");
+      if (unreadableRead.kind === "unreadable")
+        expect(unreadableRecordVerdict(unreadableRead.cause)).toBe("lasting");
+      chmodSync(unreadable, 0o600);
+    }
+  });
+
   it("reclaims an owner's text from a stale claim when its name is vacant", async () => {
     const path = join(workDir, "supervisor.json");
     const deadPid = await exitedPid();

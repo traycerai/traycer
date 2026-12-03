@@ -13,6 +13,7 @@ import {
   hasUnappliedPendingLoginItemRevision,
   hostManagesHostLoginItem,
   readHostLaunchdJobs,
+  readHostLaunchdJobTarget,
   readHostLoginItemStatus,
   readParkedRegistrationTakeover,
   type HostLoginItemStatus,
@@ -136,7 +137,7 @@ import {
   AUTOMATIC_INTENTS_QUIESCED_MESSAGE,
   HOST_NOT_SERVICE_RUN_MESSAGE,
   HOST_REMOVED_BY_USER_MESSAGE,
-  HOST_TEARDOWN_RUN_UNCONFIRMED_MESSAGE,
+  HOST_RUN_UNCONFIRMED_MESSAGE,
   HOST_RESTART_TARGET_CHANGED_MESSAGE,
   HOST_STARTUP_TURNED_OFF_NOTE,
   HOST_UNINSTALL_HOST_BUSY_MESSAGE,
@@ -236,6 +237,7 @@ const CLI_LOCK_BUSY_CODE = "E_CLI_LOCK_BUSY";
 const HOST_BUSY_CODE = "E_HOST_BUSY";
 const HOST_UPDATE_ATTEMPT_ACTIVE_CODE = "E_HOST_UPDATE_ATTEMPT_ACTIVE";
 const HOST_NOT_SERVICE_RUN_CODE = "E_HOST_NOT_SERVICE_RUN";
+const HOST_RUN_UNCONFIRMED_CODE = "E_HOST_RUN_UNCONFIRMED";
 const HOST_UNINSTALL_HOST_RUNNING_CODE = "E_HOST_UNINSTALL_HOST_RUNNING";
 const HOST_RESTART_TARGET_CHANGED_CODE = "E_HOST_RESTART_TARGET_CHANGED";
 
@@ -317,9 +319,9 @@ export interface AutomaticIntentHold {
 }
 
 /**
- * Why Uninstall or Remove left the login item alone on packaged macOS: the
- * running host is a terminal run, or the supervisor record could not be read
- * to tell.
+ * Why a teardown left the login item alone on packaged macOS: the running
+ * host is a terminal run (Uninstall and Remove), or the supervisor record was
+ * in a writer's hand, so it could not be told (all three, Disable included).
  */
 type LoginItemTeardownOverRun = "terminal-run" | "run-unconfirmed";
 
@@ -1096,7 +1098,7 @@ export interface HostControllerHostLifecycle {
  */
 export interface HostControllerSupervisorRun {
   readSupervisorRun(): Promise<SupervisorRunRead>;
-  readSupervisorRunProvingAbsence(): Promise<SupervisorRunRead | "unreadable">;
+  readSupervisorRunProvingAbsence(): Promise<SupervisorRunRead | "in-motion">;
 }
 
 export interface HostControllerOptions {
@@ -4005,6 +4007,13 @@ export class HostController {
           code,
         });
         return { kind: "not-service-run", message };
+      case HOST_RUN_UNCONFIRMED_CODE:
+        log.info("[host-controller] host stop refused", {
+          mode: request.mode,
+          reason: "run-unconfirmed",
+          code,
+        });
+        return { kind: "failed", message: HOST_RUN_UNCONFIRMED_MESSAGE };
       default:
         log.warn("[host-controller] host stop failed", {
           mode: request.mode,
@@ -4413,6 +4422,17 @@ export class HostController {
           code: err.code,
         });
         return { kind: "deferred", message: HOST_NOT_SERVICE_RUN_MESSAGE };
+      }
+      if (err.code === HOST_RUN_UNCONFIRMED_CODE) {
+        // The CLI found a supervisor record in a writer's hand and could not
+        // tell a terminal run from the service's, so it touched nothing. A
+        // moment later the record reads again.
+        log.info("[host-controller] host mutation refused", {
+          kind: this.mutationStatus?.kind ?? null,
+          reason: "run-unconfirmed",
+          code: err.code,
+        });
+        return { kind: "deferred", message: HOST_RUN_UNCONFIRMED_MESSAGE };
       }
       if (err.code === HOST_RESTART_TARGET_CHANGED_CODE) {
         // A restart bound to one host process found another published in its
@@ -6365,6 +6385,9 @@ export class HostController {
           if (outcome.kind !== "acquired") {
             return this.desktopContenderRefusal(outcome);
           }
+          if (outcome.result === "run-unconfirmed") {
+            return this.terminalRunRefusal("deregister", outcome.result);
+          }
           if (outcome.result !== "unregistered") {
             return this.loginItemTeardownRefusal(outcome.result, false);
           }
@@ -7381,7 +7404,7 @@ export class HostController {
    * supervisor record it could not read.
    */
   private terminalRunRefusal<T>(
-    kind: "uninstallHost" | "removeTraycer",
+    kind: "deregister" | "uninstallHost" | "removeTraycer",
     over: LoginItemTeardownOverRun,
   ): MutationOutcome<T> {
     log.info("[host-controller] host mutation refused", {
@@ -7393,26 +7416,29 @@ export class HostController {
       message:
         over === "terminal-run"
           ? HOST_NOT_SERVICE_RUN_MESSAGE
-          : HOST_TEARDOWN_RUN_UNCONFIRMED_MESSAGE,
+          : HOST_RUN_UNCONFIRMED_MESSAGE,
     };
   }
 
   /**
    * Packaged macOS login-item teardown. Disable leaves a terminal run in
-   * place. Uninstall and Remove refuse it before touching the registration.
-   * Read under the update lock, so a terminal run cannot begin between the
-   * check and unregistering the login item.
+   * place, keeping the launchd job's own process as exit evidence
+   * (`LoginItemTeardownTarget`). Uninstall and Remove refuse a terminal run
+   * before touching the registration. Read under the update lock, so a
+   * terminal run cannot begin between the check and unregistering the login
+   * item.
    *
    * The run is classified from one proving read of `supervisor.json`
-   * (`readSupervisorRunProvingAbsence`): a record that appeared at the read,
-   * or one a supervisor has claimed aside to check whose it is, is
-   * `unreadable`, never `absent`. Such a record may be a terminal run's, so
-   * Uninstall and Remove refuse (`run-unconfirmed`). Disable goes on as it
-   * does over a record that names no terminal run.
+   * (`readSupervisorRunProvingAbsence`). A record a writer has in hand -
+   * claimed aside, or appearing at the read - may be a terminal run's, so
+   * all three refuse (`run-unconfirmed`). A record unreadable for a lasting
+   * reason reads as no record, as it always has.
    */
   private async teardownMacLoginItem(
     reason: "host-controller-deregister",
-  ): Promise<DesktopUpdateContenderOutcome<LoginItemTeardownOutcome>>;
+  ): Promise<
+    DesktopUpdateContenderOutcome<LoginItemTeardownOutcome | "run-unconfirmed">
+  >;
   private async teardownMacLoginItem(
     reason: "host-controller-uninstall" | "host-controller-remove",
   ): Promise<
@@ -7443,18 +7469,17 @@ export class HostController {
         capability,
       ): Promise<LoginItemTeardownOutcome | LoginItemTeardownOverRun> => {
         const run = await this.supervisorRun.readSupervisorRunProvingAbsence();
-        if (run === "unreadable" && reason !== "host-controller-deregister") {
-          return "run-unconfirmed";
-        }
-        const terminalRun =
-          run !== "unreadable" && run.admittedAs === "foreground";
+        if (run === "in-motion") return "run-unconfirmed";
+        const terminalRun = run.admittedAs === "foreground";
         if (terminalRun && reason !== "host-controller-deregister") {
           return "terminal-run";
         }
         return unregisterHostLoginItemWithAttempt(
           capability,
           this.layout.rootDir,
-          terminalRun ? null : this.layout.pidMetadataFile,
+          terminalRun
+            ? { kind: "launchd-job", read: readHostLaunchdJobTarget }
+            : { kind: "pid-file", path: this.layout.pidMetadataFile },
           this.environment,
         );
       },

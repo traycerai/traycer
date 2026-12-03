@@ -159,8 +159,10 @@ export interface QuitTransactionDeps {
   readonly isLocalHostRunning: () => Promise<boolean>;
   /**
    * Whether the running host was started by a person in a terminal (its
-   * supervisor admitted `foreground`), read fresh. Resolves, never rejects: a
-   * read that cannot tell - a record from a CLI that predates the field
+   * supervisor admitted `foreground`), read fresh. Resolves, never rejects.
+   * A supervisor record a writer has in hand says `true`: that run may be a
+   * terminal one, and keeping it is what a terminal run gets. A read that
+   * cannot tell otherwise - a record from a CLI that predates the field
    * included - says `false`, and the CLI's refusal of a desktop stop over that
    * run (`not-service-run`) is the backstop.
    */
