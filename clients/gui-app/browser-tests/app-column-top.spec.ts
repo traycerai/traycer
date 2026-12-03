@@ -16,6 +16,7 @@ declare global {
     __appColumnTopProbe?: {
       readonly openTabs: (count: number) => void;
       readonly setStripWidth: (widthPx: number) => void;
+      readonly setNeedsYouCount: (count: number) => void;
     };
   }
 }
@@ -325,6 +326,48 @@ test("the task list's six controls share one row at the default width, Hide the 
     expect(box.x + box.width).toBeLessThanOrEqual(toggle.x);
   }
   await pictureTop(page, testInfo, "task-list-top-one-row");
+});
+
+test("the bell's mark stays clear of History beside it, a dot or a count, with the six controls still in one row", async ({
+  page,
+}, testInfo) => {
+  await open(page, "placement=left&account=1&history=1");
+  const block = page.getByTestId("side-strip-top-block");
+  const mark = block.locator(
+    [
+      "notifications-needs-you-badge",
+      "notifications-attention-badge",
+      "notifications-quiet-dot",
+      "notifications-unknown-indicator",
+    ]
+      .map((id) => `[data-testid="${id}"]`)
+      .join(", "),
+  );
+  for (const [needsYou, shot] of [
+    [0, "task-list-top-bell-mark"],
+    [12, "task-list-top-bell-count"],
+  ] as const) {
+    await page.evaluate(
+      (count) => window.__appColumnTopProbe?.setNeedsYouCount(count),
+      needsYou,
+    );
+    if (needsYou > 0) {
+      await expect(
+        block.getByTestId("notifications-needs-you-badge"),
+      ).toContainText(String(needsYou));
+    }
+    await expect(mark).toHaveCount(1);
+    // Measured once the mark has finished growing in.
+    const history = await boxOf(block.getByTestId("history-button"));
+    await expect
+      .poll(async () => (await boxOf(mark)).x + (await boxOf(mark)).width)
+      .toBeLessThanOrEqual(history.x);
+    const boxes = await listControlBoxes(page);
+    for (const box of boxes) {
+      expect(overlapVertically(box, boxes[0])).toBe(true);
+    }
+    await pictureTop(page, testInfo, shot);
+  }
 });
 
 test("at a narrow width the second group wraps onto its own row at the end, Hide the task list still last", async ({

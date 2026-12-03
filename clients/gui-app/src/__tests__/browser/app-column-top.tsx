@@ -36,6 +36,7 @@ import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
+import { useNeedsYouTaskCountStore } from "@/stores/notifications/needs-you-task-count-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabItemId, type StripItem } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -51,14 +52,16 @@ import "@/index.css";
  * then decides the title band. `?account=1` signs in, which draws the bell and
  * the user menu. `?history=1` gives the router the desktop shell's own
  * history, which draws the back and forward arrows. Until
- * `__appColumnTopProbe.openTabs` the tab strip is empty, and
- * `__appColumnTopProbe.setStripWidth` sets the task list's width.
+ * `__appColumnTopProbe.openTabs` the tab strip is empty,
+ * `__appColumnTopProbe.setStripWidth` sets the task list's width, and
+ * `__appColumnTopProbe.setNeedsYouCount` the tasks the bell counts.
  */
 declare global {
   interface Window {
     __appColumnTopProbe?: {
       readonly openTabs: (count: number) => void;
       readonly setStripWidth: (widthPx: number) => void;
+      readonly setNeedsYouCount: (count: number) => void;
     };
   }
 }
@@ -173,6 +176,9 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
 window.__appColumnTopProbe = {
   setStripWidth: (widthPx) => {
     useSideTabStripStore.getState().setWidthPx(widthPx);
+  },
+  setNeedsYouCount: (count) => {
+    useNeedsYouTaskCountStore.setState({ count });
   },
   openTabs: (count) => {
     const refs: TabRef[] = [];

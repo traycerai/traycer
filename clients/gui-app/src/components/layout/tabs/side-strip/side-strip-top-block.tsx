@@ -328,9 +328,10 @@ function BelowBandListControls(props: {
 }
 
 /**
- * The environment filter, then the bell and History side by side, as back
- * and forward are. Alone on its row, the group gives way before it spills
- * out of the list: the filter's label truncates.
+ * The environment filter, then the bell and History close together, as back
+ * and forward are: 2px apart, which the bell's badge reaches into and no
+ * further, so the badge never sits over History. Alone on its row, the group
+ * gives way before it spills out of the list: the filter's label truncates.
  */
 function ListStartControls(props: {
   readonly rowRef: RefObject<HTMLDivElement | null>;
@@ -343,7 +344,7 @@ function ListStartControls(props: {
       className="flex min-w-0 items-center gap-1 [-webkit-app-region:no-drag]"
     >
       <TaskListEnvironmentSwitcher rowRef={props.rowRef} />
-      <div className="flex shrink-0 items-center">
+      <div className="flex shrink-0 items-center gap-0.5">
         <HeaderNotificationsBell />
         <HistoryButton />
       </div>
