@@ -558,7 +558,12 @@ describe("the wait before a pool returns to a computer", () => {
   });
 
   describe("a document closed and opened again during the wait, with another person's deletion between", () => {
+    const pastTheLimit = () =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(31_000);
+      });
     const reopenedAfterDeletion = async (name: string) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
       const rig = await openWaitRig({
         name,
         documentCount: 2,
@@ -584,6 +589,7 @@ describe("the wait before a pool returns to a computer", () => {
       rig: WaitRig,
       computer: WaitRigComputer,
       ids: { readonly a: string; readonly b: string },
+      othersInA: readonly string[],
     ): Promise<void> => {
       await rig.poolAnswers(ids.b);
       await rig.computerTakesPoolSave(computer, ids.b);
@@ -597,7 +603,7 @@ describe("the wait before a pool returns to a computer", () => {
       await rig.computerServes(computer, ids.b);
       const da = rig.doc(ids.a);
       const db = rig.doc(ids.b);
-      const afterDeletion = [`${WAIT_RIG_BASE_TEXT}${da.typed}`];
+      const afterDeletion = [`${WAIT_RIG_BASE_TEXT}${da.typed}`, ...othersInA];
       expect(rig.shown(ids.a), "the window shows A without it").toEqual(
         afterDeletion,
       );
@@ -624,35 +630,49 @@ describe("the wait before a pool returns to a computer", () => {
       await rig.poolAnswers(a.artifactId);
       await rig.computerTakesPoolSave(computer, a.artifactId);
       expect(rig.servingHostId(), "B is unanswered").toBe(POOL_HOST_ID);
+      // The pause meets its limit, where the window compares both documents.
+      await pastTheLimit();
+      await rig.flush();
       await rig.closeDocument(a.artifactId);
       await rig.otherPersonDeletesOnPool(a.artifactId, 1);
       await rig.openDocument(a.artifactId);
+      await rig.poolSettles(a.artifactId);
       expect(rig.shown(a.artifactId)).toEqual([
         `${WAIT_RIG_BASE_TEXT}${a.typed}`,
       ]);
-      await expectMovesOnceTheComputerHasTheDeletion(rig, computer, {
-        a: a.artifactId,
-        b: b.artifactId,
-      });
+      await expectMovesOnceTheComputerHasTheDeletion(
+        rig,
+        computer,
+        { a: a.artifactId, b: b.artifactId },
+        [],
+      );
     });
 
     it("the same when A is closed while the window still reads its confirmed text from the worker, and the read ends after A is open again", async () => {
       const { rig, a, b, computer } = await reopenedAfterDeletion(
         "reopened-deleted-reading",
       );
-      rig.parkPoolReads();
       await rig.poolAnswers(a.artifactId);
       await rig.computerTakesPoolSave(computer, a.artifactId);
+      // Another person's line reaches the pool and the computer takes it in,
+      // so the first opening of A has seen one change more.
+      await rig.otherPersonTypesOnPool(a.artifactId, "line of another person");
+      await rig.computerTakesPoolSave(computer, a.artifactId);
+      rig.parkPoolReads();
+      await pastTheLimit();
       await rig.closeDocument(a.artifactId);
       await rig.otherPersonDeletesOnPool(a.artifactId, 1);
       const reopened = rig.openDocument(a.artifactId);
       await rig.releasePoolReads();
       await reopened;
+      await rig.poolSettles(a.artifactId);
       expect(rig.servingHostId(), "B is unanswered").toBe(POOL_HOST_ID);
-      await expectMovesOnceTheComputerHasTheDeletion(rig, computer, {
-        a: a.artifactId,
-        b: b.artifactId,
-      });
+      await expectMovesOnceTheComputerHasTheDeletion(
+        rig,
+        computer,
+        { a: a.artifactId, b: b.artifactId },
+        ["line of another person"],
+      );
     });
   });
 
