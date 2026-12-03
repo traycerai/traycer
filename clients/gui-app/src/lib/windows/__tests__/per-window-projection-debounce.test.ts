@@ -122,6 +122,44 @@ describe("createDesktopPerWindowProjectionBridge", () => {
     bridge.dispose();
   });
 
+  it("keeps only recovery confirmation owed after a rejected mixed patch", async () => {
+    const sent: DesktopPerWindowStatePatch[] = [];
+    const bridge = createDesktopPerWindowProjectionBridge({
+      update: (patch) => {
+        sent.push(patch);
+        return sent.length <= 2
+          ? Promise.reject(new Error("main did not receive the confirmation"))
+          : Promise.resolve({ revision: 1 });
+      },
+    });
+    const confirm = {
+      kind: "confirm-recovery",
+      draftId: "draft-a",
+      token: "token-a",
+      clearRevision: 0,
+    } as const;
+    const remove = {
+      kind: "remove",
+      draftId: "draft-a",
+      ownershipEpoch: null,
+    } as const;
+    const original = { landingDraftEdits: [confirm, remove] };
+    await expect(bridge.update(original)).rejects.toThrow(
+      "main did not receive the confirmation",
+    );
+    await expect(bridge.flush()).rejects.toThrow(
+      "main did not receive the confirmation",
+    );
+    await bridge.flush();
+    await bridge.flush();
+    expect(sent).toEqual([
+      original,
+      { landingDraftEdits: [confirm] },
+      { landingDraftEdits: [confirm] },
+    ]);
+    bridge.dispose();
+  });
+
   it("resends a value main did not apply, and only its latest version", async () => {
     const main = mainWindowState();
     const bridge = createDesktopPerWindowProjectionBridge(main);

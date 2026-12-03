@@ -1306,8 +1306,20 @@ function isAppliedRecoveryMutation(
   return appliedRecoveryMutations.some((mutation) => mutation === value);
 }
 
+const lostRecoveryTransitions = [
+  "move after lost recovery confirmation",
+  "send after lost recovery confirmation",
+] as const;
+type LostRecoveryTransition = (typeof lostRecoveryTransitions)[number];
+function isLostRecoveryTransition(
+  value: string,
+): value is LostRecoveryTransition {
+  return lostRecoveryTransitions.some((transition) => transition === value);
+}
+
 const partialRecoveryScenarios = [
   ...appliedRecoveryMutations,
+  ...lostRecoveryTransitions,
   "sidecar",
   "recover image",
   "recover image after edit",
@@ -1372,6 +1384,9 @@ interface MountedRecoveryOwner {
   readonly confirmationSent: Promise<void>;
   readonly releaseConfirmation: () => void;
   readonly mutationSaved: Promise<void>;
+  readonly flushBeforeMove: () => Promise<void>;
+  readonly flushBeforeSend: () => Promise<void>;
+  readonly beginLandingSend: typeof import("@/lib/epics/held-landing-sends").beginLandingSend;
 }
 
 async function mountRecoveryOwner({
@@ -1389,8 +1404,12 @@ async function mountRecoveryOwner({
 }): Promise<MountedRecoveryOwner> {
   await openRenderer(restarted, reopened, windowId);
   const landing = await import("@/stores/home/landing-draft-store");
-  const { createDesktopPerWindowProjectionBridge } =
-    await import("@/lib/windows/per-window-projection-debounce");
+  const {
+    createDesktopPerWindowProjectionBridge,
+    setActiveDesktopPerWindowProjectionBridge,
+    flushActiveDesktopPerWindowProjection,
+  } = await import("@/lib/windows/per-window-projection-debounce");
+  const { beginLandingSend } = await import("@/lib/epics/held-landing-sends");
   const { draftRuntimeRegistry } =
     await import("@/stores/home/draft-runtime-registry");
   const window = reopened.openWindow(windowId);
@@ -1399,6 +1418,7 @@ async function mountRecoveryOwner({
   const confirmationSent = Promise.withResolvers<void>();
   const releaseConfirmation = Promise.withResolvers<void>();
   const mutationSaved = Promise.withResolvers<void>();
+  let loseConfirmation = isLostRecoveryTransition(scenario);
   harness.cleanup.push(() => {
     release.resolve();
     releaseConfirmation.resolve();
@@ -1413,20 +1433,25 @@ async function mountRecoveryOwner({
       const appliedMutation =
         isAppliedRecoveryMutation(scenario) &&
         edits.some(({ kind }) => kind === "set" || kind === "remove");
-      if (
-        isAppliedRecoveryMutation(scenario) &&
-        edits.length === 1 &&
-        edits.at(0)?.kind === "confirm-recovery"
-      ) {
+      if (edits.length === 1 && edits.at(0)?.kind === "confirm-recovery") {
         confirmationSent.resolve();
-        await releaseConfirmation.promise;
+        if (loseConfirmation) {
+          loseConfirmation = false;
+          throw new Error("recovery confirmation did not reach main");
+        }
+        if (isAppliedRecoveryMutation(scenario))
+          await releaseConfirmation.promise;
       }
       const result = await window.updateWindowState(patch);
       if (appliedMutation) mutationSaved.resolve();
       return result;
     },
   });
-  harness.cleanup.push(() => bridge.dispose());
+  setActiveDesktopPerWindowProjectionBridge(bridge);
+  harness.cleanup.push(() => {
+    setActiveDesktopPerWindowProjectionBridge(null);
+    bridge.dispose();
+  });
   landing.setLandingDraftDesktopProjectionBridge(bridge);
   landing.applyLandingDraftDesktopProjection(window.firstSnapshot());
   window.onSnapshot((snapshot) =>
@@ -1466,6 +1491,9 @@ async function mountRecoveryOwner({
     confirmationSent: confirmationSent.promise,
     releaseConfirmation: releaseConfirmation.resolve,
     mutationSaved: mutationSaved.promise,
+    flushBeforeMove: flushActiveDesktopPerWindowProjection,
+    flushBeforeSend: landing.flushLandingDraftProjection,
+    beginLandingSend,
   };
 }
 
@@ -1517,6 +1545,85 @@ async function checkAppliedRecoveryMutation({
     expect(next.reopened.store.retiredState(upgraded.id)).toBe("retired");
   } else {
     expect(saved.map(({ content }) => content)).toEqual([heldOwnerEdit]);
+  }
+  const original = await openRenderer(next.restarted, next.reopened, "w5");
+  expect(
+    original.session.handle.store.getState().lastCopyPrompts[actionId],
+  ).toBeUndefined();
+  expect(
+    next.reopened.view().deliveries.filter(({ taken }) => taken),
+  ).toHaveLength(1);
+}
+
+async function checkLostRecoveryTransition({
+  scenario,
+  owner,
+  main,
+  ledger,
+  windowId,
+  actionId,
+  cropHash,
+}: {
+  readonly scenario: LostRecoveryTransition;
+  readonly owner: MountedRecoveryOwner;
+  readonly main: DesktopStateTestMain;
+  readonly ledger: LandingSendsTestMain;
+  readonly windowId: string;
+  readonly actionId: string;
+  readonly cropHash: string;
+}): Promise<void> {
+  const recovered = owner.window.firstSnapshot().landingDrafts.at(0);
+  if (recovered === undefined) throw new Error("expected the recovered draft");
+  expect(JSON.stringify(owner.runtime.store.getState().content)).toContain(
+    cropHash,
+  );
+  expect(ledger.view().deliveries).toEqual([]);
+  owner.runtime.confirmRecoveryUpgrade(
+    owner.runtime.store.getState().contentRevision,
+  );
+  await owner.confirmationSent;
+  Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
+
+  if (scenario === "move after lost recovery confirmation") {
+    await owner.flushBeforeMove();
+    ledger.openWindow("w6");
+    const transfer = ledger.windows.moveLandingDraft(
+      windowId,
+      "w6",
+      recovered.id,
+    );
+    if (transfer === null)
+      throw new Error("expected the recovered draft to move");
+    await transfer.accepted;
+  } else {
+    await owner.flushBeforeSend();
+    const sending = owner.beginLandingSend({
+      draftId: recovered.id,
+      epicId: "delivered-recovery",
+      accountId: "account-a",
+      hostId: "host-a",
+      sentAt: Date.now(),
+    });
+    if (sending.kind !== "send")
+      throw new Error("expected the recovered draft to send");
+    await sending.send.land(() => {});
+  }
+  await ledger.disk.flush();
+  expect(owner.window.firstSnapshot().landingDrafts).toEqual([]);
+  const next = await restartImageLedger(main, ledger);
+  if (scenario === "move after lost recovery confirmation") {
+    const moved = next.reopened.openWindow("w6").firstSnapshot().landingDrafts;
+    expect(moved.map(({ id }) => id)).toEqual([recovered.id]);
+    expect(JSON.stringify(moved)).toContain(cropHash);
+  } else {
+    expect(next.reopened.view().deliveries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          draftId: recovered.id,
+          deleteTarget: { hostId: "host-a", accountId: "account-a" },
+        }),
+      ]),
+    );
   }
   const original = await openRenderer(next.restarted, next.reopened, "w5");
   expect(
@@ -1606,6 +1713,18 @@ async function checkSiblingPartialRecovery({
     expect(await readFile(disk, "utf8")).not.toContain(cropHash);
   owner.release();
   await owner.bridge.flush();
+  if (isLostRecoveryTransition(scenario)) {
+    await checkLostRecoveryTransition({
+      scenario,
+      owner,
+      main: restarted,
+      ledger: reopened,
+      windowId,
+      actionId,
+      cropHash,
+    });
+    return;
+  }
   if (isAppliedRecoveryMutation(scenario)) {
     await checkAppliedRecoveryMutation({
       scenario,

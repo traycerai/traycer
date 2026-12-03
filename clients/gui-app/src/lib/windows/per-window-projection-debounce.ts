@@ -39,7 +39,8 @@ type ProjectedValue =
  * renderer. A value main did not apply stays owed and the next `flush` sends
  * it again, latest values only. A send main applied but could not write is
  * never resent, since main may have changed that value since: `flush` asks
- * main to write again instead, and answers with that write.
+ * main to write again instead. Recovery confirmations are idempotent and
+ * release attachment custody, so a failed response keeps them owed.
  */
 export function createDesktopPerWindowProjectionBridge(
   target: DesktopPerWindowProjectionTarget,
@@ -82,9 +83,20 @@ export function createDesktopPerWindowProjectionBridge(
         }
       },
       (error: unknown) => {
-        // Main applies a patch before its write, so a rejected update was
-        // applied and only its write is owed.
+        // Ordinary changes may already be applied in main. Replaying them
+        // could undo a later change, but a confirmation can safely be sent
+        // again even if the failure happened before main received it.
         settle();
+        const confirmations = patch.landingDraftEdits?.filter(
+          ({ kind }) => kind === "confirm-recovery",
+        );
+        if (confirmations !== undefined && confirmations.length > 0) {
+          const value = {
+            key: "landingDraftEdits",
+            patch: { landingDraftEdits: confirmations },
+          } as const;
+          owed.set(projectedId(value, sent), { value, send: sent });
+        }
         unwrittenSend = Math.max(unwrittenSend ?? 0, sent);
         throw error;
       },
