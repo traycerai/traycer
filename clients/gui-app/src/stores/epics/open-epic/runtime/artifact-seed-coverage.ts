@@ -10,7 +10,10 @@ import {
   type ArtifactSeedCoverage,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import * as Y from "yjs";
-import { snapshotContainsSnapshot } from "./body-update-coverage";
+import {
+  decodeReceiptSnapshot,
+  snapshotContainsSnapshot,
+} from "./body-update-coverage";
 import type { AcknowledgedBodyCarry } from "./worker/named-body-obligations";
 import { artifactProofSchema } from "./worker/artifact-replay-schema";
 import {
@@ -22,27 +25,6 @@ export type ArtifactSeedCoverageVerdict =
   | "covered"
   | "insufficient"
   | "unknown";
-
-function decodeReceiptSnapshot(base64: string): Y.Snapshot | null {
-  try {
-    const decoded = atob(base64);
-    if (btoa(decoded) !== base64) return null;
-    const bytes = Uint8Array.from(decoded, (character) =>
-      character.charCodeAt(0),
-    );
-    const snapshot = Y.decodeSnapshot(bytes);
-    const encoded = Y.encodeSnapshot(snapshot);
-    if (
-      encoded.length !== bytes.length ||
-      encoded.some((byte, index) => byte !== bytes[index])
-    ) {
-      return null;
-    }
-    return snapshot;
-  } catch {
-    return null;
-  }
-}
 
 /** The two receipts must describe this artifact's same originating editor. */
 export function compareArtifactSeedCoverage(

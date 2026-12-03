@@ -1,5 +1,6 @@
 import {
   bodyBatchContainsProof,
+  decodeReceiptSnapshot,
   readBodyBatchProof,
   snapshotContainsBodyProof,
   type BodyBatchProof,
@@ -484,6 +485,8 @@ export interface ArtifactRoomSnapshotInput {
    * stability argument about the value chosen.
    */
   readonly docGuid: string | null;
+  /** What the authority says this copy holds of the document it replaces. */
+  readonly seedCoverage?: ArtifactSeedCoverage;
 }
 
 export interface ArtifactRoomTierSources {
@@ -1078,6 +1081,37 @@ export function createArtifactRoomTier(
       );
     }
     Y.applyUpdate(entry.carryBaseline, update);
+  }
+
+  /**
+   * A server that restarted can have a batch it never answered, and its receipt
+   * for the document it replaces says so. The batch then belongs to the covered
+   * copy, and only what was written after it is replayed. A receipt without the
+   * whole batch leaves all of it to the replay.
+   */
+  function coverOfferByReceipt(
+    artifactRoomId: string,
+    receipt: ArtifactSeedCoverage | undefined,
+  ): void {
+    const entry = replicas.get(artifactRoomId);
+    if (receipt === undefined || entry === undefined) return;
+    const { coveredDoc, offeredUpdate } = entry;
+    if (
+      coveredDoc === null ||
+      offeredUpdate === null ||
+      receipt.docGuid !== docGuidByRoom.get(artifactRoomId)
+    )
+      return;
+    const onServer = decodeReceiptSnapshot(receipt.snapshotBase64);
+    if (
+      onServer === null ||
+      !snapshotContainsBodyUpdate(onServer, offeredUpdate)
+    )
+      return;
+    Y.applyUpdate(coveredDoc, offeredUpdate);
+    if (entry.carryBaseline !== null)
+      Y.applyUpdate(entry.carryBaseline, offeredUpdate);
+    retireCoveredOffer(entry, coveredDoc);
   }
 
   function writableReplayTarget(
@@ -3306,6 +3340,7 @@ export function createArtifactRoomTier(
         hostStateVectorBase64,
         seed,
         docGuid,
+        seedCoverage,
       } = input;
       // ── Doc identity, before anything is applied ──────────────────────────
       //
@@ -3321,6 +3356,7 @@ export function createArtifactRoomTier(
       // identity was claimed (the `@1` arm never claims one), and an unclaimed
       // identity cannot have changed.
       if (seedReplacesHeldDoc(artifactRoomId, docGuid)) {
+        coverOfferByReceipt(artifactRoomId, seedCoverage);
         discardEverythingFor(artifactRoomId, true);
       }
       const hadPrior = replicas.has(artifactRoomId);

@@ -1,5 +1,27 @@
 import * as Y from "yjs";
 
+/** The snapshot of a seed receipt, or null when its bytes are not one. */
+export function decodeReceiptSnapshot(base64: string): Y.Snapshot | null {
+  try {
+    const decoded = atob(base64);
+    if (btoa(decoded) !== base64) return null;
+    const bytes = Uint8Array.from(decoded, (character) =>
+      character.charCodeAt(0),
+    );
+    const snapshot = Y.decodeSnapshot(bytes);
+    const encoded = Y.encodeSnapshot(snapshot);
+    if (
+      encoded.length !== bytes.length ||
+      encoded.some((byte, index) => byte !== bytes[index])
+    ) {
+      return null;
+    }
+    return snapshot;
+  } catch {
+    return null;
+  }
+}
+
 function containsDeleteRanges(
   covered: Y.Snapshot["ds"],
   compared: Y.Snapshot["ds"],
