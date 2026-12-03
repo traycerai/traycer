@@ -396,6 +396,21 @@ export function typeAtEnd(fragment: Y.XmlFragment, word: string): void {
   text.insert(text.length, ` ${word}`);
 }
 
+/** The characters of a text, without the tags of its marks. */
+function plainTextOf(text: Y.XmlText): string {
+  const parts: string[] = [];
+  for (const operation of text.toDelta() as readonly unknown[]) {
+    if (
+      typeof operation === "object" &&
+      operation !== null &&
+      "insert" in operation &&
+      typeof operation.insert === "string"
+    )
+      parts.push(operation.insert);
+  }
+  return parts.join("");
+}
+
 /** Bold on, or off, for one word of the first paragraph: the same characters, other marks. */
 export function setBoldWord(
   fragment: Y.XmlFragment,
@@ -403,7 +418,7 @@ export function setBoldWord(
   on: boolean,
 ): void {
   const text = firstParagraphText(fragment);
-  const at = String(text.toJSON()).lastIndexOf(word);
+  const at = plainTextOf(text).lastIndexOf(word);
   if (at < 0) throw new Error(`expected ${word} in the paragraph`);
   text.format(at, word.length, { bold: on ? true : null });
 }
@@ -415,7 +430,7 @@ export function replaceWord(
   newWord: string,
 ): void {
   const text = firstParagraphText(fragment);
-  const at = String(text.toJSON()).lastIndexOf(` ${oldWord}`);
+  const at = plainTextOf(text).lastIndexOf(` ${oldWord}`);
   if (at < 0) throw new Error(`expected ${oldWord} in the paragraph`);
   text.delete(at, oldWord.length + 1);
   text.insert(at, ` ${newWord}`);
