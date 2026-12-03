@@ -400,25 +400,23 @@ describe("useClaimedComputerNotice", () => {
     mocks.hosts.current = { hosts: [teamHost("host-1")] };
     let finishSignIn: (result: ClaimedComputersResult) => void = () =>
       undefined;
-    mocks.read.mockImplementationOnce(
-      (_environmentId, signal) =>
-        failedWhenAborted(
-          signal,
-          new Promise((resolve) => {
-            finishSignIn = resolve;
-          }),
-        ),
+    mocks.read.mockImplementationOnce((_environmentId, signal) =>
+      failedWhenAborted(
+        signal,
+        new Promise((resolve) => {
+          finishSignIn = resolve;
+        }),
+      ),
     );
     let finishDeparture: (result: ClaimedComputersResult) => void = () =>
       undefined;
-    mocks.read.mockImplementationOnce(
-      (_environmentId, signal) =>
-        failedWhenAborted(
-          signal,
-          new Promise((resolve) => {
-            finishDeparture = resolve;
-          }),
-        ),
+    mocks.read.mockImplementationOnce((_environmentId, signal) =>
+      failedWhenAborted(
+        signal,
+        new Promise((resolve) => {
+          finishDeparture = resolve;
+        }),
+      ),
     );
     const view = mount();
     await waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(1));
@@ -444,14 +442,13 @@ describe("useClaimedComputerNotice", () => {
 
   it("leaves another reader's first read of the team to finish, and reads after it", async () => {
     let finishOther: (result: ClaimedComputersResult) => void = () => undefined;
-    mocks.read.mockImplementationOnce(
-      (_environmentId, signal) =>
-        failedWhenAborted(
-          signal,
-          new Promise((resolve) => {
-            finishOther = resolve;
-          }),
-        ),
+    mocks.read.mockImplementationOnce((_environmentId, signal) =>
+      failedWhenAborted(
+        signal,
+        new Promise((resolve) => {
+          finishOther = resolve;
+        }),
+      ),
     );
     mocks.read.mockImplementationOnce(() =>
       answer({ kind: "ok", claims: [CLAIM] }),
@@ -537,24 +534,22 @@ describe("useClaimedComputerNotice", () => {
   });
   it("tells nothing, and records nothing, when the account switches while the read waits", async () => {
     let finish: (result: ClaimedComputersResult) => void = () => undefined;
-    mocks.read.mockImplementationOnce(
-      (_environmentId, signal) =>
-        failedWhenAborted(
-          signal,
-          new Promise((resolve) => {
-            finish = resolve;
-          }),
-        ),
+    mocks.read.mockImplementationOnce((_environmentId, signal) =>
+      failedWhenAborted(
+        signal,
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      ),
     );
     let finishB: (result: ClaimedComputersResult) => void = () => undefined;
-    mocks.read.mockImplementationOnce(
-      (_environmentId, signal) =>
-        failedWhenAborted(
-          signal,
-          new Promise((resolve) => {
-            finishB = resolve;
-          }),
-        ),
+    mocks.read.mockImplementationOnce((_environmentId, signal) =>
+      failedWhenAborted(
+        signal,
+        new Promise((resolve) => {
+          finishB = resolve;
+        }),
+      ),
     );
     const view = mount();
     await waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(1));
