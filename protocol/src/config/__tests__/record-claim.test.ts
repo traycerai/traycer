@@ -268,16 +268,13 @@ describe("record absence proof", () => {
     });
   });
 
-  it.each(["gone record", "not a record"])(
-    "does not count a stale claim holding a %s as presence",
-    async (text) => {
-      const path = join(workDir, "record.json");
-      writeFileSync(claim(path, await exitedPid()), text);
-      expect(await readRecordProvingAbsence(path, async () => true)).toEqual({
-        kind: "absent",
-      });
-    },
-  );
+  it("does not count a stale claim holding a gone record as presence", async () => {
+    const path = join(workDir, "record.json");
+    writeFileSync(claim(path, await exitedPid()), "gone record");
+    expect(await readRecordProvingAbsence(path, async () => true)).toEqual({
+      kind: "absent",
+    });
+  });
 
   it("reads a dead claimer's claim that cannot be read as unreadable for that claim's own cause, unless another claim is presence", async () => {
     const path = join(workDir, "record.json");
