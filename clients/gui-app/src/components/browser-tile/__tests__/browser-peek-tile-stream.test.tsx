@@ -2773,6 +2773,124 @@ describe("BrowserPeekTile capture recovery", () => {
     expect(client.subscribes).toHaveLength(4);
   });
 
+  it("tracks presentation receipts only until a replacement displays fresh pixels", () => {
+    renderPeekTile(tile(true, 1));
+    const trackReceipt = vi.spyOn(WeakSet.prototype, "add");
+    const jpegReceipts = (): number =>
+      trackReceipt.mock.calls.filter(
+        ([value]) =>
+          typeof value === "object" &&
+          "src" in value &&
+          typeof value.src === "string" &&
+          value.src.startsWith("data:image/jpeg;"),
+      ).length;
+    try {
+      receiveJpeg();
+      fireEvent.load(screen.getByAltText("Browser screencast"));
+      expect(jpegReceipts()).toBe(0);
+      failCapture(nativeFailure);
+      advance(2_000);
+      const replacement = liveStream();
+      receiveJpeg();
+      expect(jpegReceipts()).toBe(1);
+      fireEvent.load(screen.getByAltText("Browser screencast"));
+      act(() => emitJpeg(8));
+      fireEvent.load(screen.getByAltText("Browser screencast"));
+      expect(jpegReceipts()).toBe(1);
+      expect(liveStream()).toBe(replacement);
+    } finally {
+      trackReceipt.mockRestore();
+    }
+  });
+
+  it.each([true, false])(
+    "parks recovery in a hidden document (visibility event before deadline: %s)",
+    (notified) => {
+      const visibility = vi.spyOn(document, "visibilityState", "get");
+      try {
+        renderPeekTile(tile(true, 1));
+        const original = liveStream();
+        failCapture(nativeFailure);
+        advance(1_000);
+        visibility.mockReturnValue("hidden");
+        if (notified) {
+          fireEvent(document, new Event("visibilitychange"));
+        }
+        advance(30_000);
+        expect(original.closed).toBe(true);
+        expect(client.subscribes).toHaveLength(1);
+
+        visibility.mockReturnValue("visible");
+        fireEvent(document, new Event("visibilitychange"));
+        advance(1_999);
+        expect(client.subscribes).toHaveLength(1);
+        advance(1);
+        expect(client.subscribes).toHaveLength(2);
+
+        visibility.mockReturnValue("hidden");
+        fireEvent(document, new Event("visibilitychange"));
+        advance(30_000);
+        expect(liveStream().closed).toBe(false);
+        expect(client.subscribes).toHaveLength(2);
+      } finally {
+        visibility.mockRestore();
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "rechecks the document before opening after the deadline (pane also hides: %s)",
+    (hidePane) => {
+      const visibility = vi.spyOn(document, "visibilityState", "get");
+      try {
+        const rendered = renderPeekTile(tile(true, 1));
+        failCapture(nativeFailure);
+        act(() => {
+          vi.advanceTimersByTime(2_000);
+          visibility.mockReturnValue("hidden");
+          if (hidePane) rendered.rerender(tile(false, 1));
+        });
+        expect(client.subscribes).toHaveLength(1);
+        if (hidePane) {
+          rendered.rerender(tile(true, 1));
+          expect(client.subscribes).toHaveLength(1);
+        }
+
+        visibility.mockReturnValue("visible");
+        fireEvent(document, new Event("visibilitychange"));
+        advance(2_000);
+        expect(client.subscribes).toHaveLength(2);
+      } finally {
+        visibility.mockRestore();
+      }
+    },
+  );
+
+  it("keeps the focused address input and unsent draft through capture recovery", () => {
+    renderPeekTile(tile(true, 1));
+    const original = liveStream();
+    const address = screen.getByRole("textbox", { name: "Browser address" });
+    act(() => address.focus());
+    fireEvent.change(address, { target: { value: "https://unsent.example" } });
+
+    failCapture(nativeFailure);
+    expect(original.closed).toBe(true);
+    expect(client.subscribes).toHaveLength(1);
+    expect(screen.getByRole("textbox", { name: "Browser address" })).toBe(
+      address,
+    );
+    expect(document.activeElement).toBe(address);
+    expect(address).toHaveProperty("value", "https://unsent.example");
+
+    advance(2_000);
+    expect(client.subscribes).toHaveLength(2);
+    expect(screen.getByRole("textbox", { name: "Browser address" })).toBe(
+      address,
+    );
+    expect(document.activeElement).toBe(address);
+    expect(address).toHaveProperty("value", "https://unsent.example");
+  });
+
   it("cancels the retry while hidden and subscribes immediately when shown", () => {
     const rendered = renderPeekTile(tile(true, 1));
     failCapture(nativeFailure);
