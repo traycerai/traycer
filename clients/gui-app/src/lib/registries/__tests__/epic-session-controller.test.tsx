@@ -20673,7 +20673,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       await expectKept(rig, pool, guid, [8]);
     });
 
-    it("keeps today's behaviour when no side states a position", async () => {
+    it("settles an unpositioned word on an unpositioned seed that holds it, whatever else differs", async () => {
       const name = "positioned-none";
       const rig = await openRig(name, 1161);
       await acknowledgeWords(rig, name, 1161, [
@@ -20684,10 +20684,24 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         words: ["tk1", "other window"],
         publishedSeq: undefined,
       });
+      await expectSettled(rig, pool, guid);
+    });
+
+    it("keeps an unpositioned word when no side states a position and the seed lacks it", async () => {
+      const name = "positioned-none-lacks";
+      const rig = await openRig(name, 1165);
+      await acknowledgeWords(rig, name, 1165, [
+        { word: null, publishedSeq: undefined },
+      ]);
+      const { pool, guid } = await takeOver(rig, name, {
+        clientId: 1166,
+        words: ["other window"],
+        publishedSeq: undefined,
+      });
       await expectKept(rig, pool, guid, [null]);
     });
 
-    it("does not settle an unpositioned acknowledgement on a positioned seed", async () => {
+    it("settles an unpositioned acknowledgement on a positioned seed that holds the word, as the text decides", async () => {
       const name = "positioned-seed-only";
       const rig = await openRig(name, 1171);
       await acknowledgeWords(rig, name, 1171, [
@@ -20696,6 +20710,20 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       const { pool, guid } = await takeOver(rig, name, {
         clientId: 1172,
         words: ["tk1", "other window"],
+        publishedSeq: 99,
+      });
+      await expectSettled(rig, pool, guid);
+    });
+
+    it("does not settle an unpositioned acknowledgement on a positioned seed that lacks the word", async () => {
+      const name = "positioned-seed-only-lacks";
+      const rig = await openRig(name, 1175);
+      await acknowledgeWords(rig, name, 1175, [
+        { word: null, publishedSeq: undefined },
+      ]);
+      const { pool, guid } = await takeOver(rig, name, {
+        clientId: 1176,
+        words: ["other window"],
         publishedSeq: 99,
       });
       await expectKept(rig, pool, guid, [null]);
@@ -20861,7 +20889,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       await expectKept(rig, pool, guid, [5]);
     });
 
-    it("stays held as today when no side states a position", async () => {
+    it("reads synced when no side states a position and the seed holds the word, whatever else differs", async () => {
       const name = "positioned-mounted-none";
       const rig = await openMountedRig(name, 1331);
       await acknowledgeWords(rig, name, 1331, [
@@ -20870,6 +20898,25 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       const { pool, guid } = await takeOver(rig, name, {
         clientId: 1332,
         words: ["tk1", "other window"],
+        publishedSeq: undefined,
+      });
+      await expectSettled(rig, pool, guid);
+      expect(shownBy(pool.handle, rig.artifactId)).toEqual([
+        PUBLISHED,
+        "tk1",
+        "other window",
+      ]);
+    });
+
+    it("stays held when no side states a position and the seed lacks the word", async () => {
+      const name = "positioned-mounted-none-lacks";
+      const rig = await openMountedRig(name, 1335);
+      await acknowledgeWords(rig, name, 1335, [
+        { word: null, publishedSeq: undefined },
+      ]);
+      const { pool, guid } = await takeOver(rig, name, {
+        clientId: 1336,
+        words: ["other window"],
         publishedSeq: undefined,
       });
       await expectKept(rig, pool, guid, [null]);
@@ -22049,7 +22096,7 @@ describe("EpicSessionController: confirmed words settled on a read-only successo
     await expectSettledUnsent(rig, pool, guid);
   });
 
-  it("keeps a confirmed word that has no position on a read-only seed that states one", async () => {
+  it("settles with no write a confirmed word that has no position on a read-only seed that states one and holds the word", async () => {
     const name = "ro-unpositioned";
     const rig = await openRig(name, 1471, false);
     await acknowledgeWords(rig, name, 1471, [
@@ -22058,6 +22105,22 @@ describe("EpicSessionController: confirmed words settled on a read-only successo
     const { pool, guid } = await takeOver(rig, name, {
       clientId: 1472,
       words: ["tk1", "other window"],
+      publishedSeq: 99,
+      readOnly: true,
+    });
+    expectReadOnly(pool, rig.artifactId);
+    await expectSettledUnsent(rig, pool, guid);
+  });
+
+  it("keeps a confirmed word that has no position on a read-only seed that states one and lacks the word", async () => {
+    const name = "ro-unpositioned-lacks";
+    const rig = await openRig(name, 1475, false);
+    await acknowledgeWords(rig, name, 1475, [
+      { word: null, publishedSeq: undefined },
+    ]);
+    const { pool, guid } = await takeOver(rig, name, {
+      clientId: 1476,
+      words: ["other window"],
       publishedSeq: 99,
       readOnly: true,
     });
