@@ -1,35 +1,58 @@
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useReducer, useRef, useState } from "react";
 import {
   readHostDirectoryEntry,
   subscribeHostRowChanged,
 } from "@traycer-clients/shared/host-client/host-connection-registry";
 
+interface HostVersions {
+  known: string | null;
+  attempted: string | null;
+}
+
 /**
- * Counts the changes of a host's version that found a stream to it stopped. As
- * a dependency of the effect that subscribes, it retries what an older host
- * refused once that host reports another version.
- *
- * The stream client outlives a version change, so nothing else does. A live
- * stream never counts one: a row that moved is no reason to reopen it.
+ * Retries a stopped stream once under a different host version. Read the
+ * stopped state after commit so a batched close and row change can agree.
  */
 export function useRetryOnHostUpdate(
   hostId: string | null,
   isStopped: () => boolean,
 ): number {
   const [retries, setRetries] = useState(0);
+  const [, renderVersionChange] = useReducer((count: number) => count + 1, 0);
+  const versions = useRef<HostVersions>({ known: null, attempted: null });
   const retryIfStopped = useEffectEvent(() => {
-    if (isStopped()) setRetries((count) => count + 1);
+    const current = versions.current;
+    if (
+      current.known === null ||
+      current.attempted === current.known ||
+      !isStopped()
+    ) {
+      return;
+    }
+    current.attempted = current.known;
+    setRetries((count) => count + 1);
   });
+
   useEffect(() => {
+    const initialVersion =
+      hostId === null
+        ? null
+        : (readHostDirectoryEntry(hostId)?.version ?? null);
+    const current = { known: initialVersion, attempted: initialVersion };
+    versions.current = current;
     if (hostId === null) return;
-    // Kept while the row is gone: one that returns as it was is no update.
-    let knownVersion = readHostDirectoryEntry(hostId)?.version ?? null;
     return subscribeHostRowChanged(hostId, () => {
+      // A missing row doesn't erase the last version we heard from this host.
       const version = readHostDirectoryEntry(hostId)?.version ?? null;
-      if (version === null || version === knownVersion) return;
-      knownVersion = version;
-      retryIfStopped();
+      if (version === null || version === current.known) return;
+      current.known = version;
+      renderVersionChange();
     });
   }, [hostId]);
+
+  useEffect(() => {
+    retryIfStopped();
+  });
+
   return retries;
 }

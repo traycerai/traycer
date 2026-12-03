@@ -210,6 +210,7 @@ interface MountedReader {
   readonly sessions: readonly FakeStreamSession[];
   /** The host closes the stream as one its version does not serve. */
   readonly refuse: () => void;
+  readonly refuseAndReport: (version: string) => void;
   readonly hostReports: (version: string | null) => void;
 }
 
@@ -239,21 +240,22 @@ async function mount(
     </QueryClientProvider>,
   );
   await vi.waitFor(() => expect(client.sessions).not.toHaveLength(0));
+  const refuse = (): void =>
+    client.sessions[0].emitIncompatible(
+      client.subscribes[0].method,
+      "the host is too old",
+    );
+  const report = (version: string | null): void =>
+    host.report(version === null ? null : { ...mockLocalHostEntry, version });
   return {
     sessions: client.sessions,
-    refuse: () =>
-      act(() =>
-        client.sessions[0].emitIncompatible(
-          client.subscribes[0].method,
-          "the host is too old",
-        ),
-      ),
-    hostReports: (version) =>
-      act(() =>
-        host.report(
-          version === null ? null : { ...mockLocalHostEntry, version },
-        ),
-      ),
+    refuse: () => act(refuse),
+    refuseAndReport: (version) =>
+      act(() => {
+        refuse();
+        report(version);
+      }),
+    hostReports: (version) => act(() => report(version)),
   };
 }
 
@@ -301,6 +303,16 @@ describe("useRetryOnHostUpdate, through the streams that keep their client acros
       expect(reader.sessions[1].closed).toBe(false);
     },
   );
+
+  it("retries a draft mirror when its close and the host version commit together", async () => {
+    const reader = await mount(DraftMirror, 2);
+    act(() => reader.sessions[0].emitStatus("open"));
+
+    reader.refuseAndReport("2.0.0");
+
+    await vi.waitFor(() => expect(reader.sessions).toHaveLength(2));
+    expect(reader.sessions[1].closed).toBe(false);
+  });
 
   it.each(READERS)(
     "leaves a live stream of $name alone when the host reports another version",
