@@ -396,13 +396,16 @@ export function typeAtEnd(fragment: Y.XmlFragment, word: string): void {
   text.insert(text.length, ` ${word}`);
 }
 
-/** Bold on, or off, for the first `length` characters: the same characters, other marks. */
-export function setBoldFirst(
+/** Bold on, or off, for one word of the first paragraph: the same characters, other marks. */
+export function setBoldWord(
   fragment: Y.XmlFragment,
-  length: number,
+  word: string,
   on: boolean,
 ): void {
-  firstParagraphText(fragment).format(0, length, { bold: on ? true : null });
+  const text = firstParagraphText(fragment);
+  const at = String(text.toJSON()).lastIndexOf(word);
+  if (at < 0) throw new Error(`expected ${word} in the paragraph`);
+  text.format(at, word.length, { bold: on ? true : null });
 }
 
 /** Replaces a word of the first paragraph with another. */
