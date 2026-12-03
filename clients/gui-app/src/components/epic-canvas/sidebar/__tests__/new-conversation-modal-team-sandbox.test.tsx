@@ -672,7 +672,7 @@ vi.mock(
         testState.stagedSendInput = input;
         return {
           intercept: (
-            _messageText: string,
+            _chatLaunch: null,
             terminalLaunch: TerminalAgentLaunch | null,
           ): boolean => {
             testState.intercepts += 1;

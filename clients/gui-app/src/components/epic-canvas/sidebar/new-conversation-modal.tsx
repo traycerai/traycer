@@ -214,6 +214,7 @@ import {
 import {
   handPendingSandboxSend,
   pickedRunSettings,
+  stagedChatRunSettings,
 } from "@/lib/sandboxes/pending-sandbox-send";
 import {
   stagedResubmitReady,
@@ -2054,8 +2055,9 @@ export function NewConversationModalBody(props: {
       const attempt = Symbol();
       stagedSubmitAttempt.current = attempt;
       const account = signedInUserId();
-      const settings = pickedRunSettings(toolbarStore.getState());
-      const settingsKey = JSON.stringify(settings);
+      const toolbar = toolbarStore.getState();
+      const settings = stagedChatRunSettings(toolbar);
+      const settingsKey = JSON.stringify(pickedRunSettings(toolbar));
       const revision =
         useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
           ?.revision ?? 0;
@@ -2640,7 +2642,7 @@ export function NewConversationModalBody(props: {
     (launch: TerminalAgentLaunch) => {
       if (!canMutate || !workspaceCanStart) return;
       // A staged sandbox takes the Start as it takes a send.
-      if (stagedSend.intercept("terminal", launch)) return;
+      if (stagedSend.intercept(null, launch)) return;
       dispatchStartTerminal(launch);
     },
     [canMutate, dispatchStartTerminal, stagedSend, workspaceCanStart],

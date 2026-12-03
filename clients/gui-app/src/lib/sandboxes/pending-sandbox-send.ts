@@ -190,6 +190,38 @@ export function requestedAgentReadiness(
   return { kind: "unusable" };
 }
 
+/**
+ * A staged chat carries its selected account into routing. Its executable and
+ * OpenCode line still have to be ready on the sandbox.
+ */
+export function stagedChatAgentReadiness(
+  harnessId: GuiHarnessId,
+  harnesses: ReadonlyArray<GuiHarnessOption> | undefined,
+  providers: ReadonlyArray<ProviderCliState> | undefined,
+  opencodeLine: OpencodeLine | null,
+): RequestedAgentReadiness {
+  const harness = harnesses?.find((row) => row.id === harnessId);
+  const credentialOnly =
+    harness?.unavailableReason === "missing-credential" &&
+    harness.sandboxCredentialMode !== "unsupported";
+  const executable = credentialOnly
+    ? [{ ...harness, available: true, availabilityPending: false }]
+    : harnesses;
+  // A positive executable verdict is sufficient for ordinary harnesses.
+  // An unavailable executable still needs the pack's setup verdict.
+  const launchProviders =
+    !isOpencodeFamilyHarness(harnessId) &&
+    (harness?.available || credentialOnly)
+      ? (providers ?? [])
+      : providers;
+  return requestedAgentReadiness(
+    harnessId,
+    executable,
+    launchProviders,
+    opencodeLine,
+  );
+}
+
 /** What a surface's send hands to its task. */
 export interface PendingSandboxSendInput {
   /** The surface whose stage the send takes. */
@@ -973,4 +1005,14 @@ export function pickedRunSettings(
     serviceTier: shown ? toolbar.serviceTier : toolbar.values.serviceTier,
     ultracode: shown ? toolbar.ultracode : toolbar.values.ultracode,
   });
+}
+
+/** The staged draft carries the account presented for its agent. */
+export function stagedChatRunSettings(
+  toolbar: ComposerToolbarState,
+): ChatRunSettings {
+  const settings = pickedRunSettings(toolbar);
+  return toolbar.selection.harnessId === settings.harnessId
+    ? { ...settings, profileId: toolbar.selection.profileId }
+    : settings;
 }

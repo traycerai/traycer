@@ -24,6 +24,7 @@ import type { ComposerBodyProps } from "@/components/home/composer/composer-body
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
+import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 
 export const HOST_ID = "host-test";
 export const WORK_PROFILE = "work-profile";
@@ -158,6 +159,16 @@ function modelOption(harnessId: GuiHarnessId, slug: string): ModelOption {
   };
 }
 
+const HARNESS_CATALOG = {
+  harnesses: [harnessRow("claude", {}), harnessRow("codex", {})],
+};
+const CLAUDE_ONLY_CATALOG = {
+  harnesses: [
+    harnessRow("claude", {}),
+    harnessRow("codex", { available: false }),
+  ],
+};
+
 const CLAUDE_MODELS = { models: [modelOption("claude", "sonnet-5.5")] };
 const CODEX_MODELS = { models: [modelOption("codex", "gpt-6-astra")] };
 
@@ -254,12 +265,7 @@ vi.mock(
       typeof import("@/hooks/harnesses/use-gui-harness-catalog")
     >()),
     useGuiHarnessesQueryForClient: () => ({
-      data: {
-        harnesses: [
-          { id: "claude", available: true },
-          { id: "codex", available: host.codexAvailable },
-        ],
-      },
+      data: host.codexAvailable ? HARNESS_CATALOG : CLAUDE_ONLY_CATALOG,
     }),
     useGuiHarnessModelsQueryForClient: (
       _client: unknown,

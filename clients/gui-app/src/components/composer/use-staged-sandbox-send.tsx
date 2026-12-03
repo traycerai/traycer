@@ -81,6 +81,7 @@ import {
   useStagedSandboxStore,
   type HandoffOwnerWatch,
   type StagedSandbox,
+  type StagedChatLaunch,
 } from "@/stores/composer/staged-sandbox-store";
 
 /** A fallback label for older sends without a named stage. */
@@ -106,11 +107,11 @@ export interface StagedSandboxSend {
    * 1 started, or is already running): the surface starts nothing. `false`
    * when nothing is staged, or the stage is in its handoff and the surface's
    * own start should run. A terminal agent's Start passes its launch, which
-   * the stage keeps for phase 2; a plain terminal passes `null`. A message
-   * sent to a stage is handed to its task instead (`handPendingSandboxSend`).
+   * the stage keeps for phase 2; a plain terminal passes `null`. A Start Page
+   * send without a host for its task passes the captured chat launch.
    */
   readonly intercept: (
-    messageText: string,
+    chatLaunch: StagedChatLaunch | null,
     terminalLaunch: TerminalAgentLaunch | null,
   ) => boolean;
   /** The setup line, above the draft. */
@@ -394,7 +395,7 @@ export function useStagedSandboxSend(input: {
 
   const intercept = useCallback(
     (
-      _messageText: string,
+      chatLaunch: StagedChatLaunch | null,
       terminalLaunch: TerminalAgentLaunch | null,
     ): boolean => {
       if (surfaceKey === null) return false;
@@ -415,14 +416,20 @@ export function useStagedSandboxSend(input: {
       // it is busy. A boot with no send (a terminal ask started it, or the
       // draft that sent is gone) is handed off with this one.
       if (current.phase === "staged" || current.failure !== null) {
-        useStagedSandboxStore
-          .getState()
-          .report(surfaceKey, { ownerId, terminalLaunch, sendTaken: true });
+        useStagedSandboxStore.getState().report(surfaceKey, {
+          ownerId,
+          terminalLaunch,
+          chatLaunch,
+          sendTaken: true,
+        });
         run(stagedCreateNeedsFreshKey(current));
       } else if (!current.sendTaken) {
-        useStagedSandboxStore
-          .getState()
-          .report(surfaceKey, { ownerId, terminalLaunch, sendTaken: true });
+        useStagedSandboxStore.getState().report(surfaceKey, {
+          ownerId,
+          terminalLaunch,
+          chatLaunch,
+          sendTaken: true,
+        });
       }
       return true;
     },

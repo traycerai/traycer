@@ -169,6 +169,7 @@ import {
   returnPendingSandboxSendOnItsSandbox,
   pendingSandboxRecoveryDraftId,
   requestedAgentReadiness,
+  stagedChatAgentReadiness,
   type ReturnedPendingSandboxSend,
   type ReturnedSandboxPick,
   type RequestedAgentReadiness,
@@ -834,12 +835,6 @@ function preparePendingReadySend(input: {
   const settings = {
     ...send.settings,
     model: input.model ?? send.settings.model,
-    profileId: resolveSeededProfileId(
-      send.settings.profileId,
-      input.profiles,
-      input.removedProfiles,
-      true,
-    ),
   };
   const hostId = stage.createdHostId;
   if (hostId === null) return;
@@ -849,7 +844,15 @@ function preparePendingReadySend(input: {
       request: send.request,
       stage,
       hostId,
-      settings,
+      settings: {
+        ...settings,
+        profileId: resolveSeededProfileId(
+          settings.profileId,
+          input.profiles,
+          input.removedProfiles,
+          true,
+        ),
+      },
       opencodeLine: input.opencodeLine,
     });
   else if (client !== null)
@@ -897,7 +900,7 @@ function usePendingDeliveryReadiness(
   const requested = useRequestedAgentOnHost(
     active ? client : null,
     active,
-    send.settings.harnessId,
+    send,
     opencodeLine,
   );
   const needsModel = send.settings.model.length === 0;
@@ -931,28 +934,33 @@ function usePendingDeliveryReadiness(
 }
 
 /**
- * The requested agent's readiness on the sandbox's host, and the profiles
- * that host offers for it. Nothing is read until the sandbox is `active`.
+ * The agent's setup readiness on the sandbox. Forks also resolve an inherited
+ * profile here. Requests start once the sandbox is active.
  */
 function useRequestedAgentOnHost(
   client: HostClient<HostRpcRegistry> | null,
   active: boolean,
-  harnessId: GuiHarnessId,
+  send: PendingSandboxSend,
   opencodeLine: OpencodeLine | null,
 ): PendingAgentReadiness {
+  const { harnessId } = send.settings;
   const activity = { enabled: active, subscribed: active };
   const harnesses = useGuiHarnessesQueryForClient(client, activity);
   const providers = useProvidersListForClient(client, activity);
   const providerRows = providers.data?.providers;
+  const isFork = send.request.kind === "fork";
+  const launchReadiness = isFork
+    ? requestedAgentReadiness
+    : stagedChatAgentReadiness;
   const readiness = active
-    ? requestedAgentReadiness(
+    ? launchReadiness(
         harnessId,
         harnesses.data?.harnesses,
         providerRows,
         opencodeLine,
       )
     : null;
-  const providerId = guiHarnessIdToProviderId(harnessId);
+  const providerId = isFork ? guiHarnessIdToProviderId(harnessId) : null;
   const profiles = useMemo(
     () =>
       providerId === null

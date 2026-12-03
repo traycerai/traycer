@@ -340,7 +340,8 @@ interface CreateChatCall {
 
 export interface HostAnswers {
   readonly harnesses: ReadonlyArray<GuiHarnessOption>;
-  readonly providers: ReadonlyArray<ProviderCliState>;
+  /** Omitted while `providers.list` is still unread on this host. */
+  readonly providers?: ReadonlyArray<ProviderCliState>;
   readonly removedProfiles?: ReadonlyArray<{
     readonly providerId: string;
     readonly profileId: string;
@@ -454,6 +455,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 function providersListData(answers: HostAnswers) {
+  if (answers.providers === undefined) return undefined;
   if (answers.removedProfiles === undefined) {
     return { providers: answers.providers };
   }
@@ -469,12 +471,7 @@ function answersFor(hostId: string): HostAnswers | undefined {
 }
 
 function isHostAnswers(value: unknown): value is HostAnswers {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "harnesses" in value &&
-    "providers" in value
-  );
+  return typeof value === "object" && value !== null && "harnesses" in value;
 }
 
 function useAnswerVersion(): number {

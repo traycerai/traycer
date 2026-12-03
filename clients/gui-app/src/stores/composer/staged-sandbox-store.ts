@@ -4,6 +4,7 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxSettingsSteps } from "@traycer/protocol/host/sandbox-settings";
 import type { PendingStageRetryAction } from "@/lib/sandboxes/pending-sandbox-send-transition";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -124,6 +125,12 @@ export type StagedSandboxFailure =
       readonly freshCreateKey: boolean;
     });
 
+export interface StagedChatLaunch {
+  readonly settings: ChatRunSettings;
+  readonly accountChosen: boolean;
+  readonly profileIdForHistory: string | null | undefined;
+}
+
 export interface StagedSandbox {
   /** The original create bound and this driver's post-preflight clock; absent on legacy stages. */
   readonly createAttempt?: {
@@ -168,6 +175,8 @@ export interface StagedSandbox {
    * stage, so a composer that remounts meanwhile still launches it.
    */
   readonly terminalLaunch: TerminalAgentLaunch | null;
+  /** A Start Page send taken before a host could create its task. */
+  readonly chatLaunch?: StagedChatLaunch | null;
   /**
    * A folderless terminal was asked for on the sandbox (a row's Open
    * terminal, the landing panel's `+`): the landing panel opens it on the
@@ -322,6 +331,7 @@ interface StagedSandboxStoreState {
         | "failure"
         | "rateLimit"
         | "terminalLaunch"
+        | "chatLaunch"
         | "openTerminal"
         | "sendTaken"
         | "handedOffSandboxId"
@@ -811,9 +821,11 @@ export function holdHandoffOwner(
     const stage = readStagedSandbox(surfaceKey);
     if (stage !== null && stage.sendTaken && stage.ownerId === ownerId) {
       if (stage.phase === "creating") {
-        useStagedSandboxStore
-          .getState()
-          .report(surfaceKey, { sendTaken: false, ownerId: null });
+        useStagedSandboxStore.getState().report(surfaceKey, {
+          sendTaken: false,
+          ownerId: null,
+          chatLaunch: null,
+        });
       } else if (stage.phase === "handoff" && stage.failure === null) {
         useStagedSandboxStore.getState().clear(surfaceKey);
       }

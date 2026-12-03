@@ -180,7 +180,26 @@ const testState = vi.hoisted(() => ({
       }>
     | undefined,
   providerListeners: new Set<() => void>(),
-  toolbarStore: null as { readonly setState: (patch: object) => void } | null,
+  toolbarStore: null as {
+    readonly setState: (patch: object) => void;
+    readonly setAccountChosen: (chosen: boolean) => void;
+    readonly setDefaultAccount: (
+      account: {
+        readonly harnessId: string;
+        readonly profileId: string;
+      } | null,
+    ) => void;
+    readonly rawSelection: () => {
+      readonly harnessId: string;
+      readonly modelSlug: string;
+      readonly profileId: string | null;
+    };
+    readonly shownSelection: () => {
+      readonly harnessId: string;
+      readonly modelSlug: string;
+      readonly profileId: string | null;
+    };
+  } | null,
 }));
 
 /** The new host's Claude Code row: no profiles, no binary but its pack. */
@@ -357,13 +376,22 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", () => {
         state,
         "catalog",
       );
+      const selectionDescriptor = Object.getOwnPropertyDescriptor(
+        state,
+        "selection",
+      );
       const nextState: ToolbarMockState = { ...state, ...patch };
-      if (
-        catalogDescriptor !== undefined &&
-        (typeof catalogDescriptor.get === "function" ||
-          typeof catalogDescriptor.set === "function")
-      ) {
-        Object.defineProperty(nextState, "catalog", catalogDescriptor);
+      for (const [key, descriptor] of [
+        ["catalog", catalogDescriptor],
+        ["selection", selectionDescriptor],
+      ] as const) {
+        if (
+          descriptor !== undefined &&
+          (typeof descriptor.get === "function" ||
+            typeof descriptor.set === "function")
+        ) {
+          Object.defineProperty(nextState, key, descriptor);
+        }
       }
       set(nextState, true);
     };
@@ -447,7 +475,15 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", () => {
       agentMode: "regular",
     };
   });
-  testState.toolbarStore = toolbarStore;
+  testState.toolbarStore = {
+    setState: toolbarStore.setState,
+    setAccountChosen: (chosen) =>
+      toolbarStore.getState().setAccountChosen(chosen),
+    setDefaultAccount: (account) =>
+      toolbarStore.getState().setDefaultAccount(account),
+    rawSelection: () => toolbarStore.getState().values.selection,
+    shownSelection: () => toolbarStore.getState().selection,
+  };
   return { useComposerToolbarStore: () => toolbarStore };
 });
 
@@ -787,6 +823,8 @@ afterEach(() => {
   usePendingSandboxSendStore.setState({ sends: {} });
   testState.startTask.mockClear();
   testState.placementAdmits = true;
+  testState.toolbarStore?.setDefaultAccount(null);
+  testState.toolbarStore?.setAccountChosen(false);
   testState.pickHarness = "codex";
   testState.pickModel = "gpt-6.1-sol";
   testState.packGateCalls = [];
@@ -921,6 +959,15 @@ async function sendFromComposer(): Promise<{
   view: RenderResult;
   rerender: () => void;
 }> {
+  return sendFromComposerWithSetup(null);
+}
+
+async function sendFromComposerWithSetup(
+  beforeSend: (() => void) | null,
+): Promise<{
+  view: RenderResult;
+  rerender: () => void;
+}> {
   const view = render(landingComposer());
   const installEditor = testState.installEditor;
   if (installEditor === null) throw new Error("expected ComposerBody seam");
@@ -929,6 +976,7 @@ async function sendFromComposer(): Promise<{
   if (snapshot === null) throw new Error("expected snapshot seam");
   snapshot();
   view.rerender(landingComposer());
+  if (beforeSend !== null) act(beforeSend);
   await userEvent.click(screen.getByRole("button", { name: "Submit landing" }));
   return { view, rerender: () => view.rerender(landingComposer()) };
 }
@@ -1646,12 +1694,25 @@ describe("LandingComposer direct submit gate", () => {
   describe("a staged send where no host here can take a task", () => {
     // No host at all, or only a resting sandbox: the placement refuses a
     // task, and the stage is the host the send needs.
-    it("keeps the draft, takes the stage for its sandbox, and sends the draft on it once it is up", async () => {
+    it("carries the shown account through staged chat submit before destination providers.list is read", async () => {
       testState.placementAdmits = false;
       testState.submit.mockReturnValueOnce(null);
+      testState.pickHarness = "codex";
+      testState.pickModel = "gpt-6.1-sol";
+      testState.displayedHarness = "codex";
+      testState.modelSlug = "gpt-6.1-sol";
       useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
 
-      await sendFromComposer();
+      await sendFromComposerWithSetup(() => {
+        const sourceToolbar = testState.toolbarStore;
+        if (sourceToolbar === null) throw new Error("expected toolbar store");
+        sourceToolbar.setDefaultAccount({
+          harnessId: "codex",
+          profileId: "codex-named",
+        });
+        expect(sourceToolbar.rawSelection().profileId).toBeNull();
+        expect(sourceToolbar.shownSelection().profileId).toBe("codex-named");
+      });
 
       // Not refused for a host the stage is about to provide, and no task
       // first: the stage carries the send, and the draft keeps the message.
@@ -1662,7 +1723,14 @@ describe("LandingComposer direct submit gate", () => {
       expect(readStagedSandbox("landing:window-test")).toMatchObject({
         sendTaken: true,
         ownerId: "pending-test",
+        chatLaunch: {
+          settings: { harnessId: "codex", profileId: "codex-named" },
+        },
       });
+
+      // The destination has no selected default account yet. Phase two must
+      // use the staged request captured from the source toolbar.
+      testState.toolbarStore?.setDefaultAccount(null);
 
       // The sandbox is up and the composer's placement is on it: the draft
       // is sent there, through the composer's ordinary submit.
@@ -1674,7 +1742,13 @@ describe("LandingComposer direct submit gate", () => {
           catalog: {
             hostId: "host-test",
             harnesses: [
-              { id: "codex", available: true, modes: ["gui", "tui"] },
+              {
+                id: "codex",
+                enabled: true,
+                available: true,
+                availabilityPending: false,
+                modes: ["gui", "tui"],
+              },
             ],
             modelsHarnessId: "codex",
             modelsProfileId: null,
@@ -1690,6 +1764,11 @@ describe("LandingComposer direct submit gate", () => {
       });
 
       expect(testState.submit).toHaveBeenCalledTimes(1);
+      expect(testState.submit.mock.calls[0]?.[0]).toMatchObject({
+        toolbar: {
+          selection: { harnessId: "codex", profileId: "codex-named" },
+        },
+      });
     });
   });
 

@@ -134,7 +134,9 @@ import {
   returnPendingSandboxSend,
   returnPendingSandboxSendToSandbox,
   recoverPendingSandboxSendsAfterTaskLoss,
+  stagedChatRunSettings,
 } from "@/lib/sandboxes/pending-sandbox-send";
+import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import { useNewConversationReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { openNewChatDraftRow } from "@/lib/drafts/draft-inventory-actions";
 
@@ -508,6 +510,76 @@ describe("the empty task canvas while its first sandbox send waits", () => {
 });
 
 describe("a send waiting for the requested agent on its sandbox", () => {
+  it("captures the named default shown over Terminal and delivers it while provider rows are unread", async () => {
+    const sourceHostId = "source-host";
+    const profileId = "codex-named";
+    const toolbar = createComposerToolbarStore({
+      purpose: "run",
+      reasoningFallback: "model-default",
+      seedKey: "staged-chat",
+      values: {
+        ultracode: false,
+        permission: "supervised",
+        selection: {
+          harnessId: "codex",
+          modelSlug: PICKED_SETTINGS.model,
+          profileId: null,
+        },
+        reasoning: "high",
+        serviceTier: "",
+      },
+      onSettingsChange: null,
+      tuiOnly: false,
+      chatLineCarriesAutoMode: null,
+      ultracodeCarried: false,
+      hostId: sourceHostId,
+      defaultsSignedOutAccount: true,
+    });
+    toolbar.getState().setCatalog({
+      hostId: sourceHostId,
+      chatLineCarriesAutoMode: null,
+      ultracodeCarried: false,
+      defaultsSignedOutAccount: true,
+      harnesses: [harnessRow("codex", { available: true })],
+      modelsHarnessId: "codex",
+      modelsProfileId: null,
+      models: [],
+      modelsLoaded: false,
+      modelsFailed: false,
+      tuiOnly: false,
+      keepsUnavailablePick: false,
+    });
+    toolbar.getState().setDefaultAccount({
+      hostId: sourceHostId,
+      harnessId: "codex",
+      profileId,
+    });
+
+    expect(toolbar.getState().values.selection.profileId).toBeNull();
+    expect(toolbar.getState().selection.profileId).toBe(profileId);
+    const capturedSettings = stagedChatRunSettings(toolbar.getState());
+    expect(capturedSettings).toEqual({ ...PICKED_SETTINGS, profileId });
+
+    seed({ ...SEEDED, send: { settings: capturedSettings } });
+    answerHost(SANDBOX_HOST, {
+      harnesses: [harnessRow("codex", { available: true })],
+    });
+    mount();
+
+    await waitForCreateChats(1);
+    expect(createChatCalls()[0]).toMatchObject({
+      clientHostId: SANDBOX_HOST,
+      input: {
+        hostId: SANDBOX_HOST,
+        settings: { ...PICKED_SETTINGS, profileId },
+        initialMessage: {
+          content: MESSAGE_CONTENT,
+          settings: { ...PICKED_SETTINGS, profileId },
+        },
+      },
+    });
+  });
+
   it("keeps the selected provider's folded account on a pending sandbox send", async () => {
     const foldedProfileId = "folded-profile";
     const canonicalProfileId = "codex-canonical";
@@ -562,8 +634,11 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       clientHostId: SANDBOX_HOST,
       input: {
         hostId: SANDBOX_HOST,
-        settings: { ...PICKED_SETTINGS, profileId: canonicalProfileId },
-        initialMessage: { content: MESSAGE_CONTENT },
+        settings: { ...PICKED_SETTINGS, profileId: foldedProfileId },
+        initialMessage: {
+          content: MESSAGE_CONTENT,
+          settings: { ...PICKED_SETTINGS, profileId: foldedProfileId },
+        },
       },
     });
   });
