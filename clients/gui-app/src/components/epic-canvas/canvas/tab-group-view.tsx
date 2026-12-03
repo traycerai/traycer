@@ -38,7 +38,11 @@ import {
   useCloudChatHasCloudAuthorization,
   useCloudChatList,
 } from "@/hooks/chats/use-cloud-chat-queries";
-import { cloudRowIsViewersOwn } from "@/lib/chats/unified-chat-list";
+import {
+  cloudRowIsViewersOwn,
+  cloudRowKeepsChatTileLive,
+} from "@/lib/chats/unified-chat-list";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   PaneActivationFocusIntentContext,
   registerHostedPaneActivationClaim,
@@ -837,6 +841,28 @@ function useChatTabServing(
   };
 }
 
+/**
+ * Whether the cloud list attests a same-host chat tile's chat, when the tab
+ * asked it at all (`asked`: a record-less chat on this host). Wider than the
+ * fallback row: a collaborator's chat owned by this host opens here as a live
+ * tile, and its row keeps that tile open, but it is never served as this tab's
+ * published copy.
+ */
+function cloudListKeepsTileLive(
+  asked: boolean,
+  list: {
+    readonly data: { readonly chats: readonly CloudChatSummary[] } | undefined;
+  },
+  tile: EpicCanvasTileRef,
+): boolean {
+  if (!asked) return false;
+  return (list.data?.chats ?? []).some(
+    (chat) =>
+      chat.identity.chatId === tile.id &&
+      cloudRowKeepsChatTileLive(chat, tile.hostId),
+  );
+}
+
 function usePublishedChatFallbackRef(args: {
   readonly activeTab: EpicCanvasTileRef;
   readonly epicId: string;
@@ -964,7 +990,11 @@ function usePublishedChatFallbackRef(args: {
     fallbackRef,
     ownerHostLabel,
     bannerReason,
-    isCloudKnown: cloudChatRecord !== null,
+    isCloudKnown: cloudListKeepsTileLive(
+      wantsCloudChatFallback,
+      cloudChats,
+      activeTab,
+    ),
     cloudListAuthorizesChatAbsence: cloudChatListAuthorizesRecordSweep(
       cloudChats,
       cloudChatsCloudAuthorized,
