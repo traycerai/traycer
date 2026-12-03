@@ -2,7 +2,7 @@
  * The wait before a pool returns to a computer: the window finishes with the
  * pool, then moves, and every word has one owner. The registry, the session
  * controller, the stores and the runtime workers are the app's own; only the
- * servers' frames are scripted (`test-support/column1-wait-rig.ts`).
+ * servers' frames are scripted (`test-support/return-wait-rig.ts`).
  *
  * The pool answers late, and the computer takes in the pool's save later
  * still. A person types without a pause through all of it.
@@ -13,17 +13,17 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
 import {
   documentParagraphs,
-  openColumn1WaitRig,
-  useColumn1WaitHooks,
+  openReturnWaitRig,
+  useReturnWaitHooks,
   WAIT_RIG_BASE_TEXT,
-  type Column1WaitRig,
+  type ReturnWaitRig,
   type WaitRigComputer,
-} from "@/lib/registries/test-support/column1-wait-rig";
+} from "@/lib/registries/test-support/return-wait-rig";
 
 const COMPUTER = "host-a";
 
 describe("the wait before a pool returns to a computer", () => {
-  useColumn1WaitHooks();
+  useReturnWaitHooks();
 
   /** A fixed-width word no other key of the run repeats. */
   const keyWords = () => {
@@ -34,23 +34,23 @@ describe("the wait before a pool returns to a computer", () => {
     };
   };
 
-  const openColumnWait = (
+  const openReturnWait = (
     name: string,
     documentCount: number,
     newOnPoolCount: number,
   ) =>
-    openColumn1WaitRig({
+    openReturnWaitRig({
       name,
       documentCount,
       openDocumentCount: documentCount,
       newOnPoolCount,
     });
   const open = (name: string, documentCount: number) =>
-    openColumnWait(name, documentCount, 0);
+    openReturnWait(name, documentCount, 0);
 
   /** The first batch of every document: one insertion, taken, not answered. */
   async function sendFirstBatch(
-    rig: Column1WaitRig,
+    rig: ReturnWaitRig,
     word: () => string,
   ): Promise<void> {
     for (const d of rig.documents) rig.insert(d.artifactId, word());
@@ -60,12 +60,12 @@ describe("the wait before a pool returns to a computer", () => {
     }
   }
 
-  const keyAll = (rig: Column1WaitRig, word: () => string): void => {
+  const keyAll = (rig: ReturnWaitRig, word: () => string): void => {
     for (const d of rig.documents) rig.type(d.artifactId, word());
   };
 
   /** The tab was never given a read-only presentation. */
-  const expectNeverReadOnly = (rig: Column1WaitRig): void => {
+  const expectNeverReadOnly = (rig: ReturnWaitRig): void => {
     expect(rig.presentations.length).toBeGreaterThan(0);
     for (const seen of rig.presentations) {
       expect(seen).not.toMatch(/^(establishing|failed):/);
@@ -73,7 +73,7 @@ describe("the wait before a pool returns to a computer", () => {
   };
 
   /** What the window and the computer's copy hold of a document, once each key. */
-  const expectKeysOnce = (rig: Column1WaitRig, artifactId: string): void => {
+  const expectKeysOnce = (rig: ReturnWaitRig, artifactId: string): void => {
     const d = rig.doc(artifactId);
     const everything = [`${WAIT_RIG_BASE_TEXT}${d.typed}`];
     expect(rig.shown(artifactId), "the window").toEqual(everything);
@@ -89,7 +89,7 @@ describe("the wait before a pool returns to a computer", () => {
    * synced. `others` are paragraphs another person wrote, in every copy.
    */
   function expectEveryWordOnce(
-    rig: Column1WaitRig,
+    rig: ReturnWaitRig,
     others: readonly string[],
   ): void {
     for (const d of rig.documents) {
@@ -242,7 +242,7 @@ describe("the wait before a pool returns to a computer", () => {
   describe("when the computer cannot take in the pool's save", () => {
     const failures: readonly [
       string,
-      (rig: Column1WaitRig, computer: WaitRigComputer) => void,
+      (rig: ReturnWaitRig, computer: WaitRigComputer) => void,
     ][] = [
       ["its runtime dies", (rig, computer) => rig.computerDies(computer)],
       [
@@ -355,7 +355,7 @@ describe("the wait before a pool returns to a computer", () => {
   });
 
   it("a document made on the pool a moment ago keeps the window on the pool until the computer's records have it and it serves it", async () => {
-    const rig = await openColumnWait("new-on-pool", 2, 1);
+    const rig = await openReturnWait("new-on-pool", 2, 1);
     const [a, b] = rig.documents;
     const word = keyWords();
     await sendFirstBatch(rig, word);
@@ -398,8 +398,7 @@ describe("the wait before a pool returns to a computer", () => {
     expect(rig.hasUnsyncedEdits()).toBe(false);
   });
 
-  // Row 43, the part that is wait's: the pool keeps serving its own copy, with
-  // the answered word in it. Only the computer's copy lacks the word, and never
+  // The pool keeps serving its own copy, with the answered word in it. Only the computer's copy lacks the word, and never
   // gets it.
   it("a computer that never holds a word the pool answered: the window does not move, shows the word once, and goes on sending and saving on the pool", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -447,7 +446,7 @@ describe("the wait before a pool returns to a computer", () => {
   });
 
   it("a document opened during the wait is one more to wait for", async () => {
-    const rig = await openColumn1WaitRig({
+    const rig = await openReturnWaitRig({
       name: "opened-during",
       documentCount: 2,
       openDocumentCount: 1,
@@ -523,7 +522,7 @@ describe("the wait before a pool returns to a computer", () => {
     const refusals: readonly [
       string,
       (
-        rig: Column1WaitRig,
+        rig: ReturnWaitRig,
         computer: WaitRigComputer,
         artifactId: string,
       ) => Promise<void>,
@@ -571,7 +570,6 @@ describe("the wait before a pool returns to a computer", () => {
     });
   });
 
-  // GUARDS: these pass on the base, and the brief says nothing changes.
   describe("nothing changes for", () => {
     it("a pool that is lost while the window waits: the move is today's, with no wait for an answer that cannot come", async () => {
       const rig = await open("pool-lost", 1);

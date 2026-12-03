@@ -74,7 +74,7 @@ const COMPUTER_HOST_ID = "host-a";
 export const WAIT_RIG_BASE_TEXT = "published words";
 
 /** Registers the per-test setup and cleanup of a suite that uses the rig. */
-export function useColumn1WaitHooks(): void {
+export function useReturnWaitHooks(): void {
   let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
   beforeEach(() => {
     window.localStorage.clear();
@@ -208,7 +208,7 @@ export interface WaitRigComputer {
   readonly index: number;
 }
 
-export interface Column1WaitRig {
+export interface ReturnWaitRig {
   readonly epicId: string;
   readonly tabId: string;
   readonly controller: EpicSessionController;
@@ -317,7 +317,7 @@ interface TileState {
   release: () => void;
 }
 
-export async function openColumn1WaitRig(options: {
+export async function openReturnWaitRig(options: {
   readonly name: string;
   readonly documentCount: number;
   /** How many documents, from the first, the window shows from the start. */
@@ -327,7 +327,7 @@ export async function openColumn1WaitRig(options: {
    * computer's records do not have them until `computerLearnsRecord`.
    */
   readonly newOnPoolCount: number;
-}): Promise<Column1WaitRig> {
+}): Promise<ReturnWaitRig> {
   const { name } = options;
   const epicId = `epic-${name}`;
   const tabId = `tab-${name}`;
@@ -593,7 +593,7 @@ export async function openColumn1WaitRig(options: {
     await flush();
   };
 
-  const rig: Column1WaitRig = {
+  const rig: ReturnWaitRig = {
     epicId,
     tabId,
     controller,
