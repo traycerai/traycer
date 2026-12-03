@@ -102,6 +102,7 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     reports.push(userActivation.isReportingActivatedCommit(entry));
   };
   const factory = new BrowserViewEntryFactory({
+    hostPlatform: "darwin",
     entries,
     annotations: new BrowserViewAnnotationHost({
       entries,
@@ -169,6 +170,27 @@ describe("BrowserViewEntryFactory", () => {
     expect(keyDropped(contents, sentOn)).toBe(true);
 
     sent();
+  });
+
+  it("on macOS with a DevTools port open, reloads the tab itself for the person's Cmd+R and Cmd+Shift+R", () => {
+    const { contents } = createHarness({ now: 0 }, true);
+    const cmdR = { ...personKey("r", "KeyR"), meta: true };
+
+    expect(keyDropped(contents, cmdR)).toBe(true);
+    expect(keyDropped(contents, { ...cmdR, shift: true, key: "R" })).toBe(true);
+    expect(
+      keyDropped(contents, { ...debuggerKey("r", "KeyR"), meta: true }),
+    ).toBe(true);
+    expect(contents.reloads).toEqual(["reload", "ignoringCache"]);
+  });
+
+  it("with no DevTools port open, leaves Cmd+R to the page and the menu", () => {
+    const { contents } = createHarness({ now: 0 }, false);
+
+    expect(
+      keyDropped(contents, { ...personKey("r", "KeyR"), meta: true }),
+    ).toBe(false);
+    expect(contents.reloads).toEqual([]);
   });
 
   it("calls preventDefault exactly when handleGuestMouse drops the press", () => {
@@ -262,6 +284,7 @@ describe("BrowserViewEntryFactory", () => {
       drawHolds: new BrowserViewDrawHolds(send),
     });
     const factory = new BrowserViewEntryFactory({
+      hostPlatform: "darwin",
       entries,
       annotations,
       find: new BrowserViewFind({ entries, send }),

@@ -125,7 +125,11 @@ local checks and watch automatic CI.
   held keys agent-focus sends on, go on as they came. The app's own agent
   key commands, like Playwright's, carry no native key code, so Chromium
   never hands them up. While a guest's focus is held, `MenuController` runs
-  Reload for that key itself. Editing
+  Reload for that key itself. On macOS a DevTools client's key-down never
+  reaches `before-input-event`, so with a DevTools port or pipe open Reload
+  and Force Reload carry no key equivalent, and each page's
+  `before-input-event` runs them for the person's key instead
+  (`reloadKeysRunInMain` in `menu/view-reload-items.ts`). Editing
   roles (cut/copy/paste, select-all) remain native.
   Help → Toggle Developer Tools is app-scoped and resolves a registered
   Traycer window in `MenuController`; never use the guest-focused Electron

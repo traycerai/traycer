@@ -656,6 +656,7 @@ function createController(options: {
     perWindowState: options.perWindowState,
     tray: null,
     zoomController: new FakeZoomController(),
+    remoteDebuggingOn: false,
     dispatchRendererCommand: options.dispatchRendererCommand,
     checkForUpdates: () => Promise.resolve(),
     // The managed default: existing fixtures using this helper are not
@@ -746,7 +747,10 @@ function createReloadIpcHarness(window: FakeAppWindow): {
  * a page waiting on `prompt()` or the key catcher reports it. `addWindow`
  * registers another and tells the controller through the registry's `change`.
  */
-function heldGuestWindows(platform: NodeJS.Platform): {
+function heldGuestWindows(
+  platform: NodeJS.Platform,
+  remoteDebuggingOn: boolean,
+): {
   readonly window: FakeAppWindow;
   readonly guest: FakeGuestContents;
   readonly controller: MenuController;
@@ -778,6 +782,7 @@ function heldGuestWindows(platform: NodeJS.Platform): {
     perWindowState: new PerWindowState(null),
     tray: null,
     zoomController: new FakeZoomController(),
+    remoteDebuggingOn,
     dispatchRendererCommand: () => true,
     checkForUpdates: () => Promise.resolve(),
     localHostLanes: new FakeLocalHostLanes(true, false),
@@ -822,7 +827,7 @@ function focusedTile(platform: NodeJS.Platform): {
   readonly controller: MenuController;
   readonly focusAppPage: () => void;
 } {
-  const { window, guest, controller } = heldGuestWindows(platform);
+  const { window, guest, controller } = heldGuestWindows(platform, false);
   noteHeldGuestFocus(guest, false);
   const guestFrame = {};
   const appFrame = {};
@@ -1163,7 +1168,7 @@ describe("MenuController", () => {
   );
 
   it("runs Reload for its Ctrl+R off macOS on the guest the app page holds", () => {
-    const { window, guest, controller } = heldGuestWindows("linux");
+    const { window, guest, controller } = heldGuestWindows("linux", false);
 
     expect(pressOnAppPage(window, "r", "KeyR", ["control"])).toBe(true);
 
@@ -1177,7 +1182,7 @@ describe("MenuController", () => {
   // As the native accelerators read it: Colemak types R on the key where US
   // has S, and P where US has R.
   it("reads Reload's key by the letter it types, not where it sits", () => {
-    const { window, guest, controller } = heldGuestWindows("linux");
+    const { window, guest, controller } = heldGuestWindows("linux", false);
 
     expect(pressOnAppPage(window, "r", "KeyS", ["control"])).toBe(true);
     expect(pressOnAppPage(window, "p", "KeyR", ["control"])).toBe(false);
@@ -1187,7 +1192,7 @@ describe("MenuController", () => {
   });
 
   it("runs Reload once, after the earlier keys, for a Ctrl+R held while focus is handed back", () => {
-    const { window, guest, controller } = heldGuestWindows("linux");
+    const { window, guest, controller } = heldGuestWindows("linux", false);
     // Agent-focus's contract (`noteAppKeyHolder`): the person's keys are
     // held for a hand-back, and sent on through the debugger.
     noteAppKeyHolder(window.webContents, (input) => !isFromDebugger(input));
@@ -1210,7 +1215,7 @@ describe("MenuController", () => {
   });
 
   it("runs Reload for a window registered after install", () => {
-    const { addWindow, controller } = heldGuestWindows("linux");
+    const { addWindow, controller } = heldGuestWindows("linux", false);
     const later = addWindow("window-b");
 
     expect(pressOnAppPage(later.window, "r", "KeyR", ["control"])).toBe(true);
@@ -1227,7 +1232,7 @@ describe("MenuController", () => {
   ] as const)(
     "on %s, leaves %s's key to the native menu",
     (platform, _label, key, modifiers) => {
-      const { window, guest, controller } = heldGuestWindows(platform);
+      const { window, guest, controller } = heldGuestWindows(platform, false);
 
       expect(pressOnAppPage(window, key, "KeyR", modifiers)).toBe(false);
 
@@ -1238,7 +1243,7 @@ describe("MenuController", () => {
   );
 
   it("leaves typing, and Ctrl+R in a focused terminal or composer, to the app page", () => {
-    const { window, guest, controller } = heldGuestWindows("linux");
+    const { window, guest, controller } = heldGuestWindows("linux", false);
 
     expect(pressOnAppPage(window, "r", "KeyR", [])).toBe(false);
     expect(pressOnAppPage(window, "R", "KeyR", ["shift"])).toBe(false);
@@ -1253,7 +1258,7 @@ describe("MenuController", () => {
   it.each(["linux", "darwin"] as const)(
     "on %s, drops a DevTools client's key-down and key-up to the app page, unless it is the person's held key main is sending on",
     (platform) => {
-      const { window, controller } = heldGuestWindows(platform);
+      const { window, controller } = heldGuestWindows(platform, false);
       const page = window.webContents;
       const f11 = debuggerKey("F11", "F11");
       const h = debuggerKey("h", "KeyH");
@@ -1268,6 +1273,52 @@ describe("MenuController", () => {
       controller.dispose();
     },
   );
+
+  it.each([
+    ["closed", "keeps", false, "CmdOrCtrl+R", "Shift+CmdOrCtrl+R"],
+    ["open", "drops", true, undefined, undefined],
+  ] as const)(
+    "on macOS with a DevTools port %s, %s Reload's and Force Reload's key equivalents",
+    (_port, _verb, remoteDebuggingOn, reload, forceReload) => {
+      const { controller } = heldGuestWindows("darwin", remoteDebuggingOn);
+
+      expect(menuItemInTopLevel("View", "Reload").accelerator).toBe(reload);
+      expect(menuItemInTopLevel("View", "Force Reload").accelerator).toBe(
+        forceReload,
+      );
+      controller.dispose();
+    },
+  );
+
+  it("keeps Reload's key off macOS with a DevTools port open", () => {
+    const { controller } = heldGuestWindows("linux", true);
+
+    expect(menuItemInTopLevel("View", "Reload").accelerator).toBe(
+      "CmdOrCtrl+R",
+    );
+    controller.dispose();
+  });
+
+  it("on macOS with a DevTools port open, runs Reload and Force Reload for the person's keys on the app page, and for no DevTools client's", () => {
+    const { window, guest, controller } = heldGuestWindows("darwin", true);
+
+    expect(
+      keyDropped(window.webContents, {
+        ...debuggerKey("r", "KeyR"),
+        meta: true,
+      }),
+    ).toBe(true);
+    expect(guest.reload).not.toHaveBeenCalled();
+    expect(pressOnAppPage(window, "r", "KeyR", ["meta"])).toBe(true);
+    expect(guest.reload).toHaveBeenCalledOnce();
+    expect(pressOnAppPage(window, "R", "KeyR", ["meta", "shift"])).toBe(true);
+    expect(guest.reloadIgnoringCache).toHaveBeenCalledOnce();
+
+    noteHeldGuestFocus(guest, false);
+    expect(pressOnAppPage(window, "r", "KeyR", ["meta"])).toBe(true);
+    expect(window.webContents.reload).toHaveBeenCalledOnce();
+    controller.dispose();
+  });
 
   it("runs Reload for a tab's Ctrl+R its page left", () => {
     const { window, guest, controller } = focusedTile("linux");
@@ -1466,6 +1517,7 @@ describe("MenuController", () => {
       perWindowState: new PerWindowState(null),
       tray: null,
       zoomController: new FakeZoomController(),
+      remoteDebuggingOn: false,
       dispatchRendererCommand: () => true,
       checkForUpdates: () => Promise.resolve(),
       localHostLanes: new FakeLocalHostLanes(true, false),
@@ -1501,6 +1553,7 @@ describe("MenuController", () => {
       perWindowState: new PerWindowState(null),
       tray: null,
       zoomController: new FakeZoomController(),
+      remoteDebuggingOn: false,
       dispatchRendererCommand: () => true,
       checkForUpdates: () => Promise.resolve(),
       localHostLanes: new FakeLocalHostLanes(true, false),
@@ -1788,6 +1841,7 @@ describe("MenuController", () => {
       perWindowState: new PerWindowState(null),
       tray: null,
       zoomController,
+      remoteDebuggingOn: false,
       dispatchRendererCommand,
       checkForUpdates: () => Promise.resolve(),
       localHostLanes: new FakeLocalHostLanes(true, false),
@@ -2205,6 +2259,7 @@ describe("MenuController", () => {
         perWindowState: new PerWindowState(null),
         tray: null,
         zoomController: new FakeZoomController(),
+        remoteDebuggingOn: false,
         dispatchRendererCommand: () => true,
         checkForUpdates: () => Promise.resolve(),
         localHostLanes,
@@ -2239,6 +2294,7 @@ describe("MenuController", () => {
         perWindowState: new PerWindowState(null),
         tray: null,
         zoomController: new FakeZoomController(),
+        remoteDebuggingOn: false,
         dispatchRendererCommand: () => true,
         checkForUpdates: () => Promise.resolve(),
         localHostLanes,
