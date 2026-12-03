@@ -1627,7 +1627,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         expect(
           (await writes.persistence.load()).get(userId)?.get(hostId),
         ).toEqual(olderToken);
-        expect(relay.credentialUpdates.length).toBeGreaterThan(0);
         expect(relay.credentialUpdates).toEqual(
           relay.credentialUpdates.map(() => ({ bearer: laterToken.token })),
         );
@@ -1720,12 +1719,15 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     TEST_BUDGET_MS,
   );
 
-  it(
-    "pushes a saved reauth token after released-way permission is withdrawn",
-    async () => {
+  it.each([
+    { name: "a failed save", result: "throws" },
+    { name: "an adoption refusal", result: "refuses" },
+  ] as const)(
+    "pushes a reauth token after released-way permission is withdrawn for $name",
+    async ({ result }) => {
       vi.useFakeTimers();
       countWebCrypto();
-      const hostId = "released-way-permission-withdrawn-during-token-save";
+      const hostId = `released-way-permission-withdrawn-during-token-save-${result}`;
       const firstToken = tokenAt(
         "released-initial-token",
         1_900_000_000,
@@ -1738,26 +1740,46 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       );
       const userId = `user-${hostId}`;
       const backing = createMemoryHostTokenPersistence();
-      const saveStarted = deferred<void>();
-      const releaseSave = deferred<void>();
+      const adoptStarted = deferred<void>();
+      const releaseAdopt = deferred<void>();
       const persistence: HostTokenPersistence = {
         load: () => backing.load(),
         update: async (change) => {
           const next = change(await backing.load());
           if (next.get(userId)?.get(hostId)?.token !== laterToken.token)
             return backing.update(() => next);
-          saveStarted.resolve(undefined);
-          await releaseSave.promise;
+          adoptStarted.resolve(undefined);
+          await releaseAdopt.promise;
+          if (result === "throws") {
+            throw new Error("The credentials lock stayed busy; nothing saved");
+          }
           return backing.update(() => next);
         },
       };
-      const tokens = createHostTokenSource({
+      const baseTokens = createHostTokenSource({
         persistence,
         mint: (): Promise<HostTokenMintOutcome> =>
           Promise.resolve({ kind: "no-sign-in" }),
         signIn: null,
         now: () => Date.now(),
       });
+      const tokens: HostTokenSource = {
+        ...baseTokens,
+        adopt: async (adoptingUserId, adoptingHostId, token, era, stillWanted) => {
+          if (token.token === laterToken.token && result === "refuses") {
+            adoptStarted.resolve(undefined);
+            await releaseAdopt.promise;
+            return false;
+          }
+          return baseTokens.adopt(
+            adoptingUserId,
+            adoptingHostId,
+            token,
+            era,
+            stillWanted,
+          );
+        },
+      };
       let opensReleasedWay = true;
       const relay = new FakeRelayHost();
       relay.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
@@ -1834,10 +1856,10 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
             3_600,
           ),
         );
-        await saveStarted.promise;
+        await adoptStarted.promise;
         await signInUpdate;
         opensReleasedWay = false;
-        releaseSave.resolve(undefined);
+        releaseAdopt.resolve(undefined);
         await pushedAfterSave;
         await settleNoise();
 
@@ -1846,10 +1868,205 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         });
         expect(
           (await persistence.load()).get(pending.userId)?.get(hostId)?.token,
-        ).toBe(laterToken.token);
+        ).toBe(firstToken.token);
         expect(relay.errors).toEqual([]);
       } finally {
-        releaseSave.resolve(undefined);
+        releaseAdopt.resolve(undefined);
+        closeAndRetire(pending.built.session);
+        vi.clearAllTimers();
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it.each([
+    { name: "an announced replacement", mode: "announced" },
+    { name: "a silent merge from another host write", mode: "silent" },
+  ] as const)(
+    "keeps the session's newer token after a lower-issued token arrives by $name",
+    async ({ mode }) => {
+      vi.useFakeTimers();
+      countWebCrypto();
+      const hostId = `era-unreadable-lower-token-${mode}`;
+      const userId = `user-${hostId}`;
+      const otherHostId = `${hostId}-other`;
+      const initialToken = tokenAt(
+        "initial-token-C",
+        1_900_000_000,
+        Date.now() + 3_600_000,
+      );
+      const olderToken = tokenAt(
+        "lower-token-A",
+        1_900_000_001,
+        Date.now() + 3_600_000,
+      );
+      const laterToken = tokenAt(
+        "saved-token-B",
+        1_900_000_002,
+        Date.now() + 3_600_000,
+      );
+      const otherHostToken = tokenAt(
+        "other-host-token",
+        1_900_000_003,
+        Date.now() + 3_600_000,
+      );
+      const backing = createMemoryHostTokenPersistence();
+      const persistence: HostTokenPersistence = {
+        load: () => backing.load(),
+        update: (change) =>
+          backing.update((current) => {
+            const next = new Map(change(current));
+            if (
+              mode === "silent" &&
+              next.get(userId)?.get(otherHostId)?.token ===
+                otherHostToken.token
+            ) {
+              const userTokens = new Map(next.get(userId) ?? []);
+              userTokens.set(hostId, olderToken);
+              next.set(userId, userTokens);
+            }
+            return next;
+          }),
+      };
+      const baseTokens = createHostTokenSource({
+        persistence,
+        mint: (): Promise<HostTokenMintOutcome> =>
+          Promise.resolve({ kind: "no-sign-in" }),
+        signIn: null,
+        now: () => Date.now(),
+      });
+      const announcedListeners = new Set<(change: HostTokenChange) => void>();
+      let announcedToken: HostToken | null = null;
+      const reauthAdoptionSettled = deferred<void>();
+      const tokens: HostTokenSource = {
+        ...baseTokens,
+        current: (readUserId, readHostId) =>
+          readUserId === userId &&
+          readHostId === hostId &&
+          announcedToken !== null
+            ? announcedToken
+            : baseTokens.current(readUserId, readHostId),
+        subscribe: (listener) => {
+          announcedListeners.add(listener);
+          const unsubscribe = baseTokens.subscribe(listener);
+          return () => {
+            announcedListeners.delete(listener);
+            unsubscribe();
+          };
+        },
+        adopt: async (
+          adoptingUserId,
+          adoptingHostId,
+          token,
+          era,
+          stillWanted,
+        ) => {
+          const kept = await baseTokens.adopt(
+            adoptingUserId,
+            adoptingHostId,
+            token,
+            era,
+            stillWanted,
+          );
+          if (token.token === laterToken.token)
+            reauthAdoptionSettled.resolve(undefined);
+          return kept;
+        },
+      };
+      const relay = new FakeRelayHost();
+      relay.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
+      const pending = await startPendingRelayMint(
+        hostId,
+        persistence,
+        pendingRelayHost(relay),
+        { kind: "provided", source: tokens },
+      );
+
+      try {
+        (await pending.request(0)).answer(
+          relayGrantResponseForLifetime(
+            "initial-pass",
+            initialToken.token,
+            3_600,
+            3_600,
+          ),
+        );
+        await vi.waitFor(
+          () => expect(pending.built.session.isReady()).toBe(true),
+          WAIT,
+        );
+
+        const reauthRequest = await waitForReauthRequest(
+          () => relay.sendSignOfLife(),
+          pending.request(1),
+        );
+        const reauthUpdate = relay.received.next(
+          credentialUpdateOf(laterToken.token),
+        );
+        reauthRequest.answer(
+          relayGrantResponseForLifetime(
+            "reauth-pass",
+            laterToken.token,
+            3_600,
+            3_600,
+          ),
+        );
+        await reauthUpdate;
+        await reauthAdoptionSettled.promise;
+        expect((await backing.load()).get(userId)?.get(hostId)?.token).toBe(
+          laterToken.token,
+        );
+        await vi.waitFor(
+          () =>
+            expect(relay.credentialUpdates).toEqual([
+              { bearer: laterToken.token },
+              { bearer: laterToken.token },
+            ]),
+          WAIT,
+        );
+
+        const lowerArrivalUpdate = relay.received.next(
+          (message) => message.type === MuxFrameType.CREDENTIAL_UPDATE,
+        );
+        if (mode === "announced") {
+          await backing.update((current) => {
+            const next = new Map(current);
+            const userTokens = new Map(next.get(userId) ?? []);
+            userTokens.set(hostId, olderToken);
+            next.set(userId, userTokens);
+            return next;
+          });
+          announcedToken = olderToken;
+          const change: HostTokenChange = {
+            userId,
+            hostId,
+            replaced: laterToken.token,
+          };
+          for (const listener of Array.from(announcedListeners))
+            listener(change);
+        } else {
+          await tokens.adopt(
+            userId,
+            otherHostId,
+            otherHostToken,
+            tokens.era(userId),
+            () => true,
+          );
+          pending.built.session.notifyBearerRotated();
+        }
+        await lowerArrivalUpdate;
+
+        const stored = (await backing.load()).get(userId);
+        expect(stored?.get(hostId)).toEqual(olderToken);
+        if (mode === "silent")
+          expect(stored?.get(otherHostId)).toEqual(otherHostToken);
+        expect(relay.credentialUpdates).toEqual(
+          relay.credentialUpdates.map(() => ({ bearer: laterToken.token })),
+        );
+        expect(relay.errors).toEqual([]);
+      } finally {
         closeAndRetire(pending.built.session);
         vi.clearAllTimers();
         vi.restoreAllMocks();
@@ -1860,15 +2077,13 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
   );
 
   it(
-    "sends a fresh mint when the authoritative store refuses it over the session's older token",
+    "keeps using a fresh mint when adopt refuses it without a store announce",
     async () => {
       vi.useFakeTimers();
       countWebCrypto();
       const hostId = "era-unreadable-refused-by-authoritative-later-token";
       const userId = `user-${hostId}`;
-      const localPersistence = createMemoryHostTokenPersistence();
-      const authoritativePersistence = createMemoryHostTokenPersistence();
-      let authoritativeTable: HostTokenTable = new Map();
+      const persistence = createMemoryHostTokenPersistence();
       const firstToken = tokenAt(
         "renderer-token-A",
         1_900_000_000,
@@ -1880,13 +2095,11 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         Date.now() + 3_600_000,
       );
       const baseSource = createHostTokenSource({
-        persistence: localPersistence,
+        persistence,
         mint: (): Promise<HostTokenMintOutcome> =>
           Promise.resolve({ kind: "no-sign-in" }),
         signIn: null,
         now: () => Date.now(),
-        mayStore: (readUserId) =>
-          authoritativeTable.get(readUserId)?.has(hostId) !== true,
       });
       const reauthAdoptionSettled = deferred<void>();
       const source: HostTokenSource = {
@@ -1898,6 +2111,10 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
           era,
           stillWanted,
         ) => {
+          if (token.token === freshToken.token) {
+            reauthAdoptionSettled.resolve(undefined);
+            return false;
+          }
           const kept = await baseSource.adopt(
             adoptingUserId,
             adoptingHostId,
@@ -1905,8 +2122,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
             era,
             stillWanted,
           );
-          if (token.token === freshToken.token)
-            reauthAdoptionSettled.resolve(undefined);
           return kept;
         },
       };
@@ -1914,7 +2129,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       relay.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
       const pending = await startPendingRelayMint(
         hostId,
-        localPersistence,
+        persistence,
         pendingRelayHost(relay),
         { kind: "provided", source },
       );
@@ -1933,16 +2148,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
           WAIT,
         );
         expect(relay.openGrants).toEqual([firstToken.token]);
-
-        const authoritativeToken = tokenAt(
-          "main-process-token-C",
-          1_900_000_002,
-          Date.now() + 3_600_000,
-        );
-        await authoritativePersistence.update(
-          () => new Map([[userId, new Map([[hostId, authoritativeToken]])]]),
-        );
-        authoritativeTable = await authoritativePersistence.load();
 
         const reauthRequest = await waitForReauthRequest(
           () => relay.sendSignOfLife(),
@@ -1975,12 +2180,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         expect(pending.tokens.current(userId, hostId)?.token).toBe(
           firstToken.token,
         );
-        expect(
-          (await localPersistence.load()).get(userId)?.get(hostId)?.token,
-        ).toBe(firstToken.token);
-        expect(
-          (await authoritativePersistence.load()).get(userId)?.get(hostId),
-        ).toEqual(authoritativeToken);
         expect(relay.errors).toEqual([]);
       } finally {
         closeAndRetire(pending.built.session);
@@ -2244,85 +2443,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
   );
 
   it(
-    "sends a reauth token update when its save fails",
-    async () => {
-      vi.useFakeTimers();
-      countWebCrypto();
-      const hostId = "era-unreadable-reauth-save-failure";
-      const backing = createMemoryHostTokenPersistence();
-      let updates = 0;
-      const persistence: HostTokenPersistence = {
-        load: () => backing.load(),
-        update: async (change) => {
-          updates += 1;
-          if (updates === 2) {
-            throw new Error(
-              "The credentials lock stayed busy; nothing was saved",
-            );
-          }
-          return backing.update(change);
-        },
-      };
-      const relay = new FakeRelayHost();
-      relay.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
-      const pending = await startPendingRelayMint(
-        hostId,
-        persistence,
-        pendingRelayHost(relay),
-        DEFAULT_PENDING_TOKEN_SOURCE,
-      );
-
-      try {
-        (await pending.request(0)).answer(
-          relayGrantResponseForLifetime(
-            "first-pass",
-            "first-saved-host-token",
-            3_600,
-            3_600,
-          ),
-        );
-        await vi.waitFor(
-          () => expect(pending.built.session.isReady()).toBe(true),
-          WAIT,
-        );
-        expect(relay.openGrants).toEqual(["first-saved-host-token"]);
-
-        const reauthRequest = await waitForReauthRequest(
-          () => relay.sendSignOfLife(),
-          pending.request(1),
-        );
-        const credentialUpdate = relay.received.next(
-          credentialUpdateOf("reauth-unsaved-host-token"),
-        );
-        reauthRequest.answer(
-          relayGrantResponseForLifetime(
-            "reauth-pass",
-            "reauth-unsaved-host-token",
-            3_600,
-            3_600,
-          ),
-        );
-        await credentialUpdate;
-        expect(relay.credentialUpdates).toEqual([
-          { bearer: "reauth-unsaved-host-token" },
-        ]);
-
-        expect(
-          (await persistence.load()).get(pending.userId)?.get(hostId)?.token,
-        ).toBe("first-saved-host-token");
-        expect(relay.errors).toEqual([]);
-      } finally {
-        closeAndRetire(pending.built.session);
-        vi.clearAllTimers();
-        vi.restoreAllMocks();
-        vi.useRealTimers();
-      }
-    },
-    TEST_BUDGET_MS,
-  );
-
-  it(
-    "pushes a short-lived reauth token before its held save settles",
+    "pushes a reauth token before its held save fails",
     async () => {
       vi.useFakeTimers();
       countWebCrypto();
@@ -2392,6 +2513,9 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         releaseSecondUpdate.resolve(undefined);
         await secondUpdateFinished.promise;
 
+        expect(
+          (await persistence.load()).get(pending.userId)?.get(hostId)?.token,
+        ).toBe("first-saved-host-token");
         expect(relay.errors).toEqual([]);
       } finally {
         releaseSecondUpdate.resolve(undefined);
@@ -2475,10 +2599,10 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         await Promise.all([credentialUpdate, reauthAdoptionSettled.promise]);
         await settleNoise();
 
-        // Pushed when minted and again on the save's store change.
-        expect(relay.credentialUpdates).toEqual(
-          relay.credentialUpdates.map(() => ({ bearer: newToken })),
-        );
+        expect(relay.credentialUpdates).toEqual([
+          { bearer: newToken },
+          { bearer: newToken },
+        ]);
         expect(
           (await persistence.load()).get(pending.userId)?.get(hostId)?.token,
         ).toBe(newToken);
@@ -2572,7 +2696,9 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         pending.built.session.notifyBearerRotated();
         await settleNoise();
 
+        // Pushed at the mint and again after the failed save; nothing after.
         expect(relay.credentialUpdates).toEqual([
+          { bearer: expiredToken.token },
           { bearer: expiredToken.token },
         ]);
         expect(relay.errors).toEqual([]);
@@ -2882,6 +3008,111 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         expect(relay.openFrames.map(grantOnOpen)).toEqual([
           "old-era-host-token",
         ]);
+        expect(relay.credentialUpdates).toEqual([]);
+        expect(relay.errors).toEqual([]);
+      } finally {
+        closeAndRetire(pending.built.session);
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "does not push a saved copy token when the synchronous era read is unissued",
+    async () => {
+      const hostId = "era-unreadable-sync-read-unissued-era";
+      const userId = `user-${hostId}`;
+      const otherHostId = `${hostId}-other`;
+      const initialToken = tokenAt(
+        "open-token-A",
+        1_900_000_000,
+        Date.now() + 3_600_000,
+      );
+      const savedCopyToken = tokenAt(
+        "saved-copy-token-B",
+        1_900_000_001,
+        Date.now() + 3_600_000,
+      );
+      const otherHostToken = tokenAt(
+        "other-host-token",
+        1_900_000_002,
+        Date.now() + 3_600_000,
+      );
+      const backing = createMemoryHostTokenPersistence();
+      const persistence: HostTokenPersistence = {
+        load: () => backing.load(),
+        update: (change) =>
+          backing.update((current) => {
+            const next = new Map(change(current));
+            if (
+              next.get(userId)?.get(otherHostId)?.token ===
+              otherHostToken.token
+            ) {
+              const userTokens = new Map(next.get(userId) ?? []);
+              userTokens.set(hostId, savedCopyToken);
+              next.set(userId, userTokens);
+            }
+            return next;
+          }),
+      };
+      const baseTokens = createHostTokenSource({
+        persistence,
+        mint: (): Promise<HostTokenMintOutcome> =>
+          Promise.resolve({ kind: "no-sign-in" }),
+        signIn: null,
+        now: () => Date.now(),
+      });
+      const desktopNoIssuedEra = -1;
+      let useUnissuedEra = false;
+      const tokens: HostTokenSource = {
+        ...baseTokens,
+        era: (readUserId) =>
+          useUnissuedEra && readUserId === userId
+            ? desktopNoIssuedEra
+            : baseTokens.era(readUserId),
+      };
+      const relay = new FakeRelayHost();
+      relay.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
+      const pending = await startPendingRelayMint(
+        hostId,
+        persistence,
+        pendingRelayHost(relay),
+        { kind: "provided", source: tokens },
+      );
+
+      try {
+        (await pending.request(0)).answer(
+          relayGrantResponseForLifetime(
+            "initial-pass",
+            initialToken.token,
+            3_600,
+            3_600,
+          ),
+        );
+        await vi.waitFor(
+          () => expect(pending.built.session.isReady()).toBe(true),
+          WAIT,
+        );
+        await expect(
+          tokens.adopt(
+            userId,
+            otherHostId,
+            otherHostToken,
+            baseTokens.era(userId),
+            () => true,
+          ),
+        ).resolves.toBe(true);
+        expect(tokens.current(userId, hostId)).toEqual(savedCopyToken);
+        expect(
+          (await persistence.load()).get(userId)?.get(hostId),
+        ).toEqual(savedCopyToken);
+
+        countWebCrypto();
+        useUnissuedEra = true;
+        pending.built.session.notifyBearerRotated();
+        await settleNoise();
+
+        expect(tokens.current(userId, hostId)).toEqual(savedCopyToken);
         expect(relay.credentialUpdates).toEqual([]);
         expect(relay.errors).toEqual([]);
       } finally {

@@ -311,13 +311,13 @@ export function createRemoteHostTransport<
       // A closed session's mints report nothing: its grant mint and its
       // fresh-mint recovery can answer after the last consumer has left.
       let sessionClosed = false;
-      // The host token this session presents in its person's era: the one it
-      // minted last, set when the mint returns and before its save is
-      // awaited, so the attach the pass was bought for opens with it whatever
-      // the save's outcome. The store's token replaces it when announced for
-      // this host, unless the session's was issued later, and, announced or
-      // not (another process can put one in this process's table with no
-      // change announced for this host), when it is usable and issued later.
+      // The host token this session presents in its person's era, in event
+      // order: the one it minted last, set when the mint returns and before
+      // its save is awaited, so the attach the pass was bought for opens with
+      // it whatever the save's outcome; the one the store announces for this
+      // host, unless the session's was issued later; and a usable one the
+      // store holds that was issued later, announced or not (another process
+      // can put one in this process's table with no change announced here).
       let latest: {
         readonly token: HostToken;
         readonly era: number;
@@ -326,6 +326,7 @@ export function createRemoteHostTransport<
         // Read first: reading the era can drop the person's tokens, and the
         // announce of that clears the session's value.
         const era = options.hostTokens.era(options.userId);
+        if (!isIssuedHostTokenEra(era)) return null;
         const held = options.hostTokens.current(options.userId, options.hostId);
         if (latest === null || latest.era !== era) return held?.token ?? null;
         const now = Date.now();
@@ -421,7 +422,8 @@ export function createRemoteHostTransport<
             ? { kind: "ok", grant: minted.grant }
             : minted.provision;
         if (minted.kind === "ok") {
-          latest = { token: minted.hostToken, era };
+          const own = { token: minted.hostToken, era };
+          latest = own;
           // An open session takes it now, however long its save takes.
           created.notifyBearerRotated();
           await options.hostTokens
@@ -432,10 +434,12 @@ export function createRemoteHostTransport<
               era,
               stillAsked,
             )
-            .catch(() => false);
-          // A save can read in a later token another process saved, with no
-          // change announced for this host.
-          if (hostToken() !== minted.hostToken.token)
+            .catch(() => undefined);
+          // Pushed again unless a store announce for this host already was:
+          // the push at the mint may have carried a sign-in the session may
+          // no longer send, and the save can read in a later token another
+          // process saved, with no change announced here.
+          if (latest === own || hostToken() !== minted.hostToken.token)
             created.notifyBearerRotated();
           return { kind: "ok", grant: minted.grant };
         }
@@ -499,17 +503,17 @@ export function createRemoteHostTransport<
           change.userId === options.userId &&
           change.hostId === options.hostId
         ) {
-          // What the store was just told replaces the session's own, in
-          // event order, unless the session's was issued later.
+          const era = options.hostTokens.era(options.userId);
           const held = options.hostTokens.current(
             options.userId,
             options.hostId,
           );
           if (
-            latest !== null &&
-            (held === null || !hostTokenIssuedLater(latest.token, held))
+            latest === null ||
+            held === null ||
+            !hostTokenIssuedLater(latest.token, held)
           )
-            latest = null;
+            latest = held === null ? null : { token: held, era };
           created.notifyBearerRotated();
         }
       });
