@@ -110,6 +110,7 @@ export function useNativeDivScrollRestoration(
         );
         return "applied";
       },
+      onRestoreSettled: () => handover?.finish(),
     }),
     [handover],
   );
@@ -138,7 +139,6 @@ export function useNativeDivScrollRestoration(
     )
       return;
     restore();
-    handover.finish();
   }, [visible, editor, handover, restore]);
 
   const onScroll = useCallback(

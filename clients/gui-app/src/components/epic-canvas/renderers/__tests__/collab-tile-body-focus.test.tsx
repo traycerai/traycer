@@ -322,10 +322,13 @@ describe("focus in a collaborative document tile", () => {
   );
 
   it.each([
-    { input: "no scroll input", discardScroll: false, scrollTop: 160 },
-    { input: "wheel input", discardScroll: true, scrollTop: 0 },
+    { input: "no scroll input", scrollTop: 160 },
+    { input: "wheel input", scrollTop: 0 },
+    { input: "wheel input during layout", scrollTop: 0 },
   ])("keeps the caret through the canvas fallback with $input", async (row) => {
-    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(320);
+    const height = vi
+      .spyOn(Element.prototype, "clientHeight", "get")
+      .mockReturnValue(320);
     vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(1000);
     const { update } = await mountTile("focus-fallback");
     const oldEditor = placeCaret();
@@ -341,11 +344,23 @@ describe("focus in a collaborative document tile", () => {
     });
     update(true);
     expect(oldEditor.isConnected).toBe(false);
-    if (row.discardScroll) fireEvent.wheel(screen.getByTestId("outside"));
+    if (row.input === "wheel input")
+      fireEvent.wheel(screen.getByTestId("outside"));
+    if (row.input === "wheel input during layout") {
+      vi.useFakeTimers({
+        toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
+      });
+      height.mockReturnValue(0);
+    }
 
     update(false);
     await waitFor(() => expect(editorRoot()).not.toBe(oldEditor));
     expectCaret();
+    if (row.input === "wheel input during layout") {
+      fireEvent.wheel(screen.getByTestId("outside"));
+      height.mockReturnValue(320);
+      act(() => vi.advanceTimersToNextFrame());
+    }
     expect(screen.getByTestId("focus-tile").scrollTop).toBe(row.scrollTop);
   });
 

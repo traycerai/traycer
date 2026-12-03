@@ -115,6 +115,7 @@ export function useScrollRestoration(
     );
     if (resolvedAnchor === null) {
       restoredRef.current = true;
+      adapterRef.current.onRestoreSettled?.();
       return;
     }
     const result = adapterRef.current.applyAnchor(resolvedAnchor);
@@ -123,6 +124,7 @@ export function useScrollRestoration(
       return;
     }
     restoredRef.current = true;
+    adapterRef.current.onRestoreSettled?.();
   }, [identity, surfaceKind]);
 
   useLayoutEffect(() => {
@@ -208,5 +210,6 @@ function scheduleRestoreRetry(
     }
     restoredRef.current = true;
     retryRef.current.frame = 0;
+    adapterRef.current.onRestoreSettled?.();
   });
 }
