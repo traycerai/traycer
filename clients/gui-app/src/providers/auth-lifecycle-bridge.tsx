@@ -34,9 +34,7 @@ import {
  * The teardown is deliberately whole-registry: even resources the new identity
  * also has access to must be re-acquired so the next snapshot and chat
  * subscription land fresh. Without this, prior-user Y.Doc bytes, unsynced
- * edits, last-focused state, and live chat/terminal stream state (including a
- * warm terminal-agent session, which the terminal registry keeps lease-free
- * with no idle TTL) would leak into the next session.
+ * edits, last-focused state, and live chat/terminal stream state would leak into the next session.
  */
 export interface EpicSessionLifecycleBridgeProps {
   readonly children: ReactNode;

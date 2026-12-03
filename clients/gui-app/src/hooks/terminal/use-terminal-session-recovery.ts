@@ -1,7 +1,6 @@
 /**
- * Automatic recovery for a terminal/TUI tile whose live session dies while the
- * app is disconnected (e.g. the Traycer Host reaps an idle TUI agent after the
- * overnight WS heartbeat times out). The renderer's transport auto-reconnects,
+ * Automatic recovery for a terminal tile whose live session dies while the
+ * app is disconnected. The renderer's transport auto-reconnects,
  * but re-subscribing to the missing session id dead-ends at `status: "lost"`
  * or `"reaped"` with no path back - the only recovery used to be a full app
  * refresh.
@@ -9,9 +8,8 @@
  * This hook drives a SCOPED refresh instead: on a `"lost"` or `"reaped"`
  * handle it force-releases the dead session store, waits for a fresh
  * `terminal.list`, and then bumps `recoverNonce`. The owning tile keys its
- * bootstrap subtree on that nonce, so the whole `terminal.list -> create ->
- * resume` bootstrap re-runs - for a TUI agent that re-issues `prepareLaunch`,
- * which resumes the conversation from disk. Waiting for fresh host authority
+ * bootstrap subtree on that nonce, so the whole `terminal.list -> create`
+ * bootstrap re-runs. Waiting for fresh host authority
  * prevents retained query data from remounting a subscriber against the
  * already-dead PTY incarnation.
  *

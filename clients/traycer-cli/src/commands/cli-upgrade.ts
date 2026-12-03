@@ -1,14 +1,16 @@
 import {
   chmod,
   copyFile,
+  mkdtemp,
   rename,
+  rm,
   stat,
   unlink,
   writeFile,
 } from "node:fs/promises";
 import { constants } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { hashFileSha256 } from "../installer/sha256";
 import { downloadToFile } from "../registry/fetch-resource";
 import {
@@ -36,12 +38,17 @@ import {
 } from "../runner/errors";
 import { stageWellKnownCliBinary } from "../store/well-known-cli";
 import { createCliLogger, errorFromUnknown, type ILogger } from "../logger";
+import { readCliBinaryVersion } from "../store/cli-binary-version";
 import { withCliLock } from "../store/cli-lock";
-import { wouldDowngradeCli } from "../upgrade/downgrade-floor";
+import {
+  versionForDowngradeCheck,
+  wouldDowngradeCli,
+} from "../upgrade/downgrade-floor";
 import { publishLegacySwapRecovery } from "../upgrade/finalize-helper";
 import { serviceLabelFor } from "../service/label";
 import {
   admitWindowsCliPublication,
+  readAuthenticatedWindowsCliVersion,
   readWindowsCliEvidence,
   saveWindowsCliEvidence,
   unverifiedWindowsCliPublication,
@@ -245,15 +252,39 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
             exitCode: 1,
           });
         }
+        // The invoked CLI may be a copy in the well-known slot. Read the
+        // install path we would actually replace. An unreadable binary can
+        // still be repaired, but only a declared version proves a no-op.
+        const declaredVersion =
+          process.platform === "win32"
+            ? await readAuthenticatedWindowsCliVersion(manifest.binaryPath)
+            : await readCliBinaryVersion(manifest.binaryPath);
+        const currentVersion = declaredVersion ?? manifest.version;
         ctx.runtime.logger.info("CLI upgrade target resolved", {
           environment: ctx.runtime.environment,
-          currentVersion: manifest.version,
+          currentVersion,
           targetVersion,
           source: manifest.source,
           latestVersion: versions.latest,
           targetAsserted: args.targetVersion !== null,
         });
-        if (manifest.version === targetVersion) {
+        if (
+          declaredVersion !== null &&
+          sameCliVersion(declaredVersion, targetVersion)
+        ) {
+          const pending = manifest.pendingUpgrade;
+          const completedPending =
+            pending !== null &&
+            sameCliVersion(declaredVersion, pending.version);
+          if (
+            !args.dryRun &&
+            (manifest.version !== targetVersion || completedPending)
+          ) {
+            await updateCliManifest(ctx.runtime.environment, {
+              version: targetVersion,
+              pendingUpgrade: completedPending ? null : pending,
+            });
+          }
           ctx.runtime.logger.info("CLI upgrade no-op; already current", {
             environment: ctx.runtime.environment,
             version: targetVersion,
@@ -261,7 +292,7 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
           return {
             data: {
               status: "already-current",
-              currentVersion: manifest.version,
+              currentVersion,
               targetVersion,
               source: manifest.source,
               binaryPath: manifest.binaryPath,
@@ -274,8 +305,12 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
         // Asked BEFORE the asset is resolved, so a prerelease machine whose
         // platform the feed does not carry still gets told the useful fact
         // (what it has is newer) rather than "no asset for <platform>".
+        const downgradeFloorVersion = versionForDowngradeCheck(
+          declaredVersion,
+          manifest.version,
+        );
         const wouldDowngrade = wouldDowngradeCli({
-          installedVersion: manifest.version,
+          installedVersion: downgradeFloorVersion,
           candidateVersion: targetVersion,
         });
         // Consent is the named version AND the flag - see the downgrade
@@ -285,7 +320,7 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
         if (wouldDowngrade && !downgradeConsented) {
           ctx.runtime.logger.info("CLI upgrade declined a downgrade", {
             environment: ctx.runtime.environment,
-            currentVersion: manifest.version,
+            currentVersion: downgradeFloorVersion,
             feedVersion: targetVersion,
             source: manifest.source,
             targetAsserted: args.targetVersion !== null,
@@ -299,13 +334,13 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
             throw cliError({
               code: CLI_ERROR_CODES.CLI_UPGRADE_NOT_NEWER,
               message:
-                `cli upgrade: the installed cli is ${manifest.version}, newer than the requested ${targetVersion}; ` +
+                `cli upgrade: the installed cli is ${downgradeFloorVersion}, newer than the requested ${targetVersion}; ` +
                 "nothing was downloaded and the live binary is untouched. Pass --allow-downgrade to install " +
                 `${targetVersion} over it.`,
               details: {
                 environment: ctx.runtime.environment,
                 targetVersion,
-                installedVersion: manifest.version,
+                installedVersion: downgradeFloorVersion,
               },
               exitCode: 1,
             });
@@ -313,7 +348,7 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
           return {
             data: {
               status: "installed-newer",
-              currentVersion: manifest.version,
+              currentVersion: downgradeFloorVersion,
               targetVersion,
               source: manifest.source,
               binaryPath: manifest.binaryPath,
@@ -322,7 +357,7 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
             // decision is the same, so there is nothing for a dry-run to
             // preview differently.
             human:
-              `cli stays at ${manifest.version}; it is newer than ${targetVersion}, the version the release feed publishes. ` +
+              `cli stays at ${downgradeFloorVersion}; it is newer than ${targetVersion}, the version the release feed publishes. ` +
               `Run 'traycer cli upgrade --target ${targetVersion} --allow-downgrade' to install ${targetVersion} over it.`,
             exitCode: 0,
           };
@@ -337,14 +372,14 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
         if (args.dryRun) {
           ctx.runtime.logger.info("CLI upgrade dry-run completed", {
             environment: ctx.runtime.environment,
-            currentVersion: manifest.version,
+            currentVersion,
             targetVersion,
             platformKey,
           });
           return {
             data: {
               status: "dry-run",
-              currentVersion: manifest.version,
+              currentVersion,
               targetVersion,
               source: manifest.source,
               binaryPath: manifest.binaryPath,
@@ -354,7 +389,7 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
               // bytes it names, rather than trusting the number alone.
               downloadSha256: asset.sha256,
             },
-            human: `would ${direction} cli ${manifest.version} → ${targetVersion} (source=${manifest.source}, url=${asset.url})`,
+            human: `would ${direction} cli ${currentVersion} → ${targetVersion} (source=${manifest.source}, url=${asset.url})`,
             exitCode: 0,
           };
         }
@@ -522,19 +557,19 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
           });
           ctx.runtime.logger.info("CLI upgrade replaced live binary", {
             environment: ctx.runtime.environment,
-            previousVersion: manifest.version,
+            previousVersion: currentVersion,
             currentVersion: targetVersion,
             source: manifest.source,
           });
           return {
             data: {
               status: "replaced",
-              previousVersion: manifest.version,
+              previousVersion: currentVersion,
               currentVersion: targetVersion,
               binaryPath: manifest.binaryPath,
               source: manifest.source,
             },
-            human: `${direction === "downgrade" ? "downgraded" : "upgraded"} cli ${manifest.version} → ${targetVersion}`,
+            human: `${direction === "downgrade" ? "downgraded" : "upgraded"} cli ${currentVersion} → ${targetVersion}`,
             exitCode: 0,
           };
         }
@@ -566,7 +601,7 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
         });
         ctx.runtime.logger.warn("CLI upgrade staged pending upgrade", {
           environment: ctx.runtime.environment,
-          previousVersion: manifest.version,
+          previousVersion: currentVersion,
           targetVersion,
           source: manifest.source,
           reason: "binary-locked",
@@ -574,7 +609,7 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
         return {
           data: {
             status: "pending-upgrade",
-            previousVersion: manifest.version,
+            previousVersion: currentVersion,
             stagedVersion: targetVersion,
             reason: "binary-locked",
             ...(process.platform === "win32"
@@ -614,7 +649,8 @@ async function tryReplaceLiveBinary(
   opts: ReplaceLiveBinaryOptions,
 ): Promise<ReplaceResult & { readonly handoff: PendingCliHandoff | null }> {
   const { candidate } = opts;
-  let digest = candidate.kind === "release" ? candidate.sha256 : null;
+  let admittedDigest = candidate.kind === "release" ? candidate.sha256 : null;
+  let digest = admittedDigest;
   let swap: ReplaceResult;
   if (opts.platform === "win32") {
     const admit = async () => {
@@ -634,18 +670,37 @@ async function tryReplaceLiveBinary(
       return publication;
     };
     const publication = await admit();
-    digest = publication.sha256;
+    admittedDigest = publication.sha256;
+    digest = admittedDigest;
     if (publication.kind === "identical") {
       swap = { status: "replaced", errorMessage: null };
     } else {
+      if (candidate.kind === "pending") {
+        digest = await pendingPublicationDigest(
+          opts.stagedBinaryPath,
+          candidate.version,
+          digest,
+        );
+      }
       // Publish a private sibling. In protected modes the hash must match
       // the authenticated bytes even if the original path changed.
       swap =
         digest === null
           ? await replaceLiveBinary(opts, digest)
-          : await publishVerifiedCopy({ ...opts, expectedSha256: digest });
+          : await publishVerifiedCopy({
+              ...opts,
+              expectedSha256: digest,
+              digestSource: publication.sha256 === null ? "staged" : "release",
+            });
     }
   } else {
+    if (candidate.kind === "pending") {
+      digest = await pendingPublicationDigest(
+        opts.stagedBinaryPath,
+        candidate.version,
+        null,
+      );
+    }
     swap = await replaceLiveBinary(opts, digest);
   }
   if (swap.status === "replaced") {
@@ -679,12 +734,12 @@ async function tryReplaceLiveBinary(
     await refreshWellKnownSlot(
       opts.environment,
       opts.livePath,
-      digest === null
+      admittedDigest === null
         ? candidate
         : {
             kind: "release",
             version: candidate.version,
-            sha256: digest,
+            sha256: admittedDigest,
             signedEnvelope: signedEnvelope ?? undefined,
           },
       opts.logger,
@@ -698,11 +753,33 @@ async function tryReplaceLiveBinary(
       candidate.kind === "pending"
         ? {
             stagedBinaryPath: opts.stagedBinaryPath,
-            sha256: digest,
+            sha256: admittedDigest,
             windowsEvidence: candidate.evidence,
           }
         : null,
   };
+}
+
+async function pendingPublicationDigest(
+  stagedBinaryPath: string,
+  pendingVersion: string,
+  authenticatedSha256: string | null,
+): Promise<string> {
+  const staged = await probeStagedCliVersion(
+    stagedBinaryPath,
+    authenticatedSha256,
+  );
+  // A legacy pending record can still finalize if its version cannot be
+  // probed. A contradictory declaration is evidence it no longer matches.
+  if (staged.version !== null && staged.version !== pendingVersion) {
+    throw new Error(
+      "The staged CLI declares a different version. Run 'traycer cli upgrade' to stage it again.",
+    );
+  }
+  if (staged.sha256 !== (await hashFileSha256(stagedBinaryPath, null))) {
+    throw new Error("The staged CLI changed while its version was checked.");
+  }
+  return staged.sha256;
 }
 
 async function replaceLiveBinary(
@@ -746,7 +823,11 @@ async function replaceLiveBinary(
         environment: opts.environment,
         expectedSha256: expectedSha256 !== null,
       });
-      return publishVerifiedCopy({ ...opts, expectedSha256 });
+      return publishVerifiedCopy({
+        ...opts,
+        expectedSha256,
+        digestSource: opts.candidate.kind === "release" ? "release" : "staged",
+      });
     }
     opts.logger.error(
       "CLI upgrade live binary replacement failed",
@@ -787,6 +868,7 @@ async function publishVerifiedCopy(opts: {
   readonly stagedBinaryPath: string;
   readonly livePath: string;
   readonly expectedSha256: string | null;
+  readonly digestSource: "release" | "staged";
   readonly logger: ILogger;
 }): Promise<ReplaceResult> {
   const liveDir = dirname(opts.livePath);
@@ -797,14 +879,6 @@ async function publishVerifiedCopy(opts: {
     `.${basename(opts.livePath)}.traycer-upgrade-${process.pid}-${randomUUID()}.tmp`,
   );
   try {
-    // What the published copy must hash to. Prefer the release digest;
-    // when the caller has none - the deferred finalize path, whose
-    // persisted `pendingUpgrade` record carries no digest - fall back to
-    // the staged file's own digest, read here, immediately before the
-    // copy. That is strictly weaker: it proves the published bytes equal
-    // the staged bytes, NOT that the staged bytes are still the release.
-    // On Windows a protected task requires the signed-feed digest before
-    // this function is reached.
     const expectedPublishedSha256 =
       opts.expectedSha256 ??
       (await hashFileSha256(opts.stagedBinaryPath, null));
@@ -821,7 +895,7 @@ async function publishVerifiedCopy(opts: {
         "CLI upgrade copy hash mismatch",
         {
           environment: opts.environment,
-          digestSource: opts.expectedSha256 !== null ? "release" : "staged",
+          digestSource: opts.digestSource,
         },
         null,
       );
@@ -837,7 +911,7 @@ async function publishVerifiedCopy(opts: {
           publishPath,
           expectedSha256: expectedPublishedSha256,
           actualSha256: actual,
-          digestSource: opts.expectedSha256 !== null ? "release" : "staged",
+          digestSource: opts.digestSource,
         },
         exitCode: 1,
       });
@@ -1028,6 +1102,48 @@ async function safeUnlink(
   }
 }
 
+type StagedCliProbe = {
+  readonly version: string | null;
+  readonly sha256: string;
+};
+
+async function probeStagedCliVersion(
+  stagedPath: string,
+  authenticatedSha256: string | null,
+): Promise<StagedCliProbe> {
+  if (!isAbsolute(stagedPath))
+    throw new Error("The staged CLI path must be absolute.");
+  // Older packaged entrypoints recognize the installed name only.
+  try {
+    const probeDir = await mkdtemp(
+      join(dirname(stagedPath), ".traycer-cli-probe-"),
+    );
+    try {
+      const executable = join(probeDir, `traycer${binaryExtension()}`);
+      await copyFile(stagedPath, executable, constants.COPYFILE_FICLONE);
+      const sha256 = await hashFileSha256(executable, null);
+      if (authenticatedSha256 !== null && sha256 !== authenticatedSha256) {
+        throw unverifiedWindowsCliPublication();
+      }
+      const version = await readCliBinaryVersion(executable);
+      return { version, sha256 };
+    } finally {
+      await rm(probeDir, { recursive: true, force: true }).catch(() => {});
+    }
+  } catch {
+    // Publishing may still work from a read-only or nearly full staging
+    // volume. Try the original name and keep the same digest check.
+    const sha256 = await hashFileSha256(stagedPath, null);
+    if (authenticatedSha256 !== null) {
+      if (sha256 !== authenticatedSha256)
+        throw unverifiedWindowsCliPublication();
+      return { version: null, sha256 };
+    }
+    const version = await readCliBinaryVersion(stagedPath);
+    return { version, sha256 };
+  }
+}
+
 // Loose equality for a user-supplied `--target` assertion against the
 // feed's version. Only surface noise is normalised (whitespace, a
 // leading `v`) - `--target 1.2` never matches `1.2.0`, because the point
@@ -1180,6 +1296,9 @@ export type FinalizePendingCliUpgradeOutcome =
 // the staged binary is still present and the live binary can be
 // replaced, the swap happens here and `pendingUpgrade` is cleared.
 //
+// The host restart and detached finalize commands both hold the CLI lock
+// across this operation, including the snapshot, publish and manifest write.
+//
 // This is intentionally idempotent and tolerant of "nothing to do"
 // states: callers can invoke it on every restart without checking
 // readiness first, and Doctor uses the same function to surface the
@@ -1260,20 +1379,30 @@ export async function finalizePendingCliUpgrade(opts: {
   // which made `cli upgrade --target X --allow-downgrade` unable to complete
   // on a locked binary at all, and sent Doctor's own card at the command that
   // could not finish. Consent travels on the record for exactly this hop.
-  const downgrade = wouldDowngradeCli({
-    installedVersion: manifest.version,
-    candidateVersion: pending.version,
-  });
-  if (downgrade && !pending.allowDowngrade) {
+  const declaredVersion =
+    (opts.platform ?? process.platform) === "win32"
+      ? await readAuthenticatedWindowsCliVersion(manifest.binaryPath)
+      : await readCliBinaryVersion(manifest.binaryPath);
+  const installedVersion = versionForDowngradeCheck(
+    declaredVersion,
+    manifest.version,
+  );
+  if (
+    wouldDowngradeCli({
+      installedVersion,
+      candidateVersion: pending.version,
+    }) &&
+    !pending.allowDowngrade
+  ) {
     logger.info("CLI pending upgrade is below the installed version", {
       environment: opts.environment,
-      currentVersion: manifest.version,
+      currentVersion: installedVersion,
       pendingVersion: pending.version,
     });
     return {
       status: "installed-newer",
       stagedVersion: pending.version,
-      installedVersion: manifest.version,
+      installedVersion,
       stagedBinaryPath: pending.stagedBinaryPath,
       livePath: manifest.binaryPath,
     };
@@ -1311,7 +1440,7 @@ export async function finalizePendingCliUpgrade(opts: {
       "CLI pending upgrade publication failed",
       {
         environment: opts.environment,
-        currentVersion: manifest.version,
+        currentVersion: installedVersion,
         pendingVersion: pending.version,
       },
       errorFromUnknown(err),
@@ -1326,7 +1455,7 @@ export async function finalizePendingCliUpgrade(opts: {
   if (swap.status === "locked") {
     logger.warn("CLI pending upgrade still locked", {
       environment: opts.environment,
-      currentVersion: manifest.version,
+      currentVersion: installedVersion,
       pendingVersion: pending.version,
     });
     return {
@@ -1350,7 +1479,7 @@ export async function finalizePendingCliUpgrade(opts: {
       "CLI pending upgrade binary replaced but manifest update failed",
       {
         environment: opts.environment,
-        previousVersion: manifest.version,
+        previousVersion: installedVersion,
         version: pending.version,
         livePath: manifest.binaryPath,
       },
@@ -1374,7 +1503,7 @@ export async function finalizePendingCliUpgrade(opts: {
     }
     return {
       status: "manifest-update-failed",
-      previousVersion: manifest.version,
+      previousVersion: installedVersion,
       version: pending.version,
       stagedBinaryPath: pending.stagedBinaryPath,
       livePath: manifest.binaryPath,
@@ -1383,12 +1512,12 @@ export async function finalizePendingCliUpgrade(opts: {
   }
   logger.info("CLI pending upgrade finalized", {
     environment: opts.environment,
-    previousVersion: manifest.version,
+    previousVersion: installedVersion,
     version: pending.version,
   });
   return {
     status: "finalised",
-    previousVersion: manifest.version,
+    previousVersion: installedVersion,
     version: pending.version,
     binaryPath: manifest.binaryPath,
   };

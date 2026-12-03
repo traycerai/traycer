@@ -18,25 +18,22 @@ import {
   ARTIFACT_READ,
   ARTIFACT_STATUS,
   CHAT_ARCHIVE_VISIBILITY,
-  CHAT_ORIGIN,
   CHAT_OWNERSHIP,
   isSortModeActive,
   type ArtifactReadFilter,
   type ArtifactStatusFilter,
   type ChatArchiveVisibility,
-  type ChatOriginFilter,
   type ChatOwnershipFilter,
 } from "@/stores/epics/left-panel-store";
 
 /** The facets an Agents view menu can offer. */
-export type ChatViewDetail = "ordering" | "show" | "interface" | "ownership";
+export type ChatViewDetail = "ordering" | "show" | "ownership";
 /** The facets an Artifacts view menu can offer. */
 export type ArtifactViewDetail = "ordering" | "status" | "type" | "read";
 
 export const CHAT_DETAIL_LABELS: Readonly<Record<ChatViewDetail, string>> = {
   ordering: "Ordering",
   show: "Show",
-  interface: "Interface",
   ownership: "Ownership",
 };
 
@@ -48,15 +45,6 @@ export const ARTIFACT_DETAIL_LABELS: Readonly<
   type: "Type",
   read: "Read state",
 };
-
-export const CHAT_ORIGIN_OPTIONS: ReadonlyArray<{
-  readonly value: ChatOriginFilter;
-  readonly label: string;
-}> = [
-  { value: CHAT_ORIGIN.All, label: "All" },
-  { value: CHAT_ORIGIN.Gui, label: "Chat" },
-  { value: CHAT_ORIGIN.Tui, label: "Terminal" },
-];
 
 export const CHAT_OWNERSHIP_OPTIONS: ReadonlyArray<{
   readonly value: ChatOwnershipFilter;

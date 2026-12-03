@@ -9,6 +9,7 @@ import { ReportIssueAction } from "@/components/report-issue/report-issue-action
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useDeadlineReached } from "@/hooks/use-deadline-reached";
 import { useEndedSandboxHost } from "@/stores/sandboxes/ended-sandbox-hosts-store";
+import { CHAT_PENDING_MOVE_LINE } from "@/lib/chats/chat-pending-move-copy";
 import {
   hostIsBehindClient,
   HOST_UPDATE_SKEW_COPY,
@@ -187,6 +188,33 @@ export function ChatTilePreContent(props: {
       waitBeganAt={waitBeganAt}
       actions={actions}
     />
+  );
+}
+
+/**
+ * The chat tile's body while the host converts the agent into this chat. It
+ * holds no session; the tile becomes the live chat when the conversion ends.
+ */
+export function ChatTilePendingMove(props: {
+  readonly testId: string;
+}): ReactNode {
+  return (
+    <div
+      data-testid={props.testId}
+      role="status"
+      aria-live="polite"
+      className="flex min-h-0 w-full flex-1 flex-col items-center justify-center gap-3 px-6 py-8 text-center"
+    >
+      <AgentSpinningDots
+        className="shrink-0"
+        testId={`${props.testId}-spinner`}
+        variant={undefined}
+        tone="muted"
+      />
+      <p className="max-w-md text-ui-sm text-muted-foreground">
+        {CHAT_PENDING_MOVE_LINE}
+      </p>
+    </div>
   );
 }
 

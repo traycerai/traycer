@@ -23,7 +23,6 @@ import type { HotDocEvictionOutcome } from "../../epic-runtime-accounting-port";
 const COUNTS = {
   artifacts: 3,
   chats: 2,
-  tuiAgents: 1,
   deletedArtifacts: 0,
   roleClaims: 4,
   treeNodes: 7,

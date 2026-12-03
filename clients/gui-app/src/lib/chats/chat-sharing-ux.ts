@@ -27,8 +27,7 @@ export type ChatSharingMenuDecision =
  * Whether the Share / Make private row-menu entry should render, and in
  * which state.
  *
- * Hidden when the host does not advertise the RPC, and on terminal-agent
- * rows (terminal agents stay private). An unpublished chat — no folded cloud
+ * Hidden when the host does not advertise the RPC. An unpublished chat — no folded cloud
  * row yet — still shows the entry, disabled, because `setVisibility` needs
  * the cloud row to exist and the create-arm default already encodes the
  * user's intent.

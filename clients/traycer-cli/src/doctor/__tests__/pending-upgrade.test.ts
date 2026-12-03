@@ -32,6 +32,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // `store/paths` binds its home root from `os.homedir()` at module load.
 // Keep the environment mutation below, but redirect `homedir()` too.
 const osHome = vi.hoisted(() => ({ current: "" }));
+vi.mock("../../store/cli-binary-version", () => ({
+  readCliBinaryVersion: async (binaryPath: string) => {
+    if (!existsSync(binaryPath)) return null;
+    const contents = readFileSync(binaryPath, "utf8");
+    return /^staged-(?:new-)?bytes-(1\.5\.[01])$/.exec(contents)?.[1] ?? null;
+  },
+}));
+
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
@@ -344,12 +352,15 @@ describe("finalizePendingCliUpgrade", () => {
     expect(readFileSync(liveBinaryPath, "utf8")).toBe("live-bytes-1.5.2-rc.2");
   });
 
-  it("swaps the staged binary in place, clears pendingUpgrade, and updates the install record", async () => {
+  it.each([
+    { bytes: "staged-bytes-1.5.0", declaration: "a matching version" },
+    { bytes: "saved CLI bytes", declaration: "no version answer" },
+  ])("finalizes a staged binary with $declaration", async ({ bytes }) => {
     const liveBinaryPath = join(workHome, "bin", "traycer");
     const stagedBinaryPath = join(workHome, "bin", "traycer-1.5.0");
     mkdirSync(join(workHome, "bin"), { recursive: true });
     writeFileSync(liveBinaryPath, "live-bytes");
-    writeFileSync(stagedBinaryPath, "staged-bytes-1.5.0");
+    writeFileSync(stagedBinaryPath, bytes);
     writeManifest(
       "production",
       makePendingManifest({
@@ -373,7 +384,7 @@ describe("finalizePendingCliUpgrade", () => {
       expect(outcome.previousVersion).toBe("1.4.0");
       expect(outcome.binaryPath).toBe(liveBinaryPath);
     }
-    expect(readFileSync(liveBinaryPath, "utf8")).toBe("staged-bytes-1.5.0");
+    expect(readFileSync(liveBinaryPath, "utf8")).toBe(bytes);
     expect(existsSync(stagedBinaryPath)).toBe(false);
 
     const manifestPath = join(workHome, ".traycer", "cli", "manifest.json");
@@ -381,6 +392,37 @@ describe("finalizePendingCliUpgrade", () => {
     expect(reread.version).toBe("1.5.0");
     expect(reread.binaryPath).toBe(liveBinaryPath);
     expect(reread.pendingUpgrade).toBeNull();
+  });
+
+  it("leaves the live binary and manifest in place when staged bytes declare another version", async () => {
+    const binDir = join(workHome, "bin");
+    const liveBinaryPath = join(binDir, "traycer");
+    const stagedBinaryPath = join(binDir, "traycer-1.5.0");
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(liveBinaryPath, "live");
+    writeFileSync(stagedBinaryPath, "staged-bytes-1.5.1");
+    const manifest = makePendingManifest({
+      installedVersion: "1.4.0",
+      version: "1.5.0",
+      stagedBinaryPath,
+      liveBinaryPath,
+      source: "manual",
+      reason: "binary-locked",
+      allowDowngrade: true,
+    });
+    const manifestPath = writeManifest("production", manifest);
+
+    const { finalizePendingCliUpgrade } =
+      await import("../../commands/cli-upgrade");
+    await expect(
+      finalizePendingCliUpgrade({ environment: "production" }),
+    ).resolves.toMatchObject({
+      status: "publish-failed",
+      stagedBinaryPath,
+      livePath: liveBinaryPath,
+    });
+    expect(readFileSync(liveBinaryPath, "utf8")).toBe("live");
+    expect(JSON.parse(readFileSync(manifestPath, "utf8"))).toEqual(manifest);
   });
 
   it("preserves pendingUpgrade when the live path's directory is not writable", async () => {

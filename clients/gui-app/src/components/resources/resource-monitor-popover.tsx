@@ -48,9 +48,7 @@ import type { TaskLight } from "@traycer/protocol/host/epic/unary-schemas";
 import type { EpicNodeRecord } from "@/lib/artifacts/node-display";
 import { displayTitle } from "@/lib/display-title";
 import {
-  useRegisteredEpicAgentSessionCounts,
   useRegisteredEpicLiveAgents,
-  type EpicAgentSessionCounts,
   type RegisteredEpicAgentRef,
   type RegisteredEpicLiveAgent,
 } from "@/lib/epic-selectors";
@@ -379,13 +377,6 @@ interface TaskDisplayRow {
   readonly cpuPercent: number;
   readonly memoryBytes: number | null;
   readonly owners: readonly OwnerDisplayRow[];
-  /**
-   * This epic's terminal agents by session state, or `null` when this window
-   * holds no session for the epic and therefore knows nothing about its
-   * agents. Read from the RECORD plane, never from the owner rows above - a
-   * sleeping agent owns no processes, which is the whole point of it.
-   */
-  readonly agentSessions: EpicAgentSessionCounts | null;
 }
 
 interface DesktopProcessGroupEntry {
@@ -1328,22 +1319,6 @@ function ResourceMonitorPanel(props: {
     [canvas, liveAgentByOwner],
   );
   const epicTitleById = useMemo(() => buildEpicTitleById(tasks), [tasks]);
-  // The epics with a section, so the counts subscribe to exactly the sessions
-  // whose headers can show one. An epic this window has not mounted is absent
-  // from the answer rather than zero - see the selector.
-  const projectedEpicIds = useMemo(
-    () => projection.entries.map((entry) => entry.epicId),
-    [projection.entries],
-  );
-  // Scoped to the host this panel is READING, the same one
-  // `attributedProjection` empties the process list for when it disagrees.
-  // The session behind a count belongs to whichever host its epic is open on,
-  // so without this an epic open elsewhere printed that machine's numbers in
-  // this host's section header.
-  const agentSessionsByEpicId = useRegisteredEpicAgentSessionCounts(
-    projectedEpicIds,
-    scope.hostId,
-  );
   const taskRows = useMemo(
     () =>
       buildTaskRows({
@@ -1352,12 +1327,10 @@ function ResourceMonitorPanel(props: {
         canvasIndex,
         recordByOwner,
         epicTitleById,
-        agentSessionsByEpicId,
         sortOption,
         memoryMetric,
       }),
     [
-      agentSessionsByEpicId,
       canvas,
       canvasIndex,
       epicTitleById,
@@ -2144,36 +2117,6 @@ function buildEpicTitleById(
   );
 }
 
-/**
- * The task header's agent tally: "3 running · 4 sleeping".
- *
- * It is the one place the Resource Manager says anything about an agent that
- * owns no processes, and it says it in WORDS rather than by inventing a row.
- * A sleeping agent has nothing to show in a process list and nothing to act
- * on there, so a synthesized row would be a line the panel cannot honestly
- * fill in - and the panel's contract is that every row it draws is something
- * running.
- *
- * Rendered only when there is something to say: an epic whose agents are all
- * running reads exactly as it did before, and one this window holds no session
- * for (`null`) says nothing rather than "0 running".
- */
-function TaskAgentSessionCounts(props: {
-  readonly counts: EpicAgentSessionCounts | null;
-}) {
-  const counts = props.counts;
-  if (counts === null || counts.sleeping === 0) return null;
-  return (
-    <span
-      className="shrink-0 whitespace-nowrap text-ui-xs text-muted-foreground"
-      data-testid="resource-task-agent-sessions"
-    >
-      {counts.running} running <span aria-hidden="true">·</span>{" "}
-      {counts.sleeping} sleeping
-    </span>
-  );
-}
-
 function TaskResourceSection(props: {
   readonly task: TaskDisplayRow;
   readonly searchQuery: string;
@@ -2211,11 +2154,8 @@ function TaskResourceSection(props: {
           STICKY_SECTION_HEADER,
         )}
       >
-        <span className="flex min-w-0 items-baseline gap-2">
-          <span className="min-w-0 truncate text-ui-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            {props.task.label}
-          </span>
-          <TaskAgentSessionCounts counts={props.task.agentSessions} />
+        <span className="min-w-0 truncate text-ui-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          {props.task.label}
         </span>
         <div className="flex items-center">
           <MetricPair
@@ -2775,7 +2715,7 @@ function ownerSnapshotActionTarget(
   }
   // BEFORE the terminal branch, not after: a Synthetic Agent Row is an
   // all-zero snapshot standing in for an agent whose own program is not
-  // running, and its owner kind is `terminal-agent` like any other. Offering
+  // running, and its owner kind is an agent's like any other. Offering
   // Stop there would be an affordance for a session that does not exist -
   // `terminal.kill` would answer `killed: false` and the row would sit
   // unchanged, which is worse than no button at all.
@@ -3546,12 +3486,15 @@ interface TaskRowBuildInput {
   readonly canvasIndex: CanvasResourceIndex;
   readonly recordByOwner: ReadonlyMap<string, EpicNodeRecord>;
   readonly epicTitleById: ReadonlyMap<string, string>;
-  readonly agentSessionsByEpicId: ReadonlyMap<string, EpicAgentSessionCounts>;
   readonly sortOption: ResourceSortOption;
   readonly memoryMetric: ResourceMemoryMetric;
 }
 
-/** The owner kinds an agent's own program runs under - the only shell creators. */
+/**
+ * The owner kinds an agent's own program runs under - the only shell creators.
+ * `terminal-agent` is a wire kind hosts still report; no projected agent has
+ * it, so only its running rows can match.
+ */
 const AGENT_OWNER_KINDS = ["chat", "terminal-agent"] as const;
 
 function isAgentOwnerKind(kind: ResourceOwnerKindWireV14): boolean {
@@ -3585,7 +3528,6 @@ function buildTaskRows(input: TaskRowBuildInput): TaskDisplayRow[] {
           owners.map((owner) => owner.treeMemoryBytes),
         ),
         owners: sortOwnerRows(owners, input.sortOption),
-        agentSessions: input.agentSessionsByEpicId.get(entry.epicId) ?? null,
       },
     ];
   });
@@ -4450,7 +4392,7 @@ function buildCanvasResourceIndex(
 
 /**
  * Every agent the snapshot can name, for the live-projection lookup: each
- * chat / terminal-agent owner, plus each shell's creator - a creator whose own
+ * agent owner, plus each shell's creator - a creator whose own
  * program has exited has no owner row, and its Synthetic Agent Row needs the
  * same lookup to exist and to open. A plain terminal is not an agent.
  */
@@ -4501,7 +4443,7 @@ interface LiveOwnerAgent {
 }
 
 /**
- * Live agents keyed by owner key, the kind coming from the projection slice.
+ * Live agents keyed by owner key, every projected agent being a chat.
  *
  * An epic's projection spans hosts, and an agent id is host-minted rather than
  * globally unique, so a projection entry only describes THIS row when it names
@@ -4520,15 +4462,12 @@ function indexLiveAgentsByOwner(
     const agent = agents[index] ?? null;
     if (agent === null) return;
     if (agent.hostId !== null && agent.hostId !== ref.processHostId) return;
-    byOwner.set(
-      ownerKey(ref.epicId, agent.kind, ref.agentId, ref.processHostId),
-      {
-        epicId: ref.epicId,
-        agentId: ref.agentId,
-        agent,
-        hostId: ref.processHostId,
-      },
-    );
+    byOwner.set(ownerKey(ref.epicId, "chat", ref.agentId, ref.processHostId), {
+      epicId: ref.epicId,
+      agentId: ref.agentId,
+      agent,
+      hostId: ref.processHostId,
+    });
   });
   return byOwner;
 }
@@ -4558,7 +4497,7 @@ function buildRecordByOwner(
       id: live.agentId,
       parentId: null,
       name: live.agent.title ?? records.get(key)?.name ?? "",
-      type: live.agent.kind,
+      type: "chat",
       hostId: live.hostId,
     });
   }
@@ -4758,8 +4697,7 @@ function openResourceOwner(args: {
   // here), else the canvas's own legacy record.
   const record = args.row.record;
   if (record === null) return false;
-  const recordType = record.type;
-  if (recordType !== "chat" && recordType !== "terminal-agent") return false;
+  if (record.type !== "chat") return false;
   commitOwnerFocus({
     epicId: snapshot.owner.epicId,
     tabId: null,
@@ -4770,7 +4708,7 @@ function openResourceOwner(args: {
       node: {
         id: record.id,
         instanceId: uuidv4(),
-        type: recordType,
+        type: "chat",
         // The tile's `name` is the fallback `useEpicTabDisplayTitle` lands on
         // when the live doc has no title, and an untitled agent projects as
         // `null` there - so an unnamed record has to carry the render-tier
@@ -4926,7 +4864,6 @@ function ownerRowKey(row: OwnerDisplayRow): string {
 function resourceOwnerKindForNodeType(
   type: string,
 ): ResourceOwnerKindWireV14 | null {
-  if (type === "terminal-agent") return "terminal-agent";
   if (type === "chat") return "chat";
   return null;
 }
@@ -4939,11 +4876,7 @@ function resourceOwnerKindForRef(
 }
 
 function isOwnerNodeRef(ref: EpicCanvasTileRef): ref is EpicNodeRef {
-  return (
-    ref.type === "terminal" ||
-    ref.type === "chat" ||
-    ref.type === "terminal-agent"
-  );
+  return ref.type === "terminal" || ref.type === "chat";
 }
 
 function ownerKindLabel(kind: ResourceOwnerKindWireV14): string {

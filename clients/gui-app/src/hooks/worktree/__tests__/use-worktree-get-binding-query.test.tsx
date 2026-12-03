@@ -339,10 +339,6 @@ describe("worktree binding observer inventory", () => {
 
     const wrapperCallInventory = new Map([
       [
-        "components/epic-canvas/renderers/tui-agent-tile.tsx",
-        { calls: 2, polls: [false, true] },
-      ],
-      [
         "hooks/worktree/use-latest-conversation-workspace-seed.ts",
         { calls: 1, polls: [false] },
       ],

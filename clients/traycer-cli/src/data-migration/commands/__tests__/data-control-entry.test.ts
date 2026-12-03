@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { CommanderError } from "commander";
 import { dataRootPlatformOf } from "@traycer/protocol/config/data-root";
 import { CLI_ERROR_CODES } from "../../../runner/errors";
@@ -136,19 +136,6 @@ describe.skipIf(process.platform === "win32")(
   { timeout: 120_000 },
   () => {
     const scope = harnessScope();
-    let savedSurface: string | undefined;
-
-    beforeEach(() => {
-      savedSurface = process.env.TRAYCER_AGENT_CLI_SURFACE;
-      delete process.env.TRAYCER_AGENT_CLI_SURFACE;
-    });
-
-    afterEach(() => {
-      if (savedSurface === undefined)
-        delete process.env.TRAYCER_AGENT_CLI_SURFACE;
-      else process.env.TRAYCER_AGENT_CLI_SURFACE = savedSurface;
-    });
-
     it("refuses an unknown data subcommand with a CommanderError and settles nothing", async () => {
       const harness = await scope.create();
       const { deps, engineCalls } = depsFor(harness);
@@ -195,52 +182,25 @@ describe.skipIf(process.platform === "win32")(
       expect(recover.engineCalls).toBe(0);
     });
 
-    describe("read-only agent surface", () => {
-      beforeEach(() => {
-        process.env.TRAYCER_AGENT_CLI_SURFACE = "readonly";
-      });
+    it("runs data status", async () => {
+      const harness = await scope.create();
+      const result = await run(harness, ["status"]);
+      expect(result.outcomes).toHaveLength(1);
+      expect(result.outcomes[0]?.status).toBe("ok");
+    });
 
-      it("settles E_FORBIDDEN for init, migrate, recover and cleanup without calling the engine", async () => {
-        const harness = await scope.create();
-        const invocations: readonly (readonly string[])[] = [
-          ["init", "--to", harness.destinationRoot, "--yes"],
-          ["migrate", "--to", harness.destinationRoot, "--yes"],
-          ["recover", "--yes"],
-          ["recover", "--rollback", "--yes"],
-          ["cleanup", "m-00000000-0000-4000-8000-0000000000aa", "--yes"],
-        ];
-        for (const args of invocations) {
-          const result = await run(harness, args);
-          expect(result.outcomes, args.join(" ")).toHaveLength(1);
-          expect(errorCode(result.outcomes[0]), args.join(" ")).toBe(
-            CLI_ERROR_CODES.FORBIDDEN,
-          );
-          expect(result.engineCalls, args.join(" ")).toBe(0);
-        }
-        expect(await pathExists(harness.destinationRoot)).toBe(false);
-        expect(await pathExists(harness.bootstrapDir)).toBe(false);
-      });
-
-      it("still runs data status", async () => {
-        const harness = await scope.create();
-        const result = await run(harness, ["status"]);
-        expect(result.outcomes).toHaveLength(1);
-        expect(result.outcomes[0]?.status).toBe("ok");
-      });
-
-      it("still runs migrate --dry-run", async () => {
-        const harness = await scope.create();
-        const result = await run(harness, [
-          "migrate",
-          "--dry-run",
-          "--to",
-          harness.destinationRoot,
-        ]);
-        expect(result.outcomes).toHaveLength(1);
-        expect(result.outcomes[0]?.status).toBe("ok");
-        expect(result.engineCalls).toBe(1);
-        expect(await pathExists(harness.destinationRoot)).toBe(false);
-      });
+    it("runs migrate --dry-run", async () => {
+      const harness = await scope.create();
+      const result = await run(harness, [
+        "migrate",
+        "--dry-run",
+        "--to",
+        harness.destinationRoot,
+      ]);
+      expect(result.outcomes).toHaveLength(1);
+      expect(result.outcomes[0]?.status).toBe("ok");
+      expect(result.engineCalls).toBe(1);
+      expect(await pathExists(harness.destinationRoot)).toBe(false);
     });
   },
 );

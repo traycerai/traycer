@@ -172,7 +172,6 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", async () => {
             serviceTier: "",
           },
           onSettingsChange: null,
-          tuiOnly: false,
           chatLineCarriesAutoMode: null,
           ultracodeCarried: false,
           hostId: "host-1",
@@ -1270,7 +1269,6 @@ describe("<CreateBotForm /> Max Mode label", () => {
           models: [],
           modelsLoaded: false,
           modelsFailed: false,
-          tuiOnly: false,
         });
       });
     apply();

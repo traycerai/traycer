@@ -18,7 +18,6 @@ import type { FocusAgentRow, FocusTaskRow } from "@/lib/home-focus/focus-model";
  */
 export interface FocusAgentIdentity {
   readonly title: string | null;
-  readonly surface: "chat" | "terminal-agent";
   readonly parentId: string | null;
   /** The projection's recorded host. `null` for a legacy chat that predates
    * the field. */
@@ -191,7 +190,7 @@ function buildFocusAgents(
       return {
         agentId,
         title: identity?.title ?? null,
-        surface: identity?.surface ?? null,
+        surface: identity === undefined ? null : "chat",
         tier,
         parentId: identity?.parentId ?? null,
         hostId: attributed,

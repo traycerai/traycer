@@ -30,8 +30,6 @@ const host = vi.hoisted(() => {
     cloudFetchStatus: "fetching",
     /** Whether the composer's host is a sandbox host. */
     sandboxHost: false,
-    /** The terminal surface's capability rule. */
-    tuiOnly: false,
     /** Codex's model list on the host, by slug. */
     codexSlugs: ["gpt-6-astra"] as ReadonlyArray<string>,
     /** Whether the host has answered Traycer's models. */
@@ -282,7 +280,6 @@ function renderLandingToolbar(
       {
         hostClient: HOST_CLIENT,
         hostId: HOST_ID,
-        tuiOnly: host.tuiOnly,
         chatLineCarriesAutoMode: null,
         ultracodeCarried: false,
         stagedSurfaceKey: SURFACE,
@@ -301,7 +298,6 @@ beforeEach(() => {
   host.cloudError = false;
   host.cloudFetchStatus = "fetching";
   host.sandboxHost = false;
-  host.tuiOnly = false;
   host.codexSlugs = ["gpt-6-astra"];
   host.traycerHostLoaded = true;
   useComposerHarnessMemoryStore.getState().resetForTests();
@@ -730,10 +726,10 @@ describe("a stage arriving on a sandbox host that already keeps picks", () => {
   });
 });
 
-describe("a kept pick's draft write when the capability rule moves the presented harness", () => {
-  it("never writes the presented harness's settings over the kept one", async () => {
-    // Claude is unavailable, so the host reroutes to GUI-only Traycer, whose
-    // model has not resolved.
+describe("a kept pick's draft write while the presented harness has no model", () => {
+  it("adopts the reroute and writes nothing while Traycer has no model", async () => {
+    // Claude is unavailable, so the host reroutes to Traycer, whose model
+    // has not resolved.
     host.harnesses = host.available(false, false);
     host.traycerHostLoaded = false;
     host.cloudTraycer = undefined;
@@ -742,7 +738,7 @@ describe("a kept pick's draft write when the capability rule moves the presented
       harnessId: "claude",
       model: "sonnet-5.5",
     };
-    const { result, rerender } = renderLandingToolbar(null, claude);
+    const { result } = renderLandingToolbar(null, claude);
     const store = result.current;
     const kept = vi.fn<(settings: ChatRunSettings) => void>();
     store.setState({ onShownPickKept: kept });
@@ -756,19 +752,7 @@ describe("a kept pick's draft write when the capability rule moves the presented
     await waitFor(() =>
       expect(store.getState().catalog.keepsUnavailablePick).toBe(true),
     );
-    // Adopted, and owed: Traycer has no model to write yet.
     expect(store.getState().values.selection.harnessId).toBe("traycer");
     expect(kept).not.toHaveBeenCalled();
-
-    // The terminal surface's rule now presents Codex instead of GUI-only Traycer.
-    host.tuiOnly = true;
-    host.harnesses = host.available(false, true);
-    rerender();
-    await waitFor(() =>
-      expect(store.getState().selection.harnessId).toBe("codex"),
-    );
-
-    expect(store.getState().values.selection.harnessId).toBe("traycer");
-    expect(kept.mock.calls.map(([settings]) => settings.harnessId)).toEqual([]);
   });
 });

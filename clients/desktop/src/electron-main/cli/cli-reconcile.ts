@@ -310,7 +310,7 @@ export async function reconcileCli(
       // Stage it into the Desktop-owned slot - a COPY on every platform, see
       // `installBundledCli` - so the bundle-blind host has a deterministic,
       // space-free `~/.traycer/cli[/<slot>]/bin/traycer` to put on PATH for
-      // the monitor / title hooks / terminal agents. Nothing else self-heals
+      // the host's CLI hooks. Nothing else self-heals
       // this slot.
       //
       // Said "a symlink on POSIX" until now, which is what it was before the
@@ -355,8 +355,7 @@ export async function reconcileCli(
   // can remove the slot symlink while `manifest.json` lingers - its recorded
   // version still "trusts equal/newer" in the compare below, so without this
   // guard reconcile hands back a dead `binaryPath` and the bundle-blind host
-  // never gets a `traycer` on PATH (monitor / title hooks / terminal agents
-  // all exit 127). When the manifest points at our own slot symlink and that
+  // never gets a `traycer` on PATH (the host's CLI hooks all exit 127). When the manifest points at our own slot symlink and that
   // symlink is gone, re-stage the bundled CLI to recreate it before trusting
   // the manifest. PATH / package-manager manifests point outside our slot, so
   // they never match here and keep their existing semantics.

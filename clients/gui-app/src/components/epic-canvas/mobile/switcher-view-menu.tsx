@@ -12,7 +12,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   ArtifactDetailContent,
-  ChatInterfaceDetail,
   ChatOwnershipDetail,
   ChatShowDetail,
   OrderingDetail,
@@ -118,7 +117,6 @@ export function SwitcherAgentsViewMenu(props: { readonly epicId: string }) {
   const { epicId } = props;
   const filter = useChatFilter(epicId);
   const sort = useChatSort(epicId);
-  const setChatOrigin = useLeftPanelStore((state) => state.setChatOrigin);
   const setChatOwnership = useLeftPanelStore((state) => state.setChatOwnership);
   const setChatArchiveVisibility = useLeftPanelStore(
     (state) => state.setChatArchiveVisibility,
@@ -169,12 +167,6 @@ export function SwitcherAgentsViewMenu(props: { readonly epicId: string }) {
           />
         </>
       ) : null}
-      <DropdownMenuSeparator />
-      <SwitcherFacetLabel>{CHAT_DETAIL_LABELS.interface}</SwitcherFacetLabel>
-      <ChatInterfaceDetail
-        filterOrigin={filter.origin}
-        setChatOrigin={(origin) => setChatOrigin(epicId, origin)}
-      />
       <DropdownMenuSeparator />
       <SwitcherFacetLabel>{CHAT_DETAIL_LABELS.ownership}</SwitcherFacetLabel>
       <ChatOwnershipDetail

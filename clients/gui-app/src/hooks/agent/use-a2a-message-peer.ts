@@ -53,7 +53,7 @@ export function useA2AMessagePeer(
       agentId: local.id,
       hostId: local.hostId ?? hostId,
       title: local.title.trim().length > 0 ? local.title : null,
-      surface: "harnessId" in local ? "tui" : "gui",
+      surface: "gui",
       bot: null,
     };
   }

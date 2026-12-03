@@ -37,5 +37,5 @@ export async function readCredentials(): Promise<StoredCredentials | null> {
 // floor-0 `writeCredentials` and best-effort `deleteCredentials` were removed so
 // no CLI writer can bypass the WAL/lock and stomp the store's floor. `login`,
 // `whoami`, and `logout` call `store.signIn`/`rotate`/`updateProfile`/`signOut`;
-// host-rpc/monitor refresh via `store.rotate`. This module keeps only the plain,
+// host-rpc and stream commands refresh via `store.rotate`. This module keeps only the plain,
 // non-spending `readCredentials` (a fresh-process snapshot needs no lock).

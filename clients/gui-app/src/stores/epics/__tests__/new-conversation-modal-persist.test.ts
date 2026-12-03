@@ -127,7 +127,7 @@ describe("new-conversation modal store: persistence", () => {
             [EPIC_ID]: {
               content: typed("later"),
               workspace: null,
-              composerMode: "nonsense",
+              composerMode: "terminal",
               draftId: "d-1",
             },
           },
@@ -142,8 +142,9 @@ describe("new-conversation modal store: persistence", () => {
     if (restored === undefined) throw new Error("patch did not rehydrate");
     // `null` means "no workspace of its own yet, use the seed"; the empty
     // snapshot would mean "the user emptied it".
+    expect(restored.content).toEqual(typed("later"));
     expect(restored.workspace).toBeNull();
-    expect(restored.composerMode).toBeNull();
+    expect("composerMode" in restored).toBe(false);
     expect(restored.workspace).not.toEqual(
       emptyLandingDraftWorkspaceSnapshot(),
     );
