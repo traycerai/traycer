@@ -165,8 +165,11 @@ import type {
  * Version 20 adds `carry-pending-chat-creations` and `chat-creations/read`. A
  * v19 worker throws on the unknown command, which is fatal for the runtime, and
  * answers the call `unserved`.
+ *
+ * Version 21 adds `body/offered`. A v20 worker never says that a batch is
+ * unanswered, so main would read "none in flight" while one is.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 20;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 21;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -425,6 +428,16 @@ export interface BodyCutCoverage {
   readonly acknowledgement?: BodyCutAcknowledgement;
 }
 
+/**
+ * Whether the server was given edits of one document that it has not answered.
+ * Posted as it changes, on the port the call replies use: a reply posted after
+ * a batch was sent or answered never overtakes it.
+ */
+export interface BodyOffered {
+  readonly docKey: string;
+  readonly offered: boolean;
+}
+
 export type WorkerToMainEvent =
   | { readonly kind: "ready"; readonly protocolVersion: number }
   | { readonly kind: "log"; readonly entry: RuntimeWorkerLogEntry }
@@ -496,6 +509,7 @@ export type WorkerToMainEvent =
       readonly update: Uint8Array;
     }
   | ({ readonly kind: "body/cuts-covered" } & BodyCutCoverage)
+  | ({ readonly kind: "body/offered" } & BodyOffered)
   | {
       /** A remote presence frame for one body, for main's `Awareness`. */
       readonly kind: "body/awareness-in";
@@ -890,6 +904,7 @@ const WORKER_TO_MAIN_EVENT_COVERAGE: {
   "accounting/settle": true,
   "body/doc-in": true,
   "body/cuts-covered": true,
+  "body/offered": true,
   "body/awareness-in": true,
 };
 
@@ -1423,6 +1438,8 @@ export interface ArtifactBodyCarryManifest {
     readonly sourceAttachment?: AttachmentId;
     readonly receipt: ArtifactSeedCoverage | null;
     readonly coveredUpdate: Uint8Array | null;
+    /** The server was given edits of this body that it has not answered. */
+    readonly offered: boolean;
   }[];
 }
 
@@ -1975,6 +1992,11 @@ export function isWorkerToMainFrame(
             (sequences.length > 0 || statesPosition(acknowledgement)))
       );
     }
+    if (kind === "body/offered")
+      return (
+        isBodyIdentity(value.event.docKey) &&
+        typeof value.event.offered === "boolean"
+      );
     if (
       (kind === "body/doc-in" || kind === "body/awareness-in") &&
       attachment !== undefined
@@ -2310,6 +2332,7 @@ export const CALL_RESPONSE_PARSERS: {
       if (sourceAttachment !== undefined && !isBodyIdentity(sourceAttachment))
         return null;
       if (coveredUpdate !== null && !isUint8Array(coveredUpdate)) return null;
+      if (typeof cut.offered !== "boolean") return null;
       const receipt = artifactSeedCoverageSchema.safeParse(cut.receipt);
       seedRequirements.push({
         artifactId,
@@ -2317,6 +2340,7 @@ export const CALL_RESPONSE_PARSERS: {
         ...(sourceAttachment === undefined ? {} : { sourceAttachment }),
         coveredUpdate,
         receipt: receipt.success ? receipt.data : null,
+        offered: cut.offered,
       });
     }
     return { ...manifest, seedRequirements };

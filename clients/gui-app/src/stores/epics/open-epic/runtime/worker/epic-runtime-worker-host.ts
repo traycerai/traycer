@@ -37,6 +37,7 @@ import {
   type ArtifactBodyReplaySource,
   type AttachmentId,
   type BodyCutCoverage,
+  type BodyOffered,
   type HoldId,
   type OwedSource,
   type SettledBodyCompletion,
@@ -293,6 +294,7 @@ export interface EpicRuntimeWorkerHost {
     attachment: AttachmentId | undefined,
   ): void;
   publishBodyCutCoverage?(coverage: BodyCutCoverage): void;
+  publishBodyOffered?(offered: BodyOffered): void;
   /** Push a remote presence frame for one body (`body/awareness-in`). */
   publishBodyAwareness(
     docKey: string,
@@ -805,6 +807,10 @@ export function startEpicRuntimeWorkerHost(
     publishBodyCutCoverage(coverage): void {
       if (stopped) return;
       bridge.emit({ kind: "body/cuts-covered", ...coverage }, NO_TRANSFER);
+    },
+    publishBodyOffered(offered): void {
+      if (stopped) return;
+      bridge.emit({ kind: "body/offered", ...offered }, NO_TRANSFER);
     },
     publishBodyAwareness(docKey, frame, docGuid, attachment): void {
       if (stopped) return;

@@ -7,6 +7,7 @@ import type {
   BodyTarget,
   BodyCutAcknowledgement,
   BodyCutCoverage,
+  BodyOffered,
   AttachmentId,
   CompletionId,
   HoldId,
@@ -124,6 +125,28 @@ export interface AcknowledgedBodyCarry {
    * past it holds the entry.
    */
   readonly publishedSeq: number | null;
+}
+
+/**
+ * Where this window's edits of one document stand with the session's server.
+ */
+export interface BodyDelivery {
+  /**
+   * The server may have been given an edit it has not answered, a batch its
+   * lane lost included. False only when every edit sent so far was answered.
+   */
+  readonly inFlight: boolean;
+  /** An edit of this document is not answered, whether or not it was sent. */
+  readonly owed: boolean;
+  /**
+   * The edits of this window the server confirmed, or null when it confirmed
+   * none. `publishedSeq` is the chain position that holds them all, or null
+   * when one has no position. `revision` moves with each confirmation.
+   */
+  readonly confirmed: {
+    readonly publishedSeq: number | null;
+    readonly revision: number;
+  } | null;
 }
 
 /**
@@ -271,6 +294,9 @@ export function createNamedBodyObligations(options: Options) {
   const rooms = new Map<string, Room>();
   const acknowledgedEdits = new Map<string, AcknowledgedEdit[]>();
   const acknowledgedRevisions = new Map<string, number>();
+  /** The documents whose server holds an unanswered batch, as the worker said. */
+  const offeredKeys = new Set<string>();
+  const deliveryListeners = new Set<() => void>();
   let acknowledgedRevision = 0;
   const cutObservers = new Set<(event: RendererBodyCutEvent) => void>();
   const progressListeners = new Map<string, Set<() => void>>();
@@ -289,6 +315,33 @@ export function createNamedBodyObligations(options: Options) {
 
   function publishBindingProgress(): void {
     for (const listener of bindingListeners) listener();
+  }
+
+  function publishDelivery(): void {
+    for (const listener of [...deliveryListeners]) listener();
+  }
+
+  function workChanged(): void {
+    options.onDirtyChange();
+    publishDelivery();
+  }
+
+  function owesDelivery(key: string): boolean {
+    const room = rooms.get(key);
+    return room !== undefined && hasOwedWork(room, undefined);
+  }
+
+  function readConfirmed(key: string): BodyDelivery["confirmed"] {
+    const edits = acknowledgedEdits.get(key);
+    if (edits === undefined) return null;
+    const positions = edits.flatMap(({ publishedSeq }) =>
+      publishedSeq === null ? [] : [publishedSeq],
+    );
+    return {
+      publishedSeq:
+        positions.length === edits.length ? Math.max(...positions) : null,
+      revision: acknowledgedRevisions.get(key) ?? 0,
+    };
   }
 
   function hasOwedWork(room: Room, seed: Materialize | undefined): boolean {
@@ -508,7 +561,7 @@ export function createNamedBodyObligations(options: Options) {
             retire: () => {
               if (room.edits.get(sequence)?.cut === cut) {
                 retireEdit(room, sequence);
-                options.onDirtyChange();
+                workChanged();
                 if (room.holders.size === 0) afterLastHolder(room, "linger");
               } else {
                 held = undefined;
@@ -710,7 +763,7 @@ export function createNamedBodyObligations(options: Options) {
         drive(room);
       }
     }
-    options.onDirtyChange();
+    workChanged();
     wakeCapture(room);
     if (room.holders.size === 0) afterLastHolder(room, "linger");
   }
@@ -912,7 +965,7 @@ export function createNamedBodyObligations(options: Options) {
     room.rank = ++rank;
     settleAcquires(room, "granted");
     if (room.pending !== null) submitSettlement(room, room.pending);
-    options.onDirtyChange();
+    workChanged();
     enforceCap();
   }
 
@@ -1206,7 +1259,7 @@ export function createNamedBodyObligations(options: Options) {
     const target = room.displayed;
     const expected = binding;
     rememberEdit(room, edit, basis);
-    options.onDirtyChange();
+    workChanged();
     if (!workerAlive || !roomIsCurrent(room, expected)) return true;
     void options
       .send({ key, binding: expected, target, edit, completion: undefined })
@@ -1217,7 +1270,7 @@ export function createNamedBodyObligations(options: Options) {
           if (retained !== undefined) {
             retained.inFlight = false;
             confirmEdits(room, [edit.sequence], receipt, target.attachment);
-            options.onDirtyChange();
+            workChanged();
           }
           wakeCapture(room);
         },
@@ -1291,6 +1344,7 @@ export function createNamedBodyObligations(options: Options) {
         coverage.docKey,
         coverage.acknowledgement,
       );
+      if (raised) publishDelivery();
       const room = rooms.get(coverage.docKey);
       if (room === undefined) return;
       let retired = raised;
@@ -1303,9 +1357,38 @@ export function createNamedBodyObligations(options: Options) {
         retired = retireEdit(room, sequence) || retired;
       }
       if (!retired) return;
-      options.onDirtyChange();
+      workChanged();
       wakeCapture(room);
       if (room.holders.size === 0) afterLastHolder(room, "linger");
+    },
+    noteBodyOffered({ docKey, offered }: BodyOffered): void {
+      if (offered) offeredKeys.add(docKey);
+      else offeredKeys.delete(docKey);
+      publishDelivery();
+    },
+    /**
+     * Synchronous, for a decision that must be one step with what it decides.
+     * An edit posted to the worker can be on the wire before the worker's
+     * `body/offered` arrives here, so while the worker may start a batch,
+     * anything owed counts as in flight.
+     */
+    readDelivery(key: string): BodyDelivery {
+      const owed = owesDelivery(key);
+      return {
+        inFlight: offeredKeys.has(key) || owed,
+        owed,
+        confirmed: readConfirmed(key),
+      };
+    },
+    /** Every document with an unanswered edit, its editor open or closed. */
+    undeliveredKeys: (): readonly string[] => [
+      ...new Set([...offeredKeys, ...[...rooms.keys()].filter(owesDelivery)]),
+    ],
+    observeDelivery(listener: () => void): () => void {
+      deliveryListeners.add(listener);
+      return () => {
+        deliveryListeners.delete(listener);
+      };
     },
     hasAcknowledgedCarry: () => acknowledgedEdits.size > 0,
     acknowledgedCarryRevision: (artifactId: string | undefined) =>
@@ -1391,7 +1474,7 @@ export function createNamedBodyObligations(options: Options) {
       const room = rooms.get(key);
       if (room !== undefined && room.holders.size === 0)
         afterLastHolder(room, "linger");
-      options.onDirtyChange();
+      workChanged();
     },
     hasUncapturedRendererWork(inScope: (key: string) => boolean): boolean {
       for (const room of rooms.values()) {
@@ -1457,6 +1540,7 @@ export function createNamedBodyObligations(options: Options) {
         if (transferObserved) afterLastHolder(room, "linger");
         else if (!dirty && room.linger === null) endGrant(room);
       }
+      publishDelivery();
     },
     workerLost(): boolean {
       attached = false;
@@ -1516,7 +1600,7 @@ export function createNamedBodyObligations(options: Options) {
           else drive(room);
         }
       }
-      options.onDirtyChange();
+      workChanged();
       publishBindingProgress();
     },
   };
