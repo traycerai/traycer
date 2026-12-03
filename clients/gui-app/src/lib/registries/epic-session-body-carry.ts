@@ -109,15 +109,13 @@ function heldRequirementReader({
 
 function holdMountedBodies(
   outgoing: OpenEpicStoreHandle,
-  alreadyHeld: ReadonlySet<string>,
+  isHeldByMove: (artifactId: string) => boolean,
 ): HeldArtifactBody[] {
   const readRequirements = outgoing.readBodySeedRequirements;
   const retainMountedBody = outgoing.retainMountedBody;
   const binding = outgoing.getBodyWriteBinding?.();
   const ownsBinding = () => outgoing.getBodyWriteBinding?.() === binding;
-  const mounted = (outgoing.mountedBodyIds?.() ?? []).filter(
-    (id) => !alreadyHeld.has(id),
-  );
+  const mounted = (outgoing.mountedBodyIds?.() ?? []).filter(isHeldByMove);
   if (readRequirements === undefined || retainMountedBody === undefined)
     return [];
 
@@ -164,20 +162,29 @@ export function reserveEpicSessionBodyCarry(
   const crossesPool =
     ownsOutgoing &&
     (outgoing.hostId === POOL_HOST_ID || successor.hostId === POOL_HOST_ID);
-  const heldBodies = crossesPool
+  // From one computer straight to another only a body with unconfirmed work is
+  // held: the first one may have it on its disk, and no other server has it.
+  const changesServer =
+    crossesPool || (ownsOutgoing && outgoing.hostId !== successor.hostId);
+  const alreadyHeld = new Set(
+    registry.heldArtifactBodies(epicId).map((body) => body.artifactId),
+  );
+  const heldBodies = changesServer
     ? holdMountedBodies(
         outgoing,
-        new Set(
-          registry.heldArtifactBodies(epicId).map((body) => body.artifactId),
-        ),
+        (artifactId) =>
+          !alreadyHeld.has(artifactId) &&
+          (crossesPool ||
+            outgoing.mountedBodyOwesUnacknowledgedWork?.(artifactId) === true),
       )
     : [];
   const keepsOutgoing =
     ownsOutgoing &&
     (heldBodies.length > 0 ||
+      ((changesServer || hasInheritedSources) &&
+        liveHandleHasUnsyncedEdits(outgoing.store.getState())) ||
       ((crossesPool || hasInheritedSources) &&
-        (liveHandleHasUnsyncedEdits(outgoing.store.getState()) ||
-          outgoing.hasAcknowledgedBodyCarry?.() === true)));
+        outgoing.hasAcknowledgedBodyCarry?.() === true));
   if (!keepsOutgoing && !hasInheritedSources) return null;
   return {
     keepsOutgoing,
