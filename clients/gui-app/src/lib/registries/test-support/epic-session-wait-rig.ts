@@ -24,6 +24,7 @@ import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/e
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   getEpicSessionController,
@@ -74,7 +75,7 @@ const COMPUTER_HOST_ID = "host-a";
 export const WAIT_RIG_BASE_TEXT = "published words";
 
 /** Registers the per-test setup and cleanup of a suite that uses the rig. */
-export function useColumn1WaitHooks(): void {
+export function useWaitRigHooks(): void {
   let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
   beforeEach(() => {
     window.localStorage.clear();
@@ -116,7 +117,21 @@ function specRecord(id: string) {
   } as const;
 }
 
-function stateSnapshot(epoch: string, artifactIds: readonly string[]) {
+function deletedRecord(id: string) {
+  return {
+    kind: "spec",
+    id,
+    title: `Document ${id}`,
+    deletedAt: "2026-11-28T00:00:00.000Z",
+    revision: 2,
+  } as const;
+}
+
+function stateSnapshot(
+  epoch: string,
+  artifactIds: readonly string[],
+  deletedIds: readonly string[],
+) {
   const frame = epicStateSubscribeServerFrameSchemaV11.parse({
     kind: "snapshot",
     hasBinaryPayload: false,
@@ -126,7 +141,7 @@ function stateSnapshot(epoch: string, artifactIds: readonly string[]) {
     reconciledWithCloud: false,
     epicMeta: { revision: 0, meta: { title: "Wait task", updatedAt: 1000 } },
     artifactRecords: artifactIds.map(specRecord),
-    deletedArtifacts: [],
+    deletedArtifacts: deletedIds.map(deletedRecord),
     roleClaims: { revision: 0, claims: [] },
     commentThreads: [],
   });
@@ -138,13 +153,14 @@ function openTaskLanes(
   session: CapturedPoolTaskSession,
   epoch: string,
   artifactIds: readonly string[],
+  deletedIds: readonly string[],
 ): void {
   assertPoolTaskLanes(session, "expected the task lanes");
   act(() => {
     session.status.onConnectionStatus("open", null, null, null);
     session.state.onConnectionStatus("open", null, null, null);
     session.status.onSnapshot(poolStatusLaneSnapshot(epoch), true);
-    session.state.onSnapshot(stateSnapshot(epoch, artifactIds));
+    session.state.onSnapshot(stateSnapshot(epoch, artifactIds, deletedIds));
   });
 }
 
@@ -208,7 +224,7 @@ export interface WaitRigComputer {
   readonly index: number;
 }
 
-export interface Column1WaitRig {
+export interface WaitRig {
   readonly epicId: string;
   readonly tabId: string;
   readonly controller: EpicSessionController;
@@ -278,6 +294,41 @@ export interface Column1WaitRig {
   poolSettles(artifactId: string): Promise<void>;
   /** The computer's runtime dies. */
   computerDies(computer: WaitRigComputer): void;
+  /** The computer's connection to the cloud is back. */
+  computerCloudBack(computer: WaitRigComputer): void;
+  /** The window holds a chat the person created, which a move must carry. */
+  holdChatCreation(): Promise<void>;
+  /** The pool's pipe is queued: what the window asks of it waits. */
+  parkPoolReads(): void;
+  /** What waited on the pool's pipe is delivered. */
+  releasePoolReads(): Promise<void>;
+  /** The return starts and the computer's candidate session exists, with no lane opened. */
+  triggerReturn(options: {
+    readonly sessionIndex: number;
+    readonly explicit: boolean;
+  }): Promise<WaitRigComputer>;
+  /**
+   * The computer takes in the pool's save, and the person types before and
+   * after it in the same step, with nothing driven between.
+   */
+  computerTakesPoolSaveWhileTyping(
+    computer: WaitRigComputer,
+    artifactId: string,
+    keys: { readonly before: string; readonly after: string },
+  ): Promise<void>;
+  /**
+   * The pool's connection for a document breaks and opens again, and the pool
+   * serves the copy it holds (what it took, nothing more) on the new connection.
+   */
+  poolConnectionBreaks(artifactId: string): Promise<void>;
+  /** The computer's copy already has everything the pool took of a document. */
+  computerAlreadyHolds(artifactId: string): void;
+  /** Another window of the person writes a line on the computer's copy. */
+  otherWindowTypesOnComputer(
+    computer: WaitRigComputer,
+    artifactId: string,
+    words: string,
+  ): Promise<void>;
   /** The computer's connection to the cloud is lost. */
   computerLosesCloud(computer: WaitRigComputer): void;
   /** The computer refuses the task: its lanes are closed with a denial. */
@@ -317,7 +368,7 @@ interface TileState {
   release: () => void;
 }
 
-export async function openColumn1WaitRig(options: {
+export async function openWaitRig(options: {
   readonly name: string;
   readonly documentCount: number;
   /** How many documents, from the first, the window shows from the start. */
@@ -327,7 +378,12 @@ export async function openColumn1WaitRig(options: {
    * computer's records do not have them until `computerLearnsRecord`.
    */
   readonly newOnPoolCount: number;
-}): Promise<Column1WaitRig> {
+  /**
+   * How many documents, from the last, the computer lists only among its
+   * deleted documents from its first snapshot.
+   */
+  readonly deletedOnComputerCount: number;
+}): Promise<WaitRig> {
   const { name } = options;
   const epicId = `epic-${name}`;
   const tabId = `tab-${name}`;
@@ -339,7 +395,9 @@ export async function openColumn1WaitRig(options: {
   const missingOnComputer = new Set(
     artifactIds.slice(artifactIds.length - options.newOnPoolCount),
   );
-  const deletedOnComputer = new Set<string>();
+  const deletedOnComputer = new Set<string>(
+    artifactIds.slice(artifactIds.length - options.deletedOnComputerCount),
+  );
   const stateSeqByComputer = new Map<string, number>();
   useAuthStore.setState({
     status: "signed-in",
@@ -372,7 +430,7 @@ export async function openColumn1WaitRig(options: {
   await waitFor(() => expect(spy.sessions).toHaveLength(1));
   const firstComputer = spy.sessions.at(0);
   assertTestFixture(firstComputer, "expected the first computer session");
-  openTaskLanes(firstComputer, `${name}-first`, artifactIds);
+  openTaskLanes(firstComputer, `${name}-first`, artifactIds, []);
   await waitFor(() => expect(registry.peek(epicId)).not.toBeNull());
   const firstHandle = registry.peek(epicId);
 
@@ -381,7 +439,7 @@ export async function openColumn1WaitRig(options: {
   const poolSession = spy.sessions.at(1);
   assertTestFixture(poolSession, "expected the pool session");
   const poolEpoch = `${name}-pool`;
-  openTaskLanes(poolSession, poolEpoch, artifactIds);
+  openTaskLanes(poolSession, poolEpoch, artifactIds, []);
   await waitFor(() => {
     const current = registry.peek(epicId);
     expect(current).not.toBeNull();
@@ -426,10 +484,16 @@ export async function openColumn1WaitRig(options: {
     for (const tile of tiles.values()) tile.release();
   });
 
+  // While the pool's reads are parked its pipe is queued, and no drive of the
+  // rig delivers it: only `releasePoolReads` does.
+  let poolReadsParked = false;
   const flush = async (): Promise<void> => {
     for (let pass = 0; pass < 6; pass += 1) {
       await act(async () => {
-        for (const worker of spy.workers) await worker.flush();
+        for (const worker of spy.workers) {
+          if (poolReadsParked && worker === spy.workers.at(1)) continue;
+          await worker.flush();
+        }
       });
     }
     followTiles();
@@ -551,6 +615,7 @@ export async function openColumn1WaitRig(options: {
       artifactIds.filter(
         (id) => !missingOnComputer.has(id) && !deletedOnComputer.has(id),
       ),
+      artifactIds.filter((id) => deletedOnComputer.has(id)),
     );
     await flush();
     return { session, worker, epoch, index: sessionIndex };
@@ -593,7 +658,7 @@ export async function openColumn1WaitRig(options: {
     await flush();
   };
 
-  const rig: Column1WaitRig = {
+  const rig: WaitRig = {
     epicId,
     tabId,
     controller,
@@ -667,6 +732,116 @@ export async function openColumn1WaitRig(options: {
         authority.finishReturnDamping();
       }
       return openCandidate(sessionIndex);
+    },
+    triggerReturn: async ({ sessionIndex, explicit }) => {
+      if (explicit) controller.openOnOriginalHost(epicId);
+      else {
+        authority.connectComputer(COMPUTER_HOST_ID);
+        authority.finishReturnDamping();
+      }
+      await waitFor(() => expect(spy.sessions).toHaveLength(sessionIndex + 1));
+      const session = spy.sessions.at(sessionIndex);
+      const worker = spy.workers.at(sessionIndex);
+      assertTestFixture(session, "expected the computer's candidate session");
+      assertTestFixture(worker, "expected the computer's candidate worker");
+      return {
+        session,
+        worker,
+        epoch: `${name}-computer-${String(sessionIndex)}`,
+        index: sessionIndex,
+      };
+    },
+    computerCloudBack: (computer) => {
+      const { session } = computer;
+      assertPoolTaskLanes(session, "expected the computer's lanes");
+      const frame = epicStatusSubscribeServerFrameSchemaV11.parse({
+        kind: "cloudSyncStatus",
+        hasBinaryPayload: false,
+        authorityEpoch: computer.epoch,
+        status: "connected",
+      });
+      if (frame.kind !== "cloudSyncStatus") throw new Error("expected a frame");
+      act(() => session.status.onTransition(frame, true));
+    },
+    holdChatCreation: async () => {
+      act(() => {
+        beginPendingChatCreation(epicId, {
+          chatId: `chat-${name}`,
+          hostId: POOL_HOST_ID,
+          parentChatId: null,
+          title: "",
+          ownerUserId: "synthetic-user",
+        });
+      });
+      await waitFor(() =>
+        expect(poolHandle.store.getState().holdsPendingChatCreations).toBe(
+          true,
+        ),
+      );
+    },
+    parkPoolReads: () => {
+      const worker = spy.workers.at(1);
+      assertTestFixture(worker, "expected the pool's worker");
+      worker.setDelivery("queued");
+      poolReadsParked = true;
+    },
+    releasePoolReads: async () => {
+      poolReadsParked = false;
+      spy.workers.at(1)?.setDelivery("sync");
+      await flush();
+    },
+    computerTakesPoolSaveWhileTyping: async (computer, artifactId, keys) => {
+      const lane = await rig.computerLane(computer, artifactId);
+      const d = document(artifactId);
+      const save = Y.encodeStateAsUpdate(
+        d.poolDoc,
+        Y.encodeStateVector(d.computerDoc),
+      );
+      Y.applyUpdate(d.computerDoc, save);
+      await act(async () => {
+        insertAtEnd(artifactId, keys.before);
+        deliverDocUpdate(lane, computer.epoch, computerGuid(computer, d), save);
+        insertAtEnd(artifactId, keys.after);
+        await Promise.resolve();
+      });
+      await flush();
+    },
+    poolConnectionBreaks: async (artifactId) => {
+      const d = document(artifactId);
+      const lane = poolLaneOf(artifactId);
+      act(() =>
+        lane.callbacks.onConnectionStatus("reconnecting", null, null, null),
+      );
+      await flush();
+      await act(async () => {
+        lane.callbacks.onConnectionStatus("open", null, null, null);
+        deliverDoc(lane, poolEpoch, d.poolGuid, d.poolDoc);
+        await Promise.resolve();
+      });
+      await flush();
+    },
+    computerAlreadyHolds: (artifactId) => {
+      const d = document(artifactId);
+      Y.applyUpdate(d.computerDoc, Y.encodeStateAsUpdate(d.poolDoc));
+    },
+    otherWindowTypesOnComputer: async (computer, artifactId, words) => {
+      const lane = await rig.computerLane(computer, artifactId);
+      const d = document(artifactId);
+      const before = Y.encodeStateVector(d.computerDoc);
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.insert(0, [new Y.XmlText(words)]);
+      const fragment = bodyOf(artifactId, d.computerDoc);
+      fragment.insert(fragment.length, [paragraph]);
+      await act(async () => {
+        deliverDocUpdate(
+          lane,
+          computer.epoch,
+          computerGuid(computer, d),
+          Y.encodeStateAsUpdate(d.computerDoc, before),
+        );
+        await Promise.resolve();
+      });
+      await flush();
     },
     openCandidate,
     poolSettles: async (artifactId) => {

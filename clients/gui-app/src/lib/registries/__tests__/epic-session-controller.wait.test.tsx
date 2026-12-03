@@ -2,7 +2,7 @@
  * The wait before a pool returns to a computer: the window finishes with the
  * pool, then moves, and every word has one owner. The registry, the session
  * controller, the stores and the runtime workers are the app's own; only the
- * servers' frames are scripted (`test-support/column1-wait-rig.ts`).
+ * servers' frames are scripted (`test-support/epic-session-wait-rig.ts`).
  *
  * The pool answers late, and the computer takes in the pool's save later
  * still. A person types without a pause through all of it.
@@ -13,17 +13,17 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
 import {
   documentParagraphs,
-  openColumn1WaitRig,
-  useColumn1WaitHooks,
+  openWaitRig,
+  useWaitRigHooks,
   WAIT_RIG_BASE_TEXT,
-  type Column1WaitRig,
+  type WaitRig,
   type WaitRigComputer,
-} from "@/lib/registries/test-support/column1-wait-rig";
+} from "@/lib/registries/test-support/epic-session-wait-rig";
 
 const COMPUTER = "host-a";
 
 describe("the wait before a pool returns to a computer", () => {
-  useColumn1WaitHooks();
+  useWaitRigHooks();
 
   /** A fixed-width word no other key of the run repeats. */
   const keyWords = () => {
@@ -39,18 +39,19 @@ describe("the wait before a pool returns to a computer", () => {
     documentCount: number,
     newOnPoolCount: number,
   ) =>
-    openColumn1WaitRig({
+    openWaitRig({
       name,
       documentCount,
       openDocumentCount: documentCount,
       newOnPoolCount,
+      deletedOnComputerCount: 0,
     });
   const open = (name: string, documentCount: number) =>
     openColumnWait(name, documentCount, 0);
 
   /** The first batch of every document: one insertion, taken, not answered. */
   async function sendFirstBatch(
-    rig: Column1WaitRig,
+    rig: WaitRig,
     word: () => string,
   ): Promise<void> {
     for (const d of rig.documents) rig.insert(d.artifactId, word());
@@ -60,12 +61,12 @@ describe("the wait before a pool returns to a computer", () => {
     }
   }
 
-  const keyAll = (rig: Column1WaitRig, word: () => string): void => {
+  const keyAll = (rig: WaitRig, word: () => string): void => {
     for (const d of rig.documents) rig.type(d.artifactId, word());
   };
 
   /** The tab was never given a read-only presentation. */
-  const expectNeverReadOnly = (rig: Column1WaitRig): void => {
+  const expectNeverReadOnly = (rig: WaitRig): void => {
     expect(rig.presentations.length).toBeGreaterThan(0);
     for (const seen of rig.presentations) {
       expect(seen).not.toMatch(/^(establishing|failed):/);
@@ -73,7 +74,7 @@ describe("the wait before a pool returns to a computer", () => {
   };
 
   /** What the window and the computer's copy hold of a document, once each key. */
-  const expectKeysOnce = (rig: Column1WaitRig, artifactId: string): void => {
+  const expectKeysOnce = (rig: WaitRig, artifactId: string): void => {
     const d = rig.doc(artifactId);
     const everything = [`${WAIT_RIG_BASE_TEXT}${d.typed}`];
     expect(rig.shown(artifactId), "the window").toEqual(everything);
@@ -88,10 +89,7 @@ describe("the wait before a pool returns to a computer", () => {
    * what it was sent and the computer was sent none of it; the window reads
    * synced. `others` are paragraphs another person wrote, in every copy.
    */
-  function expectEveryWordOnce(
-    rig: Column1WaitRig,
-    others: readonly string[],
-  ): void {
+  function expectEveryWordOnce(rig: WaitRig, others: readonly string[]): void {
     for (const d of rig.documents) {
       const everything = [`${WAIT_RIG_BASE_TEXT}${d.typed}`, ...others];
       expect(rig.shown(d.artifactId), "the window").toEqual(everything);
@@ -242,7 +240,7 @@ describe("the wait before a pool returns to a computer", () => {
   describe("when the computer cannot take in the pool's save", () => {
     const failures: readonly [
       string,
-      (rig: Column1WaitRig, computer: WaitRigComputer) => void,
+      (rig: WaitRig, computer: WaitRigComputer) => void,
     ][] = [
       ["its runtime dies", (rig, computer) => rig.computerDies(computer)],
       [
@@ -447,11 +445,12 @@ describe("the wait before a pool returns to a computer", () => {
   });
 
   it("a document opened during the wait is one more to wait for", async () => {
-    const rig = await openColumn1WaitRig({
+    const rig = await openWaitRig({
       name: "opened-during",
       documentCount: 2,
       openDocumentCount: 1,
       newOnPoolCount: 0,
+      deletedOnComputerCount: 0,
     });
     const [a, b] = rig.documents;
     const word = keyWords();
@@ -523,7 +522,7 @@ describe("the wait before a pool returns to a computer", () => {
     const refusals: readonly [
       string,
       (
-        rig: Column1WaitRig,
+        rig: WaitRig,
         computer: WaitRigComputer,
         artifactId: string,
       ) => Promise<void>,
@@ -569,6 +568,364 @@ describe("the wait before a pool returns to a computer", () => {
         `${WAIT_RIG_BASE_TEXT}${b.typed}`,
       ]);
     });
+  });
+
+  describe("a computer that loses its cloud holding the pool's word", () => {
+    it.each([
+      ["", false],
+      [", while the chat the person created is being read", true],
+    ])(
+      "the window stays on the pool, typeable and saving, until the cloud is back%s",
+      async (_title, parked) => {
+        const rig = await open(`cloud-loss-${String(parked)}`, 1);
+        const { artifactId } = rig.documents[0];
+        const word = keyWords();
+        await sendFirstBatch(rig, word);
+        if (parked) {
+          await rig.poolAnswers(artifactId);
+          await rig.holdChatCreation();
+        }
+        const computer = await rig.beginReturn({
+          sessionIndex: 2,
+          explicit: false,
+        });
+        await rig.computerSeeds(computer, artifactId);
+        if (parked) {
+          // The move starts on the computer's save, and reads the chat from the
+          // pool; the read waits.
+          rig.parkPoolReads();
+          await rig.computerTakesPoolSave(computer, artifactId);
+          rig.computerLosesCloud(computer);
+          await rig.releasePoolReads();
+        } else {
+          await rig.computerTakesPoolSave(computer, artifactId);
+          expect(rig.servingHostId(), "the pool has not answered").toBe(
+            POOL_HOST_ID,
+          );
+          rig.computerLosesCloud(computer);
+          await rig.flush();
+          await rig.poolAnswers(artifactId);
+        }
+        expect(rig.servingHostId(), "the computer has no cloud").toBe(
+          POOL_HOST_ID,
+        );
+
+        rig.type(artifactId, word());
+        await rig.poolSettles(artifactId);
+        expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+        expect(rig.shown(artifactId)).toEqual([
+          `${WAIT_RIG_BASE_TEXT}${rig.doc(artifactId).typed}`,
+        ]);
+        expect(rig.hasUnsyncedEdits(), "saved by the pool").toBe(false);
+        expectNeverReadOnly(rig);
+
+        rig.computerCloudBack(computer);
+        await rig.computerTakesPoolSave(computer, artifactId);
+        await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
+        await rig.computerServes(computer, artifactId);
+        expectKeysOnce(rig, artifactId);
+        expect(rig.hasUnsyncedEdits()).toBe(false);
+        if (parked) {
+          expect(
+            rig.registry.peek(rig.epicId)?.store.getState()
+              .holdsPendingChatCreations,
+            "the chat the person created is carried",
+          ).toBe(true);
+        }
+      },
+    );
+  });
+
+  it("a document the computer lists only among its deleted documents does not keep the others from moving", async () => {
+    const rig = await openWaitRig({
+      name: "deleted-at-snapshot",
+      documentCount: 2,
+      openDocumentCount: 2,
+      newOnPoolCount: 0,
+      deletedOnComputerCount: 1,
+    });
+    const [a, b] = rig.documents;
+    const word = keyWords();
+    await sendFirstBatch(rig, word);
+    const computer = await rig.beginReturn({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    await rig.computerRefusesUnknown(computer, b.artifactId);
+    await rig.computerSeeds(computer, a.artifactId);
+    rig.type(a.artifactId, word());
+    expect(rig.servingHostId(), "the pool has not answered").toBe(POOL_HOST_ID);
+    await rig.poolAnswers(a.artifactId);
+    await rig.poolAnswers(b.artifactId);
+    await rig.computerTakesPoolSave(computer, a.artifactId);
+    await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
+    await rig.computerServes(computer, a.artifactId);
+    expectKeysOnce(rig, a.artifactId);
+    expect(documentParagraphs(b.artifactId, b.poolDoc)).toEqual([
+      `${WAIT_RIG_BASE_TEXT}${b.typed}`,
+    ]);
+  });
+
+  describe("a document that held up one try and is then given up on", () => {
+    const givenUp: readonly [
+      string,
+      (
+        rig: WaitRig,
+        computer: WaitRigComputer,
+        artifactId: string,
+      ) => Promise<void>,
+    ][] = [
+      [
+        "refused for good",
+        (rig, computer, id) =>
+          rig.computerCannotServe(computer, id, "artifactNotFound"),
+      ],
+      ["closed", (rig, _computer, id) => rig.closeDocument(id)],
+      [
+        "read-only",
+        (rig, computer, id) => rig.computerSeedsReadOnly(computer, id),
+      ],
+    ];
+    it.each(givenUp)(
+      "%s: typing in the other document without a pause still ends the wait, with every key once",
+      async (name, giveUp) => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const rig = await open(`given-up-${name.replaceAll(" ", "-")}`, 2);
+        const [a, b] = rig.documents;
+        const word = keyWords();
+        await sendFirstBatch(rig, word);
+        const computer = await rig.beginReturn({
+          sessionIndex: 2,
+          explicit: false,
+        });
+        await rig.computerSeeds(computer, a.artifactId);
+        await rig.computerSeeds(computer, b.artifactId);
+        await rig.poolAnswers(a.artifactId);
+        await rig.poolAnswers(b.artifactId);
+        // The computer holds B and stays behind on A.
+        await rig.computerTakesPoolSave(computer, b.artifactId);
+
+        // The keyboard never goes idle: a key is typed before every answer, so
+        // the next batch is already queued when the pool answers.
+        const round = async (): Promise<void> => {
+          rig.type(b.artifactId, word());
+          await rig.flush();
+          if (rig.poolTakes(b.artifactId) > 0) {
+            await rig.poolAnswers(b.artifactId);
+          }
+          if (rig.servingHostId() === POOL_HOST_ID) {
+            await rig.computerTakesPoolSave(computer, b.artifactId);
+          }
+        };
+        for (
+          let elapsed = 0;
+          elapsed < ESTABLISHING_DEADLINE_MS * 3;
+          elapsed += 10_000
+        ) {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(10_000);
+          });
+          await round();
+          expect(rig.servingHostId(), `${String(elapsed)} ms`).toBe(
+            POOL_HOST_ID,
+          );
+        }
+        await giveUp(rig, computer, a.artifactId);
+        for (let index = 0; index < 4; index += 1) {
+          if (rig.servingHostId() !== POOL_HOST_ID) break;
+          await round();
+        }
+        await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
+        await rig.computerServes(computer, b.artifactId);
+        expectKeysOnce(rig, b.artifactId);
+      },
+    );
+  });
+
+  describe("a move the person asks for, while the pool serves", () => {
+    it("is typeable from its first moment, saved by the pool, and ends with every key once", async () => {
+      const rig = await open("explicit-typeable", 1);
+      const { artifactId } = rig.documents[0];
+      const word = keyWords();
+      await sendFirstBatch(rig, word);
+      const seen = rig.presentations.length;
+      const computer = await rig.triggerReturn({
+        sessionIndex: 2,
+        explicit: true,
+      });
+      // The computer's first task snapshot has not arrived.
+      expect(rig.presentation().kind).toBe("ready");
+      rig.type(artifactId, word());
+      await rig.poolSettles(artifactId);
+      expect(rig.shown(artifactId)).toEqual([
+        `${WAIT_RIG_BASE_TEXT}${rig.doc(artifactId).typed}`,
+      ]);
+      expect(rig.hasUnsyncedEdits(), "saved by the pool").toBe(false);
+      expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+      expect(rig.presentations.slice(seen).join()).not.toMatch(
+        /establishing|failed/,
+      );
+
+      await rig.openCandidate(computer.index);
+      await rig.computerSeeds(computer, artifactId);
+      rig.type(artifactId, word());
+      await rig.poolSettles(artifactId);
+      await rig.computerTakesPoolSave(computer, artifactId);
+      await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
+      await rig.computerServes(computer, artifactId);
+      expectKeysOnce(rig, artifactId);
+      expect(rig.hasUnsyncedEdits()).toBe(false);
+    });
+
+    it("stays typeable on the pool when the computer's session dies before its first snapshot, and tries again", async () => {
+      const rig = await open("explicit-dies-first", 1);
+      const { artifactId } = rig.documents[0];
+      const word = keyWords();
+      await sendFirstBatch(rig, word);
+      const dying = await rig.triggerReturn({
+        sessionIndex: 2,
+        explicit: true,
+      });
+      rig.computerDies(dying);
+      rig.type(artifactId, word());
+      await rig.poolSettles(artifactId);
+      expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+      expect(rig.presentation().kind).toBe("ready");
+      expect(rig.hasUnsyncedEdits(), "saved by the pool").toBe(false);
+
+      await waitFor(() => expect(rig.spy.sessions.length).toBeGreaterThan(3));
+      const again = await rig.openCandidate(rig.spy.sessions.length - 1);
+      await rig.computerSeeds(again, artifactId);
+      await rig.computerTakesPoolSave(again, artifactId);
+      await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
+      await rig.computerServes(again, artifactId);
+      expectKeysOnce(rig, artifactId);
+    });
+  });
+
+  describe("a move the person asks for to a computer that has no cloud", () => {
+    it("waits for the pool's answer and for the computer's copy, then moves, and what was never sent is confirmed there once", async () => {
+      const rig = await open("explicit-no-cloud", 1);
+      const { artifactId } = rig.documents[0];
+      const word = keyWords();
+      await sendFirstBatch(rig, word);
+      const computer = await rig.beginReturn({
+        sessionIndex: 2,
+        explicit: true,
+      });
+      rig.computerLosesCloud(computer);
+      rig.computerAlreadyHolds(artifactId);
+      await rig.computerSeeds(computer, artifactId);
+      rig.type(artifactId, word());
+      await rig.flush();
+      expect(rig.servingHostId(), "the pool has not answered").toBe(
+        POOL_HOST_ID,
+      );
+      await rig.poolAnswers(artifactId);
+      await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
+      await rig.computerServes(computer, artifactId);
+      expectEveryWordOnce(rig, []);
+    });
+
+    it("stays on the pool, typeable and saving, when the computer's copy lacks a confirmed word", async () => {
+      const rig = await open("explicit-no-cloud-lacks", 1);
+      const { artifactId } = rig.documents[0];
+      const word = keyWords();
+      await sendFirstBatch(rig, word);
+      await rig.poolAnswers(artifactId);
+      const computer = await rig.beginReturn({
+        sessionIndex: 2,
+        explicit: true,
+      });
+      rig.computerLosesCloud(computer);
+      await rig.computerSeeds(computer, artifactId);
+      rig.type(artifactId, word());
+      await rig.poolSettles(artifactId);
+      expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+      expect(rig.shown(artifactId)).toEqual([
+        `${WAIT_RIG_BASE_TEXT}${rig.doc(artifactId).typed}`,
+      ]);
+      expect(rig.hasUnsyncedEdits(), "saved by the pool").toBe(false);
+    });
+  });
+
+  it("a key typed in the very step in which the window moves lands once, with a pool that stays healthy", async () => {
+    const rig = await open("key-at-the-move", 1);
+    const { artifactId } = rig.documents[0];
+    const word = keyWords();
+    await sendFirstBatch(rig, word);
+    await rig.poolAnswers(artifactId);
+    const computer = await rig.beginReturn({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    await rig.computerSeeds(computer, artifactId);
+    await rig.computerTakesPoolSaveWhileTyping(computer, artifactId, {
+      before: word(),
+      after: word(),
+    });
+    await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
+    await rig.computerServes(computer, artifactId);
+    expectKeysOnce(rig, artifactId);
+    expect(rig.hasUnsyncedEdits()).toBe(false);
+  });
+
+  it("another window of the same person, typing while it returns too, counts once beside the person's own", async () => {
+    const rig = await open("other-window", 1);
+    const { artifactId } = rig.documents[0];
+    const word = keyWords();
+    await sendFirstBatch(rig, word);
+    keyAll(rig, word);
+    const computer = await rig.beginReturn({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    await rig.computerSeeds(computer, artifactId);
+    await rig.otherPersonTypesOnPool(artifactId, "line of the other window");
+    await rig.otherWindowTypesOnComputer(
+      computer,
+      artifactId,
+      "line the other window wrote after its move",
+    );
+    keyAll(rig, word);
+    await rig.poolAnswers(artifactId);
+    await rig.computerTakesPoolSave(computer, artifactId);
+    await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
+    await rig.computerServes(computer, artifactId);
+    const d = rig.doc(artifactId);
+    const onComputer = documentParagraphs(artifactId, d.computerDoc);
+    expect(rig.shown(artifactId), "the window").toEqual(onComputer);
+    expect([...onComputer].sort()).toEqual(
+      [
+        `${WAIT_RIG_BASE_TEXT}${d.typed}`,
+        "line of the other window",
+        "line the other window wrote after its move",
+      ].sort(),
+    );
+    expect(rig.hasUnsyncedEdits()).toBe(false);
+  });
+
+  it("a connection to the pool that breaks with a batch unanswered, and the batch sent again on the new one, still ends with every key once", async () => {
+    const rig = await open("pool-reconnects", 1);
+    const { artifactId } = rig.documents[0];
+    const word = keyWords();
+    await sendFirstBatch(rig, word);
+    keyAll(rig, word);
+    const computer = await rig.beginReturn({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    await rig.computerSeeds(computer, artifactId);
+    await rig.poolConnectionBreaks(artifactId);
+    await rig.poolSettles(artifactId);
+    keyAll(rig, word);
+    await rig.computerTakesPoolSave(computer, artifactId);
+    await rig.poolSettles(artifactId);
+    await rig.computerTakesPoolSave(computer, artifactId);
+    await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
+    await rig.computerServes(computer, artifactId);
+    expectKeysOnce(rig, artifactId);
+    expect(rig.hasUnsyncedEdits()).toBe(false);
   });
 
   // GUARDS: these pass on the base, and the brief says nothing changes.
