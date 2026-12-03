@@ -271,7 +271,7 @@ function expectParkedPosture(wrapper: HTMLElement): void {
 
 /**
  * The posture of an unshown guest main is reading: at the window's origin
- * at full size, shrunk to a speck by a transform and made invisible by a
+ * fitted inside the window by a transform and made invisible by a
  * filter. The plain `opacity` stays unset because opacity:0 stops the
  * compositor drawing the guest, and a capture completes only on a drawn
  * frame.
@@ -280,9 +280,6 @@ function expectDrawHeldPosture(wrapper: HTMLElement): void {
   expect(wrapper.style.position).toBe("fixed");
   expect(wrapper.style.insetInlineStart).toBe("0px");
   expect(wrapper.style.insetBlockStart).toBe("0px");
-  expect(wrapper.style.width).toBe("1280px");
-  expect(wrapper.style.height).toBe("800px");
-  expect(wrapper.style.transform).toBe("scale(0.02)");
   expect(wrapper.style.transformOrigin).toBe("top left");
   expect(wrapper.style.filter).toBe("opacity(0)");
   expect(wrapper.style.opacity).toBe("");
@@ -2142,13 +2139,24 @@ describe("persistent browser guest host", () => {
       expectParkedPosture(wrapper);
     });
 
-    it("draws a retained guest for a hold and parks it on release", () => {
+    it("fits a held guest to the window using its current viewport", () => {
       controlAnimationFrames();
       const bridge = new FakeBrowserViewBridge({});
       startHost(bridge, NOOP_ACTIVATE);
       bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
-      const { wrapper } = guestNodes(REGISTRATION_A);
-      setOwnedPlacement(Symbol("tile"), placement(false));
+      const { wrapper, webview } = guestNodes(REGISTRATION_A);
+      const owner = Symbol("tile");
+      setOwnedPlacement(owner, {
+        ...placement(true),
+        viewport: {
+          width: 357,
+          height: 583,
+          scale: 1,
+          autoFit: false,
+          requestId: null,
+        },
+      });
+      setOwnedPlacement(owner, placement(false));
 
       bridge.emitGuestDrawHoldRequested({
         holdId: "hold-1",
@@ -2156,6 +2164,26 @@ describe("persistent browser guest host", () => {
       });
       expect(wrapper.getAttribute("data-browser-guest-state")).toBe("retained");
       expectDrawHeldPosture(wrapper);
+      expect(wrapper.style.width).toBe("357px");
+      expect(wrapper.style.height).toBe("583px");
+      expect(wrapper.style.transform).toContain("1 / 357");
+      expect(wrapper.style.transform).toContain("1 / 583");
+
+      bridge.emitGuestViewportRequested({
+        requestId: "held-resize",
+        registrationId: REGISTRATION_A,
+        revision: 1,
+        width: 1280,
+        height: 800,
+        intent: { mode: "fit" },
+        zoom: 1,
+      });
+      expect(webview.style.width).toBe("1280px");
+      expect(webview.style.height).toBe("800px");
+      expect(wrapper.style.width).toBe("1280px");
+      expect(wrapper.style.height).toBe("800px");
+      expect(wrapper.style.transform).toContain("1 / 1280");
+      expect(wrapper.style.transform).toContain("1 / 800");
 
       bridge.emitGuestDrawHoldReleased({
         holdId: "hold-1",

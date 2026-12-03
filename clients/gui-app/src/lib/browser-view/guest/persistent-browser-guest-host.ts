@@ -243,12 +243,6 @@ const PARKED_CSS_TEXT = [
   "pointer-events: none",
   "display: block",
 ].join(";");
-// Keeps the largest guest the protocol permits (BROWSER_VIEWPORT_MAX_EDGE,
-// 8192) inside the smallest viewport the app can have: a 960 x 600 window at
-// 300 % zoom is 320 x 200 CSS px, and 8192 x 0.02 = 164. A guest that extends
-// well past the window is captured cropped. A transform changes neither the
-// captured resolution nor the layout sizes `retainedSize` reads.
-const DRAW_HELD_SCALE = 0.02;
 // An unshown guest main needs frames from (a screenshot, a PiP frame, an
 // agent's pointer move): its surface is copied, and its frames run, only while
 // it is in the compositor's drawn tree, and filter:opacity(0) keeps it there
@@ -261,7 +255,6 @@ const DRAW_HELD_CSS_TEXT = [
   `width: ${PARKED_VIEWPORT_WIDTH_PX}px`,
   `height: ${PARKED_VIEWPORT_HEIGHT_PX}px`,
   "transform-origin: top left",
-  `transform: scale(${DRAW_HELD_SCALE})`,
   "filter: opacity(0)",
   "pointer-events: none",
   "display: block",
@@ -1033,6 +1026,25 @@ function applyGuestPresentation(
     null,
   );
   applyGuestViewport(guest, null);
+  if (guest.drawHoldId !== null) fitDrawHeldGuest(guest);
+}
+
+/**
+ * Chromium takes the guest's paint scale from the transform at the origin.
+ * This projection preserves unit scale there while fitting the whole guest:
+ * it divides positions by 1 + x * horizontal + y * vertical. The one-pixel
+ * inset allows for rounding. Viewport units track window resize and app zoom.
+ */
+function fitDrawHeldGuest(guest: GuestRecord): void {
+  const width = guest.retainedSize?.width || PARKED_VIEWPORT_WIDTH_PX;
+  const height = guest.retainedSize?.height || PARKED_VIEWPORT_HEIGHT_PX;
+  const horizontal = `max(0, calc(1px / max(1px, 100vw - 1px) - 1 / ${width}))`;
+  const vertical = `max(0, calc(1px / max(1px, 100vh - 1px) - 1 / ${height}))`;
+  // Limit the invisible filter's surface to the guest's own painted area.
+  const style = guest.wrapper.style;
+  style.width = `${width}px`;
+  style.height = `${height}px`;
+  style.transform = `matrix3d(1, 0, 0, ${horizontal}, 0, 1, 0, ${vertical}, 0, 0, 1, 0, 0, 0, 0, 1)`;
 }
 
 function applyGuestViewport(
