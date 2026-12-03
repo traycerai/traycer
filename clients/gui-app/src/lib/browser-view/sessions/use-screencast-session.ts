@@ -33,6 +33,10 @@ import { isWindowFocusRestore } from "@/lib/browser-view/tiles/window-focus-rest
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
+import {
+  isDocumentVisible,
+  subscribeDocumentVisibility,
+} from "@/lib/dom/document-visibility";
 import { isMac } from "@/lib/keybindings/platform";
 import { subscribeWakeSignals } from "@/lib/host/stream-wake-reconnect";
 import { onWakeReconnect } from "@/lib/host/wake-reconnect";
@@ -161,8 +165,8 @@ export interface ScreencastSession {
    * frame whose sequence pointer frames carry for host-side hit-test
    * correlation,
    * and marks the tile lifecycle live. The ack the host gates its next
-   * capture on is not sent here: `noteFrameArrived`, in the transport effect
-   * below, sends it at arrival or once a held key settles.
+   * capture on has already gone out at frame arrival - see
+   * `noteFrameArrived` in the transport effect below.
    */
   readonly notePresented: (image: ScreencastImage) => void;
   /**
@@ -760,8 +764,7 @@ export function useScreencastSession(
       frame: Extract<BrowserScreencastServerFrame, { kind: "frame" }>,
       binaryPayload: Uint8Array | null,
     ): void => {
-      // Acked from arrival rather than paint, so the host can send its next
-      // frame while this one paints.
+      // Ack at arrival so the host can send its next frame before paint.
       const run = controller.noteFrameArrived(frame.sequence, frame.metadata);
       if (binaryPayload === null) return;
       const image: ScreencastImage = {
@@ -1146,19 +1149,20 @@ export function useScreencastSession(
     const onDocumentKeyUp = (event: KeyboardEvent): void => {
       controller.handleDocumentKeyUp(event);
     };
-    const onWindowBlur = (): void => {
-      controller.clearClaimedLocalCodes();
-      // No key-up reaches this window once it loses focus, so a key the page
-      // was told is down would stay down there until the arm ends.
-      controller.releaseForwardedPageKeys();
+    const onVisibilityChange = (): void => {
+      if (isDocumentVisible()) return;
+      controller.abandonKeystrokes();
+      controller.abandonPointers();
     };
     document.addEventListener("beforeinput", onBeforeInput, true);
     document.addEventListener("keyup", onDocumentKeyUp, true);
-    window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("blur", controller.abandonKeystrokes);
+    const unsubscribe = subscribeDocumentVisibility(onVisibilityChange);
     return () => {
       document.removeEventListener("beforeinput", onBeforeInput, true);
       document.removeEventListener("keyup", onDocumentKeyUp, true);
-      window.removeEventListener("blur", onWindowBlur);
+      window.removeEventListener("blur", controller.abandonKeystrokes);
+      unsubscribe();
     };
   }, [controller]);
 

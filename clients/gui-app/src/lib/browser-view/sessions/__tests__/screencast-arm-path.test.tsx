@@ -125,6 +125,26 @@ describe("screencast arm path", () => {
     expect(pointerTypes(sent)).toEqual(["down", "up", "move", "down", "up"]);
   });
 
+  it("hears a hover again after a press it ignored lost its release", () => {
+    const { controller, overlay, sent } = mountController(undefined);
+    controller.notePresentedFrame(presentedAt(7));
+    // Only a primary press is held for the grant.
+    fireEvent.pointerDown(overlay, {
+      pointerId: 1,
+      button: 2,
+      buttons: 2,
+      clientX: 200,
+      clientY: 300,
+    });
+    controller.noteArmed(1);
+
+    firePointerMove(overlay, { clientX: 200, clientY: 160 });
+    // A move is rAF-coalesced; the next discrete flushes it.
+    press(overlay);
+
+    expect(pointerTypes(sent)).toEqual(["move", "down", "up"]);
+  });
+
   it.each(["key", "text", "paste"] as const)(
     "keeps the hover epoch across pointer exit after sending %s input",
     (input) => {
