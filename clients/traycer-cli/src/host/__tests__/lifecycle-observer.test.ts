@@ -1,6 +1,6 @@
 import { renameSync, rmSync } from "node:fs";
 import { spawn } from "node:child_process";
-import { access } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { DesktopPresence } from "@traycer/protocol/config/desktop-presence";
 import type {
@@ -745,6 +745,9 @@ describe("startLifecycleObserver - observer admission gate", () => {
         startIdentity: identity,
       }),
     });
+    expect(JSON.parse(await readFile(runPath, "utf8"))).toEqual(
+      records.runState,
+    );
     await expect(access(runClaim)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(access(supervisorClaim)).rejects.toMatchObject({
       code: "ENOENT",
