@@ -401,6 +401,48 @@ describe("judgeSuccessorBody: the confirmed changes of mine are in the copy", ()
     },
   };
 
+  /** An element with children. */
+  const el = (name: string, ...children: Y.XmlElement[]) => {
+    const element = new Y.XmlElement(name);
+    element.insert(0, children);
+    return element;
+  };
+  /** A body of the blocks given, built by client 1. */
+  const blocksDocument = (...blocks: Y.XmlElement[]) => {
+    const doc = new Y.Doc();
+    doc.clientID = 1;
+    fragmentOf(doc).insert(0, blocks);
+    return doc;
+  };
+  /** Somebody's words at the end of the paragraph at `path`. */
+  const typeAtPath = (doc: Y.Doc, path: readonly number[], word: string) => {
+    const text = element(doc, path).get(0);
+    if (!(text instanceof Y.XmlText))
+      throw new Error("expected paragraph text");
+    text.insert(text.length, ` ${word}`);
+  };
+  const blockRow = {
+    confirmedSeq: null,
+    successorSeq: null,
+    reads: true,
+    withMine: true,
+  } as const;
+  /** A table of two cells and a paragraph after it. */
+  const tableDocument = () =>
+    blocksDocument(
+      el(
+        "table",
+        el(
+          "tableRow",
+          el("tableCell", paragraphOf("cell one")),
+          el("tableCell", paragraphOf("cell two")),
+        ),
+      ),
+      paragraphOf("after"),
+    );
+  /** The blank lines of a document with a blank line between all paragraphs. */
+  const blankLines = (texts: readonly string[]) => () => documentOf(texts, 1);
+  const SPACED = ["a", "", "b", "", "c"];
   const THREE = ["alpha", "beta", "gamma"];
   const typeInSecond = (doc: Y.Doc) => type(doc, 1, "vm");
   const rows: readonly OwnRow[] = [
@@ -604,6 +646,81 @@ describe("judgeSuccessorBody: the confirmed changes of mine are in the copy", ()
       answer: "holds",
       ...splitList,
       withMine: true,
+    },
+    // Blocks that must read the same as a whole: a table, a list inside a list.
+    {
+      name: "a table: I change the first cell and somebody else the paragraph after it: holds",
+      answer: "holds",
+      ...blockRow,
+      base: tableDocument,
+      edit: (doc) => typeAtPath(doc, [0, 0, 0, 0], "vm"),
+      others: (doc) => typeAtPath(doc, [1], "vx"),
+    },
+    {
+      name: "a table: I change the first cell and somebody else the second cell: behind",
+      answer: "behind",
+      ...blockRow,
+      base: tableDocument,
+      edit: (doc) => typeAtPath(doc, [0, 0, 0, 0], "vm"),
+      others: (doc) => typeAtPath(doc, [0, 0, 1, 0], "vx"),
+    },
+    {
+      name: "a list in a list item: I change the inner item and somebody else the outer one: behind",
+      answer: "behind",
+      ...blockRow,
+      base: () =>
+        blocksDocument(
+          el(
+            "bulletList",
+            el(
+              "listItem",
+              paragraphOf("outer"),
+              el("bulletList", el("listItem", paragraphOf("inner"))),
+            ),
+          ),
+        ),
+      edit: (doc) => typeAtPath(doc, [0, 0, 1, 0, 0], "vm"),
+      others: (doc) => typeAtPath(doc, [0, 0, 0], "vx"),
+    },
+    {
+      name: "a plain list of two items: I change the first and somebody else the second: holds",
+      answer: "holds",
+      ...blockRow,
+      base: () => listDocument([["one"], ["two"]]),
+      edit: (doc) => typeAtPath(doc, [0, 0, 0], "vm"),
+      others: (doc) => typeAtPath(doc, [0, 1, 0], "vx"),
+    },
+    // Equal and blank paragraphs.
+    {
+      name: "blank lines between all paragraphs: I type in a and somebody else in b: holds",
+      answer: "holds",
+      ...blockRow,
+      base: blankLines(SPACED),
+      edit: (doc) => type(doc, 0, "vm"),
+      others: (doc) => type(doc, 2, "vx"),
+    },
+    {
+      name: "blank lines between all paragraphs: I type in b and somebody else in a and c: holds",
+      answer: "holds",
+      ...blockRow,
+      base: blankLines(SPACED),
+      edit: (doc) => type(doc, 2, "vm"),
+      others: (doc) => {
+        type(doc, 0, "vx");
+        type(doc, 4, "vy");
+      },
+    },
+    {
+      name: "blank lines: my deletion of b is not in the copy, where somebody else added words to b and deleted d: behind",
+      answer: "behind",
+      ...blockRow,
+      withMine: false,
+      base: blankLines(["", "b", "", "d", "", "f"]),
+      edit: (doc) => fragmentOf(doc).delete(1, 1),
+      others: (doc) => {
+        type(doc, 1, "more");
+        fragmentOf(doc).delete(3, 1);
+      },
     },
   ];
 
