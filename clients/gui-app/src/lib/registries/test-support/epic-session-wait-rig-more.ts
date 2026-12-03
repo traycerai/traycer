@@ -8,6 +8,7 @@ import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/art
 import {
   documentParagraphs,
   occurrences,
+  openWaitRig,
   WAIT_RIG_BASE_TEXT,
   type WaitRig,
 } from "@/lib/registries/test-support/epic-session-wait-rig";
@@ -71,4 +72,93 @@ export function expectTypedWordsOnce(rig: WaitRig, artifactId: string): void {
       label(`${word} on the computer`),
     ).toBe(1);
   }
+}
+
+/** A fixed-width word no other key of the run repeats. */
+export const keyWords = () => {
+  let count = 0;
+  return () => {
+    count += 1;
+    return ` w${String(count).padStart(2, "0")}`;
+  };
+};
+
+export const openPositionedWait = (
+  name: string,
+  documentCount: number,
+  newOnPoolCount: number,
+) =>
+  openWaitRig({
+    name,
+    documentCount,
+    openDocumentCount: documentCount,
+    newOnPoolCount,
+    deletedOnComputerCount: 0,
+    withUnchangedParagraph: false,
+    statesPositions: { pool: true, computer: true },
+    withoutPositionCount: 0,
+  });
+export const openAllOnPool = (name: string, documentCount: number) =>
+  openPositionedWait(name, documentCount, 0);
+
+/** The first batch of every document: one insertion, taken, not answered. */
+export async function sendFirstBatch(
+  rig: WaitRig,
+  word: () => string,
+): Promise<void> {
+  for (const d of rig.documents) rig.insert(d.artifactId, word());
+  await rig.flush();
+  for (const d of rig.documents) {
+    expect(rig.poolTakes(d.artifactId), "the first batch").toBe(1);
+  }
+}
+
+export const keyAll = (rig: WaitRig, word: () => string): void => {
+  for (const d of rig.documents) rig.type(d.artifactId, word());
+};
+
+/** The tab was never given a read-only presentation. */
+export const expectNeverReadOnly = (rig: WaitRig): void => {
+  expect(rig.presentations.length).toBeGreaterThan(0);
+  for (const seen of rig.presentations) {
+    expect(seen).not.toMatch(/^(establishing|failed):/);
+  }
+};
+
+/** What the window and the computer's copy hold of a document, once each key. */
+export const expectKeysOnce = (rig: WaitRig, artifactId: string): void => {
+  const d = rig.doc(artifactId);
+  const everything = [`${WAIT_RIG_BASE_TEXT}${d.typed}`];
+  expect(rig.shown(artifactId), "the window").toEqual(everything);
+  expect(documentParagraphs(artifactId, d.computerDoc), "the computer").toEqual(
+    everything,
+  );
+};
+
+/**
+ * Every key once in the window and in the computer's copy; the pool holds
+ * what it was sent and the computer was sent none of it; the window reads
+ * synced. `others` are paragraphs another person wrote, in every copy.
+ */
+export function expectEveryWordOnce(
+  rig: WaitRig,
+  others: readonly string[],
+): void {
+  for (const d of rig.documents) {
+    const everything = [`${WAIT_RIG_BASE_TEXT}${d.typed}`, ...others];
+    expect(rig.shown(d.artifactId), "the window").toEqual(everything);
+    expect(
+      documentParagraphs(d.artifactId, d.computerDoc),
+      "the computer",
+    ).toEqual(everything);
+    expect(documentParagraphs(d.artifactId, d.poolDoc), "the pool").toEqual([
+      ...(d.poolFirstBatch ?? []),
+      ...others,
+    ]);
+    expect(
+      rig.poolLaneOf(d.artifactId).updates,
+      "sent to the pool",
+    ).toHaveLength(1);
+  }
+  expect(rig.hasUnsyncedEdits(), "reads synced").toBe(false);
 }
