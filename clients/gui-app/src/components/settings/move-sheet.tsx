@@ -2,7 +2,6 @@ import {
   Fragment,
   useCallback,
   useEffect,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -46,14 +45,10 @@ import { answeredThisOpening } from "@/components/settings/move/answered-this-op
 import { useStatusReadFromNow } from "@/components/settings/move/use-status-read-from-now";
 import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
 import {
-  moveAttemptUnderWay,
-  moveAwaitsConsent,
-  moveStoppedReason,
+  moveHasStopped,
+  setupShowsMove,
 } from "@/lib/environment/move-in-progress";
-import { useHostOwnership } from "@/hooks/auth/use-host-ownership";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  moveWentOn,
   useMoveRerun,
   type MoveRerun,
 } from "@/components/settings/move/use-move-rerun";
@@ -334,7 +329,7 @@ function MoveSheetBody(props: {
             hostId={target.hostId}
             hostName={target.hostName}
             onMoveUnderWay={showProgress}
-            onNotTheirs={onClose}
+            onNotThisMove={onClose}
             pending={rerun.pending}
             onRetry={retryPlan}
           />
@@ -372,96 +367,30 @@ function MoveSheetBody(props: {
 
 /**
  * What the computer's own status says once it has no move waiting for a word.
- * A move its setup shows past the word, or finished, is this move's progress,
- * exactly as after Accept. An attempt its setup does not show (a give to a
- * team, which the status does not name) claims nothing: the sheet waits, and
- * once it ends reads the plan again if the computer waits for the person
- * again. Otherwise the computer moved nothing for this sheet, unless it is no
- * longer the person's, which closes the sheet. A stopped move is the sheet's
- * own stopped line (`planRefusal`).
+ * A move the setup shows, on a computer that is not a team's, is this move's
+ * progress, exactly as after Accept. A computer with no attempt and no move
+ * moved nothing, and says so. Anything else (an attempt the setup does not
+ * show, such as a give to a team, or a team's computer) is not this sheet's
+ * to name: the sheet closes, and the card shows the computer's state.
  */
 function MovedOnState(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string;
   readonly hostName: string;
   readonly onMoveUnderWay: () => void;
-  readonly onNotTheirs: () => void;
+  readonly onNotThisMove: () => void;
   readonly pending: boolean;
   readonly onRetry: () => void;
 }): ReactNode {
-  const { onMoveUnderWay, onRetry } = props;
+  const { onMoveUnderWay, onNotThisMove } = props;
   // Unread, the Accept or plan this sheet holds still moved nothing.
   const { data, unread } = useStatusReadFromNow(props.client, props.hostId);
   const reading = data === null ? null : movedOnReading(data);
-  const [seenAttempt, setSeenAttempt] = useState(false);
-  if (reading === "attempt" && !seenAttempt) setSeenAttempt(true);
-  const waitsAgain = seenAttempt && reading === "waits";
   useEffect(() => {
     if (reading === "this_move") onMoveUnderWay();
-  }, [reading, onMoveUnderWay]);
-  const askedPlanAgain = useRef(false);
-  useEffect(() => {
-    if (!waitsAgain || askedPlanAgain.current) return;
-    askedPlanAgain.current = true;
-    onRetry();
-  }, [waitsAgain, onRetry]);
-  const waiting =
-    reading === null ||
-    reading === "attempt" ||
-    reading === "this_move" ||
-    waitsAgain;
-  if (!unread && waiting) return <PlanLoading shown />;
-  return (
-    <NothingMovedState
-      hostId={props.hostId}
-      hostName={props.hostName}
-      onNotTheirs={props.onNotTheirs}
-      pending={props.pending}
-      onRetry={onRetry}
-    />
-  );
-}
-
-type MovedOnReading = "this_move" | "attempt" | "waits" | "other";
-
-/**
- * `this_move` once the setup shows the move past the word or done. A stopped
- * move's attempt reads `retry` too; its setup says it stopped.
- */
-function movedOnReading(status: EnvironmentStatusResponseV13): MovedOnReading {
-  if (moveWentOn(status)) return "this_move";
-  const setup = status.setup;
-  if (
-    moveAttemptUnderWay(status) &&
-    (setup === null || moveStoppedReason(setup.state) === null)
-  )
-    return "attempt";
-  return moveAwaitsConsent(status) ? "waits" : "other";
-}
-
-/**
- * No move waiting and none under way: nothing moved for this sheet. A
- * computer this opening reads as no longer the person's closes the sheet.
- */
-function NothingMovedState(props: {
-  readonly hostId: string;
-  readonly hostName: string;
-  readonly onNotTheirs: () => void;
-  readonly pending: boolean;
-  readonly onRetry: () => void;
-}): ReactNode {
-  const { onNotTheirs } = props;
-  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
-  const ownership = useHostOwnership(props.hostId, true);
-  const owner = answeredThisOpening(ownership)
-    ? (ownership.data?.owner ?? null)
-    : null;
-  const notTheirs =
-    owner !== null && !(owner.kind === "user" && owner.id === userId);
-  useEffect(() => {
-    if (notTheirs) onNotTheirs();
-  }, [notTheirs, onNotTheirs]);
-  if (notTheirs || ownership.isFetching) return <PlanLoading shown />;
+    else if (reading === "not_this_move") onNotThisMove();
+  }, [reading, onMoveUnderWay, onNotThisMove]);
+  if (!unread && reading !== "nothing") return <PlanLoading shown />;
   // Retry reads the plan again: the computer may yet wait for the person.
   return (
     <PlanRefusedLine
@@ -471,6 +400,19 @@ function NothingMovedState(props: {
       onRetry={props.onRetry}
     />
   );
+}
+
+/**
+ * A stopped move is the sheet's own stopped line with Retry, which the same
+ * status read brings (`planRefusal`); until then the sheet shows it loading.
+ */
+function movedOnReading(
+  status: EnvironmentStatusResponseV13,
+): "this_move" | "stopped" | "nothing" | "not_this_move" {
+  if (status.principal?.kind === "team") return "not_this_move";
+  if (setupShowsMove(status))
+    return moveHasStopped(status) ? "stopped" : "this_move";
+  return status.move === null ? "nothing" : "not_this_move";
 }
 
 /** A plan whose disclosure is another version than {@link MOVE_DISCLOSURE}'s. */

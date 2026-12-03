@@ -51,26 +51,13 @@ interface StopSharingSessionProps {
   readonly onOpenChange: (open: boolean) => void;
 }
 
-/**
- * The sheet comes and goes with `open`; what a stop answers after the sheet
- * closed is still said, here: each sign-in the stop could not keep is told
- * once, whether or not the sheet is still there.
- */
 export function StopSharingSession(props: StopSharingSessionProps): ReactNode {
   return props.open ? (
-    <OpenStopSharingSession
-      key={props.hostId}
-      {...props}
-      onStopSent={announceUnkeptSignIns}
-    />
+    <OpenStopSharingSession key={props.hostId} {...props} />
   ) : null;
 }
 
-function OpenStopSharingSession(
-  props: StopSharingSessionProps & {
-    readonly onStopSent: (unkept: Promise<readonly string[]>) => void;
-  },
-): ReactNode {
+function OpenStopSharingSession(props: StopSharingSessionProps): ReactNode {
   const offersLeave = usePersonalLeaveSupport(props.client);
   const accounts = usePersonalLeaveAccounts(props.client);
   const [signingIn, setSigningIn] =
@@ -174,7 +161,10 @@ function OpenStopSharingSession(
         },
       },
     );
-    props.onStopSent(
+    // Said from the stop's own answer, which outlives the sheet: a stop
+    // answered after the sheet closed still tells each sign-in it could not
+    // keep, once.
+    announceUnkeptSignIns(
       stopped.then(
         (data) => unkeptSignInLines(data, rows, states),
         () => [],

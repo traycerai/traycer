@@ -2,7 +2,6 @@ import {
   useEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import {
@@ -23,7 +22,6 @@ import {
   TEAM_TRANSFER_NOT_CONFIRMED,
 } from "@/components/settings/panels/team-give-copy";
 import {
-  answerCount,
   answeredThisOpening,
 } from "@/components/settings/move/answered-this-opening";
 import { useStatusReadFromNow } from "@/components/settings/move/use-status-read-from-now";
@@ -40,7 +38,6 @@ import {
 import { useEnvironmentMoveStartMutation } from "@/hooks/environment/use-environment-move-start-mutation";
 import {
   useHostQuery,
-  useHostQueryEntryHash,
 } from "@/hooks/host/use-host-query";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
@@ -52,6 +49,7 @@ import {
   type EnvironmentMoveResult,
 } from "@traycer-clients/shared/environment/environment-move-flow";
 import { moveAttemptUnderWay } from "@/lib/environment/move-in-progress";
+import { useGiveAttempt } from "@/components/settings/panels/use-give-attempt";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 
 // Until `done`, the outcome is `environment.status@1.3`'s `move` on that read's own
@@ -514,52 +512,6 @@ function useGiveOwnership(
     attempt.press.onGiven(attempt.press.team);
   }, [attempt, given, originAttempt, ownership.data, queryClient]);
   return ownership;
-}
-
-function useGiveAttempt(
-  client: HostClient<HostRpcRegistry>,
-  attempt: GiveAttempt | null,
-): {
-  readonly given: boolean;
-  readonly ended: boolean;
-  /** Reads the status again; returns the answers it had taken before. */
-  reread: () => number;
-} {
-  const entry = {
-    cacheKeyIdentity: undefined,
-    client: attempt?.press.client ?? client,
-    method: "environment.status",
-    params: {},
-  } as const;
-  const status = useHostQuery<HostRpcRegistry, "environment.status">({
-    ...entry,
-    options: { enabled: attempt !== null, poll: true },
-  });
-  const queryClient = useQueryClient();
-  const hash = useHostQueryEntryHash<HostRpcRegistry, "environment.status">(
-    entry,
-  );
-  const answers = useSyncExternalStore(
-    (onChange) => queryClient.getQueryCache().subscribe(onChange),
-    () => answerCount(queryClient, hash),
-  );
-  const move = status.data?.move ?? null;
-  const own =
-    attempt !== null && move?.attemptId === attempt.attemptId ? move : null;
-  const notHeld =
-    attempt !== null &&
-    own === null &&
-    status.data !== undefined &&
-    answers > attempt.answersBefore;
-  return {
-    given: own?.state === "done",
-    ended: own?.state === "needs_person" || notHeld,
-    reread: () => {
-      const before = answerCount(queryClient, hash);
-      void status.refetch().catch(ignoreError);
-      return before;
-    },
-  };
 }
 
 function GiveLines(props: {

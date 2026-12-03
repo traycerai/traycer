@@ -99,7 +99,7 @@ function rerunReading(
  * settings or applies them, or its setup is done. A move waiting for its
  * word, or stopped, is neither.
  */
-export function moveWentOn(status: EnvironmentStatusResponseV13): boolean {
+function moveWentOn(status: EnvironmentStatusResponseV13): boolean {
   const setup = status.setup;
   if (setup === null) return false;
   if (setup.state === "done") return true;

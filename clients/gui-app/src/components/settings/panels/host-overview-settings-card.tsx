@@ -35,7 +35,11 @@ import {
 } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
-import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
+import type {
+  EnvironmentStatusResponseV11,
+  EnvironmentStatusResponseV13,
+} from "@traycer/protocol/host/environment-schemas";
+import { attemptUnderWayElsewhere } from "@/lib/environment/move-in-progress";
 import { OverviewCardDetailsLine } from "@/components/settings/details/overview-card-details-line";
 import {
   isStaleLocalPick,
@@ -124,7 +128,7 @@ export function HostOverviewSettingsCard(props: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly hostId: string;
   readonly hostName: string;
-  readonly status: EnvironmentStatusResponseV11 | null;
+  readonly status: EnvironmentStatusResponseV13 | null;
   readonly binding: EnvironmentHostBinding | null;
   readonly owner: HostOwnerPrincipal | null;
   readonly isLocalMachine: boolean;
@@ -237,7 +241,12 @@ export function HostOverviewSettingsCard(props: {
             </div>
           }
           control={
-            <EnvironmentSourceControl
+            <HeldOrSourceControl
+              status={props.status}
+              value={model.value}
+              hostName={props.hostName}
+            >
+              <EnvironmentSourceControl
               client={props.client}
               hostId={props.hostId}
               hostName={props.hostName}
@@ -259,6 +268,7 @@ export function HostOverviewSettingsCard(props: {
                 }
               }}
             />
+            </HeldOrSourceControl>
           }
         />
       </div>
@@ -408,6 +418,25 @@ function ClaimLocalTeamComputer(props: {
 }
 
 /** Keep the settings value in the same control while it cannot be changed. */
+/**
+ * An attempt the card cannot name (a give to a team) holds the choice, as a
+ * running move does: nothing it could offer can work.
+ */
+function HeldOrSourceControl(props: {
+  readonly status: EnvironmentStatusResponseV13;
+  readonly value: "personal" | "local";
+  readonly hostName: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  return attemptUnderWayElsewhere(props.status) ? (
+    <FixedSettingsSource
+      value={props.value === "personal" ? "Personal" : props.hostName}
+    />
+  ) : (
+    props.children
+  );
+}
+
 function FixedSettingsSource(props: { readonly value: string }): ReactNode {
   return (
     <Select value={props.value} disabled>
