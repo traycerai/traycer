@@ -110,6 +110,7 @@ import {
   type PoolTaskSubscription,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
+import { SESSION_REBUILD_MAX_BACKOFF_MS } from "@/lib/host/session-rebuild-backoff";
 
 const EPIC_ID = "epic-older-host";
 const TAB_ID = "epic-older-host-tab";
@@ -1755,7 +1756,9 @@ describe("a task tab whose computer falls below the minimum host version", () =>
         const subscriptionsAtFailure = subscriptionTotal(endpoint);
         const socketsAtFailure = endpoint.sockets.length;
         await act(async () => {
-          await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS);
+          await vi.advanceTimersByTimeAsync(
+            SESSION_REBUILD_MAX_BACKOFF_MS + ESTABLISHING_DEADLINE_MS,
+          );
         });
         expect(
           subscriptionTotal(endpoint),
