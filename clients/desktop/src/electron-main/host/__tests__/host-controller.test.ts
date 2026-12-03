@@ -4617,9 +4617,14 @@ describe("platform matrix", () => {
     expect(lifecycle.notifyRespawningCalls).toEqual([]);
   }
 
-  it.each(["unsupported", "activated"])(
-    "uses only the strict handoff for a manual macOS update from 1.5.4 when the handoff returns %s",
-    async (outcome) => {
+  it.each([
+    { apply: "applied", handoffOutcome: "unsupported" },
+    { apply: "applied", handoffOutcome: "activated" },
+    { apply: "no-op", handoffOutcome: "unsupported" },
+    { apply: "no-op", handoffOutcome: "activated" },
+  ])(
+    "uses the strict macOS handoff from 1.5.4 after apply returns $apply and the handoff returns $handoffOutcome",
+    async ({ apply, handoffOutcome }) => {
       compatibilityFloor.useReleaseFloor = true;
       vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
       writeInstallRecord("production", {
@@ -4642,7 +4647,9 @@ describe("platform matrix", () => {
         return { data: { outcome: "activated" } };
       });
       const handoff = vi.fn(() =>
-        outcome === "activated" ? activate() : { data: { outcome } },
+        handoffOutcome === "activated"
+          ? activate()
+          : { data: { outcome: handoffOutcome } },
       );
       vi.mocked(streamBundledTraycerCliJson).mockImplementation(
         async (opts) => {
@@ -4653,6 +4660,9 @@ describe("platform matrix", () => {
             version: "2.0.0",
             runtimeVersion: "2.0.0",
           });
+          if (apply === "no-op") {
+            return { data: { outcome: "no-op", installedVersion: "2.0.0" } };
+          }
           return {
             data: {
               outcome: "applied",
@@ -4672,8 +4682,11 @@ describe("platform matrix", () => {
       const result = await controller.applyStaged("manual", false);
 
       expect(result).toMatchObject(
-        outcome === "activated"
-          ? { kind: "ok", value: { runningActivated: true } }
+        handoffOutcome === "activated"
+          ? {
+              kind: "ok",
+              value: { applied: apply === "applied", runningActivated: true },
+            }
           : { kind: "deferred" },
       );
       expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
@@ -4689,7 +4702,7 @@ describe("platform matrix", () => {
           ]),
         }),
       );
-      if (outcome === "unsupported") {
+      if (apply === "applied" && handoffOutcome === "unsupported") {
         await expect(
           controller.applyStaged("manual", false),
         ).resolves.toMatchObject({

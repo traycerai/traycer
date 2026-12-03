@@ -2716,21 +2716,9 @@ export class HostController {
       (await this.hasPublishedBelowFloorHost())
     ) {
       const installed = await readDesktopHostInstallRecord(this.layout);
-      if (installed !== null) {
-        // The handoff acquires the same mutation lock and owns the stop
-        // through relaunch. A refused handoff must leave launchd alone.
-        const handoff = await this.activatePackagedMacUnattended(
-          installed.version,
-          attestedInstallGenerationFromDisk(installed),
-        );
-        if (
-          handoff !== null &&
-          (handoff.kind !== "ok" || handoff.value.activated)
-        ) {
-          return handoff;
-        }
-      }
-      return HOST_UPDATE_SHUTDOWN_DEFERRED;
+      return installed === null
+        ? HOST_UPDATE_SHUTDOWN_DEFERRED
+        : this.activatePackagedMacFromReleasedHost(installed);
     }
     const first = await this.runLockedMacActivationCycleOnce(
       force,
@@ -5133,7 +5121,7 @@ export class HostController {
     let outcome: StagedApplyCommandOutcome;
     try {
       outcome = (await this.isPackagedMacOwned())
-        ? await this.applyStagedPackagedMac(stage, respectHold)
+        ? await this.applyStagedPackagedMac(force, stage, respectHold)
         : await this.applyStagedCliOwned(force, stage, respectHold);
     } catch (err) {
       // The lane turns this into `failed` only after it has left here.
@@ -5374,6 +5362,7 @@ export class HostController {
   }
 
   private async applyStagedPackagedMac(
+    force: boolean,
     stage: { readonly version: string; readonly fingerprint: string },
     respectHold: boolean,
   ): Promise<StagedApplyCommandOutcome> {
@@ -5402,6 +5391,39 @@ export class HostController {
       };
     }
     if (result.outcome === "no-op") {
+      if (!force && !respectHold && (await this.hasPublishedBelowFloorHost())) {
+        // The stage may have been consumed while the child waited for its lock.
+        // The old host answering a probe does not activate the placed bytes.
+        const installed = await readDesktopHostInstallRecord(this.layout);
+        if (
+          installed !== null &&
+          !isHostVersionBelow(installed.version, MINIMUM_HOST_VERSION)
+        ) {
+          const activation =
+            await this.activatePackagedMacFromReleasedHost(installed);
+          if (activation.kind !== "ok") return activation;
+          if (
+            waitingApply(
+              await readHostUpdateLastAttempt(this.layout.rootDir),
+              installed.version,
+            ) !== null
+          ) {
+            await this.concludeLastAttempt(
+              installed.version,
+              activation,
+              activation.value.activated,
+            );
+          }
+          return {
+            kind: "ok",
+            value: {
+              appliedVersion: installed.version,
+              applied: false,
+              runningActivated: activation.value.activated,
+            },
+          };
+        }
+      }
       return this.noOpApplyOutcome(result.installedVersion ?? "");
     }
     if (isPlainObject(raw)) {
@@ -5666,6 +5688,21 @@ export class HostController {
         );
       },
     ).then((result) => (result === unsupported ? null : result));
+  }
+
+  private async activatePackagedMacFromReleasedHost(
+    installed: DesktopHostInstallRecord,
+  ): Promise<IdleHandoffOutcome> {
+    // The handoff takes the mutation lock and owns the stop through relaunch.
+    // A refused handoff leaves launchd alone.
+    const handoff = await this.activatePackagedMacUnattended(
+      installed.version,
+      attestedInstallGenerationFromDisk(installed),
+    );
+    return handoff !== null &&
+      (handoff.kind !== "ok" || handoff.value.activated)
+      ? handoff
+      : HOST_UPDATE_SHUTDOWN_DEFERRED;
   }
 
   private async activatePackagedMacUnattended(
