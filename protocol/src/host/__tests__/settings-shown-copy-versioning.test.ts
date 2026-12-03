@@ -259,4 +259,28 @@ describe("settings shown-copy response minors", () => {
       proposals[1].versions[0].contract.responseSchema.parse(upgraded);
     expect(previous.proposals[0]).not.toHaveProperty("copy");
   });
+
+  it("carries a row for any item name over the wire, __proto__ included", () => {
+    const rows = [
+      { key: "__proto__", os: "macos" },
+      { key: "VARIABLE_KEY", os: "linux" },
+    ];
+    const wire = JSON.parse(
+      JSON.stringify({
+        entries: [],
+        shownCopy: {
+          environmentId: "environment-fixture",
+          bindingGeneration: 2,
+          sharingGeneration: 3,
+          revision: 7,
+        },
+        shownRows: rows,
+      }),
+    );
+    const received =
+      hostRpcRegistry[
+        "config.env.list"
+      ][1].versions[1].contract.responseSchema.parse(wire);
+    expect(received.shownRows).toEqual(rows);
+  });
 });

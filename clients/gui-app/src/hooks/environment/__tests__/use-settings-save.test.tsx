@@ -468,7 +468,7 @@ function makeSaveHarness(overrides: {
         entries: [{ path: "/bin/bash", args: ["-x"] }],
       }),
       shownCopy: SHOWN_COPY,
-      shownRows: { shell: "macos" },
+      shownRows: [{ key: "shell", os: "macos" }],
     },
     proposals: overrides.proposals ?? { proposals: [] },
     reviewAnswer: overrides.reviewAnswer ?? {
@@ -651,9 +651,9 @@ function makeSaveHarness(overrides: {
         return {
           entries: [],
           shownCopy: SHOWN_COPY,
-          shownRows: overrides.shownRows ?? {
-            [ROW_ORDER_KEY]: "macos",
-          },
+          shownRows: overrides.shownRows ?? [
+            { key: ROW_ORDER_KEY, os: "macos" },
+          ],
         };
       },
       "config.env.set": (request) => {
@@ -738,7 +738,7 @@ function makeSaveHarness(overrides: {
       mutations: { retry: false },
     },
   });
-  const shellShownRows: SettingsShownRows = { shell: "macos" };
+  const shellShownRows: SettingsShownRows = [{ key: "shell", os: "macos" }];
   const shellAnswer = {
     ...state.shellConfig,
     shownCopy: SHOWN_COPY,
@@ -756,7 +756,9 @@ function makeSaveHarness(overrides: {
       initialData: shellAnswer,
     }),
   );
-  const envShownRows = overrides.shownRows ?? { [ROW_ORDER_KEY]: "macos" };
+  const envShownRows = overrides.shownRows ?? [
+    { key: ROW_ORDER_KEY, os: "macos" },
+  ];
   const envAnswer = {
     entries: [],
     shownCopy: SHOWN_COPY,
@@ -783,7 +785,10 @@ function makeSaveHarness(overrides: {
     } else if ("shownRows" in overrides) {
       shownRows = overrides.shownRows ?? null;
     } else {
-      shownRows = { [ITEM_KEY]: "macos", [EDITOR_ITEM_KEY]: "macos" };
+      shownRows = [
+        { key: ITEM_KEY, os: "macos" },
+        { key: EDITOR_ITEM_KEY, os: "macos" },
+      ];
     }
     const answer = {
       providers: [],
@@ -807,10 +812,10 @@ function makeSaveHarness(overrides: {
       providers: [],
       native: null,
       shownCopy: copy,
-      shownRows: overrides.shownRows ?? {
-        [ITEM_KEY]: "macos",
-        [EDITOR_ITEM_KEY]: "macos",
-      },
+      shownRows: overrides.shownRows ?? [
+        { key: ITEM_KEY, os: "macos" },
+        { key: EDITOR_ITEM_KEY, os: "macos" },
+      ],
     };
     await queryClient.fetchQuery(
       queryOptions({
@@ -1644,7 +1649,7 @@ describe("settings-save callers", () => {
     const harness = makeSaveHarness({
       failHosts: true,
       failItems: true,
-      shownRows: { [ITEM_KEY]: "macos" },
+      shownRows: [{ key: ITEM_KEY, os: "macos" }],
     });
     const { result } = renderHook(() => useEnvOverrideEditor(), {
       wrapper: harness.wrapper,
@@ -1663,7 +1668,7 @@ describe("settings-save callers", () => {
     const harness = makeSaveHarness({
       failHosts: true,
       failItems: true,
-      shownRows: {},
+      shownRows: [],
     });
     const { result } = renderHook(() => useEnvOverrideEditor(), {
       wrapper: harness.wrapper,
@@ -1683,7 +1688,10 @@ describe("settings-save callers", () => {
       failHosts: true,
       failItems: true,
       shownCopies: [SHOWN_COPY, SHOWN_COPY],
-      shownRowsByAnswer: [{ [ITEM_KEY]: "macos" }, { [ITEM_KEY]: "linux" }],
+      shownRowsByAnswer: [
+        [{ key: ITEM_KEY, os: "macos" }],
+        [{ key: ITEM_KEY, os: "linux" }],
+      ],
     });
     const { result } = renderHook(() => useEnvOverrideEditor(), {
       wrapper: harness.wrapper,
@@ -3228,6 +3236,32 @@ describe("settings-save callers", () => {
 
     expect(records()).toMatchObject([
       { kind: "variable", key: ROW_ORDER_KEY, os: "macos" },
+    ]);
+    expect(harness.saveRequests).toEqual(["config.env.set"]);
+  });
+
+  it("uses the shown row OS for a cold save of a variable named __proto__", async () => {
+    const harness = makeSaveHarness({
+      failHosts: true,
+      failItems: true,
+      shownRows: [{ key: "__proto__", os: "macos" }],
+    });
+    const { result } = renderHook(
+      () =>
+        useRpcShellConfigController({ enabled: true, pickProgramFile: null }),
+      { wrapper: harness.wrapper },
+    );
+    await waitFor(() => expect(result.current.config?.path).toBe("/bin/zsh"));
+
+    await runShellCommand((callbacks) =>
+      result.current.setEnv(
+        { key: "__proto__", value: "from-editor" },
+        callbacks,
+      ),
+    );
+
+    expect(records()).toMatchObject([
+      { kind: "variable", key: "__proto__", os: "macos" },
     ]);
     expect(harness.saveRequests).toEqual(["config.env.set"]);
   });

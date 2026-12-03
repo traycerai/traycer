@@ -369,7 +369,8 @@ function copyShown(
  * The OS row a save that names none writes, as every answer showed it: the
  * row the shown copy holds for the item. With none, the computer proposes
  * `any` (`ItemUploads`), and the service refuses a hold on any other row.
- * Null when an answer named no rows, or two answers differ.
+ * Null when an answer named no rows or two rows for the item, or two answers
+ * differ.
  */
 function rowOsShown(
   shown: readonly ShownAnswer[],
@@ -377,7 +378,11 @@ function rowOsShown(
 ): EnvironmentOs | null {
   const oses = shown.map(({ rows }) => {
     if (rows === null) return null;
-    return Object.hasOwn(rows, key) ? rows[key] : "any";
+    const named = new Set(
+      rows.filter((row) => row.key === key).map((row) => row.os),
+    );
+    if (named.size > 1) return null;
+    return [...named].at(0) ?? "any";
   });
   const first = oses.at(0) ?? null;
   return first !== null && oses.every((os) => os === first) ? first : null;

@@ -66,14 +66,22 @@ export function withNoShownCopy<Response extends object>(
 
 /**
  * For a read that shows per-OS items whose save names no OS: the OS of the row
- * the shown copy holds for each item, by item key. An item the copy holds no
- * row for is absent. Null whenever `shownCopy` is.
+ * the shown copy holds for each item, one entry per item key. An item the copy
+ * holds no row for is absent. Null whenever `shownCopy` is. A list rather than
+ * a map, because an item key is any name a person chose, `__proto__` included.
  */
 export const settingsShownRowsSchema = lazySchema(() =>
-  z.record(z.string(), environmentOsSchema).nullable(),
+  z
+    .array(z.strictObject({ key: z.string(), os: environmentOsSchema }))
+    .nullable(),
 );
 
-export type SettingsShownRows = Readonly<Record<string, EnvironmentOs>> | null;
+export type SettingsShownRows =
+  | readonly {
+      readonly key: string;
+      readonly os: EnvironmentOs;
+    }[]
+  | null;
 
 /** A read of per-OS items at its next minor: the copy, and the row each item came from. */
 export function withSettingsShownRows<Shape extends z.ZodRawShape>(
