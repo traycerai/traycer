@@ -124,6 +124,7 @@ export function chatProjectionFromPendingCreation(
     docResident: false,
     settings: null,
     archivedAt: null,
+    pendingMove: false,
   };
 }
 

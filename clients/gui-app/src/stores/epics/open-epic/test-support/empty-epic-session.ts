@@ -44,13 +44,28 @@ function makeEmptySessionMeta(epicId: string): SnapshotMetaEpic {
 
 /**
  * A live, loaded Epic session with an EMPTY tree - the projection a remote
- * deletion leaves behind once it has synced. No `tuiAgents`/`chats` entry is
- * ever seeded for the closed row, and `epic.listTuiAgents` has not answered
- * until a case says so.
+ * deletion leaves behind once it has synced. No `chats` entry is ever seeded for the closed row.
  */
 export function newEmptyEpicSession(
   epicId: string,
   hostId: string,
+): OpenedStoreForTest {
+  return openEmptyEpicSession(epicId, hostId, null);
+}
+
+/** A loaded empty session bound to a viewer, for tests that apply served rows. */
+export function newEmptyEpicSessionForUser(
+  epicId: string,
+  hostId: string,
+  userId: string,
+): OpenedStoreForTest {
+  return openEmptyEpicSession(epicId, hostId, userId);
+}
+
+function openEmptyEpicSession(
+  epicId: string,
+  hostId: string,
+  userId: string | null,
 ): OpenedStoreForTest {
   const captured: { value: EpicStreamCallbacks | null } = { value: null };
   const factory: EpicStreamClientFactory = (_id, callbacks) => {
@@ -66,7 +81,7 @@ export function newEmptyEpicSession(
   };
   const handle = openStoreForTest({
     epicId,
-    userId: null,
+    userId,
     factories: { streamClientFactory: factory, laneSelection: null },
     writeCommand: null,
   });

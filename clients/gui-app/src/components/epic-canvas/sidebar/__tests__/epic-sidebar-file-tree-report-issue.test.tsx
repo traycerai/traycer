@@ -187,13 +187,6 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   useEpicRenameChat: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgentForClient: () => ({
-    create: vi.fn(() => Promise.resolve(null)),
-    isPending: false,
-  }),
-}));
-
 vi.mock("@/lib/host/runtime", () => ({
   useHostClient: () => ({ getActiveHostId: () => "host-1" }),
   // The SPINE, a separate export.
@@ -236,20 +229,6 @@ vi.mock("@/hooks/epic/use-epic-node-mutations", () => ({
     isPending: false,
   }),
   useEpicRenameArtifact: () => ({ mutate: vi.fn(), isPending: false }),
-}));
-
-vi.mock("@/hooks/epic/use-epic-tui-agent-mutations", () => ({
-  useEpicDeleteTuiAgent: () => ({
-    mutate: vi.fn(),
-    mutateAsync: vi.fn(),
-    isPending: false,
-  }),
-  useEpicDeleteTuiAgentInBatch: () => ({
-    mutate: vi.fn(),
-    mutateAsync: vi.fn(),
-    isPending: false,
-  }),
-  useEpicRenameTuiAgent: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
@@ -329,11 +308,9 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicConnectionStatus: () => "open",
   useEpicNodeHostId: () => "host-1",
   useEpicNodeOwnerKind: () => "chat",
-  useEpicNodeWorkspaceFolders: () => [],
   useEpicPermissionRole: () => "owner",
   useEpicTreeIndex: () => ({ rootIds: [], childrenByParent: {}, nodeById: {} }),
   useEpicTreeNode: () => null,
-  useMaybeEpicTuiAgentHarnessId: () => null,
   useRootIds: () => [],
 }));
 
@@ -341,12 +318,10 @@ function fakeEpicStoreState() {
   return {
     snapshotLoaded: true,
     artifacts: { allIds: [], byId: {} },
-    // No GUI/TUI agent records in this suite's fixture - the task-default
-    // boundary `useEpicNodeHostIds`/`useSurfaceHostPin` read
-    // (`useMaybeEpicStore`) resolves through `effective` ("host-1" above),
-    // same as before task-default resolution existed.
+    // No chat records in this suite's fixture. The task-default boundary
+    // `useEpicNodeHostIds`/`useSurfaceHostPin` read (`useMaybeEpicStore`)
+    // resolves through `effective` ("host-1" above).
     chats: { allIds: [], byId: {} },
-    tuiAgents: { allIds: [], byId: {} },
   };
 }
 
@@ -390,7 +365,6 @@ vi.mock("@/stores/settings/settings-store", async (importOriginal) => {
       spec: undefined,
       story: undefined,
       ticket: undefined,
-      "terminal-agent": undefined,
     },
   };
   return {

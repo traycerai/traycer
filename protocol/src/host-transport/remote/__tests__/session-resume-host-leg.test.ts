@@ -1781,6 +1781,17 @@ describe("RemoteSession host-leg resume", () => {
       expect(mayHaveReachedHost(queued?.error)).toBe(false);
     });
 
+    it("preserves the compatibility verdict on a later call to a terminal session", async () => {
+      const { host, session } = await readyFixture(LIVE);
+      await host.sendSessionFatal("INCOMPATIBLE");
+      await until(() => session.isClosed());
+
+      await expect(callStatus(session)).rejects.toMatchObject({
+        code: "INCOMPATIBLE",
+        fatalDetails: { code: "INCOMPATIBLE" },
+      });
+    });
+
     it("reads a half-sent upload as sealed when its budget expires inside the hold: ambiguous, and it gets a CLOSE", async () => {
       const fixture = await readyFixture(LIVE);
       const { host, session } = fixture;

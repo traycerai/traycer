@@ -6,12 +6,9 @@ import { useCallback, useSyncExternalStore } from "react";
  *
  * ## Why a tile needs to know
  *
- * Opening a terminal-agent tile starts its agent: the bootstrap sees no live
- * session and creates one, resuming the conversation. That is right for a
- * click - "opening it resumes the same session" is the promise the sleeping
- * agent's own copy makes - and wrong for a restore, where an epic whose canvas
- * holds ten sleeping agents would spawn ten provider CLIs the moment the tab
- * is shown, which is precisely the cost the host's idle reap freed.
+ * Opening a tile on a sleeping sandbox wakes it. That is right for a click and
+ * wrong for a restore, where a canvas full of tiles would wake every sandbox
+ * they sit on the moment the tab is shown.
  *
  * The two are indistinguishable from inside a tile: a restored tile and a
  * clicked one mount identically, with the same ref and the same props. What
@@ -36,22 +33,21 @@ import { useCallback, useSyncExternalStore } from "react";
  *
  * A tile opened in this session, closed with its epic tab and restored later
  * keeps its instance id and therefore still reads as requested. That is a
- * single stale entry, and it errs toward today's behaviour (start the agent)
+ * single stale entry, and it errs toward waking the sandbox
  * rather than toward a tile that silently refuses to.
  *
  * ## Why it notifies
  *
  * The interesting open is of a tile that is ALREADY MOUNTED. The seam mints a
  * fresh instance id per intent and dedupe routes the open onto the existing
- * tile, which is not remounted - a terminal body is pinned, so focusing it
+ * tile, which is not remounted - a pinned body, so focusing it
  * re-renders nothing by itself. So a consumer that only read this at mount
  * would answer for the restore forever and never hear the open, which is the
- * user clicking Open on a sleeping agent and watching it stay asleep.
+ * user opening a tile and watching its sandbox stay asleep.
  *
  * Hence {@link subscribeTileOpenRequested}. The set only ever GROWS, so the
  * answer for one instance can go `false -> true` and never back: a tile that
- * has decided to start its agent cannot be un-decided by anything here, which
- * is the property the mount-time read was originally protecting.
+ * has decided to wake its sandbox cannot be un-decided by anything here.
  */
 const requestedInstanceIds = new Set<string>();
 const listenersByInstanceId = new Map<string, Set<() => void>>();

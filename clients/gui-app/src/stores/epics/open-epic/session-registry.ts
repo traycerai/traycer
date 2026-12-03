@@ -501,7 +501,7 @@ function epicCapExemptionReason(
  * load last round. The downstream module registers the probe instead.
  *
  * Absent probe answers "no chat state", which is the correct reading anywhere
- * the chat plane is not wired up at all (tests, the TUI shell).
+ * the chat plane is not wired up at all (tests).
  */
 export interface EpicChatWorkProbe {
   (epicId: string): {

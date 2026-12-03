@@ -137,7 +137,6 @@ function runBootstrap() {
         scope: { kind: "epic", epicId: "epic-1" },
         sessionId: "term-1",
         instanceId: "inst-1",
-        sessionKind: "terminal",
         viewer: "presentation",
         preparePayload: () =>
           Promise.resolve({

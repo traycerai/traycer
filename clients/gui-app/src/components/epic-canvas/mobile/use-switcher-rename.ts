@@ -1,7 +1,6 @@
 import { useCallback } from "react";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicRenameChat } from "@/hooks/epic/use-epic-chat-mutations";
-import { useEpicRenameTuiAgent } from "@/hooks/epic/use-epic-tui-agent-mutations";
 import { useEpicRenameArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import { useTerminalRenameFor } from "@/hooks/terminal/use-terminal-rename-for-mutation";
 import { useEpicRecordMutationClient } from "@/hooks/epic/use-epic-record-mutation-client";
@@ -11,11 +10,7 @@ import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutati
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
 /** The renameable kinds a mobile surface can address, and how they rename. */
-export type SwitcherRowKind =
-  | "chat"
-  | "terminal-agent"
-  | "artifact"
-  | "terminal";
+export type SwitcherRowKind = "chat" | "artifact" | "terminal";
 
 /**
  * The renameable kind behind a canvas tile, or null for a tile that carries no
@@ -26,8 +21,6 @@ export function tileRenameKind(ref: EpicCanvasTileRef): SwitcherRowKind | null {
   switch (ref.type) {
     case "chat":
       return "chat";
-    case "terminal-agent":
-      return "terminal-agent";
     case "spec":
     case "ticket":
     case "story":
@@ -48,7 +41,7 @@ export function tileRenameKind(ref: EpicCanvasTileRef): SwitcherRowKind | null {
  * sidebar. Current-tile titles use `useRenameCanvasTab`, which also maintains
  * the tile's saved name.
  *
- * `nodeId` is the content id for agents and artifacts, the session id for a raw
+ * `nodeId` is the content id for chats and artifacts, the session id for a raw
  * terminal.
  *
  * The overlay keeps the list's title current until the host's record arrives.
@@ -63,7 +56,6 @@ export function useSwitcherRename(
 ): (kind: SwitcherRowKind, nodeId: string, title: string) => void {
   const epicHandle = useOpenEpicHandle();
   const renameChat = useEpicRenameChat();
-  const renameTuiAgent = useEpicRenameTuiAgent();
   // `null`: the node being renamed arrives as an argument to the returned
   // callback, not at hook-call time, and no caller of this hook reads
   // `isPending`.
@@ -90,45 +82,14 @@ export function useSwitcherRename(
         renameTerminal.mutate({ sessionId: nodeId, title: trimmed });
         return;
       }
-      // A same-id clone on another host must not receive this rename overlay.
-      const state = epicHandle.store.getState();
-      const projectedHostId =
-        (kind === "chat"
-          ? state.chats.byId[nodeId]?.hostId
-          : state.tuiAgents.byId[nodeId]?.hostId) ?? hostId;
-      const matchesProjection = projectedHostId === hostId;
-      // DOC-RESIDENT terminal agents keep the direct doc write - see the
-      // same branch in `use-rename-canvas-tab.ts`: `epic.renameTuiAgent`
-      // refuses a row the serving host has no registry entry for
-      // (`E_AGENT_NOT_LOCAL`), so the overlay path would only ever roll
-      // back. No snapshot on this surface; the doc write is its own
-      // synchronous feedback.
-      if (kind === "terminal-agent" && matchesProjection) {
-        const agents = epicHandle.store.getState().tuiAgents.byId;
-        if (!Object.hasOwn(agents, nodeId) || agents[nodeId].docResident) {
-          // `void`: the doc write is a round trip now, and this arm's whole
-          // point is that it needs no stamp to retire and nothing to await.
-          //
-          // Detached is not the same as unhandled, though. The write crosses
-          // the worker bridge, and `mutation/apply` rejects for faults that
-          // are not disposal - a handler throw, a malformed bridge response -
-          // so without a terminal rejection arm this surface is an unhandled
-          // rejection rather than a rename that quietly did not happen. There
-          // is nothing to roll back (no optimistic stamp was taken) and
-          // nothing to tell the user that the doc itself will not tell them:
-          // the title simply stays as it was. So this records and stops.
-          settleDetachedEpicMutation(
-            epicHandle.store.getState().renameArtifact(nodeId, trimmed),
-            "mobile switcher",
-            "doc-resident rename",
-          );
-          return;
-        }
-      }
       if (kind === "artifact") {
         renameArtifact.mutate({ epicId, artifactId: nodeId, title: trimmed });
         return;
       }
+      // A same-id clone on another host must not receive this rename overlay.
+      const projectedHostId =
+        epicHandle.store.getState().chats.byId[nodeId]?.hostId ?? hostId;
+      const matchesProjection = projectedHostId === hostId;
       // Last line for a chat the host's chat store cannot address. The menu
       // entry that reaches this is already disabled (`switcher-row-actions`),
       // so this catches the surfaces that rename without one - the current-tile
@@ -142,7 +103,7 @@ export function useSwitcherRename(
         matchesProjection &&
         resolveChatWriteRoute({
           chatsById: epicHandle.store.getState().chats.byId,
-          isChatRow: kind === "chat",
+          isChatRow: true,
           nodeId,
           sessionHostId: getEpicSessionHandleHostId(epicHandle),
         }) === "unavailable"
@@ -167,41 +128,23 @@ export function useSwitcherRename(
       const failed = async (): Promise<void> => {
         await retire("failed");
       };
-      if (kind === "chat") {
-        settleDetachedEpicMutation(
-          renameChat
-            .mutateAsync({ epicId, chatId: nodeId, title: trimmed, hostId })
-            .then(landed, failed),
-          "mobile switcher",
-          "chat rename settlement",
-        );
-      } else {
-        settleDetachedEpicMutation(
-          renameTuiAgent
-            .mutateAsync({ epicId, tuiAgentId: nodeId, title: trimmed, hostId })
-            .then(landed, failed),
-          "mobile switcher",
-          "terminal-agent rename settlement",
-        );
-      }
+      settleDetachedEpicMutation(
+        renameChat
+          .mutateAsync({ epicId, chatId: nodeId, title: trimmed, hostId })
+          .then(landed, failed),
+        "mobile switcher",
+        "chat rename settlement",
+      );
     },
-    [
-      epicHandle,
-      epicId,
-      hostId,
-      renameArtifact,
-      renameChat,
-      renameTerminal,
-      renameTuiAgent,
-    ],
+    [epicHandle, epicId, hostId, renameArtifact, renameChat, renameTerminal],
   );
 
   // The returned callback stays VOID-returning, which is what the declared
   // type says and what a DOM handler needs - so the fire-and-forget is made
   // explicit here rather than left as a promise assignable-to-void by
   // accident, and terminated rather than merely discarded: `commit` awaits the
-  // write-route resolution and the doc-resident arm, either of which can
-  // reject after the row has already been handed back to the switcher.
+  // overlay stamp, which can reject after the row has already been handed
+  // back to the switcher.
   return useCallback(
     (kind: SwitcherRowKind, nodeId: string, title: string): void => {
       settleDetachedEpicMutation(

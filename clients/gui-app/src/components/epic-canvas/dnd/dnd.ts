@@ -16,8 +16,6 @@ import {
   isWorkspaceFileRef,
 } from "@/stores/epics/canvas/types";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
-import { tuiHarnessIdSchema } from "@traycer/protocol/host/index";
-import type { TuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import { parseTileRef } from "@/stores/epics/canvas/tile-schema";
 import { resolveSplitDropPosition } from "@/components/epic-canvas/dnd/pane-drop-geometry";
@@ -223,10 +221,9 @@ export interface EpicCanvasActiveAgentDragData {
   readonly viewTabId: string;
   readonly agent: {
     readonly id: string;
-    readonly type: "chat" | "terminal-agent";
+    readonly type: "chat";
     readonly name: string;
     readonly hostId: string;
-    readonly harnessId: TuiHarnessId | null;
   };
 }
 
@@ -753,26 +750,10 @@ function readActiveAgentSource(
     !isNonEmptyString(agent.id) ||
     !isNonEmptyString(agent.name) ||
     !isNonEmptyString(agent.hostId) ||
-    (agent.type !== "chat" && agent.type !== "terminal-agent")
+    agent.type !== "chat"
   ) {
     return null;
   }
-  if (agent.type === "terminal-agent") {
-    const harnessId = tuiHarnessIdSchema.safeParse(agent.harnessId);
-    if (!harnessId.success) return null;
-    return {
-      kind: ACTIVE_AGENT_DND_TYPE,
-      ...scope,
-      agent: {
-        id: agent.id,
-        type: agent.type,
-        name: agent.name,
-        hostId: agent.hostId,
-        harnessId: harnessId.data,
-      },
-    };
-  }
-  if (agent.harnessId !== null) return null;
   return {
     kind: ACTIVE_AGENT_DND_TYPE,
     ...scope,
@@ -781,7 +762,6 @@ function readActiveAgentSource(
       type: agent.type,
       name: agent.name,
       hostId: agent.hostId,
-      harnessId: null,
     },
   };
 }

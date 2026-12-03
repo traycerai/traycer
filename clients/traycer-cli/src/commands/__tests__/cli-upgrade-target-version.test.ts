@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -234,6 +235,74 @@ describe("buildCliUpgradeCommand target-version contract (CLI-013)", () => {
     expect(manifest.version).toBe("1.5.0");
     expect(manifest.version).not.toBe("9.9.9");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "upgrades the installed CLI when the manifest already records the feed version",
+    async () => {
+      const platformKey = await currentPlatformKey();
+      mocks.versionsManifest = await makeVersionsManifest({
+        latest: "2.0.0",
+        version: "2.0.0",
+        platformKey,
+      });
+      writeManifest({ ...readManifest(), version: "2.0.0" });
+      writeFileSync(
+        liveBinaryPath,
+        '#!/bin/sh\n[ "$1" = "--version" ] || exit 1\necho 1.5.4\n',
+      );
+      chmodSync(liveBinaryPath, 0o755);
+
+      const { buildCliUpgradeCommand } = await import("../cli-upgrade");
+      const result = await buildCliUpgradeCommand({
+        dryRun: false,
+        targetVersion: null,
+        allowDowngrade: false,
+      })(fakeCtx());
+
+      expect(result.data).toMatchObject({
+        status: "replaced",
+        previousVersion: "1.5.4",
+        currentVersion: "2.0.0",
+      });
+      expect(readFileSync(liveBinaryPath, "utf8")).toBe(mocks.downloadContent);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "finalizes a staged executable that can only report its version as traycer",
+    async () => {
+      const stagedBinaryPath = join(
+        workHome,
+        "bin",
+        ".traycer-upgrade-1.5.0.download",
+      );
+      const stagedCli =
+        '#!/bin/sh\n[ "${0##*/}" = "traycer" ] && [ "$1" = "--version" ] || exit 1\necho 1.5.0\n';
+      writeFileSync(stagedBinaryPath, stagedCli, { mode: 0o755 });
+      writeManifest({
+        ...readManifest(),
+        pendingUpgrade: {
+          version: "1.5.0",
+          stagedBinaryPath,
+          stagedAt: "2026-05-01T00:00:00Z",
+          reason: "binary-locked",
+        },
+      });
+
+      const { finalizePendingCliUpgrade } = await import("../cli-upgrade");
+      await expect(
+        finalizePendingCliUpgrade({ environment: "production" }),
+      ).resolves.toMatchObject({
+        status: "finalised",
+        version: "1.5.0",
+      });
+      expect(readFileSync(liveBinaryPath, "utf8")).toBe(stagedCli);
+      expect(readManifest()).toMatchObject({
+        version: "1.5.0",
+        pendingUpgrade: null,
+      });
+    },
+  );
 
   it("--target <not-the-feed-version> throws E_CLI_UPGRADE_TARGET_UNAVAILABLE before any download/stage/manifest write happens", async () => {
     const platformKey = await currentPlatformKey();

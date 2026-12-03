@@ -39,7 +39,6 @@ describe("sidebarBulkDeleteIds", () => {
     node("chat-root", null, "chat"),
     node("chat-child", "chat-root", "chat"),
     node("chat-grandchild", "chat-child", "chat"),
-    node("agent-root", null, "terminal-agent"),
     node("spec-root", null, "spec"),
     node("ticket-child", "spec-root", "ticket"),
     node("ticket-orphan-sibling", null, "ticket"),
@@ -47,17 +46,16 @@ describe("sidebarBulkDeleteIds", () => {
   const types = new Map(
     Object.values(tree.nodeById).map((n) => [n.id, n.type]),
   );
-  const isAgentId = (id: string): boolean =>
-    types.get(id) === "chat" || types.get(id) === "terminal-agent";
+  const isAgentId = (id: string): boolean => types.get(id) === "chat";
 
   it("keeps every selected agent, deepest first, since an agent delete removes only itself", () => {
     expect(
       sidebarBulkDeleteIds({
-        ids: ["chat-root", "agent-root", "chat-grandchild", "chat-child"],
+        ids: ["chat-root", "chat-grandchild", "chat-child"],
         tree,
         isAgentId,
       }),
-    ).toEqual(["chat-grandchild", "chat-child", "chat-root", "agent-root"]);
+    ).toEqual(["chat-grandchild", "chat-child", "chat-root"]);
   });
 
   it("drops a selected descendant of a selected artifact, which the parent's delete cascades to", () => {
@@ -93,8 +91,7 @@ describe("sidebarBulkDeleteSelectedRows", () => {
   const types = new Map(
     Object.values(tree.nodeById).map((n) => [n.id, n.type]),
   );
-  const isAgentId = (id: string): boolean =>
-    types.get(id) === "chat" || types.get(id) === "terminal-agent";
+  const isAgentId = (id: string): boolean => types.get(id) === "chat";
 
   // The notice counts what the user selected, so an artifact whose delete
   // cascades to selected descendants stands for every one of those rows
@@ -144,8 +141,7 @@ describe("sidebarBulkDeleteSelectionOrder", () => {
   const types = new Map(
     Object.values(tree.nodeById).map((n) => [n.id, n.type]),
   );
-  const isAgentId = (id: string): boolean =>
-    types.get(id) === "chat" || types.get(id) === "terminal-agent";
+  const isAgentId = (id: string): boolean => types.get(id) === "chat";
 
   function bySelection(ids: readonly string[]): string[] {
     const order = sidebarBulkDeleteSelectionOrder({ ids, tree, isAgentId });

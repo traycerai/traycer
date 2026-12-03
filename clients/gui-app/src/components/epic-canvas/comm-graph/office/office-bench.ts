@@ -328,7 +328,7 @@ function benchSteps(
 
 /**
  * The bench a URL asks for, built or remembered. Its agents are in the SAME
- * node shape the epic's own chats and terminal agents become, so everything
+ * node shape the epic's own chats become, so everything
  * downstream is on its ordinary path.
  */
 export function officeBench(request: OfficeBenchRequest): BuiltBench {

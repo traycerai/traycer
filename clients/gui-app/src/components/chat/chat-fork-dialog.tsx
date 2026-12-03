@@ -163,8 +163,8 @@ export interface ChatForkDialogTarget {
   readonly parentId: string | null;
   readonly settingsSeed: ChatRunSettings;
   // The full seed (intent + folder snapshot) projected from the source chat's
-  // visible workspace. The dialog applies it through the same seedIntent ->
-  // seedEntryForFolder path the terminal-agent launcher uses.
+  // visible workspace. The dialog applies it through the shared seedIntent ->
+  // seedEntryForFolder path.
   readonly workspaceSeed: ForkWorkspaceSeed;
   /**
    * Pre-selection applied on top of the seed's folders: `"worktree-carry"`
@@ -262,8 +262,6 @@ function ChatForkModelPicker(props: {
       maxModeContext={maxModeContext}
       withServiceTier
       withReasoning
-      tuiOnly={false}
-      lockedHarnessId={null}
       disabled={props.disabled}
       registerActivation={false}
       createProfileHostId={props.selectedHostId}
@@ -279,8 +277,7 @@ function ChatForkModelPicker(props: {
 
 // Coordinates dialog lifecycle, the dialog-local target host, toolbar state,
 // staged worktree state, seeded-profile validation, and the fork mutation in
-// one fixed hook order (mirrors terminal-agent-fork-dialog.tsx's identical
-// structure). Splitting this body risks hiding the cross-field submit
+// one fixed hook order. Splitting this body risks hiding the cross-field submit
 // invariants without reducing user-facing behavior.
 // eslint-disable-next-line complexity
 function ChatForkDialogBody(props: ChatForkDialogProps) {
@@ -587,7 +584,6 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     {
       hostClient: selectedHostClient,
       hostId: selectedHostId,
-      tuiOnly: false,
       // A fork CREATES a chat; nothing has negotiated a `chat.subscribe` line
       // for it yet, so the harness-catalog line decides `auto` alone.
       chatLineCarriesAutoMode: null,
@@ -615,8 +611,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
   // and `chatRunSettingsSchema` refuses an empty model. Hence the slug check
   // on both arms.
   //
-  // Same-host keeps the length check every sibling surface uses (the composer's
-  // own Send, `terminal-agent-fork-dialog`), because there the slug came from
+  // Same-host keeps the length check the composer's own Send uses, because there the slug came from
   // THIS host's memory and the memory write gate is itself
   // `selectionCatalogConfirmed` - a persisted slug was catalog-confirmed when it
   // was recorded. Requiring a loaded catalog here too would buy nothing and

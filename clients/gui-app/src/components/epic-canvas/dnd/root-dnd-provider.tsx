@@ -1886,7 +1886,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
         // `endGesture()` used to sit plainly after this call, so a throw out
         // of the commit skipped it and left the store mid-drag with stale
         // refs: a dead sidebar until the tree remounted. One ordinary drop
-        // did it (a doc-only terminal agent onto a record-backed chat, where
+        // did it (a doc-only chat onto a record-backed one, where
         // the doc evaluator rejects what the projected gate allowed).
         //
         // Extracting `endGesture` widened this rather than closing it. The

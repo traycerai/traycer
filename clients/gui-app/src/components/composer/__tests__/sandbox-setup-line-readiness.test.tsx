@@ -102,7 +102,6 @@ const STAGED_NEW: StagedSandbox = {
   step: "creating",
   stepAt: 1,
   failure: null,
-  terminalLaunch: null,
   openTerminal: false,
   sendTaken: false,
   handedOffSandboxId: null,
