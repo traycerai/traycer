@@ -13,6 +13,7 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostStreamClientBindingFor } from "@/hooks/host/use-host-stream-client-for";
+import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import {
   imageBlobCache,
@@ -737,6 +738,11 @@ export function useHostFileAsset(args: {
     });
   }, [resolved, renderKind]);
 
+  const hostUpdateRetries = useRetryOnHostUpdate(
+    hostId,
+    () => resolved?.key === requestKey && resolved.state.status === "fallback",
+  );
+
   useEffect(() => {
     const normalizedRequest = latestRequestRef.current;
     if (normalizedRequest === null || streamBinding === null) {
@@ -982,6 +988,7 @@ export function useHostFileAsset(args: {
     streamBinding,
     assetHostScope,
     focusRefreshGeneration,
+    hostUpdateRetries,
     refreshKey,
   ]);
 

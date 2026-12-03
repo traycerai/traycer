@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useEffect } from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 vi.mock(
   "@traycer-clients/shared/host-client/minimum-host-version",
@@ -16,6 +17,7 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
+import { FakeStreamSession } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
 import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
@@ -25,7 +27,10 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { remoteEntry as routingRemoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import {
+  remoteEntry as routingRemoteEntry,
+  sandboxFacts,
+} from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import {
   RemoteStreamClient,
   type CreateRemoteTransportOptions,
@@ -108,7 +113,10 @@ vi.mock("@/providers/use-runner-host", () => ({
   },
 }));
 
-import { useHostStreamClientFor } from "@/hooks/host/use-host-stream-client-for";
+import {
+  useHostStreamClientBindingFor,
+  useHostStreamClientFor,
+} from "@/hooks/host/use-host-stream-client-for";
 import { resetHostStreamClientCacheForTest } from "@/lib/host/host-stream-client-cache";
 import { retryHostDoor } from "@/lib/host/host-door-retry";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -695,8 +703,7 @@ describe("useHostStreamClientFor", () => {
 
   it("keeps a healthy LOCAL client across a cloud-capability restoration", async () => {
     // The restoration rebuild exists for remote bindings, whose attach grant
-    // consults the verdict. A local binding never asked; bumping it too
-    // released the sole holder's lease and closed the working local socket.
+    // consults the verdict. A local binding never asked.
     globalClientRef.value = buildGlobalClient(true);
     const profile = { userId: "u1", userName: "U", email: "u@example.com" };
     useAuthStore
@@ -822,5 +829,275 @@ describe("useHostStreamClientFor", () => {
     expect(result.current).not.toBe(first);
     expect(closeSpy).toHaveBeenCalledTimes(1);
     expect(closeSpy.mock.contexts[0]).toBe(first);
+  });
+});
+
+describe("a live stream on a transient host client", () => {
+  const teamOwner = {
+    kind: "team",
+    id: "team-a",
+    name: "Alpha",
+  } as const satisfies HostOwnerPrincipal;
+  const base = routingRemoteEntry("live-stream-host", null);
+  /** The registry's row, whose version is the status's `appVersion`. */
+  function teamHostAt(appVersion: string): RemoteHostDirectoryEntry {
+    return {
+      ...base,
+      version: appVersion,
+      remoteStatus: { ...base.remoteStatus, appVersion },
+      owner: teamOwner,
+    };
+  }
+  const TEAM_HOST = teamHostAt("2.0.0");
+
+  /** One remote transport per build, with every stream opened on it. */
+  let transports: Array<{
+    readonly session: ControllableSession;
+    readonly streams: FakeStreamSession[];
+  }> = [];
+
+  beforeEach(() => {
+    transports = [];
+    globalClientRef.value = buildGlobalClient(true);
+    mocks.createRemoteHostTransport.mockImplementation(() => {
+      const streams: FakeStreamSession[] = [];
+      const session = Object.assign(controllableSession(), {
+        subscribeWithParamsProvider: () => {
+          const stream = new FakeStreamSession();
+          streams.push(stream);
+          stream.emitStatus("open");
+          return stream;
+        },
+      });
+      transports.push({ session, streams });
+      return { session, streamClient: new RemoteStreamClient(session) };
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    globalClientRef.value = null;
+    resetHostStreamClientCacheForTest();
+    mocks.createRemoteHostTransport.mockReset();
+    useAuthStore.getState().setSignedOut();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * The only surface on its host, subscribed for as long as it holds the
+   * binding. Keyed on the binding, as the draft mirror and the file assets
+   * are, so a new binding object for the same client resubscribes too.
+   */
+  function renderSubscriber(
+    target: HostDirectoryEntry,
+    reactStrictMode: boolean,
+  ) {
+    return renderHook(
+      (props: { readonly target: HostDirectoryEntry | null }) => {
+        const binding = useHostStreamClientBindingFor(props.target, null);
+        useEffect(() => {
+          if (binding === null) return;
+          const stream = binding.client.subscribe("bot.memory.subscribe", {
+            botId: "bot-1",
+            environmentId: "env-1",
+          });
+          return () => stream.close();
+        }, [binding]);
+        return binding;
+      },
+      { initialProps: { target }, reactStrictMode },
+    );
+  }
+
+  /** Each transport's releases, then the streams opened on it that are closed. */
+  function ledger(): Array<{
+    readonly releases: number;
+    readonly streamsClosed: readonly boolean[];
+  }> {
+    return transports.map(({ session, streams }) => ({
+      releases: session.closeCalls,
+      streamsClosed: streams.map((stream) => stream.closed),
+    }));
+  }
+
+  const LIVE = { releases: 0, streamsClosed: [false] };
+  const RELEASED = { releases: 1, streamsClosed: [true] };
+
+  it.each<{ readonly field: string; readonly next: RemoteHostDirectoryEntry }>([
+    { field: "appVersion", next: teamHostAt("2.1.0") },
+    {
+      field: "owner's name",
+      next: { ...TEAM_HOST, owner: { ...teamOwner, name: "Renamed" } },
+    },
+    {
+      field: "sandbox presence",
+      next: { ...TEAM_HOST, sandbox: sandboxFacts(null) },
+    },
+  ])("stays open when only the host's $field changes", ({ next }) => {
+    const surface = renderSubscriber(TEAM_HOST, false);
+    const binding = surface.result.current;
+    expect(ledger()).toEqual([LIVE]);
+
+    surface.rerender({ target: next });
+
+    expect(surface.result.current).toBe(binding);
+    expect(ledger()).toEqual([LIVE]);
+
+    surface.unmount();
+    expect(ledger()).toEqual([RELEASED]);
+  });
+
+  it("stays open on a local host whose version changes at the same address", () => {
+    const streams: FakeStreamSession[] = [];
+    vi.spyOn(WsStreamClient.prototype, "subscribe").mockImplementation(() => {
+      const stream = new FakeStreamSession();
+      streams.push(stream);
+      return stream;
+    });
+    const surface = renderSubscriber(TARGET_B, false);
+    const client = surface.result.current?.client;
+
+    surface.rerender({ target: { ...TARGET_B, version: "2.1.0" } });
+
+    expect(surface.result.current?.client).toBe(client);
+    expect(client?.isClosed()).toBe(false);
+    expect(streams.map((stream) => stream.closed)).toEqual([false]);
+  });
+
+  it("stays open on a remote host when the cloud capability comes back", () => {
+    const profile = { userId: "u1", userName: "U", email: "u@example.com" };
+    const context = { userId: "u1", username: "U" };
+    useAuthStore.getState().setUnverifiedSession(profile, context);
+    renderSubscriber(TEAM_HOST, false);
+
+    act(() => {
+      useAuthStore.getState().setSignedIn(profile, context, []);
+    });
+
+    expect(ledger()).toEqual([LIVE]);
+  });
+
+  it.each<{ readonly field: string; readonly next: RemoteHostDirectoryEntry }>([
+    {
+      field: "owner's id",
+      next: { ...TEAM_HOST, owner: { ...teamOwner, id: "team-b" } },
+    },
+    {
+      field: "owner's kind",
+      next: { ...TEAM_HOST, owner: { kind: "user", id: teamOwner.id } },
+    },
+    { field: "public key", next: { ...TEAM_HOST, publicKey: "rotated-key" } },
+    {
+      field: "relay address",
+      next: { ...TEAM_HOST, websocketUrl: "wss://relay.invalid/moved" },
+    },
+    { field: "id", next: { ...TEAM_HOST, hostId: "another-host" } },
+  ])("reopens on a new client when the host's $field changes", ({ next }) => {
+    const surface = renderSubscriber(TEAM_HOST, false);
+
+    surface.rerender({ target: next });
+    expect(ledger()).toEqual([RELEASED, LIVE]);
+
+    surface.unmount();
+    expect(ledger()).toEqual([RELEASED, RELEASED]);
+  });
+
+  it("closes at sign-out, and reopens for the next person to sign in", () => {
+    const surface = renderSubscriber(TEAM_HOST, false);
+
+    act(() => {
+      globalClientRef.value?.setRequestContext(null);
+    });
+    expect(surface.result.current).toBeNull();
+    expect(ledger()).toEqual([RELEASED]);
+
+    act(() => {
+      globalClientRef.value?.setRequestContext(
+        createRequestContextFixture({ origin: "renderer" }),
+      );
+    });
+    expect(ledger()).toEqual([RELEASED, LIVE]);
+
+    surface.unmount();
+    expect(ledger()).toEqual([RELEASED, RELEASED]);
+  });
+
+  it("reopens as the other person when the signed-in user changes", () => {
+    renderSubscriber(TEAM_HOST, false);
+
+    act(() => {
+      globalClientRef.value?.setRequestContext(
+        createRequestContextFixture({
+          origin: "renderer",
+          identity: {
+            userId: "another-user",
+            username: "another",
+            providerHandle: null,
+          },
+        }),
+      );
+    });
+
+    expect(ledger()).toEqual([RELEASED, LIVE]);
+  });
+
+  it("closes when the host has no address, and reopens when it has one again", () => {
+    const surface = renderSubscriber(TEAM_HOST, false);
+
+    surface.rerender({ target: { ...TEAM_HOST, websocketUrl: null } });
+    expect(surface.result.current).toBeNull();
+    expect(ledger()).toEqual([RELEASED]);
+
+    surface.rerender({ target: TEAM_HOST });
+    expect(ledger()).toEqual([RELEASED, LIVE]);
+  });
+
+  it("retries a closed client at once when the host's version changes, without waiting out the backoff", () => {
+    vi.useFakeTimers();
+    const surface = renderSubscriber(TEAM_HOST, false);
+    act(() => transports[0].session.emitClosed());
+    expect(transports).toHaveLength(2);
+    act(() => transports[1].session.emitClosed());
+    expect(transports).toHaveLength(2);
+
+    surface.rerender({ target: teamHostAt("2.1.0") });
+    expect(ledger()).toEqual([RELEASED, RELEASED, LIVE]);
+
+    // The paced rebuild it overtook finds a live client and leaves it.
+    void act(() => vi.advanceTimersByTime(60_000));
+    expect(ledger()).toEqual([RELEASED, RELEASED, LIVE]);
+  });
+
+  it("holds one reference under StrictMode, kept across a metadata change and returned at unmount", () => {
+    const surface = renderSubscriber(TEAM_HOST, true);
+    const live = ledger().filter((transport) => transport.releases === 0);
+    expect(live).toHaveLength(1);
+    const built = transports.length;
+
+    surface.rerender({ target: teamHostAt("2.1.0") });
+    expect(transports).toHaveLength(built);
+    expect(
+      ledger().filter((transport) => transport.releases === 0),
+    ).toHaveLength(1);
+
+    surface.unmount();
+    expect(ledger().map((transport) => transport.releases)).toEqual(
+      transports.map(() => 1),
+    );
+  });
+
+  it("keeps a pinned client open past an unmount that follows a metadata change", () => {
+    const surface = renderSubscriber(TEAM_HOST, false);
+    const binding = surface.result.current;
+    if (binding === null) throw new Error("the surface has no binding");
+    binding.pin();
+    surface.rerender({ target: teamHostAt("2.1.0") });
+
+    surface.unmount();
+    expect(transports[0].session.closeCalls).toBe(0);
+
+    binding.unpin();
+    expect(transports[0].session.closeCalls).toBe(1);
   });
 });

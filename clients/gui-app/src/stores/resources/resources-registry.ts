@@ -315,6 +315,13 @@ class ResourcesRegistry {
     return entry.handle.store.getState().scopeSupport;
   }
 
+  // An epic-only host can leave the global probe open after negotiation.
+  hasGlobalStopped(): boolean {
+    return (
+      this.globalEntry?.handle.store.getState().connectionStatus === "closed"
+    );
+  }
+
   acquire(
     epicId: string,
     clientToken: unknown,

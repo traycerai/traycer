@@ -208,6 +208,7 @@ export function usePrDetailSubscription(args: {
   const { lastEvent, sendRefresh } = useSharedStreamSubscription({
     registry: subscriptions,
     sessionKey,
+    hostId,
     enabled: stableArgs.enabled && stableArgs.methodSupported,
     consumerLabel: "pr-detail-consumer",
     createSession,

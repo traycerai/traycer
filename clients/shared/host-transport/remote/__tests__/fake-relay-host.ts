@@ -96,7 +96,8 @@ interface FakeConnection {
   closed: boolean;
 }
 
-function presentedGrant(authz: unknown): string {
+/** The host-only token an open's `authz` presents, or `""`. */
+export function presentedGrant(authz: unknown): string {
   if (authz === null || typeof authz !== "object") return "";
   const grant: unknown = Reflect.get(authz, "grant");
   return typeof grant === "string" ? grant : "";

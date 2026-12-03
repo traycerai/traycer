@@ -77,6 +77,8 @@ export function openDurableStreamTransport(params: {
   /** The signed-in user this transport is built for (S1 cache key). */
   readonly userId: string;
   readonly endpoint: HostEndpointProvider;
+  /** The version the bound host's row reports now; null with no row. */
+  readonly hostVersion: () => string | null;
   readonly bearer: BearerSourceProvider;
   readonly auth: StreamAuthRevalidator;
   readonly runnerHost: IRunnerHost;
@@ -98,7 +100,8 @@ export function openDurableStreamTransport(params: {
   /**
    * Subscribes to host-directory changes for the bound host, returning a
    * disposer. The callback fires on ANY directory change; this module filters it
-   * down to a genuine dialable-endpoint move before re-dialing.
+   * down to a genuine dialable-endpoint move, or another host version, before
+   * re-dialing.
    */
   readonly subscribeEndpointChange: (onChange: () => void) => () => void;
   /**
@@ -165,6 +168,7 @@ export function openDurableStreamTransport(params: {
       subscribeEndpointRedial(
         wsStreamClient,
         params.endpoint,
+        params.hostVersion,
         params.subscribeEndpointChange,
       ),
     );
@@ -214,16 +218,27 @@ export function openDurableStreamTransport(params: {
  * `onLocalHostChange` rebuilds the entry, and on desktop it crosses the IPC
  * bridge as a fresh object) do NOT churn the socket. A move to `null` (host went
  * away) is recorded but not nudged - the next non-null move fires it.
+ *
+ * Another version at the same address means the host was probably just
+ * restarted there, which hurries a socket waiting out a backoff and leaves an
+ * open one alone.
  */
 function subscribeEndpointRedial(
   client: IHostStreamClient<HostStreamRpcRegistry>,
   endpoint: HostEndpointProvider,
+  hostVersion: () => string | null,
   subscribeEndpointChange: (onChange: () => void) => () => void,
 ): () => void {
   let lastWebsocketUrl = endpoint()?.websocketUrl ?? null;
+  let lastVersion = hostVersion();
   return subscribeEndpointChange(() => {
     const nextWebsocketUrl = endpoint()?.websocketUrl ?? null;
+    const nextVersion = hostVersion();
+    const versionChanged = nextVersion !== lastVersion;
+    lastVersion = nextVersion;
     if (nextWebsocketUrl === lastWebsocketUrl) {
+      if (versionChanged)
+        client.noteHostMayHaveRestarted?.("host-version-change");
       return;
     }
     lastWebsocketUrl = nextWebsocketUrl;

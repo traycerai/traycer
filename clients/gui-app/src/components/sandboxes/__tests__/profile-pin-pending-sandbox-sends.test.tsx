@@ -101,7 +101,7 @@ describe("pending sandbox create and a removed account", () => {
     expect(settings.profileId).toBe("gone-row");
   });
 
-  it("clears an unknown profile id when the sandbox lists no row", async () => {
+  it("carries an unknown new-chat profile id for host routing", async () => {
     seed({
       ...SEEDED,
       send: { settings: { ...PICKED_SETTINGS, profileId: "gone-row" } },
@@ -114,6 +114,9 @@ describe("pending sandbox create and a removed account", () => {
     if (settings === undefined || settings === null) {
       throw new Error("create chat had no settings");
     }
-    expect(settings.profileId).toBeNull();
+    expect(settings.profileId).toBe("gone-row");
+    expect(createChatCalls()[0]?.input.initialMessage?.settings.profileId).toBe(
+      "gone-row",
+    );
   });
 });
