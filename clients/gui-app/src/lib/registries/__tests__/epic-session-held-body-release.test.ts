@@ -580,7 +580,10 @@ describe("a paragraph sent to a computer that never answered is not placed twice
   const NEW = "a new paragraph";
   const WITH_NEW = [`${BASE} ${B}`, NEW];
 
-  async function movedToAPoolAgain(tile: "closed" | "open") {
+  async function movedToAPoolAgain(
+    tile: "closed" | "open",
+    poolCopy: readonly string[],
+  ) {
     const rig = await openReleaseRig({
       name: nextName(),
       paragraphs: line(),
@@ -601,18 +604,28 @@ describe("a paragraph sent to a computer that never answered is not placed twice
 
     rig.computerAway();
     if (tile === "closed") rig.closeTile();
-    await rig.secondPoolSeeds(WITH_NEW, 73);
+    await rig.secondPoolSeeds(poolCopy, 73);
     if (tile === "closed") await rig.openTile();
     return rig;
   }
 
   it("positions: with the tile closed, the paragraph is in the document once and on the window once", async () => {
-    const rig = await movedToAPoolAgain("closed");
+    const rig = await movedToAPoolAgain("closed", WITH_NEW);
     await rig.reaches({ text: WITH_NEW, order: "exact" });
     const end = rig.snapshot();
     expect(occurrences(end.computer, NEW)).toBe(1);
     expect(occurrences(end.shown ?? [], NEW)).toBe(1);
   }, 20_000);
+
+  it.each(["closed", "open"] as const)(
+    "positions: the paragraph is kept once beside another person's word, tile %s",
+    async (tile) => {
+      const copy = [`${BASE} ${B} other`, NEW];
+      const rig = await movedToAPoolAgain(tile, copy);
+      await rig.reaches({ text: copy, order: "exact" });
+    },
+    20_000,
+  );
 
   // What the base does with the tile open, recorded and not wished for: the
   // window takes the second pool's copy at once, reads synced, sends the pool
@@ -620,7 +633,7 @@ describe("a paragraph sent to a computer that never answered is not placed twice
   // because something was sent and not answered, this test is the one that
   // changes.
   it("positions: with the tile open, the base shows the paragraph once and reads synced", async () => {
-    const rig = await movedToAPoolAgain("open");
+    const rig = await movedToAPoolAgain("open", WITH_NEW);
     await rig.drive();
     expect(rig.snapshot()).toMatchObject({
       shown: WITH_NEW,
