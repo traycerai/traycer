@@ -1,6 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
+import {
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
@@ -1299,6 +1307,120 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
     expect(rotation.epoch).toBeGreaterThan(committed.epoch);
     expect(await filePersistence(environment, true).load()).toEqual(new Map());
   });
+
+  it.each(["directory", "malformed"])(
+    "keeps a live mint with a %s credentials path, then prunes deferred rows on a proven write",
+    async (fault) => {
+      const environment = `host-token-file-unreadable-capture-${randomUUID()}`;
+      const credentialsPath = cliCredentialsPath(environment);
+      const backup = `${credentialsPath}.fixture`;
+      const initialCredentials: StoredCredentials = {
+        token: "sign-in-a",
+        refreshToken: "refresh-a",
+        savedAt: "2026-01-01T00:00:00.000Z",
+        user: { id: USER_A, email: "a@example.test", name: "A" },
+      };
+      const initial = await commitFixtureCredentials(environment, "signIn", {
+        kind: "write",
+        credentials: initialCredentials,
+      });
+      const rawFile = filePersistence(environment, false);
+      const oldGrant = {
+        token: "old-row",
+        expiresAtMs: 30_000,
+        credentialEpoch: initial.epoch,
+      };
+      await rawFile.update(
+        () => new Map([[USER_A, new Map([["computer-a", oldGrant]])]]),
+      );
+
+      const freshGrant = { token: "fresh-a", expiresAtMs: 30_000 };
+      const mints: string[] = [];
+      const tokens = createHostTokenSource({
+        persistence: filePersistence(environment, true),
+        mint: async (_hostId, signIn) => {
+          mints.push(signIn);
+          return { kind: "ok", token: freshGrant };
+        },
+        signIn: (userId) =>
+          userId === USER_A ? initialCredentials.token : null,
+        now: () => 0,
+      });
+      await tokens.whenLoaded();
+      expect(tokens.current(USER_A, "computer-a")).toEqual({
+        token: oldGrant.token,
+        expiresAtMs: oldGrant.expiresAtMs,
+      });
+      let credentialsMoved = false;
+
+      try {
+        await rename(credentialsPath, backup);
+        credentialsMoved = true;
+        if (fault === "directory") await mkdir(credentialsPath);
+        else await writeFile(credentialsPath, "{");
+
+        await expect(
+          tokens.obtain(USER_A, "computer-a", false, {
+            signal: null,
+            owner: null,
+          }),
+        ).resolves.toEqual({ kind: "ok", token: freshGrant });
+        expect(mints).toEqual([initialCredentials.token]);
+        expect(tokens.current(USER_A, "computer-a")).toEqual(freshGrant);
+        expect(await rawFile.load()).toEqual(
+          new Map([[USER_A, new Map([["computer-a", oldGrant]])]]),
+        );
+
+        await rm(credentialsPath, { recursive: true, force: true });
+        await rename(backup, credentialsPath);
+        credentialsMoved = false;
+
+        const returnedCredentials: StoredCredentials = {
+          token: "sign-in-b",
+          refreshToken: "refresh-b",
+          savedAt: "2026-01-02T00:00:00.000Z",
+          user: { id: "user-b", email: "b@example.test", name: "B" },
+        };
+        const returned = await commitFixtureCredentials(environment, "signIn", {
+          kind: "write",
+          credentials: returnedCredentials,
+        });
+        expect(returned.epoch).toBeGreaterThan(initial.epoch);
+        const bGrant = { token: "fresh-b", expiresAtMs: 30_000 };
+        const bTokens = createHostTokenSource({
+          persistence: filePersistence(environment, true),
+          mint: async () => ({ kind: "ok", token: bGrant }),
+          signIn: (userId) =>
+            userId === returnedCredentials.user.id
+              ? returnedCredentials.token
+              : null,
+          now: () => 0,
+        });
+        await bTokens.whenLoaded();
+        await expect(
+          bTokens.obtain("user-b", "computer-b", false, {
+            signal: null,
+            owner: null,
+          }),
+        ).resolves.toEqual({ kind: "ok", token: bGrant });
+        expect(await rawFile.load()).toEqual(
+          new Map([
+            [
+              "user-b",
+              new Map([
+                ["computer-b", { ...bGrant, credentialEpoch: returned.epoch }],
+              ]),
+            ],
+          ]),
+        );
+      } finally {
+        if (credentialsMoved) {
+          await rm(credentialsPath, { recursive: true, force: true });
+          await rename(backup, credentialsPath);
+        }
+      }
+    },
+  );
 
   it("does not make an old grant current when a managed rotation follows an unobserved credential replacement", async () => {
     const environment = `host-token-file-unobserved-rotate-${randomUUID()}`;

@@ -192,7 +192,7 @@ export function createHostTokenFilePersistence(options: {
       table: HostTokenTable,
       session: HostTokenCredentialSession | null,
     ) => HostTokenTable,
-    permitUncommitted: boolean,
+    writesGrant: boolean,
     onUnreadable: (cause: unknown) => T,
   ): Promise<HostTokenTable | T> =>
     withLock(async () => {
@@ -200,7 +200,7 @@ export function createHostTokenFilePersistence(options: {
       let session: HostTokenCredentialSession | null = null;
       if (scoped) {
         try {
-          session = await readLockedSession(permitUncommitted);
+          session = await readLockedSession(writesGrant);
         } catch (cause) {
           return onUnreadable(cause);
         }
@@ -210,7 +210,7 @@ export function createHostTokenFilePersistence(options: {
       const next =
         updated === previous
           ? previous
-          : permitUncommitted && session !== null && session.epoch !== null
+          : writesGrant && session !== null && session.epoch !== null
             ? currentGrants(updated, session)
             : removeUnprovedGrants(updated, session);
       if (next !== previous) await writeTable(next);

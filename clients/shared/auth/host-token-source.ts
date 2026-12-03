@@ -736,9 +736,7 @@ export function createHostTokenSource(deps: {
       const captured = write.credentialSession;
       const localSignIn =
         sessionAuthority !== undefined &&
-        (captured?.epoch == null ||
-          (write.mintedSignIn !== null &&
-            captured.signIn !== write.mintedSignIn))
+        (captured?.epoch == null || captured.signIn !== write.mintedSignIn)
           ? write.mintedSignIn
           : null;
       if (sessionAuthority !== undefined) {
@@ -791,11 +789,7 @@ export function createHostTokenSource(deps: {
     if (persisted === null) {
       if (eraOf(userId) !== write.era) return { kind: "era-moved" };
       if (!write.mayWrite()) decided.result = { kind: "not-wanted" };
-      else if (
-        write.mintedSignIn !== null &&
-        signInKeyOf(userId) === write.mintedSignIn
-      )
-        decideLocal(write.mintedSignIn);
+      else if (write.mintedSignIn !== null) decideLocal(write.mintedSignIn);
     }
     const { result, inMemory } = decided;
     const before = table.get(userId);
