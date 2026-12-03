@@ -3,9 +3,9 @@ import { create } from "zustand";
 /**
  * A give whose computer's card unmounted before its ending was known: the
  * computer left this person's list at its change of hands, or the person went
- * elsewhere. The app-wide watcher (`EnvironmentSheetsHost`) says its ending
- * once; a card for the same computer and sign-in that mounts again takes it
- * back and shows it as before.
+ * elsewhere. The app-wide watcher (`EnvironmentSheetsHost`) says once that it
+ * did not finish, and nothing when it did. A card for the same computer and
+ * sign-in that mounts again takes it back and shows it as before.
  */
 export interface HandedGive {
   /** The card's own key: the computer and the sign-in it was given under. */

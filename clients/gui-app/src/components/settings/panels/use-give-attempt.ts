@@ -28,7 +28,8 @@ export interface GiveTeam {
  * A give being followed: its attempt, the status answers taken before its
  * start's own re-read, and the sign-in it began under, which an owner read is
  * asked on. `attemptId` is null when the start's answer was lost: the attempt
- * the status names as a give to `team` is then this one.
+ * the status names as a give to `team` is then this one, and until it names
+ * one the give may never have begun.
  */
 export interface FollowedGive {
   readonly attemptId: string | null;
@@ -39,7 +40,7 @@ export interface FollowedGive {
   readonly hostId: string | null;
 }
 
-/** Who owns the computer, as one owner read answered; `unread` decides nothing. */
+/** What one owner read says of the give; `unread` decides nothing. */
 type GiveOwnerVerdict = "team" | "other" | "unread";
 
 type StatusMove = EnvironmentStatusResponseV13["move"];
@@ -66,10 +67,13 @@ async function readGiveOwner(
     if (era.identity !== userId) return "unread";
     const result = await auth.readHostOwnership(hostId, era);
     if (result.kind !== "ok") return "unread";
-    return result.host.owner.kind === "team" &&
+    if (
+      result.host.owner.kind === "team" &&
       result.host.owner.id === team.teamId
-      ? "team"
-      : "other";
+    )
+      return "team";
+    // A give that may never have begun, or not yet, has not ended.
+    return give.attemptId === null ? "unread" : "other";
   } catch {
     return "unread";
   }
@@ -90,6 +94,36 @@ function ownAttempt(
       ? answeredSince && givesToTeam(move.target, give.team)
       : move.attemptId === give.attemptId;
   return own ? move : null;
+}
+
+/**
+ * `give` with the attempt it is followed by, and the status's own record of
+ * it. Once a status has shown a lost start's attempt, the give did begin, and
+ * it is followed by that attempt from then on.
+ */
+function useFollowedAttempt(
+  give: FollowedGive | null,
+  move: StatusMove,
+  answeredSince: boolean,
+): { readonly followed: FollowedGive | null; readonly own: StatusMove } {
+  const [shown, setShown] = useState<{
+    readonly start: string;
+    readonly attemptId: string;
+  } | null>(null);
+  const start = startKey(give);
+  const followed =
+    give !== null && give.attemptId === null && shown?.start === start
+      ? { ...give, attemptId: shown.attemptId }
+      : give;
+  const own = ownAttempt(followed, move, answeredSince);
+  if (followed !== null && followed.attemptId === null && own !== null)
+    setShown({ start, attemptId: own.attemptId });
+  return { followed, own };
+}
+
+/** One start: a give pressed again after it is another. */
+function startKey(give: FollowedGive | null): string {
+  return JSON.stringify([give?.attemptId ?? null, give?.answersBefore ?? null]);
 }
 
 function statusEntry(client: HostClient<HostRpcRegistry> | null) {
@@ -130,10 +164,7 @@ function useOwnerAfterAttempt(
   give: FollowedGive | null,
   overAt: number | null,
 ): "team" | "other" | null {
-  const attemptKey = JSON.stringify([
-    give?.attemptId ?? null,
-    give?.answersBefore ?? null,
-  ]);
+  const attemptKey = startKey(give);
   const [decided, setDecided] = useState<{
     readonly attemptKey: string;
     readonly owner: "team" | "other";
@@ -172,7 +203,9 @@ function useOwnerAfterAttempt(
  * - a status answered since the start that shows no attempt of this give (the
  *   computer cleared it at its change of hands, or another one replaced it)
  *   says the attempt is over, not how: an owner read begun after that answer
- *   decides. It names the team: given; anyone else: not finished.
+ *   decides. It names the team: given; anyone else: not finished, unless the
+ *   start's answer was lost and no status has shown its attempt, when the
+ *   give may never have begun and only "given" can be concluded.
  *
  * An unreadable status, a computer no longer listed, and an owner read that
  * does not answer conclude nothing; the next status answer asks again.
@@ -189,7 +222,9 @@ export function useGiveAttempt(
   /** An owner read begun after the attempt's record was gone named the team. */
   readonly confirmed: boolean;
   readonly ended: boolean;
-  /** The status's own attempt of this give, once it names one. */
+  /** The start's answer was lost, and a status asked since shows no attempt of it. */
+  readonly unseen: boolean;
+  /** The give's attempt: the start's answer, or the one a status has shown. */
   readonly attemptId: string | null;
   /** Reads the status again, dropping a read sent before; returns the answers it had taken before. */
   reread: () => number;
@@ -205,17 +240,22 @@ export function useGiveAttempt(
   );
   const answers = useAnswerCount(queryClient, hash);
   const answeredSince = give !== null && answers > give.answersBefore;
-  const own = ownAttempt(give, status.data?.move ?? null, answeredSince);
+  const { followed, own } = useFollowedAttempt(
+    give,
+    status.data?.move ?? null,
+    answeredSince,
+  );
   const overAt =
     answeredSince && own === null && status.data !== undefined
       ? status.dataUpdatedAt
       : null;
-  const named = useOwnerAfterAttempt(give, overAt);
+  const named = useOwnerAfterAttempt(followed, overAt);
   return {
     given: own?.state === "done" || named === "team",
     confirmed: named === "team",
     ended: own?.state === "needs_person" || named === "other",
-    attemptId: own?.attemptId ?? give?.attemptId ?? null,
+    unseen: followed?.attemptId === null && overAt !== null,
+    attemptId: followed?.attemptId ?? null,
     reread: () => {
       const before = answerCount(queryClient, hash);
       void status.refetch().catch(ignoreError);

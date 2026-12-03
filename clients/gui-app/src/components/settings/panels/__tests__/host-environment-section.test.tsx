@@ -9,7 +9,11 @@ import {
   within,
   waitFor,
 } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  hashKey,
+} from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -31,7 +35,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
 import type { AuthService } from "@/lib/auth/auth-service";
-import { authQueryKeys } from "@/lib/query-keys";
+import { authQueryKeys, hostQueryKeys } from "@/lib/query-keys";
 import { TEAM_TRANSFER_DISCLOSURE } from "@traycer/protocol/host/environment/team-transfer-disclosure";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { TeamComputerReleaseResult } from "@traycer-clients/shared/host-client/team-computer-release";
@@ -110,16 +114,22 @@ const mocks = vi.hoisted(() => ({
 const noteHostMembershipChanged = vi.hoisted(() =>
   vi.fn<(hostId: string) => void>(),
 );
-const toasts = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }));
+const toasts = vi.hoisted(() => ({
+  error: vi.fn(),
+  success: vi.fn(),
+  info: vi.fn(),
+  warning: vi.fn(),
+  message: vi.fn(),
+}));
 
 vi.mock("sonner", async (importOriginal) => ({
   ...(await importOriginal<typeof import("sonner")>()),
   toast: {
     error: toasts.error,
     success: toasts.success,
-    info: vi.fn(),
-    warning: vi.fn(),
-    message: vi.fn(),
+    info: toasts.info,
+    warning: toasts.warning,
+    message: toasts.message,
     dismiss: vi.fn(),
   },
 }));
@@ -389,6 +399,9 @@ beforeEach(() => {
   useHandedGivesStore.setState({ gives: [] });
   toasts.error.mockReset();
   toasts.success.mockReset();
+  toasts.info.mockReset();
+  toasts.warning.mockReset();
+  toasts.message.mockReset();
   mocks.state.teamRole = "editor";
   mocks.state.environmentListFails = false;
   mocks.state.client = null;
@@ -1358,7 +1371,7 @@ describe("HostEnvironmentSection's give and claim receipt across the computer's 
 
 describe("TeamGiveDialog while its give is running", () => {
   it.each(["given", "ended"] as const)(
-    "hands an open give to the watcher and says %s once",
+    "hands an open give to the watcher for %s",
     async (ending) => {
       const calls = giveCalls();
       const events: string[] = [];
@@ -1376,10 +1389,10 @@ describe("TeamGiveDialog while its give is running", () => {
       ).toBeTruthy();
       section.unmount();
       expect(useHandedGivesStore.getState().gives).toHaveLength(1);
+      const teamRead = Promise.withResolvers<HostOwnershipResult>();
+      const previousReads = mocks.auth.readHostOwnership.mock.calls.length;
       if (ending === "given") {
-        mocks.auth.readHostOwnership.mockResolvedValue(
-          ownershipResult(TEAM_OWNER),
-        );
+        mocks.auth.readHostOwnership.mockReturnValue(teamRead.promise);
         status = environmentStatusFixture({ move: null });
       } else {
         status = giveMoveStatus("needs_person", GIVE_ATTEMPT_ID, GIVE_TARGET);
@@ -1389,12 +1402,27 @@ describe("TeamGiveDialog while its give is running", () => {
           <HandedGiveEndings />
         </QueryClientProvider>,
       );
+      if (ending === "given") {
+        await waitFor(() =>
+          expect(
+            mocks.auth.readHostOwnership.mock.calls.length,
+          ).toBeGreaterThan(previousReads),
+        );
+        await act(async () => {
+          teamRead.resolve(ownershipResult(TEAM_OWNER));
+          await teamRead.promise;
+        });
+      }
       await waitFor(() =>
         expect(useHandedGivesStore.getState().gives).toHaveLength(0),
       );
-      if (ending === "given")
-        expect(toasts.success).toHaveBeenCalledExactlyOnceWith(GIVE_LINE);
-      else
+      if (ending === "given") {
+        expect(toasts.success).not.toHaveBeenCalled();
+        expect(toasts.error).not.toHaveBeenCalled();
+        expect(toasts.info).not.toHaveBeenCalled();
+        expect(toasts.warning).not.toHaveBeenCalled();
+        expect(toasts.message).not.toHaveBeenCalled();
+      } else
         expect(toasts.error).toHaveBeenCalledExactlyOnceWith(
           "Giving this computer to Acme was not finished.",
         );
@@ -1589,6 +1617,191 @@ describe("TeamGiveDialog while its give is running", () => {
     });
     expect(await screen.findByText(GIVE_LINE)).toBeTruthy();
     expect(toasts.error).not.toHaveBeenCalled();
+  });
+
+  it("keeps an unseen lost start open for the person and replans after Cancel", async () => {
+    const calls = giveCalls();
+    const events: string[] = [];
+    const ownerRead = Promise.withResolvers<HostOwnershipResult>();
+    mocks.auth.readHostOwnership
+      .mockResolvedValueOnce(ownershipResult(PERSON_OWNER))
+      .mockReturnValue(ownerRead.promise);
+    await openGive({
+      ...giveHostHandlers(calls, events),
+      "environment.move.start": (request) => {
+        calls.starts.push(request);
+        throw new HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: "answer lost",
+          requestId: "give",
+          method: "environment.move.start",
+          fatalDetails: null,
+        });
+      },
+      "environment.status": () => environmentStatusFixture({ move: null }),
+    });
+    installGiveAcceptanceTransport(() => true, events);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm at this computer" }),
+    );
+    await waitFor(() =>
+      expect(mocks.auth.readHostOwnership.mock.calls.length).toBeGreaterThan(1),
+    );
+    await act(async () => {
+      ownerRead.resolve(ownershipResult(PERSON_OWNER));
+      await ownerRead.promise;
+    });
+    const notice =
+      "No reply came back from the Traycer host, so this may or may not have gone through.";
+    expect(await screen.findByText(notice)).toBeTruthy();
+    expect(screen.queryByTestId("team-give-not-finished")).toBeNull();
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(cancel.hasAttribute("disabled")).toBe(false);
+    const plansBefore = calls.plans.length;
+    fireEvent.click(cancel);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(toasts.error).not.toHaveBeenCalled();
+    expect(toasts.success).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Environment" }), {
+      key: "ArrowDown",
+    });
+    fireEvent.click(await screen.findByRole("option", { name: /Acme/ }));
+    await waitFor(() =>
+      expect(calls.plans.length).toBeGreaterThan(plansBefore),
+    );
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: "Confirm at this computer" })
+          .hasAttribute("disabled"),
+      ).toBe(false),
+    );
+  });
+
+  it.each(["no attempt", "matching attempt"] as const)(
+    "hands an unseen lost start to the watcher, then reads %s",
+    async (firstStatus) => {
+      const calls = giveCalls();
+      const events: string[] = [];
+      let status: EnvironmentStatusResponseV13 | null = null;
+      const section = await openGive({
+        ...giveHostHandlers(calls, events),
+        "environment.move.start": (request) => {
+          calls.starts.push(request);
+          throw new HostTransportFailureError({
+            code: "RPC_ERROR",
+            message: "answer lost",
+            requestId: "give",
+            method: "environment.move.start",
+            fatalDetails: null,
+          });
+        },
+        "environment.status": () => {
+          if (status === null) throw new Error("unreadable status");
+          return status;
+        },
+      });
+      installGiveAcceptanceTransport(() => true, events);
+      fireEvent.click(
+        screen.getByRole("button", { name: "Confirm at this computer" }),
+      );
+      expect(
+        await screen.findByText(
+          "No reply came back from the Traycer host, so this may or may not have gone through.",
+        ),
+      ).toBeTruthy();
+      section.unmount();
+      expect(useHandedGivesStore.getState().gives).toHaveLength(1);
+      status =
+        firstStatus === "no attempt"
+          ? environmentStatusFixture({ move: null })
+          : giveMoveStatus("running", GIVE_ATTEMPT_ID, GIVE_TARGET);
+      const statusRead = Promise.withResolvers<void>();
+      const unsubscribe = section.queryClient
+        .getQueryCache()
+        .subscribe((event) => {
+          if (
+            event.type === "updated" &&
+            event.action.type === "success" &&
+            event.query.queryHash ===
+              hashKey(hostQueryKeys.method("host-a", "environment.status", {}))
+          )
+            statusRead.resolve();
+        });
+      render(
+        <QueryClientProvider client={section.queryClient}>
+          <HandedGiveEndings />
+        </QueryClientProvider>,
+      );
+      await act(async () => {
+        await statusRead.promise;
+      });
+      unsubscribe();
+      if (firstStatus === "matching attempt") {
+        expect(useHandedGivesStore.getState().gives).toHaveLength(1);
+        status = environmentStatusFixture({ move: null });
+        await act(async () => {
+          await section.queryClient.invalidateQueries({
+            predicate: (query) => query.queryKey.includes("environment.status"),
+          });
+        });
+        await waitFor(() =>
+          expect(toasts.error).toHaveBeenCalledExactlyOnceWith(
+            "Giving this computer to Acme was not finished.",
+          ),
+        );
+      }
+      await waitFor(() =>
+        expect(useHandedGivesStore.getState().gives).toHaveLength(0),
+      );
+      if (firstStatus === "no attempt")
+        expect(toasts.error).not.toHaveBeenCalled();
+      expect(toasts.success).not.toHaveBeenCalled();
+      expect(toasts.info).not.toHaveBeenCalled();
+      expect(toasts.warning).not.toHaveBeenCalled();
+      expect(toasts.message).not.toHaveBeenCalled();
+    },
+  );
+
+  it("hands a seen lost-start attempt to the watcher, which reports an unfinished give", async () => {
+    const calls = giveCalls();
+    const events: string[] = [];
+    let status = giveMoveStatus("running", GIVE_ATTEMPT_ID, GIVE_TARGET);
+    const section = await openGive({
+      ...giveHostHandlers(calls, events),
+      "environment.move.start": (request) => {
+        calls.starts.push(request);
+        throw new HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: "answer lost",
+          requestId: "give",
+          method: "environment.move.start",
+          fatalDetails: null,
+        });
+      },
+      "environment.status": () => status,
+    });
+    installGiveAcceptanceTransport(() => true, events);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm at this computer" }),
+    );
+    expect(
+      await screen.findByTestId("team-computer-transfer-progress"),
+    ).toBeTruthy();
+    section.unmount();
+    status = environmentStatusFixture({ move: null });
+    render(
+      <QueryClientProvider client={section.queryClient}>
+        <HandedGiveEndings />
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(toasts.error).toHaveBeenCalledExactlyOnceWith(
+        "Giving this computer to Acme was not finished.",
+      ),
+    );
+    expect(useHandedGivesStore.getState().gives).toHaveLength(0);
+    expect(toasts.success).not.toHaveBeenCalled();
   });
 
   it("uses ownership when a lost start has no matching attempt", async () => {

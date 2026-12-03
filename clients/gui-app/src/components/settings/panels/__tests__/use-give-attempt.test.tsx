@@ -16,6 +16,10 @@ import { AuthService } from "@/lib/auth/auth-service";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { authQueryKeys, hostQueryKeys } from "@/lib/query-keys";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
+import {
+  GIVE_ATTEMPT_ID,
+  giveMoveStatus,
+} from "@/components/settings/panels/__tests__/team-give-test-support";
 import { useGiveAttempt } from "@/components/settings/panels/use-give-attempt";
 import { useHandedGivesStore } from "@/stores/settings/handed-gives-store";
 
@@ -200,6 +204,115 @@ describe("useGiveAttempt", () => {
     });
     await waitFor(() => expect(hook.result.current.confirmed).toBe(true));
   });
+
+  it("keeps a lost start undecided while the person owns it, then accepts the team", async () => {
+    const status = Promise.withResolvers<typeof emptyStatus>();
+    const rig = setup(0, status.promise);
+    const reads = [
+      Promise.withResolvers<HostOwnershipResult>(),
+      Promise.withResolvers<HostOwnershipResult>(),
+      Promise.withResolvers<HostOwnershipResult>(),
+    ] as const;
+    rig.read
+      .mockReturnValueOnce(reads[0].promise)
+      .mockReturnValueOnce(reads[1].promise)
+      .mockReturnValueOnce(reads[2].promise);
+    const give = { ...rig.give, attemptId: null };
+    const hook = renderHook(() => useGiveAttempt(rig.client, give), {
+      wrapper: rig.wrapper,
+    });
+    await act(async () => {
+      status.resolve(emptyStatus);
+      await status.promise;
+    });
+    await waitFor(() => expect(rig.read).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      reads[0].resolve(owner("user", USER));
+      await reads[0].promise;
+    });
+    expect(hook.result.current.given).toBe(false);
+    expect(hook.result.current.ended).toBe(false);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now");
+    for (const index of [1, 2] as const) {
+      const later = Promise.withResolvers<typeof emptyStatus>();
+      rig.setStatus(later.promise);
+      clock.mockReturnValue(now + index * 1000);
+      const refetch = rig.queryClient.invalidateQueries({
+        queryKey: statusKey,
+      });
+      await act(async () => {
+        later.resolve(emptyStatus);
+        await refetch;
+      });
+      await waitFor(() => expect(rig.read).toHaveBeenCalledTimes(index + 1));
+      await act(async () => {
+        reads[index].resolve(
+          index === 1 ? owner("user", USER) : owner("team", TEAM),
+        );
+        await reads[index].promise;
+      });
+      if (index === 1) {
+        expect(hook.result.current.ended).toBe(false);
+        expect(hook.result.current.given).toBe(false);
+      }
+    }
+    await waitFor(() => expect(hook.result.current.confirmed).toBe(true));
+  });
+
+  it.each(["this team", "another team"] as const)(
+    "follows a lost start only after a status names %s",
+    async (target) => {
+      const status = Promise.withResolvers<typeof emptyStatus>();
+      const rig = setup(0, status.promise);
+      const read = Promise.withResolvers<HostOwnershipResult>();
+      rig.read.mockReturnValue(read.promise);
+      const give = { ...rig.give, attemptId: null };
+      const hook = renderHook(() => useGiveAttempt(rig.client, give), {
+        wrapper: rig.wrapper,
+      });
+      expect(hook.result.current.attemptId).toBeNull();
+      await act(async () => {
+        status.resolve(
+          giveMoveStatus("running", GIVE_ATTEMPT_ID, {
+            kind: "team",
+            environmentId: "env-a",
+            teamId: target === "this team" ? TEAM : "other",
+          }),
+        );
+        await status.promise;
+      });
+      if (target === "another team") {
+        await waitFor(() => expect(rig.read).toHaveBeenCalledOnce());
+        await act(async () => {
+          read.resolve(owner("user", USER));
+          await read.promise;
+        });
+        expect(hook.result.current.attemptId).toBeNull();
+        expect(hook.result.current.ended).toBe(false);
+        return;
+      }
+      await waitFor(() =>
+        expect(hook.result.current.attemptId).toBe(GIVE_ATTEMPT_ID),
+      );
+      const later = Promise.withResolvers<typeof emptyStatus>();
+      rig.setStatus(later.promise);
+      const refetch = rig.queryClient.invalidateQueries({
+        queryKey: statusKey,
+      });
+      await act(async () => {
+        later.resolve(emptyStatus);
+        await refetch;
+      });
+      await waitFor(() => expect(rig.read).toHaveBeenCalledOnce());
+      await act(async () => {
+        read.resolve(owner("user", USER));
+        await read.promise;
+      });
+      await waitFor(() => expect(hook.result.current.ended).toBe(true));
+      expect(hook.result.current.attemptId).toBe(GIVE_ATTEMPT_ID);
+    },
+  );
 
   it("ignores a cached null answer from before the start", () => {
     const pending = Promise.withResolvers<typeof emptyStatus>();

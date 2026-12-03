@@ -14,17 +14,10 @@ import {
 } from "@/stores/settings/handed-gives-store";
 
 /**
- * How a give whose card is not showing says its ending: the receipt's own
- * line when given, the dialog's not-finished line otherwise.
- */
-function sayHandedGiveEnding(give: HandedGive, given: boolean): void {
-  if (given) toast.success(give.line);
-  else toast.error(giveNotFinishedLine(give.teamLabel));
-}
-
-/**
  * The gives handed over by a card that unmounted before their ending was
- * known. Each is followed by the same rule the card follows and said once.
+ * known. Each is followed by the same rule the card follows. One that did not
+ * finish is said once, in the dialog's words; one that did says nothing, since
+ * its receipt belongs to the card.
  */
 export function HandedGiveEndings(): ReactNode {
   const gives = useHandedGivesStore((state) => state.gives);
@@ -40,7 +33,7 @@ function HandedGiveEnding(props: { readonly give: HandedGive }): ReactNode {
   const client = useHostClientForHostId(give.hostId);
   const auth = useHostBinding()?.auth ?? null;
   const answersBefore = useStatusAnswersAtMount(client);
-  const { confirmed, ended } = useGiveAttempt(
+  const { confirmed, ended, unseen } = useGiveAttempt(
     client,
     signedIn
       ? {
@@ -59,9 +52,10 @@ function HandedGiveEnding(props: { readonly give: HandedGive }): ReactNode {
       useHandedGivesStore.getState().settle(give);
       return;
     }
-    if (!confirmed && !ended) return;
-    sayHandedGiveEnding(give, confirmed);
+    // A lost start that never began has no ending to wait for.
+    if (!confirmed && !ended && !unseen) return;
+    if (ended) toast.error(giveNotFinishedLine(give.teamLabel));
     useHandedGivesStore.getState().settle(give);
-  }, [give, signedIn, confirmed, ended]);
+  }, [give, signedIn, confirmed, ended, unseen]);
   return null;
 }

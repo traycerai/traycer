@@ -97,7 +97,7 @@ function useOwnershipReceipt(
   // A give whose dialog went with the card ends here: once an owner read
   // answered after its start names its team, or its own record ends it.
   // The status's `done` alone is not the receipt: an owner read confirms it.
-  const { confirmed, ended, reread } = useGiveAttempt(
+  const { confirmed, ended, attemptId, reread } = useGiveAttempt(
     client,
     followedHeldGive(startedGive, { auth, userId, hostId }),
   );
@@ -117,7 +117,7 @@ function useOwnershipReceipt(
   }
   useHandOverOnUnmount(
     { holder, hostId, userId, takesBack: readsOwner },
-    startedGive,
+    withSeenAttempt(startedGive, attemptId),
     (handed) =>
       setStarted({
         ...handed,
@@ -190,6 +190,14 @@ function followSentGive(
   return () => {
     sent.watched = false;
   };
+}
+
+/** A lost start's give carries the attempt a status has shown since. */
+function withSeenAttempt(
+  give: HeldGive | null,
+  attemptId: string | null,
+): HeldGive | null {
+  return give === null ? null : { ...give, attemptId };
 }
 
 function followedHeldGive(
