@@ -1,4 +1,3 @@
-import { signOutSessionViaHttp } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
 import type {
   SandboxSetupApproval,
   SandboxSetupServerResult,
@@ -2491,26 +2490,15 @@ export class AuthService
     // Tear down any in-flight attempt: abort it and cancel its main-process
     // device poll so no ~10-minute poll leaks.
     this.discardActiveAttempt();
-    if (endServerSession) {
-      try {
-        const stored = await this.tokenStore.get();
-        if (stored !== null) {
-          await signOutSessionViaHttp(
-            this.runnerHost.authnBaseUrl,
-            stored.refreshToken,
-          );
-        }
-      } catch {
-        // A failed credential read must not prevent the local delete attempt.
-      }
-    }
     // The single file-destroying path in the app (the other is `traycer logout`).
     // A failed delete must surface: server revocation may have succeeded,
     // but the credentials are still on disk and local cleanup is unfinished.
-    const deleteError = await this.tokenStore.delete().then(
-      () => null,
-      (error: unknown) => error ?? new Error("sign-out delete rejected"),
-    );
+    const deleteError = await this.tokenStore
+      .delete(endServerSession ? this.runnerHost.authnBaseUrl : null)
+      .then(
+        () => null,
+        (error: unknown) => error ?? new Error("sign-out delete rejected"),
+      );
     // dispose() may have landed during the delete await — re-read fresh.
     if (this.isDisposed()) {
       return false;

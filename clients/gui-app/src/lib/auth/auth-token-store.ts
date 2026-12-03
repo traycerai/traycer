@@ -1,3 +1,4 @@
+import { signOutSessionViaHttp } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
 import type {
   CredentialsMigrationOutcome,
   ITokenStore,
@@ -78,9 +79,21 @@ export class AuthTokenStore {
     return this.enqueue(() => this.tokenStore.rotate(expected));
   }
 
-  /** Sign-out delete — the only file-destroying path from the app. */
-  delete(): Promise<void> {
-    return this.enqueue(() => this.tokenStore.delete());
+  /** Sign-out reserves its place before any network wait, ahead of later sign-ins. */
+  delete(authnBaseUrl: string | null): Promise<void> {
+    return this.enqueue(async () => {
+      if (authnBaseUrl !== null) {
+        try {
+          const stored = await this.tokenStore.get();
+          if (stored !== null) {
+            await signOutSessionViaHttp(authnBaseUrl, stored.refreshToken);
+          }
+        } catch {
+          // A failed read must not prevent the local delete attempt.
+        }
+      }
+      await this.tokenStore.delete();
+    });
   }
 
   /**

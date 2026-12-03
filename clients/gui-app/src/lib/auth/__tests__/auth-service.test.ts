@@ -59,6 +59,7 @@ import {
   AUTH_ERROR_SIGN_IN_FAILED,
   AUTH_ERROR_STORE_UNAVAILABLE,
 } from "@/lib/auth/auth-service";
+import { AuthTokenStore } from "@/lib/auth/auth-token-store";
 import { createAuthServiceTestFixture } from "@/lib/auth/__tests__/auth-service-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { composerSurfaceKey } from "@/stores/host/surface-host-selection-store";
@@ -2530,6 +2531,44 @@ describe("AuthService", () => {
     expect(useAuthStore.getState().status).toBe("signed-out");
     expect(service.getCurrentSessionSnapshot().token).toBeNull();
     expect(await host.tokenStore.get()).toBeNull();
+  });
+
+  it("keeps a later sign-in when server sign-out is still pending", async () => {
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "old-token", refreshToken: "old-refresh" },
+      { ...DEFAULT_IDENTITY },
+    );
+    await service.start();
+    const requestStarted = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<Response>();
+    restoreFetch();
+    restoreFetch = installFetch((input) => {
+      if (String(input).endsWith("/auth/sign-out")) {
+        requestStarted.resolve();
+        return response.promise;
+      }
+      return okWithProfile();
+    });
+    const signOut = service.signOut();
+    await requestStarted.promise;
+    await service.signIn();
+    const saveSpy = vi.spyOn(AuthTokenStore.prototype, "signIn");
+    onTestFinished(() => saveSpy.mockRestore());
+    host.deviceFlow.emitResult({
+      kind: "authorized",
+      token: "new-token",
+      refreshToken: "new-refresh",
+    });
+    await vi.waitFor(() => expect(saveSpy).toHaveBeenCalled());
+    response.resolve(new Response(null, { status: 204 }));
+    await signOut;
+    await vi.waitFor(() => {
+      expect(service.getCurrentSessionSnapshot().token).toBe("new-token");
+    });
+    expect(await host.tokenStore.get()).toEqual(
+      expectedStored("new-token", "new-refresh"),
+    );
   });
 
   it.each(["network", "404", "429", "timeout", "revoked"])(
