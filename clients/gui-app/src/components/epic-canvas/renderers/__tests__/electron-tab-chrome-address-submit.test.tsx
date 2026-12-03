@@ -226,13 +226,13 @@ describe("address bar submit routes through the real chrome hook", () => {
 
     await held.acceptNavigate(0);
 
-    expect(focusPage).toHaveBeenCalledOnce();
+    expect(focusPage).toHaveBeenCalledExactlyOnceWith(addressField());
     expect(held.control.mock.invocationCallOrder[0]).toBeLessThan(
       focusPage.mock.invocationCallOrder[0],
     );
   });
 
-  it("does not focus the page when the person has left the address field before the tab accepts", async () => {
+  it("keeps the address focused when the person leaves and returns before the tab accepts", async () => {
     const held = holdNavigations();
     const focusPage = vi.fn();
     render(
@@ -260,11 +260,12 @@ describe("address bar submit routes through the real chrome hook", () => {
     }
     notes.focus();
     expect(document.activeElement).toBe(notes);
+    address.focus();
 
     await held.acceptNavigate(0);
 
     expect(focusPage).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(notes);
+    expect(document.activeElement).toBe(address);
   });
 });
 

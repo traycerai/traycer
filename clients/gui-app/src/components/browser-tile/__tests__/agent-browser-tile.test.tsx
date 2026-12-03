@@ -503,16 +503,22 @@ function waitForGuestState(expected: "presented"): Promise<string> {
   });
 }
 
-function isVoidFunction(value: unknown): value is () => void {
+function isHandOff(value: unknown): value is (from: Element) => void {
   return typeof value === "function";
 }
 
-function callCapturedFocusPage(): void {
+/** Enter in the address, as the chrome hands it to the tile. */
+function submitFromAddress(): HTMLInputElement {
   const focusPage = state.chromeInputs.at(-1)?.focusPage;
-  if (!isVoidFunction(focusPage)) {
+  if (!isHandOff(focusPage)) {
     throw new Error("expected the tile to pass focusPage");
   }
-  focusPage();
+  const address = document.createElement("input");
+  address.setAttribute("aria-label", "Browser address");
+  document.body.appendChild(address);
+  address.focus();
+  focusPage(address);
+  return address;
 }
 
 /**
@@ -1123,14 +1129,48 @@ describe("ElectronTabSurface", () => {
     },
   );
 
-  it("hands the keyboard to the mounted guest at once", () => {
+  it("hands the keyboard from the address to the page once its slow attach is ready, and not before", async () => {
     mountGuestForTile();
     const webview = mountedGuestWebview();
-    renderTile(createRecordingBinding());
+    let attach: (lease: ElectronTabSurfaceLease) => void = () => undefined;
+    renderTile(
+      createBinding(
+        () =>
+          new Promise<ElectronTabSurfaceLease>((resolve) => {
+            attach = resolve;
+          }),
+      ),
+    );
+    const address = submitFromAddress();
+    try {
+      expect(document.activeElement).toBe(address);
 
-    callCapturedFocusPage();
+      attach({ detach: () => Promise.resolve() });
 
-    expect(document.activeElement).toBe(webview);
+      expect(await waitForGuestState("presented")).toBe("presented");
+      expect(document.activeElement).toBe(webview);
+    } finally {
+      address.remove();
+    }
+  });
+
+  it("leaves the keyboard in the address when the page's attach fails", async () => {
+    mountGuestForTile();
+    mountedGuestWebview();
+    renderTile(
+      createBinding(() => Promise.reject(new Error("surface attach rejected"))),
+    );
+    const address = submitFromAddress();
+    try {
+      expect(await screen.findByText("surface attach rejected")).toBeTruthy();
+
+      expect(queryTileGuestWrapper().dataset.browserGuestState).toBe(
+        "retained",
+      );
+      expect(document.activeElement).toBe(address);
+    } finally {
+      address.remove();
+    }
   });
 });
 

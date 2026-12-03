@@ -46,8 +46,11 @@ interface UseElectronTabChromeArgs {
   readonly canGoForward: boolean;
   readonly zoomPercent: number;
   readonly onAttemptedUrl: (url: string) => void;
-  /** Hand the keyboard to the page, as a click into it does. */
-  readonly focusPage: () => void;
+  /**
+   * Hand the keyboard from `from`, the address, to the page once the page is
+   * on screen, if `from` keeps it until then.
+   */
+  readonly focusPage: (from: Element) => void;
 }
 
 interface ElectronTabChrome {
@@ -214,8 +217,21 @@ export function useElectronTabChrome(
     // address keeps the caret, and so does a person who has clicked
     // elsewhere since Enter.
     const handedFrom = document.activeElement;
+    let keptFocus = true;
+    const onBlur = (): void => {
+      if (document.activeElement !== handedFrom) keptFocus = false;
+    };
+    handedFrom?.addEventListener("blur", onBlur);
     void navigateToUrl(url).then((accepted) => {
-      if (accepted && document.activeElement === handedFrom) focusPage();
+      handedFrom?.removeEventListener("blur", onBlur);
+      if (
+        accepted &&
+        keptFocus &&
+        handedFrom !== null &&
+        document.activeElement === handedFrom
+      ) {
+        focusPage(handedFrom);
+      }
     });
   };
 

@@ -22,6 +22,7 @@ import {
   clearBrowserGuestTilePlacement,
   confirmBrowserGuestViewport,
   focusBrowserGuest,
+  focusBrowserGuestOnceShown,
   markBrowserGuestTile,
   readBrowserGuestViewport,
   setBrowserGuestTilePlacement,
@@ -308,11 +309,22 @@ function focusNotesField(): HTMLInputElement {
   return notes;
 }
 
+const PRESENTED_A: BrowserGuestTilePlacement = {
+  registrationId: REGISTRATION_A,
+  instanceId: INSTANCE_A,
+  viewTabId: "view-1",
+  viewTabKind: "epic",
+  paneId: "pane-1",
+  presented: true,
+  viewport: null,
+};
+
 describe("focusBrowserGuest", () => {
-  it("focuses the mounted guest webview", () => {
+  it("focuses the presented guest webview", () => {
     const bridge = new FakeBrowserViewBridge({});
     startHost(bridge, NOOP_ACTIVATE);
     bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+    setOwnedPlacement(Symbol("tile"), PRESENTED_A);
     const webview = focusableGuestWebview(REGISTRATION_A);
     const notes = focusNotesField();
     try {
@@ -321,6 +333,45 @@ describe("focusBrowserGuest", () => {
       focusBrowserGuest(REGISTRATION_A);
 
       expect(document.activeElement).toBe(webview);
+    } finally {
+      notes.remove();
+    }
+  });
+
+  it("takes no focus a menu that saved its page puts back once the page has left the screen", () => {
+    const bridge = new FakeBrowserViewBridge({});
+    startHost(bridge, NOOP_ACTIVATE);
+    bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+    setOwnedPlacement(Symbol("tile"), PRESENTED_A);
+    const webview = focusableGuestWebview(REGISTRATION_A);
+    webview.focus();
+    const saved = document.activeElement;
+    if (!(saved instanceof HTMLElement)) throw new Error("nothing focused");
+    const menu = focusNotesField();
+    try {
+      setOwnedPlacement(Symbol("tile"), { ...PRESENTED_A, presented: false });
+
+      saved.focus();
+
+      expect(document.activeElement).toBe(menu);
+    } finally {
+      menu.remove();
+    }
+  });
+
+  it("leaves the keyboard where it is while the guest is off screen", () => {
+    const bridge = new FakeBrowserViewBridge({});
+    startHost(bridge, NOOP_ACTIVATE);
+    bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+    focusableGuestWebview(REGISTRATION_A);
+    const notes = focusNotesField();
+    try {
+      focusBrowserGuest(REGISTRATION_A);
+      expect(document.activeElement).toBe(notes);
+
+      setOwnedPlacement(Symbol("tile"), { ...PRESENTED_A, presented: false });
+      focusBrowserGuest(REGISTRATION_A);
+      expect(document.activeElement).toBe(notes);
     } finally {
       notes.remove();
     }
@@ -342,6 +393,117 @@ describe("focusBrowserGuest", () => {
   });
 });
 
+describe("focusBrowserGuestOnceShown", () => {
+  /**
+   * An address submitted while its guest is parked, with an agent's input in
+   * flight there and the real guard running.
+   */
+  function parkedGuestUnderAgent(): {
+    readonly bridge: FakeBrowserViewBridge;
+    readonly webview: HTMLElement;
+    readonly address: HTMLInputElement;
+  } {
+    const bridge = new FakeBrowserViewBridge({});
+    hostDisposers.push(startAgentFocusGuard(bridge));
+    startHost(bridge, NOOP_ACTIVATE);
+    bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+    const webview = focusableGuestWebview(REGISTRATION_A);
+    const address = focusNotesField();
+    bridge.emitAgentFocusSignal({
+      kind: "begin",
+      bracketId: "b-agent",
+      registrationId: REGISTRATION_A,
+      agentRegistrationIds: [REGISTRATION_A],
+    });
+    return { bridge, webview, address };
+  }
+
+  function claimedByApp(bridge: FakeBrowserViewBridge): boolean {
+    return bridge.agentFocusReports.some(
+      (report) => report.kind === "appFocusesTile",
+    );
+  }
+
+  it("hands the keyboard to the page once it is on screen, and not before", () => {
+    const { bridge, webview, address } = parkedGuestUnderAgent();
+    try {
+      focusBrowserGuestOnceShown(REGISTRATION_A, address);
+      expect(document.activeElement).toBe(address);
+      expect(claimedByApp(bridge)).toBe(false);
+
+      setOwnedPlacement(Symbol("tile"), PRESENTED_A);
+
+      expect(document.activeElement).toBe(webview);
+      expect(claimedByApp(bridge)).toBe(true);
+    } finally {
+      address.remove();
+    }
+  });
+
+  it("drops the hand-off if the address blurs to the body and is then refocused", () => {
+    const { address } = parkedGuestUnderAgent();
+    try {
+      focusBrowserGuestOnceShown(REGISTRATION_A, address);
+      address.blur();
+      expect(document.activeElement).toBe(document.body);
+      address.focus();
+
+      setOwnedPlacement(Symbol("tile"), PRESENTED_A);
+
+      expect(document.activeElement).toBe(address);
+    } finally {
+      address.remove();
+    }
+  });
+
+  it("keeps the hand-off when the window deactivates and the address keeps its caret", () => {
+    const { webview, address } = parkedGuestUnderAgent();
+    try {
+      focusBrowserGuestOnceShown(REGISTRATION_A, address);
+      const windowFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      address.dispatchEvent(new FocusEvent("blur"));
+      window.dispatchEvent(new FocusEvent("blur"));
+      expect(document.activeElement).toBe(address);
+      windowFocus.mockReturnValue(true);
+      window.dispatchEvent(new FocusEvent("focus"));
+
+      setOwnedPlacement(Symbol("tile"), PRESENTED_A);
+
+      expect(document.activeElement).toBe(webview);
+    } finally {
+      address.remove();
+    }
+  });
+
+  it("hands nothing over once cancelled", () => {
+    const { address } = parkedGuestUnderAgent();
+    try {
+      const cancel = focusBrowserGuestOnceShown(REGISTRATION_A, address);
+      cancel();
+
+      setOwnedPlacement(Symbol("tile"), PRESENTED_A);
+
+      expect(document.activeElement).toBe(address);
+    } finally {
+      address.remove();
+    }
+  });
+
+  it("hands the keyboard over at once to a page already on screen", () => {
+    const { webview, address } = parkedGuestUnderAgent();
+    try {
+      setOwnedPlacement(Symbol("tile"), PRESENTED_A);
+      address.focus();
+
+      focusBrowserGuestOnceShown(REGISTRATION_A, address);
+
+      expect(document.activeElement).toBe(webview);
+    } finally {
+      address.remove();
+    }
+  });
+});
+
 describe("a guest whose input is held", () => {
   function mountedGuest(): {
     readonly bridge: FakeBrowserViewBridge;
@@ -354,15 +516,7 @@ describe("a guest whose input is held", () => {
     vi.spyOn(webview, "getBoundingClientRect").mockReturnValue(
       new DOMRect(10, 10, 100, 100),
     );
-    setOwnedPlacement(Symbol("tile"), {
-      registrationId: REGISTRATION_A,
-      instanceId: INSTANCE_A,
-      viewTabId: "view-1",
-      viewTabKind: "epic",
-      paneId: "pane-1",
-      presented: true,
-      viewport: null,
-    });
+    setOwnedPlacement(Symbol("tile"), PRESENTED_A);
     return { bridge, webview };
   }
 
@@ -416,6 +570,7 @@ describe("a guest whose input is held", () => {
     try {
       startHost(bridge, NOOP_ACTIVATE);
       bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+      setOwnedPlacement(Symbol("tile"), PRESENTED_A);
       const webview = focusableGuestWebview(REGISTRATION_A);
       Object.setPrototypeOf(webview, TestWebviewElement.prototype);
       webview.focus();
@@ -847,6 +1002,25 @@ describe("a guest whose input is held", () => {
       hold(bridge, false);
       saved.focus({ preventScroll: true });
       expect(document.activeElement).toBe(webview);
+    } finally {
+      menu.remove();
+    }
+  });
+
+  it("takes no focus a menu puts back once its page has left the screen", () => {
+    const { bridge, webview } = mountedGuest();
+    webview.focus();
+    hold(bridge, true);
+    const saved = document.activeElement;
+    if (!(saved instanceof HTMLElement)) throw new Error("nothing focused");
+    const menu = focusNotesField();
+    try {
+      hold(bridge, false);
+      setOwnedPlacement(Symbol("tile"), { ...PRESENTED_A, presented: false });
+
+      saved.focus({ preventScroll: true });
+
+      expect(document.activeElement).toBe(menu);
     } finally {
       menu.remove();
     }
@@ -2326,7 +2500,12 @@ describe("the press relay on a guest", () => {
    */
   function blurIntoGuest(webview: HTMLElement): void {
     webview.setAttribute("tabindex", "-1");
-    webview.focus();
+    // Chromium moves it for the press; no page script calls for it.
+    const moveFocus: typeof webview.focus = Reflect.get(
+      HTMLElement.prototype,
+      "focus",
+    );
+    Reflect.apply(moveFocus, webview, []);
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
     window.dispatchEvent(new Event("blur"));
   }

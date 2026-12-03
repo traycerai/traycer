@@ -153,6 +153,7 @@ describe("startAgentFocusGuard", () => {
     const input = document.createElement("input");
     const tile = document.createElement("div");
     tile.dataset.browserGuestRegistration = registrationId;
+    tile.dataset.browserGuestState = "presented";
     const webview = document.createElement("webview");
     webview.tabIndex = 0;
     tile.append(webview);
@@ -352,6 +353,30 @@ describe("startAgentFocusGuard", () => {
     ).toBe(false);
     bridge.emitAgentFocusSignal({ kind: "end", bracketId: "b-app-focus" });
     expect(document.activeElement).toBe(webview);
+  });
+
+  it("counts no focus moved into a page off screen as the person's, and takes it back for the agent's input", async () => {
+    const { input, tile, webview, bridge } = setupElectronWebview(true);
+    tile.dataset.browserGuestState = "retained";
+    const putBack = vi.spyOn(input, "focus").mockImplementation(() => {
+      setActiveElement(input);
+    });
+    bridge.emitAgentFocusSignal(beginSignal("b-parked"));
+
+    webview.focus();
+
+    expect(
+      bridge.agentFocusReports.some(
+        (report) => report.kind === "appFocusesTile",
+      ),
+    ).toBe(false);
+    expect(bridge.agentFocusReports).toContainEqual({
+      kind: "tileTookFocus",
+      registrationId,
+    });
+    await Promise.resolve();
+    expect(putBack).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(input);
   });
 
   it("keeps app-restored agent-tile focus when reclaim arrives after its window blur", () => {
