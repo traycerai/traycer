@@ -1407,7 +1407,6 @@ describe("a landing Send on the desktop", () => {
         ["equal-content", "still my words"],
         ["unrelated", "separate work"],
       ] as const;
-      let createdAt = Date.now() - 30_000;
       if (hasSavedDrafts) {
         const sender = await openWindow(original, {
           id: "w1",
@@ -1416,7 +1415,6 @@ describe("a landing Send on the desktop", () => {
         });
         for (const [id, prompt] of savedDrafts)
           await writeDraft(sender, id, prompt);
-        createdAt = Date.now();
         await elapse(30_000);
         for (const stop of stops.splice(0)) stop();
         await landed(original.close());
@@ -1425,6 +1423,15 @@ describe("a landing Send on the desktop", () => {
       const main = hasSavedDrafts
         ? await startMain(original.directory)
         : original;
+      if (drafts === "same window" || drafts === "different window") {
+        const draftWindow = await openWindow(main, {
+          id: drafts === "same window" ? "w1" : "w2",
+          userId: ALICE,
+          host,
+        });
+        await writeDraft(draftWindow, DRAFT, "still my words");
+      }
+      const createdAt = Date.now() - 30_000;
       const { sends, epicId, key, recordKey } = await stageLegacyPendingHandoff(
         main,
         createdAt,
@@ -1436,16 +1443,6 @@ describe("a landing Send on the desktop", () => {
         host,
         legacySends: sends,
       });
-      if (drafts === "different window") {
-        const sibling = await openWindow(main, {
-          id: "w2",
-          userId: ALICE,
-          host,
-        });
-        await writeDraft(sibling, DRAFT, "still my words");
-      }
-      if (drafts === "same window")
-        await writeDraft(renderer, DRAFT, "still my words");
       if (chat !== undefined) {
         host.epics.add(epicId);
         host.chats.set(epicId, [
