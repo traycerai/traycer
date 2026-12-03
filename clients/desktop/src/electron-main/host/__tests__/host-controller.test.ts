@@ -409,7 +409,10 @@ import {
 import { encodeStageFingerprint } from "@traycer-clients/shared/host-version/stage-fingerprint";
 import { readHostTeardownProcesses } from "@traycer-clients/shared/host-lifecycle";
 import { HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE } from "@traycer/protocol/host/lifecycle-constants";
-import type { SupervisorRunRead } from "../host-lifecycle-policy";
+import {
+  HostLifecyclePolicyStore,
+  type SupervisorRunRead,
+} from "../host-lifecycle-policy";
 import { DEV_DESKTOP_SLOT_ENV } from "../dev-desktop-slot";
 import { acquireDesktopCliLock } from "../desktop-cli-lock";
 import { __setBusyWaitObserverForTest } from "@traycer-clients/shared/host-lock/cross-process-lock";
@@ -430,7 +433,11 @@ import {
 import { hostStopIntentPath } from "@traycer/protocol/config/host-stop-intent";
 import { ownPidStartFingerprintAsync } from "@traycer/protocol/config/credentials-lock";
 import { recordClaimPath } from "@traycer/protocol/config/record-claim";
-import { supervisorRecordPath } from "@traycer/protocol/config/supervisor-record";
+import {
+  serializeSupervisorRecord,
+  SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1,
+  supervisorRecordPath,
+} from "@traycer/protocol/config/supervisor-record";
 import type {
   HostUpdateAttemptExecution,
   HostUpdateAttemptPhase,
@@ -459,6 +466,14 @@ let workHome: string;
 // threads into `HostController` as `supervisorRun`. Reset to the
 // no-supervisor default in `beforeEach`; RM's own tests override it.
 const readSupervisorRunMock = vi.fn<() => Promise<SupervisorRunRead>>();
+// The teardown's proving read. Answers what `readSupervisorRunMock` answers
+// unless a test reads through a real store.
+const readSupervisorRunProvingAbsenceMock =
+  vi.fn<() => Promise<SupervisorRunRead | "unreadable">>();
+const SUPERVISOR_RUN_PORT = {
+  readSupervisorRun: readSupervisorRunMock,
+  readSupervisorRunProvingAbsence: readSupervisorRunProvingAbsenceMock,
+};
 
 beforeEach(() => {
   attemptReadHook.afterRead = null;
@@ -506,6 +521,10 @@ beforeEach(() => {
     admittedAs: null,
     cliVersion: null,
   });
+  readSupervisorRunProvingAbsenceMock.mockReset();
+  readSupervisorRunProvingAbsenceMock.mockImplementation(() =>
+    readSupervisorRunMock(),
+  );
 });
 
 afterEach(() => {
@@ -595,7 +614,7 @@ function newControllerWithLifecycle(
     reachabilityProbe,
     desktopLockWaitMs: DESKTOP_LOCK_WAIT_MS,
     desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
-    supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+    supervisorRun: SUPERVISOR_RUN_PORT,
   });
 }
 
@@ -622,7 +641,7 @@ function newControllerWithLockTiming(
     reachabilityProbe,
     desktopLockWaitMs,
     desktopLockPollIntervalMs,
-    supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+    supervisorRun: SUPERVISOR_RUN_PORT,
   });
 }
 
@@ -8625,10 +8644,24 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
     expect(uninstallSpawnCount()).toBe(0);
   });
 
-  // A supervisor that claims `supervisor.json` aside to check whose it is
-  // leaves the name vacant; the record-run read sees no supervisor. The
-  // teardown's proving read sees the held claim and refuses before the login
-  // item is touched.
+  // The login-item teardown classifies the run from one proving read of
+  // `supervisor.json`, through a real policy store. `readSupervisorRunMock`
+  // stands for any later polling read, which finds no supervisor.
+  function readRunThroughRealStore(): void {
+    const layout = getHostFsLayout("production");
+    mkdirSync(layout.rootDir, { recursive: true });
+    const store = new HostLifecyclePolicyStore({
+      hostHomeDir: layout.rootDir,
+      pidMetadataFile: layout.pidMetadataFile,
+      ownPid: process.pid,
+      readOwnStartIdentity: () => Promise.resolve(ownProcessStartIdentity()),
+      now: () => new Date(),
+    });
+    readSupervisorRunProvingAbsenceMock.mockImplementation(() =>
+      store.readSupervisorRunProvingAbsence(),
+    );
+  }
+
   it.each([
     ["uninstallHost(true)", (c: HostController) => c.uninstallHost(true)],
     ["removeTraycer", (c: HostController) => c.removeTraycer()],
@@ -8636,19 +8669,16 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
     "%s refuses on packaged macOS while supervisor.json is claimed aside - no login-item unregister, no CLI spawn",
     async (_name, teardown) => {
       vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
-      readSupervisorRunMock.mockResolvedValue({
-        state: "not-running",
-        supervisorPid: null,
-        admittedAs: null,
-        cliVersion: null,
-      });
-      const { rootDir } = getHostFsLayout("production");
-      mkdirSync(rootDir, { recursive: true });
+      readRunThroughRealStore();
       writeFileSync(
-        recordClaimPath(supervisorRecordPath(rootDir), "release", {
-          pid: process.pid,
-          fingerprint: await ownPidStartFingerprintAsync(),
-        }),
+        recordClaimPath(
+          supervisorRecordPath(getHostFsLayout("production").rootDir),
+          "release",
+          {
+            pid: process.pid,
+            fingerprint: await ownPidStartFingerprintAsync(),
+          },
+        ),
         "claimed",
       );
       const controller = newController("production");
@@ -8664,6 +8694,33 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
       expect(await isHostRemovedByUser()).toBe(false);
     },
   );
+
+  it("uninstallHost(true) on packaged macOS refuses over the terminal run its proving read found, though a later read would find none", async () => {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    readRunThroughRealStore();
+    writeFileSync(
+      supervisorRecordPath(getHostFsLayout("production").rootDir),
+      serializeSupervisorRecord({
+        v: 1,
+        pid: process.pid,
+        cliVersion: "0.0.0-test",
+        capabilities: [SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1],
+        startedAt: "2026-09-24T00:00:00.000Z",
+        startIdentity: ownProcessStartIdentity(),
+        admittedAs: "foreground",
+      }),
+    );
+    const controller = newController("production");
+
+    const outcome = await controller.uninstallHost(true);
+
+    expect(outcome).toEqual({
+      kind: "deferred",
+      message: HOST_NOT_SERVICE_RUN_MESSAGE,
+    });
+    expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
+    expect(uninstallSpawnCount()).toBe(0);
+  });
 
   it("removeTraycer proceeds over a non-packaged host with no supervisor running", async () => {
     readSupervisorRunMock.mockResolvedValue({
@@ -11152,7 +11209,7 @@ describe("respawn (fixup B14)", () => {
       reachabilityProbe: async () => true,
       desktopLockWaitMs: DESKTOP_LOCK_WAIT_MS,
       desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
-      supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+      supervisorRun: SUPERVISOR_RUN_PORT,
     });
     writeInstallRecord("production", {
       version: "1.7.0",
@@ -11197,7 +11254,7 @@ describe("hostLifecycle wiring on success (fixup C2)", () => {
       reachabilityProbe: async () => true,
       desktopLockWaitMs: DESKTOP_LOCK_WAIT_MS,
       desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
-      supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+      supervisorRun: SUPERVISOR_RUN_PORT,
     });
     writeInstallRecord("production", {
       version: "1.7.0",
@@ -11229,7 +11286,7 @@ describe("hostLifecycle wiring on success (fixup C2)", () => {
       reachabilityProbe: async () => true,
       desktopLockWaitMs: DESKTOP_LOCK_WAIT_MS,
       desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
-      supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+      supervisorRun: SUPERVISOR_RUN_PORT,
     });
     writeInstallRecord("production", {
       version: "1.7.0",
@@ -11264,7 +11321,7 @@ describe("hostLifecycle wiring on success (fixup C2)", () => {
       reachabilityProbe: async () => true,
       desktopLockWaitMs: DESKTOP_LOCK_WAIT_MS,
       desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
-      supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+      supervisorRun: SUPERVISOR_RUN_PORT,
     });
     writeInstallRecord("production", {
       version: "1.7.0",
@@ -15241,7 +15298,7 @@ describe("CLI-owned service start attestation (closing A2)", () => {
       reachabilityProbe: async () => true,
       desktopLockWaitMs: DESKTOP_LOCK_WAIT_MS,
       desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
-      supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+      supervisorRun: SUPERVISOR_RUN_PORT,
     });
     writeInstallRecord("production", {
       version: "1.7.0",
@@ -15279,7 +15336,7 @@ describe("CLI-owned service start attestation (closing A2)", () => {
       reachabilityProbe: async () => false,
       desktopLockWaitMs: DESKTOP_LOCK_WAIT_MS,
       desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
-      supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+      supervisorRun: SUPERVISOR_RUN_PORT,
     });
     writeInstallRecord("production", {
       version: "1.7.0",
@@ -15312,7 +15369,7 @@ describe("CLI-owned service start attestation (closing A2)", () => {
       reachabilityProbe: async () => true,
       desktopLockWaitMs: DESKTOP_LOCK_WAIT_MS,
       desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
-      supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+      supervisorRun: SUPERVISOR_RUN_PORT,
     });
     vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
       new Error("ensure failed after side effects"),
@@ -15336,7 +15393,7 @@ describe("CLI-owned service start attestation (closing A2)", () => {
       reachabilityProbe: async () => true,
       desktopLockWaitMs: DESKTOP_LOCK_WAIT_MS,
       desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
-      supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+      supervisorRun: SUPERVISOR_RUN_PORT,
     });
     writeInstallRecord("production", {
       version: "1.7.0",
@@ -15365,7 +15422,7 @@ describe("CLI-owned service start attestation (closing A2)", () => {
       reachabilityProbe: async () => true,
       desktopLockWaitMs: DESKTOP_LOCK_WAIT_MS,
       desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
-      supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+      supervisorRun: SUPERVISOR_RUN_PORT,
     });
     vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
       if (opts.args.includes("install")) {

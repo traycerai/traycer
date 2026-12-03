@@ -26,6 +26,7 @@ import {
   type HostLifecyclePolicy,
 } from "@traycer/protocol/config/host-lifecycle-policy";
 import {
+  readRecordProvingAbsence,
   recordClaimPath,
   removeStaleRecordClaims,
 } from "@traycer/protocol/config/record-claim";
@@ -233,7 +234,27 @@ export class HostLifecyclePolicyStore {
    * too for a record written before the field existed. Never throws.
    */
   async readSupervisorRun(): Promise<SupervisorRunRead> {
-    const record = await this.readLiveSupervisorRecord();
+    return this.supervisorRunOf(await readTextOrNull(this.supervisorPath));
+  }
+
+  /**
+   * `readSupervisorRun` for a decision that acts on finding no terminal run:
+   * `supervisor.json` is read with the proving read, and that one read is
+   * what is classified. `unreadable` when the record appeared at the read, is
+   * claimed aside by a supervisor checking whose it is, or cannot be read.
+   */
+  async readSupervisorRunProvingAbsence(): Promise<
+    SupervisorRunRead | "unreadable"
+  > {
+    const read = await readRecordProvingAbsence(this.supervisorPath);
+    if (read.kind === "unreadable") return "unreadable";
+    return this.supervisorRunOf(read.kind === "text" ? read.text : null);
+  }
+
+  private async supervisorRunOf(
+    text: string | null,
+  ): Promise<SupervisorRunRead> {
+    const record = await this.liveSupervisorRecordOf(text);
     if (record !== null) {
       return {
         state: "enforcing",
@@ -276,7 +297,14 @@ export class HostLifecyclePolicyStore {
    * supervisor as enforcing and never bring the host up.
    */
   private async readLiveSupervisorRecord(): Promise<SupervisorRecord | null> {
-    const text = await readTextOrNull(this.supervisorPath);
+    return this.liveSupervisorRecordOf(
+      await readTextOrNull(this.supervisorPath),
+    );
+  }
+
+  private async liveSupervisorRecordOf(
+    text: string | null,
+  ): Promise<SupervisorRecord | null> {
     const record = text === null ? null : parseSupervisorRecordText(text);
     if (
       record === null ||

@@ -73,8 +73,6 @@ import {
   type IdleHandoffOutcome,
 } from "./pending-activation-idle-monitor";
 import type { HostUpdateAttemptPhase } from "@traycer/protocol/config/host-update-attempt";
-import { readRecordProvingAbsence } from "@traycer/protocol/config/record-claim";
-import { supervisorRecordPath } from "@traycer/protocol/config/supervisor-record";
 import { hostUpdateFailureMessage } from "@traycer-clients/shared/host-update/store-format-refusal-copy";
 import { HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE } from "@traycer/protocol/host/lifecycle-constants";
 import { readHostServiceOwner } from "./host-owner";
@@ -318,7 +316,6 @@ export interface AutomaticIntentHold {
   release(): void;
 }
 
-/** What a host start resolves while host starts are suspended. */
 /**
  * Why Uninstall or Remove left the login item alone on packaged macOS: the
  * running host is a terminal run, or the supervisor record could not be read
@@ -326,6 +323,7 @@ export interface AutomaticIntentHold {
  */
 type LoginItemTeardownOverRun = "terminal-run" | "run-unconfirmed";
 
+/** What a host start resolves while host starts are suspended. */
 interface HostStartSuspended {
   readonly kind: "deferred";
   readonly message: string;
@@ -1098,6 +1096,7 @@ export interface HostControllerHostLifecycle {
  */
 export interface HostControllerSupervisorRun {
   readSupervisorRun(): Promise<SupervisorRunRead>;
+  readSupervisorRunProvingAbsence(): Promise<SupervisorRunRead | "unreadable">;
 }
 
 export interface HostControllerOptions {
@@ -7404,12 +7403,12 @@ export class HostController {
    * Read under the update lock, so a terminal run cannot begin between the
    * check and unregistering the login item.
    *
-   * `supervisor.json` is read first with the proving read: a record that
-   * appeared at the read, or one a supervisor has claimed aside to check whose
-   * it is, is `unreadable`, never `absent`. Such a record may be a terminal
-   * run's, so Uninstall and Remove refuse (`run-unconfirmed`) and Disable
-   * leaves the host running, as over a terminal run. A proven absence, and a
-   * record that reads, go on as before.
+   * The run is classified from one proving read of `supervisor.json`
+   * (`readSupervisorRunProvingAbsence`): a record that appeared at the read,
+   * or one a supervisor has claimed aside to check whose it is, is
+   * `unreadable`, never `absent`. Such a record may be a terminal run's, so
+   * Uninstall and Remove refuse (`run-unconfirmed`). Disable goes on as it
+   * does over a record that names no terminal run.
    */
   private async teardownMacLoginItem(
     reason: "host-controller-deregister",
@@ -7443,13 +7442,14 @@ export class HostController {
       async (
         capability,
       ): Promise<LoginItemTeardownOutcome | LoginItemTeardownOverRun> => {
-        const supervisor = await readRecordProvingAbsence(
-          supervisorRecordPath(this.layout.rootDir),
-        );
-        const unconfirmed = supervisor.kind === "unreadable";
-        const terminalRun = unconfirmed || (await this.isTerminalHostRun());
+        const run = await this.supervisorRun.readSupervisorRunProvingAbsence();
+        if (run === "unreadable" && reason !== "host-controller-deregister") {
+          return "run-unconfirmed";
+        }
+        const terminalRun =
+          run !== "unreadable" && run.admittedAs === "foreground";
         if (terminalRun && reason !== "host-controller-deregister") {
-          return unconfirmed ? "run-unconfirmed" : "terminal-run";
+          return "terminal-run";
         }
         return unregisterHostLoginItemWithAttempt(
           capability,
