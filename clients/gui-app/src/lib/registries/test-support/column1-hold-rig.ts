@@ -12,10 +12,25 @@
 import { act, cleanup, waitFor } from "@testing-library/react";
 import { expect, onTestFinished, vi } from "vitest";
 import * as Y from "yjs";
+import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import { ArtifactStreamClient } from "@traycer-clients/shared/host-transport/artifact-stream-client";
+import type { EpicStatusStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
+import type { EpicStateStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
+import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
+import type {
+  IStreamSession,
+  ServerFrameHandler,
+  StatusChangeHandler,
+} from "@traycer-clients/shared/host-transport/i-stream-session";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 import {
-  artifactSubscribeServerFrameSchemaV14,
-  type ArtifactSeedCoverage,
-} from "@traycer/protocol/host/epic/artifact-subscribe";
+  createInProcessEpicRuntimeWorker,
+  type InProcessEpicRuntimeWorker,
+} from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
+import type { EpicRuntimeStreamFactories } from "@/stores/epics/open-epic/runtime/worker/epic-runtime-composition";
+import { fakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -32,14 +47,8 @@ import {
   setTestEffectiveHost,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import {
-  assertPoolTaskLanes,
   assertTestFixture,
-  COMPLETE_TEST_LANE_MANIFEST,
-  installPoolTaskTransportSpy,
   poolStatusLaneSnapshot,
-  type CapturedPoolBodyLane,
-  type CapturedPoolTaskSession,
-  type PoolTaskTransportSpy,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
@@ -59,6 +68,8 @@ import type { OpenEpicSessionRegistry } from "@/stores/epics/open-epic/session-r
 export { POOL_HOST_ID, assertTestFixture };
 
 export const COMPUTER_HOST_ID = "host-a";
+/** The newest minor of the document stream: it has receipts and positions. */
+export const CURRENT_MINOR = 5;
 export const SEED_TEXT = "published words";
 
 // ── Documents ───────────────────────────────────────────────────────────────
@@ -145,44 +156,268 @@ export function receiptOf(docGuid: string, doc: Y.Doc): ArtifactSeedCoverage {
   return { docGuid, snapshotBase64: btoa(binary) };
 }
 
-// ── Frames ──────────────────────────────────────────────────────────────────
+// ── Servers ─────────────────────────────────────────────────────────────────
 
-export function deliverDoc(
-  lane: CapturedPoolBodyLane,
-  frame: {
+export type ConnectionStatus = "open" | "reconnecting";
+
+/** What a scripted server sends on one document's stream. */
+export interface HoldLane {
+  readonly artifactId: string;
+  readonly authorityEpoch: string;
+  /** Every batch the app sent on this stream while it was open. */
+  readonly updates: Array<{
     readonly docGuid: string;
-    readonly doc: Y.Doc;
-    readonly receipt: ArtifactSeedCoverage | null;
-  },
-): void {
-  const parsed = artifactSubscribeServerFrameSchemaV14.parse({
-    kind: "doc",
-    hasBinaryPayload: true,
-    authorityEpoch: lane.authorityEpoch,
-    artifactId: lane.artifactId,
-    docGuid: frame.docGuid,
-    stateVectorBase64: encodeDocStateVectorBase64(frame.doc),
-    ...(frame.receipt === null ? {} : { seedCoverage: frame.receipt }),
-  });
-  if (parsed.kind !== "doc") throw new Error("expected a doc frame");
-  lane.callbacks.onDoc(parsed, Y.encodeStateAsUpdate(frame.doc));
+    readonly update: Uint8Array;
+  }>;
+  closed: boolean;
+  /** The seed. A receipt or a position reaches the app only at a minor that has it. */
+  doc(
+    docGuid: string,
+    doc: Y.Doc,
+    extras: {
+      readonly receipt: ArtifactSeedCoverage | null;
+      readonly position: number | null;
+    },
+  ): void;
+  /** The answer for everything `doc` holds. */
+  docAck(docGuid: string, doc: Y.Doc): void;
+  setStatus(status: ConnectionStatus): void;
 }
 
-export function deliverAck(
-  lane: CapturedPoolBodyLane,
-  docGuid: string,
-  doc: Y.Doc,
-): void {
-  const parsed = artifactSubscribeServerFrameSchemaV14.parse({
-    kind: "docAck",
-    hasBinaryPayload: false,
-    authorityEpoch: lane.authorityEpoch,
-    artifactId: lane.artifactId,
-    docGuid,
-    coverageStateVectorBase64: encodeDocStateVectorBase64(doc),
+export interface HoldSession {
+  status: EpicStatusStreamCallbacks | null;
+  state: EpicStateStreamCallbacks | null;
+  /** The minor of every document stream this session opens. */
+  readonly minor: number;
+  readonly bodyLanes: HoldLane[];
+}
+
+interface HoldSpy {
+  readonly sessions: HoldSession[];
+  readonly workers: InProcessEpicRuntimeWorker[];
+}
+
+type FrameSender = (
+  frame: Record<string, unknown>,
+  bytes: Uint8Array | null,
+) => void;
+
+/**
+ * The stream client of one connection, at the minor it negotiated. The frames
+ * a test sends go through the app's own `ArtifactStreamClient`, which parses
+ * them by that minor, and the batches the client sends back are recorded while
+ * the stream is open and connected.
+ */
+function scriptedStreams(
+  minor: number,
+  wire: {
+    readonly sent: HoldLane["updates"];
+    readonly onOpen: (
+      send: FrameSender,
+      setStatus: (status: ConnectionStatus) => void,
+    ) => void;
+    readonly onClose: () => void;
+  },
+): IStreamClient<HostStreamRpcRegistry> {
+  const version = () => ({ major: 1, minor });
+  const openSession = (): IStreamSession => {
+    let handler: ServerFrameHandler | null = null;
+    let statusHandler: StatusChangeHandler | null = null;
+    let reconnecting = false;
+    wire.onOpen(
+      (frame, bytes) => {
+        if (handler === null) throw new Error("the stream has no handler yet");
+        handler(
+          {
+            ...frame,
+            kind: String(frame["kind"]),
+            hasBinaryPayload: bytes !== null,
+          },
+          bytes,
+        );
+      },
+      (status) => {
+        reconnecting = status === "reconnecting";
+        statusHandler?.(status, null, null, null);
+      },
+    );
+    return {
+      sendClientFrame: (envelope, payload) => {
+        if (reconnecting) return;
+        if (envelope.kind === "applyUpdate" && payload !== null)
+          wire.sent.push({
+            docGuid: String(envelope["docGuid"]),
+            update: payload,
+          });
+      },
+      onServerFrame: (next) => {
+        handler = next;
+      },
+      onStatusChange: (next) => {
+        statusHandler = next;
+      },
+      getNegotiatedSchemaVersion: version,
+      hasSentOpenRequest: () => true,
+      requestReconnect: () => undefined,
+      close: wire.onClose,
+    };
+  };
+  return {
+    subscribe: () => {
+      throw new Error("the body stream subscribes with a params provider");
+    },
+    subscribeWithParamsProvider: openSession,
+    getMethodSchemaVersion: version,
+  };
+}
+
+/** Each task session is one server; `minorOfHost` is its document-stream minor. */
+function installHoldSpy(
+  hostOfNextSession: () => string,
+  minorOfHost: (hostId: string) => number,
+): HoldSpy {
+  const spy: HoldSpy = { sessions: [], workers: [] };
+  __setEpicRuntimeWorkerFactoryForTests(() => {
+    const own: { current: HoldSession | null } = { current: null };
+    const ensureSession = (): HoldSession => {
+      if (own.current !== null) return own.current;
+      const session: HoldSession = {
+        status: null,
+        state: null,
+        minor: minorOfHost(hostOfNextSession()),
+        bodyLanes: [],
+      };
+      own.current = session;
+      spy.sessions.push(session);
+      return session;
+    };
+    const workerLaneSelection: EpicLaneSelectionSources = {
+      support: () => "supported",
+      subscribeSupport: () => () => undefined,
+      unaries: absentLaneUnaries(),
+      stateStreamClientFactory: (_epicId, callbacks) => {
+        ensureSession().state = callbacks;
+        return { close: () => undefined };
+      },
+      statusStreamClientFactory: (_epicId, callbacks) => {
+        ensureSession().status = callbacks;
+        return { close: () => undefined };
+      },
+      artifactStreamClientFactory: (request) => {
+        const session = ensureSession();
+        const wire: {
+          send: FrameSender | null;
+          setStatus: ((status: ConnectionStatus) => void) | null;
+        } = { send: null, setStatus: null };
+        const send: FrameSender = (frame, bytes) => {
+          if (wire.send === null) throw new Error("the stream has not opened");
+          wire.send(frame, bytes);
+        };
+        const base = {
+          authorityEpoch: request.authorityEpoch,
+          artifactId: request.artifactId,
+        };
+        const lane: HoldLane = {
+          artifactId: request.artifactId,
+          authorityEpoch: request.authorityEpoch,
+          updates: [],
+          closed: false,
+          doc: (docGuid, doc, extras) =>
+            send(
+              {
+                kind: "doc",
+                ...base,
+                docGuid,
+                stateVectorBase64: encodeDocStateVectorBase64(doc),
+                ...(extras.position === null
+                  ? {}
+                  : { publishedSeq: extras.position }),
+                ...(extras.receipt === null
+                  ? {}
+                  : { seedCoverage: extras.receipt }),
+              },
+              Y.encodeStateAsUpdate(doc),
+            ),
+          docAck: (docGuid, doc) =>
+            send(
+              {
+                kind: "docAck",
+                ...base,
+                docGuid,
+                coverageStateVectorBase64: encodeDocStateVectorBase64(doc),
+              },
+              null,
+            ),
+          setStatus: (status) => wire.setStatus?.(status),
+        };
+        const client = new ArtifactStreamClient({
+          ...request,
+          wsStreamClient: scriptedStreams(session.minor, {
+            sent: lane.updates,
+            onOpen: (next, setStatus) => {
+              wire.send = next;
+              wire.setStatus = setStatus;
+            },
+            onClose: () => {
+              lane.closed = true;
+            },
+          }),
+        });
+        session.bodyLanes.push(lane);
+        return client;
+      },
+    };
+    const factories: EpicRuntimeStreamFactories = {
+      streamClientFactory: () => ({
+        applyUpdate: () => undefined,
+        awareness: () => undefined,
+        applyArtifactRoomUpdate: () => undefined,
+        artifactRoomAwareness: () => undefined,
+        retryMigration: () => undefined,
+        close: () => undefined,
+      }),
+      laneSelection: workerLaneSelection,
+    };
+    const worker = createInProcessEpicRuntimeWorker(factories);
+    spy.workers.push(worker);
+    return worker.createWorker();
   });
-  if (parsed.kind !== "docAck") throw new Error("expected a docAck frame");
-  lane.callbacks.onDocAck(parsed);
+  return spy;
+}
+
+/** Connections the main thread opens: each answers its host's minor before any stream is open. */
+function installHoldTransports(minorOfHost: (hostId: string) => number): void {
+  installTestEpicSessionEnvironment({
+    ...defaultTestEpicSessionEnvironment(),
+    openTransport: (hostId) => {
+      const transport = fakeDurableStreamTransports().opener(hostId);
+      return {
+        ...transport,
+        wsStreamClient: {
+          ...transport.wsStreamClient,
+          getMethodSchemaVersion: (method) =>
+            method === "artifact.subscribe"
+              ? { major: 1, minor: minorOfHost(hostId) }
+              : null,
+        },
+      };
+    },
+  });
+}
+
+function assertHoldLanes(
+  session: HoldSession | undefined,
+  message: string,
+): asserts session is HoldSession & {
+  status: EpicStatusStreamCallbacks;
+  state: EpicStateStreamCallbacks;
+} {
+  if (
+    session === undefined ||
+    session.status === null ||
+    session.state === null
+  )
+    throw new Error(message);
 }
 
 function taskStateSnapshot(authorityEpoch: string, artifactId: string) {
@@ -255,9 +490,9 @@ export function cleanupHoldSuite(state: HoldSuiteState): void {
 export interface HoldHost {
   readonly hostId: string;
   readonly epoch: string;
-  readonly session: CapturedPoolTaskSession;
+  readonly session: HoldSession;
   readonly handle: OpenEpicStoreHandle;
-  readonly lane: CapturedPoolBodyLane;
+  readonly lane: HoldLane;
   /** Updates this lane has been sent, as the whole paragraph texts they make. */
   readonly sentTexts: string[];
 }
@@ -285,6 +520,8 @@ export interface HoldRig {
   unsynced: () => boolean;
   /** Runs every worker until nothing it owes is pending. */
   flush: () => Promise<void>;
+  /** The minor `hostId` speaks from its next session on (a restarted computer may speak another). */
+  setMinor: (hostId: string, minor: number) => void;
   /** The effective host changes and that host's task opens. */
   openHost: (hostId: string, epoch: string) => Promise<HoldHost>;
   /** The lane stops answering but the session is not replaced. */
@@ -305,6 +542,8 @@ export interface HoldRig {
       readonly docGuid: string;
       readonly doc: Y.Doc;
       readonly receipt: ArtifactSeedCoverage | null;
+      /** The position the copy states, when the server's minor has one. */
+      readonly position?: number;
     },
   ) => Promise<() => Promise<void>>;
 }
@@ -317,6 +556,8 @@ export async function openHoldRig(options: {
   readonly firstHostId?: string;
   /** The paragraphs the document starts with; the first is `SEED_TEXT`. */
   readonly seedParagraphs?: readonly string[];
+  /** The document-stream minor each host speaks, by host id; the newest otherwise. */
+  readonly minors?: Readonly<Record<string, number>>;
 }): Promise<HoldRig> {
   const { name } = options;
   const firstHostId = options.firstHostId ?? COMPUTER_HOST_ID;
@@ -333,9 +574,17 @@ export async function openHoldRig(options: {
     contextMetadata: { userId: "synthetic-user", username: "synthetic-user" },
   });
   const registry = __getOpenEpicRegistryForTests();
-  const spy: PoolTaskTransportSpy = installPoolTaskTransportSpy(
-    COMPLETE_TEST_LANE_MANIFEST,
+  // Which host the next session opens for, and the minor each host speaks.
+  const hostOf = { next: firstHostId };
+  const minors = new Map<string, number>(
+    Object.entries(options.minors ?? {}).map(([hostId, minor]) => [
+      hostId,
+      minor,
+    ]),
   );
+  const minorOfHost = (hostId: string) => minors.get(hostId) ?? CURRENT_MINOR;
+  installHoldTransports(minorOfHost);
+  const spy = installHoldSpy(() => hostOf.next, minorOfHost);
   setTestEffectiveHost(firstHostId, true);
   openTestEpicTab(`tab-${name}`, epicId, "Hold task");
   getEpicSessionController().attachSurface(epicId, `tab-${name}`);
@@ -404,10 +653,11 @@ export async function openHoldRig(options: {
   const openHost = async (hostId: string, epoch: string): Promise<HoldHost> => {
     const previous = registry.peek(epicId);
     const index = spy.sessions.length;
+    hostOf.next = hostId;
     setTestEffectiveHost(hostId, true);
     await waitFor(() => expect(spy.sessions).toHaveLength(index + 1));
     const session = spy.sessions.at(index);
-    assertPoolTaskLanes(session, "expected the next host's lanes");
+    assertHoldLanes(session, "expected the next host's lanes");
     act(() => {
       session.status.onConnectionStatus("open", null, null, null);
       session.state.onConnectionStatus("open", null, null, null);
@@ -438,7 +688,7 @@ export async function openHoldRig(options: {
   // The first host opens and serves the seed.
   await waitFor(() => expect(spy.sessions).toHaveLength(1));
   const firstSession = spy.sessions.at(0);
-  assertPoolTaskLanes(firstSession, "expected the computer's lanes");
+  assertHoldLanes(firstSession, "expected the computer's lanes");
   act(() => {
     firstSession.status.onConnectionStatus("open", null, null, null);
     firstSession.state.onConnectionStatus("open", null, null, null);
@@ -481,24 +731,26 @@ export async function openHoldRig(options: {
         for (const { update } of writes) Y.applyUpdate(frame.doc, update);
         host.sentTexts.push(paragraphTexts(bodyOf(frame.doc)).join(" | "));
         await act(async () => {
-          deliverAck(host.lane, frame.docGuid, frame.doc);
+          host.lane.docAck(frame.docGuid, frame.doc);
           await Promise.resolve();
         });
       }
       await flush();
     };
     await act(async () => {
-      deliverDoc(host.lane, frame);
+      host.lane.doc(frame.docGuid, frame.doc, {
+        receipt: frame.receipt,
+        position: frame.position ?? null,
+      });
       await Promise.resolve();
     });
     await turn();
     return turn;
   };
   await act(async () => {
-    deliverDoc(computerLane, {
-      docGuid: options.firstGuid,
-      doc: seed,
+    computerLane.doc(options.firstGuid, seed, {
       receipt: null,
+      position: null,
     });
     await Promise.resolve();
   });
@@ -518,7 +770,12 @@ export async function openHoldRig(options: {
     seed,
     clientIds,
     own,
-    edit: (change) => change(fragment()),
+    edit: (change) => {
+      const body = fragment();
+      if (body.doc === null)
+        throw new Error("expected the body to have a document");
+      body.doc.transact(() => change(body));
+    },
     shown: () => {
       followTile();
       const body = tile.handle?.store
@@ -531,25 +788,15 @@ export async function openHoldRig(options: {
       registry.heldArtifactBody(epicId, artifactId)?.source.hostId ?? null,
     unsynced: () => registry.hasUnsyncedEdits(epicId),
     flush,
+    setMinor: (hostId, minor) => minors.set(hostId, minor),
     openHost,
-    dropLane: (host) =>
-      act(() =>
-        host.lane.callbacks.onConnectionStatus(
-          "reconnecting",
-          null,
-          null,
-          null,
-        ),
-      ),
+    dropLane: (host) => act(() => host.lane.setStatus("reconnecting")),
     serve,
-    reopenLane: (host) =>
-      act(() =>
-        host.lane.callbacks.onConnectionStatus("open", null, null, null),
-      ),
+    reopenLane: (host) => act(() => host.lane.setStatus("open")),
     sessionCount: () => spy.sessions.length,
     acknowledge: async (host, docGuid, doc) => {
       await act(async () => {
-        deliverAck(host.lane, docGuid, doc);
+        host.lane.docAck(docGuid, doc);
         await Promise.resolve();
       });
       await flush();

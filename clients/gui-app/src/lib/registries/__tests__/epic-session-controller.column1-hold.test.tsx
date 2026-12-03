@@ -33,6 +33,7 @@ import {
   type HoldRig,
   type HoldSuiteState,
 } from "@/lib/registries/test-support/column1-hold-rig";
+import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 
 type Edit = (fragment: Y.XmlFragment) => void;
@@ -325,7 +326,26 @@ type Return =
   /** The same document is served again. */
   | "same document"
   /** No receipt: a copy of a room, or a computer that sends none. */
-  | "no receipt";
+  | "no receipt"
+  /** On the chain: the copy carries the receipt of an earlier editor, not of the lost computer's document. */
+  | "an earlier editor's receipt"
+  /** On the chain: the copy states its position, and carries no receipt. */
+  | "a position";
+
+function receiptFor(
+  how: Return,
+  name: string,
+  firstGuid: string,
+  coveredBy: Y.Doc,
+): ArtifactSeedCoverage | null {
+  if (how === "same document" || how === "no receipt" || how === "a position") {
+    return null;
+  }
+  if (how === "an earlier editor's receipt") {
+    return receiptOf(`${name}-earlier-editor-guid`, coveredBy);
+  }
+  return receiptOf(firstGuid, coveredBy);
+}
 
 async function computerReturns(
   scenario: Scenario,
@@ -342,7 +362,7 @@ async function computerReturns(
   // revision the pool saved. The window never sent the pool anything, so that
   // revision is the pool's seed.
   const hasBatch = scenario.tookBatch;
-  const kept = hasBatch ? journal : seedOnly;
+  const kept = journal;
   const keptWhenSameDocument = hasBatch ? sentDoc : seedOnly;
   const document = rig.own(
     joinDocs(
@@ -356,10 +376,8 @@ async function computerReturns(
     docGuid:
       how === "same document" ? firstGuid : `${scenario.name}-return-guid`,
     doc: document,
-    receipt:
-      how === "same document" || how === "no receipt"
-        ? null
-        : receiptOf(firstGuid, coveredBy),
+    receipt: receiptFor(how, scenario.name, firstGuid, coveredBy),
+    ...(how === "a position" ? { position: 71 } : {}),
   };
   const takeComputer = await rig.serve(computer, served);
   await waitFor(() => expect(rig.unsynced()).toBe(false));
@@ -779,7 +797,7 @@ describe("column 1, hold: a batch in flight to a lost computer stays with it", (
     );
   });
 
-  describe("a word the computer confirmed, then a batch lost, with no receipt", () => {
+  describe("a word the computer confirmed, then a batch lost, with no receipt for the lost document", () => {
     const [insertion] = BATCH_KINDS;
     assertTestFixture(insertion, "expected the insertion kind");
     const confirmed = inParagraph(0, (text) =>
@@ -791,14 +809,34 @@ describe("column 1, hold: a batch in flight to a lost computer stays with it", (
       then: null,
     };
 
-    it.each([
-      { tookBatch: true, label: "returns with both words" },
-      { tookBatch: false, label: "returns with only the confirmed word" },
-    ])(
-      "(needs proof) the computer $label, and another person wrote in a paragraph that is not next to it: each word is once, the hold ends and the window reads synced",
-      async ({ tookBatch }) => {
+    const sets = [
+      {
+        set: "on the chain, with an earlier editor's receipt",
+        how: "an earlier editor's receipt",
+      },
+      { set: "on the chain, with a position", how: "a position" },
+      {
+        // The lead has not ruled what must happen here: in the builder's tree
+        // this waits with no end. The expectation below is the brief's
+        // "nothing waits with no end"; it changes when the lead answers.
+        set: "in its room (never a receipt or a position)",
+        how: "no receipt",
+      },
+    ] as const;
+    const confirmedRows = sets.flatMap(({ set, how }) =>
+      [true, false].map((tookBatch) => ({
+        set,
+        how,
+        tookBatch,
+        returns: tookBatch ? "with both words" : "with only the confirmed word",
+      })),
+    );
+
+    it.each(confirmedRows)(
+      "(needs proof) $set: the computer returns $returns, and another person wrote in a paragraph that is not next to it: each word is once, the hold ends and the window reads synced",
+      async ({ how, tookBatch }) => {
         const scenario: Scenario = {
-          name: `hold-confirmed-then-batch-${tookBatch ? "both" : "confirmed-only"}`,
+          name: `hold-confirmed-${how.replaceAll(/[^a-z]+/gu, "-")}-${tookBatch ? "both" : "confirmed-only"}`,
           shape: batch,
           tookBatch,
           poolHasBatch: false,
@@ -816,11 +854,7 @@ describe("column 1, hold: a batch in flight to a lost computer stays with it", (
           unsynced: true,
         });
 
-        const { document } = await computerReturns(
-          scenario,
-          owing,
-          "no receipt",
-        );
+        const { document } = await computerReturns(scenario, owing, how);
         const eventually = typedTextsAfter(
           owing.rig,
           confirmed,
