@@ -540,14 +540,20 @@ describe("readyTaskSandbox", () => {
 
   it.each([
     [
+      "stopped",
       "start:firecracker-node-slot-unavailable",
       "No room to start this sandbox right now. Try again in a few minutes.",
     ],
-    ["start:provider-timeout", "couldn't wake the sandbox."],
+    ["stopped", "start:provider-timeout", "couldn't wake the sandbox."],
+    [
+      "suspended",
+      "resume:firecracker-node-slot-unavailable",
+      "No room to start this sandbox right now. Try again in a few minutes.",
+    ],
   ] as const)(
-    "reports a typed wake refusal to task-sandbox for %s",
-    async (failureCode, expected) => {
-      const accepted = summary({ state: "stopped", hostId: "host-sbx-1" });
+    "reports a typed wake refusal to task-sandbox for a %s sandbox with %s",
+    async (state, failureCode, expected) => {
+      const accepted = summary({ state, hostId: "host-sbx-1" });
       verbMock.mockResolvedValue({
         kind: "refused",
         status: 502,
@@ -575,7 +581,7 @@ describe("readyTaskSandbox", () => {
         expect.anything(),
         expect.anything(),
         "sbx_1",
-        "start",
+        state === "stopped" ? "start" : "resume",
         expect.anything(),
         expect.any(Number),
       );

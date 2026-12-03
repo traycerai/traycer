@@ -30,6 +30,8 @@ import {
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import {
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
+  SANDBOX_RESUME_SLOT_UNAVAILABLE,
+  SANDBOX_START_SLOT_UNAVAILABLE,
   type SandboxCatalogue,
   type SandboxCatalogueReadinessRequest,
   type SandboxCreateRequest,
@@ -2059,42 +2061,96 @@ describe("openLandingStagedTerminal", () => {
     });
   });
 
-  it("wakes the staged host with the landing terminal gesture", async () => {
-    const actual = await vi.importActual<
-      typeof import("@/lib/sandboxes/staged-sandbox-run")
-    >("@/lib/sandboxes/staged-sandbox-run");
-    mocks.runStagedSandbox.mockImplementation(actual.runStagedSandbox);
-    useStagedSandboxStore.getState().stage(SURFACE, {
-      kind: "existing",
-      hostId: NEW_HOST,
-      sandboxId: "sbx-1",
-      name: "api-refactor",
-      configuration: { kind: "personal" },
+  it.each([
+    {
+      state: "stopped",
+      verb: "start",
+      rowFailureCode: SANDBOX_START_SLOT_UNAVAILABLE,
+      returnedFailureCode: SANDBOX_START_SLOT_UNAVAILABLE,
+      expected:
+        "No room to start this sandbox right now. Try again in a few minutes.",
+    },
+    {
+      state: "suspended",
       verb: "resume",
-    });
-    mount(vi.fn());
-    const runner = latestRunner;
-    if (runner === null) throw new Error("expected the staged sandbox runner");
-
-    expect(openLandingStagedTerminal(SURFACE, SURFACE, runner).kind).toBe(
-      "taken",
-    );
-
-    await waitFor(() => {
-      expect(mocks.startSandboxWake).toHaveBeenCalledWith(
-        expect.any(QueryClient),
-        expect.any(Object),
-        NEW_HOST,
-        "open-terminal",
-      );
-    });
-    await waitFor(() => {
-      expect(readStagedSandbox(SURFACE)?.failure).toMatchObject({
+      rowFailureCode: SANDBOX_RESUME_SLOT_UNAVAILABLE,
+      returnedFailureCode: SANDBOX_RESUME_SLOT_UNAVAILABLE,
+      expected:
+        "No room to start this sandbox right now. Try again in a few minutes.",
+    },
+    {
+      state: "suspended",
+      verb: "resume",
+      rowFailureCode: SANDBOX_RESUME_SLOT_UNAVAILABLE,
+      returnedFailureCode: "resume:provider-timeout",
+      expected: "Couldn't resume api-refactor",
+    },
+  ] as const)(
+    "renders the current $verb refusal ($returnedFailureCode) with a client clock ahead of the row",
+    async ({ state, verb, rowFailureCode, returnedFailureCode, expected }) => {
+      const actual = await vi.importActual<
+        typeof import("@/lib/sandboxes/staged-sandbox-run")
+      >("@/lib/sandboxes/staged-sandbox-run");
+      mocks.runStagedSandbox.mockImplementation(actual.runStagedSandbox);
+      const clientNow = Date.now();
+      mocks.sandboxes = [
+        sandboxSummaryFixture({
+          id: "sbx-1",
+          hostId: NEW_HOST,
+          state,
+          failureCode: rowFailureCode,
+          lastTransitionAt: clientNow - 5 * 60 * 1000,
+        }),
+      ];
+      mocks.sandboxesAt = clientNow;
+      mocks.startSandboxWake.mockResolvedValue({
         kind: "failed",
-        code: "wake",
+        detail: "Test wake stopped",
+        failureCode: returnedFailureCode,
       });
-    });
-  });
+      useStagedSandboxStore.getState().stage(SURFACE, {
+        kind: "existing",
+        hostId: NEW_HOST,
+        sandboxId: "sbx-1",
+        name: "api-refactor",
+        configuration: { kind: "personal" },
+        verb,
+      });
+      mount(vi.fn());
+      const runner = latestRunner;
+      if (runner === null)
+        throw new Error("expected the staged sandbox runner");
+
+      expect(openLandingStagedTerminal(SURFACE, SURFACE, runner).kind).toBe(
+        "taken",
+      );
+
+      await waitFor(() => {
+        expect(mocks.startSandboxWake).toHaveBeenCalledWith(
+          expect.any(QueryClient),
+          expect.any(Object),
+          NEW_HOST,
+          "open-terminal",
+        );
+        expect(readStagedSandbox(SURFACE)?.failure).toMatchObject({
+          kind: "failed",
+          code: "wake",
+        });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("sandbox-setup-line").textContent).toContain(
+          expected,
+        );
+      });
+      if (returnedFailureCode !== rowFailureCode) {
+        expect(
+          screen.getByTestId("sandbox-setup-line").textContent,
+        ).not.toContain(
+          "No room to start this sandbox right now. Try again in a few minutes.",
+        );
+      }
+    },
+  );
 });
 
 /** A modal tab's composer: its line, its send and its phase 2. */

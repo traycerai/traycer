@@ -1174,6 +1174,8 @@ export const SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE = "provider_unavailable";
 export const SANDBOX_REFUSAL_CODE_PROVIDER_FAILED = "provider_failed";
 export const SANDBOX_START_SLOT_UNAVAILABLE =
   "start:firecracker-node-slot-unavailable";
+export const SANDBOX_RESUME_SLOT_UNAVAILABLE =
+  "resume:firecracker-node-slot-unavailable";
 export const SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT =
   "sandbox_transition_conflict";
 export const SANDBOX_REFUSAL_CODE_BUSY = "sandbox_busy";

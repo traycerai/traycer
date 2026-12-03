@@ -948,24 +948,28 @@ describe("wakeSandboxOnPick across accounts", () => {
 
   it.each([
     [
+      "stopped",
       "start:firecracker-node-slot-unavailable",
       "No room to start this sandbox right now. Try again in a few minutes.",
     ],
-    ["start:provider-capacity", null],
+    ["stopped", "start:provider-capacity", null],
+    [
+      "suspended",
+      "resume:firecracker-node-slot-unavailable",
+      "No room to start this sandbox right now. Try again in a few minutes.",
+    ],
   ] as const)(
-    "reports a typed refusal when picking a stopped sandbox for %s",
-    async (failureCode, message) => {
+    "reports a typed refusal when picking a %s sandbox for %s",
+    async (state, failureCode, message) => {
       const binding = createFakeSandboxBinding();
       mocks.binding = binding;
-      binding.auth.listSandboxes.mockImplementation(
-        listOf({ state: "stopped" }),
-      );
+      binding.auth.listSandboxes.mockImplementation(listOf({ state }));
       binding.auth.runSandboxVerb.mockResolvedValue({
         ...refusal(502, "provider_failed"),
         failureCode,
       });
 
-      wakeSandboxOnPick(sandboxOption("stopped", false), null);
+      wakeSandboxOnPick(sandboxOption(state, false), null);
       await settleWake();
 
       if (message === null) {
@@ -976,7 +980,12 @@ describe("wakeSandboxOnPick across accounts", () => {
       } else {
         expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(message);
       }
-      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
+        "sbx_1",
+        state === "stopped" ? "start" : "resume",
+        null,
+        WAKE_BUDGET_MS,
+      );
     },
   );
 

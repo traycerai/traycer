@@ -7,6 +7,7 @@ import {
   SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
   SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
   SANDBOX_START_SLOT_UNAVAILABLE,
+  SANDBOX_RESUME_SLOT_UNAVAILABLE,
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   SANDBOX_REFUSAL_CODE_VERB_NOT_AVAILABLE,
   sandboxAutomationOpenResponseSchema,
@@ -1110,10 +1111,11 @@ export const SANDBOX_FROZEN_MESSAGE =
 /** Said with no remedy, where the reader cannot buy credits or the sandbox may not be theirs. */
 export const SANDBOX_OUT_OF_CREDITS = "This sandbox is out of credits.";
 
-export function sandboxStartCapacityRefusalMessage(
+export function sandboxWakeCapacityRefusalMessage(
   failureCode: string | null | undefined,
 ): string | null {
-  return failureCode === SANDBOX_START_SLOT_UNAVAILABLE
+  return failureCode === SANDBOX_START_SLOT_UNAVAILABLE ||
+    failureCode === SANDBOX_RESUME_SLOT_UNAVAILABLE
     ? "No room to start this sandbox right now. Try again in a few minutes."
     : null;
 }

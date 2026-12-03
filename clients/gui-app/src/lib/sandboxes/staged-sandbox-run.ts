@@ -9,6 +9,7 @@ import {
 import {
   SANDBOX_VERB_FETCH_TIMEOUT_MS,
   createAnswerNeedsFreshKey,
+  sandboxWakeCapacityRefusalMessage,
   type SandboxControlFailure,
   type SandboxLifecycleVerbFetchResult,
   type SandboxWakeOutcome,
@@ -143,6 +144,28 @@ export interface StagedSandboxRunDeps {
  * old run sees it is no longer current and stops).
  */
 const running = new Map<string, string>();
+
+// The typed refusal belongs to this failure object. Restored stages and later
+// attempts cannot inherit it through the persisted generic wake failure.
+const stagedWakeRefusalCodes = new WeakMap<StagedSandboxFailure, string>();
+
+export function stagedWakeRefusalMessage(
+  stage: StagedSandbox | null,
+  row: SandboxSummary | undefined,
+): string | null {
+  const failure = stage?.failure;
+  if (
+    failure === null ||
+    failure === undefined ||
+    (row?.state !== "stopped" && row?.state !== "suspended")
+  ) {
+    return null;
+  }
+  const code = stagedWakeRefusalCodes.get(failure);
+  return row.failureCode === code
+    ? sandboxWakeCapacityRefusalMessage(code)
+    : null;
+}
 
 interface SandboxSession {
   readonly userId: string | null;
@@ -424,7 +447,15 @@ async function wakeCurrentStage(
   // A newer request owns settlement. Supersession is not a failed wake.
   if (observed === "unknown") return false;
   if (!awake) {
-    fail(surfaceKey, stagedWakeFailure(answered));
+    const failure = stagedWakeFailure(answered);
+    if (
+      typeof answered === "object" &&
+      answered?.kind === "failed" &&
+      answered.failureCode !== undefined
+    ) {
+      stagedWakeRefusalCodes.set(failure, answered.failureCode);
+    }
+    fail(surfaceKey, failure);
     return false;
   }
   // A list read still on its way predates the wake: the wait must not join

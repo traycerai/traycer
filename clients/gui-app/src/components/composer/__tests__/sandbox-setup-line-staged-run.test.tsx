@@ -81,6 +81,7 @@ const FACTS: SandboxSetupLineFacts = {
   sandboxAwake: null,
   sandboxStoppable: false,
   sandboxResting: false,
+  sandboxWakeRefusalMessage: null,
 };
 
 function RenderedSetupLine(props: { readonly surfaceKey: string }) {

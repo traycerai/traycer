@@ -491,6 +491,19 @@ describe("per state", () => {
     );
   });
 
+  it("keeps the suspended card's usual status without a last-attempt line", () => {
+    renderCard(
+      sandboxOf("suspended", false, {
+        failureCode: "resume:firecracker-node-slot-unavailable",
+      }),
+    );
+
+    expect(
+      screen.getByTestId("sandbox-card-operational-line").textContent,
+    ).toBe("Resumes on your next action.");
+    expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
+  });
+
   it("does not show a frozen notice for a destroyed row whose summary kept the frozen flag", () => {
     renderCard(sandboxOf("destroyed", false, { frozen: true }));
     expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
@@ -1254,6 +1267,22 @@ describe("verbs", () => {
     renderCard(sandboxOf("stopped", false, {}));
 
     fireEvent.click(screen.getByTestId("sandbox-card-start"));
+
+    expect(
+      await screen.findByText(
+        /No room to start this sandbox right now\. Try again in a few minutes\./,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("shows the typed resume refusal in the card's operation failure", async () => {
+    mocks.binding?.auth.runSandboxVerb.mockResolvedValue({
+      ...refusal(502, "provider_failed"),
+      failureCode: "resume:firecracker-node-slot-unavailable",
+    });
+    renderCard(sandboxOf("suspended", false, {}));
+
+    fireEvent.click(screen.getByTestId("sandbox-card-resume"));
 
     expect(
       await screen.findByText(
