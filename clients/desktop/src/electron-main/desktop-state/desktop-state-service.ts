@@ -4666,6 +4666,16 @@ export class DesktopStateService {
           ),
           accountRetirements: Object.fromEntries(cutoffs.accountRetirements),
           clearFiles: cutoffs.clearFiles,
+          draftImagesFrom: cutoffs.draftImagesFrom,
+          legacyMarks: Object.fromEntries(cutoffs.legacyMarks),
+          receiptsJudgedThrough: cutoffs.receiptsJudgedThrough,
+          accountsProven:
+            cutoffs.accountsProven === null
+              ? null
+              : {
+                  through: cutoffs.accountsProven.through,
+                  accounts: [...cutoffs.accountsProven.accounts].toSorted(),
+                },
         },
         null,
         2,
@@ -5223,7 +5233,8 @@ export class DesktopStateService {
     if (edit.clearRevision !== this.clearRevision) return null;
     const { address } = edit;
     const current = this.draftTakeSlot(address);
-    const previous = this.admittedDraftEdits.get(edit.editorId) ?? 0;
+    const writer = JSON.stringify([edit.editorId, address.kind, address.key]);
+    const previous = this.admittedDraftEdits.get(writer) ?? 0;
     if (edit.sequence <= previous)
       return current?.editId === authoredDraftEditId(edit) ? current : null;
     const taken = this.takenDraftAddresses.get(edit.draftId);
@@ -5236,9 +5247,16 @@ export class DesktopStateService {
       return null;
     const slot = admitAuthoredDraftEdit(edit, current);
     if (slot === null) return null;
-    this.admittedDraftEdits.set(edit.editorId, edit.sequence);
+    this.admittedDraftEdits.set(writer, edit.sequence);
     this.installDraftTakeSlot(address, slot);
     return slot;
+  }
+
+  occupyDraftSlot(address: DraftTakeAddress, clearRevision: number): void {
+    if (clearRevision !== this.clearRevision) return;
+    const slot = this.draftTakeSlot(address);
+    if (slot?.leased === true && !slot.used)
+      this.installDraftTakeSlot(address, { ...slot, used: true });
   }
 
   prepareChatDraftTake(source: DraftTakeSource): DraftTake | null {
@@ -5273,11 +5291,13 @@ export class DesktopStateService {
     this.takenDraftAddresses.set(take.draftId, take.address);
     const current = this.draftTakeSlot(take.address);
     if (current !== null && current.draftId !== take.draftId) return;
+    const kept = parseMirroredDraftRow(take.kept);
     this.installDraftTakeSlot(take.address, {
       draftId: take.freshId,
       row: take.kept,
-      editId: take.kept === null ? null : (current?.editId ?? null),
+      editId: typeof kept?.draftEditId === "string" ? kept.draftEditId : null,
       used: take.kept !== null,
+      leased: true,
     });
   }
 
@@ -5308,19 +5328,29 @@ export class DesktopStateService {
     if (collection === null) return null;
     const state = asRecordValue(unit.current.value?.state ?? null);
     const rows = asRecordValue(state?.[collection] ?? null);
+    const leases = asRecordValue(state?.draftSlotsByAddress ?? null);
+    const lease = asRecordValue(leases?.[address.key] ?? null);
+    const leasedId = typeof lease?.draftId === "string" ? lease.draftId : null;
     const row = serializedDraftRow(
       rows?.[address.key],
       mirroredComposerChatId(unit, address.key),
     );
     return row === null
-      ? held === undefined
+      ? leasedId === null
         ? null
-        : { ...held, row: null }
+        : {
+            draftId: leasedId,
+            row: null,
+            editId: null,
+            used: lease?.used === true,
+            leased: true,
+          }
       : {
           draftId: row.draftId,
           row: JSON.stringify(row),
           editId: typeof row.draftEditId === "string" ? row.draftEditId : null,
           used: true,
+          leased: leasedId === row.draftId,
         };
   }
 
@@ -5343,6 +5373,9 @@ export class DesktopStateService {
       const state = asRecordValue(value?.state ?? null);
       const draft = parseMirroredDraftRow(slot.row);
       const rows = { ...asRecordValue(state?.[collection] ?? null) };
+      const leases = { ...asRecordValue(state?.draftSlotsByAddress ?? null) };
+      if (slot.leased)
+        leases[address.key] = { draftId: slot.draftId, used: slot.used };
       if (draft === null) delete rows[address.key];
       else
         rows[address.key] = JSON.stringify({
@@ -5352,7 +5385,11 @@ export class DesktopStateService {
       this.applyOrdinary(unit, {
         version: 0,
         ...value,
-        state: { ...state, [collection]: rows },
+        state: {
+          ...state,
+          [collection]: rows,
+          ...(slot.leased ? { draftSlotsByAddress: leases } : {}),
+        },
       });
       this.pendingDraftSlots.delete(slotKey);
       this.publishRecord(null, unit, null, true);
@@ -5393,9 +5430,14 @@ export class DesktopStateService {
     });
   }
 
-  keptChatDraftIsSafe(take: DraftTake): boolean {
+  keptChatDraftIsSafe(
+    take: DraftTake,
+    owningHost: string | undefined,
+  ): boolean {
     if (take.clearGeneration !== this.ledger.cutoffs.clearGeneration)
       return true;
+    if (this.pendingDraftSlots.has(draftTakeSlotKey(take.address)))
+      return false;
     const unit = this.loadedRecord({
       key: draftTakeRecordKey(take.address),
       accountId: null,
@@ -5408,10 +5450,14 @@ export class DesktopStateService {
       rows?.[take.address.key],
       mirroredComposerChatId(unit, take.address.key),
     );
-    return (
-      row?.draftId === take.freshId ||
-      (unit.durableSeq >= unit.editSeq && row?.draftId !== take.draftId)
-    );
+    if (row?.draftId === take.freshId)
+      return (
+        owningHost === undefined ||
+        (row.ownerHostId === owningHost &&
+          typeof row.hostRevision === "number" &&
+          row.hostRevision > 0)
+      );
+    return unit.durableSeq >= unit.editSeq && row?.draftId !== take.draftId;
   }
 
   private *admittedMirroredRows(draftId: string | null) {

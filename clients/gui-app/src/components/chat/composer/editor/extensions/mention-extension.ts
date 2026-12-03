@@ -1,4 +1,7 @@
-import { authorComposerCommand } from "@/lib/composer/composer-authored-edit";
+import {
+  applyComposerAttachmentResult,
+  authorComposerCommand,
+} from "@/lib/composer/composer-authored-edit";
 import { mergeAttributes, type Editor } from "@tiptap/core";
 import Mention from "@tiptap/extension-mention";
 import { PluginKey } from "@tiptap/pm/state";
@@ -178,7 +181,9 @@ export function commitBrowserTabPreviewInsertion(
     // would land in the NEXT message. No `.focus()` either - a late insert
     // must not steal the caret from whatever the user is doing now.
     if (composerDraftGeneration(editor) !== draftGeneration) return;
-    editor.chain().insertImageAttachment(image).run();
+    applyComposerAttachmentResult(editor, () =>
+      editor.chain().insertImageAttachment(image).run(),
+    );
   });
 }
 

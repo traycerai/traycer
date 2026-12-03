@@ -415,10 +415,11 @@ function registerModalFirstMessage(handoff: RegisterInitialChatHandoffInput) {
     hostId === null || userId === null || draftDeliveries === undefined
       ? null
       : { hostId, accountId: userId, epicId, chatId };
-  const tracked = trackDesktopChatDraftSend(scope, messageId, draftDeliveries);
-  const registered = tracked && registerFirstMessageHandoff(handoff);
-  if (tracked && !registered)
-    settleDesktopChatDraftSend(scope, messageId, false);
+  const saved = registerFirstMessageHandoff(handoff);
+  const registered =
+    saved && trackDesktopChatDraftSend(scope, messageId, draftDeliveries);
+  if (saved && !registered)
+    useInitialChatHandoffStore.getState().consume(handoff);
   return { scope, registered };
 }
 

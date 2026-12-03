@@ -17,7 +17,10 @@ import type {
   LandingSendsView,
   QueueEditDraftProof,
 } from "@traycer-clients/shared/landing-send-operations";
-import type { AuthoredDraftEdit } from "@traycer-clients/shared/draft-take-operations";
+import type {
+  AuthoredDraftEdit,
+  DraftTakeAddress,
+} from "@traycer-clients/shared/draft-take-operations";
 
 import {
   forgetStoredLandingDraftRetirement,
@@ -122,6 +125,7 @@ export function desktopLandingDraftPresentation(
 
 let bridge: LandingSendsBridge | null = null;
 let appliedDraftClear = 0;
+const mainDraftHandBacks = new Set<string>();
 
 /**
  * Serve the landing sends from main in this window. The desktop entry calls
@@ -130,6 +134,7 @@ let appliedDraftClear = 0;
 export function installDesktopLandingSends(next: LandingSendsBridge): void {
   bridge = next;
   appliedDraftClear = 0;
+  mainDraftHandBacks.clear();
   useLandingSendStamps.setState({
     view: null,
     bootstrapRead: { kind: "reading" },
@@ -261,6 +266,20 @@ export function authorDesktopDraft(
   return result.kind === "draft-authored" ? result.draftId : null;
 }
 
+export function occupyDesktopDraftSlot(
+  address: DraftTakeAddress,
+  clearRevision: number,
+  accountId: string,
+): void {
+  if (bridge !== null)
+    callLandingRetirement({
+      kind: "occupy-draft-slot",
+      address,
+      clearRevision,
+      accountId,
+    });
+}
+
 export function hasSavedLandingRecovery(
   draftId: string,
   content: unknown,
@@ -317,6 +336,7 @@ export function allocateLandingDraftId(): string {
 
 export function landingDraftClearApplied(revision: number): void {
   appliedDraftClear = Math.max(appliedDraftClear, revision);
+  mainDraftHandBacks.clear();
 }
 
 export function retireDesktopLandingDraft(
@@ -423,6 +443,20 @@ export function reserveDesktopSandboxDraft(
   return answer.kind === "chat-draft-send-tracked";
 }
 
+export function finishDesktopSandboxDraftReturn(
+  sandboxSendId: string,
+  accountId: string | null,
+): void {
+  if (bridge === null || accountId === null) return;
+  heard(
+    callLandingRetirement({
+      kind: "finish-sandbox-draft-return",
+      sandboxSendId,
+      accountId,
+    }),
+  );
+}
+
 export function trackDesktopQueueEditDraft(
   scope: ChatDraftSendScope | null,
   actionId: string,
@@ -464,8 +498,23 @@ export function settleDesktopChatDraftSend(
     observeDesktopChatDraftSends(scope, [messageId]);
     return;
   }
-  heard(
-    callLandingRetirement({ kind: "refuse-chat-draft-send", scope, messageId }),
+  const answer = callLandingRetirement({
+    kind: "refuse-chat-draft-send",
+    scope,
+    messageId,
+  });
+  if (answer.kind === "chat-draft-send-settled" && answer.returned === "slot")
+    mainDraftHandBacks.add(messageId);
+  heard(answer);
+}
+
+export function consumeMainDraftHandBack(
+  messageId: string | null,
+  actionId: string,
+): boolean {
+  return (
+    mainDraftHandBacks.delete(messageId ?? actionId) ||
+    mainDraftHandBacks.delete(actionId)
   );
 }
 
@@ -475,23 +524,24 @@ export function settleDesktopQueueEditDraft(
   accepted: boolean,
 ): void {
   if (bridge === null || scope === null) return;
-  heard(
-    callLandingRetirement(
-      accepted
-        ? {
-            kind: "confirm-chat-draft-sends",
-            scope,
-            messageIds: [actionId],
-            queueEdit: true,
-          }
-        : {
-            kind: "refuse-chat-draft-send",
-            scope,
-            messageId: actionId,
-            queueEdit: true,
-          },
-    ),
+  const answer = callLandingRetirement(
+    accepted
+      ? {
+          kind: "confirm-chat-draft-sends",
+          scope,
+          messageIds: [actionId],
+          queueEdit: true,
+        }
+      : {
+          kind: "refuse-chat-draft-send",
+          scope,
+          messageId: actionId,
+          queueEdit: true,
+        },
   );
+  if (answer.kind === "chat-draft-send-settled" && answer.returned === "slot")
+    mainDraftHandBacks.add(actionId);
+  heard(answer);
 }
 
 /** A null answer holds proof until main can read its pending edits. */

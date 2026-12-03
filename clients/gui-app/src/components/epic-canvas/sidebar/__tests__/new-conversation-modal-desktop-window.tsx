@@ -1,4 +1,5 @@
 import type { ComponentType } from "react";
+import { Selection } from "@tiptap/pm/state";
 import { expect } from "vitest";
 import type { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import {
@@ -113,6 +114,19 @@ export async function openModalWindow(
         ),
       ),
     type: (text: string) => box.typeInto(input(), text),
+    typeAuthor: (text: string) => {
+      const { view } = box.editorOf(input());
+      rtl.act(() => {
+        // jsdom has no contenteditable default insert. Give ProseMirror the
+        // text and the default transaction the browser input would provide.
+        const position = Selection.atEnd(view.state.doc).to;
+        const insert = () => view.state.tr.insertText(text, position);
+        const handled = view.someProp("handleTextInput", (handler) =>
+          handler(view, position, position, text, insert),
+        );
+        if (!handled) view.dispatch(insert());
+      });
+    },
     /** Undo, as the keyboard does. */
     undo: () => {
       rtl.act(() => {

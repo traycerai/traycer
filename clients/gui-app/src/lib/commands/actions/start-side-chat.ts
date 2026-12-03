@@ -124,27 +124,28 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
     epicId: args.epicId,
     chatId,
   };
-  if (
-    hasMessage &&
-    (!trackDesktopChatDraftSend(draftScope, messageId, args.draftDeliveries) ||
-      !registerFirstMessageHandoff({
-        ...scope,
-        chatId,
-        content: args.content,
-        settings: args.settings,
-        worktreeIntent: args.worktreeIntent,
-        placement: args.placement,
-        messageId,
-        clientActionId,
-        createdAt: now,
-        ...(args.draftDeliveries === undefined
-          ? {}
-          : { draftDeliveries: args.draftDeliveries }),
-      }))
-  ) {
-    if (args.draftDeliveries !== undefined)
-      settleDesktopChatDraftSend(draftScope, messageId, false);
-    return null;
+  if (hasMessage) {
+    const saved = registerFirstMessageHandoff({
+      ...scope,
+      chatId,
+      content: args.content,
+      settings: args.settings,
+      worktreeIntent: args.worktreeIntent,
+      placement: args.placement,
+      messageId,
+      clientActionId,
+      createdAt: now,
+      ...(args.draftDeliveries === undefined
+        ? {}
+        : { draftDeliveries: args.draftDeliveries }),
+    });
+    if (!saved) return null;
+    if (
+      !trackDesktopChatDraftSend(draftScope, messageId, args.draftDeliveries)
+    ) {
+      useInitialChatHandoffStore.getState().consume(scope);
+      return null;
+    }
   }
   const initialMessage: CreateChatInitialMessageV14 | null = hasMessage
     ? {

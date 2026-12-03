@@ -68,11 +68,25 @@ it.each([
     const arrived = Promise.withResolvers<void>();
     let echoArrived = false;
     let applyingEcho = false;
+    let parkSibling = false;
+    const siblingNotices: Array<() => void> = [];
     const openWindow = main.openWindow.bind(main);
     vi.spyOn(main, "openWindow").mockImplementation((windowId) => {
       const bridge = openWindow(windowId);
       if (windowId !== "w2" && windowId !== "w1") return bridge;
       const setItem = bridge.setItem.bind(bridge);
+      if (windowId === "w1") {
+        const receive = bridge.receive.bind(bridge);
+        bridge.receive = (change) => {
+          if (
+            parkSibling &&
+            change.kind === "record" &&
+            change.id.key === "traycer-gui-app:new-conversation-drafts"
+          )
+            siblingNotices.push(() => receive(change));
+          else receive(change);
+        };
+      }
       bridge.setItem = (request) => {
         const delayed =
           request.id.key === "traycer-gui-app:new-conversation-drafts" &&
@@ -115,10 +129,10 @@ it.each([
       onTestFinished,
     );
     if (start === "leftover") {
-      modal.type("older draft ");
+      modal.typeAuthor("older draft ");
       await main.flush();
     }
-    modal.type("send this once");
+    modal.typeAuthor("send this once");
     await arrived.promise;
     const { useNewConversationModalStore } =
       await import("@/stores/epics/new-conversation-modal-store");
@@ -127,20 +141,11 @@ it.each([
         ?.draftId;
     if (draftId === null || draftId === undefined)
       throw new Error("expected the submitted draft");
-    const retired = Promise.withResolvers<void>();
-    onTestFinished(
-      ledger.store.onRetirementChange(() => {
-        if (ledger.store.retiredState(draftId) === "retired") retired.resolve();
-      }),
-    );
     const hostAnswer = Promise.withResolvers<{
       chatId: string;
       initialTurnStarted: boolean;
     }>();
     testState.createChat.mockReturnValueOnce(hostAnswer.promise);
-    await modal.submit();
-    expect(testState.createChat).toHaveBeenCalledTimes(1);
-    modal.unmount();
     const offered: DraftDocument = {
       draftId,
       kind: "new-chat",
@@ -190,6 +195,19 @@ it.each([
       onTestFinished,
     );
     expect(echoArrived).toBe(true);
+    if (edit) expect(sibling.editorText()).toBe("send this once");
+    parkSibling = edit;
+    const retired = Promise.withResolvers<void>();
+    const notices = ledger
+      .openWindow("observer")
+      .landingSends.onChange((view) => {
+        if (view?.deliveries.some((delivery) => delivery.draftId === draftId))
+          retired.resolve();
+      });
+    onTestFinished(() => notices.dispose());
+    await modal.submit();
+    expect(testState.createChat).toHaveBeenCalledTimes(1);
+    modal.unmount();
 
     const finish = {
       retire: async () => {
@@ -213,13 +231,15 @@ it.each([
         await finish[step]();
         await main.flush();
         if (step === "mirror" && edit) {
-          sibling.type(" plus a real edit");
+          sibling.typeAuthor(" plus a real edit");
+          parkSibling = false;
+          for (const apply of siblingNotices.splice(0)) apply();
           await main.flush();
         }
       });
     }
 
-    const text = edit ? "old host echo plus a real edit" : null;
+    const text = edit ? "send this once plus a real edit" : null;
     expect(sibling.draftText()).toBe(text);
     expect(sibling.editorText()).toBe(text ?? "");
     if (!edit) expect(modal.draftText()).toBeNull();

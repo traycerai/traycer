@@ -4,6 +4,7 @@ import { isFieldRecord } from "./preference-field-edits";
 import { z } from "zod";
 import {
   authoredDraftEditSchema,
+  draftTakeAddressSchema,
   draftTakeSourceSchema,
 } from "./draft-take-operations";
 
@@ -92,6 +93,12 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     accountId: idSchema,
   }),
   z.strictObject({
+    kind: z.literal("occupy-draft-slot"),
+    address: draftTakeAddressSchema,
+    clearRevision: z.number().int().nonnegative(),
+    accountId: idSchema,
+  }),
+  z.strictObject({
     kind: z.literal("track-chat-draft-send"),
     send: chatDraftSendSchema,
   }),
@@ -106,10 +113,16 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     scope: z.strictObject(chatScopeFields),
     messageId: idSchema,
     queueEdit: z.literal(true).optional(),
+    savedHandBack: z.literal(true).optional(),
   }),
   z.strictObject({
     kind: z.literal("queue-edit-proof-targets"),
     scope: z.strictObject(chatScopeFields),
+  }),
+  z.strictObject({
+    kind: z.literal("finish-sandbox-draft-return"),
+    sandboxSendId: idSchema,
+    accountId: idSchema,
   }),
   z.strictObject({
     kind: z.literal("observe-queue-edit-drafts"),
@@ -256,7 +269,10 @@ export interface LandingDraftRetirementSnapshot {
 export type LandingSendsResponse =
   | { readonly kind: "draft-authored"; readonly draftId: string }
   | { readonly kind: "chat-draft-send-tracked" }
-  | { readonly kind: "chat-draft-send-settled" }
+  | {
+      readonly kind: "chat-draft-send-settled";
+      readonly returned?: "slot" | "displaced" | "saved";
+    }
   | {
       readonly kind: "queue-edit-proof-targets";
       readonly messageIds: readonly string[];

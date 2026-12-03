@@ -1027,8 +1027,9 @@ export function restoreComposerDraftIdentity(
   } | null,
   accountId: string | null,
 ): void {
-  const deliveries = restore?.draftDeliveries?.filter(
-    ({ target }) => target.accountId === accountId,
+  const deliveries = restore?.draftDeliveries?.flatMap(
+    ({ target, draftId, sourceChatId }) =>
+      target.accountId === accountId ? [{ draftId, target, sourceChatId }] : [],
   );
   if (deliveries === undefined || deliveries.length === 0) return;
   const key = writableChatDraftKey(address);

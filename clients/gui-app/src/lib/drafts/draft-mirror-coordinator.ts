@@ -180,7 +180,12 @@ type SessionEntry = {
 };
 
 const sessions = new Map<string, SessionEntry>();
-const closingWrites = new Map<Promise<void>, string>();
+const drainingWrites = new Map<Promise<void>, string>();
+
+function drainWhenDelivered(draftId: string, write: Promise<void>): void {
+  drainingWrites.set(write, draftId);
+  void write.then(() => drainingWrites.delete(write));
+}
 const sessionClients = new Map<
   string,
   VersionedHostRequester<HostRpcRegistry>
@@ -651,7 +656,7 @@ const sink: DraftMirrorSink = {
       const accountId = currentDraftBlobOwnerId();
       if (
         accountId !== null &&
-        desktopLandingDraftIsDelivered(document.draftId)
+        desktopLandingDraftAdmission(document.draftId) !== "allowed"
       )
         observeDesktopTakenDraftOnHost(
           document.draftId,
@@ -1475,11 +1480,11 @@ export async function drainDeliveredDraftWrites(
   draftIds: readonly string[],
 ): Promise<void> {
   const delivered = new Set(draftIds);
-  const detached = [...closingWrites].flatMap(([write, id]) =>
+  const outstanding = [...drainingWrites].flatMap(([write, id]) =>
     delivered.has(id) ? [write] : [],
   );
   await Promise.all([
-    ...detached,
+    ...outstanding,
     ...[...sessions.values()].map(({ session }) =>
       session.drainWrites(draftIds),
     ),
@@ -1588,22 +1593,31 @@ export function upsertMirroredDraft(
   signal: AbortSignal,
 ) {
   const accountId = currentDraftBlobOwnerId();
-  const dispatchSignal =
+  let dispatchSignal = signal;
+  if (
     desktopLandingSends() &&
     (draft.kind === "chat-composer" || draft.kind === "new-chat")
-      ? guardHostDispatch(
-          new AbortController().signal,
-          () =>
-            hostDispatchIsCurrent(signal) &&
-            accountId !== null &&
-            currentDraftBlobOwnerId() === accountId &&
-            admitDesktopDraftPublication(draft.draftId, {
-              accountId,
-              hostId: owner.hostId,
-            }),
-        )
-      : signal;
-  return owner.client.requestAsVersion(
+  ) {
+    if (
+      accountId === null ||
+      !hostDispatchIsCurrent(signal) ||
+      !admitDesktopDraftPublication(draft.draftId, {
+        accountId,
+        hostId: owner.hostId,
+      })
+    )
+      return Promise.reject(
+        new DOMException("Draft publication cancelled", "AbortError"),
+      );
+    dispatchSignal = guardHostDispatch(
+      AbortSignal.any([signal]),
+      () =>
+        hostDispatchIsCurrent(signal) &&
+        currentDraftBlobOwnerId() === accountId &&
+        desktopLandingDraftAdmission(draft.draftId) === "allowed",
+    );
+  }
+  const sent = owner.client.requestAsVersion(
     "drafts.upsert",
     { draft },
     {
@@ -1612,6 +1626,15 @@ export function upsertMirroredDraft(
       dispatchSignal,
     },
   );
+  if (dispatchSignal !== signal)
+    drainWhenDelivered(
+      draft.draftId,
+      sent.then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
+  return sent;
 }
 
 export function acquireDraftMirrorSession(
@@ -1705,8 +1728,7 @@ export function releaseDraftMirrorSession(hostId: string): void {
   if (existing.refCount > 0) return;
   for (const [id, promise] of existing.session.pendingWrites()) {
     const write = promise.catch(() => undefined);
-    closingWrites.set(write, id);
-    void write.then(() => closingWrites.delete(write));
+    drainWhenDelivered(id, write);
   }
   existing.session.close();
   sessions.delete(hostId);
@@ -1781,7 +1803,7 @@ export function resetDraftMirrorCoordinatorForTests(): void {
     entry.session.close();
   }
   sessions.clear();
-  closingWrites.clear();
+  drainingWrites.clear();
   sessionClients.clear();
   knownLandingDraftIds.clear();
   cloudScopeIdByHost.clear();

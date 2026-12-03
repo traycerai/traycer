@@ -107,6 +107,44 @@ function start(directory: string, control: FsControl): Harness {
   return startWithRoutes(directory, control, routes);
 }
 
+it("carries import and account evidence through an index rewrite and restart", async () => {
+  const dir = requireDirectory();
+  const importFile = join(dir, "import.json");
+  const evidence = {
+    draftImagesFrom: 1,
+    legacyMarks: { sends: { generation: 2, state: "imported" } },
+    receiptsJudgedThrough: 11,
+    accountsProven: { through: 7, accounts: [accountHash(ACCOUNT_A)] },
+  };
+  await writeFile(
+    importFile,
+    JSON.stringify({
+      formatVersion: 1,
+      body: [],
+      clearGeneration: 3,
+      clearCutoff: 3,
+      recordCutoffs: {},
+      clearFiles: [],
+      ...evidence,
+    }),
+  );
+  const { service } = start(dir, new FsControl());
+  await service.load();
+  await service.clear({ requestId: "first-clear" });
+  await service.flush();
+
+  const { service: reopened } = start(dir, new FsControl());
+  await reopened.load();
+  expect(reopened.clearFence()).toMatchObject({
+    generation: 4,
+    imagesFrom: evidence.draftImagesFrom,
+  });
+  await reopened.clear({ requestId: "second-clear" });
+  await reopened.flush();
+  const saved: unknown = JSON.parse(await readFile(importFile, "utf8"));
+  expect(saved).toMatchObject({ clearGeneration: 5, ...evidence });
+});
+
 function accountHash(accountId: string): string {
   return createHash("sha256")
     .update(accountId, "utf8")

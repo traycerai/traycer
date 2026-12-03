@@ -60,7 +60,10 @@ import {
   type PendingSandboxSendRequest,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { reserveDesktopSandboxDraft } from "@/lib/persist/landing-sends-port";
+import {
+  finishDesktopSandboxDraftReturn,
+  reserveDesktopSandboxDraft,
+} from "@/lib/persist/landing-sends-port";
 import {
   desktopUndeliveredSends,
   markMintedUndeliveredSend,
@@ -926,6 +929,7 @@ async function returnBoundMessage(
     await outcome.readsSettled;
     if (outcome.draftId === null || !boundReturnCurrent(send))
       return { kind: "none" };
+    finishDesktopSandboxDraftReturn(id, send.userId);
     returned = { kind: "landing-draft", draftId: outcome.draftId };
   } else {
     const qualified =

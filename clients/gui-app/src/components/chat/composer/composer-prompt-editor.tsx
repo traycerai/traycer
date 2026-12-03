@@ -71,6 +71,7 @@ import {
 } from "@/lib/composer/composer-draft-generation";
 
 import {
+  applyComposerAttachmentResult,
   authorComposerCommand,
   beginComposerInput,
   isAuthoredComposerUpdate,
@@ -279,12 +280,13 @@ export interface ComposerPromptEditorProps {
         images: ReadonlyArray<PastedComposerImage>,
       ) => ReadonlyArray<PastedComposerImageOutcome>)
     | null;
+  /** An editor mutation caused by typing, editor commands, or a drop/paste. */
+  readonly onAuthoredDocumentChange?: (() => void) | undefined;
   /**
    * A real document mutation (Tiptap's own `docChanged`-gated `update` event -
    * typing, pasting, an image insert/remove, or a programmatic `setContent`).
    * Never fired for a caret-only move; see `onSelectionChange`.
    */
-  readonly onAuthoredDocumentChange?: (() => void) | undefined;
   readonly onDocumentChange: (
     content: JsonContent,
     selection: { readonly from: number; readonly to: number },
@@ -788,7 +790,9 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       content: JsonContent,
       selection: { readonly from: number; readonly to: number } | null,
     ) => {
-      applyContent(content, selection, false);
+      withoutCaretWrites(projectingContentRef, () =>
+        applyContent(content, selection, false),
+      );
     },
     [applyContent],
   );
@@ -876,7 +880,9 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const removeImageAttachmentById = useCallback(
     (id: string) => {
       if (editor === null) return;
-      editor.commands.removeImageAttachmentById(id);
+      applyComposerAttachmentResult(editor, () =>
+        editor.commands.removeImageAttachmentById(id),
+      );
     },
     [editor],
   );
@@ -894,7 +900,9 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const settleFileAttachment = useCallback(
     (id: string, settlement: FileNodeSettlement): boolean => {
       if (editor === null || editor.isDestroyed) return false;
-      return editor.commands.settleFileAttachmentById(id, settlement);
+      return applyComposerAttachmentResult(editor, () =>
+        editor.commands.settleFileAttachmentById(id, settlement),
+      );
     },
     [editor],
   );
@@ -902,7 +910,9 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const rewriteImageAttachmentHashById = useCallback(
     (id: string, rewrite: ImageAttachmentRewrite): boolean => {
       if (editor === null || editor.isDestroyed) return false;
-      return editor.commands.rewriteImageAttachmentHashById(id, rewrite);
+      return applyComposerAttachmentResult(editor, () =>
+        editor.commands.rewriteImageAttachmentHashById(id, rewrite),
+      );
     },
     [editor],
   );

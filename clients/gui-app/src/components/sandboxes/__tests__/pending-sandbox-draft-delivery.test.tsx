@@ -1,11 +1,9 @@
 import {
   SEEDED,
-  SEND_ID,
   SANDBOX_HOST,
   SANDBOX_ID,
   TASK_PIN_HOST,
   CODEX_READY,
-  seed,
   deferred,
   mocks,
   answerHost,
@@ -18,8 +16,17 @@ import { expect, it, onTestFinished } from "vitest";
 import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
 import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
-import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
+import {
+  pendingSendSurfaceKey,
+  usePendingSandboxSendStore,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import {
+  newChatDraftTakeSource,
+  useNewConversationModalStore,
+} from "@/stores/epics/new-conversation-modal-store";
+import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { handPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
 import { useInitialChatHandoffDriver } from "@/hooks/chats/use-initial-chat-handoff-driver";
 import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
 import { captureComposerDraftDeliveries } from "@/lib/drafts/draft-mirror-coordinator";
@@ -29,19 +36,49 @@ import {
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { createMessageSessionHarness } from "./message-session-harness";
 
-it("keeps the modal draft through sandbox creation and a refused fallback, then retires it on delivery", async () => {
+it("takes the modal draft at sandbox handoff and owes no delete until the fallback is delivered", async () => {
   const ledger = await LandingSendsTestMain.start(null);
   onTestFinished(() => ledger.remove());
   installDesktopLandingSends(ledger.openWindow("renderer").landingSends);
-  const draftId = "new-agent-unsent";
   const userId = "user-1";
-  seed({
-    ...SEEDED,
-    send: {
-      draftDeliveries: [
-        { draftId, target: { hostId: TASK_PIN_HOST, accountId: userId } },
-      ],
-    },
+  const task = "epic-1";
+  const surface = "new-agent-test";
+  const modal = useNewConversationModalStore.getState();
+  modal.setContent(task, MESSAGE_CONTENT);
+  const patch =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[task];
+  if (patch === undefined || patch.draftId === null)
+    throw new Error("expected the modal draft");
+  const { draftId } = patch;
+  const source = newChatDraftTakeSource(task, patch);
+  if (source === undefined) throw new Error("expected desktop draft custody");
+  const stages = useStagedSandboxStore.getState();
+  stages.stage(surface, SEEDED.target);
+  const sendId = handPendingSandboxSend({
+    fromSurfaceKey: surface,
+    epicId: task,
+    request: { kind: "chat", parentId: null, placement: null },
+    content: MESSAGE_CONTENT,
+    text: "fix the login bug",
+    settings: PICKED_SETTINGS,
+    epicConfirmed: true,
+    now: Date.now(),
+    draftDeliveries: [
+      { draftId, source, target: { hostId: TASK_PIN_HOST, accountId: userId } },
+    ],
+  });
+  if (sendId === null) throw new Error("expected a durable handoff");
+  expect(ledger.store.retiredState(draftId)).toBe("retired");
+  expect(ledger.view().deliveries).toEqual([]);
+  const staged = pendingSendSurfaceKey(sendId);
+  stages.begin(staged, false, Date.now(), false);
+  stages.report(staged, {
+    ownerId: null,
+    phase: "handoff",
+    step: "delivering",
+    stepAt: Date.now(),
+    createdSandboxId: SANDBOX_ID,
+    createdHostId: SANDBOX_HOST,
   });
   const create = deferred<CreateChatResponseV12>();
   mocks.createChatDeferred = create.promise;
@@ -60,10 +97,10 @@ it("keeps the modal draft through sandbox creation and a refused fallback, then 
   });
   await waitFor(() => {
     expect(
-      usePendingSandboxSendStore.getState().sends[SEND_ID]?.delivery,
+      usePendingSandboxSendStore.getState().sends[sendId]?.delivery,
     ).toMatchObject({ hostId: SANDBOX_HOST, sandboxId: SANDBOX_ID });
   });
-  expect(ledger.store.retiredState(draftId)).toBe("live");
+  expect(ledger.view().deliveries).toEqual([]);
 
   const scope = { hostId: SANDBOX_HOST, userId, epicId };
   const session = createMessageSessionHarness({
@@ -96,7 +133,7 @@ it("keeps the modal draft through sandbox creation and a refused fallback, then 
   await waitFor(() =>
     expect(readComposerDraftSnapshot(address).content).toEqual(MESSAGE_CONTENT),
   );
-  expect(ledger.store.retiredState(draftId)).toBe("live");
+  expect(ledger.view().deliveries).toEqual([]);
 
   const sent = session.handle.store.getState().sendMessage({
     content: MESSAGE_CONTENT,
@@ -112,5 +149,10 @@ it("keeps the modal draft through sandbox creation and a refused fallback, then 
   });
   if (sent === null) throw new Error("expected a retry");
   act(() => session.startDelivery(sent.messageId));
-  expect(ledger.store.retiredState(draftId)).toBe("retired");
+  expect(ledger.view().deliveries).toContainEqual(
+    expect.objectContaining({
+      draftId,
+      deleteTarget: { hostId: TASK_PIN_HOST, accountId: userId },
+    }),
+  );
 });

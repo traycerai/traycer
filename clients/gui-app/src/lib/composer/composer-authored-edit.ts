@@ -3,6 +3,7 @@ import type { Transaction } from "@tiptap/pm/state";
 
 const gestures = new WeakMap<object, object>();
 const commands = new WeakSet<object>();
+const background = new WeakSet<object>();
 
 /** ProseMirror keymaps and DOM handlers can dispatch before the event returns. */
 export function beginComposerInput(view: object): void {
@@ -25,11 +26,25 @@ export function authorComposerCommand<T>(editor: Editor, command: () => T): T {
   }
 }
 
+export function applyComposerAttachmentResult<T>(
+  editor: Editor,
+  command: () => T,
+): T {
+  const view = editor.view;
+  const nested = background.has(view);
+  background.add(view);
+  try {
+    return command();
+  } finally {
+    if (!nested) background.delete(view);
+  }
+}
+
 export function isAuthoredComposerUpdate(
   editor: Editor,
   transaction: Transaction,
 ): boolean {
-  if (!transaction.docChanged) return false;
+  if (!transaction.docChanged || background.has(editor.view)) return false;
   const uiEvent: unknown = transaction.getMeta("uiEvent");
   return (
     typeof transaction.getMeta("composition") === "number" ||

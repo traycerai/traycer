@@ -1,4 +1,4 @@
-import { afterEach } from "vitest";
+import { afterEach, vi } from "vitest";
 import { launchDesktopDraftWindow } from "./desktop-draft-window";
 import { DesktopStateTestMain } from "./desktop-state-test-bridge";
 import { LandingSendsTestMain } from "./landing-sends-test-main";
@@ -112,4 +112,33 @@ export function dispatchCaptured(first: Renderer) {
   });
   if (dispatched === null) throw new Error("expected a chat send");
   return dispatched.messageId;
+}
+
+export function parkComposerProjection(
+  main: DesktopStateTestMain,
+  windowId: string,
+) {
+  const pending: Array<() => void> = [];
+  let parked = true;
+  const open = main.openWindow.bind(main);
+  const spy = vi.spyOn(main, "openWindow").mockImplementation((id) => {
+    const bridge = open(id);
+    if (id !== windowId) return bridge;
+    const receive = bridge.receive.bind(bridge);
+    bridge.receive = (change) => {
+      if (
+        parked &&
+        change.kind === "record" &&
+        change.id.key === "traycer-gui-app:composer-drafts-by-task"
+      )
+        pending.push(() => receive(change));
+      else receive(change);
+    };
+    return bridge;
+  });
+  return () => {
+    parked = false;
+    spy.mockRestore();
+    for (const apply of pending.splice(0)) apply();
+  };
 }

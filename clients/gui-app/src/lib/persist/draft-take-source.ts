@@ -6,7 +6,11 @@ import type {
 } from "@traycer-clients/shared/draft-take-operations";
 import { authoredDraftEditId } from "@traycer-clients/shared/draft-take-operations";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { authorDesktopDraft, desktopLandingSends } from "./landing-sends-port";
+import {
+  authorDesktopDraft,
+  desktopLandingSends,
+  occupyDesktopDraftSlot,
+} from "./landing-sends-port";
 import { preferenceStorage } from "./preference-storage";
 
 let editorId: string | undefined;
@@ -18,6 +22,16 @@ interface LatestEdit {
 }
 
 const lastEdits = new Map<string, LatestEdit>();
+
+export function occupyComposerDraft(address: DraftTakeAddress): void {
+  const accountId = useAuthStore.getState().profile?.userId;
+  if (accountId !== undefined)
+    occupyDesktopDraftSlot(
+      address,
+      preferenceStorage.editClearRevision(),
+      accountId,
+    );
+}
 
 /** Publish user authorship independently of deferred preference writes. */
 export function authoredDesktopDraft(

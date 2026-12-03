@@ -5,6 +5,7 @@ import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test
 import { ManualSendsClock } from "@/lib/persist/__tests__/undelivered-sends-test-main";
 import { openModalWindow } from "./new-conversation-modal-desktop-window";
 import { putOnlyRequester } from "@/lib/composer/__tests__/file-attachment-fixtures";
+import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import type {
   LandingPlacement,
   LandingPlacementTarget,
@@ -28,7 +29,7 @@ vi.mock("@/lib/composer/landing-placement", async (importOriginal) => ({
       : { kind: "ready", hostId: target.resolvedHostId, client: target.client },
 }));
 
-it.each(["preferences", "host list"] as const)(
+it.each(["preferences", "host list with saved run settings"] as const)(
   "does not revive a modal draft after both windows saw it through %s",
   async (source) => {
     window.localStorage.clear();
@@ -68,14 +69,15 @@ it.each(["preferences", "host list"] as const)(
     const senderStore = senderDrafts.useNewConversationModalStore;
 
     await sender.act(async () => {
-      sender.type("send this once");
+      sender.typeAuthor("send this once");
       await main.flush();
     });
     const patch = senderStore.getState().draftPatchesByEpicId["epic-1"];
     if (patch === undefined || patch.draftId === null || patch.content === null)
       throw new Error("expected the draft");
     const { draftId, content } = patch;
-    if (source === "host list") {
+    expect(patch.draftEditId).toEqual(expect.any(String));
+    if (source !== "preferences") {
       await sender.act(async () => {
         senderStore.getState().setNewChatOwnerHostId("epic-1", "host-a");
         senderDrafts.newChatDraftRememberSynced(draftId, 1, patch.generation);
@@ -88,7 +90,7 @@ it.each(["preferences", "host list"] as const)(
       onTestFinished,
     );
     const siblingMirror = await import("@/lib/drafts/draft-mirror-coordinator");
-    if (source === "host list") {
+    if (source !== "preferences") {
       const { composerDraftWrite } =
         await import("@/lib/drafts/draft-write-codec");
       const write = composerDraftWrite({
@@ -101,7 +103,7 @@ it.each(["preferences", "host list"] as const)(
         supersedes: null,
         content,
         selection: patch.selection,
-        runSettings: patch.settings,
+        runSettings: PICKED_SETTINGS,
         composerMode: patch.composerMode,
         closed: false,
       });
@@ -122,15 +124,22 @@ it.each(["preferences", "host list"] as const)(
         await siblingMirror.applyIncomingDraftDocument(offered);
         await main.flush();
       });
+      const { useNewConversationModalStore: siblingStore } =
+        await import("@/stores/epics/new-conversation-modal-store");
+      expect(
+        siblingStore.getState().draftPatchesByEpicId["epic-1"]?.settings,
+      ).toMatchObject({ harnessId: PICKED_SETTINGS.harnessId });
     }
     expect(sibling.editorText()).toBe("send this once");
     expect(sender.editorText()).toBe("send this once");
     const settled = Promise.withResolvers<void>();
-    onTestFinished(
-      ledger.store.onRetirementChange(() => {
-        if (ledger.store.retiredState(draftId) === "retired") settled.resolve();
-      }),
-    );
+    const notices = ledger
+      .openWindow("observer")
+      .landingSends.onChange((view) => {
+        if (view?.deliveries.some((delivery) => delivery.draftId === draftId))
+          settled.resolve();
+      });
+    onTestFinished(() => notices.dispose());
     testState.createChat.mockResolvedValueOnce({
       chatId: "opened-chat",
       initialTurnStarted: true,

@@ -938,3 +938,121 @@ it("can stamp and settle after a Clear recovers the startup index", async () => 
     store.dispose();
   }
 });
+
+it.each([
+  "before its previous delete answer",
+  "after its previous delete answer",
+])("keeps a newer host offer owed %s and across restart", async (order) => {
+  const clock = new FakeClock(10_000);
+  const logger = new LinesLogger();
+  const ledger = new DesktopStateService({
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs: nodeDesktopStateFs,
+    clock,
+    logger,
+  });
+  service = ledger;
+  await ledger.load();
+  const create = () => {
+    const result = new LandingSendStore({
+      directory,
+      fs: nodeUndeliveredSendsFs,
+      clock,
+      logger,
+      ledger,
+    });
+    result.load();
+    result.attachWindows(() => ["w1", "w2"]);
+    return result;
+  };
+  const store = create();
+  const scope = {
+    hostId: "host",
+    accountId: "owner",
+    epicId: "epic",
+    chatId: "chat",
+  };
+  const target = { hostId: "owner-host", accountId: scope.accountId };
+  const draftId = "sent-draft";
+  const send = {
+    ...scope,
+    messageId: "action",
+    drafts: [
+      {
+        draftId,
+        target,
+        source: {
+          address: { kind: "new-chat" as const, key: scope.epicId },
+          draftId,
+          row: JSON.stringify({ draftId, content: "sent" }),
+          clearRevision: 0,
+          observedEditId: null,
+        },
+      },
+    ],
+  };
+  expect(
+    store.call({ kind: "track-chat-draft-send", send }, "w1", NO_COPIES)
+      .response.kind,
+  ).toBe("chat-draft-send-tracked");
+  store.call(
+    { kind: "confirm-chat-draft-sends", scope, messageIds: [send.messageId] },
+    "w1",
+    NO_COPIES,
+  );
+  const first = store.view()?.deliveries[0];
+  if (first === undefined) throw new Error("the delivered draft has no delete");
+  const ackFirst = {
+    kind: "ack" as const,
+    takenDraftIds: [draftId],
+    revision: first.revision,
+  };
+  store.call(ackFirst, "w1", NO_COPIES);
+  expect(store.view()?.deliveries[0]?.final).toBe(false);
+  store.call(ackFirst, "w2", NO_COPIES);
+  const confirm = {
+    kind: "confirm-delete" as const,
+    draftId,
+    ...target,
+    revision: first.revision,
+  };
+  const offer = {
+    kind: "observe-taken-draft" as const,
+    draftId,
+    ...target,
+    hostRevision: 21,
+  };
+  if (order === "after its previous delete answer")
+    expect(store.call(confirm, "w1", NO_COPIES).response.kind).toBe(
+      "delete-confirmed",
+    );
+  store.call(offer, "w2", NO_COPIES);
+  if (order === "before its previous delete answer")
+    expect(store.call(confirm, "w1", NO_COPIES).response.kind).toBe("stale");
+  const pending = store.view()?.deliveries[0];
+  expect(pending).toMatchObject({
+    draftId,
+    deleteTarget: target,
+    final: false,
+  });
+  expect(pending?.revision).toBeGreaterThan(first.revision);
+  store.dispose();
+
+  const restarted = create();
+  try {
+    expect(restarted.retiredState(draftId)).toBe("retired");
+    expect(restarted.view()?.deliveries).toEqual([pending]);
+    for (const proof of [
+      offer,
+      { ...offer, hostRevision: 20 },
+      { ...offer, accountId: "other", hostRevision: 22 },
+    ])
+      expect(restarted.call(proof, "w2", NO_COPIES).response.kind).toBe(
+        "stale",
+      );
+    expect(restarted.view()?.deliveries).toEqual([pending]);
+  } finally {
+    restarted.dispose();
+  }
+});

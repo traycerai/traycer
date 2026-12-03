@@ -40,6 +40,7 @@ import {
   createMirroredDraftDeliveryHarness,
   dispatchCaptured,
   identity,
+  parkComposerProjection,
   target,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
@@ -114,27 +115,26 @@ it.each(["first press", "retry after host refusal", "restored window"])(
         token: null,
       });
     };
+    let deliveredDraftId = draftId;
     if (path === "retry after host refusal") {
       const firstSend = dispatch();
-      const drafts = composer.useComposerDraftStore.getState();
       composer.detachComposerDraftAfterDispatch(address);
       acknowledge(firstSend.clientActionId, "rejected");
-      expect(ledger.store.retiredState(draftId)).toBe("live");
-      const restored = session.handle.store.getState().failedSendRestoration;
-      if (restored === null)
-        throw new Error("expected the refused prompt back");
-      drafts.replaceDraft(address, restored.content, null);
-      composer.restoreComposerDraftIdentity(
-        address,
-        restored,
-        target.accountId,
-      );
-      expect(composer.readComposerDraftSnapshot(address).draftId).toBe(draftId);
       await main.flush();
+      const returned = composer.readComposerDraftSnapshot(address);
+      expect(returned.content).toEqual(MESSAGE_CONTENT);
+      if (returned.draftId === null)
+        throw new Error("expected the refused prompt back");
+      expect(returned.draftId).not.toBe(draftId);
+      deliveredDraftId = returned.draftId;
     }
     const delivered = dispatch();
     acknowledge(delivered.clientActionId, "accepted");
-    expect(ledger.store.retiredState(draftId)).toBe("live");
+    expect(ledger.view().deliveries).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ draftId: deliveredDraftId }),
+      ]),
+    );
     session.callbacks().onMessageDeliveryChanged({
       ...base,
       kind: "messageDeliveryChanged",
@@ -150,9 +150,14 @@ it.each(["first press", "retry after host refusal", "restored window"])(
       },
     });
 
-    expect(ledger.view().deliveries).toMatchObject([
-      { draftId, deleteTarget: target },
-    ]);
+    expect(ledger.view().deliveries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          draftId: deliveredDraftId,
+          deleteTarget: target,
+        }),
+      ]),
+    );
     await main.flush();
     expect(
       first.composer.readComposerDraftSnapshot(address).draftId,
@@ -274,11 +279,11 @@ it("keeps a sibling's edit which never went in the confirmed send", async () => 
   sibling.composer.useComposerDraftStore
     .getState()
     .replaceDraft(address, editedContent, null);
+  sibling.composer.recordComposerAuthoredEdit(address);
   await main.flush();
-  expect(sibling.composer.readComposerDraftSnapshot(address)).toMatchObject({
-    draftId,
-    content: editedContent,
-  });
+  expect(sibling.composer.readComposerDraftSnapshot(address).content).toEqual(
+    editedContent,
+  );
 
   first.session.callbacks().onMessageDeliveryChanged({
     ...base,
@@ -444,6 +449,7 @@ it.each(["caret movement", "authored edit"])(
       store.setSelection(address, { from: 2, to: 2 }, target.hostId);
     } else {
       store.replaceDraft(address, lateContent, null);
+      stale.composer.recordComposerAuthoredEdit(address);
     }
     await main.flush();
     const reopened = await openRenderer(main, ledger, "w3");
@@ -558,10 +564,12 @@ it("keeps an authored sibling edit when two windows increment the same starting 
   sender.composer.useComposerDraftStore
     .getState()
     .replaceDraft(address, baseContent, null);
+  sender.composer.recordComposerAuthoredEdit(address);
   const { draftId } = sender.composer.readComposerDraftSnapshot(address);
   if (draftId === null) throw new Error("expected shared draft");
   await main.flush();
 
+  const release = parkComposerProjection(main, "w2");
   const sibling = await openRenderer(main, ledger, "w2");
   expect(sibling.composer.readComposerDraftSnapshot(address).content).toEqual(
     baseContent,
@@ -569,6 +577,7 @@ it("keeps an authored sibling edit when two windows increment the same starting 
   sender.composer.useComposerDraftStore
     .getState()
     .replaceDraft(address, MESSAGE_CONTENT, null);
+  sender.composer.recordComposerAuthoredEdit(address);
   await main.flush();
   const sentRevision =
     sender.composer.readComposerDraftSnapshot(address).revision;
@@ -576,6 +585,7 @@ it("keeps an authored sibling edit when two windows increment the same starting 
   sibling.composer.useComposerDraftStore
     .getState()
     .replaceDraft(address, editedContent, null);
+  sibling.composer.recordComposerAuthoredEdit(address);
   expect(sibling.composer.readComposerDraftSnapshot(address)).toMatchObject({
     draftId,
     content: editedContent,
@@ -586,6 +596,7 @@ it("keeps an authored sibling edit when two windows increment the same starting 
   expect(before.composer.readComposerDraftSnapshot(address).content).toEqual(
     editedContent,
   );
+  release();
 
   sender.session.callbacks().onMessageDeliveryChanged({
     ...base,
@@ -617,20 +628,24 @@ it("keeps another admitted payload when a window sends the older version it stil
   first.composer.useComposerDraftStore
     .getState()
     .replaceDraft(address, MESSAGE_CONTENT, null);
+  first.composer.recordComposerAuthoredEdit(address);
   await main.flush();
 
+  const release = parkComposerProjection(main, "w2");
   const sending = await openRenderer(main, ledger, "w2");
   const { draftId } = sending.composer.readComposerDraftSnapshot(address);
   if (draftId === null) throw new Error("expected the shared draft");
   first.composer.useComposerDraftStore
     .getState()
     .replaceDraft(address, editedContent, null);
+  first.composer.recordComposerAuthoredEdit(address);
   await main.flush();
   expect(sending.composer.readComposerDraftSnapshot(address).content).toEqual(
     MESSAGE_CONTENT,
   );
 
   const messageId = dispatchCaptured(sending);
+  release();
   sending.session.callbacks().onMessageDeliveryChanged({
     ...base,
     kind: "messageDeliveryChanged",
@@ -656,7 +671,7 @@ it("keeps another admitted payload when a window sends the older version it stil
   );
 });
 
-it("keeps a newer edit on a restored host draft when the old send confirms across Clear", async () => {
+it("keeps a newer edit after Clear and refuses the previously taken host draft", async () => {
   const { main, ledger, renderer } = await start();
   // Start from a nonzero Clear generation so the proof must carry it.
   await main.service.clear({ requestId: "earlier-clear" });
@@ -710,17 +725,17 @@ it("keeps a newer edit on a restored host draft when the old send confirms acros
         closed: false,
       },
     }),
-  ).toBe(true);
+  ).toBe(false);
   await main.flush();
   sibling.composer.useComposerDraftStore
     .getState()
     .replaceDraft(address, editedContent, null);
+  sibling.composer.recordComposerAuthoredEdit(address);
   await main.flush();
   const before = await openRenderer(main, ledger, "w3");
-  expect(before.composer.readComposerDraftSnapshot(address)).toMatchObject({
-    draftId,
-    content: editedContent,
-  });
+  const edited = before.composer.readComposerDraftSnapshot(address);
+  expect(edited.draftId).not.toBe(draftId);
+  expect(edited.content).toEqual(editedContent);
 
   renderer.session.callbacks().onMessageDeliveryChanged({
     ...base,
@@ -742,8 +757,8 @@ it("keeps a newer edit on a restored host draft when the old send confirms acros
   expect(after.composer.readComposerDraftSnapshot(address).content).toEqual(
     editedContent,
   );
-  expect(after.composer.readComposerDraftSnapshot(address).draftId).not.toBe(
-    draftId,
+  expect(after.composer.readComposerDraftSnapshot(address).draftId).toBe(
+    edited.draftId,
   );
 });
 
@@ -895,7 +910,6 @@ async function reopenWithUnreadOwner(
   await ledger.close();
   await main.quit();
   const draftFile = join(main.directory, "composer-drafts-by-task.json");
-  expect(await readFile(draftFile, "utf8")).toContain("successor-owner");
   let readable = false;
   const activeMain = await DesktopStateTestMain.createIn(
     main.directory,
@@ -920,14 +934,10 @@ async function reopenWithUnreadOwner(
   harness.retirements = active;
   expect(active.store.retirementReady()).toBe(true);
   const before = activeMain.service.publishedClearRevision();
-  await expect(
-    activeMain.service.clear({ requestId: "clear-while-unread" }),
-  ).rejects.toThrow("draft owner could not be read");
-  expect(activeMain.service.publishedClearRevision()).toBe(before);
-  readable = true;
   const cleared = await activeMain.service.clear({
-    requestId: "clear-after-owner-read",
+    requestId: "clear-while-unread",
   });
+  readable = true;
   expect(cleared.revision).toBeGreaterThan(before);
   return {
     activeMain,
@@ -955,17 +965,32 @@ it.each([
     if (draftId === null) throw new Error("expected shared draft");
     await main.flush();
 
-    const second = await openRenderer(main, ledger, "w2");
     const firstId = dispatchCaptured(first);
+    await main.flush();
+    const second = await openRenderer(main, ledger, "w2");
     second.composer.useComposerDraftStore
       .getState()
       .replaceDraft(address, editedContent, null);
+    second.composer.recordComposerAuthoredEdit(address);
     await main.flush();
-    expect(second.composer.readComposerDraftSnapshot(address)).toMatchObject({
-      draftId,
-      content: editedContent,
-    });
-    const secondSend = second.session.handle.store.getState().sendMessage({
+    const before = await openRenderer(main, ledger, "w3");
+    const successor = readSuccessor(before, draftId);
+    const owner = "successor-owner";
+    const lateAck =
+      outcome ===
+      "keeps the dispatch route while the owner ACK is delayed across Clear";
+    const releaseAck = lateAck
+      ? await beginSuccessorUpsert(before, successor.draftId, owner)
+      : null;
+    if (!lateAck)
+      before.composer.composerDraftRememberSynced(
+        successor.draftId,
+        1,
+        successor.generation,
+        owner,
+      );
+    await main.flush();
+    const secondSend = before.session.handle.store.getState().sendMessage({
       content: editedContent,
       sender: { type: "user", userId: target.accountId },
       settings: PICKED_SETTINGS,
@@ -974,7 +999,7 @@ it.each([
       restore: {
         content: editedContent,
         browserAnnotations: [],
-        ...second.mirror.captureComposerDraftDeliveries(address, target.hostId),
+        ...before.mirror.captureComposerDraftDeliveries(address, target.hostId),
       },
     });
     if (secondSend === null) throw new Error("expected second send");
@@ -995,48 +1020,21 @@ it.each([
       });
     if (outcome === "replays delivery after a failed ledger write") {
       ledger.fs.failNext = "write";
-      confirm(first, firstId, 1);
-      expect(ledger.store.retiredState(draftId)).toBe("unknown");
-      confirm(second, secondSend.messageId, 2);
-      ledger.clock.advance(1_000);
-      await main.flush();
-      expect(
-        ledger.view().deliveries.map((receipt) => receipt.deleteTarget),
-      ).toEqual([target, target]);
-      const reopened = await openRenderer(main, ledger, "w3");
-      expect(
-        reopened.composer.readComposerDraftSnapshot(address).draftId,
-      ).toBeNull();
-      return;
     }
     confirm(first, firstId, 1);
-    await main.flush();
-    const before = await openRenderer(main, ledger, "w3");
-    const successor = readSuccessor(before, draftId);
-    const owner = "successor-owner";
-    const lateAck =
-      outcome ===
-      "keeps the dispatch route while the owner ACK is delayed across Clear";
-    const releaseAck = lateAck
-      ? await beginSuccessorUpsert(before, successor.draftId, owner)
-      : null;
-    if (!lateAck)
-      before.composer.composerDraftRememberSynced(
-        successor.draftId,
-        1,
-        successor.generation,
-        owner,
-      );
     const unsent = {
       type: "doc",
       content: [
         { type: "paragraph", content: [{ type: "text", text: "third edit" }] },
       ],
     };
-    if (outcome === "keeps a third unsent edit")
-      before.composer.useComposerDraftStore
+    if (outcome === "keeps a third unsent edit") {
+      const third = await openRenderer(main, ledger, "third-edit");
+      third.composer.useComposerDraftStore
         .getState()
         .replaceDraft(address, unsent, null);
+      third.composer.recordComposerAuthoredEdit(address);
+    }
     await main.flush();
     let active = ledger;
     let observer = second;
@@ -1049,9 +1047,6 @@ it.each([
     ];
     let activeMain = main;
     if (savedOwnerClears.includes(outcome) || lateAck) {
-      expect(main.service.mirroredDraftOwner(successor.draftId)).toBe(
-        lateAck ? null : owner,
-      );
       if (unreadLedger)
         await clearWithUnreadSendLedger(main, ledger, "sibling-clear");
       else await main.service.clear({ requestId: "sibling-clear" });
@@ -1165,19 +1160,28 @@ it.each(["Clear with an unacknowledged upsert", "unread send ledger"])(
     const { draftId } = first.composer.readComposerDraftSnapshot(address);
     if (draftId === null) throw new Error("expected a draft");
     await main.flush();
-    const second = await openRenderer(main, ledger, "w2");
     const firstId = dispatchCaptured(first);
+    await main.flush();
+    const second = await openRenderer(main, ledger, "w2");
     second.composer.useComposerDraftStore
       .getState()
       .replaceDraft(address, editedContent, null);
+    second.composer.recordComposerAuthoredEdit(address);
     await main.flush();
+    const third = await openRenderer(main, ledger, "w3");
+    const successor = readSuccessor(third, draftId);
+    const owner = "successor-owner";
+    const releaseAck = await beginSuccessorUpsert(
+      third,
+      successor.draftId,
+      owner,
+    );
     const queue = queueWithPrompt(MESSAGE_CONTENT);
-    const editId = submitTrackedQueueEdit(second, queue);
-    second.session
+    const editId = submitTrackedQueueEdit(third, queue);
+    third.session
       .callbacks()
       .onQueueChanged({ ...base, kind: "queueChanged", queue });
-    expect(ledger.store.retiredState(draftId)).toBe("live");
-
+    expect(ledger.view().deliveries).toEqual([]);
     first.session.callbacks().onMessageDeliveryChanged({
       ...base,
       kind: "messageDeliveryChanged",
@@ -1192,18 +1196,8 @@ it.each(["Clear with an unacknowledged upsert", "unread send ledger"])(
         worktreeIntent: null,
       },
     });
-    await main.flush();
-    const third = await openRenderer(main, ledger, "w3");
-    const successor = readSuccessor(third, draftId);
-    const owner = "successor-owner";
-    const releaseAck = await beginSuccessorUpsert(
-      third,
-      successor.draftId,
-      owner,
-    );
-    expect(main.service.mirroredDraftOwner(successor.draftId)).toBeNull();
     const acceptEdit = () =>
-      second.session.callbacks().onActionAck({
+      third.session.callbacks().onActionAck({
         ...base,
         kind: "actionAck",
         clientActionId: editId,
@@ -1270,7 +1264,7 @@ it.each([
   "accepted transcript message",
   "late queue update with unread ledger",
   "replacement snapshot after a failed association write",
-  "replacement snapshot with an unread recovery record",
+  "replacement snapshot with an unread send ledger",
 ])(
   "retires an accepted queue edit without its action acknowledgement using %s",
   async (path) => {
@@ -1283,18 +1277,17 @@ it.each([
     await main.flush();
     const original = queueWithPrompt(MESSAGE_CONTENT);
     const unreadRecovery =
-      path === "replacement snapshot with an unread recovery record";
-    if (
-      path === "replacement snapshot after a failed association write" ||
-      unreadRecovery
-    )
+      path === "replacement snapshot with an unread send ledger";
+    if (path === "replacement snapshot after a failed association write")
       ledger.fs.failNext = "write";
     submitTrackedQueueEdit(sender, original);
     sender.session
       .callbacks()
       .onQueueChanged({ ...base, kind: "queueChanged", queue: original });
-    expect(ledger.store.retiredState(draftId)).toBe("live");
+    expect(ledger.view().deliveries).toEqual([]);
     sender.composer.detachComposerDraftAfterDispatch(address);
+    if (path === "replacement snapshot after a failed association write")
+      ledger.clock.advance(1_000);
 
     let observer = sender;
     let active = ledger;
@@ -1304,8 +1297,8 @@ it.each([
       ? vi
           .spyOn(FaultyLandingSendsFs.prototype, "readFile")
           .mockImplementation((path) => {
-            if (path.includes("/chat-draft-send-"))
-              throw Object.assign(new Error("unreadable recovery record"), {
+            if (path.endsWith("/landing-sends.json"))
+              throw Object.assign(new Error("unreadable send ledger"), {
                 code: "EACCES",
               });
             return readFile(path);
@@ -1322,7 +1315,7 @@ it.each([
       ));
       reconnectWithQueue(observer, original);
       expect(active.store.retiredState(draftId)).toBe(
-        unreadRecovery ? "unknown" : "live",
+        unreadRecovery ? "unknown" : "retired",
       );
     }
 
@@ -1335,7 +1328,7 @@ it.each([
         observer.session
           .callbacks()
           .onQueueChanged({ ...base, kind: "queueChanged", queue: edited });
-        expect(active.store.retiredState(draftId)).toBe("unknown");
+        expect(active.view().deliveries).toMatchObject([{ draftId }]);
       } finally {
         read.mockRestore();
       }
@@ -1493,6 +1486,9 @@ it("retires a queue edit proved by a windowed snapshot before its transcript tai
   expect(sender.session.handle.store.getState().transcriptWindow.rowCount).toBe(
     40,
   );
+  expect(ledger.view().deliveries).toMatchObject([
+    { draftId, deleteTarget: target },
+  ]);
 
   callbacks.onWindowedSnapshot(
     windowedProofSnapshot({
@@ -1513,7 +1509,7 @@ it("retires a queue edit proved by a windowed snapshot before its transcript tai
   ).toBeNull();
 });
 
-it("keeps a queue edit draft when only a rejected windowed snapshot shows the edit", async () => {
+it("keeps the queue edit pending when only a rejected windowed snapshot shows the edit", async () => {
   const { main, ledger, sender, draftId, callbacks } =
     await startWindowedQueueEdit();
   const original = windowedProofSnapshot({
@@ -1534,9 +1530,10 @@ it("keeps a queue edit draft when only a rejected windowed snapshot shows the ed
     },
   });
   expect(sender.session.handle.store.getState().transcriptWindow.epoch).toBe(1);
-  expect(ledger.store.retiredState(draftId)).toBe("live");
+  expect(ledger.view().deliveries).toEqual([]);
+  expect(ledger.store.retiredState(draftId)).toBe("retired");
   const reopened = await openRenderer(main, ledger, "w2");
-  expect(reopened.composer.readComposerDraftSnapshot(address).draftId).toBe(
-    draftId,
-  );
+  expect(
+    reopened.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
 });
