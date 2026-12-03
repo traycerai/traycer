@@ -11,7 +11,10 @@ import { Fragment, type Node as ProseMirrorNode } from "@tiptap/pm/model";
  * insertions in one order in the window and in the other on the server.
  */
 
-/** Past this many (base × side) pairs no table is built. As on the servers. */
+/**
+ * Up to this many (base × side) pairs the alignment is the servers' own. Past
+ * it they build no table, and {@link distantUnits} aligns the parts.
+ */
 const CELL_BUDGET = 1_000_000;
 
 /** What one side put in place of the base units `baseStart` to `baseEnd`. */
@@ -28,7 +31,7 @@ interface Keyed<T> {
 }
 
 /** The longest common subsequence, as (base index, side index) pairs. */
-function commonUnits(
+function longestCommonUnits(
   base: readonly string[],
   side: readonly string[],
 ): [number, number][] {
@@ -70,12 +73,109 @@ function commonUnits(
   return matches.reverse();
 }
 
-/** Everything `side` changed, or null past the budget. */
-function diffHunks<T>(
+/** How many units the two share from the start, and then from the end. */
+function sharedEnds(
   base: readonly string[],
-  side: Keyed<T>,
-): Hunk<T>[] | null {
-  if (base.length * side.keys.length > CELL_BUDGET) return null;
+  side: readonly string[],
+): { readonly start: number; readonly end: number } {
+  const shorter = Math.min(base.length, side.length);
+  let start = 0;
+  while (start < shorter && base[start] === side[start]) start++;
+  let end = 0;
+  while (end < shorter - start && base.at(-1 - end) === side.at(-1 - end))
+    end++;
+  return { start, end };
+}
+
+/**
+ * The units that are once in each, in an order both agree on: a moved one is
+ * left out, with those it was moved past.
+ */
+function singleUnits(
+  base: readonly string[],
+  side: readonly string[],
+): [number, number][] {
+  const places = (units: readonly string[]) => {
+    const place = new Map<string, number>();
+    for (const [index, unit] of units.entries())
+      place.set(unit, place.has(unit) ? -1 : index);
+    return place;
+  };
+  const inSide = places(side);
+  const candidates = [...places(base)].flatMap(([unit, baseIndex]) => {
+    const sideIndex = inSide.get(unit) ?? -1;
+    return baseIndex < 0 || sideIndex < 0
+      ? []
+      : [[baseIndex, sideIndex] as [number, number]];
+  });
+  let last = -1;
+  const ascending = candidates.map(([, sideIndex]) => {
+    const isPast = sideIndex > last;
+    last = Math.max(last, sideIndex);
+    return isPast;
+  });
+  let next = side.length;
+  return candidates
+    .toReversed()
+    .filter(([, sideIndex], index) => {
+      const isBefore = sideIndex < next;
+      next = Math.min(next, sideIndex);
+      return isBefore && ascending[candidates.length - 1 - index];
+    })
+    .reverse();
+}
+
+/**
+ * An alignment of two long runs: the ends they share, the units that are once
+ * in each, and between two of those the longest common subsequence again. A
+ * part that is still too long has no common unit, so it counts as replaced.
+ */
+function distantUnits(
+  base: readonly string[],
+  side: readonly string[],
+): [number, number][] {
+  const { start, end } = sharedEnds(base, side);
+  const baseEnd = base.length - end;
+  const sideEnd = side.length - end;
+
+  const matches: [number, number][] = Array.from({ length: start }, (_, at) => [
+    at,
+    at,
+  ]);
+  let from: [number, number] = [start, start];
+  const between = (baseTo: number, sideTo: number): void => {
+    const [baseFrom, sideFrom] = from;
+    if ((baseTo - baseFrom) * (sideTo - sideFrom) > CELL_BUDGET) return;
+    for (const [baseIndex, sideIndex] of longestCommonUnits(
+      base.slice(baseFrom, baseTo),
+      side.slice(sideFrom, sideTo),
+    ))
+      matches.push([baseFrom + baseIndex, sideFrom + sideIndex]);
+  };
+  for (const [baseIndex, sideIndex] of singleUnits(
+    base.slice(start, baseEnd),
+    side.slice(start, sideEnd),
+  )) {
+    between(start + baseIndex, start + sideIndex);
+    matches.push([start + baseIndex, start + sideIndex]);
+    from = [start + baseIndex + 1, start + sideIndex + 1];
+  }
+  between(baseEnd, sideEnd);
+  for (let at = 0; at < end; at++) matches.push([baseEnd + at, sideEnd + at]);
+  return matches;
+}
+
+function commonUnits(
+  base: readonly string[],
+  side: readonly string[],
+): [number, number][] {
+  return base.length * side.length > CELL_BUDGET
+    ? distantUnits(base, side)
+    : longestCommonUnits(base, side);
+}
+
+/** Everything `side` changed. */
+function diffHunks<T>(base: readonly string[], side: Keyed<T>): Hunk<T>[] {
   const hunks: Hunk<T>[] = [];
   let baseIndex = 0;
   let sideIndex = 0;
@@ -145,12 +245,7 @@ function counterpartOf(
 ): number | null {
   const text = (each: ProseMirrorNode) => each.textContent.match(/\S+/g) ?? [];
   const words = text(block);
-  const shared = blocks.map((each) => {
-    const other = text(each);
-    return words.length * other.length > CELL_BUDGET
-      ? 0
-      : commonUnits(words, other).length;
-  });
+  const shared = blocks.map((each) => commonUnits(words, text(each)).length);
   const most = Math.max(0, ...shared);
   return most > 0 && shared.filter((count) => count === most).length === 1
     ? shared.indexOf(most)
@@ -208,21 +303,19 @@ function blockByBlock(
 
 /**
  * Splits a run of blocks so that changes to different blocks are in different
- * regions, however close the blocks are. Null when the run is too long to
- * align.
+ * regions, however close the blocks are.
  */
 export function splitMergeRegions(
   run: MergeRegion,
   key: (block: ProseMirrorNode) => string,
-): MergeRegion[] | null {
+): MergeRegion[] {
   const keys = run.base.map(key);
   const hunksOf = (blocks: readonly ProseMirrorNode[]) =>
-    diffHunks(keys, { units: blocks, keys: blocks.map(key) })?.flatMap((hunk) =>
+    diffHunks(keys, { units: blocks, keys: blocks.map(key) }).flatMap((hunk) =>
       blockByBlock(run.base, hunk),
     );
   const seed = hunksOf(run.seed);
   const local = hunksOf(run.local);
-  if (seed === undefined || local === undefined) return null;
 
   const regions: MergeRegion[] = [];
   let position = 0;
@@ -312,12 +405,7 @@ function wordsOf(block: ProseMirrorNode): Keyed<Word> | null {
 /** All that `side` changed, as the one span between the ends it left alone. */
 function changedSpan<T>(base: readonly string[], side: Keyed<T>): Hunk<T> {
   const { units, keys } = side;
-  const shorter = Math.min(base.length, keys.length);
-  let start = 0;
-  while (start < shorter && base[start] === keys[start]) start++;
-  let end = 0;
-  while (end < shorter - start && base.at(-1 - end) === keys.at(-1 - end))
-    end++;
+  const { start, end } = sharedEnds(base, keys);
   return {
     baseStart: start,
     baseEnd: base.length - end,
@@ -346,12 +434,10 @@ function composableChanges(
 ): SidedChanges<Word> | null {
   const localHunks = diffHunks(base, local);
   // A change both sides made is made once, as the servers do.
-  const seedHunks = diffHunks(base, seed)?.filter(
-    (hunk) => localHunks?.some((ours) => isSameChange(ours, hunk)) !== true,
+  const seedHunks = diffHunks(base, seed).filter(
+    (hunk) => !localHunks.some((ours) => isSameChange(ours, hunk)),
   );
   if (
-    localHunks !== null &&
-    seedHunks !== undefined &&
     !localHunks.some((ours) => seedHunks.some((hunk) => overlaps(ours, hunk)))
   )
     return { seed: seedHunks, local: localHunks };

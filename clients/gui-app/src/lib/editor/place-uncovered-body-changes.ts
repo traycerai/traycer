@@ -164,7 +164,7 @@ function placeGap(run: BodyRun, placing: Placing): readonly Block[] {
   const regions =
     placing.combining === "append"
       ? [run]
-      : (splitMergeRegions(run, placing.key) ?? [run]);
+      : splitMergeRegions(run, placing.key);
   return regions.flatMap((region) => placeRegion(region, placing));
 }
 
