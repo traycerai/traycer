@@ -131,6 +131,27 @@ function sameArchiveContent(
   return bodyMatches && replaceEqualDeep(a.canvas, b.canvas) === a.canvas;
 }
 
+/**
+ * Whether two whole histories of one body hold the same content: nodes,
+ * marks, structure and canvas layout, whatever Yjs wrote them. A body no
+ * server has written to yet reads as empty. False when either history is
+ * incomplete or holds content this app cannot read.
+ */
+export function sameBodyContent(
+  artifactId: string,
+  left: Uint8Array,
+  right: Uint8Array,
+): boolean {
+  const a = decodeArchiveAuthority(artifactId, left);
+  const b = decodeArchiveAuthority(artifactId, right);
+  if (a === null || b === null) return false;
+  const empty = artifactProofSchema.topNodeType.create();
+  return sameArchiveContent(
+    { ...a, body: a.body ?? empty },
+    { ...b, body: b.body ?? empty },
+  );
+}
+
 function followsArchive(
   first: AcknowledgedBodyCarry,
   entry: AcknowledgedBodyCarry,
