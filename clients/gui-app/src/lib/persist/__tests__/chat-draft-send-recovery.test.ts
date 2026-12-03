@@ -1024,67 +1024,113 @@ it.each(["signed-in", "unverified", "signing-in", "signed-out"])(
   },
 );
 
-it("holds a late refusal for its originating account across a restart", async () => {
-  const { main, ledger, renderer, session } = await openChatWithMainAuth();
-  renderer.composer.useComposerDraftStore
-    .getState()
-    .replaceDraft(address, MESSAGE_CONTENT, null);
-  renderer.composer.recordComposerAuthoredEdit(address);
-  await main.flush();
-  const messageId = dispatchCaptured(renderer);
-  const wire = renderer.session.sent.find((item) => item.kind === "send");
-  if (wire?.kind !== "send") throw new Error("expected first account's Send");
-  expect(wire.messageId).toBe(messageId);
-  renderer.composer.detachComposerDraftAfterDispatch(address);
-  await main.flush();
+it.each(["empty", "occupied"] as const)(
+  "holds a late refusal for its originating account across a restart with an %s slot",
+  async (slot) => {
+    const { main, ledger, renderer } = await openChatWithMainAuth();
+    renderer.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, MESSAGE_CONTENT, null);
+    renderer.composer.recordComposerAuthoredEdit(address);
+    await main.flush();
+    const messageId = dispatchCaptured(renderer);
+    const wire = renderer.session.sent.find((item) => item.kind === "send");
+    if (wire?.kind !== "send") throw new Error("expected first account's Send");
+    expect(wire.messageId).toBe(messageId);
+    renderer.composer.detachComposerDraftAfterDispatch(address);
+    await main.flush();
 
-  main.setSignedIn("account-b", "b@example.test");
-  const replacement = await harness.openRenderer(main, ledger, "w2");
-  const { useAuthStore } = await import("@/stores/auth/auth-store");
-  useAuthStore.setState({
-    status: "signed-in",
-    contextMetadata: { userId: "account-b", username: "tester-b" },
-    profile: {
-      userId: "account-b",
-      userName: "tester-b",
-      email: "b@example.test",
-    },
-  });
-  expect(
-    replacement.composer.readComposerDraftSnapshot(address).draftId,
-  ).toBeNull();
-  renderer.session.callbacks().onActionAck({
-    ...base,
-    kind: "actionAck",
-    action: "send",
-    status: "rejected",
-    clientActionId: wire.clientActionId,
-    code: "INTERNAL",
-    reason: "Refused",
-    backgroundStopTaskIds: [],
-    token: null,
-  });
-  await main.flush();
-  expect(useAuthStore.getState().profile?.userId).toBe("account-b");
-  expect(
-    replacement.composer.readComposerDraftSnapshot(address).draftId,
-  ).toBeNull();
-  expect(ledger.view().deliveries).toEqual([]);
-  await ledger.close();
-  const reopened = await LandingSendsTestMain.attachWithDraftAccount(
-    main.service,
-    main.directory,
-    new ManualSendsClock(),
-    session,
-  );
-  harness.retirements = reopened;
-  main.setSignedIn("account-a", "a@example.test");
-  await main.flush();
-  const original = await harness.openRenderer(main, reopened, "w3");
-  expect(original.composer.readComposerDraftSnapshot(address).content).toEqual(
-    MESSAGE_CONTENT,
-  );
-});
+    const newer =
+      slot === "empty"
+        ? null
+        : {
+            type: "doc",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "newer draft" }],
+              },
+            ],
+          };
+    if (newer !== null) {
+      renderer.composer.useComposerDraftStore
+        .getState()
+        .replaceDraft(address, newer, null);
+      renderer.composer.recordComposerAuthoredEdit(address);
+      await main.flush();
+    }
+    main.setSignedIn("account-b", "b@example.test");
+    const replacement = await harness.openRenderer(main, ledger, "w2");
+    const { useAuthStore } = await import("@/stores/auth/auth-store");
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "account-b", username: "tester-b" },
+      profile: {
+        userId: "account-b",
+        userName: "tester-b",
+        email: "b@example.test",
+      },
+    });
+    const expectedDuringSwitch = newer ?? {
+      type: "doc",
+      content: [{ type: "paragraph" }],
+    };
+    expect(
+      replacement.composer.readComposerDraftSnapshot(address).content,
+    ).toEqual(expectedDuringSwitch);
+    renderer.session.callbacks().onActionAck({
+      ...base,
+      kind: "actionAck",
+      action: "send",
+      status: "rejected",
+      clientActionId: wire.clientActionId,
+      code: "INTERNAL",
+      reason: "Refused",
+      backgroundStopTaskIds: [],
+      token: null,
+    });
+    await main.flush();
+    expect(useAuthStore.getState().profile?.userId).toBe("account-b");
+    expect(
+      replacement.composer.readComposerDraftSnapshot(address).content,
+    ).toEqual(expectedDuringSwitch);
+    expect(replacement.session.handle.store.getState().lastCopyPrompts).toEqual(
+      {},
+    );
+    expect(ledger.view().deliveries).toEqual([]);
+    await ledger.close();
+    await main.quit();
+    const session = new DesktopStateTestAuthSession();
+    const restarted = await DesktopStateTestMain.createIn(
+      main.directory,
+      session,
+      nodeDesktopStateFs,
+    );
+    harness.preferences = restarted;
+    restarted.setSignedIn("account-b", "b@example.test");
+    const reopened = await LandingSendsTestMain.attachWithDraftAccount(
+      restarted.service,
+      main.directory,
+      new ManualSendsClock(),
+      session,
+    );
+    harness.retirements = reopened;
+    restarted.setSignedIn("account-a", "a@example.test");
+    await restarted.flush();
+    const original = await harness.openRenderer(restarted, reopened, "w3");
+    expect(
+      original.composer.readComposerDraftSnapshot(address).content,
+    ).toEqual(newer ?? MESSAGE_CONTENT);
+    if (newer !== null) {
+      expect(
+        original.session.handle.store.getState().lastCopyPrompts[
+          wire.clientActionId
+        ]?.content,
+      ).toEqual(MESSAGE_CONTENT);
+      expect(reopened.view().deliveries).toEqual([]);
+    }
+  },
+);
 
 it("permits the same image bytes on an inline retry and refuses different bytes", async () => {
   const { main, renderer } = await start();
@@ -1142,91 +1188,117 @@ it("permits the same image bytes on an inline retry and refuses different bytes"
   ).toMatchObject([{ content: original }, { content: inline }]);
 });
 
+async function parkImageRetry() {
+  const { main, ledger, renderer } = await start();
+  const bytes = Uint8Array.of(1, 2, 3);
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  const content: JsonContent = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "imageAttachment",
+            attrs: {
+              id: "retry-image",
+              hash,
+              fileName: "paste.png",
+              mimeType: "image/png",
+              size: bytes.length,
+            },
+          },
+        ],
+      },
+    ],
+  };
+  const reading = Promise.withResolvers<void>();
+  const read = Promise.withResolvers<Uint8Array<ArrayBuffer>>();
+  const images = await import("@/lib/composer/landing-image-store");
+  const reader = vi.spyOn(images, "getImageBytes").mockImplementation(() => {
+    reading.resolve();
+    return read.promise;
+  });
+  harness.cleanup.push(() => {
+    read.resolve(bytes);
+    reader.mockRestore();
+  });
+  const composer = renderer.composer;
+  composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, content, null);
+  composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  const { draftId } = composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected an image draft");
+  const state = renderer.session.handle.store;
+  const sent = state.getState().sendMessage({
+    sender: { type: "user", userId: "account-a" },
+    settings: PICKED_SETTINGS,
+    attachments: [],
+    deliveryPolicy: "auto",
+    content,
+    restore: {
+      content,
+      browserAnnotations: [],
+      ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
+    },
+  });
+  if (sent === null) throw new Error("expected the hash-only send");
+  const rejectAttachment = (clientActionId: string): void => {
+    renderer.session.callbacks().onActionAck({
+      ...base,
+      kind: "actionAck",
+      action: "send",
+      status: "rejected",
+      clientActionId,
+      code: "MISSING_ATTACHMENT_BYTES",
+      cause: "not-on-host",
+      reason: "Host does not hold this digest.",
+      backgroundStopTaskIds: [],
+      token: null,
+    });
+  };
+  rejectAttachment(sent.clientActionId);
+  await reading.promise;
+  const emptied = { type: "doc", content: [{ type: "paragraph" }] };
+  expect(composer.readComposerDraftSnapshot(address).content).toEqual(emptied);
+  const frames = () =>
+    renderer.session.sent.filter((frame) => frame.kind === "send");
+  expect(frames()).toHaveLength(1);
+  return {
+    main,
+    ledger,
+    renderer,
+    state,
+    content,
+    draftId,
+    sent,
+    rejectAttachment,
+    frames,
+    emptied,
+    supplyBytes: () => read.resolve(bytes),
+  };
+}
+
 it.each(["delivered", "refused", "closed"] as const)(
   "keeps the taken draft in custody until hash-only recovery is %s",
   async (outcome) => {
-    const { main, ledger, renderer } = await start();
-    const bytes = Uint8Array.of(1, 2, 3);
-    const hash = createHash("sha256").update(bytes).digest("hex");
-    const content: JsonContent = {
-      type: "doc",
-      content: [
-        {
-          type: "paragraph",
-          content: [
-            {
-              type: "imageAttachment",
-              attrs: {
-                id: "retry-image",
-                hash,
-                fileName: "paste.png",
-                mimeType: "image/png",
-                size: bytes.length,
-              },
-            },
-          ],
-        },
-      ],
-    };
-    const reading = Promise.withResolvers<void>();
-    const read = Promise.withResolvers<Uint8Array<ArrayBuffer>>();
-    const images = await import("@/lib/composer/landing-image-store");
-    const reader = vi.spyOn(images, "getImageBytes").mockImplementation(() => {
-      reading.resolve();
-      return read.promise;
-    });
-    harness.cleanup.push(() => {
-      read.resolve(bytes);
-      reader.mockRestore();
-    });
-    const composer = renderer.composer;
-    composer.useComposerDraftStore
-      .getState()
-      .replaceDraft(address, content, null);
-    composer.recordComposerAuthoredEdit(address);
-    await main.flush();
-    const { draftId } = composer.readComposerDraftSnapshot(address);
-    if (draftId === null) throw new Error("expected an image draft");
-    const state = renderer.session.handle.store;
-    const sent = state.getState().sendMessage({
-      sender: { type: "user", userId: "account-a" },
-      settings: PICKED_SETTINGS,
-      attachments: [],
-      deliveryPolicy: "auto",
+    const {
+      main,
+      ledger,
       content,
-      restore: {
-        content,
-        browserAnnotations: [],
-        ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
-      },
-    });
-    if (sent === null) throw new Error("expected the hash-only send");
-    const rejectAttachment = (clientActionId: string): void => {
-      renderer.session.callbacks().onActionAck({
-        ...base,
-        kind: "actionAck",
-        action: "send",
-        status: "rejected",
-        clientActionId,
-        code: "MISSING_ATTACHMENT_BYTES",
-        cause: "not-on-host",
-        reason: "Host does not hold this digest.",
-        backgroundStopTaskIds: [],
-        token: null,
-      });
-    };
-    rejectAttachment(sent.clientActionId);
-    await reading.promise;
-    const emptied = { type: "doc", content: [{ type: "paragraph" }] };
-    expect(composer.readComposerDraftSnapshot(address).content).toEqual(
+      draftId,
+      renderer,
+      sent,
+      rejectAttachment,
+      frames,
       emptied,
-    );
-    const frames = () =>
-      renderer.session.sent.filter((frame) => frame.kind === "send");
-    expect(frames()).toHaveLength(1);
+      supplyBytes,
+    } = await parkImageRetry();
+    const { composer } = renderer;
     if (outcome === "closed") renderer.session.handle.dispose();
-    if (outcome === "refused") ledger.fs.failNext = "write";
-    read.resolve(bytes);
+    supplyBytes();
     if (outcome !== "closed") {
       await vi.waitFor(() => expect(frames()).toHaveLength(2));
       const retried = frames().at(1);
@@ -1238,13 +1310,7 @@ it.each(["delivered", "refused", "closed"] as const)(
         emptied,
       );
       if (outcome === "delivered") confirmTaskMessage(renderer, sent.messageId);
-      else {
-        ledger.clock.advance(1_000);
-        expect(
-          await readFile(join(main.directory, "landing-sends.json"), "utf8"),
-        ).toContain(retried.clientActionId);
-        rejectAttachment(retried.clientActionId);
-      }
+      else rejectAttachment(retried.clientActionId);
     }
     await main.flush();
     const reopened = await openRenderer(main, ledger, "w2");
@@ -1259,6 +1325,73 @@ it.each(["delivered", "refused", "closed"] as const)(
       expect(after.draftId).not.toBe(draftId);
     }
     expect(frames()).toHaveLength(outcome === "closed" ? 1 : 2);
+  },
+);
+
+it("hands back the draft when main cannot save the automatic retry attempt", async () => {
+  const { main, ledger, content, frames, state, supplyBytes } =
+    await parkImageRetry();
+  ledger.fs.failNext = "write";
+  supplyBytes();
+  await vi.waitFor(() =>
+    expect(state.getState().hashOnlyRecoveries).toEqual({}),
+  );
+  await main.flush();
+  const reopened = await openRenderer(main, ledger, "w2");
+  expect(reopened.composer.readComposerDraftSnapshot(address).content).toEqual(
+    content,
+  );
+  expect(frames()).toHaveLength(1);
+});
+it("does not dispatch or restore an inline retry whose image read crosses Clear", async () => {
+  const { main, state, frames, supplyBytes } = await parkImageRetry();
+  await main.service.clear({ requestId: "clear-during-inline-recovery" });
+  supplyBytes();
+  await vi.waitFor(() =>
+    expect(state.getState().hashOnlyRecoveries).toEqual({}),
+  );
+  expect(frames()).toHaveLength(1);
+  expect(state.getState().failedSendRestoration).toBeNull();
+  expect(state.getState().lastCopyPrompts).toEqual({});
+});
+
+it.each(["before dispatch", "after dispatch"] as const)(
+  "recovers an inline refusal across restart %s according to what reached the wire",
+  async (phase) => {
+    const { main, ledger, content, frames, supplyBytes, emptied, sent } =
+      await parkImageRetry();
+    const attempted = phase === "after dispatch";
+    if (attempted) {
+      supplyBytes();
+      await vi.waitFor(() => expect(frames()).toHaveLength(2));
+    }
+    await ledger.close();
+    await main.quit();
+    const restarted = await DesktopStateTestMain.createIn(
+      main.directory,
+      new DesktopStateTestAuthSession(),
+      nodeDesktopStateFs,
+    );
+    harness.preferences = restarted;
+    const reopened = await LandingSendsTestMain.attach(
+      restarted.service,
+      main.directory,
+      new ManualSendsClock(),
+    );
+    harness.retirements = reopened;
+    await restarted.flush();
+    const replacement = await openRenderer(restarted, reopened, "w2");
+    expect(
+      replacement.composer.readComposerDraftSnapshot(address).content,
+    ).toEqual(attempted ? emptied : content);
+    expect(frames()).toHaveLength(attempted ? 2 : 1);
+    if (attempted) {
+      expect(
+        replacement.session.handle.store.getState().lastCopyPrompts,
+      ).toEqual({});
+      confirmTaskMessage(replacement, sent.messageId);
+      expect(reopened.view().deliveries).toHaveLength(1);
+    }
   },
 );
 

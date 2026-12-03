@@ -139,7 +139,7 @@ const trackedDraftSchema = desktopDraftDeliverySchema.extend({
 const trackedChatSendSchema = chatDraftSendSchema.extend({
   drafts: z.array(trackedDraftSchema).min(1),
   returned: z
-    .enum(["awaiting-account", "slot", "displaced", "saved"])
+    .enum(["retry-preparing", "awaiting-account", "slot", "displaced", "saved"])
     .optional(),
 });
 type TrackedDraft = z.infer<typeof trackedDraftSchema>;
@@ -261,6 +261,7 @@ export class LandingSendStore {
   private knownChatSends: readonly TrackedChatSend[] = [];
   private readonly pendingRetirements = new Map<string, PendingRetirement>();
   private readonly heldChatSends = new Map<string, HeldChatSend>();
+  private readonly preparingImageRetries = new Map<string, string>();
   private readonly unverifiedChatDeliveries = new Map<
     string,
     {
@@ -576,6 +577,13 @@ export class LandingSendStore {
   documentEnded(windowId: string): void {
     this.acks.delete(windowId);
     this.takeAcks.delete(windowId);
+    let released = false;
+    for (const [actionId, owner] of this.preparingImageRetries) {
+      if (owner !== windowId) continue;
+      this.preparingImageRetries.delete(actionId);
+      released = true;
+    }
+    if (released && this.settleReturnedChatDrafts()) this.emit();
   }
 
   onRetirementRetryCommitted(
@@ -823,6 +831,10 @@ export class LandingSendStore {
       return this.trackChatDraftSend(request.send);
     if (request.kind === "refuse-chat-draft-send")
       return this.refuseChatDraftSend(request);
+    if (request.kind === "prepare-chat-image-retry")
+      return this.prepareChatImageRetry(request, windowId);
+    if (request.kind === "read-displaced-chat-drafts")
+      return this.readDisplacedChatDrafts(request.scope);
     if (request.kind === "finish-displaced-draft-return")
       return this.finishDisplacedDraftReturn(request);
     if (request.kind === "finish-sandbox-draft-return") {
@@ -1030,13 +1042,20 @@ export class LandingSendStore {
       reason: "draft send cannot be retried",
     } as const;
     if (
-      current.returned !== undefined ||
+      current.drafts.some(
+        ({ take }) => take !== undefined && this.chatDraftTakeWasCleared(take),
+      ) ||
       !sameChatDraftSubmission(current, requested)
     )
       return unchanged(refused);
     if (current.clientActionId === requested.clientActionId)
-      return unchanged({ kind: "chat-draft-send-tracked" });
+      return unchanged(
+        current.returned === undefined
+          ? { kind: "chat-draft-send-tracked" }
+          : refused,
+      );
     if (
+      current.returned !== "retry-preparing" ||
       current.queueEdit === true ||
       current.submissionFingerprint === undefined ||
       current.retriesActionId !== undefined ||
@@ -1049,9 +1068,12 @@ export class LandingSendStore {
       return unchanged(refused);
     const retried = {
       ...current,
+      returned: undefined,
       clientActionId: requested.clientActionId,
       retriesActionId: requested.retriesActionId,
     };
+    // A restart hands back a refusal still marked retry-preparing. Save the
+    // attempt before allowing a second frame, or that hand-back could duplicate it.
     if (
       held !== undefined ||
       !this.retirementReady() ||
@@ -1066,8 +1088,67 @@ export class LandingSendStore {
         "track-chat-send",
       )
     )
-      this.holdChatSend(held?.[0], retried, "pending");
+      return unchanged(refused);
+    this.preparingImageRetries.delete(requested.retriesActionId);
     return unchanged({ kind: "chat-draft-send-tracked" });
+  }
+
+  private prepareChatImageRetry(
+    request: Extract<LandingSendsRequest, { kind: "prepare-chat-image-retry" }>,
+    windowId: string | null,
+  ): LandingSendsAnswer {
+    const send = this.chatSendsWithHeldChanges().find(
+      (row) =>
+        row.messageId === request.messageId &&
+        row.queueEdit === undefined &&
+        sameChatDraftScope(row, request.scope),
+    );
+    if (send === undefined)
+      return unchanged({ kind: "chat-draft-send-tracked" });
+    if (
+      windowId === null ||
+      !this.isCurrentDraftAccount(send.accountId) ||
+      this.isRetiredAccount(send.accountId) ||
+      send.clientActionId !== request.clientActionId ||
+      send.returned !== undefined ||
+      send.drafts.some(
+        ({ take }) => take !== undefined && this.chatDraftTakeWasCleared(take),
+      )
+    )
+      return unchanged({
+        kind: "unavailable",
+        reason: "draft send cannot be retried",
+      });
+    this.preparingImageRetries.set(request.clientActionId, windowId);
+    this.recordChatDraftReturn(send, "retry-preparing");
+    return unchanged({ kind: "chat-draft-send-tracked" });
+  }
+
+  private readDisplacedChatDrafts(
+    scope: ChatDraftSendScope,
+  ): LandingSendsAnswer {
+    const drafts =
+      this.isCurrentDraftAccount(scope.accountId) &&
+      !this.isRetiredAccount(scope.accountId)
+        ? this.chatSendsWithHeldChanges().flatMap((send) => {
+            if (
+              send.returned !== "displaced" ||
+              !sameChatDraftScope(send, scope)
+            )
+              return [];
+            return send.drafts.flatMap(({ take }) =>
+              take === undefined || this.chatDraftTakeWasCleared(take)
+                ? []
+                : [
+                    {
+                      actionId: send.clientActionId ?? send.messageId,
+                      submitted: take.submitted,
+                    },
+                  ],
+            );
+          })
+        : [];
+    return unchanged({ kind: "displaced-chat-drafts", drafts });
   }
 
   private finishDisplacedDraftReturn(
@@ -1135,6 +1216,8 @@ export class LandingSendStore {
     const take = draftSend?.drafts.find(
       (draft) => draft.take !== undefined,
     )?.take;
+    if (draftSend?.clientActionId !== undefined)
+      this.preparingImageRetries.delete(draftSend.clientActionId);
     if (draftSend !== undefined && take !== undefined) {
       if (
         state.retirements.entries.has(take.draftId) ||
@@ -1152,8 +1235,10 @@ export class LandingSendStore {
       const returned =
         request.savedHandBack && draftSend.returned !== "slot"
           ? "saved"
-          : (draftSend.returned ??
-            this.chatDraftReturnDestination(take, cleared, canRestore));
+          : draftSend.returned === undefined ||
+              draftSend.returned === "retry-preparing"
+            ? this.chatDraftReturnDestination(take, cleared, canRestore)
+            : draftSend.returned;
       this.recordChatDraftReturn(draftSend, returned);
       this.settleReturnedChatDrafts();
       this.scheduleRetirementRetry();
@@ -1566,7 +1651,15 @@ export class LandingSendStore {
         )
           continue;
         if (!this.chatDraftTakeWasCleared(take)) {
-          if (send.returned === "awaiting-account") {
+          if (
+            send.returned === "awaiting-account" ||
+            send.returned === "retry-preparing"
+          ) {
+            if (
+              send.clientActionId !== undefined &&
+              this.preparingImageRetries.has(send.clientActionId)
+            )
+              continue;
             if (this.isCurrentDraftAccount(send.accountId)) {
               const returned = this.chatDraftReturnDestination(
                 take,
@@ -1574,6 +1667,7 @@ export class LandingSendStore {
                 true,
               );
               this.recordChatDraftReturn(send, returned);
+              changed = true;
               retry ||= returned === "slot";
             }
             continue;
@@ -1600,6 +1694,8 @@ export class LandingSendStore {
             continue;
           }
         }
+        if (send.clientActionId !== undefined)
+          this.preparingImageRetries.delete(send.clientActionId);
         this.oweTakenDraftDelete(draftId, target, 0);
         changed = true;
       }

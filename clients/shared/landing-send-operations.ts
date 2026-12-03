@@ -159,6 +159,16 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     savedHandBack: z.literal(true).optional(),
   }),
   z.strictObject({
+    kind: z.literal("prepare-chat-image-retry"),
+    scope: z.strictObject(chatScopeFields),
+    messageId: idSchema,
+    clientActionId: idSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("read-displaced-chat-drafts"),
+    scope: z.strictObject(chatScopeFields),
+  }),
+  z.strictObject({
     kind: z.literal("queue-edit-proof-targets"),
     scope: z.strictObject(chatScopeFields),
   }),
@@ -317,6 +327,13 @@ export interface LandingDraftRetirementSnapshot {
 export type LandingSendsResponse =
   | { readonly kind: "draft-authored"; readonly draftId: string }
   | { readonly kind: "chat-draft-send-tracked" }
+  | {
+      readonly kind: "displaced-chat-drafts";
+      readonly drafts: readonly {
+        readonly actionId: string;
+        readonly submitted: string;
+      }[];
+    }
   | {
       readonly kind: "chat-draft-send-settled";
       readonly returned?: "slot" | "displaced" | "saved" | "cleared" | "held";

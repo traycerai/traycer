@@ -12,6 +12,10 @@ import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subs
 import type { ChatSkeletonResume } from "@traycer/protocol/persistence/chat-transcript/skeleton-resume";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
+  guardHostDispatch,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
   CHAT_SUBSCRIBE_QUEUED_WORKTREE_INTENT_MINOR,
   CHAT_SUBSCRIBE_STEER_RESTART_CONFIRM_MINOR,
   normalizeV16BrowserPayloadsInFrame,
@@ -346,7 +350,7 @@ export class ChatStreamClient {
    * exactly what a pre-`1.7` peer receives.
    */
   sendAction(frame: ChatSubscribeClientFrame): void {
-    if (this.closed) return;
+    if (this.closed || !hostDispatchIsCurrent(frame)) return;
     let projected: ProjectedChatSubscribeClientFrame;
     try {
       projected = projectChatClientFrameForVersion(
@@ -356,7 +360,12 @@ export class ChatStreamClient {
     } catch {
       return;
     }
-    this.session.sendClientFrame(projected, null);
+    this.session.sendClientFrame(
+      projected === frame
+        ? projected
+        : guardHostDispatch(projected, () => hostDispatchIsCurrent(frame)),
+      null,
+    );
   }
 
   /**

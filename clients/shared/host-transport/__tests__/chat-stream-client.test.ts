@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest";
+import {
+  guardHostDispatch,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import { supportsAutoPermissionMode } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
@@ -1275,6 +1279,31 @@ function stubClientAtVersion(version: SchemaVersion | null): {
   };
   return { wsStreamClient, session };
 }
+
+it("carries the live dispatch guard through projection to the queued transport frame", () => {
+  const { wsStreamClient, session } = stubClientAtVersion({
+    major: 1,
+    minor: 6,
+  });
+  const client = new ChatStreamClient({
+    wsStreamClient,
+    epicId: "epic-1",
+    chatId: "chat-1",
+    callbacks: makeNoopCallbacks(() => undefined),
+  });
+  let current = true;
+  const action = guardHostDispatch(interviewAnswerAction(), () => current);
+  client.sendAction(action);
+  const queued = session.sentFrames.at(0);
+  if (queued === undefined) throw new Error("expected a projected frame");
+  expect(queued).not.toBe(action);
+  expect(hostDispatchIsCurrent(queued)).toBe(true);
+  current = false;
+  expect(hostDispatchIsCurrent(queued)).toBe(false);
+  client.sendAction(action);
+  expect(session.sentFrames).toHaveLength(1);
+  client.close();
+});
 
 interface RecordedWindowedFrames {
   readonly snapshots: unknown[];

@@ -1,6 +1,7 @@
 import {
   accountWriteLifetimeCurrent,
   captureAccountWriteLifetime,
+  currentDesktopClearRevision,
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import {
@@ -9,6 +10,8 @@ import {
   desktopQueueEditProofTargets,
   observeDesktopChatDraftSends,
   observeDesktopQueueEditDrafts,
+  prepareDesktopChatImageRetry,
+  readDesktopDisplacedChatDrafts,
   trackDesktopChatDraftSend,
   trackDesktopQueueEditDraft,
   settleDesktopQueueEditDraft,
@@ -18,6 +21,8 @@ import {
   type DesktopDraftDelivery,
 } from "@/lib/persist/landing-sends-port";
 import type { QueueEditDraftProof } from "@traycer-clients/shared/landing-send-operations";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { parseMirroredDraftRow } from "@traycer-clients/shared/landing-send-operations";
 import { profileBindingsEqual } from "@traycer/protocol/host/provider-profile-inheritance";
 import { SendTimings } from "@traycer/protocol/host/agent/gui/send-timing";
 import {
@@ -251,11 +256,17 @@ import type {
   StreamConnectionStatus,
   StreamContinuity,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
-import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  jsonContentRecordV100,
+  type JsonContent,
+} from "@traycer/protocol/common/registry";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
 import type { Attachment } from "@/lib/composer/types";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
-import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
+import {
+  collectAnnotationImageHashes,
+  parseBrowserAnnotationRecords,
+} from "@/lib/browser-view/annotation/browser-annotation-record";
 import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import { addWithFifoEviction } from "@/lib/bounded-set";
@@ -646,6 +657,7 @@ type SendActionInput = {
   readonly pending: PendingChatActionSeed;
   readonly pendingUserMessage: PendingUserMessage | null;
   readonly retriesActionId?: string;
+  readonly dispatchIsCurrent?: () => boolean;
 };
 
 /**
@@ -4091,7 +4103,8 @@ export function createChatSessionStoreWithNotificationDependencies(
   };
 
   const sendAction = (input: SendActionInput): string | null => {
-    if (!canSendAction(input.get)) return null;
+    if (!canSendAction(input.get) || input.dispatchIsCurrent?.() === false)
+      return null;
     const client = streamClient;
     if (client === null) return null;
     if (input.frame.kind === "send") {
@@ -4140,7 +4153,23 @@ export function createChatSessionStoreWithNotificationDependencies(
     if (input.frame.kind === "send" && nextPendingUser !== null) {
       sendTimings.mark(input.frame.messageId, "optimistic_pending_published");
     }
-    client.sendAction(input.frame);
+    if (input.dispatchIsCurrent?.() === false) {
+      input.set((state) => ({
+        pendingActions: withoutPendingAction(
+          state.pendingActions,
+          pending.clientActionId,
+        ),
+        pendingUserMessages: state.pendingUserMessages.filter(
+          (message) => message.clientActionId !== pending.clientActionId,
+        ),
+      }));
+      return null;
+    }
+    const frame =
+      input.dispatchIsCurrent === undefined
+        ? input.frame
+        : guardHostDispatch({ ...input.frame }, input.dispatchIsCurrent);
+    client.sendAction(frame);
     if (input.frame.kind === "send") {
       sendTimings.mark(input.frame.messageId, "dispatched");
       armUnconfirmedSendDeadline(input, input.frame.clientActionId);
@@ -4975,6 +5004,41 @@ export function createChatSessionStoreWithNotificationDependencies(
      * the legacy scan, or the host's scalar - and the two agree by running the
      * same selection.
      */
+    const restoreDisplacedChatDrafts = (): void => {
+      for (const { actionId, submitted } of readDesktopDisplacedChatDrafts(
+        chatDraftScope,
+      )) {
+        const state = get();
+        if (
+          state.failedSendRestoration?.clientActionId === actionId ||
+          Object.hasOwn(state.lastCopyPrompts, actionId) ||
+          state.deliveredLastCopyActionIds.has(actionId)
+        )
+          continue;
+        const draft = parseMirroredDraftRow(submitted);
+        const content = jsonContentRecordV100.schema.safeParse(draft?.content);
+        if (!content.success) continue;
+        const refused: UnrecoverableSend = {
+          clientActionId: actionId,
+          content: content.data,
+          browserAnnotations: parseBrowserAnnotationRecords(
+            draft?.browserAnnotations,
+          ),
+          circumstance: "A message was not confirmed after reconnect",
+          reasonIsRemovedProfile: false,
+          account: EMPTY_DEAD_SEND_ACCOUNT,
+        };
+        set({
+          errorNotices: appendErrorNotice(
+            state.errorNotices,
+            unrecoverableSendNotice(refused),
+            state.deliveredNoticeActionIds,
+          ),
+          lastCopyPrompts: recordLastCopyPrompt(state.lastCopyPrompts, refused),
+        });
+      }
+    };
+
     const applyAuthoritativeSnapshot = (
       frame: ChatSnapshotFrame,
       extra: Partial<ChatSessionState> | null,
@@ -4983,6 +5047,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
         return;
       }
+      if (!get().snapshotLoaded) restoreDisplacedChatDrafts();
       nudgeProviderAuthFailure(authFailureTurnKey);
       flushBlockDeltas();
       // Pendings dispatched on an earlier connection never see their ack, so
@@ -7959,6 +8024,14 @@ export function createChatSessionStoreWithNotificationDependencies(
       // two cases are the same case.
     };
 
+    const recoveryCanDispatch = (recovery: HashOnlyRecoveryState): boolean => {
+      const clear = currentDesktopClearRevision();
+      return (
+        (clear === null || clear === recovery.lifetime.clearRevision) &&
+        accountWriteLifetimeCurrent(recovery.lifetime)
+      );
+    };
+
     /**
      * Hand a stalled recovery back to the composer, loudly - the ordinary
      * refusal outcome, reached late.
@@ -8036,7 +8109,11 @@ export function createChatSessionStoreWithNotificationDependencies(
         // The host's delivery view names this message, so the host has it and
         // the view is its one restorer: handing it back here or stating it
         // would be a second copy. Only the recovery's own presentation goes.
-        if (alreadyRecorded || mainKeptPrompt) {
+        if (
+          alreadyRecorded ||
+          mainKeptPrompt ||
+          !recoveryCanDispatch(recovery)
+        ) {
           return retired;
         }
         // The restoration slot holds ONE prompt, and another refusal may
@@ -8172,6 +8249,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (!Object.hasOwn(get().hashOnlyRecoveries, recovery.clientActionId)) {
         return;
       }
+      if (!recoveryCanDispatch(recovery)) {
+        abandonHashOnlyRecovery(recovery, recovery.reason, false);
+        return;
+      }
       const clientActionId = uuidv4();
       const frame: ChatOwnerActionFrame = {
         kind: "send",
@@ -8206,6 +8287,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         get,
         frame,
         retriesActionId: recovery.clientActionId,
+        dispatchIsCurrent: () => recoveryCanDispatch(recovery),
         pending: {
           clientActionId,
           action: "send",
@@ -8448,6 +8530,15 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (Object.hasOwn(get().hashOnlyRecoveries, frame.clientActionId)) {
         return false;
       }
+      if (
+        retry.restore.draftDeliveries !== undefined &&
+        !prepareDesktopChatImageRetry(
+          chatDraftScope,
+          retry.messageId,
+          retry.clientActionId,
+        )
+      )
+        return false;
       // Carried so the retry can re-register the same echo under its new
       // action id. A QUEUED send has none - which is exactly why the recovery
       // record has to exist at all, since for those it is the only trace of
@@ -14571,6 +14662,7 @@ export interface SendChatSessionMessageInput {
  */
 interface HashOnlyRecoveryState {
   readonly sentAt: number;
+  readonly lifetime: AccountWriteLifetime;
   /** The settled action this replaces, still owning its queue row until dispatch. */
   readonly clientActionId: string;
   /** Reused by the retry, so the optimistic transcript row never moves. */
@@ -14800,13 +14892,15 @@ function hashOnlyRetryForRejection(
     sender === null ||
     settings === null ||
     wireContent === null ||
-    accountContext === null
+    accountContext === null ||
+    pending.worktreeWriteLifetime === undefined
   ) {
     return null;
   }
   return {
     clientActionId: frame.clientActionId,
     sentAt: pending.createdAt,
+    lifetime: pending.worktreeWriteLifetime,
     messageId,
     wireContent,
     restore,

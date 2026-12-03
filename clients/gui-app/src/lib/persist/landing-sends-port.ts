@@ -544,6 +544,33 @@ export function settleDesktopChatDraftSend(
   heard(answer);
 }
 
+export function prepareDesktopChatImageRetry(
+  scope: ChatDraftSendScope | null,
+  messageId: string,
+  clientActionId: string,
+): boolean {
+  if (bridge === null || scope === null) return true;
+  return (
+    callLandingRetirement({
+      kind: "prepare-chat-image-retry",
+      scope,
+      messageId,
+      clientActionId,
+    }).kind === "chat-draft-send-tracked"
+  );
+}
+
+export function readDesktopDisplacedChatDrafts(
+  scope: ChatDraftSendScope | null,
+) {
+  if (bridge === null || scope === null) return [];
+  const answer = callLandingRetirement({
+    kind: "read-displaced-chat-drafts",
+    scope,
+  });
+  return answer.kind === "displaced-chat-drafts" ? answer.drafts : [];
+}
+
 export function finishDesktopDisplacedDraftReturn(
   scope: ChatDraftSendScope | null,
   actionId: string,
