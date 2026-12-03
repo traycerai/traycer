@@ -53,6 +53,8 @@ export function useDurableStreamTransportFactory(): (
       userId,
       endpoint: () =>
         dialableHostEndpoint(liveRef.current.directory.findById(hostId)),
+      hostVersion: () =>
+        liveRef.current.directory.findById(hostId)?.version ?? null,
       bearer: () =>
         liveRef.current.globalClient.getRequestContext()?.credentials ?? null,
       auth: liveRef.current.auth,

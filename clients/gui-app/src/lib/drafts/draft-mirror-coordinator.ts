@@ -1580,6 +1580,10 @@ export function draftMirrorClientForHost(
   return sessionClients.get(hostId) ?? null;
 }
 
+export function hasDraftMirrorStopped(hostId: string): boolean {
+  return sessions.get(hostId)?.session.hasStopped() ?? false;
+}
+
 export function releaseDraftMirrorSession(hostId: string): void {
   const existing = sessions.get(hostId);
   if (existing === undefined) return;

@@ -4,6 +4,7 @@ import { TerminalStreamClient } from "@traycer-clients/shared/host-transport/ter
 import { useHostClient } from "@/lib/host";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostStreamTransportKeyFor } from "@/hooks/host/use-host-stream-client-for";
+import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
 import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
 import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
@@ -61,6 +62,12 @@ export function getTerminalSessionHandleHostId(
 
 export function disposeAllTerminalSessions(): void {
   registry.disposeAll();
+}
+
+/** A session whose stream ended, so acquiring it again opens a fresh one. */
+function isRevivedOnAcquire(handle: TerminalSessionStoreHandle): boolean {
+  const { status } = handle.store.getState();
+  return status === "lost" || status === "reaped";
 }
 
 export interface UseTerminalSessionHandleArgs {
@@ -139,6 +146,11 @@ export function useTerminalSessionHandle(
     null,
   );
 
+  const hostUpdateRetries = useRetryOnHostUpdate(
+    args.hostId,
+    () => handle !== null && isRevivedOnAcquire(handle),
+  );
+
   // The previous acquire effect's cleanup runs AFTER this commit's layout
   // effects, so a disappearing `transportKey` is visible to `release` as
   // `transportAlive: false`. The captured effect-local key is still the
@@ -190,12 +202,10 @@ export function useTerminalSessionHandle(
       const existingHostId = handleHostIds.get(existing) ?? null;
       const existingOwnerIdentityKey =
         handleOwnerIdentityKeys.get(existing) ?? null;
-      const existingStatus = existing.store.getState().status;
       if (
         existingHostId !== args.hostId ||
         existingOwnerIdentityKey !== ownerIdentityKey ||
-        existingStatus === "lost" ||
-        existingStatus === "reaped"
+        isRevivedOnAcquire(existing)
       ) {
         registry.forceRelease(args.instanceId);
       }
@@ -264,7 +274,8 @@ export function useTerminalSessionHandle(
     // `openTransport` is referentially stable and reads its deps live;
     // `transportKey` already encodes user + host + endpoint identity;
     // `ownerIdentityKey` additionally discriminates a remote host's
-    // public-key rotation (R-1).
+    // public-key rotation (R-1); `hostUpdateRetries` replaces a dead session
+    // once its host reports another version.
   }, [
     args.hostId,
     args.enabled,
@@ -275,6 +286,7 @@ export function useTerminalSessionHandle(
     transportKey,
     ownerIdentityKey,
     openTransport,
+    hostUpdateRetries,
   ]);
 
   // The tile coming on or going off screen while it keeps its lease: restated

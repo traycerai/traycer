@@ -1,4 +1,7 @@
-import type { StreamCloseReason } from "../host-transport/i-stream-session";
+import {
+  isMethodIncompatibleClose,
+  type StreamCloseReason,
+} from "../host-transport/i-stream-session";
 import type { TimerHandle } from "../host-transport/timer-handle";
 
 /**
@@ -168,10 +171,11 @@ export const TEAM_MEMBER_REMOVED_FATAL_CODE = "TEAM_MEMBER_REMOVED";
 /**
  * Closes a reopen cannot fix: `caller` is the owner's own teardown,
  * `CLIENT_CLOSED` means the owning stream client itself is gone (the session
- * provider reopens on the replacement client), `INCOMPATIBLE` is permanent
- * for this host session, `REMOTE_ACCESS_OFF` holds until the person turns
- * remote access back on at that computer, after which the replacement client
- * reopens, and `TEAM_MEMBER_REMOVED` holds for good on that team host.
+ * provider reopens on the replacement client), `INCOMPATIBLE` holds until the
+ * host reports another version (`reopenRefused`), `REMOTE_ACCESS_OFF` holds
+ * until the person turns remote access back on at that computer, after which
+ * the replacement client reopens, and `TEAM_MEMBER_REMOVED` holds for good on
+ * that team host.
  * Retrying any of them would loop forever.
  */
 export function isReopenableHostStreamClose(
@@ -193,8 +197,9 @@ export function isReopenableHostStreamClose(
  */
 export interface ReopenLane {
   /**
-   * Arms the reopen timer for a terminal close (no-op for closes a reopen
-   * cannot fix, while a reopen is already pending, or after dispose).
+   * Arms the reopen timer for a terminal close (no-op while a reopen is
+   * already pending, or after dispose). A close a reopen cannot fix arms none
+   * and drops one still pending.
    */
   readonly scheduleAfterClose: (reason: StreamCloseReason | null) => void;
   /** Call on a successful open so the next failure retries promptly. */
@@ -251,12 +256,20 @@ export interface HostReconnectEngine {
    * refused again waits as long as it would have.
    */
   readonly reopenNow: () => void;
+  /**
+   * The host reports another version: reopens each lane whose last stream the
+   * previous one refused as `INCOMPATIBLE`. No other lane moves.
+   */
+  readonly reopenRefused: () => void;
   /** Drops every lane and episode. Called when the host's record is dropped. */
   readonly dispose: () => void;
 }
 
 export function createHostReconnectEngine(): HostReconnectEngine {
-  const lanes = new Map<ReopenLane, () => void>();
+  const lanes = new Map<
+    ReopenLane,
+    { readonly fireNow: () => void; readonly reopenIfRefused: () => void }
+  >();
   // Keyed by the caller's own object so a retired session's episode is
   // collectable with it rather than pinned by a string id nobody clears.
   const episodes = new WeakMap<object, number>();
@@ -269,41 +282,47 @@ export function createHostReconnectEngine(): HostReconnectEngine {
     let timer: TimerHandle | null = null;
     let backoffMs = HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS;
     let laneDisposed = false;
+    let refused = false;
+    const disarm = (): void => {
+      if (timer !== null) globalThis.clearTimeout(timer);
+      timer = null;
+    };
+    const fire = (): void => {
+      if (disposed || laneDisposed) return;
+      disarm();
+      refused = false;
+      reopen();
+    };
     const lane: ReopenLane = {
       scheduleAfterClose: (reason) => {
-        if (
-          disposed ||
-          laneDisposed ||
-          timer !== null ||
-          !isReopenable(reason)
-        ) {
+        refused = isMethodIncompatibleClose(reason);
+        if (!isReopenable(reason)) {
+          // A reopen still due was for a stream this one replaced.
+          disarm();
           return;
         }
+        if (disposed || laneDisposed || timer !== null) return;
         const delayMs = backoffMs;
         backoffMs = Math.min(backoffMs * 2, HOST_STREAM_REOPEN_MAX_BACKOFF_MS);
-        timer = globalThis.setTimeout(() => {
-          timer = null;
-          if (disposed || laneDisposed) return;
-          reopen();
-        }, delayMs);
+        timer = globalThis.setTimeout(fire, delayMs);
       },
       resetBackoff: () => {
+        refused = false;
         backoffMs = HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS;
       },
       dispose: () => {
         laneDisposed = true;
-        if (timer !== null) {
-          globalThis.clearTimeout(timer);
-          timer = null;
-        }
+        disarm();
         lanes.delete(lane);
       },
     };
-    lanes.set(lane, () => {
-      if (disposed || laneDisposed || timer === null) return;
-      globalThis.clearTimeout(timer);
-      timer = null;
-      reopen();
+    lanes.set(lane, {
+      fireNow: () => {
+        if (timer !== null) fire();
+      },
+      reopenIfRefused: () => {
+        if (refused) fire();
+      },
     });
     return lane;
   };
@@ -324,7 +343,10 @@ export function createHostReconnectEngine(): HostReconnectEngine {
       return last !== undefined && nowMs - last < WAKE_RETRY_EPISODE_MS;
     },
     reopenNow: () => {
-      for (const fireNow of [...lanes.values()]) fireNow();
+      for (const lane of [...lanes.values()]) lane.fireNow();
+    },
+    reopenRefused: () => {
+      for (const lane of [...lanes.values()]) lane.reopenIfRefused();
     },
     dispose: () => {
       disposed = true;

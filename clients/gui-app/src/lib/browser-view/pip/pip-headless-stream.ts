@@ -28,6 +28,8 @@ export function openPipHeadlessStream(input: {
     frame: BrowserScreencastServerFrame,
     jpegBytes: Uint8Array | null,
   ) => void;
+  /** Whether the stream has ended for good, on every change of its status. */
+  readonly onStopped: (stopped: boolean) => void;
 }): PipHeadlessStreamHandle {
   const stream = new BrowserScreencastStreamClient({
     wsStreamClient: input.client,
@@ -64,7 +66,7 @@ export function openPipHeadlessStream(input: {
           sequence: frame.sequence,
         });
       },
-      onConnectionStatus: () => undefined,
+      onConnectionStatus: (status) => input.onStopped(status === "closed"),
     },
   });
   return {

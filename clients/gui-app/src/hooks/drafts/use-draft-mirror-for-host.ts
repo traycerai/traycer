@@ -4,9 +4,11 @@ import { useHostDirectoryEntryForHostId } from "@/hooks/host/use-host-client-for
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostStreamClientBindingFor } from "@/hooks/host/use-host-stream-client-for";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import {
   acquireDraftMirrorSession,
+  hasDraftMirrorStopped,
   releaseDraftMirrorSession,
 } from "@/lib/drafts/draft-mirror-coordinator";
 
@@ -22,8 +24,13 @@ export function useDraftMirrorForHost(hostId: string | null): void {
   const streamBinding = useHostStreamClientBindingFor(entry, auth);
   const unarySupport = useHostMethodSupport(hostId, "drafts.upsert");
   const readiness = useReactiveHostReadiness(client);
+  const hostUpdateRetries = useRetryOnHostUpdate(
+    hostId,
+    () => hostId !== null && hasDraftMirrorStopped(hostId),
+  );
 
   useEffect(() => {
+    void hostUpdateRetries;
     if (hostId === null) return;
     if (client === null || streamBinding === null) return;
     if (unarySupport !== true || !readiness.isReady) return;
@@ -36,5 +43,12 @@ export function useDraftMirrorForHost(hostId: string | null): void {
     return () => {
       releaseDraftMirrorSession(hostId);
     };
-  }, [client, hostId, readiness.isReady, streamBinding, unarySupport]);
+  }, [
+    client,
+    hostId,
+    hostUpdateRetries,
+    readiness.isReady,
+    streamBinding,
+    unarySupport,
+  ]);
 }

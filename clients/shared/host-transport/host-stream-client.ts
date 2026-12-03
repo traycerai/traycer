@@ -101,6 +101,16 @@ export interface IHostStreamClient<
    */
   reconnectAll(reason: string, options: ReconnectAllOptions): void;
   /**
+   * For a caller that only suspects the host restarted, such as one that read
+   * another version of it. Dials now every connection that is waiting out a
+   * backoff, and forgets what the host served if no connection is left to
+   * learn it again. One that is open or dialling is neither closed nor probed.
+   *
+   * OPTIONAL for the reason {@link isSilentFor} gives; both production clients
+   * implement it.
+   */
+  noteHostMayHaveRestarted?(reason: string): void;
+  /**
    * Whether this client is currently carrying traffic - the readiness of the
    * session(s) IT owns, never a lookup by host. A surface that speaks for one
    * connection must ask the client it speaks for: a per-host readiness scan can

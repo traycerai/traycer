@@ -11,6 +11,7 @@ import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/h
 import type { BrowserViewBridge } from "@traycer-clients/shared/platform/browser-view";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostStreamClientFor } from "@/hooks/host/use-host-stream-client-for";
+import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
 import {
   useElectronTabBindingOnHost,
   type ElectronTabBinding,
@@ -106,6 +107,11 @@ export function usePipOwnedFrame(
     selectionId,
   );
   const [meta, setMeta] = useState<PipFrameMeta | null>(null);
+  const headlessStoppedRef = useRef(false);
+  const hostUpdateRetries = useRetryOnHostUpdate(
+    hostId,
+    () => headlessStoppedRef.current,
+  );
 
   // One arm for both transports. Every value below is render-stable (the
   // binding comes from the Electron-tab directory store, the client from the
@@ -162,6 +168,9 @@ export function usePipOwnedFrame(
       epicId,
       selectionId,
       onMeta,
+      onStopped: (stopped) => {
+        headlessStoppedRef.current = stopped;
+      },
       onUrl,
       sessionId,
       tabId,
@@ -172,6 +181,7 @@ export function usePipOwnedFrame(
     client,
     enabled,
     epicId,
+    hostUpdateRetries,
     selectionId,
     sessionId,
     setOwned,
@@ -315,6 +325,7 @@ function startHeadlessPipCapture(input: {
   readonly epicId: string;
   readonly selectionId: string;
   readonly onMeta: (patch: PipMetaPatch) => void;
+  readonly onStopped: (stopped: boolean) => void;
   readonly onUrl: (src: string) => void;
   readonly sessionId: string;
   readonly tabId: string;
@@ -338,6 +349,9 @@ function startHeadlessPipCapture(input: {
         onMeta: input.onMeta,
         onUrl: input.onUrl,
       });
+    },
+    onStopped: (stopped) => {
+      if (!disposed) input.onStopped(stopped);
     },
   });
   return () => {

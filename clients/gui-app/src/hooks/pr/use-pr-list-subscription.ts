@@ -156,6 +156,7 @@ export function usePrListSubscriptionForClient(args: {
   const { lastEvent, sendRefresh } = useSharedStreamSubscription({
     registry: subscriptions,
     sessionKey,
+    hostId: stableArgs.hostId,
     enabled: stableArgs.enabled,
     consumerLabel: "pr-list-consumer",
     createSession,

@@ -11,6 +11,7 @@ import {
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostStreamClientFor } from "@/hooks/host/use-host-stream-client-for";
+import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
 import { hostQueryKeys } from "@/lib/query-keys";
 
 type StreamClient = IHostStreamClient<HostStreamRpcRegistry>;
@@ -88,10 +89,15 @@ export function useBotListChangedSubscription(
     support === "supported" ||
     (support === "unknown" && supportedClient === client);
 
+  const hostUpdateRetries = useRetryOnHostUpdate(
+    hostId,
+    () => hostId !== null && sessionsByHost.get(hostId)?.live === null,
+  );
   useEffect(() => {
+    void hostUpdateRetries;
     if (!enabled || !admitted || hostId === null || client === null) return;
     return joinSharedSession(hostId, client, queryClient);
-  }, [enabled, admitted, hostId, client, queryClient]);
+  }, [enabled, admitted, hostId, client, queryClient, hostUpdateRetries]);
 }
 
 type SharedSession = {
@@ -199,8 +205,8 @@ function openOn(entry: SharedSession, client: StreamClient): void {
         return;
       }
       // Terminal on this client: another consumer's client carries it on,
-      // or the next surface to join opens a fresh one; until then the list
-      // refreshes on focus.
+      // or the next surface to join, or the host's next version, opens a fresh
+      // one; until then the list refreshes on focus.
       closed = true;
       entry.failedClients.add(client);
       if (entry.live !== live) return;
