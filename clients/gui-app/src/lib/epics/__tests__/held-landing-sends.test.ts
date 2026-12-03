@@ -256,13 +256,41 @@ interface SendWindow {
 const stops: (() => void)[] = [];
 const mains: LandingSendsTestMain[] = [];
 
+interface HeldHostClient {
+  readonly ready: boolean;
+  readonly subscribe: (listener: () => void) => () => void;
+  open(): void;
+}
+
+function heldHostClient(): HeldHostClient {
+  const listeners = new Set<() => void>();
+  let ready = false;
+  return {
+    get ready() {
+      return ready;
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    open() {
+      ready = true;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
 async function openWindow(
   main: LandingSendsTestMain,
   window: {
     readonly id: string;
-    readonly userId: string | null;
+    readonly userId: string | null | undefined;
     readonly host: FakeHost;
     readonly legacySends?: UndeliveredSendsTestMain;
+    readonly hostClient?: HeldHostClient;
+    readonly windowStartedAt?: number;
   },
 ): Promise<SendWindow> {
   vi.resetModules();
@@ -283,7 +311,7 @@ async function openWindow(
     );
   }
   const auth = await import("@/stores/auth/auth-store");
-  signIn(auth, window.userId);
+  if (window.userId !== undefined) signIn(auth, window.userId);
   const drafts = await import("@/stores/home/landing-draft-store");
   const projection =
     await import("@/lib/windows/per-window-projection-debounce");
@@ -308,6 +336,16 @@ async function openWindow(
   stops.push(() => {
     drafts.setLandingDraftDesktopProjectionBridge(null);
   });
+  const clientFor = () =>
+    window.hostClient?.ready === false ? null : window.host.client(messenger);
+  const subscriptions =
+    window.hostClient === undefined
+      ? {}
+      : { subscribeClientChanges: window.hostClient.subscribe };
+  const startup =
+    window.windowStartedAt === undefined
+      ? {}
+      : { windowStartedAt: window.windowStartedAt };
   return {
     id: window.id,
     held,
@@ -316,7 +354,7 @@ async function openWindow(
     auth,
     mirror,
     bindMirror: () => {
-      if (window.userId === null)
+      if (window.userId === null || window.userId === undefined)
         throw new Error("sign in before binding the mirror");
       const client = window.host.mirrorClient(window.userId, mirrorModules);
       mirror.acquireDraftMirrorSession({
@@ -332,21 +370,22 @@ async function openWindow(
     },
     drive: () => {
       stops.push(
-        held.startHeldLandingSends({
-          clientFor: () => window.host.client(messenger),
-        }),
+        held.startHeldLandingSends({ clientFor, ...subscriptions, ...startup }),
       );
     },
     driveWithoutMirror: () => {
-      if (window.userId === null)
+      if (window.userId === null || window.userId === undefined)
         throw new Error("sign in before routing deletes");
       const client = window.host.mirrorClient(window.userId, mirrorModules);
       stops.push(
         client.dispose,
         held.startHeldLandingSends({
-          clientFor: () => window.host.client(messenger),
+          clientFor,
+          ...subscriptions,
           deleteClientFor: (hostId) =>
-            hostId === HOST ? client.requester : null,
+            hostId === HOST && window.hostClient?.ready !== false
+              ? client.requester
+              : null,
         }),
       );
     },
@@ -480,6 +519,66 @@ async function startMain(directory: string | null) {
   const main = await LandingSendsTestMain.start(directory);
   mains.push(main);
   return main;
+}
+
+async function stageLegacyPendingHandoff(
+  main: LandingSendsTestMain,
+  createdAt: number,
+  versionEvidence: boolean,
+) {
+  const sends = await UndeliveredSendsTestMain.attach({
+    folder: main.directory,
+    service: main.service,
+    clock: main.clock,
+    fs: nodeUndeliveredSendsFs,
+    staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
+  });
+  stops.push(() => sends.store.dispose());
+  const epicId = "legacy-epic";
+  const key = `${ALICE}\x1f${epicId}`;
+  const sourceKey = "traycer-gui-app:initial-chat-handoffs";
+  localStorage.setItem(
+    sourceKey,
+    JSON.stringify({
+      version: 4,
+      state: {
+        handoffs: {
+          [key]: {
+            key,
+            epicId,
+            createdAt,
+            updatedAt: createdAt,
+            hostId: HOST,
+            userId: ALICE,
+            status: "pending",
+            chatId: "legacy-chat",
+            clientActionId: "legacy-action",
+            messageId: "legacy-message",
+            content: doc("still my words"),
+            settings: PICKED_SETTINGS,
+            placement: null,
+            worktreeIntent: null,
+            failureReason: null,
+            ...(versionEvidence
+              ? {
+                  draftDeliveries: [
+                    {
+                      draftId: "identified-mirrored-draft",
+                      target: { hostId: HOST, accountId: ALICE },
+                      fingerprint: "submitted-version",
+                      sentRevision: 2,
+                      sentClearGeneration: 0,
+                    },
+                  ],
+                }
+              : {}),
+          },
+        },
+      },
+    }),
+  );
+  const recordKey = `${sourceKey}:records:${encodeURIComponent(key)}`;
+  return { sends, epicId, key, recordKey };
 }
 
 beforeEach(() => {
@@ -737,6 +836,91 @@ describe("a landing Send on the desktop", () => {
     expect(relaunched.draftIds("w1")).toEqual([]);
     expect(shownDrafts(after)).toEqual([]);
   });
+
+  it.each([
+    { name: "sign-in late", authAt: 4_000, clientAt: 0 },
+    { name: "client late", authAt: 0, clientAt: 4_000 },
+    { name: "both late", authAt: 4_000, clientAt: 8_750 },
+    { name: "neither ready", authAt: null, clientAt: null },
+    { name: "confirmed sign-out", authAt: null, clientAt: 0, signedOut: true },
+  ])(
+    "settles an overdue send after starting before startup readiness ($name)",
+    async ({ authAt, clientAt, signedOut }) => {
+      const host = new FakeHost();
+      const original = await startMain(null);
+      const sender = await openWindow(original, {
+        id: "w1",
+        userId: ALICE,
+        host,
+      });
+      await writeDraft(sender, DRAFT, "ship it");
+      await pressSend(sender, "epic-a", ALICE, DRAFT);
+      host.epics.add("epic-a");
+      await landed(original.disk.flush());
+      for (const stop of stops.splice(0)) stop();
+      original.stop();
+      mains.splice(mains.indexOf(original), 1);
+      await elapse(DEADLINE_MS + 1_000);
+
+      const main = await startMain(original.directory);
+      const launchedAt = Date.now();
+      const hostClient = heldHostClient();
+      if (clientAt === 0) hostClient.open();
+      const window = await openWindow(main, {
+        id: "w1",
+        userId: authAt === 0 ? ALICE : undefined,
+        host,
+        hostClient,
+        windowStartedAt: launchedAt,
+      });
+      const reply = Promise.withResolvers<void>();
+      host.beforeReply = reply.promise;
+      await elapse(1_500);
+      window.drive();
+      await elapse(1);
+      expect(stampShown(window, DRAFT)).toBe(true);
+      expect(host.asked).toEqual([]);
+      if (authAt !== null && authAt > 0) {
+        await elapse(launchedAt + authAt - Date.now());
+        signIn(window.auth, ALICE);
+      }
+      if (clientAt !== null && clientAt > 0) {
+        await elapse(launchedAt + clientAt - Date.now());
+        expect(host.asked).toEqual([]);
+        hostClient.open();
+      }
+      if (authAt !== null) {
+        await elapse(900);
+        expect(host.asked).toEqual(["epic-a"]);
+        expect(stampShown(window, DRAFT)).toBe(true);
+        reply.resolve();
+        await elapse(0);
+        expect(main.store.retiredState(DRAFT)).toBe("retired");
+        expect(main.draftIds("w1")).toEqual([]);
+        expect(shownDrafts(window)).toEqual([]);
+        expect(toasts.error).not.toHaveBeenCalled();
+      } else if (signedOut === true) {
+        window.auth.useAuthStore.getState().setSignedOut();
+        await elapse(1);
+        expect(host.asked).toEqual([]);
+        expect(main.draftIds("w1")).toEqual([DRAFT]);
+        expect(toasts.error).toHaveBeenCalledWith("Couldn't create epic.");
+      } else {
+        await elapse(launchedAt + 8_999 - Date.now());
+        expect(stampShown(window, DRAFT)).toBe(true);
+        await elapse(launchedAt + 10_000 - Date.now());
+        expect(main.draftIds("w1")).toEqual([DRAFT]);
+        expect(textOf(window, DRAFT)).toEqual(doc("ship it"));
+        expect(toasts.error).toHaveBeenCalledWith("Couldn't create epic.");
+        signIn(window.auth, ALICE);
+        hostClient.open();
+        await elapse(1_000);
+        expect(host.asked).toEqual([]);
+      }
+      expect(main.stamps()).toEqual({});
+      expect(stampShown(window, DRAFT)).toBe(false);
+    },
+  );
 
   it.each(["running", "kill and relaunch", "Clear"] as const)(
     "gives up a send even when the deadline lookup never answers (%s)",
@@ -1112,56 +1296,10 @@ describe("a landing Send on the desktop", () => {
       const main = hasSavedDrafts
         ? await startMain(original.directory)
         : original;
-      const sends = await UndeliveredSendsTestMain.attach({
-        folder: main.directory,
-        service: main.service,
-        clock: main.clock,
-        fs: nodeUndeliveredSendsFs,
-        staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
-      });
-      stops.push(() => sends.store.dispose());
-      const epicId = "legacy-epic";
-      const key = `${ALICE}\x1f${epicId}`;
-      const sourceKey = "traycer-gui-app:initial-chat-handoffs";
-      localStorage.setItem(
-        sourceKey,
-        JSON.stringify({
-          version: 4,
-          state: {
-            handoffs: {
-              [key]: {
-                key,
-                epicId,
-                createdAt,
-                updatedAt: createdAt,
-                hostId: HOST,
-                userId: ALICE,
-                status: "pending",
-                chatId: "legacy-chat",
-                clientActionId: "legacy-action",
-                messageId: "legacy-message",
-                content: doc("still my words"),
-                settings: PICKED_SETTINGS,
-                placement: null,
-                worktreeIntent: null,
-                failureReason: null,
-                ...(versionEvidence === true
-                  ? {
-                      draftDeliveries: [
-                        {
-                          draftId: "identified-mirrored-draft",
-                          target: { hostId: HOST, accountId: ALICE },
-                          fingerprint: "submitted-version",
-                          sentRevision: 2,
-                          sentClearGeneration: 0,
-                        },
-                      ],
-                    }
-                  : {}),
-              },
-            },
-          },
-        }),
+      const { sends, epicId, key, recordKey } = await stageLegacyPendingHandoff(
+        main,
+        createdAt,
+        versionEvidence === true,
       );
       const renderer = await openWindow(main, {
         id: "w1",
@@ -1189,7 +1327,6 @@ describe("a landing Send on the desktop", () => {
           },
         ]);
       }
-      const recordKey = `${sourceKey}:records:${encodeURIComponent(key)}`;
       expect(sends.read(recordKey)).toContain("legacy-message");
       renderer.drive();
       await elapse(createdAt + DEADLINE_MS - Date.now() - 1);
@@ -1249,6 +1386,44 @@ describe("a landing Send on the desktop", () => {
     },
   );
 
+  it("looks up an overdue imported handoff once both its account and host are ready", async () => {
+    const main = await startMain(null);
+    const { sends, epicId, recordKey } = await stageLegacyPendingHandoff(
+      main,
+      Date.now() - DEADLINE_MS - 5_000,
+      false,
+    );
+    const host = new FakeHost();
+    host.chats.set(epicId, [
+      { chatId: "legacy-chat", ownerUserId: ALICE, originHostId: HOST },
+    ]);
+    const hostClient = heldHostClient();
+    const window = await openWindow(main, {
+      id: "w1",
+      userId: undefined,
+      host,
+      hostClient,
+      legacySends: sends,
+    });
+
+    window.drive();
+    await elapse(3_000);
+    signIn(window.auth, ALICE);
+    await elapse(3_000);
+    expect(host.asked).toEqual([]);
+    expect(sends.read(recordKey)).toContain("importedPending");
+    hostClient.open();
+
+    await vi.waitFor(() => {
+      const saved = sends.read(recordKey);
+      expect(saved).toContain("legacy-message");
+      expect(saved).not.toContain("importedPending");
+    });
+    expect(host.asked).toEqual([epicId]);
+    expect(main.draftIds("w1")).toEqual([]);
+    expect(shownDrafts(window)).toEqual([]);
+  });
+
   it.each(["same draft", "another draft"] as const)(
     "drains a released mirror's dispatched upsert for the delivered draft (%s)",
     async (overlap) => {
@@ -1300,7 +1475,7 @@ describe("a landing Send on the desktop", () => {
     },
   );
 
-  it.each(["with a mirror", "without a mirror"] as const)(
+  it.each(["with a mirror", "without a mirror", "client late"] as const)(
     "confirms three saved deliveries whose host rows are gone (%s)",
     async (routing) => {
       const ids = ["c64b05c8", "1db3501c", "790eab69"];
@@ -1320,16 +1495,29 @@ describe("a landing Send on the desktop", () => {
       mains.splice(mains.indexOf(main), 1);
 
       const relaunched = await startMain(main.directory);
+      const hostClient =
+        routing === "client late" ? heldHostClient() : undefined;
       const after = await openWindow(relaunched, {
         id: "w1",
         userId: BOB,
         host,
+        ...(hostClient === undefined ? {} : { hostClient }),
       });
       if (routing === "with a mirror") {
         after.bindMirror();
         after.drive();
       } else {
         after.driveWithoutMirror();
+      }
+      if (hostClient !== undefined) {
+        await vi.waitFor(() =>
+          expect(relaunched.view().deliveries.every(({ final }) => final)).toBe(
+            true,
+          ),
+        );
+        expect(relaunched.view().deliveries).toHaveLength(ids.length);
+        expect(host.deleteAttempts).toEqual([]);
+        hostClient.open();
       }
       await vi.waitFor(() => expect(relaunched.view().deliveries).toEqual([]));
       expect(host.deleteAttempts).toEqual(ids);
