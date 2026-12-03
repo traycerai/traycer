@@ -177,4 +177,31 @@ describe("record claim absence proof", () => {
       cause: "record-moved-during-read",
     });
   });
+
+  it("does not read a record as absent when its listed claimer puts it back and exits and another claims it before the claimer is judged", async () => {
+    const path = join(workDir, "supervisor.json");
+    const departed = recordClaimPath(path, "release", {
+      pid: await exitedPid(),
+      fingerprint: null,
+    });
+    const next = recordClaimPath(path, "owed", {
+      pid: process.pid,
+      fingerprint: await ownPidStartFingerprintAsync(),
+    });
+    writeFileSync(departed, "successor");
+    const { link, rename, rm } =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    listing.after = async () => {
+      await link(departed, path);
+      await rm(departed);
+      await rename(path, next);
+    };
+
+    expect(await readRecordProvingAbsence(path)).toEqual({
+      kind: "unreadable",
+      cause: "record-claimed-aside",
+    });
+  });
 });

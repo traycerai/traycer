@@ -76,19 +76,6 @@ function claimHolderOf(
   };
 }
 
-/** The claims of `recordPath` in its directory; `null` when it cannot be listed. */
-async function listRecordClaims(
-  recordPath: string,
-): Promise<readonly { entry: string; holder: RecordClaimHolder }[] | null> {
-  let entries: string[];
-  try {
-    entries = await readdir(dirname(recordPath));
-  } catch (cause) {
-    return isMissingDirectory(cause) ? [] : null;
-  }
-  return claimsAmong(basename(recordPath), entries);
-}
-
 function claimsAmong(
   recordName: string,
   entries: readonly string[],
@@ -102,34 +89,75 @@ function claimsAmong(
 }
 
 /**
- * What one listing of a record's directory shows, read for a decision on the
+ * What the listings of a record's directory show, read for a decision on the
  * record being absent:
  *
  * - `claim-held` - a claim of the record whose claimer is not provably dead,
- *   or a directory that could not be listed. A claim is stale only when the
- *   store lock would break a holder recorded the same way
- *   (`holderProvablyDead`): its pid is gone, or it runs a process with
- *   another start fingerprint. A claim with no fingerprint and a live pid is
- *   held.
- * - `record-listed` - the record under its own name, and no claim held.
+ *   a claim that appeared after the first listing, or a directory that could
+ *   not be listed. A claim is stale only when the store lock would break a
+ *   holder recorded the same way (`holderProvablyDead`): its pid is gone, or
+ *   it runs a process with another start fingerprint. A claim with no
+ *   fingerprint and a live pid is held.
+ * - `record-listed` - the record under its own name in a listing, and no
+ *   claim held.
  * - `neither`.
+ *
+ * A claimer is judged after the listing that showed its claim, so by then it
+ * may have put the record back and another may have claimed it. When the
+ * first listing held claims and every one was stale, the directory is listed
+ * again, and a claim that was not in the first listing is held.
  */
 export type RecordListing = "claim-held" | "record-listed" | "neither";
 
-async function listRecord(recordPath: string): Promise<RecordListing> {
-  let entries: string[];
+/** The directory's entries; `[]` when it is missing, `null` when unlistable. */
+async function readEntries(recordPath: string): Promise<string[] | null> {
   try {
-    entries = await readdir(dirname(recordPath));
+    return await readdir(dirname(recordPath));
   } catch (cause) {
-    return isMissingDirectory(cause) ? "neither" : "claim-held";
+    return isMissingDirectory(cause) ? [] : null;
   }
+}
+
+function readEntriesSync(recordPath: string): string[] | null {
+  try {
+    return readdirSync(dirname(recordPath));
+  } catch (cause) {
+    return isMissingDirectory(cause) ? [] : null;
+  }
+}
+
+/** The listing's verdict once every claim in `first` was judged stale. */
+function settleListing(
+  recordName: string,
+  first: readonly string[],
+  firstClaims: readonly { entry: string }[],
+  second: readonly string[] | null,
+): RecordListing {
+  if (firstClaims.length === 0) {
+    return first.includes(recordName) ? "record-listed" : "neither";
+  }
+  if (second === null) return "claim-held";
+  const judged = new Set(firstClaims.map(({ entry }) => entry));
+  if (claimsAmong(recordName, second).some(({ entry }) => !judged.has(entry))) {
+    return "claim-held";
+  }
+  return first.includes(recordName) || second.includes(recordName)
+    ? "record-listed"
+    : "neither";
+}
+
+async function listRecord(recordPath: string): Promise<RecordListing> {
+  const first = await readEntries(recordPath);
+  if (first === null) return "claim-held";
   const recordName = basename(recordPath);
-  for (const { holder } of claimsAmong(recordName, entries)) {
+  const claims = claimsAmong(recordName, first);
+  for (const { holder } of claims) {
     if (!(await holderProvablyDead(holder.pid, holder.fingerprint))) {
       return "claim-held";
     }
   }
-  return entries.includes(recordName) ? "record-listed" : "neither";
+  const second = claims.length === 0 ? first : await readEntries(recordPath);
+  return settleListing(recordName, first, claims, second);
 }
 
 /**
@@ -177,14 +205,11 @@ export function listRecordSync(
   recordPath: string,
   processExists: (pid: number) => "exists" | "gone" | "unknown",
 ): RecordListing {
-  let entries: string[];
-  try {
-    entries = readdirSync(dirname(recordPath));
-  } catch (cause) {
-    return isMissingDirectory(cause) ? "neither" : "claim-held";
-  }
+  const first = readEntriesSync(recordPath);
+  if (first === null) return "claim-held";
   const recordName = basename(recordPath);
-  const held = claimsAmong(recordName, entries).some(
+  const claims = claimsAmong(recordName, first);
+  const held = claims.some(
     ({ holder }) =>
       !isHolderProvablyDead({
         alive: processExists(holder.pid) !== "gone",
@@ -193,7 +218,8 @@ export function listRecordSync(
       }),
   );
   if (held) return "claim-held";
-  return entries.includes(recordName) ? "record-listed" : "neither";
+  const second = claims.length === 0 ? first : readEntriesSync(recordPath);
+  return settleListing(recordName, first, claims, second);
 }
 
 /**
@@ -208,8 +234,9 @@ export function listRecordSync(
 export async function removeStaleRecordClaims(
   recordPath: string,
 ): Promise<void> {
-  const claims = await listRecordClaims(recordPath);
-  if (claims === null) return;
+  const entries = await readEntries(recordPath);
+  if (entries === null) return;
+  const claims = claimsAmong(basename(recordPath), entries);
   const directory = dirname(recordPath);
   await Promise.all(
     claims.map(async ({ entry, holder }) => {

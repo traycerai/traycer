@@ -201,3 +201,53 @@ it("keeps the restart slot closed for a supervisor one claimer puts back before 
   ).toBe(false);
   expect(listings).toBe(2);
 });
+
+it("keeps the restart slot closed when a listed supervisor claimer puts the record back and exits and another claims it before the claimer is judged", async () => {
+  const { hostHomeDir } = await import("../../store/paths");
+  const { supervisorRecordPath, serializeSupervisorRecord } =
+    await import("@traycer/protocol/config/supervisor-record");
+  const { windowsRestartSlotIsEmpty } =
+    await import("../windows-restart-incumbent");
+  const { ownPidStartFingerprintAsync } =
+    await import("@traycer/protocol/config/credentials-lock");
+  const actualFs = await vi.importActual<typeof import("node:fs")>("node:fs");
+  const home = hostHomeDir(ENVIRONMENT);
+  const supervisorPath = supervisorRecordPath(home);
+  mkdirSync(home, { recursive: true });
+  const departed = recordClaimPath(supervisorPath, "release", {
+    pid: await exitedPid(),
+    fingerprint: null,
+  });
+  const next = recordClaimPath(supervisorPath, "owed", {
+    pid: process.pid,
+    fingerprint: await ownPidStartFingerprintAsync(),
+  });
+  writeFileSync(
+    departed,
+    serializeSupervisorRecord({
+      v: 1,
+      pid: process.pid,
+      cliVersion: "0.0.0-test",
+      capabilities: [],
+      startedAt: "2026-09-24T00:00:00.000Z",
+      startIdentity: null,
+      admittedAs: "service",
+    }),
+  );
+  // The run state's listing comes first; both claimers act right after the
+  // supervisor record's first listing.
+  let listings = 0;
+  listing.before = () => {
+    listings += 1;
+  };
+  listing.after = () => {
+    if (listings !== 2) return;
+    actualFs.linkSync(departed, supervisorPath);
+    actualFs.rmSync(departed);
+    actualFs.renameSync(supervisorPath, next);
+  };
+
+  expect(
+    windowsRestartSlotIsEmpty(ENVIRONMENT, { runtime: null, supervisor: null }),
+  ).toBe(false);
+});
