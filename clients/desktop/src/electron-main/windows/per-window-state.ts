@@ -64,6 +64,9 @@ export interface DeliveredLandingDrafts {
   landingRecoveryUpgrades?(
     windowId: string,
   ): Readonly<Record<string, LandingRecoveryUpgrade>> | null;
+  issuedLandingRecoveryUpgrades?(
+    windowId: string,
+  ): Readonly<Record<string, LandingRecoveryUpgrade>>;
   checkLandingRecoveryWrites?(): void;
   activeLandingRecoveryClaims?(): ReadonlySet<string> | null;
   claimLandingRecoveryWrite?(
@@ -597,10 +600,7 @@ export class PerWindowState {
         }),
       ),
     );
-    const confirmations = this.confirmedLandingRecoveries(windowId, patch);
-    const confirmed =
-      confirmations !== null &&
-      this.store.acknowledgeLandingRecoveryWrites(confirmations);
+    const confirmed = this.recordConfirmedLandingRecoveries(windowId, patch);
     // Equal updates still inherit the record's pending durability.
     const durableWrite = this.store.setWindowSnapshots(
       entries,
@@ -648,24 +648,30 @@ export class PerWindowState {
     });
   }
 
-  private confirmedLandingRecoveries(
+  private recordConfirmedLandingRecoveries(
     windowId: string,
     patch: PerWindowStatePatch,
-  ): readonly LandingRecoveryReceiptCandidate[] | null {
+  ): boolean {
     const confirmations = (patch.landingDraftEdits ?? [])
       .filter((edit) => edit.kind === "confirm-recovery")
       .filter(
         ({ clearRevision }) => clearRevision === this.landingClearRevision,
       );
-    if (confirmations.length === 0) return [];
-    const claims = this.delivered?.landingRecoveryUpgrades?.(windowId);
-    if (claims === null) return null;
-    return confirmations.flatMap(({ draftId, token }) => {
-      const claim = claims?.[draftId];
-      return claim?.token === token
-        ? [{ windowId, draftId, token, fingerprint: claim.fingerprint }]
-        : [];
-    });
+    if (confirmations.length === 0) return true;
+    const readable = this.delivered?.landingRecoveryUpgrades?.(windowId);
+    const issued =
+      readable ?? this.delivered?.issuedLandingRecoveryUpgrades?.(windowId);
+    // Record proof alongside an edit or removal, even if the ledger cannot
+    // yet consume it. This still requires an earlier durable offer.
+    const accepted = this.store?.acknowledgeLandingRecoveryWrites(
+      confirmations.flatMap(({ draftId, token }) => {
+        const claim = issued?.[draftId];
+        return claim?.token === token
+          ? [{ windowId, draftId, token, fingerprint: claim.fingerprint }]
+          : [];
+      }),
+    );
+    return readable !== null && accepted === true;
   }
 
   private applyLandingRecoveryUpgrades(

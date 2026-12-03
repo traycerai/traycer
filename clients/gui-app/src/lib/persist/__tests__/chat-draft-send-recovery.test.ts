@@ -1298,6 +1298,8 @@ async function checkRecoveryRestart({
 const appliedRecoveryMutations = [
   "edit applied recovery",
   "delete applied recovery",
+  "edit applied recovery while ledger is held",
+  "delete applied recovery while ledger is held",
 ] as const;
 type AppliedRecoveryMutation = (typeof appliedRecoveryMutations)[number];
 function isAppliedRecoveryMutation(
@@ -1382,10 +1384,12 @@ async function confirmWithUnreadSendLedger({
   main,
   ledger,
   apply,
+  token,
 }: {
   readonly main: DesktopStateTestMain;
   readonly ledger: LandingSendsTestMain;
   readonly apply: () => Promise<unknown>;
+  readonly token: string;
 }): Promise<unknown> {
   const read = ledger.fs.readFile.bind(ledger.fs);
   const unavailable = vi
@@ -1400,12 +1404,24 @@ async function confirmWithUnreadSendLedger({
   try {
     ledger.store.load();
     expect(ledger.store.retirementReady()).toBe(false);
-    return await apply();
+    try {
+      return await apply();
+    } catch (error) {
+      const disk = await readFile(
+        join(main.directory, "desktop-windows.json"),
+        "utf8",
+      );
+      expect(disk).toContain(JSON.stringify(token));
+      expect(ledger.view().deliveries).toEqual([]);
+      throw error;
+    }
   } finally {
     unavailable.mockRestore();
     ledger.store.load();
     expect(ledger.store.retirementReady()).toBe(true);
-    expect(ledger.view().deliveries).toEqual([]);
+    expect(ledger.view().deliveries.filter(({ taken }) => taken)).toHaveLength(
+      1,
+    );
   }
 }
 
@@ -1455,6 +1471,13 @@ async function mountRecoveryOwner({
   const releaseConfirmation = Promise.withResolvers<void>();
   const mutationSaved = Promise.withResolvers<void>();
   let loseConfirmation = isLostRecoveryTransition(scenario);
+  const holdLedgerForConfirmation =
+    scenario === "move while recovery ledger is held" ||
+    scenario === "send while recovery ledger is held";
+  const holdLedgerForMutation =
+    scenario === "edit applied recovery while ledger is held" ||
+    scenario === "delete applied recovery while ledger is held";
+  const parkConfirmation = isAppliedRecoveryMutation(scenario);
   harness.cleanup.push(() => {
     release.resolve();
     releaseConfirmation.resolve();
@@ -1466,30 +1489,42 @@ async function mountRecoveryOwner({
         entered.resolve();
         await release.promise;
       }
+      const recovery = edits.find(({ kind }) => kind === "confirm-recovery");
+      const token: unknown =
+        recovery !== undefined && "token" in recovery ? recovery.token : null;
       const appliedMutation =
-        isAppliedRecoveryMutation(scenario) &&
+        parkConfirmation &&
         edits.some(({ kind }) => kind === "set" || kind === "remove");
-      if (edits.length === 1 && edits.at(0)?.kind === "confirm-recovery") {
+      if (edits.length === 1 && typeof token === "string") {
         confirmationSent.resolve();
         if (loseConfirmation) {
           loseConfirmation = false;
-          if (
-            scenario === "move while recovery ledger is held" ||
-            scenario === "send while recovery ledger is held"
-          )
+          if (holdLedgerForConfirmation)
             return confirmWithUnreadSendLedger({
               main: restarted,
               ledger: reopened,
+              token,
               apply: () => window.updateWindowState(patch),
             });
           throw new Error("recovery confirmation did not reach main");
         }
-        if (isAppliedRecoveryMutation(scenario))
-          await releaseConfirmation.promise;
+        if (parkConfirmation) await releaseConfirmation.promise;
       }
-      const result = await window.updateWindowState(patch);
-      if (appliedMutation) mutationSaved.resolve();
-      return result;
+      try {
+        if (appliedMutation && holdLedgerForMutation) {
+          if (typeof token !== "string")
+            throw new Error("expected the owner's recovery confirmation");
+          return await confirmWithUnreadSendLedger({
+            main: restarted,
+            ledger: reopened,
+            token,
+            apply: () => window.updateWindowState(patch),
+          });
+        }
+        return await window.updateWindowState(patch);
+      } finally {
+        if (appliedMutation) mutationSaved.resolve();
+      }
     },
   });
   setActiveDesktopPerWindowProjectionBridge(bridge);
@@ -1571,7 +1606,10 @@ async function checkAppliedRecoveryMutation({
   );
   await owner.confirmationSent;
   Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
-  if (scenario === "delete applied recovery") {
+  const deleting =
+    scenario === "delete applied recovery" ||
+    scenario === "delete applied recovery while ledger is held";
+  if (deleting) {
     owner.deleteDraft(upgraded.id);
   } else {
     owner.runtime.setSnapshot(heldOwnerEdit, null);
@@ -1586,7 +1624,7 @@ async function checkAppliedRecoveryMutation({
   const saved = next.reopened
     .openWindow(windowId)
     .firstSnapshot().landingDrafts;
-  if (scenario === "delete applied recovery") {
+  if (deleting) {
     expect(saved).toEqual([]);
     expect(next.reopened.store.retiredState(upgraded.id)).toBe("retired");
   } else {

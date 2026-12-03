@@ -94,16 +94,6 @@ export function createDesktopPerWindowProjectionBridge(
     const attempt = target.update(patch).then((acknowledgement) => {
       if (!acknowledgement)
         throw new Error("main did not apply the projection");
-      if (
-        confirmations !== undefined &&
-        confirmations.length > 0 &&
-        typeof acknowledgement === "object" &&
-        "unwritten" in acknowledgement &&
-        acknowledgement.unwritten === true
-      )
-        retainConfirmation(
-          new Error("landing recovery confirmation was not saved"),
-        );
       settle();
       if (unwrittenSend !== null && unwrittenSend < sent) {
         unwrittenSend = null;

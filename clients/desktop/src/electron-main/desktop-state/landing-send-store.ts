@@ -665,6 +665,13 @@ export class LandingSendStore {
     windowId: string,
   ): Readonly<Record<string, LandingRecoveryUpgrade>> | null {
     if (!this.retirementReady() || !this.accountEvidenceReady()) return null;
+    return this.issuedLandingRecoveryUpgrades(windowId);
+  }
+
+  /** An issued offer can be recorded in the window file during a ledger hold. */
+  issuedLandingRecoveryUpgrades(
+    windowId: string,
+  ): Readonly<Record<string, LandingRecoveryUpgrade>> {
     return Object.fromEntries(
       this.knownChatSends.flatMap((send) => {
         const write = send.recoveryWrite;

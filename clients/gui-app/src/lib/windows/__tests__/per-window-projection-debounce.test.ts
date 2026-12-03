@@ -203,34 +203,6 @@ describe("createDesktopPerWindowProjectionBridge", () => {
     },
   );
 
-  it("retains recovery confirmation on an unwritten acknowledgment", async () => {
-    const sent: DesktopPerWindowStatePatch[] = [];
-    const bridge = createDesktopPerWindowProjectionBridge({
-      update: (patch) => {
-        sent.push(patch);
-        return Promise.resolve(
-          sent.length === 1
-            ? { unwritten: true, reason: "window state file is unreadable" }
-            : { revision: 1 },
-        );
-      },
-    });
-    const patch: DesktopPerWindowStatePatch = {
-      landingDraftEdits: [
-        {
-          kind: "confirm-recovery",
-          draftId: "draft-a",
-          token: "token-a",
-          clearRevision: 0,
-        },
-      ],
-    };
-    await expect(bridge.update(patch)).rejects.toThrow("was not saved");
-    await bridge.flush();
-    expect(sent).toEqual([patch, patch]);
-    bridge.dispose();
-  });
-
   it("resends a value main did not apply, and only its latest version", async () => {
     const main = mainWindowState();
     const bridge = createDesktopPerWindowProjectionBridge(main);
