@@ -2063,8 +2063,8 @@ export default tseslint.config(
       "src/lib/registries/__tests__/epic-session-controller.test.tsx",
       // The shared legacy bridge mirrors hook-only tests outside engine-backed cases.
       "src/lib/registries/test-support/test-epic-session-tab.tsx",
-      // Column 1 hold rig: moves the window between the computer and the pool by the controller's projection input.
-      "src/lib/registries/test-support/column1-hold-rig.ts",
+      // Lost-computer rig: moves the window between the computer and the pool by the controller's projection input.
+      "src/lib/registries/test-support/lost-computer-batch-rig.ts",
       ...legacySelectionTestWrites,
     ],
     plugins: {

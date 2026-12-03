@@ -1,11 +1,11 @@
 /**
- * Column 1, hold: a batch in flight to a computer that is lost stays with that
+ * A batch in flight to a computer that is lost stays with that
  * computer. The window does not send it to the pool, and what is typed after
  * it stays in the window. When the computer is back, the receipt in its copy
  * ends the hold, and each word is in the document once.
  *
  * The registry, controller, stores and workers are the app's. Only the
- * servers' frames are scripted (`column1-hold-rig`).
+ * servers' frames are scripted (`lost-computer-batch-rig`).
  */
 import type { ReactNode } from "react";
 import { renderHook, waitFor } from "@testing-library/react";
@@ -32,7 +32,7 @@ import {
   type HoldHost,
   type HoldRig,
   type HoldSuiteState,
-} from "@/lib/registries/test-support/column1-hold-rig";
+} from "@/lib/registries/test-support/lost-computer-batch-rig";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 
 type Edit = (fragment: Y.XmlFragment) => void;
@@ -375,7 +375,7 @@ function wrapperFor(handle: OpenEpicStoreHandle) {
   );
 }
 
-describe("column 1, hold: a batch in flight to a lost computer stays with it", () => {
+describe("a batch in flight to a lost computer stays with it", () => {
   const suite: HoldSuiteState = { previousWorkerFactory: null };
   beforeEach(() => resetHoldSuite(suite));
   afterEach(() => cleanupHoldSuite(suite));
@@ -620,13 +620,11 @@ describe("column 1, hold: a batch in flight to a lost computer stays with it", (
       },
     );
 
-    // Settled by the lead: once. This part comes with the piece release, so
-    // these rows are red on hold alone and green on the chain.
     const neighbourRows = BATCH_KINDS.flatMap((kind) =>
       [true, false].map((tookBatch) => ({ kind, tookBatch })),
     );
     it.each(neighbourRows)(
-      "(needs release) $kind.label, taken: $tookBatch, another person wrote in the neighbouring paragraph and the person typed on: each word is once",
+      "$kind.label, taken: $tookBatch, another person wrote in the neighbouring paragraph and the person typed on: each word is once",
       async ({ kind, tookBatch }) => {
         const shape: Shape = {
           label: kind.label,
@@ -662,7 +660,7 @@ describe("column 1, hold: a batch in flight to a lost computer stays with it", (
       { tookBatch: true, label: "taken" },
       { tookBatch: false, label: "never taken" },
     ])(
-      "(needs release) the batch $label, another person wrote in the neighbouring paragraph, and the person then deleted the paragraph: it does not stay",
+      "the batch $label, another person wrote in the neighbouring paragraph, and the person then deleted the paragraph: it does not stay",
       async ({ tookBatch }) => {
         const [kind] = BATCH_KINDS;
         assertTestFixture(kind, "expected the insertion kind");
@@ -795,7 +793,7 @@ describe("column 1, hold: a batch in flight to a lost computer stays with it", (
       { tookBatch: true, label: "returns with both words" },
       { tookBatch: false, label: "returns with only the confirmed word" },
     ])(
-      "(needs proof) the computer $label, and another person wrote in a paragraph that is not next to it: each word is once, the hold ends and the window reads synced",
+      "the computer $label, and another person wrote in a paragraph that is not next to it: each word is once, the hold ends and the window reads synced",
       async ({ tookBatch }) => {
         const scenario: Scenario = {
           name: `hold-confirmed-then-batch-${tookBatch ? "both" : "confirmed-only"}`,

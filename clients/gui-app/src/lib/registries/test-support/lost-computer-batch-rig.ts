@@ -1,5 +1,5 @@
 /**
- * Rig for the hold tests (column 1): a document open in one window, served by
+ * Rig for a batch in flight to a lost computer: a document open in one window, served by
  * a computer, then by the pool, then by the computer again. The registry, the
  * controller, the stores and the in-process workers are the app's; only the
  * servers' frames are scripted.
