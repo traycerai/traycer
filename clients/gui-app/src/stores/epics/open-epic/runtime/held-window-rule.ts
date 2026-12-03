@@ -5,7 +5,7 @@ import {
   seedCoversOutgoingBody,
   type ArtifactSeedRequirement,
 } from "./artifact-seed-coverage";
-import { copyHoldsBodyChange } from "./body-change-in-copy";
+import { copyShowsChange } from "./copy-shows-change";
 import { judgeSentBatches } from "./judge-sent-batches";
 import {
   ARTIFACT_CHAIN_MINOR,
@@ -61,6 +61,12 @@ export type OutgoingBodyRuling =
   | { readonly kind: "withheld" }
   | { readonly kind: "unproved" };
 
+const PLACED_AGAIN: OutgoingBodyRuling = {
+  kind: "proved",
+  placement: "by-block",
+  base: { kind: "before-own-edits" },
+};
+
 /** The minor of a copy's server. Only a chain copy states either field. */
 function servedMinor(copy: SuccessorCopy): DocumentStreamMinor {
   return copy.publishedSeq === undefined && copy.receipt === undefined
@@ -85,8 +91,9 @@ function confirmedPosition({
   return position;
 }
 
-function hasConfirmedEdit({ requirement, confirmed }: OutgoingBody): boolean {
-  return confirmed.some(
+/** This window's edits of the old document, as its server confirmed them. */
+function readOwnEdits({ requirement, confirmed }: OutgoingBody) {
+  return confirmed.filter(
     ({ source }) => source.sourceDocGuid === requirement.sourceDocGuid,
   );
 }
@@ -133,25 +140,73 @@ function ruleOnConfirmed(
     confirmed !== null &&
     confirmed.publishedSeq !== null &&
     successorSeq !== null &&
-    hasConfirmedEdit(input.outgoing);
+    readOwnEdits(input.outgoing).length > 0;
   return verdict === "behind" && !positionsDecide && receiptCovers(input)
     ? "holds"
     : verdict;
 }
 
 /**
- * Whether a computer's copy that does not show the edits another session of a
- * computer confirmed is missing them for good, so that they are placed again.
- * A copy that can still take them in is waited for: one at an earlier chain
- * position, one of a server whose minor is not known, and one of another
- * computer that has not caught up with the cloud.
+ * Whether the copy is the one to look in for edits that no proof shows. Two
+ * stated positions decide alone, and a chain document is not looked for in a
+ * copy of a server whose minor is not known.
  */
-function canLackEdits({ onChain, outgoing, copy }: OutgoingBodyInput): boolean {
-  if (copy.hostId === POOL_HOST_ID) return false;
-  if (onChain && servedMinor(copy) === "unknown") return false;
-  if (copy.publishedSeq !== undefined && confirmedPosition(outgoing) !== null)
-    return false;
-  return copy.hostId === outgoing.hostId || copy.reconciled;
+function canBeSearched({
+  onChain,
+  outgoing,
+  copy,
+}: OutgoingBodyInput): boolean {
+  return !(
+    (onChain && servedMinor(copy) === "unknown") ||
+    (copy.publishedSeq !== undefined && confirmedPosition(outgoing) !== null)
+  );
+}
+
+/**
+ * Whether edits that a computer confirmed, and the copy does not have, are to
+ * be placed on it again. A pool's copy can still get them, and another
+ * computer's too until it is reconciled with the cloud. What a pool confirmed
+ * is in the cloud and always gets there.
+ */
+function canLackForGood({ outgoing, copy }: OutgoingBodyInput): boolean {
+  return (
+    outgoing.hostId !== POOL_HOST_ID &&
+    copy.hostId !== POOL_HOST_ID &&
+    (copy.hostId === outgoing.hostId || copy.reconciled)
+  );
+}
+
+/**
+ * Whether the copy holds the edits of this window that the old server
+ * confirmed, in `confirmedUpdate`. `placed-again` is the answer for a copy that
+ * lacks them and will not get them.
+ */
+function ruleOnOwnEdits(
+  input: OutgoingBodyInput,
+  confirmedUpdate: Uint8Array,
+): SuccessorBodyVerdict | "placed-again" {
+  const { artifactId, outgoing, copy } = input;
+  const ownEdits = readOwnEdits(outgoing);
+  const verdict = ruleOnConfirmed(
+    input,
+    ownEdits.length === 0
+      ? null
+      : {
+          hostId: outgoing.hostId,
+          publishedSeq: confirmedPosition(outgoing),
+          body: confirmedUpdate,
+        },
+  );
+  if (verdict !== "behind" || ownEdits.length === 0 || !canBeSearched(input))
+    return verdict;
+  const isShown = copyShowsChange({
+    artifactId,
+    before: [ownEdits[0].source.baseUpdate],
+    after: [confirmedUpdate],
+    copy: [copy.update],
+  });
+  if (isShown) return "holds";
+  return canLackForGood(input) ? "placed-again" : "behind";
 }
 
 /**
@@ -167,10 +222,9 @@ function ruleOnSentBatches(
   source: { readonly docGuid: string; readonly confirmedUpdate: Uint8Array },
 ): OutgoingBodyRuling {
   const { artifactId, outgoing, copy } = input;
-  const { hostId } = outgoing;
   const batches = judgeSentBatches({
     artifactId,
-    source: { hostId, docGuid: source.docGuid },
+    source: { hostId: outgoing.hostId, docGuid: source.docGuid },
     confirmedUpdate: source.confirmedUpdate,
     sentBatches: outgoing.requirement.sentBatches,
     successor: {
@@ -182,37 +236,8 @@ function ruleOnSentBatches(
     },
   });
   if (batches.kind === "hold") return { kind: "withheld" };
-  const beforeOwnEdits =
-    outgoing.confirmed.find(
-      (edit) => edit.source.sourceDocGuid === source.docGuid,
-    )?.source.baseUpdate ?? null;
-  const positioned = ruleOnConfirmed(
-    input,
-    beforeOwnEdits === null
-      ? null
-      : {
-          hostId,
-          publishedSeq: confirmedPosition(outgoing),
-          body: batches.baseUpdate,
-        },
-  );
-  const verdict =
-    positioned === "behind" &&
-    beforeOwnEdits !== null &&
-    copyHoldsBodyChange({
-      artifactId,
-      before: [beforeOwnEdits],
-      after: [batches.baseUpdate],
-      copy: [copy.update],
-    })
-      ? "holds"
-      : positioned;
-  if (verdict === "behind" && beforeOwnEdits !== null && canLackEdits(input))
-    return {
-      kind: "proved",
-      placement: "by-block",
-      base: { kind: "before-own-edits" },
-    };
+  const verdict = ruleOnOwnEdits(input, batches.baseUpdate);
+  if (verdict === "placed-again") return PLACED_AGAIN;
   if (verdict === "behind" || verdict === "never") return { kind: "withheld" };
   return {
     kind: "proved",
@@ -225,6 +250,25 @@ function ruleOnSentBatches(
         : "by-block",
     base: { kind: "credited", update: batches.baseUpdate },
   };
+}
+
+/**
+ * The rule where nothing was lost on the way and no proof shows the confirmed
+ * text. A document in its room has no position, and somebody else's words end
+ * the proof by the same text, so this window's own edits are looked for.
+ */
+function ruleOnUnshownEdits(
+  input: OutgoingBodyInput,
+  confirmedUpdate: Uint8Array,
+): OutgoingBodyRuling {
+  if (readOwnEdits(input.outgoing).length === 0) return { kind: "unproved" };
+  const verdict = ruleOnOwnEdits(input, confirmedUpdate);
+  if (verdict === "holds")
+    return { kind: "proved", placement: "by-word", base: CONFIRMED_BASE };
+  // A chain document's computer saves what it confirmed, so the copy gets it.
+  return verdict === "placed-again" && !input.onChain
+    ? PLACED_AGAIN
+    : { kind: "unproved" };
 }
 
 /**
@@ -258,6 +302,9 @@ export function ruleOnOutgoingBody(
     case "holds-own-copy":
       return { kind: "proved", placement: "by-block", base: CONFIRMED_BASE };
     case "behind":
+      return coveredUpdate === null
+        ? { kind: "unproved" }
+        : ruleOnUnshownEdits(input, coveredUpdate);
     case "never":
       return { kind: "unproved" };
   }

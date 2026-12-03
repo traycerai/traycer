@@ -2,7 +2,7 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import * as Y from "yjs";
 import { decodeReceiptSnapshot } from "./artifact-seed-coverage";
-import { copyHoldsBodyChange } from "./body-change-in-copy";
+import { copyShowsChange } from "./copy-shows-change";
 import { snapshotContainsBodyUpdate } from "./body-update-coverage";
 
 export interface SentBatchesInput {
@@ -73,7 +73,7 @@ function batchesShown(
   for (let count = batches.length; count > 0; count -= 1) {
     const after = [...base, ...batches.slice(0, count)];
     const copy = [successor.update];
-    if (copyHoldsBodyChange({ artifactId, before: base, after, copy }))
+    if (copyShowsChange({ artifactId, before: base, after, copy }))
       return count;
   }
   return 0;
