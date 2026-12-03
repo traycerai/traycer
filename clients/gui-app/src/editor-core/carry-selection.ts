@@ -14,7 +14,7 @@ const ENDS_WITH_WORD_CHARACTER = /[\p{L}\p{M}\p{N}_]$/u;
 
 interface SelectionMapping {
   readonly selection: Selection;
-  unmatchedAt: number | null;
+  fallback: { readonly start: number; readonly offset: number } | null;
 }
 
 interface TextComparison {
@@ -49,11 +49,7 @@ function findSelectionContext(
   after: string,
   from: number,
   to: number,
-): {
-  readonly oldOffset: number;
-  readonly newOffset: number;
-  readonly length: number;
-} | null {
+): number | null {
   const selected = before.slice(from, to);
   const left = before.slice(Math.max(0, from - SELECTION_CONTEXT_LENGTH), from);
   const right = before.slice(to, to + SELECTION_CONTEXT_LENGTH);
@@ -77,7 +73,7 @@ function findSelectionContext(
       hasWordAfter(before, oldOffset + text.length) ===
         hasWordAfter(after, newOffset + text.length)
     ) {
-      return { oldOffset, newOffset, length: text.length };
+      return newOffset + contextBefore.length;
     }
   }
   return null;
@@ -106,23 +102,12 @@ function changedMiddle(
   const replacement = [middleStart, oldMiddle.length, newMiddle.length];
   if (to <= 0 || from >= oldMiddle.length) return replacement;
 
-  if (from >= 0 && to <= oldMiddle.length) {
-    const match = findSelectionContext(oldMiddle, newMiddle, from, to);
-    if (match !== null) {
-      const { oldOffset, newOffset, length } = match;
-      return [
-        middleStart,
-        oldOffset,
-        newOffset,
-        middleStart + oldOffset + length,
-        oldMiddle.length - oldOffset - length,
-        newMiddle.length - newOffset - length,
-      ];
-    }
-  }
-  // A replacement map could send opposite ends to opposite edges of the
-  // rewrite. When the range is uncertain, leave a caret at its kept edge.
-  mapping.unmatchedAt ??= middleStart;
+  // A unique match in a rewritten passage can be new text. Keep only a caret.
+  const offset =
+    from >= 0 && to <= oldMiddle.length
+      ? findSelectionContext(oldMiddle, newMiddle, from, to)
+      : null;
+  mapping.fallback ??= { start: middleStart, offset: offset ?? 0 };
   return replacement;
 }
 
@@ -195,7 +180,7 @@ export function carrySelection(
 ): Selection {
   const before = flatten(from);
   const after = flatten(to);
-  const mapping: SelectionMapping = { selection, unmatchedAt: null };
+  const mapping: SelectionMapping = { selection, fallback: null };
   // Keep unchanged words together before refining edits within a word.
   const map =
     before === after
@@ -203,9 +188,10 @@ export function carrySelection(
       : new StepMap(
           changedRanges(before, after, { start: 0, byWords: true, mapping }),
         );
-  if (mapping.unmatchedAt !== null) {
-    const edge = to.resolve(map.map(mapping.unmatchedAt, -1));
-    return TextSelection.between(edge, edge);
+  if (mapping.fallback !== null) {
+    const { start, offset } = mapping.fallback;
+    const caret = to.resolve(map.map(start, -1) + offset);
+    return TextSelection.between(caret, caret);
   }
   // At the start of a range, an insertion stays outside that range. A caret
   // or the other end of a range stays before the insertion.

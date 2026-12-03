@@ -126,7 +126,7 @@ describe("carrySelection", () => {
     expect(carried.head).toBe(after.marks[0]);
   });
 
-  it("keeps uniquely identifiable selected text between large rewritten passages", () => {
+  it("leaves a caret at the unique match between large rewritten passages", () => {
     const before = read(`${"aaa ".repeat(600)}|target| ${"bbb ".repeat(600)}`);
     const after = read(
       `${"ccc ".repeat(600)}more |target| ${"ddd ".repeat(600)}`,
@@ -136,7 +136,10 @@ describe("carrySelection", () => {
       before.doc,
       after.doc,
     );
-    expect([carried.from, carried.to]).toEqual(after.marks);
+    expect([carried.anchor, carried.head]).toEqual([
+      after.marks[0],
+      after.marks[0],
+    ]);
     const caret = carrySelection(
       TextSelection.create(before.doc, before.marks[0] + 2),
       before.doc,
