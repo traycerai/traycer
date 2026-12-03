@@ -98,6 +98,12 @@ export function useReconfirmedAddressOwner(args: {
     () => ({ taskId: address.epicId, text: askedText ?? "" }),
     [address.epicId, askedText],
   );
+  const enabled =
+    args.enabled &&
+    askedText !== null &&
+    supported &&
+    cloudAuthorized &&
+    viewerUserId.length > 0;
   const reask = useHostQuery<HostRpcRegistry, "agent.resolveReference">({
     cacheKeyIdentity: [viewerUserId, entry?.token ?? null],
     client,
@@ -105,17 +111,14 @@ export function useReconfirmedAddressOwner(args: {
     params,
     preflight: cloudVerdictPreflight(METHOD),
     options: {
-      enabled:
-        args.enabled &&
-        askedText !== null &&
-        supported &&
-        cloudAuthorized &&
-        viewerUserId.length > 0,
+      enabled,
       refetchOnWindowFocus: false,
       retry: (_failureCount, error) => isTransientHostRpcFailure(error),
     },
   });
-  return ownerIfSameAddress(entry, reask.data, address);
+  // A query that turned disabled keeps its last data; the owner it named is
+  // not this hook's answer once the conditions to ask no longer hold.
+  return enabled ? ownerIfSameAddress(entry, reask.data, address) : null;
 }
 
 function ownerIfSameAddress(

@@ -42,6 +42,9 @@ export function listedChatRows(
       },
       ownerUserId: ref.ownerUserId,
       publicId: ref.publicId,
+      projectionOwnerUserId: Object.hasOwn(chatsById, ref.chatId)
+        ? chatsById[ref.chatId].userId
+        : undefined,
     });
   }
   for (const record of treeRecords) {
@@ -58,6 +61,7 @@ export function listedChatRows(
       record: { ...record, type: "chat" },
       ownerUserId,
       publicId: undefined,
+      projectionOwnerUserId: ownerUserId,
     });
   }
   return rows;

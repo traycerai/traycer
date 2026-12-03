@@ -28,6 +28,7 @@ function chatRow(
     record: agentRecord(id, "chat", `chat ${id}`),
     ownerUserId,
     publicId,
+    projectionOwnerUserId: ownerUserId,
   };
 }
 
@@ -141,6 +142,7 @@ describe("resolveAgentReference: the GUI order", () => {
       record: agentRecord("storage-1", "chat", "Old"),
       ownerUserId: "owner-1",
       publicId: undefined,
+      projectionOwnerUserId: "owner-1",
     };
 
     expect(resolveGui("storage-1", [old])).toMatchObject({
@@ -302,6 +304,30 @@ describe("resolveAgentReference: the boundary with role claims and terminal agen
       }),
     ).toEqual({ kind: "tie" });
   });
+
+  it.each([
+    ["another owner", "owner-2"],
+    ["no owner", null],
+    ["no chat", undefined],
+  ])(
+    "ties a role claim with the listed chat of the id it is held on when the projection records %s there",
+    (_case, projectionOwnerUserId) => {
+      const holder = chatRow("ab12cd34-chat", null, "owner-1");
+      const claim = roleClaim(
+        "ab12cd34-0000-4000-8000-000000000001",
+        holder.record.id,
+      );
+
+      expect(
+        resolveAgentReference({
+          referenceId: "ab12cd34",
+          records: [holder.record],
+          roleClaimsByAgentId: { [holder.record.id]: [claim] },
+          chats: [{ ...holder, projectionOwnerUserId }],
+        }),
+      ).toEqual({ kind: "tie" });
+    },
+  );
 
   it("draws plain text for a role-claim prefix once a distinct listed public id begins with it", () => {
     const holder = agentRecord("holder-chat", "chat", "Holder");

@@ -14,6 +14,13 @@ export interface ListedChatRow {
    * when its list predates the field. Either way the row has none to match.
    */
   readonly publicId: string | null | undefined;
+  /**
+   * The owner the task's own projection records for this chat id (`null`
+   * when it records none), or `undefined` when the projection has no chat
+   * under the id. A role claim is held by the projection's chat, so it names
+   * this row only when the two owners agree.
+   */
+  readonly projectionOwnerUserId: string | null | undefined;
 }
 
 type LegacyCandidate =
@@ -103,9 +110,7 @@ export function resolveAgentReference(args: {
   const legacyPrefix = legacyMatch(text, candidates, "prefix");
   if (guiPrefix.kind === "many" || legacyPrefix.kind === "many") return TIE;
   if (guiPrefix.kind === "one" && legacyPrefix.kind === "one") {
-    // One target in total: a role claim held by the very chat the prefix names.
-    return legacyPrefix.target.kind === "role" &&
-      legacyPrefix.target.agent.id === guiPrefix.target.record.id
+    return roleClaimOnListedChat(legacyPrefix.target, guiPrefix.target)
       ? listedChat(guiPrefix.target)
       : TIE;
   }
@@ -114,6 +119,23 @@ export function resolveAgentReference(args: {
     return { kind: "legacy", ...legacyReference(legacyPrefix.target) };
   }
   return NO_RESOLUTION;
+}
+
+/**
+ * One target in total: a role claim held by the very chat the prefix names,
+ * under the same owner. A claim on the id's projection chat under another
+ * owner, or under none known, names a different chat.
+ */
+function roleClaimOnListedChat(
+  legacy: LegacyCandidate,
+  chat: ListedChatRow,
+): boolean {
+  return (
+    legacy.kind === "role" &&
+    legacy.agent.id === chat.record.id &&
+    chat.projectionOwnerUserId !== undefined &&
+    chat.projectionOwnerUserId === chat.ownerUserId
+  );
 }
 
 /**

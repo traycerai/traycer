@@ -41,6 +41,7 @@ import {
   askedTexts,
   chatProjection,
   createReferenceHost,
+  disposeOpenEpicListings,
   answerListWith,
   artifactProjection,
   listedRefRow,
@@ -313,6 +314,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  disposeOpenEpicListings();
   vi.clearAllMocks();
   mocks.request.mockReset();
   resetNegotiatedManifests();
@@ -628,6 +630,69 @@ describe("a tie between a listed chat and a role claim", () => {
   });
 });
 
+describe("a role claim on a storage id the list holds under one owner", () => {
+  /** Begins both the claim's id and the listed row's public id. */
+  const SHARED_PREFIX = PUBLIC_A.slice(0, 8);
+
+  /** The list holds chat A under `OWNER_KEY`; the projection's chat A is `owner`'s. */
+  function claimedWithProjectionOwner(
+    owner: string | null,
+  ): OpenEpicStoreHandle {
+    mocks.roleClaims.current = {
+      [CHAT_A_ID]: [roleClaim(`${SHARED_PREFIX}${CLAIM_SUFFIX}`, CHAT_A_ID)],
+    };
+    const handle = openEpicListing({
+      chats: [{ ...CHAT_A, userId: owner }],
+      tuiAgents: [],
+    });
+    answerListWith(handle, [
+      listedRefRow({
+        chatId: CHAT_A_ID,
+        ownerUserId: OWNER_KEY,
+        publicId: PUBLIC_A,
+        title: "Fix the build",
+      }),
+    ]);
+    return handle;
+  }
+
+  it.each([
+    ["another owner", "owner-key-2"],
+    ["no owner", null],
+  ])(
+    "is plain text, and nothing is asked of it, when the projection's chat under that id records %s",
+    async (_case, owner) => {
+      const text = `Tie ${SHARED_PREFIX} and ${NOTHING_ID}.`;
+      const { container } = renderMarkdown(
+        claimedWithProjectionOwner(owner),
+        text,
+      );
+
+      // The id that names nothing is asked of the host, so the tie's silence
+      // is not a host that never answers.
+      await waitFor(() => {
+        expect(askedTexts(mocks.request)).toEqual([NOTHING_ID]);
+      });
+      expect(container.textContent).toBe(text);
+      expect(screen.queryByRole("button")).toBeNull();
+      expect(askedTaskIds(mocks.request)).not.toContain(SHARED_PREFIX);
+    },
+  );
+
+  it("is the listed chat's one chip when the projection's chat records the same owner", async () => {
+    renderMarkdown(
+      claimedWithProjectionOwner(OWNER_KEY),
+      `Ask ${SHARED_PREFIX} now.`,
+    );
+
+    const chip = await chipOfChatA();
+
+    expect(chip.getAttribute("data-agent-reference")).toBe(CHAT_A_ID);
+    expect(chip.getAttribute("data-role-claim-reference")).toBeNull();
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+  });
+});
+
 describe("two owners' chats under one storage id", () => {
   const SECOND_OWNER = "owner-key-2";
 
@@ -730,8 +795,11 @@ describe.each([
     expect(mocks.openTile).not.toHaveBeenCalled();
     expect(mocks.request).not.toHaveBeenCalled();
   });
+});
 
-  it("opens nothing for a chip the host answered", async () => {
+// A host without the method draws no such chip: `task-reference-chip.test.tsx`.
+describe("a click on a chip the host answered, once the host is not connected", () => {
+  it("opens nothing, asking nothing more", async () => {
     answerReference(
       referencedAgent({
         taskId: OPEN_TASK_ID,
@@ -747,7 +815,10 @@ describe.each([
     const chip = await chipOfChatA();
     const askedAtDraw = resolveCalls(mocks.request);
 
-    clickOffline(chip);
+    act(() => {
+      setHostReady(false);
+    });
+    fireEvent.click(chip);
 
     expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
     expect(mocks.openTile).not.toHaveBeenCalled();
@@ -1181,7 +1252,7 @@ describe("a chip after the signed-in viewer changed", () => {
 describe("a chat recreated under another owner while the list was in flight", () => {
   const SECOND_OWNER = "owner-key-2";
 
-  it("is one chip for the new owner's row, not a tie with the previous owner's row the older snapshot still lists", async () => {
+  it("is one chip for the new owner's row, not a tie with the previous owner's row the older snapshot still lists, and opens that owner's chat", async () => {
     const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
     const issuedAt = handle.store.getState().chatRecordRefs.seq;
 
@@ -1199,7 +1270,10 @@ describe("a chat recreated under another owner while the list was in flight", ()
       {
         kind: "upsert",
         epicId: OPEN_TASK_ID,
-        record: streamedChatRecord(CHAT_A_ID, SECOND_OWNER, "Fix the build"),
+        record: {
+          ...streamedChatRecord(CHAT_A_ID, SECOND_OWNER, "Fix the build"),
+          publicId: PUBLIC_A,
+        },
       },
       signedInViewerId(),
     );
@@ -1217,10 +1291,25 @@ describe("a chat recreated under another owner while the list was in flight", ()
       signedInViewerId(),
     );
     handle.store.setState({ chats: { allIds: [], byId: {} } });
+    answerReference(
+      referencedAgent({
+        taskId: OPEN_TASK_ID,
+        chatId: CHAT_A_ID,
+        ownerUserId: SECOND_OWNER,
+        publicId: PUBLIC_A,
+      }),
+      {},
+    );
 
     renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
+    fireEvent.click(await chipOfChatA());
 
-    expect(await chipOfChatA()).toBeDefined();
+    await waitFor(() => {
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    });
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toMatchObject({
+      expected: { ownerUserId: SECOND_OWNER, publicId: PUBLIC_A },
+    });
   });
 });
 
@@ -1234,33 +1323,35 @@ function servingChatSubscribe(minor: number): void {
   });
 }
 
+/** Longer than any wait a click could still hold once its answer is out. */
+const PAST_ANY_RE_CHECK_BUDGET_MS = 60_000;
+
 /**
  * The re-check is asked at once and answered only on release.
- * `releaseAndSettle` returns once the click has had the answer: the host's own
- * reply has settled and a macrotask has run every continuation of it.
+ * `releaseAndSettle` answers it and runs a fake clock well past the click's
+ * budget, so what has not happened by then does not happen.
  */
 function holdReCheck(): { readonly releaseAndSettle: () => Promise<void> } {
   const answer = mocks.request.getMockImplementation();
   if (answer === undefined) throw new Error("the host answers nothing");
   const gate = Promise.withResolvers<void>();
-  const replied = Promise.withResolvers<void>();
   mocks.request.mockImplementation(async (method, params) => {
     if (method !== "agent.resolveReference") return answer(method, params);
     await gate.promise;
-    const reply = answer(method, params);
-    void reply.then(
-      () => replied.resolve(),
-      () => replied.resolve(),
-    );
-    return reply;
+    return answer(method, params);
   });
   return {
-    releaseAndSettle: () =>
-      act(async () => {
-        gate.resolve();
-        await replied.promise;
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      }),
+    releaseAndSettle: async () => {
+      vi.useFakeTimers();
+      try {
+        await act(async () => {
+          gate.resolve();
+          await vi.advanceTimersByTimeAsync(PAST_ANY_RE_CHECK_BUDGET_MS);
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
   };
 }
 
@@ -1374,6 +1465,62 @@ describe("a click when the serving host's chat.subscribe is below the open expec
     expect(mocks.openTile).not.toHaveBeenCalled();
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
   });
+
+  it("opens unpinned for a click made with agent roles off that nothing changes while the re-check is pending", async () => {
+    mocks.agentRoles.enabled = false;
+    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const held = await clickAndHold(handle, CHAT_A_ID, BELOW_EXPECTATION);
+
+    await held.releaseAndSettle();
+
+    expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    expect(toastError).not.toHaveBeenCalled();
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+  });
+
+  it("opens nothing when agent roles were turned on and off again while the re-check was pending", async () => {
+    mocks.agentRoles.enabled = false;
+    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const held = await clickAndHold(handle, CHAT_A_ID, BELOW_EXPECTATION);
+    act(() => {
+      setAgentRolesEnabled(true);
+    });
+    act(() => {
+      setAgentRolesEnabled(false);
+    });
+
+    await held.releaseAndSettle();
+
+    expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+  });
+
+  it.each([
+    ["once", [true]],
+    ["and changed back", [true, false]],
+  ])(
+    "opens nothing when agent roles changed %s and the chip was pressed again while the re-check was pending",
+    async (_changes, settings) => {
+      mocks.agentRoles.enabled = false;
+      const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+      const held = await clickAndHold(handle, CHAT_A_ID, BELOW_EXPECTATION);
+      for (const enabled of settings) {
+        act(() => {
+          setAgentRolesEnabled(enabled);
+        });
+      }
+      fireEvent.click(await chipOfChatA());
+      // The second press asked nothing of its own: the first is still out.
+      expect(resolveCalls(mocks.request)).toBe(1);
+
+      await held.releaseAndSettle();
+
+      expect(toastError.mock.calls).toEqual([["Couldn't check this agent"]]);
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+    },
+  );
 
   it("opens nothing, and says nothing, when a second chat sharing the typed prefix turns the chip into a tie while the re-check is pending", async () => {
     const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });

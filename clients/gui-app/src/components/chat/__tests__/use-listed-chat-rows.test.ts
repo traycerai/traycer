@@ -79,6 +79,7 @@ function drawn(
     },
     ownerUserId,
     publicId,
+    projectionOwnerUserId: undefined,
   };
 }
 
@@ -111,9 +112,11 @@ describe("listedChatRows", () => {
       chatRecord(owned),
     ]);
 
-    expect(rows.map((r) => [r.ownerUserId, r.publicId])).toEqual([
-      ["owner-2", "pub-2"],
-      [OWNER_KEY, undefined],
+    expect(
+      rows.map((r) => [r.ownerUserId, r.publicId, r.projectionOwnerUserId]),
+    ).toEqual([
+      ["owner-2", "pub-2", OWNER_KEY],
+      [OWNER_KEY, undefined, OWNER_KEY],
     ]);
   });
 
@@ -131,6 +134,28 @@ describe("listedChatRows", () => {
 
     expect(rows).toHaveLength(1);
     expect(rows[0].publicId).toBe("pub-1");
+    expect(rows[0].projectionOwnerUserId).toBe(OWNER_KEY);
+  });
+
+  it("states on a list row the projection's owner under its id: null when it records none, undefined with no chat there", () => {
+    const ownerless = {
+      ...chatProjection(CHAT, "Fix the build"),
+      userId: null,
+    };
+    const projectionOwners = (chats: ReadonlyArray<ChatProjection>) => {
+      const state = store({
+        rows: [row("owner-1", "pub-1")],
+        chats,
+      }).store.getState();
+      return listedChatRows(
+        state.chatRecordRefs.byKey,
+        state.chats.byId,
+        chats.map(chatRecord),
+      ).map((r) => r.projectionOwnerUserId);
+    };
+
+    expect(projectionOwners([ownerless])).toEqual([null]);
+    expect(projectionOwners([])).toEqual([undefined]);
   });
 
   it("adds a projection chat with no owner only while the list holds no row under its id", () => {

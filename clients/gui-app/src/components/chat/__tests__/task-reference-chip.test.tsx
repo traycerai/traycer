@@ -25,6 +25,7 @@ import type {
   ListTasksResponse,
   TaskContextResult,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
 import { TracyTranscriptOriginScope } from "@/components/bots/tracy-transcript-origin-scope";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -92,6 +93,7 @@ import {
   askedTexts,
   chatProjection,
   createReferenceHost,
+  disposeOpenEpicListings,
   listTaskLight,
   listedTuiAgent,
   lookupAnswer,
@@ -350,6 +352,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  disposeOpenEpicListings();
   vi.clearAllMocks();
   mocks.request.mockReset();
   useAuthStore.getState().setSignedOut();
@@ -1229,7 +1232,7 @@ describe("a task id in a bot's row", () => {
 
 describe("a bare agent public id in a message", () => {
   const STORED_PUBLIC_ID = AGENT_ID;
-  const PINNED_MINOR_BELOW = 47;
+  const BELOW_EXPECTATION_MINOR = CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR - 1;
   const { reference, answerReference } = createReferenceHost(mocks.request);
 
   /** The task lookup has answered and the chip has drawn what it will draw. */
@@ -1325,6 +1328,46 @@ describe("a bare agent public id in a message", () => {
       expect(askedTexts(mocks.request)).toEqual([]);
       expect(container.textContent).toBe(`Ask ${AGENT_ID} now.`);
       expect(screen.queryByRole("button")).toBeNull();
+    });
+
+    /** The host's agent answers the client still holds. */
+    function cachedAgentAnswers(): ReadonlyArray<string> {
+      return queryClient
+        .getQueryCache()
+        .getAll()
+        .filter((query) =>
+          JSON.stringify(query.state.data ?? null).includes('"match":"agent"'),
+        )
+        .map((query) => query.state.status);
+    }
+
+    it("goes back to the text as written once the host no longer has the method, over the answer still cached", async () => {
+      answerReference(referencedAgent({}), {});
+      const container = renderAsked(`Ask ${AGENT_ID} now.`);
+      await screen.findByRole("button", { name: "Fix the build" });
+
+      act(() => {
+        recordNegotiatedHostMethods(HOST_ID, []);
+      });
+
+      expect(cachedAgentAnswers()).toEqual(["success"]);
+      expect(container.textContent).toBe(`Ask ${AGENT_ID} now.`);
+      expect(screen.queryByRole("button")).toBeNull();
+    });
+
+    it("goes back to the text as written once a later read fails, over the answer still cached", async () => {
+      answerReference(referencedAgent({}), {});
+      const container = renderAsked(`Ask ${AGENT_ID} now.`);
+      await screen.findByRole("button", { name: "Fix the build" });
+      reference.current = "unauthorized";
+
+      await act(() => queryClient.refetchQueries());
+
+      await waitFor(() => {
+        expect(container.textContent).toBe(`Ask ${AGENT_ID} now.`);
+      });
+      expect(screen.queryByRole("button")).toBeNull();
+      expect(cachedAgentAnswers()).toEqual(["error"]);
     });
 
     it("stays as written when no agent holds the id", async () => {
@@ -1492,8 +1535,11 @@ describe("a bare agent public id in a message", () => {
       fireEvent.click(
         await screen.findByRole("button", { name: "Fix the build" }),
       );
-      await lookupsCompleted();
     }
+
+    afterEach(() => {
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    });
 
     it("opens the tile by its address ref and files the expectation: owner and stored public id", async () => {
       answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
@@ -1584,16 +1630,17 @@ describe("a bare agent public id in a message", () => {
 
         await clickChip();
 
-        expect(toastError).toHaveBeenCalledWith(
-          "This agent could not be identified",
-        );
+        await waitFor(() => {
+          expect(toastError).toHaveBeenCalledWith(
+            "This agent could not be identified",
+          );
+        });
         expectNoticesNameNoOwner();
         expect(mocks.openTile).not.toHaveBeenCalled();
       },
     );
 
     it("focuses an agent the task lists with its tile already open as it is: nothing is filed", async () => {
-      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
       useEpicCanvasStore
         .getState()
         .openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
@@ -1612,13 +1659,13 @@ describe("a bare agent public id in a message", () => {
 
       await clickChip();
 
-      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
       expect(readChatOpenExpectation(ADDRESS)).toBeNull();
-      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     });
 
     it("leaves an expectation already held for an open tile exactly as it was: the same entry, the same token", async () => {
-      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
       useEpicCanvasStore
         .getState()
         .openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
@@ -1643,11 +1690,12 @@ describe("a bare agent public id in a message", () => {
 
       await clickChip();
 
-      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
       expect(held).not.toBeNull();
       expect(readChatOpenExpectation(ADDRESS)?.token).toBe(held?.token);
       expect(readChatOpenExpectation(ADDRESS)).toEqual(held);
-      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     });
 
     it("opens nothing and says not identified when the re-check loses the public id the chip was drawn with, for an agent the task lists at that address", async () => {
@@ -1704,19 +1752,42 @@ describe("a bare agent public id in a message", () => {
       expect(mocks.openTile).not.toHaveBeenCalled();
     });
 
-    it("says it could not check when the serving host's chat.subscribe line is known below the expectation's", async () => {
+    function servingChatSubscribe(minor: number): void {
       recordNegotiatedHostManifest(HOST_ID, {
         "agent.resolveReference": { major: 1, minor: 0 },
-        "chat.subscribe": { major: 1, minor: PINNED_MINOR_BELOW },
+        "chat.subscribe": { major: 1, minor },
       });
+    }
+
+    it("says it could not check when the serving host's chat.subscribe line is known below the expectation's", async () => {
+      servingChatSubscribe(BELOW_EXPECTATION_MINOR);
       answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
       renderInEpic(openEpicListing({ chats: [], tuiAgents: [] }));
 
       await clickChip();
 
-      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      });
       expectNoticesNameNoOwner();
       expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    });
+
+    it("opens and files the expectation when the serving host's chat.subscribe is negotiated at the expectation's line", async () => {
+      servingChatSubscribe(CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR);
+      answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
+      renderInEpic(openEpicListing({ chats: [], tuiAgents: [] }));
+
+      await clickChip();
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(readChatOpenExpectation(ADDRESS)).toMatchObject({
+        expected: { ownerUserId: OWNER_KEY, publicId: STORED_PUBLIC_ID },
+      });
+      expect(toastError).not.toHaveBeenCalled();
     });
   });
 

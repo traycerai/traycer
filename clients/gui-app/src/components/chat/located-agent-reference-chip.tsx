@@ -3,6 +3,8 @@ import { useCallback, type MouseEvent, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import { useAgentReferenceQuery } from "@/hooks/agent/use-agent-reference-query";
+import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
+import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import type { HostRpcRegistry } from "@/lib/host";
 import { titleOrUntitled } from "@/markdown/components/agent-chip-label";
 import { TraycerReferenceChip } from "@/markdown/components/traycer-reference-chip";
@@ -32,7 +34,14 @@ export function LocatedAgentReferenceChip(props: {
     taskId,
     text: props.publicId,
   });
-  const result = lookup.data?.result;
+  const supported =
+    useHostMethodSupport(
+      useReactiveHostReadiness(props.hostClient).hostId,
+      "agent.resolveReference",
+    ) === true;
+  // An answer kept from before the method went away, or from before a read
+  // that has since failed, is not drawn: the chip shows the fallback.
+  const result = supported && !lookup.isError ? lookup.data?.result : undefined;
   if (taskId === null || result === undefined || result.match !== "agent") {
     return props.fallback;
   }
@@ -61,14 +70,14 @@ function HostAnsweredAgentChip(props: {
   const label = titleOrUntitled(agent.title);
   const openByAddress = useAgentAddressOpen({
     source: "host",
-    readLegacyWinner: neverLegacyWinner,
     askedTaskId: props.askedTaskId,
     askedText: props.askedText,
     hostClient: props.hostClient,
     label,
   });
   const onOpen = useCallback(
-    (event: MouseEvent<HTMLButtonElement>) => openByAddress(event, agent),
+    (event: MouseEvent<HTMLButtonElement>) =>
+      openByAddress(event, agent, neverLegacyWinner),
     [openByAddress, agent],
   );
   return (

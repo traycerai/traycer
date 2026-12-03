@@ -19,6 +19,7 @@ import {
   answerListWith,
   chatProjection,
   listedRefRow,
+  disposeOpenEpicListings,
   openEpicListing,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
@@ -92,6 +93,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  disposeOpenEpicListings();
   installSpeech(null);
 });
 

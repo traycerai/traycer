@@ -21,7 +21,10 @@ import {
   holdThreads,
   threadSummary,
 } from "@/components/chat/__tests__/thread-reference-chip-support";
-import { openEpicListing } from "@/components/chat/__tests__/agent-reference-chip-support";
+import {
+  disposeOpenEpicListings,
+  openEpicListing,
+} from "@/components/chat/__tests__/agent-reference-chip-support";
 import { TextSegment } from "@/components/chat/segments/text-segment";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
@@ -61,6 +64,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  disposeOpenEpicListings();
 });
 
 function Providers(props: { readonly children: ReactNode }): ReactNode {

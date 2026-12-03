@@ -119,6 +119,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
     isFetching: false,
   }),
   useCloudChatHasCloudAuthorization: () => true,
+  useCloudChatViewerId: () => "viewer-1",
   cloudChatListAuthorizesRecordSweep: () => false,
 }));
 vi.mock("@/components/epic-canvas/mobile/mobile-current-tile-bar", () => ({

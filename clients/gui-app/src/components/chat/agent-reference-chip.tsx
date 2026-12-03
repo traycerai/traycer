@@ -176,30 +176,23 @@ function ListedChatReferenceButton(props: {
   const { drawn, epicId, askedText } = props;
   const { record } = drawn;
   const handle = useOpenEpicHandle();
-  // The role setting the click was made under, and the setting now: the old
-  // lookup is asked again when the open is decided, and a setting that
-  // changed in between opens nothing rather than being read either way.
+  // The role setting the click was made under, and whether it changed since:
+  // the old lookup is asked again when the open is decided, and a setting
+  // that changed in between, even back to its value at the click, opens
+  // nothing rather than being read either way.
   const roleClaimsEnabled = useAgentRolesEnabled();
-  const roleClaimsEnabledNow = useRef(roleClaimsEnabled);
+  const roleSetting = useRef({ value: roleClaimsEnabled, changes: 0 });
   useEffect(() => {
-    roleClaimsEnabledNow.current = roleClaimsEnabled;
+    if (roleSetting.current.value === roleClaimsEnabled) return;
+    roleSetting.current = {
+      value: roleClaimsEnabled,
+      changes: roleSetting.current.changes + 1,
+    };
   }, [roleClaimsEnabled]);
-  const readLegacyWinner = useCallback(
-    () =>
-      roleClaimsEnabledNow.current === roleClaimsEnabled &&
-      legacyWinnerAt({
-        state: handle.store.getState(),
-        text: askedText,
-        chatId: record.id,
-        roleClaimsEnabled,
-      }),
-    [handle, askedText, record.id, roleClaimsEnabled],
-  );
   const hostClient = useOptionalHostClient();
   const openDirectly = useDirectAgentOpen(record, epicId);
   const openByAddress = useAgentAddressOpen({
     source: "list",
-    readLegacyWinner,
     askedTaskId: epicId,
     askedText,
     hostClient,
@@ -207,6 +200,15 @@ function ListedChatReferenceButton(props: {
   });
   const onOpen = useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {
+      const roleChangesAtClick = roleSetting.current.changes;
+      const readLegacyWinner = (): boolean =>
+        roleSetting.current.changes === roleChangesAtClick &&
+        legacyWinnerAt({
+          state: handle.store.getState(),
+          text: askedText,
+          chatId: record.id,
+          roleClaimsEnabled,
+        });
       const row = listedChatAtClick({
         state: handle.store.getState(),
         epicId,
@@ -221,11 +223,20 @@ function ListedChatReferenceButton(props: {
           openDirectly(event);
           return;
         case "owned":
-          openByAddress(event, row.shown);
+          openByAddress(event, row.shown, readLegacyWinner);
           return;
       }
     },
-    [handle, epicId, drawn, askedText, openDirectly, openByAddress],
+    [
+      handle,
+      epicId,
+      drawn,
+      askedText,
+      record.id,
+      roleClaimsEnabled,
+      openDirectly,
+      openByAddress,
+    ],
   );
   return (
     <AgentReferenceButton

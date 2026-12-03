@@ -232,6 +232,14 @@ vi.mock("@/hooks/agent/use-host-reachability", () => ({
     r.status === "checking" ? null : r.hostLabel,
 }));
 
+// The owner of a tab opened by address is a host query, off for every tab here.
+vi.mock("@/hooks/agent/use-agent-reference-query", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/agent/use-agent-reference-query")
+  >()),
+  useReconfirmedAddressOwner: () => null,
+}));
+
 // The canvas reads the chat host's directory row (the serving witness), which
 // needs a host runtime this suite does not mount; no row is the answer for a
 // host with no runtime.

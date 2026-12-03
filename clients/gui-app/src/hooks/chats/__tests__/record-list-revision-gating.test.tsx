@@ -525,12 +525,35 @@ function tuiCalls(
 
 let fixture: Fixture;
 
-/** How many list requests arrive in a bounded window: nothing signals "no further request". */
-async function askedInTheWindowAfter(step: () => void): Promise<number> {
+/** Short of the list poll's cadence, and past any shorter wait a request could ride on. */
+const QUIET_WINDOW_MS = 10_000;
+
+/**
+ * How many list requests `step` causes: the `expected` ones are awaited, then a
+ * fake clock runs through a window a further one would arrive in. Nothing
+ * signals "no further request".
+ */
+async function askedInTheWindowAfter(
+  step: () => void,
+  expected: number,
+): Promise<number> {
   const before = chatCalls(fixture.messenger).length;
-  step();
-  await new Promise((resolve) => setTimeout(resolve, 500));
-  return chatCalls(fixture.messenger).length - before;
+  const caused = (): number => chatCalls(fixture.messenger).length - before;
+  vi.useFakeTimers();
+  try {
+    step();
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(caused()).toBeGreaterThanOrEqual(expected);
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(QUIET_WINDOW_MS);
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+  return caused();
 }
 
 function useFixturePublicationTargets() {
@@ -4170,7 +4193,7 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
 
         const asked = await askedInTheWindowAfter(() => {
           failing.reject(listUnsupported());
-        });
+        }, 1);
 
         expect(asked).toBe(1);
         expect(listFetches()).toBe(0);
@@ -4203,17 +4226,24 @@ describe("R13 - a stream frame's stamp reaches the next dispatch only when the c
     {
       client: "built for another account",
       builtFor: "viewer-2",
+      taken: false,
       sent: STAMP,
     },
-    { client: "whose builder recorded no viewer", builtFor: null, sent: STAMP },
+    {
+      client: "whose builder recorded no viewer",
+      builtFor: null,
+      taken: false,
+      sent: STAMP,
+    },
     {
       client: "built for the signed-in viewer",
       builtFor: VIEWER_ID,
+      taken: true,
       sent: { ...STAMP, revision: 4 },
     },
   ])(
     "after a frame from a client $client, the next dispatch carries revision $sent.revision",
-    async ({ builtFor, sent }) => {
+    async ({ builtFor, taken, sent }) => {
       fixture.chatHandler.impl = () => ({
         kind: "snapshot",
         publicationRedirectRevision: null,
@@ -4242,13 +4272,27 @@ describe("R13 - a stream frame's stamp reaches the next dispatch only when the c
         chatId: "chat-1",
         revision: 2,
       });
+      const heldRefs = () =>
+        Object.values(fixture.handle.store.getState().chatRecordRefs.byKey);
+      const priorRefs = heldRefs();
+      expect(priorRefs).toHaveLength(1);
+      expect(priorRefs[0]?.publicId).not.toBe("pub-frame");
+
       act(() => {
         deliver(
-          { kind: "upsert", epicId: EPIC_ID, record: streamRow },
+          {
+            kind: "upsert",
+            epicId: EPIC_ID,
+            record: { ...streamRow, publicId: "pub-frame" },
+          },
           { epoch: "E", revision: 4 },
         );
       });
       expect(chatCalls(fixture.messenger)).toHaveLength(1);
+      expect(heldRefs().map((ref) => ref.publicId)).toEqual([
+        taken ? "pub-frame" : priorRefs[0]?.publicId,
+      ]);
+      expect(heldRefs()[0] === priorRefs[0]).toBe(!taken);
 
       repollChatRecords(fixture.queryClient);
       await waitFor(() => {
@@ -4313,7 +4357,7 @@ describe("two tabs of one task, which share the session and the list's cache ent
       await mountFirstTab();
       if (reconnectFirst) await reconnectAndAwaitAnswer();
 
-      const asked = await askedInTheWindowAfter(mountTab);
+      const asked = await askedInTheWindowAfter(mountTab, 0);
 
       expect(asked).toBe(0);
       expect(fixture.queryClient.isFetching()).toBe(0);
@@ -4325,7 +4369,7 @@ describe("two tabs of one task, which share the session and the list's cache ent
     await reconnectAndAwaitAnswer();
     mountTab();
 
-    const asked = await askedInTheWindowAfter(dropAndRestoreLink);
+    const asked = await askedInTheWindowAfter(dropAndRestoreLink, 1);
 
     expect(asked).toBeGreaterThanOrEqual(1);
     expect(asked).toBeLessThanOrEqual(2);

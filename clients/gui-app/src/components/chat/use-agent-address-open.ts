@@ -63,25 +63,23 @@ const METHOD = "agent.resolveReference";
  */
 export function useAgentAddressOpen(args: {
   readonly source: AgentChipSource;
-  /**
-   * Whether the app's old lookup names this same chat for the text, asked
-   * when the open is decided (after a re-check has answered, or at an
-   * offline click), never kept from the draw.
-   */
-  readonly readLegacyWinner: () => boolean;
   readonly askedTaskId: string;
   readonly askedText: string;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly label: string;
-}): (event: MouseEvent<HTMLButtonElement>, shown: ReferencedAgent) => void {
-  const {
-    source,
-    readLegacyWinner,
-    askedTaskId,
-    askedText,
-    hostClient,
-    label,
-  } = args;
+}): (
+  event: MouseEvent<HTMLButtonElement>,
+  shown: ReferencedAgent,
+  /**
+   * Whether the app's old lookup names this same chat for the text, asked
+   * when the open is decided (after a re-check has answered, or at an
+   * offline click), never kept from the draw. One reader per click, so a
+   * press ignored while another is asking cannot change what the first
+   * stands on.
+   */
+  readLegacyWinner: () => boolean,
+) => void {
+  const { source, askedTaskId, askedText, hostClient, label } = args;
   const handle = useMaybeOpenEpicHandle();
   const canvasHostId = useCanvasHostId();
   const { openTile } = useEpicTileNavigation();
@@ -132,7 +130,11 @@ export function useAgentAddressOpen(args: {
   }, []);
 
   return useCallback(
-    (event: MouseEvent<HTMLButtonElement>, shown: ReferencedAgent): void => {
+    (
+      event: MouseEvent<HTMLButtonElement>,
+      shown: ReferencedAgent,
+      readLegacyWinner: () => boolean,
+    ): void => {
       event.preventDefault();
       event.stopPropagation();
       if (asking.current) return;
@@ -291,7 +293,6 @@ export function useAgentAddressOpen(args: {
     },
     [
       source,
-      readLegacyWinner,
       askedTaskId,
       askedText,
       label,

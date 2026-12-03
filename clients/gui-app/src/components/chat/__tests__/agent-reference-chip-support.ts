@@ -1,10 +1,19 @@
 import type { Mock } from "vitest";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
   HostRpcError,
   HostTransportFailureError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { RpcErrorCode } from "@traycer/protocol/framework";
-import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
+import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
+import {
+  resolveAgentReferenceResponseSchema,
+  type ReferencedAgent,
+} from "@traycer/protocol/host/agent/reference";
 import type {
   GetTaskContextsResponse,
   ListTaskLight,
@@ -267,6 +276,40 @@ export function listedTuiAgent(id: string): TuiAgentProjection {
   };
 }
 
+/** A real client of `hostId` whose `agent.resolveReference` is `request`'s answer. */
+export function createReferenceHostClient(
+  request: HostRequest,
+  hostId: string,
+): HostClient<HostRpcRegistry> {
+  const entry: HostDirectoryEntry = { ...mockLocalHostEntry, hostId };
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    invalidator: { invalidateHostScope: () => undefined },
+    findHostById: (id) => (id === hostId ? entry : null),
+    messenger: new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "reference",
+      handlers: {
+        "agent.resolveReference": async (params) =>
+          resolveAgentReferenceResponseSchema.parse(
+            await request("agent.resolveReference", params),
+          ),
+      },
+    }),
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({ origin: "renderer", bearerToken: "token" }),
+  );
+  return spine.createRequester(entry);
+}
+
+const openedListings: OpenEpicStoreHandle[] = [];
+
+/** Disposes every epic `openEpicListing` opened, for a suite's `afterEach`. */
+export function disposeOpenEpicListings(): void {
+  for (const handle of openedListings.splice(0)) handle.dispose();
+}
+
 /** An open epic on the agent's task, listing `chats` and `tuiAgents` as given. */
 export function openEpicListing(listing: {
   readonly chats: ReadonlyArray<ChatProjection>;
@@ -281,6 +324,7 @@ export function openEpicListing(listing: {
     },
     writeCommand: null,
   });
+  openedListings.push(handle);
   handleHostIds.set(handle, HOST_ID);
   handle.store.setState({
     hostTransportStatus: "open",

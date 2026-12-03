@@ -5,26 +5,20 @@
  * tile's address. The re-check runs for real over a stub host.
  */
 import type { ReactNode } from "react";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
-import { resolveAgentReferenceResponseSchema } from "@traycer/protocol/host/agent/reference";
 import {
   HOST_ID,
   OPEN_TASK_ID,
   OWNER_KEY,
   STORAGE_CHAT_ID,
   createReferenceHost,
+  createReferenceHostClient,
   referencedAgent,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { useReconfirmedAddressOwner } from "@/hooks/agent/use-agent-reference-query";
@@ -59,29 +53,7 @@ vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
 
 const { answerReference } = createReferenceHost(mocks.request);
 
-const HOST_ENTRY: HostDirectoryEntry = {
-  ...mockLocalHostEntry,
-  hostId: HOST_ID,
-};
-const spine = new HostClient<HostRpcRegistry>({
-  registry: hostRpcRegistry,
-  invalidator: { invalidateHostScope: () => undefined },
-  findHostById: (hostId) => (hostId === HOST_ID ? HOST_ENTRY : null),
-  messenger: new MockHostMessenger<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    requestId: () => "reconfirm",
-    handlers: {
-      "agent.resolveReference": async (params) =>
-        resolveAgentReferenceResponseSchema.parse(
-          await mocks.request("agent.resolveReference", params),
-        ),
-    },
-  }),
-});
-spine.setRequestContext(
-  createRequestContextFixture({ origin: "renderer", bearerToken: "token" }),
-);
-const client = spine.createRequester(HOST_ENTRY);
+const client = createReferenceHostClient(mocks.request, HOST_ID);
 let queryClient: QueryClient;
 
 function Providers(props: { readonly children: ReactNode }): ReactNode {
@@ -161,4 +133,63 @@ describe("the owner a copy opened by address takes once the re-check still names
       expect(result.current).toBe(expectedOwner);
     },
   );
+});
+
+describe("an owner already answered, once the question is no longer to be asked", () => {
+  it.each([
+    [
+      "the caller no longer wants it",
+      (rerender: (props: { readonly enabled: boolean }) => void): void => {
+        rerender({ enabled: false });
+      },
+    ],
+    [
+      "the host no longer has the method",
+      (): void => {
+        recordNegotiatedHostMethods(HOST_ID, []);
+      },
+    ],
+  ])("is none once %s, with the answer still cached", async (_when, stop) => {
+    setChatOpenExpectation(
+      ADDRESS,
+      { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
+      PUBLIC_ID,
+    );
+    const entry = readChatOpenExpectation(ADDRESS);
+    answerReference(
+      referencedAgent({
+        taskId: OPEN_TASK_ID,
+        chatId: STORAGE_CHAT_ID,
+        publicId: PUBLIC_ID,
+      }),
+      {},
+    );
+    const { result, rerender } = renderHook(
+      (props: { readonly enabled: boolean }) =>
+        useReconfirmedAddressOwner({
+          client,
+          hostId: HOST_ID,
+          entry,
+          address: ADDRESS,
+          enabled: props.enabled,
+        }),
+      { wrapper: Providers, initialProps: { enabled: true } },
+    );
+    await waitFor(() => {
+      expect(result.current).toBe(OWNER_KEY);
+    });
+
+    act(() => {
+      stop(rerender);
+    });
+
+    expect(result.current).toBeNull();
+    expect(
+      queryClient
+        .getQueryCache()
+        .getAll()
+        .filter((query) => query.state.data !== undefined),
+    ).toHaveLength(1);
+    expect(mocks.request).toHaveBeenCalledTimes(1);
+  });
 });

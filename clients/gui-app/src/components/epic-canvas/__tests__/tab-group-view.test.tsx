@@ -18,6 +18,21 @@ import {
 import { useLayoutEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { HostRpcRegistry } from "@traycer/protocol/host";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  createReferenceHost,
+  createReferenceHostClient,
+  referencedAgent,
+} from "@/components/chat/__tests__/agent-reference-chip-support";
+import {
+  __resetChatOpenExpectationsForTests,
+  setChatOpenExpectation,
+} from "@/lib/chats/chat-open-expectations";
 import type { ChatServing } from "@traycer/protocol/host/chat-serving/index";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type {
@@ -100,6 +115,30 @@ vi.mock("@/hooks/terminal/use-epic-terminal-authority", () => ({
 
 const VIEW_TAB_ID = "view-tab-1";
 
+function cloudRow(
+  chatId: string,
+  ownerUserId: string,
+  ownerHostId: string,
+  isOwnedByViewer: boolean,
+): CloudChatSummary {
+  return {
+    identity: { taskId: "epic-1", chatId, ownerUserId },
+    ownerHostId,
+    createdAt: 1,
+    visibility: "task",
+    title: null,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: 1,
+    headSha256: null,
+    publishedAt: null,
+    throughRecordSeq: null,
+    isOwnedByViewer,
+  };
+}
+
 // The `use-cloud-chat-queries` mock below spreads `...actual`, so
 // `useCloudChatHasCloudAuthorization` / `cloudChatListAuthorizesRecordSweep` /
 // `isCloudChatListSettled` resolve to the REAL implementations, which read
@@ -148,6 +187,11 @@ interface TestState {
   /** Chat ids the `useCloudChatList` mock answers as present
    * (the same-host cloud-known exemption). */
   readonly cloudKnownChatIds: Set<string>;
+  /** Rows the same mock lists after the viewer's own. */
+  readonly otherCloudRows: CloudChatSummary[];
+  /** The client `useEpicSessionHostClient` answers; null as a suite with no
+   * host runtime has always seen. */
+  sessionHostClient: HostClient<HostRpcRegistry> | null;
   /** Whether the cloud list is still resolving, answered, or failed. */
   cloudListState: "pending" | "success" | "error" | "unsupported";
   /** Whether `epic.listChatRecords` has answered for this epic session. */
@@ -181,6 +225,8 @@ const testState = vi.hoisted((): TestState => ({
   sessionHostId: null,
   fatalCloseCodeByChatId: new Map(),
   cloudKnownChatIds: new Set(),
+  otherCloudRows: [],
+  sessionHostClient: null,
   cloudListState: "success",
   chatRecordListAuthoritative: true,
   tuiAgentRecordListAuthoritative: true,
@@ -346,7 +392,7 @@ vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
 // Epic session's client - stubbed at the same hook boundary as the pair
 // above, for the same reason (provider-less suite).
 vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
-  useEpicSessionHostClient: () => null,
+  useEpicSessionHostClient: () => testState.sessionHostClient,
 }));
 
 // Rows are built as WHOLE `CloudChatSummary` values, not as the subset the
@@ -371,24 +417,12 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
     return {
       data: isSuccess
         ? {
-            chats: [...testState.cloudKnownChatIds].map(
-              (chatId): CloudChatSummary => ({
-                identity: { taskId: "epic-1", chatId, ownerUserId: "user-1" },
-                ownerHostId: "host-A",
-                createdAt: 1,
-                visibility: "task",
-                title: null,
-                isTitleEditedByUser: false,
-                parentChatId: null,
-                isArchived: false,
-                runSettingsSummary: null,
-                metadataUpdatedAt: 1,
-                headSha256: null,
-                publishedAt: null,
-                throughRecordSeq: null,
-                isOwnedByViewer: true,
-              }),
-            ),
+            chats: [
+              ...[...testState.cloudKnownChatIds].map((chatId) =>
+                cloudRow(chatId, "user-1", "host-A", true),
+              ),
+              ...testState.otherCloudRows,
+            ],
           }
         : undefined,
       error: isError
@@ -1788,6 +1822,149 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
 // `CHAT_NOT_VISIBLE` terminate (which `chat-tile.tsx` can now produce for
 // this shape, because its record gate was widened to let a cloud-known
 // chat subscribe).
+describe("<TabGroupView /> published-copy fallback for a chat opened by address", () => {
+  const OWNER_B = "owner-b";
+  const PUBLIC_ID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+  const ADDRESS = { epicId: "epic-1", chatId: CHAT.id, hostId: CHAT.hostId };
+  const OWNER_B_COPY = "tile-published-chat:epic-1:owner-b:chat-1";
+  const request =
+    vi.fn<(method: string, params: unknown) => Promise<unknown>>();
+  const { answerReference } = createReferenceHost(request);
+  const agentOfOwnerB = referencedAgent({
+    taskId: ADDRESS.epicId,
+    chatId: ADDRESS.chatId,
+    ownerUserId: OWNER_B,
+    ownerHostId: ADDRESS.hostId,
+    publicId: PUBLIC_ID,
+  });
+
+  function publishedTiles(
+    container: HTMLElement,
+  ): ReadonlyArray<string | null> {
+    return [
+      ...container.querySelectorAll('[data-testid^="tile-published-chat:"]'),
+    ].map((tile) => tile.getAttribute("data-testid"));
+  }
+
+  beforeEach(() => {
+    // The host serving the canvas has refused the chat, and the task's
+    // projection holds no record of it.
+    testState.missingArtifactIds.add(CHAT.id);
+    testState.sessionHostId = CHAT.hostId;
+    testState.fatalCloseCodeByChatId.set(CHAT.id, "CHAT_NOT_VISIBLE");
+    testState.sessionHostClient = createReferenceHostClient(
+      request,
+      CHAT.hostId,
+    );
+    recordNegotiatedHostMethods(CHAT.hostId, ["agent.resolveReference"]);
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-1", userName: "U", email: "u@example.com" },
+        { userId: "user-1", username: "U" },
+        [],
+      );
+    __resetChatOpenExpectationsForTests();
+    setChatOpenExpectation(
+      ADDRESS,
+      { ownerUserId: OWNER_B, publicId: PUBLIC_ID },
+      PUBLIC_ID,
+    );
+    seedCanvas([CHAT], CHAT.instanceId);
+  });
+
+  afterEach(() => {
+    cleanup();
+    request.mockReset();
+    routingMenuQueryClient.clear();
+    resetNegotiatedManifests();
+    __resetChatOpenExpectationsForTests();
+    useAuthStore.getState().setSignedOut();
+    testState.mounts.clear();
+    testState.unmounts.clear();
+    testState.missingArtifactIds.clear();
+    testState.fatalCloseCodeByChatId.clear();
+    testState.cloudKnownChatIds.clear();
+    testState.otherCloudRows.length = 0;
+    testState.sessionHostId = null;
+    testState.sessionHostClient = null;
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
+    tabCommandCoordinator.resetReconciliationForTesting();
+    resetChatRemoteDeletionRegistryForTesting();
+    resetTileSurfaceMembershipForTesting();
+    resetTileSurfaceEnvironmentRegistryForTesting();
+  });
+
+  it("does not read the viewer's own row under that chat id: it asks again, and reads the copy of the owner the open names", async () => {
+    testState.cloudKnownChatIds.add(CHAT.id);
+    answerReference(agentOfOwnerB, {});
+    const answer = request.getMockImplementation();
+    if (answer === undefined) throw new Error("the host answers nothing");
+    const gate = Promise.withResolvers<void>();
+    request.mockImplementation(async (method, params) => {
+      await gate.promise;
+      return answer(method, params);
+    });
+
+    const { container } = render(groupView([CHAT], CHAT.instanceId, true));
+
+    await waitFor(() => {
+      expect(request).toHaveBeenCalledWith("agent.resolveReference", {
+        taskId: ADDRESS.epicId,
+        text: PUBLIC_ID,
+      });
+    });
+    expect(publishedTiles(container)).toEqual([]);
+
+    act(() => {
+      gate.resolve();
+    });
+
+    await waitFor(() => {
+      expect(publishedTiles(container)).toEqual([OWNER_B_COPY]);
+    });
+    expect(
+      screen
+        .getByTestId(`chat-dead-tile-${CHAT.id}`)
+        .getAttribute("data-source-owner"),
+    ).toBe(OWNER_B);
+    expect([...testState.mounts.keys()]).not.toContain(
+      "published-chat:epic-1:user-1:chat-1",
+    );
+  });
+
+  it("reads the cloud row of the owner and host the open names, past the viewer's own, and asks nothing", async () => {
+    testState.cloudKnownChatIds.add(CHAT.id);
+    testState.otherCloudRows.push(
+      cloudRow(CHAT.id, OWNER_B, CHAT.hostId, false),
+    );
+    answerReference("none", {});
+
+    const { container } = render(groupView([CHAT], CHAT.instanceId, true));
+
+    await waitFor(() => {
+      expect(publishedTiles(container)).toEqual([OWNER_B_COPY]);
+    });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("does not take that owner's row from another host: the owner comes from asking again", async () => {
+    testState.otherCloudRows.push(cloudRow(CHAT.id, OWNER_B, "host-C", false));
+    answerReference("none", {});
+
+    const { container } = render(groupView([CHAT], CHAT.instanceId, true));
+
+    await waitFor(() => {
+      expect(request).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(routingMenuQueryClient.isFetching()).toBe(0);
+    });
+    expect(publishedTiles(container)).toEqual([]);
+  });
+});
+
 describe("<TabGroupView /> published-copy fallback for a same-host chat with no local record (tickets 36 + 49)", () => {
   beforeEach(() => {
     testState.missingArtifactIds.clear();

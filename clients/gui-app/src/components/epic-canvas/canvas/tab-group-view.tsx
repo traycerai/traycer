@@ -47,6 +47,7 @@ import {
   useCloudChatList,
 } from "@/hooks/chats/use-cloud-chat-queries";
 import { cloudRowIsViewersOwn } from "@/lib/chats/unified-chat-list";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   PaneActivationFocusIntentContext,
   registerHostedPaneActivationClaim,
@@ -914,16 +915,10 @@ function usePublishedChatFallbackRef(args: {
   // list is DISABLED rather than answered - would read "no cloud row" as proof
   // that this chat is gone and let the tab be treated as absent.
   const cloudChatsCloudAuthorized = useCloudChatHasCloudAuthorization();
+  const addressEntry = useTabAddressOpen(activeTab, epicId);
   const cloudChatRecord = wantsCloudChatFallback
-    ? (cloudChats.data?.chats.find(
-        // The OWNER is half the identity, not a refinement of the id: `chatId`
-        // is host-minted and the list deliberately carries every task-visible
-        // row including collaborators'. This arm targets a same-host local chat
-        // ref, which is the viewer's own by construction, so an id-only match
-        // could pick a collaborator's row on list order alone and open their
-        // transcript as this tab's fallback.
-        (chat) =>
-          chat.identity.chatId === activeTab.id && cloudRowIsViewersOwn(chat),
+    ? (cloudChats.data?.chats.find((chat) =>
+        cloudRowStandsForTab(chat, activeTab, addressEntry),
       ) ?? null)
     : null;
   const liveArtifactOwnerUserId =
@@ -933,6 +928,7 @@ function usePublishedChatFallbackRef(args: {
   const addressOpen = useAddressOpenEvidence({
     activeTab,
     epicId,
+    entry: addressEntry,
     client: sessionHostClient,
     hostId: activeHostId,
     hostUnreachable: tabServing.servingUnreachable,
@@ -1009,6 +1005,42 @@ function usePublishedChatFallbackRef(args: {
   };
 }
 
+/** What a chat tab's open by address expects, while it is held. */
+function useTabAddressOpen(
+  activeTab: EpicCanvasTileRef,
+  epicId: string,
+): ChatOpenExpectationEntry | null {
+  const expectation = useChatOpenExpectation({
+    epicId,
+    chatId: activeTab.id,
+    hostId: activeTab.hostId,
+  });
+  return activeTab.type === "chat" ? expectation : null;
+}
+
+/**
+ * Whether a cloud list row is this chat tab's published copy. The OWNER is half
+ * the identity, not a refinement of the id: `chatId` is host-minted and the
+ * list deliberately carries every task-visible row including collaborators'.
+ * An ordinary open targets a same-host local chat ref, which is the viewer's
+ * own by construction, so an id-only match could pick a collaborator's row on
+ * list order alone and open their transcript as this tab's fallback. An open
+ * by address names its owner and host, and only that row stands for it;
+ * without it the owner comes from reconfirmation.
+ */
+function cloudRowStandsForTab(
+  chat: CloudChatSummary,
+  activeTab: EpicCanvasTileRef,
+  addressEntry: ChatOpenExpectationEntry | null,
+): boolean {
+  if (chat.identity.chatId !== activeTab.id) return false;
+  if (addressEntry === null) return cloudRowIsViewersOwn(chat);
+  return (
+    chat.identity.ownerUserId === addressEntry.expected.ownerUserId &&
+    chat.ownerHostId === activeTab.hostId
+  );
+}
+
 /**
  * A chat tab opened by address (memory only): its expectation, whether the
  * tab counts as cloud-known, and the owner its published copy may be read by.
@@ -1016,14 +1048,16 @@ function usePublishedChatFallbackRef(args: {
  * - While held, the expectation is existence evidence, as in `chat-tile.tsx`'s
  *   gate: the chat need not be the viewer's own, so the viewer's cloud rows
  *   may not hold it.
- * - Such a chat has no record and no viewer-owned row to give the copy its
- *   owner, so the expectation's owner stands in, once the method, asked again,
- *   still names this agent at this address. Asked only when the copy is
- *   wanted and no other source has an owner.
+ * - Such a chat may have no record and no cloud row at its owner and host to
+ *   give the copy its owner, so the expectation's owner stands in, once the
+ *   method, asked again, still names this agent at this address. Asked only
+ *   when the copy is wanted and no other source has an owner.
  */
 function useAddressOpenEvidence(args: {
   readonly activeTab: EpicCanvasTileRef;
   readonly epicId: string;
+  /** What this chat tab's open by address expects, while it is held. */
+  readonly entry: ChatOpenExpectationEntry | null;
   readonly client: HostClient<HostRpcRegistry> | null;
   /** The host `client` speaks to. */
   readonly hostId: string | null;
@@ -1036,13 +1070,7 @@ function useAddressOpenEvidence(args: {
   readonly ownerUserId: string | null;
   readonly isCloudKnown: boolean;
 } {
-  const { activeTab, epicId } = args;
-  const expectation = useChatOpenExpectation({
-    epicId,
-    chatId: activeTab.id,
-    hostId: activeTab.hostId,
-  });
-  const entry = activeTab.type === "chat" ? expectation : null;
+  const { activeTab, epicId, entry } = args;
   const ownerUserId = useReconfirmedAddressOwner({
     client: args.client,
     hostId: args.hostId,
