@@ -129,6 +129,8 @@ export type EpicRoomEvent =
        * a server that states none; never invented.
        */
       readonly publishedSeq?: number;
+      /** The document stream's minor when it served this seed, when known. */
+      readonly servedMinor?: number;
       readonly docGuid: string | null;
     }
   | {

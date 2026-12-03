@@ -164,6 +164,7 @@ import {
   subscribeEpicParking,
 } from "@/lib/epics/epic-parking";
 import { shouldMergeEpicRoomSwap } from "@/lib/epics/epic-room-swap";
+import { servesOnlyTheRoom } from "@/stores/epics/open-epic/runtime/judge-successor-body";
 import { armCarriesRootWrites } from "@/stores/epics/open-epic/runtime/epic-adapter-selection";
 import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
 import {
@@ -2192,7 +2193,7 @@ function createEpicSessionController(): EpicSessionController {
         adoptWinner(mounted);
         return;
       }
-      if (!candidateReady()) return;
+      if (!candidateReady() || leavesChainBodyBehind()) return;
       settled = true;
       const transfer =
         current !== null && shouldTransferRoot(current)
@@ -2223,6 +2224,12 @@ function createEpicSessionController(): EpicSessionController {
           if (!candidateReady()) return;
           settled = true;
         }
+        // Asked again for the same reason: what the pool stated meanwhile can
+        // be the first this window knows of a document on the chain.
+        if (!run.cancelled && leavesChainBodyBehind()) {
+          settled = false;
+          return;
+        }
         completeReplacement(current, transferred, read);
       });
     };
@@ -2237,6 +2244,33 @@ function createEpicSessionController(): EpicSessionController {
         return null;
       if (current === null && isEpicSessionHandleDead(mounted)) return null;
       return mounted;
+    }
+
+    /**
+     * A computer whose document stream is too old for a document this window
+     * knows to be on the revision chain serves that document's old room: old
+     * text, and typing that is acknowledged and never reaches the document.
+     * While the pool serves, the window stays on it, typeable and saving. The
+     * candidate keeps establishing, so a computer that comes back on a newer
+     * build is moved to then. A document that is not open counts too: opened
+     * after the move, it would be opened from that room.
+     *
+     * A pool that no longer serves cannot keep the window. The move then goes
+     * on, and the open documents stay held (`bodyProgressDestination`).
+     */
+    function leavesChainBodyBehind(): boolean {
+      if (
+        current === null ||
+        current.hostId !== POOL_HOST_ID ||
+        targetHostId === POOL_HOST_ID ||
+        !poolSessionServes(current)
+      )
+        return false;
+      for (const artifactId of current.handle.bodiesOnChain?.() ?? []) {
+        const minor = nextHandle.documentStreamMinor?.(artifactId);
+        if (minor !== undefined && servesOnlyTheRoom(minor)) return true;
+      }
+      return false;
     }
 
     function candidateReady(): boolean {
@@ -2435,6 +2469,11 @@ function createEpicSessionController(): EpicSessionController {
     }
 
     const unsubscribe = nextHandle.store.subscribe(commitReplacement);
+    // A pool that stops serving no longer holds the window back.
+    const unsubscribePool =
+      current?.hostId === POOL_HOST_ID && targetHostId !== POOL_HOST_ID
+        ? current.handle.store.subscribe(commitReplacement)
+        : null;
     // Woken by the registry as well, so a change underneath is seen the
     // moment it lands - not only once the candidate loads its snapshot.
     const unsubscribeRegistry = registry.subscribe(commitReplacement);
@@ -2530,6 +2569,7 @@ function createEpicSessionController(): EpicSessionController {
       window.clearTimeout(deadline);
       stopReadinessWatch?.();
       unsubscribe();
+      unsubscribePool?.();
       unsubscribeRegistry();
       disposePending();
     };

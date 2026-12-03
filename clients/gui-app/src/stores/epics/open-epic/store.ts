@@ -118,6 +118,11 @@ import {
   proveAcknowledgedArchive,
   type AcknowledgedArchiveProof,
 } from "./runtime/artifact-seed-coverage";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  servesOnlyTheRoom,
+  type DocumentStreamMinor,
+} from "./runtime/judge-successor-body";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { hasDirectTaskTitleReservation } from "@/lib/registries/task-title-admission";
 import { appLogger } from "@/lib/logger";
@@ -295,6 +300,12 @@ export interface OpenEpicStoreOptions {
    * key, so prior focus state never leaks across signed-in identities.
    */
   readonly userId: string | null;
+  /**
+   * The minor this session's connection agrees on for a document stream, or
+   * null while it has agreed on none. Read when asked: a host that restarts
+   * on another build agrees again. Omitted by stores with no connection.
+   */
+  readonly readDocumentStreamMinor?: () => number | null;
   /** Production's host-pinned requester; omitted by stores that never write. */
   readonly commandRequester?: HostRequester<HostRpcRegistry> | null;
   // `streamClientFactory`, `laneSelection`, `onAuthError` and
@@ -1446,6 +1457,18 @@ export interface OpenEpicStoreHandle {
     OpenEpicStoreHandle
   > | null;
   readonly getBodyTarget?: (docKey: string) => BodyTarget | null;
+  /**
+   * The minor this session's server serves the document at: the one its
+   * current seed came on, or before a seed the one its connection agrees on.
+   */
+  readonly documentStreamMinor?: (artifactId: string) => DocumentStreamMinor;
+  /**
+   * The documents known to be on the revision chain, by what this session's
+   * server stated or by what an earlier session handed on.
+   */
+  readonly bodiesOnChain?: () => ReadonlySet<string>;
+  /** Takes over what an earlier session of this task knew to be on the chain. */
+  readonly inheritBodiesOnChain?: (artifactIds: ReadonlySet<string>) => void;
   readonly registerBodyWriter?: (
     artifactId: string,
     setSuspended: (suspended: boolean) => void,
@@ -2838,6 +2861,28 @@ export function createOpenEpicStore(
     );
   }
 
+  const inheritedBodiesOnChain = new Set<string>();
+
+  function bodiesOnChain(): ReadonlySet<string> {
+    return new Set([
+      ...inheritedBodiesOnChain,
+      ...Object.keys(
+        storeApi?.getState().artifactRooms.onChainByArtifactId ?? {},
+      ),
+    ]);
+  }
+
+  function documentStreamMinor(artifactId: string): DocumentStreamMinor {
+    const state = storeApi?.getState();
+    const served =
+      state?.artifactRooms.bodyServedMinorByArtifactId?.[artifactId] ??
+      options.readDocumentStreamMinor?.() ??
+      null;
+    if (served !== null) return served;
+    // The legacy arm is installed for a host that serves no document stream.
+    return state?.installedArm === "legacy" ? "unsupported" : "unknown";
+  }
+
   function bodyProgressDestination(
     artifactId: string,
     heldContext: BodyProgressHeldContext,
@@ -2861,6 +2906,14 @@ export function createOpenEpicStore(
         artifactId
       ];
     function readTarget(): BodyTarget | null {
+      // A server that serves only the document's old room has no copy a held
+      // display may take and no document to place an edit in. Its later seeds
+      // change nothing; a new attachment at a newer minor does.
+      if (
+        bodiesOnChain().has(artifactId) &&
+        servesOnlyTheRoom(documentStreamMinor(artifactId))
+      )
+        return null;
       const target = getBodyTarget(artifactId);
       const rooms = storeApi?.getState().artifactRooms;
       if (
@@ -3981,6 +4034,7 @@ export function createOpenEpicStore(
     scheduler: bodyScheduler,
     lingerMs: ARTIFACT_ROOM_LEASE_POLICY.cooldownMs,
     maxHotDocs: ARTIFACT_ROOM_LEASE_POLICY.maxMaterialized,
+    positionsCoverEarlierAcks: hostId === POOL_HOST_ID,
     readProof: (key) => {
       const rooms = storeApi?.getState().artifactRooms;
       if (rooms?.stateByArtifactId[key] !== "ready") return null;
@@ -5214,6 +5268,12 @@ export function createOpenEpicStore(
     readAcknowledgedBodyCarry: (artifactId) =>
       namedBodies.readAcknowledgedCarry((key) => key === artifactId),
     getBodyTarget,
+    documentStreamMinor,
+    bodiesOnChain,
+    inheritBodiesOnChain: (artifactIds) => {
+      for (const artifactId of artifactIds)
+        inheritedBodiesOnChain.add(artifactId);
+    },
     bodyProgressDestination,
     registerBodyWriter,
     observeMountedBody,

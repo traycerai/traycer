@@ -877,6 +877,15 @@ interface RegistryBodyProgress {
   } | null;
 }
 
+/** What `from` knew to be on the revision chain is as true for `to`. */
+function handOnBodiesOnChain(
+  from: OpenEpicStoreHandle,
+  to: OpenEpicStoreHandle,
+): void {
+  const onChain = from.bodiesOnChain?.();
+  if (onChain !== undefined) to.inheritBodiesOnChain?.(onChain);
+}
+
 export class OpenEpicSessionRegistry {
   private readonly environment: RendererRuntimeEnvironment =
     createRendererRuntimeEnvironment();
@@ -1966,6 +1975,7 @@ export class OpenEpicSessionRegistry {
       )
         ? previousDisposition
         : null;
+      handOnBodiesOnChain(previousHandle, nextHandle);
       const replacementSession = this.createSession(
         epicId,
         nextHandle,
@@ -2301,7 +2311,9 @@ export class OpenEpicSessionRegistry {
 
   startBodyCarryDiscovery(successor: OpenEpicStoreHandle): void {
     for (const source of this.bodyCarrySources(successor.epicId)) {
-      if (source.userId === successor.userId) this.scanBodyCarrySource(source);
+      if (source.userId !== successor.userId) continue;
+      handOnBodiesOnChain(source, successor);
+      this.scanBodyCarrySource(source);
     }
   }
 

@@ -327,6 +327,8 @@ export interface DocSnapshotEvent {
    * lane below `artifact.subscribe@1.5`).
    */
   readonly publishedSeq?: number;
+  /** The document stream's minor when it served this seed, when it is known. */
+  readonly servedMinor?: number;
   readonly seed: DocSeedMode;
 }
 

@@ -677,6 +677,16 @@ export interface ArtifactRoomTier {
     publishedSeq: number | undefined,
   ): void;
   /**
+   * The server stated a chain position for this document. Told to the window
+   * in order with the acknowledgements, and only when one before it named no
+   * position: the window decides what the later position proves about it.
+   */
+  notePublishedPosition(
+    artifactRoomId: string,
+    docGuid: string,
+    publishedSeq: number,
+  ): void;
+  /**
    * INBOUND presence, from the wire. Stamped `BIN_AWARENESS_REMOTE_ORIGIN`,
    * which is exactly what this room's own update handler skips - so applying a
    * frame here notifies local observers and sends NOTHING back out.
@@ -915,6 +925,11 @@ export function createArtifactRoomTier(
    */
   const docGuidByRoom = new Map<string, string>();
   const attachmentByRoom = new Map<string, AttachmentId>();
+  /** The last acknowledgement of a room's edits, while it has no position. */
+  const unpositionedAcks = new Map<
+    string,
+    { readonly docGuid: string; readonly binding: WriteBinding }
+  >();
   const replacedBodies = new Map<string, Map<CutId, ArchivedBody>>();
   let writeEpoch = 0;
 
@@ -2172,6 +2187,9 @@ export function createArtifactRoomTier(
       byBinding.set(cut.binding, sequences);
     }
     for (const [binding, sequences] of byBinding) {
+      const ackedDoc = acknowledgement?.docGuid ?? null;
+      if (ackedDoc !== null && acknowledgement?.publishedSeq === undefined)
+        unpositionedAcks.set(docKey, { docGuid: ackedDoc, binding });
       sources.onBodyCutCoverage?.({
         docKey,
         binding,
@@ -3447,6 +3465,20 @@ export function createArtifactRoomTier(
       if (!hasLocalWork(entry)) releaseCarryBaseline(entry);
       onDivergenceChanged();
       scheduleCooldown(artifactRoomId);
+    },
+
+    notePublishedPosition(artifactRoomId, docGuid, publishedSeq) {
+      const unpositioned = unpositionedAcks.get(artifactRoomId);
+      if (unpositioned?.docGuid !== docGuid) return;
+      const acknowledgement = docAckOf(artifactRoomId, docGuid, publishedSeq);
+      if (acknowledgement === null) return;
+      unpositionedAcks.delete(artifactRoomId);
+      sources.onBodyCutCoverage?.({
+        docKey: artifactRoomId,
+        binding: unpositioned.binding,
+        sequences: [],
+        acknowledgement,
+      });
     },
 
     applyAwareness(artifactRoomId, awarenessBytes) {

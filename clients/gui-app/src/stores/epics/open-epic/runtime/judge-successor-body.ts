@@ -22,11 +22,18 @@ export interface SuccessorBodyInput {
    */
   readonly onChain: boolean;
   /**
-   * What the old server confirmed to this window: the text it confirmed, and
-   * the chain position that holds the last confirmed edit, when one was
-   * stated. Null when this window has no confirmed edit to prove.
+   * What the new copy must hold: the old server's copy as it confirmed it to
+   * this window, without anything in flight or never sent. Null only when
+   * this window has no confirmed edit to prove and owes nothing: typing that
+   * was never sent was made on a copy, and can be placed only on one that
+   * holds it.
    */
   readonly confirmed: {
+    /**
+     * The position that covers that whole copy: the higher of the last
+     * confirmed edit's and the one the copy states. Null when the last
+     * confirmed edit has none.
+     */
     readonly publishedSeq: number | null;
     /** A whole Yjs history, or null while it cannot be read. */
     readonly body: Uint8Array | null;
@@ -48,8 +55,11 @@ export interface SuccessorBodyInput {
  */
 export type SuccessorBodyVerdict = "holds" | "behind" | "never";
 
-/** Whether a server's document stream is too old for a document on the chain. */
-function servesOnlyTheRoom(documentMinor: DocumentStreamMinor): boolean {
+/**
+ * Whether a server's document stream is too old for a document on the chain:
+ * whatever copy it serves is the document's old room.
+ */
+export function servesOnlyTheRoom(documentMinor: DocumentStreamMinor): boolean {
   return (
     documentMinor === "unsupported" ||
     (documentMinor !== "unknown" && documentMinor < ARTIFACT_CHAIN_MINOR)

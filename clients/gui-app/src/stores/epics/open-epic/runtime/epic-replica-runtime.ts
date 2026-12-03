@@ -1528,6 +1528,7 @@ export function createEpicReplicaRuntime(
           // against state this client threw away.
           readDocSeed: (artifactId) => tier.readDocSeedOffer(artifactId),
           onRoomEvent: (event, bodyMoved) => {
+            if (bodyMoved) rooms.noteBodyMoved(event.artifactRoomId);
             // The pool opens a successor lane on a move. Keep the pending
             // body until its seed tells us whether the editor changed.
             if (

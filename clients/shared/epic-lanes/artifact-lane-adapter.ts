@@ -255,6 +255,9 @@ export function createArtifactLaneAdapter(
           ...(frame.publishedSeq === undefined
             ? {}
             : { publishedSeq: frame.publishedSeq }),
+          ...(frame.servedMinor === undefined
+            ? {}
+            : { servedMinor: frame.servedMinor }),
           // LOAD-BEARING. `seededFromOffer` present means these bytes are a
           // DELTA against the offer this client sent, so they must be merged
           // into the very replica that produced it; installing them wholesale

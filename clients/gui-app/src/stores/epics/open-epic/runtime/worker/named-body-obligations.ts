@@ -104,8 +104,10 @@ interface AcknowledgedEdit {
   sequence: number;
   /**
    * The highest chain position the entry's acknowledgements named, or null
-   * when any edit in it was acknowledged without one. Once null it stays
-   * null: a later positioned edit cannot vouch for an earlier one.
+   * when any edit in it was acknowledged without one. Only a server whose
+   * positions cover its earlier acknowledgements can end that
+   * (`positionsCoverEarlierAcks`); from any other, a later positioned edit
+   * cannot vouch for an earlier one.
    */
   publishedSeq: number | null;
 }
@@ -192,6 +194,14 @@ interface Options {
     key: string,
   ) => Pick<BodyWorkHolders, "incomingCarry" | "outgoingCarry">;
   readonly retainsProgressDemand?: (key: string) => boolean;
+  /**
+   * Whether a position this session's server states on a document covers every
+   * edit it acknowledged there before. The pool lands an edit on the chain
+   * before it acknowledges it, and states no position while its copy is only
+   * partly in one. A computer acknowledges an edit it holds on its disk, so
+   * its later position can come from a revision without that edit.
+   */
+  readonly positionsCoverEarlierAcks: boolean;
   readonly readProof: (key: string) => BodyProof | null;
   readonly isRoomUnavailable: (key: string) => boolean;
   readonly materialize: (input: {
@@ -555,6 +565,25 @@ export function createNamedBodyObligations(options: Options) {
       room.pending !== null ||
       room.transferRevision !== null
     );
+  }
+
+  /**
+   * Gives the entries acknowledged without a position the one the server has
+   * now stated on the same document. Whether any entry took it.
+   */
+  function coverEarlierAcks(
+    key: string,
+    acknowledgement: BodyCutAcknowledgement | undefined,
+  ): boolean {
+    const publishedSeq = acknowledgement?.publishedSeq;
+    if (!options.positionsCoverEarlierAcks || publishedSeq === undefined)
+      return false;
+    const uncovered = (acknowledgedEdits.get(key) ?? []).filter(
+      (edit) =>
+        edit.publishedSeq === null && edit.docGuid === acknowledgement?.docGuid,
+    );
+    for (const edit of uncovered) edit.publishedSeq = publishedSeq;
+    return uncovered.length > 0;
   }
 
   function acknowledgeEdit(
@@ -1258,9 +1287,13 @@ export function createNamedBodyObligations(options: Options) {
     },
     noteBodyCutCoverage(coverage: BodyCutCoverage): void {
       if (!workerAlive || coverage.binding !== binding) return;
+      const raised = coverEarlierAcks(
+        coverage.docKey,
+        coverage.acknowledgement,
+      );
       const room = rooms.get(coverage.docKey);
       if (room === undefined) return;
-      let retired = false;
+      let retired = raised;
       for (const sequence of coverage.sequences) {
         const edit = room.edits.get(sequence);
         // An ACK certifies the serving peer. Its last save can still be

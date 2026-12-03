@@ -40,6 +40,16 @@ import { deriveClassFreshness } from "./plane-freshness";
 
 export const EPIC_ROOMS_PLANE_ID = "epic-artifact-rooms";
 
+/** What the slice says about each served body beside its availability. */
+const BODY_PROOF_FIELDS = [
+  "docGuidByArtifactId",
+  "attachmentByArtifactId",
+  "bodyGenerationByArtifactId",
+  "bodyPublishedSeqByArtifactId",
+  "bodyServedMinorByArtifactId",
+  "onChainByArtifactId",
+] as const satisfies readonly (keyof ArtifactRoomsSlice)[];
+
 export interface EpicRoomsReplicaSources {
   readonly environment: RuntimeEnvironment;
   readonly session: EpicSessionFacts;
@@ -126,6 +136,8 @@ export interface EpicRoomsReplica extends Replica<
    * along only becomes VISIBLE when its artifacts do.
    */
   republishAvailability(): void;
+  /** A server moved this artifact's body off its room onto the chain. */
+  noteBodyMoved(artifactRoomId: string): void;
   /**
    * Drop every room's state on a viewer downgrade.
    *
@@ -207,6 +219,7 @@ export function createEpicRoomsReplica(
       readonly docGuid: string;
       readonly attachment: AttachmentId;
       readonly receipt: ArtifactSeedCoverage | undefined;
+      readonly servedMinor: number | undefined;
       /**
        * The seed's chain position, raised (never lowered) by a refresh on
        * this same document, attachment and generation.
@@ -214,6 +227,8 @@ export function createEpicRoomsReplica(
       publishedSeq: number | undefined;
     }
   >();
+  /** Rooms seen on the revision chain. A fact of the body, so never cleared. */
+  const roomsOnChain = new Set<string>();
   const takeoverSeeds = new Map<
     string,
     {
@@ -232,16 +247,71 @@ export function createEpicRoomsReplica(
    * artifacts' availability. A room with no artifacts yet contributes nothing
    * and costs nothing.
    */
-  /** Each served artifact's seed position, while its proof is current. */
-  function derivePublishedSeqs(): Record<string, number> {
+  /** One number of each served artifact's proof, while the proof is current. */
+  function deriveFromProofs(
+    field: "publishedSeq" | "servedMinor",
+  ): Record<string, number> {
     const byArtifactId: Record<string, number> = {};
     for (const artifactRoomId of availabilityByRoom.keys()) {
-      const publishedSeq = currentProof(artifactRoomId)?.publishedSeq;
-      if (publishedSeq === undefined) continue;
+      const value = currentProof(artifactRoomId)?.[field];
+      if (value === undefined) continue;
       for (const artifactId of artifactIdsForRoom(artifactRoomId))
-        byArtifactId[artifactId] = publishedSeq;
+        byArtifactId[artifactId] = value;
     }
     return byArtifactId;
+  }
+
+  /** The rooms slice with nothing served, keeping what is known of the chain. */
+  function emptyArtifactRooms(): ArtifactRoomsSlice {
+    return { ...EMPTY_ARTIFACT_ROOMS_SLICE, ...deriveOnChain() };
+  }
+
+  function deriveOnChain(): Pick<ArtifactRoomsSlice, "onChainByArtifactId"> {
+    const onChainByArtifactId: Record<string, true> = {};
+    for (const artifactRoomId of roomsOnChain) {
+      for (const artifactId of artifactIdsForRoom(artifactRoomId))
+        onChainByArtifactId[artifactId] = true;
+    }
+    return Object.keys(onChainByArtifactId).length === 0
+      ? {}
+      : { onChainByArtifactId };
+  }
+
+  /**
+   * Only a body on the revision chain has a position or a receipt: a room's
+   * copy derives from no revision.
+   */
+  function noteChainEvidence(event: EpicRoomEvent): void {
+    if (
+      (event.kind === "room-snapshot" && event.seedCoverage !== undefined) ||
+      ((event.kind === "room-snapshot" ||
+        event.kind === "room-update" ||
+        event.kind === "room-coverage") &&
+        event.publishedSeq !== undefined)
+    )
+      noteOnChain(event.artifactRoomId);
+  }
+
+  /** After the frame itself, so an acknowledgement it carries is settled first. */
+  function noteStatedPosition(event: EpicRoomEvent): void {
+    if (
+      (event.kind === "room-snapshot" ||
+        event.kind === "room-update" ||
+        event.kind === "room-coverage") &&
+      event.docGuid !== null &&
+      event.publishedSeq !== undefined
+    )
+      tier.notePublishedPosition(
+        event.artifactRoomId,
+        event.docGuid,
+        event.publishedSeq,
+      );
+  }
+
+  function noteOnChain(artifactRoomId: string): void {
+    if (roomsOnChain.has(artifactRoomId)) return;
+    roomsOnChain.add(artifactRoomId);
+    publishAvailability();
   }
 
   function deriveArtifactRooms(): ArtifactRoomsSlice {
@@ -249,7 +319,8 @@ export function createEpicRoomsReplica(
     const docGuidByArtifactId: Record<string, string> = {};
     const attachmentByArtifactId: Record<string, string> = {};
     const bodyGenerationByArtifactId: Record<string, number> = {};
-    const bodyPublishedSeqByArtifactId = derivePublishedSeqs();
+    const bodyPublishedSeqByArtifactId = deriveFromProofs("publishedSeq");
+    const bodyServedMinorByArtifactId = deriveFromProofs("servedMinor");
     for (const [artifactRoomId, availability] of availabilityByRoom) {
       const docGuid = tier.statedDocGuid(artifactRoomId);
       const attachment = tier.statedAttachment(artifactRoomId);
@@ -295,6 +366,10 @@ export function createEpicRoomsReplica(
       ...(Object.keys(bodyPublishedSeqByArtifactId).length === 0
         ? {}
         : { bodyPublishedSeqByArtifactId }),
+      ...(Object.keys(bodyServedMinorByArtifactId).length === 0
+        ? {}
+        : { bodyServedMinorByArtifactId }),
+      ...deriveOnChain(),
       reconnectingByArtifactId,
     };
   }
@@ -312,23 +387,11 @@ export function createEpicRoomsReplica(
     held: ArtifactRoomsSlice,
     next: ArtifactRoomsSlice,
   ): boolean {
-    return (
-      sameRecord(
-        held.docGuidByArtifactId ?? {},
-        next.docGuidByArtifactId ?? {},
-      ) &&
-      sameRecord(
-        held.attachmentByArtifactId ?? {},
-        next.attachmentByArtifactId ?? {},
-      ) &&
-      sameRecord(
-        held.bodyGenerationByArtifactId ?? {},
-        next.bodyGenerationByArtifactId ?? {},
-      ) &&
-      sameRecord(
-        held.bodyPublishedSeqByArtifactId ?? {},
-        next.bodyPublishedSeqByArtifactId ?? {},
-      )
+    return BODY_PROOF_FIELDS.every((field) =>
+      sameRecord<string | number | true | undefined>(
+        held[field] ?? {},
+        next[field] ?? {},
+      ),
     );
   }
 
@@ -434,7 +497,7 @@ export function createEpicRoomsReplica(
     observedAtMs = null;
     invalidateBindings();
     sink.publish({
-      artifactRooms: EMPTY_ARTIFACT_ROOMS_SLICE,
+      artifactRooms: emptyArtifactRooms(),
       bindingEpoch: bindingEpoch.current(),
     });
   }
@@ -493,6 +556,7 @@ export function createEpicRoomsReplica(
     readonly seed: DocSeedMode;
     readonly seedCoverage?: ArtifactSeedCoverage;
     readonly publishedSeq?: number;
+    readonly servedMinor?: number;
     readonly readOnly?: true;
     readonly docGuid: string | null;
   }): void {
@@ -536,6 +600,7 @@ export function createEpicRoomsReplica(
         attachment,
         docGuid: event.docGuid,
         receipt: event.seedCoverage,
+        servedMinor: event.servedMinor,
         publishedSeq: event.publishedSeq,
       });
     }
@@ -674,6 +739,7 @@ export function createEpicRoomsReplica(
     apply(event: EpicRoomEvent): ReplicaApplyOutcome {
       if (isDisposed()) return { kind: "ignored", reason: "disposed" };
       observedAtMs = environment.clock.now();
+      noteChainEvidence(event);
       switch (event.kind) {
         case "room-snapshot":
           applySnapshot(event);
@@ -716,6 +782,7 @@ export function createEpicRoomsReplica(
           applyBodySync(event.artifactRoomId, event.state);
           break;
       }
+      noteStatedPosition(event);
       // Doc-class frames on the `@1` line carry no lane cursor - see
       // `plane-freshness.ts` for why that is honest rather than missing.
       return { kind: "applied", cursor: null };
@@ -766,6 +833,7 @@ export function createEpicRoomsReplica(
     invalidateBindings,
     readTakeoverSeed,
     cancelTakeoverSeedReads,
+    noteBodyMoved: noteOnChain,
 
     scheduleBindingInvalidation(): void {
       if (isDisposed() || bindingBumpScheduled) return;
@@ -812,7 +880,7 @@ export function createEpicRoomsReplica(
       if (!hadRoomState) return false;
       invalidateBindings();
       sink.publish({
-        artifactRooms: EMPTY_ARTIFACT_ROOMS_SLICE,
+        artifactRooms: emptyArtifactRooms(),
         bindingEpoch: bindingEpoch.current(),
       });
       return true;

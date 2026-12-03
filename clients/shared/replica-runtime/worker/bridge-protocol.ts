@@ -415,6 +415,11 @@ export interface BodyCutAcknowledgement {
 export interface BodyCutCoverage {
   readonly docKey: string;
   readonly binding: WriteBinding;
+  /**
+   * Empty when the server only stated a position, with `acknowledgement`
+   * naming it: after the acknowledgements already delivered for its document,
+   * and before any later one.
+   */
   readonly sequences: readonly number[];
   /** Present only when a `docAck` covered them; absent for a seed or replay. */
   readonly acknowledgement?: BodyCutAcknowledgement;
@@ -1963,10 +1968,11 @@ export function isWorkerToMainFrame(
         isBodyIdentity(docKey) &&
         isBodyIdentity(binding) &&
         Array.isArray(sequences) &&
-        sequences.length > 0 &&
         sequences.every(isBodySequence) &&
-        (acknowledgement === undefined ||
-          isBodyCutAcknowledgement(acknowledgement))
+        (acknowledgement === undefined
+          ? sequences.length > 0
+          : isBodyCutAcknowledgement(acknowledgement) &&
+            (sequences.length > 0 || statesPosition(acknowledgement)))
       );
     }
     if (
@@ -2374,6 +2380,12 @@ function isBodyCutAcknowledgement(value: unknown): boolean {
     isBodyIdentity(attachment) &&
     (publishedSeq === undefined ||
       (isBodySequence(publishedSeq) && publishedSeq > 0))
+  );
+}
+
+function statesPosition(acknowledgement: unknown): boolean {
+  return (
+    isRecord(acknowledgement) && acknowledgement.publishedSeq !== undefined
   );
 }
 
