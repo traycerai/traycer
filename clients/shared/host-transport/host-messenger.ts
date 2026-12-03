@@ -51,6 +51,8 @@ export class HostCapabilityMissingError extends HostRpcError {
 export interface HostTransportEndpoint {
   readonly hostId: string;
   readonly websocketUrl: string | null;
+  /** Version from local discovery, when that endpoint published one. */
+  readonly hostVersion?: string;
 }
 
 /**

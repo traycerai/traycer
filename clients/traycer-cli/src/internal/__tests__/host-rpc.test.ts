@@ -641,6 +641,7 @@ describe("callHostRpc", () => {
           endpoint: {
             hostId: "d1",
             websocketUrl: "ws://127.0.0.1:9/rpc",
+            hostVersion: "2.0.0",
           },
           bearer: expect.objectContaining({
             identity: { userId: person.userId },

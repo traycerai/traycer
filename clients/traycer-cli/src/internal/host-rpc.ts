@@ -103,6 +103,7 @@ import {
   clientCompatibilityRecoveryHint,
   compatRecoveryHint,
   effectiveUpgradeGuidance,
+  hostFloorRefusal,
 } from "../host/compat-recovery";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
 
@@ -969,6 +970,10 @@ function createLocalRpcClient(
   });
 }
 
+// Keep version evidence with the refusal that actually ended (or preceded)
+// this request. Reading pid metadata again could describe a replacement host.
+const refusalHostVersions = new WeakMap<HostRpcError, string>();
+
 async function requestWithHostToken<
   Method extends keyof HostRpcRegistry & string,
 >(
@@ -1035,6 +1040,10 @@ async function requestWithHostToken<
     return response;
   } catch (err) {
     const error = errorFromUnknown(err);
+    const refusal = hostRpcErrorForReporting(err);
+    if (refusal instanceof HostRpcError && endpoint.hostVersion !== undefined) {
+      refusalHostVersions.set(refusal, endpoint.hostVersion);
+    }
     logger.debug("Host RPC failed; propagating to command boundary", {
       environment: config.environment,
       method,
@@ -1096,7 +1105,11 @@ export async function resolveEndpoint(): Promise<HostTransportEndpoint> {
     hostId: metadata.hostId,
     pid: metadata.pid,
   });
-  return { hostId: metadata.hostId, websocketUrl: metadata.websocketUrl };
+  return {
+    hostId: metadata.hostId,
+    websocketUrl: metadata.websocketUrl,
+    hostVersion: metadata.version,
+  };
 }
 
 async function resolveManagedEndpoint(): Promise<HostTransportEndpoint> {
@@ -1423,6 +1436,9 @@ export function releasedSignInRefusalCliError(reason: string): CliError {
  *     is preserved so the user still sees what went wrong.
  */
 function mapHostRpcError(err: HostRpcError): CliError {
+  const hostVersion = refusalHostVersions.get(err);
+  const floorError = hostFloorRefusal(err.code, hostVersion);
+  if (floorError !== null) return floorError;
   const rejection = rejectionOfRefusal.get(err) ?? null;
   // A released host refused this person's sign-in: its own sentence, as the
   // released CLI printed it. Only a dead sign-in says more.
@@ -1677,7 +1693,7 @@ function mapHostRpcError(err: HostRpcError): CliError {
     );
     return cliError({
       code: CLI_ERROR_CODES.HOST_INCOMPATIBLE,
-      message: `traycer: ${err.message} - ${epochHint ?? compatRecoveryHint(effectiveUpgradeGuidance(err.code, err.fatalDetails?.upgradeGuidance ?? null))}.`,
+      message: `traycer: ${err.message} - ${epochHint ?? compatRecoveryHint(effectiveUpgradeGuidance(err.code, err.fatalDetails?.upgradeGuidance ?? null, hostVersion))}.`,
       details: null,
       exitCode: 1,
     });
