@@ -47,7 +47,11 @@ export interface IHostDirectoryService {
 
 export interface HostRuntimeOptions<Registry extends VersionedRpcRegistry> {
   readonly runnerHost: IRunnerHost;
-  /** `delayed`: authn could not be reached; the host keeps its held token until a later renewal. */
+  /**
+   * `delayed`: authn could not be reached, for the host's own token or for the
+   * sign-in it is renewed with; the host keeps its held token until a later
+   * renewal.
+   */
   readonly onHostTokenRenewal: (hostId: string, delayed: boolean) => void;
   readonly registry: Registry;
   readonly messenger: IHostMessenger<Registry>;
@@ -134,6 +138,7 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
   private readonly disposables: Disposable[] = [];
   private contextUnsubscribe: (() => void) | null = null;
   private bearerRotationUnsubscribe: (() => void) | null = null;
+  private bearerRenewalDelayedUnsubscribe: (() => void) | null = null;
   private cloudVerdictUnsubscribe: (() => void) | null = null;
   private sessionVerifiedUnsubscribe: (() => void) | null = null;
   private localHostId: string | null = null;
@@ -254,6 +259,17 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
         this.renewHostTokens();
       });
 
+    // Host tokens are renewed only on a rotation, so a sign-in renewal that
+    // cannot reach authn delays them as well.
+    this.bearerRenewalDelayedUnsubscribe =
+      this.requestContextProvider.onBearerRenewalDelayed(() => {
+        const userId = this.requestContextProvider.current()?.identity.userId;
+        if (userId === undefined) return;
+        const hostIds = this.hostsInUse(userId);
+        this.startRenewal(userId, hostIds);
+        for (const hostId of hostIds) this.onHostTokenRenewal(hostId, true);
+      });
+
     // A session that has just been CONFIRMED by the account's servers, with the
     // verdict already committed everywhere it is readable. Two shapes reach
     // here and both need this, which is why it is not filtered further:
@@ -307,28 +323,62 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
   private renewalsStarted = 0;
   private readonly latestRenewal = new Map<string, number>();
 
+  private renewalKey(userId: string, hostId: string): string {
+    return `${userId}\u0000${hostId}`;
+  }
+
+  /** Takes the next place in the order for `hostIds`. */
+  private startRenewal(userId: string, hostIds: readonly string[]): number {
+    this.renewalsStarted += 1;
+    for (const hostId of hostIds)
+      this.latestRenewal.set(
+        this.renewalKey(userId, hostId),
+        this.renewalsStarted,
+      );
+    return this.renewalsStarted;
+  }
+
   // Only this computer's host and hosts with a live connection; any other host's
   // token is minted when it is next opened.
+  private hostsInUse(userId: string): readonly string[] {
+    const hostIds = new Set(liveRemoteSessionHostIds(userId));
+    if (this.localHostId !== null) hostIds.add(this.localHostId);
+    return Array.from(hostIds);
+  }
+
+  /**
+   * The sign-in was renewed, so it delays no host any more, including one that
+   * is no longer in use. A host's own renewal may still answer delayed. It may
+   * also not answer at all until the next sign-in: another window of this app
+   * renewed the host first.
+   */
+  private endSignInDelay(userId: string): void {
+    const prefix = this.renewalKey(userId, "");
+    const hostIds = Array.from(this.latestRenewal.keys())
+      .filter((key) => key.startsWith(prefix))
+      .map((key) => key.slice(prefix.length));
+    this.startRenewal(userId, hostIds);
+    for (const hostId of hostIds) this.onHostTokenRenewal(hostId, false);
+  }
+
   private renewHostTokens(): void {
     const userId = this.requestContextProvider.current()?.identity.userId;
     if (userId === undefined) return;
-    const hostIds = [...liveRemoteSessionHostIds(userId)];
-    if (this.localHostId !== null) hostIds.push(this.localHostId);
+    this.endSignInDelay(userId);
+    const hostIds = this.hostsInUse(userId);
     if (hostIds.length === 0) return;
     const tokens = this.runnerHost.hostTokens;
     const era = tokens.era(userId);
-    this.renewalsStarted += 1;
-    const started = this.renewalsStarted;
-    const keyOf = (hostId: string): string => `${userId}\u0000${hostId}`;
-    for (const hostId of hostIds)
-      this.latestRenewal.set(keyOf(hostId), started);
+    const started = this.startRenewal(userId, hostIds);
     void tokens.renew(userId, hostIds).then(
       (renewal) => {
         // A renewal answered after this person left raises nothing for the
         // next one.
         if (renewal.kind !== "renewed" || tokens.era(userId) !== era) return;
-        for (const hostId of new Set(hostIds))
-          if (this.latestRenewal.get(keyOf(hostId)) === started)
+        for (const hostId of hostIds)
+          if (
+            this.latestRenewal.get(this.renewalKey(userId, hostId)) === started
+          )
             this.onHostTokenRenewal(hostId, renewal.delayed.includes(hostId));
       },
       () => undefined,
@@ -353,6 +403,10 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
     if (this.bearerRotationUnsubscribe !== null) {
       this.bearerRotationUnsubscribe();
       this.bearerRotationUnsubscribe = null;
+    }
+    if (this.bearerRenewalDelayedUnsubscribe !== null) {
+      this.bearerRenewalDelayedUnsubscribe();
+      this.bearerRenewalDelayedUnsubscribe = null;
     }
     if (this.cloudVerdictUnsubscribe !== null) {
       this.cloudVerdictUnsubscribe();

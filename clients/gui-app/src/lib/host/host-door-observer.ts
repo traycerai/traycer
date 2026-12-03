@@ -131,7 +131,12 @@ export function noteHostTokenRefusal(
 }
 
 export function noteHostTokenRenewal(hostId: string, delayed: boolean): void {
-  if (delayed)
-    noteHostDoorState({ hostId, kind: "access-check-delayed", detail: null });
-  else clearHostDoorStateOfKind(hostId, "access-check-delayed");
+  if (!delayed) {
+    clearHostDoorStateOfKind(hostId, "access-check-delayed");
+    return;
+  }
+  // Nobody can keep working on a host under a state that blocks: it stays.
+  const state = hostDoorStateFor(hostId);
+  if (state !== null && HOST_DOOR_STATE_POLICY[state.kind].blocks) return;
+  noteHostDoorState({ hostId, kind: "access-check-delayed", detail: null });
 }

@@ -1,0 +1,275 @@
+/**
+ * The line a signed-in person sees while the app's access to a computer cannot
+ * be renewed, with the real parts joined: the real `AuthService` (its refresh
+ * scheduler and rotate), the real `HostRuntime`, the real host-token source
+ * (minting over `fetch`), `noteHostTokenRenewal` as the provider wires it, and
+ * the rendered `AccessCheckNotice`. The only stand-in is the sign-in service,
+ * a `fetch` that answers, then refuses every connection, then answers again.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { AccessCheckNotice } from "@/components/home/access-check-notice";
+import {
+  AUTHN_BASE,
+  createOwnEnvironmentAuthRuntime,
+  installOwnEnvironmentTransport,
+  jsonResponse,
+  type OwnEnvironmentAuthRuntime,
+  type OwnEnvironmentTransport,
+} from "@/hooks/environment/__tests__/own-environment-authn-test-support";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { noteHostTokenRefusal } from "@/lib/host/host-door-observer";
+import {
+  hostDoorStateFor,
+  useHostDoorStateStore,
+} from "@/stores/host/host-door-state-store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+
+const USER_ID = "user-1";
+const COMPUTER = "outage-computer";
+const NOTICE = "Access checks are delayed. You can keep working.";
+const MINUTE_MS = 60_000;
+const THIRTY_MINUTES_MS = 30 * MINUTE_MS;
+
+type Service = "answering" | "unreachable" | "host-token-refused";
+
+function jwtLivingFor(lifeMs: number): string {
+  const encode = (value: object): string =>
+    Buffer.from(JSON.stringify(value)).toString("base64url");
+  return `${encode({ alg: "none" })}.${encode({
+    id: USER_ID,
+    exp: Math.trunc((Date.now() + lifeMs) / 1000),
+  })}.signature`;
+}
+
+interface Harness {
+  readonly env: OwnEnvironmentAuthRuntime;
+  readonly transport: OwnEnvironmentTransport;
+  readonly restoreFetch: () => void;
+  readonly signInToken: string;
+  setService: (service: Service) => void;
+  refreshCalls: () => number;
+  /** Refreshes the app asked for, whether or not the service answered. */
+  refreshAttempts: () => number;
+  /** The next list of signed-in sessions is answered even while the service is away. */
+  answerNextSessionsList: () => void;
+}
+
+async function settle(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+/** Signed in, the computer's host-token held, the clock faked, the notice not shown. */
+async function startSignedInHoldingToken(
+  signInLifeMs: number,
+): Promise<Harness> {
+  let service: Service = "answering";
+  let refreshCalls = 0;
+  let refreshAttempts = 0;
+  let sessionListAnswers = 0;
+  const transport = installOwnEnvironmentTransport((request) => {
+    const path = request.url.pathname;
+    if (request.url.origin !== AUTHN_BASE) return undefined;
+    if (path === "/api/v3/user/sessions") {
+      return jsonResponse(200, { sessions: [] });
+    }
+    if (path === "/api/v3/auth/refresh") {
+      refreshCalls += 1;
+      const token = jwtLivingFor(60 * MINUTE_MS);
+      return jsonResponse(200, { token, refreshToken: `${token}-refresh` });
+    }
+    if (path === `/api/v3/hosts/${COMPUTER}/session-grant`) {
+      return service === "host-token-refused"
+        ? new Response(null, { status: 503 })
+        : jsonResponse(200, {
+            session_grant: `grant-${String(Date.now())}`,
+            session_grant_expires_in: 3600,
+          });
+    }
+    return undefined;
+  }, {});
+  const answering = globalThis.fetch;
+  globalThis.fetch = (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.pathname === "/api/v3/auth/refresh") refreshAttempts += 1;
+    const listed = url.pathname === "/api/v3/user/sessions";
+    if (listed && sessionListAnswers > 0) {
+      sessionListAnswers -= 1;
+      return answering(input, init);
+    }
+    return service === "unreachable"
+      ? Promise.reject(new TypeError("fetch failed"))
+      : answering(input, init);
+  };
+
+  const env = createOwnEnvironmentAuthRuntime();
+  const signInToken = jwtLivingFor(signInLifeMs);
+  await env.runnerHost.tokenStore.signIn(
+    { token: signInToken, refreshToken: `${signInToken}-refresh` },
+    { id: USER_ID, email: "test@example.com", name: "Test User" },
+  );
+  env.runnerHost.setLocalHost({
+    hostId: COMPUTER,
+    websocketUrl: "ws://127.0.0.1:4917/rpc",
+    version: "0.0.0-mock",
+    pid: 1,
+    systemHostName: "outage-mac",
+    displayName: "outage-mac",
+    availability: "available",
+  });
+  await env.auth.start();
+  env.binding.runtime.start();
+  await settle();
+
+  const minted = await env.runnerHost.hostTokens.obtain(
+    USER_ID,
+    COMPUTER,
+    false,
+    { signal: null, owner: null },
+  );
+  expect(minted.kind).toBe("ok");
+  expect(env.runnerHost.hostTokens.current(USER_ID, COMPUTER)).not.toBeNull();
+
+  act(() => {
+    useSelectionAuthorityStore.getState().applyKernelSnapshot({
+      attached: true,
+      preferredHostId: COMPUTER,
+      targetHostId: COMPUTER,
+      effectiveHostId: COMPUTER,
+      leases: [{ hostId: COMPUTER, status: "ready", dead: null }],
+      selectionRevision: 1,
+    });
+  });
+  render(<AccessCheckNotice />);
+  expect(screen.queryByTestId("access-check-notice")).toBeNull();
+
+  return {
+    env,
+    transport,
+    restoreFetch: () => {
+      globalThis.fetch = answering;
+      transport.restore();
+    },
+    signInToken,
+    setService: (next) => {
+      service = next;
+    },
+    refreshCalls: () => refreshCalls,
+    refreshAttempts: () => refreshAttempts,
+    answerNextSessionsList: () => {
+      sessionListAnswers += 1;
+    },
+  };
+}
+
+async function advance(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+describe("the access-check line while the sign-in service cannot be reached", () => {
+  let harness: Harness | null = null;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useAuthStore.getState().setSignedOut();
+  });
+
+  afterEach(() => {
+    cleanup();
+    harness?.env.dispose();
+    harness?.restoreFetch();
+    harness = null;
+    useSelectionAuthorityStore.getState().reset();
+    useHostDoorStateStore.setState({ byHost: new Map() });
+    useAuthStore.getState().setSignedOut();
+    vi.useRealTimers();
+  });
+
+  it("shows the line, and signs nobody out, once the clock passes the sign-in's renewal while the service is unreachable", async () => {
+    harness = await startSignedInHoldingToken(THIRTY_MINUTES_MS);
+    harness.setService("unreachable");
+
+    // Past the 20 minutes at which the 30-minute sign-in is renewed, and past
+    // several of the retries that follow it.
+    await advance(25 * MINUTE_MS);
+
+    expect(useAuthStore.getState().status).toBe("signed-in");
+    expect(harness.env.auth.getCurrentSessionSnapshot().token).toBe(
+      harness.signInToken,
+    );
+    expect(screen.getByTestId("access-check-notice").textContent).toBe(NOTICE);
+  });
+
+  it("takes the line away by itself when the service returns and the next renewal succeeds", async () => {
+    harness = await startSignedInHoldingToken(THIRTY_MINUTES_MS);
+    harness.setService("unreachable");
+    // Past the 30-minute sign-in's own expiry.
+    await advance(40 * MINUTE_MS);
+    expect(useAuthStore.getState().status).toBe("signed-in");
+    expect(screen.getByTestId("access-check-notice").textContent).toBe(NOTICE);
+
+    harness.setService("answering");
+    await advance(2 * MINUTE_MS);
+
+    expect(screen.queryByTestId("access-check-notice")).toBeNull();
+    expect(useAuthStore.getState().status).toBe("signed-in");
+  });
+
+  it("leaves a computer that cannot be used under its blocking state through the renewal's failing retries", async () => {
+    harness = await startSignedInHoldingToken(THIRTY_MINUTES_MS);
+    harness.setService("unreachable");
+    noteHostTokenRefusal(COMPUTER, "token-unavailable");
+
+    await advance(25 * MINUTE_MS);
+
+    expect(harness.refreshAttempts()).toBeGreaterThan(1);
+    expect(hostDoorStateFor(COMPUTER)?.kind).toBe("token-unavailable");
+    expect(screen.queryByTestId("access-check-notice")).toBeNull();
+  });
+
+  it("shows no line when a repair that renews a sign-in with hours left cannot reach the service", async () => {
+    harness = await startSignedInHoldingToken(4 * 60 * MINUTE_MS);
+    harness.setService("unreachable");
+    harness.answerNextSessionsList();
+
+    await expect(
+      harness.env.auth.fetchUserSessions(new AbortController().signal),
+    ).rejects.toThrow("Couldn't reach Traycer");
+
+    expect(harness.refreshAttempts()).toBe(1);
+    expect(screen.queryByTestId("access-check-notice")).toBeNull();
+  });
+
+  it("takes the line away when this window's sign-in renewal succeeds, though the computer's own renewal is left to another window", async () => {
+    harness = await startSignedInHoldingToken(THIRTY_MINUTES_MS);
+    vi.spyOn(harness.env.runnerHost.hostTokens, "renew").mockReturnValue(
+      new Promise(() => undefined),
+    );
+    harness.setService("unreachable");
+    await advance(25 * MINUTE_MS);
+    expect(screen.getByTestId("access-check-notice").textContent).toBe(NOTICE);
+
+    harness.setService("answering");
+    await advance(2 * MINUTE_MS);
+
+    expect(screen.queryByTestId("access-check-notice")).toBeNull();
+  });
+
+  it("control: shows the line while only the computer's host token is refused, and takes it away once it is granted again", async () => {
+    harness = await startSignedInHoldingToken(THIRTY_MINUTES_MS);
+    harness.setService("host-token-refused");
+
+    await advance(25 * MINUTE_MS);
+
+    expect(harness.refreshCalls()).toBeGreaterThan(0);
+    expect(screen.getByTestId("access-check-notice").textContent).toBe(NOTICE);
+    expect(useAuthStore.getState().status).toBe("signed-in");
+
+    // The renewal the rotated sign-in schedules, 50 minutes after the first.
+    harness.setService("answering");
+    await advance(50 * MINUTE_MS);
+    expect(screen.queryByTestId("access-check-notice")).toBeNull();
+  });
+});

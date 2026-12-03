@@ -4548,13 +4548,31 @@ export class AuthService
           rotated.rejection,
           trigger,
         );
+      case "refresh-network":
+        // Only while the refresh scheduler retries it every minute: what is
+        // announced ends at the retry that succeeds.
+        if (this.isBearerRenewalDue()) {
+          this.contextProvider.announceBearerRenewalDelayed();
+        }
+        return { status: "transient" };
       case "lock-busy":
       case "spend-pending":
       case "disk-full":
-      case "refresh-network":
         // Transient; the access token in hand stays valid for its TTL.
         return { status: "transient" };
     }
+  }
+
+  /** Whether the live bearer is inside the refresh scheduler's lead window. */
+  private isBearerRenewalDue(): boolean {
+    const expiresAtMs =
+      this.currentBearer === null
+        ? null
+        : readAccessTokenExpiryMs(this.currentBearer);
+    return (
+      expiresAtMs !== null &&
+      expiresAtMs - Date.now() <= DEFAULT_REFRESH_LEAD_MS
+    );
   }
 
   /**
