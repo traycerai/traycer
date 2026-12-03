@@ -104,6 +104,11 @@ export interface HostRuntimeOptions<Registry extends VersionedRpcRegistry> {
   readonly selectedHostId: () => string | null;
 }
 
+/** One person's place for one host id in the order of renewals. */
+function keyOf(userId: string, hostId: string): string {
+  return `${userId}\u0000${hostId}`;
+}
+
 /**
  * Shared orchestrator consumed by desktop, mobile, and browser-preview shells.
  *
@@ -323,18 +328,11 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
   private renewalsStarted = 0;
   private readonly latestRenewal = new Map<string, number>();
 
-  private renewalKey(userId: string, hostId: string): string {
-    return `${userId}\u0000${hostId}`;
-  }
-
   /** Takes the next place in the order for `hostIds`. */
   private startRenewal(userId: string, hostIds: readonly string[]): number {
     this.renewalsStarted += 1;
     for (const hostId of hostIds)
-      this.latestRenewal.set(
-        this.renewalKey(userId, hostId),
-        this.renewalsStarted,
-      );
+      this.latestRenewal.set(keyOf(userId, hostId), this.renewalsStarted);
     return this.renewalsStarted;
   }
 
@@ -353,7 +351,7 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
    * renewed the host first.
    */
   private endSignInDelay(userId: string): void {
-    const prefix = this.renewalKey(userId, "");
+    const prefix = keyOf(userId, "");
     const hostIds = Array.from(this.latestRenewal.keys())
       .filter((key) => key.startsWith(prefix))
       .map((key) => key.slice(prefix.length));
@@ -376,9 +374,7 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
         // next one.
         if (renewal.kind !== "renewed" || tokens.era(userId) !== era) return;
         for (const hostId of hostIds)
-          if (
-            this.latestRenewal.get(this.renewalKey(userId, hostId)) === started
-          )
+          if (this.latestRenewal.get(keyOf(userId, hostId)) === started)
             this.onHostTokenRenewal(hostId, renewal.delayed.includes(hostId));
       },
       () => undefined,
