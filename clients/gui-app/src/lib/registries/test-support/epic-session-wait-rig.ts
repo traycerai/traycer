@@ -25,6 +25,7 @@ import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
+import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   getEpicSessionController,
@@ -300,6 +301,21 @@ export interface WaitRig {
   candidateAt(sessionIndex: number): WaitRigComputer;
   /** The pool's task state changes: a record is revised and the lane sends it. */
   poolTaskStateChanges(artifactId: string): Promise<void>;
+  /** The computer goes away: the pool serves the task again. */
+  computerGoesAway(): void;
+  /**
+   * The pool's new session opens its task and serves every open document from
+   * the copy the pool holds.
+   */
+  poolServesAgain(sessionIndex: number): Promise<void>;
+  /**
+   * News that a document was deleted and the pool's answer to its batch reach
+   * the window in one step, in the order given.
+   */
+  poolDeletesAndAnswers(
+    artifactId: string,
+    order: "deletion first" | "answer first",
+  ): Promise<void>;
   /** The computer's connection to the cloud is back. */
   computerCloudBack(computer: WaitRigComputer): void;
   /** The window holds a chat the person created, which a move must carry. */
@@ -434,6 +450,9 @@ export async function openWaitRig(options: {
   });
   openTestEpicTab(tabId, epicId, "Wait task");
   controller.attachSurface(epicId, tabId);
+  // The person is looking at the task, so the app does not park it.
+  setEpicSurfaceVisibility(epicId, tabId, true);
+  onTestFinished(() => setEpicSurfaceVisibility(epicId, tabId, false));
   await waitFor(() => expect(spy.sessions).toHaveLength(1));
   const firstComputer = spy.sessions.at(0);
   assertTestFixture(firstComputer, "expected the first computer session");
@@ -445,7 +464,7 @@ export async function openWaitRig(options: {
   await waitFor(() => expect(spy.sessions).toHaveLength(2));
   const poolSession = spy.sessions.at(1);
   assertTestFixture(poolSession, "expected the pool session");
-  const poolEpoch = `${name}-pool`;
+  let poolEpoch = `${name}-pool`;
   openTaskLanes(poolSession, poolEpoch, artifactIds, []);
   await waitFor(() => {
     const current = registry.peek(epicId);
@@ -796,6 +815,78 @@ export async function openWaitRig(options: {
       });
       if (frame.kind !== "delta") throw new Error("expected a state delta");
       act(() => poolSession.state.onDelta(frame));
+      await flush();
+    },
+    computerGoesAway: () => {
+      authority.goCold(COMPUTER_HOST_ID);
+    },
+    poolServesAgain: async (sessionIndex) => {
+      await waitFor(() => expect(spy.sessions).toHaveLength(sessionIndex + 1));
+      const session = spy.sessions.at(sessionIndex);
+      assertTestFixture(session, "expected the pool's new session");
+      poolEpoch = `${name}-pool-${String(sessionIndex)}`;
+      openTaskLanes(session, poolEpoch, artifactIds, []);
+      for (const d of documents) {
+        if (!shownIds.has(d.artifactId)) continue;
+        const live = (): CapturedPoolBodyLane | undefined =>
+          session.bodyLanes.findLast(
+            (lane) => lane.artifactId === d.artifactId && !lane.closed,
+          );
+        await waitFor(() => expect(live()).toBeDefined());
+        const lane = live();
+        assertTestFixture(lane, "expected the pool's new body lane");
+        d.poolLane = lane;
+        d.poolTook = 0;
+        d.poolAnsweredTook = 0;
+        act(() => deliverDoc(lane, poolEpoch, d.poolGuid, d.poolDoc));
+      }
+      await flush();
+    },
+    poolDeletesAndAnswers: async (artifactId, order) => {
+      assertPoolTaskLanes(poolSession, "expected the pool's lanes");
+      const d = document(artifactId);
+      poolStateSeq += 1;
+      const tombstone = epicStateSubscribeServerFrameSchemaV11.parse({
+        kind: "delta",
+        hasBinaryPayload: false,
+        authorityEpoch: poolEpoch,
+        seq: poolStateSeq,
+        artifactUpserts: [],
+        artifactTombstones: [
+          {
+            kind: "spec",
+            id: artifactId,
+            title: `Document ${artifactId}`,
+            deletedAt: "2026-11-28T00:00:00.000Z",
+            revision: 2,
+          },
+        ],
+        commentThreadUpserts: [],
+        commentThreadRemovals: [],
+        epicMeta: null,
+        roleClaims: null,
+      });
+      if (tombstone.kind !== "delta") throw new Error("expected a state delta");
+      const lane = poolLaneOf(artifactId);
+      d.poolAnsweredTook = d.poolTook;
+      const news = (): void => poolSession.state.onDelta(tombstone);
+      const answer = (): void =>
+        deliverDocAck(
+          lane,
+          poolEpoch,
+          d.poolGuid,
+          encodeDocStateVectorBase64(d.poolDoc),
+        );
+      await act(async () => {
+        if (order === "deletion first") {
+          news();
+          answer();
+        } else {
+          answer();
+          news();
+        }
+        await Promise.resolve();
+      });
       await flush();
     },
     computerCloudBack: (computer) => {
