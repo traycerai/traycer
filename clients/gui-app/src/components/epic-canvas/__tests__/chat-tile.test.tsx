@@ -131,6 +131,11 @@ const forkCreateTestState = vi.hoisted(() => ({
 }));
 const cloudChatListTestState = vi.hoisted(() => ({
   knownChatIds: new Set<string>(),
+  /**
+   * The owner host of a COLLABORATOR's row listing every known id, or `null`
+   * for the viewer's own rows on this suite's host.
+   */
+  collaboratorRowHostId: null as string | null,
 }));
 const poolChatRoutingTestState = vi.hoisted(() => ({
   authority: null as SelectionAuthorityFixture | null,
@@ -951,8 +956,15 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importActual) => ({
     data: {
       chats: [...cloudChatListTestState.knownChatIds].map(
         (chatId): CloudChatSummary => ({
-          identity: { taskId: EPIC_ID, chatId, ownerUserId: "owner-1" },
-          ownerHostId: HOST_ID,
+          identity: {
+            taskId: EPIC_ID,
+            chatId,
+            ownerUserId:
+              cloudChatListTestState.collaboratorRowHostId === null
+                ? "owner-1"
+                : "collaborator-1",
+          },
+          ownerHostId: cloudChatListTestState.collaboratorRowHostId ?? HOST_ID,
           createdAt: 1,
           visibility: "task",
           title: null,
@@ -964,7 +976,8 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importActual) => ({
           headSha256: null,
           publishedAt: null,
           throughRecordSeq: null,
-          isOwnedByViewer: true,
+          isOwnedByViewer:
+            cloudChatListTestState.collaboratorRowHostId === null,
         }),
       ),
     },
@@ -3521,6 +3534,7 @@ describe("<ChatTile />", () => {
     useEpicCanvasStore.getState().discardTabState(NEXT_CONVERSATION_TAB_ID);
     resetFocusedComposerControlsForTests();
     cloudChatListTestState.knownChatIds.clear();
+    cloudChatListTestState.collaboratorRowHostId = null;
     teamDirectoryPeople.clear();
     senderIdentityTestState.withholdResolvedIdentity = false;
     harnessCatalogTestState.harnesses = [];
@@ -3783,20 +3797,35 @@ describe("<ChatTile />", () => {
     );
   });
 
-  it("stays gated for a record-less chat when the cloud row belongs to someone else", async () => {
-    // Identity is the taskId + ownerUserId + chatId TRIPLE. `chatId` is
-    // host-minted and the list carries every task-visible row, so an id-only
-    // match would open a collaborator's transcript under this tab.
+  it("opens chat.subscribe for a record-less chat whose only row is a collaborator's on the tab's host", async () => {
+    // The tab's host minted this chat id, so a collaborator's row owned by
+    // that host is this chat: a collaborator's chat a landing opened live on
+    // the host serving the task.
+    harness.teardown();
+    chatHarness.teardown();
+    harness.install(null, "editor");
+    chatHarness.install("owner", []);
+    cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
+    cloudChatListTestState.collaboratorRowHostId = HOST_ID;
+
+    renderChatTile();
+
+    await waitFor(() => {
+      expect(chatHarness.streamCreations()).toBe(1);
+    });
+  });
+
+  it("stays gated for a record-less chat when the only row is a collaborator's on another host", async () => {
+    // `chatId` is host-minted, so the same id on ANOTHER host is a different
+    // chat: opening it here would show a collaborator's transcript under
+    // this tab.
     harness.teardown();
     chatHarness.teardown();
     harness.install(null, "editor");
     cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
-    vi.spyOn(
-      await import("@/lib/chats/unified-chat-list"),
-      "cloudRowIsViewersOwn",
-    ).mockReturnValue(false);
+    cloudChatListTestState.collaboratorRowHostId = "host-elsewhere";
     const chatStreamSpy = vi.fn(() => {
-      throw new Error("chat.subscribe must not open for another owner's row");
+      throw new Error("chat.subscribe must not open for another host's row");
     });
     __setChatStreamClientFactoryForTests(chatStreamSpy);
 

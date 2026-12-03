@@ -37,7 +37,6 @@ import {
 } from "react";
 import { Button } from "@/components/ui/button";
 import type { ChatRecordRemovalReason } from "@traycer/protocol/host/epic/chat-records";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
@@ -73,7 +72,11 @@ import {
   useCloudChatHasCloudAuthorization,
   useCloudChatList,
 } from "@/hooks/chats/use-cloud-chat-queries";
-import { cloudRowIsViewersOwn } from "@/lib/chats/unified-chat-list";
+import {
+  cloudRowIsViewersOwn,
+  cloudRowKeepsChatTileLive,
+} from "@/lib/chats/unified-chat-list";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   PaneActivationFocusIntentContext,
   registerHostedPaneActivationClaim,
@@ -1464,7 +1467,20 @@ function useFallbackCloudChat(
           chat.identity.chatId === activeTab.id && cloudRowIsViewersOwn(chat),
       ) ?? null)
     : null;
-  return { cloudChatRecord, cloudChats, cloudChatsCloudAuthorized };
+  const isCloudKnown =
+    wantsCloudChatFallback &&
+    (cloudChats.data?.chats.some(
+      (chat) =>
+        chat.identity.chatId === activeTab.id &&
+        cloudRowKeepsChatTileLive(chat, activeTab.hostId),
+    ) ??
+      false);
+  return {
+    cloudChatRecord,
+    cloudChats,
+    cloudChatsCloudAuthorized,
+    isCloudKnown,
+  };
 }
 
 function poolPublishedCopyOwner(args: {
@@ -1543,12 +1559,16 @@ function usePublishedChatFallbackRef(args: {
   );
   const fatalCode = fatalClose?.code ?? null;
   const confirmedAbsent = fatalCode === CHAT_SESSION_NOT_VISIBLE_CODE;
-  const { cloudChatRecord, cloudChats, cloudChatsCloudAuthorized } =
-    useFallbackCloudChat(
-      activeTab,
-      epicId,
-      isChat && isSameHost && liveArtifact === null,
-    );
+  const {
+    cloudChatRecord,
+    cloudChats,
+    cloudChatsCloudAuthorized,
+    isCloudKnown,
+  } = useFallbackCloudChat(
+    activeTab,
+    epicId,
+    isChat && isSameHost && liveArtifact === null,
+  );
   const liveArtifactOwnerUserId =
     liveArtifact !== null && "userId" in liveArtifact
       ? liveArtifact.userId
@@ -1567,7 +1587,7 @@ function usePublishedChatFallbackRef(args: {
       leafArtifact: activeTab,
       liveArtifact,
       projectionHostId: activeHostId,
-      isCloudKnown: scoped.managed || cloudChatRecord !== null,
+      isCloudKnown: scoped.managed || isCloudKnown,
       cloudListAuthorizesChatAbsence: cloudChatListAuthorizesRecordSweep(
         cloudChats,
         cloudChatsCloudAuthorized,
