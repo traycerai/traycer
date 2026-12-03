@@ -171,6 +171,26 @@ export const PROVIDERS = defineSettingsSection("providers", {
     availableWhen: alwaysAvailable,
     keywords: ["memory", "memories", "recall", "save"],
   },
+  // Claude Code's General tab only. Host-gated (`providers.claudeArtifacts.*`).
+  claudeArtifacts: {
+    kind: "group",
+    search: { anchor: null },
+    label: "Claude artifacts",
+    description: "Whether Claude may publish its own artifacts.",
+    breadcrumb: "Providers",
+    availableWhen: alwaysAvailable,
+    keywords: ["artifacts", "publish", "pages"],
+  },
+  claudeArtifactsAllowed: {
+    kind: "row",
+    group: "claudeArtifacts",
+    search: { contributesTo: "claudeArtifacts" },
+    label: "Allow Claude artifacts",
+    description:
+      "When off, Claude makes Traycer artifacts instead of publishing its own.",
+    availableWhen: alwaysAvailable,
+    keywords: ["artifacts", "publish"],
+  },
   claudeAgentLaunch: {
     kind: "group",
     search: { anchor: null },
