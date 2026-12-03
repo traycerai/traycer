@@ -1298,14 +1298,13 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       now: () => Date.now(),
     });
     await tokens.forgetUser(userId);
-    const fetchMock = vi.fn<typeof fetch>(
-      async () =>
-        relayGrantResponseForLifetime(
-          "new-window-relay-pass",
-          "new-window-host-token",
-          3_600,
-          300,
-        ),
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      relayGrantResponseForLifetime(
+        "new-window-relay-pass",
+        "new-window-host-token",
+        3_600,
+        300,
+      ),
     );
     vi.stubGlobal("fetch", fetchMock);
     const bearerSource: OpenFrameBearerSource = {
@@ -1856,7 +1855,9 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
             firstWrite = false;
             firstWriteStarted.resolve(undefined);
             await releaseFirstWrite.promise;
-            throw new Error("The credentials lock stayed busy; nothing was saved");
+            throw new Error(
+              "The credentials lock stayed busy; nothing was saved",
+            );
           }
           return backing.update(change);
         },
@@ -2052,7 +2053,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         await settleNoise();
 
         expect(relay.credentialUpdates).toEqual([]);
-
       } finally {
         closeAndRetire(pending.built.session);
       }
@@ -2149,14 +2149,13 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     });
     const era = vi.spyOn(tokens, "era").mockReturnValue(-1);
     const adopt = vi.spyOn(tokens, "adopt");
-    const fetchMock = vi.fn<typeof fetch>(
-      async () =>
-        relayGrantResponseForLifetime(
-          "unissued-era-relay-pass",
-          "unissued-era-host-token",
-          3_600,
-          300,
-        ),
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      relayGrantResponseForLifetime(
+        "unissued-era-relay-pass",
+        "unissued-era-host-token",
+        3_600,
+        300,
+      ),
     );
     vi.stubGlobal("fetch", fetchMock);
     const bearerSource: OpenFrameBearerSource = {
