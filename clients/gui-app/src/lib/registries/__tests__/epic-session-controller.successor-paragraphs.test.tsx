@@ -1,0 +1,341 @@
+/**
+ * Where no position decides, the new server's copy holds when every change of
+ * mine that the old server confirmed is in it at its own place, whatever else
+ * differs: paragraph by paragraph, a paragraph I changed reads in the copy as
+ * in the old server's confirmed text, and one I deleted is gone. Where both
+ * sides state a position, the position decides alone.
+ *
+ * A document in its room states no position, so these cases have none unless
+ * they say so, and no receipt. "Holds" is: the window shows the computer's
+ * copy, reads synced, and the computer is sent nothing. "Behind" is: the
+ * window still shows the pool's copy and the computer is sent nothing.
+ */
+import { describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  bodyDoc,
+  COMPUTER_HOST_ID,
+  openProofScenario,
+  removeParagraph,
+  replaceWordIn,
+  setBoldIn,
+  textOf,
+  typeAtEndOf,
+  useProofWorld,
+  type ProofHost,
+  type ProofScenario,
+  type ProofServer,
+} from "@/lib/registries/test-support/successor-body-rig";
+
+vi.mock("@tanstack/react-router", () => ({
+  useNavigate: () => () => Promise.resolve(),
+}));
+
+const THREE = ["alpha", "beta", "gamma"] as const;
+const ROOM: readonly ProofHost[] = [
+  { hostId: POOL_HOST_ID, minor: 1 },
+  { hostId: COMPUTER_HOST_ID, minor: 1 },
+];
+
+let ordinal = 0;
+function open(
+  label: string,
+  paragraphs: readonly string[],
+  hosts: readonly ProofHost[],
+  seedPosition: number | undefined,
+): Promise<ProofScenario> {
+  ordinal += 1;
+  return openProofScenario({
+    name: `${label}-${String(ordinal)}`,
+    hosts,
+    seed: paragraphs,
+    seedPosition,
+    openedByApp: new Map(),
+  });
+}
+
+let clientId = 8000;
+function copyOf(scenario: ProofScenario, paragraphs: readonly string[]): Y.Doc {
+  clientId += 1;
+  return bodyDoc(scenario.artifactId, paragraphs, clientId);
+}
+
+describe("the successor holds when every confirmed change of mine is in it", () => {
+  useProofWorld();
+
+  /** The person changes the window's body and the pool takes and answers it. */
+  async function change(
+    scenario: ProofScenario,
+    edit: (fragment: Y.XmlFragment) => void,
+    expected: readonly string[],
+  ): Promise<void> {
+    const before = scenario.first.received().length;
+    scenario.editBody(edit);
+    await scenario.settle();
+    expect(scenario.first.received()).toHaveLength(before + 1);
+    expect(textOf(scenario.first.doc, scenario.artifactId)).toEqual(expected);
+  }
+
+  /** Another person's change reaches the window on the pool. */
+  async function otherPerson(
+    scenario: ProofScenario,
+    edit: (fragment: Y.XmlFragment) => void,
+  ): Promise<void> {
+    scenario.first.refresh(edit, {});
+    await scenario.settle();
+  }
+
+  async function expectHolds(
+    scenario: ProofScenario,
+    next: ProofServer,
+  ): Promise<void> {
+    await scenario.settle();
+    expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
+    expect(scenario.shown()).toEqual(textOf(next.doc, scenario.artifactId));
+    expect(scenario.unsynced()).toBe(false);
+    expect(next.received()).toHaveLength(0);
+  }
+
+  async function expectBehind(
+    scenario: ProofScenario,
+    next: ProofServer,
+  ): Promise<void> {
+    await scenario.settle();
+    expect(scenario.shownBy()).toBe(POOL_HOST_ID);
+    expect(scenario.shown()).toEqual(
+      textOf(scenario.first.doc, scenario.artifactId),
+    );
+    expect(next.received()).toHaveLength(0);
+  }
+
+  it("my word in the second paragraph is in the copy, and somebody else's words are in the first", async () => {
+    const scenario = await open("para-holds", THREE, ROOM, undefined);
+    await change(scenario, (f) => typeAtEndOf(f, 1, "vm"), [
+      "alpha",
+      "beta vm",
+      "gamma",
+    ]);
+    const next = await scenario.moveToNext({
+      seed: copyOf(scenario, ["alpha vx", "beta vm", "gamma"]),
+      seedPosition: undefined,
+    });
+
+    await expectHolds(scenario, next);
+  });
+
+  it("a copy with somebody else's words and not yet mine is behind, however long they go on, and holds when mine arrives", async () => {
+    const scenario = await open("para-arrives", THREE, ROOM, undefined);
+    await change(scenario, (f) => typeAtEndOf(f, 1, "vm"), [
+      "alpha",
+      "beta vm",
+      "gamma",
+    ]);
+    const next = await scenario.moveToNext({
+      seed: copyOf(scenario, ["alpha vx", "beta", "gamma"]),
+      seedPosition: undefined,
+    });
+    await expectBehind(scenario, next);
+
+    next.refresh((f) => typeAtEndOf(f, 0, "vy"), {});
+    await expectBehind(scenario, next);
+    next.refresh((f) => typeAtEndOf(f, 2, "vz"), {});
+    await expectBehind(scenario, next);
+
+    next.refresh((f) => typeAtEndOf(f, 1, "vm"), {});
+    await expectHolds(scenario, next);
+  });
+
+  it("somebody else changing the same paragraph is behind, until it reads as confirmed, though other paragraphs differ", async () => {
+    const scenario = await open("para-same", THREE, ROOM, undefined);
+    await change(scenario, (f) => typeAtEndOf(f, 1, "vm"), [
+      "alpha",
+      "beta vm",
+      "gamma",
+    ]);
+    const next = await scenario.moveToNext({
+      seed: copyOf(scenario, ["alpha vz", "beta vx", "gamma"]),
+      seedPosition: undefined,
+    });
+    await expectBehind(scenario, next);
+
+    next.refresh((f) => replaceWordIn(f, 1, "vx", "vm"), {});
+    await expectHolds(scenario, next);
+  });
+
+  it("another person's words in a paragraph I did not touch, missing from the copy, do not matter", async () => {
+    const scenario = await open("para-untouched", THREE, ROOM, undefined);
+    await otherPerson(scenario, (f) => typeAtEndOf(f, 0, "vo"));
+    await change(scenario, (f) => typeAtEndOf(f, 1, "vm"), [
+      "alpha vo",
+      "beta vm",
+      "gamma",
+    ]);
+    const next = await scenario.moveToNext({
+      seed: copyOf(scenario, ["alpha", "beta vm", "gamma"]),
+      seedPosition: undefined,
+    });
+
+    await expectHolds(scenario, next);
+  });
+
+  it("another person wrote in my paragraph after my word: a copy with only mine is behind, one with both holds", async () => {
+    const scenario = await open("para-theirs-in-mine", THREE, ROOM, undefined);
+    await change(scenario, (f) => typeAtEndOf(f, 1, "vm"), [
+      "alpha",
+      "beta vm",
+      "gamma",
+    ]);
+    await otherPerson(scenario, (f) => typeAtEndOf(f, 1, "vo"));
+    const next = await scenario.moveToNext({
+      seed: copyOf(scenario, ["alpha", "beta vm", "gamma"]),
+      seedPosition: undefined,
+    });
+    await expectBehind(scenario, next);
+
+    next.refresh((f) => typeAtEndOf(f, 1, "vo"), {});
+    await expectHolds(scenario, next);
+  });
+
+  it("two words of mine in one paragraph, with another person's change elsewhere between them: both in the copy, theirs not", async () => {
+    const scenario = await open("para-two-words", THREE, ROOM, undefined);
+    await change(scenario, (f) => typeAtEndOf(f, 1, "vm1"), [
+      "alpha",
+      "beta vm1",
+      "gamma",
+    ]);
+    await otherPerson(scenario, (f) => typeAtEndOf(f, 0, "vo"));
+    await change(scenario, (f) => typeAtEndOf(f, 1, "vm2"), [
+      "alpha vo",
+      "beta vm1 vm2",
+      "gamma",
+    ]);
+    const next = await scenario.moveToNext({
+      seed: copyOf(scenario, ["alpha", "beta vm1 vm2", "gamma"]),
+      seedPosition: undefined,
+    });
+
+    await expectHolds(scenario, next);
+  });
+
+  describe("a paragraph I deleted", () => {
+    it.each([
+      {
+        name: "is gone from the copy, with another paragraph changed further away: holds",
+        copy: ["alpha", "gamma vz"],
+        holds: true,
+      },
+      {
+        name: "is still there: behind",
+        copy: ["alpha", "beta", "gamma vz"],
+        holds: false,
+      },
+      {
+        name: "is still there with somebody else's word in it: behind",
+        copy: ["alpha", "beta vx", "gamma"],
+        holds: false,
+      },
+    ])("$name", async ({ copy, holds }) => {
+      const scenario = await open("para-deleted", THREE, ROOM, undefined);
+      await change(scenario, (f) => removeParagraph(f, 1), ["alpha", "gamma"]);
+      const next = await scenario.moveToNext({
+        seed: copyOf(scenario, copy),
+        seedPosition: undefined,
+      });
+
+      if (holds) await expectHolds(scenario, next);
+      else await expectBehind(scenario, next);
+    });
+  });
+
+  describe("paragraphs are told apart by what they are, not by what they read", () => {
+    it("guard: two equal paragraphs, I changed the second, and the copy changed the first the same way: behind", async () => {
+      const scenario = await open(
+        "para-equal",
+        ["same", "same", "tail"],
+        ROOM,
+        undefined,
+      );
+      await change(scenario, (f) => typeAtEndOf(f, 1, "vm"), [
+        "same",
+        "same vm",
+        "tail",
+      ]);
+      const next = await scenario.moveToNext({
+        seed: copyOf(scenario, ["same vm", "same", "tail"]),
+        seedPosition: undefined,
+      });
+
+      await expectBehind(scenario, next);
+    });
+
+    it("guard: the same characters with another mark in my paragraph: behind", async () => {
+      const scenario = await open("para-marks", THREE, ROOM, undefined);
+      await change(scenario, (f) => typeAtEndOf(f, 1, "vm"), [
+        "alpha",
+        "beta vm",
+        "gamma",
+      ]);
+      const marked = copyOf(scenario, ["alpha", "beta vm", "gamma"]);
+      setBoldIn(
+        marked.getXmlFragment(
+          // The body fragment of the scenario's document.
+          scenario.fragmentName,
+        ),
+        1,
+        4,
+        true,
+      );
+      const next = await scenario.moveToNext({
+        seed: marked,
+        seedPosition: undefined,
+      });
+
+      await expectBehind(scenario, next);
+    });
+
+    it("guard: I changed the first and the third paragraph and the copy has only one of them: behind", async () => {
+      const scenario = await open("para-one-of-two", THREE, ROOM, undefined);
+      await change(scenario, (f) => typeAtEndOf(f, 0, "va"), [
+        "alpha va",
+        "beta",
+        "gamma",
+      ]);
+      await change(scenario, (f) => typeAtEndOf(f, 2, "vc"), [
+        "alpha va",
+        "beta",
+        "gamma vc",
+      ]);
+      const next = await scenario.moveToNext({
+        seed: copyOf(scenario, ["alpha va", "beta", "gamma"]),
+        seedPosition: undefined,
+      });
+
+      await expectBehind(scenario, next);
+    });
+  });
+
+  it("guard: a position still decides alone: confirmed at 12, the copy at 11 with my paragraph as confirmed is behind", async () => {
+    const scenario = await open(
+      "para-position",
+      THREE,
+      [
+        { hostId: POOL_HOST_ID, minor: 5 },
+        { hostId: COMPUTER_HOST_ID, minor: 5 },
+      ],
+      10,
+    );
+    scenario.first.answerPosition = 12;
+    await change(scenario, (f) => typeAtEndOf(f, 1, "vm"), [
+      "alpha",
+      "beta vm",
+      "gamma",
+    ]);
+    const next = await scenario.moveToNext({
+      seed: copyOf(scenario, ["alpha vx", "beta vm", "gamma"]),
+      seedPosition: 11,
+    });
+
+    await expectBehind(scenario, next);
+  });
+});
