@@ -84,7 +84,6 @@ export function ruleOnOutgoingBody({
   const { requirement } = outgoing;
   const covered = () =>
     seedCoversOutgoingBody(requirement, copy.receipt, copy.update);
-  if (requirement.offered) return { kind: "unanswered", covered: covered() };
 
   const publishedSeq = confirmedPosition(outgoing);
   const successorSeq = copy.publishedSeq ?? null;
@@ -107,6 +106,13 @@ export function ruleOnOutgoingBody({
       body: copy.update,
     },
   });
+  // A copy that holds the confirmed edits can still lack the unanswered ones,
+  // and no answer for them comes after the move. They are placed again.
+  if (requirement.offered)
+    return {
+      kind: "unanswered",
+      covered: verdict === "holds" || covered(),
+    };
   if (verdict === "holds") return { kind: "proved", placement: "by-word" };
   if (verdict === "holds-own-copy")
     return { kind: "proved", placement: "by-block" };
