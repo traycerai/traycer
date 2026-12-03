@@ -45,7 +45,7 @@ const localEntry: HostDirectoryEntry = {
   label: "This machine",
   kind: "local",
   websocketUrl: "ws://127.0.0.1:9/rpc",
-  version: "1.0.0",
+  version: "2.0.0",
   transportDialability: "dialable",
 };
 
