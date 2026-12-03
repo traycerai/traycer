@@ -223,6 +223,7 @@ export class DesktopStateStore {
   /** A late read made the file authoritative; its write is not yet on disk. */
   private recoveryUnwritten = false;
   private dirty = false;
+  private changes = 0;
   private queued: Array<PromiseWithResolvers<void>> = [];
   private readonly owedPublications = new Map<
     string,
@@ -468,6 +469,7 @@ export class DesktopStateStore {
     if (changed || this.unread !== null) {
       // A late read is filtered before its snapshot is written or served.
       this.dirty = true;
+      this.changes += 1;
     }
     const directory = dirname(this.filePath);
     let names: readonly string[];
@@ -780,6 +782,16 @@ export class DesktopStateStore {
     await waiter.promise;
   }
 
+  /** Grows with every change the file is asked to hold, saved or not. */
+  changeCount(): number {
+    return this.changes;
+  }
+
+  /** No change waits to be written and no write is running. */
+  isDrained(): boolean {
+    return !this.dirty && this.inFlight === null;
+  }
+
   /**
    * Answer once a write that holds every change so far is on disk. While the
    * file cannot be read, the retry chain owns the write: a change is kept for
@@ -787,6 +799,7 @@ export class DesktopStateStore {
    */
   private scheduleWrite(): Promise<void> {
     this.dirty = true;
+    this.changes += 1;
     if (this.unreadable !== null) return Promise.reject(this.unreadable);
     const waiter = Promise.withResolvers<void>();
     this.queued.push(waiter);

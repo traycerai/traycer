@@ -434,7 +434,7 @@ describe("worktree staging across windows on main's record", () => {
     const pinned = await openOnMain(pair, "staging-pinned", ready);
     const following = await openOnMain(pair, "staging-following", ready);
     const windows = new PerWindowState(null);
-    pair.main.attachSavedLandingWindows(windows);
+    pair.main.attachSavedLandingWindows(windows, null);
     const slot = landingDraft("shared-draft");
     const pinKey = pinned.opened.surface.surfaceHostKey(
       "composer",
@@ -1072,7 +1072,7 @@ describe("worktree staging across windows on main's record", () => {
       const window = await openOnMain(pair, "ending-draft", ready);
       pair.main.openWindow("retained-copy");
       const windows = new PerWindowState(null);
-      pair.main.attachSavedLandingWindows(windows);
+      pair.main.attachSavedLandingWindows(windows, null);
       const draftId = "finished";
       try {
         for (const windowId of ["ending-draft", "retained-copy"]) {

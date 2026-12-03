@@ -78,6 +78,7 @@ interface Launch {
 let root: string;
 let clock: FakeClock;
 let control: FsControl;
+const launches: Launch[] = [];
 
 /** What desktop startup builds over the same folder: the service, then the image store. */
 async function launch(): Promise<Launch> {
@@ -99,7 +100,9 @@ async function launch(): Promise<Launch> {
   await images.load().catch(() => undefined);
   service.registerLegacyFamily("images", imagesLegacyApplier(images));
   await service.recoverLegacy();
-  return { service, images };
+  const launched = { service, images };
+  launches.push(launched);
+  return launched;
 }
 
 function importImages(
@@ -165,6 +168,10 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await chmod(join(root, "draft-images"), 0o700).catch(() => undefined);
+  for (const { service, images } of launches.splice(0)) {
+    images.dispose();
+    await service.flush();
+  }
   await rm(root, { recursive: true, force: true });
 });
 
