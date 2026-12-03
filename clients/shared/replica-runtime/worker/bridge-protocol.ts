@@ -168,8 +168,11 @@ import type {
  *
  * Version 21 adds `body/offered`. A v20 worker never says that a batch is
  * unanswered, so main would read "none in flight" while one is.
+ *
+ * Version 22 adds `body/pause-sending`. A v21 worker answers it `unserved` and
+ * goes on sending, so main would never read a pause as in force.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 21;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 22;
 
 /**
  * The runtime facts main's books read between settlements.
