@@ -268,6 +268,8 @@ export interface ReleaseRig {
   readonly computerStopsAnswering: () => void;
   /** That computer's lane drops. */
   readonly computerAway: () => void;
+  /** The same computer's lane comes back, with what it saved; it answers again. */
+  readonly computerComesBack: (position: number) => Promise<void>;
   /** What the computer has saved, paragraph by paragraph. */
   readonly computerSaved: () => readonly string[];
   /** The person closes the document's tile, or opens it again. */
@@ -761,6 +763,19 @@ export async function openReleaseRig(
       act(() =>
         lane.callbacks.onConnectionStatus("reconnecting", null, null, null),
       );
+    },
+    computerComesBack: async (position) => {
+      const { lane, doc, worker } = computerRef;
+      assertTestFixture(lane, "the computer has no lane");
+      assertTestFixture(doc, "the computer has not seeded yet");
+      assertTestFixture(worker, "the computer has no worker");
+      computerRef.answers = true;
+      await act(async () => {
+        lane.callbacks.onConnectionStatus("open", null, null, null);
+        sendDoc(lane, computerRef.guid, doc, { position, receipt: undefined });
+        await worker.flush();
+      });
+      await serveComputer();
     },
     computerSaved: () => {
       assertTestFixture(computerRef.doc, "the computer has not seeded yet");

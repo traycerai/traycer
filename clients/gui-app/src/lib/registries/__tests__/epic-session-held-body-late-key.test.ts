@@ -198,6 +198,33 @@ it.each(
   20_000,
 );
 
+it("a word typed right after the adoption lands once when the computer drops before it answers", async () => {
+  const { rig, isOutgoingBound, typeInOutgoing } = await holdUnsentWord(
+    "late-key-computer-drops",
+    () => tapNextAdoption("after the adoption", () => reached.type()),
+  );
+  const reached = {
+    bound: false,
+    type: () => {
+      reached.bound = isOutgoingBound();
+      typeInOutgoing(edits.append(0, "vn2d"));
+    },
+  };
+  rig.computerStopsAnswering();
+  await rig.computerEdits(
+    edits.after(0, "published words vn2a", "vn2b"),
+    72,
+    "now",
+  );
+  expect(reached.bound, "the outgoing editor is still bound").toBe(true);
+  expect(rig.computerSaved(), "the computer took c").toEqual([`${LINE} vn2c`]);
+
+  rig.computerAway();
+  await rig.drive();
+  await rig.computerComesBack(73);
+  await expectPlacedOnce(rig, `${LINE} vn2c vn2d`);
+}, 20_000);
+
 it("a second edit the pool answered before the move stays unplaced until the copy holds it", async () => {
   const rig = await openReleaseRig({
     name: "late-key-second-answer",
