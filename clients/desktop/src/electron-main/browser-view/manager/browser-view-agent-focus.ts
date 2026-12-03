@@ -30,6 +30,7 @@ import type { BrowserViewEntryRegistry } from "./browser-view-entry-registry";
 import type { BrowserViewDebugSessions } from "./debug-session-for";
 import { heldKeyEvents } from "./held-key-events";
 import { noteAppKeyHolder } from "../../app/held-guest-focus";
+import { recordTabReloadKey } from "../../menu/tab-reload-key";
 
 /**
  * The curated commands that inject input, and so can move keyboard focus.
@@ -2310,10 +2311,16 @@ export class BrowserViewAgentFocus {
     ): void => {
       if (input.type !== "keyDown" && input.type !== "keyUp") return;
       // An agent's key runs no menu item.
+      const fromDebugger = isFromDebugger(input);
       if (input.type === "keyDown") {
-        app.setIgnoreMenuShortcuts(!this.takePersonsKey(app, input));
+        const persons = this.takePersonsKey(app, input);
+        app.setIgnoreMenuShortcuts(!persons);
+        if (persons && fromDebugger) {
+          // The app's regular reload listener skips debugger input.
+          recordTabReloadKey(input, undefined, process.platform);
+        }
       }
-      if (isFromDebugger(input)) return;
+      if (fromDebugger) return;
       if (!isHolding()) {
         // Typed where focus is the person's or app code's: a take-back
         // answered after it leaves focus there.

@@ -4,6 +4,7 @@ import {
   heldGuestIn,
   reloadFocusedPage,
 } from "./reload-focused-page";
+import { isFromDebugger } from "../browser-view/manager/browser-view-agent-focus";
 import { holdsAppKey } from "../app/held-guest-focus";
 import {
   hostPlatformFromProcessPlatform,
@@ -35,6 +36,7 @@ import {
   viewReloadItems,
   type ViewReloadItem,
 } from "./menu-builder";
+import { tabForReloadKey, watchNonTabReloadKeys } from "./tab-reload-key";
 import { toMenuHostPresentation, type MenuState } from "./menu-state";
 import { log } from "../app/logger";
 
@@ -138,6 +140,11 @@ export class MenuController {
   }
 
   install(): void {
+    if (this.options.platform !== "darwin") {
+      this.disposers.push(
+        watchNonTabReloadKeys(this.options.platform, isFromDebugger),
+      );
+    }
     this.options.tray?.setCommandHandler((command, hostUpdateVersion) => {
       this.handleCommand(command, null, hostUpdateVersion);
     });
@@ -204,11 +211,22 @@ export class MenuController {
     const menu = buildApplicationMenu(state, {
       command: (command, senderWindow) =>
         this.handleCommand(command, senderWindow, null),
-      tabHasFocus: (senderWindow) =>
-        senderWindow instanceof BrowserWindow &&
-        !senderWindow.isDestroyed() &&
-        !senderWindow.webContents.isDestroyed() &&
-        focusedPageIn(senderWindow.webContents) !== senderWindow.webContents,
+      reloadKeyAllowed: (item, senderWindow) => {
+        const tabId = tabForReloadKey(item.command);
+        if (tabId === undefined && item.runsForAppPage) return true;
+        const host =
+          senderWindow instanceof BrowserWindow && !senderWindow.isDestroyed()
+            ? senderWindow.webContents
+            : undefined;
+        const focused =
+          host === undefined || host.isDestroyed()
+            ? undefined
+            : focusedPageIn(host);
+        // A tab's page can answer after focus has moved. Its key can then
+        // reach the menu, but cannot reload the page now using that focus.
+        if (tabId !== undefined) return focused?.id === tabId;
+        return focused !== undefined && focused !== host;
+      },
       toggleAppDevTools: (senderWindow) => this.toggleAppDevTools(senderWindow),
       focusWindow: (windowId) => {
         this.options.windowRegistry.focusById(windowId);
