@@ -502,10 +502,15 @@ export interface ProofHost {
 }
 
 /** The copy a server serves in a session the app opens by itself. */
-export interface OpenedCopy {
-  readonly paragraphs: readonly string[];
+export type OpenedCopy = {
   readonly seedPosition: number | undefined;
-}
+  /** The position it states on its answers; none by default. */
+  readonly answerPosition?: number;
+  readonly answers?: boolean;
+} & (
+  | { readonly paragraphs: readonly string[] }
+  | { readonly savedByPrevious: true }
+);
 
 export interface ProofScenarioOptions {
   readonly name: string;
@@ -544,6 +549,8 @@ export interface ProofScenario {
   unsynced(): boolean;
   /** The person types a word at the end of the window's first paragraph. */
   type(word: string): void;
+  /** The person makes another change in the document the window shows. */
+  edit(change: (fragment: Y.XmlFragment) => void): void;
   /**
    * The person types if the window shows the document and it takes a word, and
    * says whether it did. A document that is not shown, or is not writable, takes none.
@@ -555,6 +562,8 @@ export interface ProofScenario {
   openTile(): void;
   /** Drives the app and every server until nothing moves between two rounds. */
   settle(): Promise<void>;
+  /** The same for a number of rounds, with the person at work between the steps. */
+  runWhile(rounds: number, between: (round: number) => void): Promise<void>;
   /**
    * The next server's session is open and ready, with nothing waited for after
    * it: the app may or may not mount a handle or open a document stream on it.
@@ -689,6 +698,8 @@ export async function openProofScenario(
     taken: number;
   }
   const records: ServerRecord[] = [];
+  // A server sends its copy on every stream the app opens.
+  const seededLanes = new WeakSet<ProofBodyLane>();
   const flushAll = async (): Promise<void> => {
     for (let pass = 0; pass < 6; pass += 1)
       await act(async () => {
@@ -709,8 +720,9 @@ export async function openProofScenario(
       const { server } = record;
       const lane = streamOf(record);
       if (lane === null) continue;
-      if (!record.seeded) {
+      if (!record.seeded || !seededLanes.has(lane)) {
         record.seeded = true;
+        seededLanes.add(lane);
         await act(async () => {
           lane.doc(record.guid, record.doc, {
             publishedSeq: record.seedPosition,
@@ -750,12 +762,36 @@ export async function openProofScenario(
       const index = records.length;
       const copy = options.openedByApp.get(index);
       if (copy === undefined || spy.sessions.length <= index) return;
-      await openSession(index, {
-        seed: bodyDoc(artifactId, copy.paragraphs, 6700 + index),
+      const previous = records.at(index - 1)?.server;
+      assertTestFixture(previous, "expected the previous pool");
+      const paragraphs =
+        "paragraphs" in copy
+          ? copy.paragraphs
+          : textOf(previous.doc, artifactId);
+      const { server } = await openSession(index, {
+        seed: bodyDoc(artifactId, paragraphs, 6700 + index),
         seedPosition: copy.seedPosition,
         sameAs: undefined,
-        receiptFrom: undefined,
+        receiptFrom: "savedByPrevious" in copy ? previous : undefined,
       });
+      server.answerPosition = copy.answerPosition;
+      server.answers = copy.answers ?? true;
+    }
+  };
+  const runWhile = async (
+    rounds: number,
+    between: (round: number) => void,
+  ): Promise<void> => {
+    for (let round = 0; round < rounds; round += 1) {
+      between(round);
+      await act(async () => {
+        for (const worker of spy.workers) await worker.flush();
+      });
+      followTile();
+      between(round);
+      await serveOpenedByApp();
+      between(round);
+      await serve();
     }
   };
   const settle = async (): Promise<void> => {
@@ -895,6 +931,14 @@ export async function openProofScenario(
       expect(tryType(word), "the window takes the typed word").toBe(true);
     },
     tryType,
+    edit: (change) => {
+      followTile();
+      const fragment = tile.handle?.store
+        .getState()
+        .getArtifactFragment(artifactId);
+      assertTestFixture(fragment, "expected the document the window shows");
+      change(fragment);
+    },
     closeTile: () => {
       tile.release();
       tile.release = () => undefined;
@@ -906,6 +950,7 @@ export async function openProofScenario(
       followTile();
     },
     settle,
+    runWhile,
     moveToNext: async (move) => {
       const index = records.length;
       const target = hosts[index];
@@ -931,6 +976,7 @@ export async function openProofScenario(
       assertTestFixture(session?.status, "expected the status lane");
       const { status } = session;
       act(() => {
+        status.onConnectionStatus("open", null, null, null);
         status.onSnapshot(
           poolStatusLaneSnapshot(`${record.epoch}-replaced`),
           true,

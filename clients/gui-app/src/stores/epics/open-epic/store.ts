@@ -1446,6 +1446,8 @@ export interface OpenEpicBodyCarryPlacement {
   readonly isCurrent?: () => boolean;
   /** Set when the copy is proved to hold the text the edits were made on. */
   readonly proved?: ProvedBodyPlacement;
+  /** Remember placement even when the old server never answered. */
+  readonly unanswered?: boolean;
   readonly covered: () => void;
 }
 
@@ -4001,20 +4003,33 @@ export function createOpenEpicStore(
         } {
           const written: Uint8Array[] = [];
           const carries = placements.map((carry) => {
-            const ruling = readRuling(carry);
             const succession = successionOf(carry);
-            if (
-              ruling === null ||
-              ruling.kind === "unanswered" ||
-              succession === null
-            )
+            if (succession === null || carry.acknowledged !== undefined)
               return carry;
-            const unplaced = readUnplacedBodyEdits(succession, carry.source);
+            const ruling = readRuling(carry);
+            const includeSettled =
+              ruling !== null && ruling.kind !== "unanswered";
+            const unplaced = readUnplacedBodyEdits(
+              succession,
+              carry.source,
+              includeSettled,
+            );
+            const unanswered =
+              unplaced.placedUnanswered || ruling?.kind === "unanswered";
+            if (!includeSettled && !unanswered) return carry;
             if (unplaced.written !== null) written.push(unplaced.written);
+            // On a retry the write itself supplies the basis for the
+            // remainder, even if neither server has answered it yet.
+            const proved = unplaced.placedUnanswered
+              ? "by-word"
+              : ruling?.kind === "proved"
+                ? ruling.placement
+                : undefined;
             return {
               ...carry,
               source: unplaced.source,
-              ...(ruling.kind === "proved" ? { proved: ruling.placement } : {}),
+              unanswered,
+              ...(proved === undefined ? {} : { proved }),
               covered: () => {
                 carry.covered();
                 noteSettledBodyEdits(succession, carry.source.localUpdate);
@@ -4038,10 +4053,15 @@ export function createOpenEpicStore(
         function notePlaced(staged: StagedBodyCarries): void {
           for (const carry of staged.placedCarries) {
             const succession = successionOf(carry);
-            if (carry.proved === undefined || succession === null) continue;
+            if (
+              succession === null ||
+              (carry.proved === undefined && carry.unanswered !== true)
+            )
+              continue;
             notePlacedBodyEdits(succession, {
               localUpdate: carry.source.localUpdate,
               update: staged.update,
+              unanswered: carry.unanswered === true,
             });
           }
         }
