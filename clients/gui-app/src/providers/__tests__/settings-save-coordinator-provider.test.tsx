@@ -551,12 +551,7 @@ describe("SettingsSaveCoordinatorProvider", () => {
     const { probe, proposalId } = await saveWhileServiceDown(
       service,
       true,
-      proposedReceiptWith(
-        "receipt-placeholder",
-        shownCopy(8),
-        null,
-        {},
-      ),
+      proposedReceiptWith("receipt-placeholder", shownCopy(8), null, {}),
     );
     const hold = proposeHold(service, ownProposal(proposalId, undefined));
     service.reachable = true;
@@ -1023,8 +1018,9 @@ describe("SettingsSaveCoordinatorProvider", () => {
       { userId: ACCOUNT_A, heldId: hold.heldId, status: 200, replayed: false },
       { userId: ACCOUNT_A, heldId: hold.heldId, status: 409, replayed: false },
     ]);
-    expect(service.live({ kind: "variable", key: "API_URL", os: "linux" }))
-      .toMatchObject({ value: VARIABLE_VALUE });
+    expect(
+      service.live({ kind: "variable", key: "API_URL", os: "linux" }),
+    ).toMatchObject({ value: VARIABLE_VALUE });
   });
 
   it("follows up a save, left unanswered, that began before a new binding through the new binding", async () => {

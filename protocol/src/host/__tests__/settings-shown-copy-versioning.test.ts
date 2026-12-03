@@ -4,9 +4,7 @@ import {
   upgradeResponseToVersion,
 } from "@traycer/protocol/framework/versioned-rpc";
 import { hostRpcRegistry } from "@traycer/protocol/host";
-import {
-  createDefaultFallbackPolicy,
-} from "@traycer/protocol/host/fallback-policy";
+import { createDefaultFallbackPolicy } from "@traycer/protocol/host/fallback-policy";
 import {
   configAgentMemoriesResponseSchema,
   configBrowserResponseSchema,
@@ -107,13 +105,14 @@ function shownCopyCases(): readonly CopyVersionCase[] {
           hostRpcRegistry["providers.fallbackPolicy.get"],
           { major: 2, minor: 1 },
           { major: 2, minor: 2 },
-          hostRpcRegistry["providers.fallbackPolicy.get"][2].versions[1]
-            .contract.responseSchema.parse({
-              policy: createDefaultFallbackPolicy(),
-              storedPolicyUnreadable: false,
-              inFlightCount: 0,
-              source: "own",
-            }),
+          hostRpcRegistry[
+            "providers.fallbackPolicy.get"
+          ][2].versions[1].contract.responseSchema.parse({
+            policy: createDefaultFallbackPolicy(),
+            storedPolicyUnreadable: false,
+            inFlightCount: 0,
+            source: "own",
+          }),
         ),
       previousMinor: fallback.versions[1].contract.responseSchema,
     },
@@ -163,12 +162,13 @@ describe("settings shown-copy response minors", () => {
       sharingGeneration: 3,
       revision: 7,
     };
-    const providersResponse = hostRpcRegistry["providers.list"][10].versions[15]
-      .contract.responseSchema.parse({
-        providers: [],
-        native: null,
-        shownCopy: copy,
-      });
+    const providersResponse = hostRpcRegistry[
+      "providers.list"
+    ][10].versions[15].contract.responseSchema.parse({
+      providers: [],
+      native: null,
+      shownCopy: copy,
+    });
     const providersDowngrade = downgradeResponseAcrossMajors(
       hostRpcRegistry["providers.list"],
       10,
@@ -235,9 +235,8 @@ describe("settings shown-copy response minors", () => {
     );
 
     expect(upgraded.proposals[0]?.copy).toBeNull();
-    const previous = proposals[1].versions[0].contract.responseSchema.parse(
-      upgraded,
-    );
+    const previous =
+      proposals[1].versions[0].contract.responseSchema.parse(upgraded);
     expect(previous.proposals[0]).not.toHaveProperty("copy");
   });
 });
