@@ -45,7 +45,7 @@ type RunOperation = Extract<
 >;
 type HarnessOperation = Extract<
   AccountPreferenceOperation,
-  { kind: "harness-profile" | "harness-model" }
+  { kind: "harness-profile" | "harness-explicit-profile" | "harness-model" }
 >;
 type WorktreeOperation = Extract<
   AccountPreferenceOperation,
@@ -194,6 +194,15 @@ function applyHarnessOperation(
   state: PreferenceFieldRecord,
   operation: HarnessOperation,
 ): PreferenceFieldRecord {
+  if (operation.kind === "harness-explicit-profile") {
+    return {
+      ...state,
+      lastExplicitProfileByHarness: {
+        ...objectField(state.lastExplicitProfileByHarness),
+        [operation.harnessId]: operation.profileId,
+      },
+    };
+  }
   const { hostId } = operation;
   const byHost = objectField(state.byHost);
   const existing = objectField(
@@ -445,6 +454,7 @@ function applyRecordOperation(
     case "run-clear":
       return applyRunOperation(state, operation);
     case "harness-profile":
+    case "harness-explicit-profile":
     case "harness-model":
       return applyHarnessOperation(state, operation);
     case "worktree-folder":

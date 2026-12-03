@@ -136,6 +136,7 @@ export interface ComposerToolbarCatalog {
    * that moment, a reroute or a healed model included (`shownPickValues`).
    */
   readonly keepsUnavailablePick: boolean;
+  readonly defaultsSignedOutAccount?: boolean;
 }
 
 interface ComposerToolbarDerived {
@@ -768,8 +769,8 @@ function withDefaultAccount(
 ): ComposerToolbarValues {
   if (
     account === null ||
-    values.selection.profileId !== null ||
-    values.selection.harnessId !== account.harnessId
+    values.selection.harnessId !== account.harnessId ||
+    values.selection.profileId === account.profileId
   ) {
     return values;
   }
@@ -796,15 +797,13 @@ export function showsDefaultAccount(
   const account = presentedAccount(state);
   return (
     account !== null &&
-    state.values.selection.profileId === null &&
     state.values.selection.harnessId === account.harnessId &&
     state.selection.profileId === account.profileId
   );
 }
 
 /**
- * A default account is nobody's choice, so it is stored as the Terminal login it
- * stands in for; every emit and last-run record goes through this.
+ * Record the underlying pick without carrying a temporary default to other chats.
  */
 export function withoutDefaultAccount(
   settings: ChatRunSettings,
@@ -814,7 +813,7 @@ export function withoutDefaultAccount(
   >,
 ): ChatRunSettings {
   return showsDefaultAccount(state)
-    ? { ...settings, profileId: null }
+    ? { ...settings, profileId: state.values.selection.profileId }
     : settings;
 }
 
@@ -1166,6 +1165,7 @@ function sameCatalog(
     a.modelsLoaded === b.modelsLoaded &&
     a.modelsFailed === b.modelsFailed &&
     a.tuiOnly === b.tuiOnly &&
+    a.defaultsSignedOutAccount === b.defaultsSignedOutAccount &&
     // A pick kept or swapped is a different presented selection: a stage
     // written, or a sandbox's row answering after its catalog, changes
     // nothing else.

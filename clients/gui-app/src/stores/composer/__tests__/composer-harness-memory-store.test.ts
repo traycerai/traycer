@@ -519,6 +519,72 @@ describe("composer harness memory store", () => {
     });
   });
 
+  describe("explicit account picks", () => {
+    it("keeps one pick per harness, apart from the per-host profile memory", () => {
+      const memory = useComposerHarnessMemoryStore.getState();
+      memory.recordExplicitProfilePick("claude", "profile-work");
+      memory.recordExplicitProfilePick("codex", null);
+
+      // Neither settings memory write is a pick.
+      memory.record(HOST_A, { ...CLAUDE_SETTINGS, profileId: "profile-run" });
+      memory.recordProfileSelection(HOST_B, "codex", "profile-run");
+
+      expect(
+        useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness,
+      ).toEqual({ claude: "profile-work", codex: null });
+    });
+
+    it("restores picks from the signed-in user's persisted memory", async () => {
+      const name = composerHarnessMemoryKey("alice@example.com");
+      useComposerHarnessMemoryStore.persist.setOptions({ name });
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordExplicitProfilePick("claude", "profile-work");
+      const persisted = window.localStorage.getItem(name);
+      if (persisted === null) throw new Error("the pick was not persisted");
+      useComposerHarnessMemoryStore.getState().resetForTests();
+      window.localStorage.setItem(name, persisted);
+
+      await useComposerHarnessMemoryStore.persist.rehydrate();
+
+      expect(
+        useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness,
+      ).toEqual({ claude: "profile-work" });
+    });
+
+    it("reads memory persisted without picks as having none, keeping its per-host memory", async () => {
+      // The previous signed-in user's pick, still in memory.
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordExplicitProfilePick("claude", "profile-previous");
+      const bucket = {
+        lastProfileByHarness: { claude: "profile-work" },
+        lastModelByHarness: { claude: "sonnet-4.5" },
+        effortByHarnessModel: {},
+      };
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          state: {
+            byHost: { [HOST_A]: bucket },
+            legacy: {
+              lastProfileByHarness: {},
+              lastModelByHarness: {},
+              effortByHarnessModel: {},
+            },
+          },
+          version: 3,
+        }),
+      );
+
+      await useComposerHarnessMemoryStore.persist.rehydrate();
+
+      const memory = useComposerHarnessMemoryStore.getState();
+      expect(memory.byHost).toEqual({ [HOST_A]: bucket });
+      expect(memory.lastExplicitProfileByHarness).toEqual({});
+    });
+  });
+
   describe("v3 host-scoping migration", () => {
     it("migrateComposerHarnessMemoryPersistedStateV3 wraps the v1/v2 migration output as legacy with an empty byHost", () => {
       const persisted = {

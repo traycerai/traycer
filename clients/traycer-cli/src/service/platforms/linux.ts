@@ -49,6 +49,7 @@ import {
 } from "@traycer/protocol/host/lifecycle-constants";
 import type {
   InstallServiceOptions,
+  RelaunchRegistration,
   RestartStop,
   ServiceController,
   ServiceStatus,
@@ -129,6 +130,7 @@ export function createLinuxController(
     // Q13 hazard is a unit left INACTIVE with `Restart=` disarmed, and a
     // restart job never ends there.
     relaunchAfterRestart: async (label, stop) => {
+      await refuseWhenUnitNotLoaded(label, "restart", run);
       if (stop.shutdownMode === "require-cooperative") {
         // The addressed host is gone. The unit may already belong to its
         // successor, and waiting for inactivity would block that successor.
@@ -138,6 +140,7 @@ export function createLinuxController(
         ? restartService(label, run, false)
         : startService(label, run);
     },
+    relaunchRegistration: (label) => relaunchRegistration(label, run),
     // SMAppService is macOS-only, so there is no second registration path
     // that could compete with systemd's user unit here.
     retireCompetingRegistration: () =>
@@ -504,8 +507,10 @@ async function stopForRestartService(
   const { force } = options;
   // Before the evidence read and before any signal, `--force` included: its
   // escalation reaches the host process directly, and a restart that has no
-  // user manager to relaunch it would only leave that host down.
+  // user manager to relaunch it would only leave that host down. The unit is
+  // asked for the same reason, with the question the relaunch asks.
   await assertSystemdUserReachable(label, run, "restart");
+  await refuseWhenUnitNotLoaded(label, "restart", run);
   if (!force && options.shutdownMode === "require-cooperative") {
     const stopped = await requireCooperativeShutdown(
       label.environment,
@@ -1253,8 +1258,10 @@ async function restartService(
   cooperative: boolean,
 ): Promise<void> {
   // Ahead of the spawn edge: a restart job that cannot reach the manager must
-  // not be admitted as a spawn, nor surface the raw bus error.
+  // not be admitted as a spawn, nor surface the raw bus error. Nor may its
+  // cooperative stop take down a host no loaded unit would start again.
   await assertSystemdUserReachable(label, run, "restart");
+  await refuseWhenUnitNotLoaded(label, "restart", run);
   if (
     cooperative &&
     (await tryCooperativeServiceStop(label.environment, "restart", null))
@@ -1278,6 +1285,51 @@ async function restartService(
     if (isServiceMutationAuthorityError(cause)) throw cause;
     throw systemctlJobFailure("restart", label, cause);
   }
+}
+
+/**
+ * What `systemctl --user start` depends on: the unit loaded in the user
+ * manager. The manager keeps a unit loaded after its file is removed until
+ * the next `daemon-reload`, so the file on disk (`status`) is not the answer.
+ */
+async function relaunchRegistration(
+  label: ServiceLabel,
+  run: ProcessRunner,
+): Promise<RelaunchRegistration> {
+  let result: RunResult;
+  try {
+    result = await run(
+      "systemctl",
+      ["--user", "show", "--property=LoadState", "--value", unitName(label)],
+      {
+        env: undefined,
+        cwd: undefined,
+        timeoutMs: SYSTEMCTL_CALL_TIMEOUT_MS,
+        tolerateNonZeroExit: true,
+      },
+    );
+  } catch (cause) {
+    if (isServiceMutationAuthorityError(cause)) throw cause;
+    return { kind: "registered" };
+  }
+  const loadState = result.stdout.trim();
+  return result.exitCode !== 0 || loadState === "" || loadState === "loaded"
+    ? { kind: "registered" }
+    : { kind: "none" };
+}
+
+async function refuseWhenUnitNotLoaded(
+  label: ServiceLabel,
+  operation: "restart",
+  run: ProcessRunner,
+): Promise<void> {
+  if ((await relaunchRegistration(label, run)).kind === "registered") return;
+  throw cliError({
+    code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+    message: `Cannot ${operation} the host: systemd has no '${unitName(label)}' unit loaded, so nothing would start the host again. Run 'traycer host service install' to register it.`,
+    details: { unit: unitName(label) },
+    exitCode: 1,
+  });
 }
 
 function unitName(label: ServiceLabel): string {
