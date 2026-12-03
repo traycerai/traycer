@@ -724,7 +724,7 @@ describe("requestCooperativeShutdown", () => {
       expect(
         MOCKS.callHostRpcAtEndpoint.mock.calls.map((call) => call[0]),
       ).toEqual(["lifecycle.claimShutdown", "lifecycle.releaseShutdown"]);
-      expect(manager).toHaveBeenCalledTimes(1);
+      expect(manager).toHaveBeenCalledTimes(2);
     } finally {
       rmSync(intentPath, { recursive: true, force: true });
     }

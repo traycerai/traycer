@@ -63,6 +63,10 @@ export type ServiceState =
   | "not-installed"
   | "externally-managed";
 
+export type RelaunchRegistration =
+  | { readonly kind: "registered" }
+  | { readonly kind: "none" };
+
 export interface ServiceStatus {
   readonly state: ServiceState;
   readonly version: string | null;
@@ -306,6 +310,17 @@ export interface ServiceController {
     options: StopServiceOptions,
   ): Promise<RestartStop>;
   relaunchAfterRestart(label: ServiceLabel, stop: RestartStop): Promise<void>;
+  /**
+   * Whether the OS service manager holds a registration that would start this
+   * host again: the fact `relaunchAfterRestart` checks before it acts. A stop
+   * for a restart asks it before stopping anything, and every caller that
+   * decides before a stop whether a relaunch can follow asks it rather than
+   * `status`, so the decision and the relaunch cannot disagree. `status`
+   * reads the registration file on disk, which the manager may still hold
+   * loaded after the file is gone. A probe that cannot answer is
+   * `registered`, as the relaunch itself proceeds on it.
+   */
+  relaunchRegistration(label: ServiceLabel): Promise<RelaunchRegistration>;
   // Explicit-consent counterpart to `install`'s SMAppService refusal
   // (macOS): move host management from the Desktop app to the CLI. Stops
   // the Desktop-managed host cooperatively first (a busy denial throws
