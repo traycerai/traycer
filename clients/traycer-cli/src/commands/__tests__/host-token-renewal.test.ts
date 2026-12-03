@@ -171,7 +171,9 @@ const TIMEOUT = 20_000;
 const REFRESHED_SIGN_IN = "refreshed-sign-in";
 
 const home = vi.hoisted((): HomeRef => ({ path: null }));
-const credentialsReadFault = vi.hoisted(() => ({ path: null as string | null }));
+const credentialsReadFault = vi.hoisted(() => ({
+  path: null as string | null,
+}));
 /** What the case saw of the production code's own calls. */
 const observed = vi.hoisted(() => ({
   /** Every renewal asked through a session's `tokens`: the stream's timer. */

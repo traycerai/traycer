@@ -1894,7 +1894,13 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       });
       const tokens: HostTokenSource = {
         ...baseTokens,
-        adopt: async (adoptingUserId, adoptingHostId, token, era, stillWanted) => {
+        adopt: async (
+          adoptingUserId,
+          adoptingHostId,
+          token,
+          era,
+          stillWanted,
+        ) => {
           try {
             return await baseTokens.adopt(
               adoptingUserId,
@@ -1911,12 +1917,9 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       };
       const relay = new FakeRelayHost();
       relay.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
-      const pending = await startPendingRelayMint(
-        hostId,
-        persistence,
-        relay,
-        { source: tokens },
-      );
+      const pending = await startPendingRelayMint(hostId, persistence, relay, {
+        source: tokens,
+      });
 
       try {
         (await pending.request(0)).resolve(
