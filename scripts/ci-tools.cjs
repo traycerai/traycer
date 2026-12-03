@@ -84,17 +84,13 @@ function toolRequest(url) {
   const header = process.env.CI_TOOLS_STAGING_HEADER_FILE;
   const staging = "https://releases.dev.traycer.ai/tools/";
   if (header && url.startsWith(staging)) {
-    // The Google OAuth token is valid only for the tools origin. A redirect
-    // from storage must never carry the header to another server.
-    return [
-      "--max-redirs",
-      "0",
-      "--header",
-      `@${header}`,
-      `https://storage.googleapis.com/traycer-releases-dev/tools/${url.slice(staging.length)}`,
-    ];
+    // The OAuth header belongs on this single Google Storage request.
+    return {
+      url: `https://storage.googleapis.com/traycer-releases-dev/tools/${url.slice(staging.length)}`,
+      options: ["--max-redirs", "0", "--header", `@${header}`],
+    };
   }
-  return [url];
+  return { url, options: [] };
 }
 
 function download(entry, destination, mirror) {
@@ -109,6 +105,8 @@ function download(entry, destination, mirror) {
     ["upstream", entry.upstreamUrl, 180],
   ]) {
     try {
+      const request =
+        origin === "mirror" ? toolRequest(url) : { url, options: [] };
       execFileSync(
         "curl",
         [
@@ -122,7 +120,9 @@ function download(entry, destination, mirror) {
           String(seconds),
           "--output",
           stage,
-          ...(origin === "mirror" ? toolRequest(url) : [url]),
+          ...request.options,
+          "--url",
+          request.url,
         ],
         { stdio: ["ignore", "ignore", "pipe"], timeout: (seconds + 5) * 1000 },
       );
@@ -173,6 +173,7 @@ function downloadHookArchive(hook, destination, mirror) {
     throw new Error("Hook mirror origin cannot contain a query or fragment");
   const stage = `${destination}.partial`;
   fs.mkdirSync(path.dirname(destination), { recursive: true });
+  const request = toolRequest(`${mirror.replace(/\/$/, "")}/${hook.objectKey}`);
   try {
     execFileSync(
       "curl",
@@ -187,7 +188,9 @@ function downloadHookArchive(hook, destination, mirror) {
         "180",
         "--output",
         stage,
-        ...toolRequest(`${mirror.replace(/\/$/, "")}/${hook.objectKey}`),
+        ...request.options,
+        "--url",
+        request.url,
       ],
       { stdio: ["ignore", "ignore", "pipe"], timeout: 185000 },
     );

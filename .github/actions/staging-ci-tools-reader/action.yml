@@ -8,7 +8,7 @@ runs:
   using: composite
   steps:
     - id: auth
-      if: inputs.mirror-base-url == 'https://releases.dev.traycer.ai'
+      if: inputs.mirror-base-url == 'https://releases.dev.traycer.ai' || inputs.mirror-base-url == 'https://releases.dev.traycer.ai/'
       uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
       with:
         workload_identity_provider: projects/985975675177/locations/global/workloadIdentityPools/staging-ci-tools/providers/github
