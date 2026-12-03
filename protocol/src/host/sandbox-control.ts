@@ -1138,6 +1138,8 @@ export type SandboxCreditSource = "personal" | "team-allowance" | "team";
 export interface SandboxRefusalBody {
   readonly code: string;
   readonly reason?: string | null;
+  /** The provider failure recorded on the sandbox after a failed operation. */
+  readonly failureCode?: string | null;
   readonly shortfallMc?: number | null;
   readonly creditSource?: SandboxCreditSource | null;
   readonly newRateMcPerHour?: number | null;
@@ -1154,6 +1156,7 @@ export const sandboxRefusalBodySchema: z.ZodType<SandboxRefusalBody> =
     z.object({
       code: z.string().min(1),
       reason: z.string().nullable().optional(),
+      failureCode: z.string().nullable().optional(),
       shortfallMc: z.number().nullable().optional(),
       creditSource: z
         .enum(["personal", "team-allowance", "team"])

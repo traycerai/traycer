@@ -105,6 +105,7 @@ export const UNARY_CAPABILITY_IDEMPOTENCY_KEY = "unary.idempotencyKey";
  * new name; this string must never be redefined in place.
  */
 export const UNARY_CAPABILITY_PERSISTENT_SESSION = "unary.persistentSession";
+export const UNARY_CAPABILITY_SHUTDOWN_REFUSAL = "unary.shutdownRefusal";
 
 /**
  * The invariant fragment of the sentence the host writes when its idempotency
@@ -171,6 +172,7 @@ export const SOCKET_KEEPALIVE_PONG = "relay-pong";
  * support transcript, or a client that never grew the payload reads.
  */
 export const HOST_RESTARTING_FATAL_CODE = "HOST_RESTARTING";
+export const HOST_SHUTTING_DOWN_CODE = "HOST_SHUTTING_DOWN";
 
 /**
  * The restart tombstone a host publishes to every client attached to it, at
@@ -404,6 +406,7 @@ export type HostResponseFrame = {
      * a permanent `UNAUTHORIZED` and any host that predates the field.
      */
     readonly retryable?: boolean;
+    readonly restartIntent?: HostRestartIntent;
     /** As {@link FatalErrorDetails.doorReason}; a malformed value fails the frame and ends the session. */
     readonly doorReason?: string;
   } | null;
@@ -610,6 +613,13 @@ export const hostResponseErrorSchema = z.object({
   // a permanent `UNAUTHORIZED` and any host that predates the field.
   retryable: z.boolean().optional(),
   doorReason: doorReasonWireFieldSchema,
+  restartIntent: z
+    .unknown()
+    .transform((value) => {
+      const parsed = hostRestartIntentSchema.safeParse(value);
+      return parsed.success ? parsed.data : undefined;
+    })
+    .optional(),
 });
 
 /** Canonical schema for the host `response` frame. */

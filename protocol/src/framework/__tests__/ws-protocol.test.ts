@@ -610,6 +610,52 @@ describe("ws-protocol canonical Zod schemas", () => {
       });
       expect(parsed.success).toBe(false);
     });
+
+    it("preserves a valid update cause and sanitizes a malformed optional intent", () => {
+      const update = hostResponseErrorSchema.safeParse({
+        code: "HOST_RESTARTING",
+        message: "Host is restarting for an update",
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "response-update-tombstone",
+          expiresAt: null,
+          cause: "update",
+        },
+      });
+      expect(update.success).toBe(true);
+      if (update.success) {
+        expect(update.data.restartIntent).toEqual({
+          tombstoneId: "response-update-tombstone",
+          expiresAt: null,
+          cause: "update",
+        });
+      }
+
+      const absent = hostResponseErrorSchema.safeParse({
+        code: "HOST_RESTARTING",
+        message: "Host is restarting",
+        retryable: true,
+      });
+      expect(absent.success).toBe(true);
+      if (absent.success) {
+        expect(absent.data.restartIntent).toBeUndefined();
+      }
+
+      const malformed = hostResponseErrorSchema.safeParse({
+        code: "HOST_RESTARTING",
+        message: "Host is restarting",
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "unknown-cause-tombstone",
+          expiresAt: null,
+          cause: "maintenance",
+        },
+      });
+      expect(malformed.success).toBe(true);
+      if (malformed.success) {
+        expect(malformed.data.restartIntent).toBeUndefined();
+      }
+    });
   });
 
   describe("fatalErrorDetailsSchema", () => {
