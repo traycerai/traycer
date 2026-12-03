@@ -240,7 +240,12 @@ describe("window geometry", () => {
     });
     const store = new MemoryGeometryStore();
     const persistence = createWindowGeometryPersistence(store);
-    installPrimaryWindowGeometryPersistence(window, persistence, null);
+    installPrimaryWindowGeometryPersistence(
+      window,
+      persistence,
+      null,
+      () => true,
+    );
 
     window.setMaximized(true);
     window.setNormalBounds({ x: 90, y: 110, width: 1700, height: 1000 });
@@ -275,7 +280,12 @@ describe("window geometry", () => {
       });
       const store = new MemoryGeometryStore();
       const persistence = createWindowGeometryPersistence(store);
-      installPrimaryWindowGeometryPersistence(window, persistence, null);
+      installPrimaryWindowGeometryPersistence(
+        window,
+        persistence,
+        null,
+        () => true,
+      );
 
       window.setBounds({ x: 30, y: 40, width: 1400, height: 900 });
       window.emit("move");
@@ -309,7 +319,12 @@ describe("window geometry", () => {
       });
       const store = new MemoryGeometryStore();
       const persistence = createWindowGeometryPersistence(store);
-      installPrimaryWindowGeometryPersistence(window, persistence, null);
+      installPrimaryWindowGeometryPersistence(
+        window,
+        persistence,
+        null,
+        () => true,
+      );
 
       window.setBounds({ x: 60, y: 70, width: 1600, height: 1000 });
       window.emit("resize");
