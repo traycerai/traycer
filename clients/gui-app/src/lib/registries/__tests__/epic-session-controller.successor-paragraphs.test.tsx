@@ -17,6 +17,7 @@ import {
   bodyDoc,
   listBodyDoc,
   listItemElement,
+  paragraphElement,
   COMPUTER_HOST_ID,
   openProofScenario,
   removeParagraph,
@@ -317,6 +318,50 @@ describe("the successor holds when every confirmed change of mine is in it", () 
 
       if (holds) await expectHolds(scenario, next);
       else await expectBehind(scenario, next);
+    });
+  });
+
+  describe("a paragraph I typed key by key and deleted again, all confirmed on the pool", () => {
+    /** One letter at the end of a paragraph, one key. */
+    const letter = (index: number, key: string) => (f: Y.XmlFragment) => {
+      const paragraph = f.get(index);
+      if (!(paragraph instanceof Y.XmlElement))
+        throw new Error("expected a paragraph");
+      const run = paragraph.get(0);
+      if (!(run instanceof Y.XmlText)) throw new Error("expected text");
+      run.insert(run.length, key);
+    };
+
+    it("the window stays on the pool while the new copy still shows that paragraph, and moves when it is gone", async () => {
+      const scenario = await open("para-typed-gone", FIVE, ROOM, undefined);
+      const keys: ((f: Y.XmlFragment) => void)[] = [
+        (f) => f.insert(2, [paragraphElement("")]),
+        ...[..."hello"].map((key) => letter(2, key)),
+        (f) => removeParagraph(f, 2),
+      ];
+      for (const key of keys) {
+        scenario.editBody(key);
+        await scenario.settle();
+      }
+      expect(textOf(scenario.first.doc, scenario.artifactId)).toEqual([
+        ...FIVE,
+      ]);
+      await otherPerson(scenario, (f) => typeAtEndOf(f, 4, "vo"));
+      const next = await scenario.moveToNext({
+        seed: copyOf(scenario, [
+          "alpha",
+          "beta",
+          "gamma",
+          "delta",
+          "hello later",
+          "omega vo vy",
+        ]),
+        seedPosition: undefined,
+      });
+      await expectBehind(scenario, next);
+
+      next.refresh((f) => removeParagraph(f, 4), {});
+      await expectHolds(scenario, next);
     });
   });
 

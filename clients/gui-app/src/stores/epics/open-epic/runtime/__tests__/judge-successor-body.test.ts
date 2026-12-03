@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
-import { readBodyChanges } from "../body-change-in-copy";
+import { createConfirmedBodyReader } from "../confirmed-body-changes";
 import { judgeSuccessorBody } from "../judge-successor-body";
 
 type Answer = "holds" | "holds-own-copy" | "behind" | "never";
@@ -1093,29 +1093,195 @@ describe("judgeSuccessorBody: the confirmed changes of mine are in the copy", ()
     },
   ];
 
-  const everyScenario: readonly SteppedScenario[] = [
+  /**
+   * A scenario in which each key of mine is its own update, as the old server
+   * confirmed them one by one: a key that adds a letter, one that takes one
+   * away, one that opens or closes a paragraph.
+   */
+  interface KeyedScenario {
+    readonly name: string;
+    readonly base: () => Y.Doc;
+    readonly keys: readonly ((doc: Y.Doc) => void)[];
+    readonly twins: readonly Twin[];
+  }
+
+  /** Typing `text` at the end of a paragraph, one letter a key. */
+  const typingKeys = (path: readonly number[], text: string) =>
+    [...text].map((letter) => (doc: Y.Doc) => {
+      const run = textAt(doc, path);
+      run.insert(run.length, letter);
+    });
+  /** Backspace, `count` keys, at the end of a paragraph. */
+  const backspaceKeys = (path: readonly number[], count: number) =>
+    Array.from({ length: count }, () => (doc: Y.Doc) => {
+      const run = textAt(doc, path);
+      run.delete(run.length - 1, 1);
+    });
+  /** A paragraph of another person's, with `text` in it, far from mine. */
+  const farWith = (text: string) => (doc: Y.Doc) => type(doc, [4], text);
+
+  const keyedScenarios: readonly KeyedScenario[] = [
+    {
+      name: "I type there behind beta, so that it reads the for a moment",
+      base: FIVE,
+      keys: typingKeys([1], " there"),
+      twins: [
+        twin(
+          "somebody else's changed paragraph has the in it",
+          "holds",
+          true,
+          farWith("the"),
+        ),
+        twin(
+          "somebody else's changed paragraph has blue in it",
+          "holds",
+          true,
+          farWith("blue"),
+        ),
+      ],
+    },
+    {
+      name: "I type red behind beta and delete it again",
+      base: FIVE,
+      keys: [...typingKeys([1], " red"), ...backspaceKeys([1], 4)],
+      twins: [
+        twin(
+          "somebody else's changed paragraph has red in it",
+          "behind",
+          true,
+          farWith("red"),
+        ),
+        twin(
+          "somebody else's changed paragraph has blue in it",
+          "holds",
+          true,
+          farWith("blue"),
+        ),
+      ],
+    },
+    {
+      name: "I type teh, go back two letters and type he",
+      base: FIVE,
+      keys: [
+        ...typingKeys([1], " teh"),
+        ...backspaceKeys([1], 2),
+        ...typingKeys([1], "he"),
+      ],
+      twins: [
+        twin(
+          "somebody else's changed paragraph has the in it",
+          "holds",
+          true,
+          farWith("the"),
+        ),
+        twin(
+          "somebody else's changed paragraph has teh in it",
+          "behind",
+          true,
+          farWith("teh"),
+        ),
+      ],
+    },
+    {
+      name: "I type a new paragraph key by key and delete it, so the body reads as before",
+      base: FIVE,
+      keys: [
+        (doc) => insertAt(doc, 2, paragraphOf("")),
+        ...typingKeys([2], "hello"),
+        (doc) => removeAt(doc, 2),
+      ],
+      twins: [
+        twin(
+          "the copy still has it, moved and with a word added",
+          "behind",
+          true,
+          (doc) => {
+            insertAt(doc, 4, paragraphOf("hello later"));
+            type(doc, [5], "vx");
+          },
+        ),
+        twin(
+          "the copy has only half of the word, moved, with later behind it",
+          "behind",
+          true,
+          (doc) => {
+            insertAt(doc, 4, paragraphOf("hel later"));
+            type(doc, [5], "vx");
+          },
+        ),
+        twin(
+          "the copy does not have it, somebody else typed elsewhere",
+          "holds",
+          true,
+          farWith("vx"),
+        ),
+      ],
+    },
+  ];
+
+  interface Update {
+    readonly update: Uint8Array;
+    readonly own: boolean;
+  }
+  /** Each step is an edit that the old server confirmed: its base, then its own state. */
+  const playSteps = (
+    mine: Y.Doc,
+    steps: readonly ((doc: Y.Doc) => void)[],
+  ): Update[] =>
+    steps.flatMap((step) => {
+      const before = Y.encodeStateAsUpdate(mine);
+      step(mine);
+      return [
+        { update: before, own: false },
+        { update: Y.encodeStateAsUpdate(mine), own: true },
+      ];
+    });
+  /** The base once, then one update of mine for every key. */
+  const playKeys = (
+    mine: Y.Doc,
+    keys: readonly ((doc: Y.Doc) => void)[],
+  ): Update[] => {
+    const updates: Update[] = [
+      { update: Y.encodeStateAsUpdate(mine), own: false },
+    ];
+    const record = (update: Uint8Array) => updates.push({ update, own: true });
+    mine.on("update", record);
+    for (const key of keys) key(mine);
+    mine.off("update", record);
+    return updates;
+  };
+
+  const everyScenario: readonly {
+    readonly name: string;
+    readonly base: () => Y.Doc;
+    readonly play: (mine: Y.Doc) => Update[];
+    readonly twins: readonly Twin[];
+  }[] = [
     ...scenarios.map((scenario) => ({
       name: scenario.name,
       base: scenario.base,
-      steps: [scenario.mine],
+      play: (mine: Y.Doc) => playSteps(mine, [scenario.mine]),
       twins: scenario.twins,
     })),
-    ...steppedScenarios,
+    ...steppedScenarios.map((scenario) => ({
+      name: scenario.name,
+      base: scenario.base,
+      play: (mine: Y.Doc) => playSteps(mine, scenario.steps),
+      twins: scenario.twins,
+    })),
+    ...keyedScenarios.map((scenario) => ({
+      name: scenario.name,
+      base: scenario.base,
+      play: (mine: Y.Doc) => playKeys(mine, scenario.keys),
+      twins: scenario.twins,
+    })),
   ];
 
   describe.each(everyScenario)("$name", (scenario) => {
-    it.each(scenario.twins)("$label: $answer", (entry) => {
+    it.each(scenario.twins)("$label: $answer", async (entry) => {
       const base = scenario.base();
       const mine = fork(base, 2);
-      const edits: { baseUpdate: Uint8Array; localUpdate: Uint8Array }[] = [];
-      for (const step of scenario.steps) {
-        const before = Y.encodeStateAsUpdate(mine);
-        step(mine);
-        edits.push({
-          baseUpdate: before,
-          localUpdate: Y.encodeStateAsUpdate(mine),
-        });
-      }
+      const updates = scenario.play(mine);
       const copy = fork(base, 3);
       if (entry.withMine)
         Y.applyUpdate(
@@ -1124,6 +1290,12 @@ describe("judgeSuccessorBody: the confirmed changes of mine are in the copy", ()
         );
       entry.others(copy);
       const whole = Y.encodeStateAsUpdate(mine);
+      const ownChanges = entry.reads
+        ? await createConfirmedBodyReader(ARTIFACT_ID)(
+            { updates, whole },
+            () => true,
+          )
+        : null;
       expect(
         judgeSuccessorBody({
           artifactId: ARTIFACT_ID,
@@ -1132,9 +1304,7 @@ describe("judgeSuccessorBody: the confirmed changes of mine are in the copy", ()
             hostId: POOL_HOST_ID,
             publishedSeq: entry.confirmedSeq,
             body: whole,
-            ownChanges: entry.reads
-              ? readBodyChanges({ artifactId: ARTIFACT_ID, edits, whole })
-              : null,
+            ownChanges,
           },
           successor: {
             hostId: COMPUTER,
