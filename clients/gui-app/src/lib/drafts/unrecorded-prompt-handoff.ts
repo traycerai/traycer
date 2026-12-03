@@ -164,6 +164,8 @@ export interface PromptHandoffRecovery {
 export interface PromptHandoffOutcome {
   /** The installed draft's id, or `null` when the identity fence refused it. */
   readonly draftId: string | null;
+  /** The install preserved the full prompt and its attachments. */
+  readonly complete: boolean;
   /** Settles once every image read this handoff started has finished. */
   readonly readsSettled: Promise<void>;
 }
@@ -258,7 +260,7 @@ export async function buildUnrecordedPromptHandoff(args: {
       // Awaited INSIDE the try on purpose: a rejection from the text-only path
       // must reach the catch below, not escape to the caller.
       const draftId = await installTextOnly({ ...args, cause: "timed-out" });
-      return { draftId, readsSettled };
+      return { draftId, readsSettled, complete: false };
     }
     if (raced.kind === "failed") throw raced.error;
     // A budget refusal, not a read failure - the words are still here and the
@@ -266,7 +268,7 @@ export async function buildUnrecordedPromptHandoff(args: {
     // than throwing.
     if (raced.kind === "refused") {
       const draftId = await installTextOnly({ ...args, cause: "capacity" });
-      return { draftId, readsSettled: Promise.resolve() };
+      return { draftId, readsSettled: Promise.resolve(), complete: false };
     }
     try {
       const draftId = installHandoffDraft({
@@ -292,7 +294,14 @@ export async function buildUnrecordedPromptHandoff(args: {
           droppedAnnotations: args.browserAnnotations.length,
         }),
       });
-      return { draftId, readsSettled: Promise.resolve() };
+      return {
+        draftId,
+        readsSettled: Promise.resolve(),
+        complete:
+          draftId !== null &&
+          raced.droppedInline === 0 &&
+          args.browserAnnotations.length === 0,
+      };
     } finally {
       // Always: an install that threw must not pin the reservation for the
       // rest of the session.
@@ -302,7 +311,7 @@ export async function buildUnrecordedPromptHandoff(args: {
     const draftId = await installTextOnly({ ...args, cause: causeOf(error) });
     // The import either settled (that is how we got here) or has already had
     // its reservation released by the `finally` above.
-    return { draftId, readsSettled: Promise.resolve() };
+    return { draftId, readsSettled: Promise.resolve(), complete: false };
   }
 }
 
@@ -452,6 +461,7 @@ export function buildTextOnlyPromptHandoff(
   // are free the moment this returns.
   return installTextOnly(args).then((draftId) => ({
     draftId,
+    complete: false,
     readsSettled: Promise.resolve(),
   }));
 }

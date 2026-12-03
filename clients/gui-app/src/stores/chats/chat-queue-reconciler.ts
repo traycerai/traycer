@@ -9,6 +9,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
+import type { AccountWriteLifetime } from "@/lib/persist/preference-storage";
 import {
   restoreResultManifestSchema,
   type RestoreResultManifest,
@@ -422,6 +423,7 @@ export interface UnrecoverableSendPrompt {
   /** The same account text the notice renders - `handedBack: false`. */
   readonly reason: string;
   readonly reasonIsRemovedProfile: boolean;
+  readonly lifetime?: AccountWriteLifetime;
 }
 
 /**

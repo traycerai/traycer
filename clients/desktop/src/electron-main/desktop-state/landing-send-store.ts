@@ -262,6 +262,7 @@ export class LandingSendStore {
   private readonly pendingRetirements = new Map<string, PendingRetirement>();
   private readonly heldChatSends = new Map<string, HeldChatSend>();
   private readonly preparingImageRetries = new Map<string, string>();
+  private displacedDraftRevision = 0;
   private readonly unverifiedChatDeliveries = new Map<
     string,
     {
@@ -427,6 +428,7 @@ export class LandingSendStore {
     }
     this.replayChatDeliveries();
     this.settleReturnedChatDrafts();
+    this.displacedDraftRevision++;
     if (publish) {
       this.prune();
       this.emitRetirementChange();
@@ -596,8 +598,14 @@ export class LandingSendStore {
     this.stopDraftAccountSession?.();
     this.isCurrentDraftAccount = (accountId) =>
       desktopLocalAccountId(session.get()) === accountId;
+    let accountId = desktopLocalAccountId(session.get());
     const resume = (): void => {
-      if (this.settleReturnedChatDrafts()) this.emit();
+      const next = desktopLocalAccountId(session.get());
+      if (next === accountId) return;
+      accountId = next;
+      this.settleReturnedChatDrafts();
+      this.displacedDraftRevision++;
+      this.emit();
     };
     session.on("change", resume);
     this.stopDraftAccountSession = () => session.off("change", resume);
@@ -1119,8 +1127,12 @@ export class LandingSendStore {
         kind: "unavailable",
         reason: "draft send cannot be retried",
       });
+    if (!this.recordChatDraftReturn(send, "retry-preparing"))
+      return unchanged({
+        kind: "unavailable",
+        reason: "draft refusal could not be saved",
+      });
     this.preparingImageRetries.set(request.clientActionId, windowId);
-    this.recordChatDraftReturn(send, "retry-preparing");
     return unchanged({ kind: "chat-draft-send-tracked" });
   }
 
@@ -1295,7 +1307,7 @@ export class LandingSendStore {
   private recordChatDraftReturn(
     send: TrackedChatSend,
     returned: NonNullable<TrackedChatSend["returned"]>,
-  ): void {
+  ): boolean {
     const state = this.readyState();
     const next = { ...send, returned };
     const held = [...this.heldChatSends].find(([, { send: row }]) =>
@@ -1304,12 +1316,15 @@ export class LandingSendStore {
     const chatSends = state.chatSends.map((row) =>
       sameChatSendAction(row, send) ? next : row,
     );
-    if (
-      held !== undefined ||
-      !this.retirementReady() ||
-      !this.commit({ ...state, chatSends }, "track-chat-send")
-    )
-      this.holdChatSend(held?.[0], next, "pending");
+    const saved =
+      held === undefined &&
+      this.retirementReady() &&
+      this.commit({ ...state, chatSends }, "track-chat-send");
+    if (!saved && returned === "retry-preparing") return false;
+    if (!saved) this.holdChatSend(held?.[0], next, "pending");
+    if (returned === "displaced" && send.returned !== returned)
+      this.displacedDraftRevision++;
+    return saved;
   }
 
   private chatSendsWithHeldChanges(): readonly TrackedChatSend[] {
@@ -2379,6 +2394,7 @@ export class LandingSendStore {
       );
     return {
       coverage: this.retirementReady() ? "complete" : "fresh-only",
+      displacedDraftRevision: this.displacedDraftRevision,
       stamps: Object.fromEntries(
         stamps.filter(([id]) => !state.clearedStampIds.has(id)),
       ),
@@ -2430,6 +2446,7 @@ export class LandingSendStore {
 
   /** Clear removes local drafts while their creates can still land. */
   private acceptClear(): void {
+    this.displacedDraftRevision++;
     // A read retry can publish window rows synchronously. Let the Clear
     // listeners discard their old snapshots before normal read recovery.
     const wasIndexHeld = this.indexHeld;

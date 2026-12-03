@@ -2,7 +2,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { createHash } from "node:crypto";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { fileNodeAttrs } from "@/lib/composer/__tests__/file-attachment-fixtures";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
@@ -1024,13 +1024,82 @@ it.each(["signed-in", "unverified", "signing-in", "signed-out"])(
   },
 );
 
-it.each(["empty", "occupied"] as const)(
-  "holds a late refusal for its originating account across a restart with an %s slot",
-  async (slot) => {
+async function checkDisplacedClose({
+  scenario,
+  main,
+  ledger,
+  renderer,
+  actionId,
+  cropHash,
+}: {
+  readonly scenario: "clear" | "sidecar";
+  readonly main: DesktopStateTestMain;
+  readonly ledger: LandingSendsTestMain;
+  readonly renderer: Renderer;
+  readonly actionId: string;
+  readonly cropHash: string;
+}): Promise<void> {
+  const landing = await import("@/stores/home/landing-draft-store");
+  const { createDesktopPerWindowProjectionBridge } =
+    await import("@/lib/windows/per-window-projection-debounce");
+  const window = ledger.openWindow("w3");
+  const bridge = createDesktopPerWindowProjectionBridge({
+    update: window.updateWindowState,
+  });
+  landing.setLandingDraftDesktopProjectionBridge(bridge);
+  landing.applyLandingDraftDesktopProjection(window.firstSnapshot());
+  harness.cleanup.push(() => bridge.dispose());
+  const handoff = await import("@/lib/drafts/unrecorded-prompt-handoff");
+  const build = vi.spyOn(handoff, "buildUnrecordedPromptHandoff");
+  harness.cleanup.push(() => build.mockRestore());
+  if (scenario === "clear") {
+    await main.service.clear({
+      requestId: "clear-after-reading-displaced-return",
+    });
+  } else {
+    expect(
+      renderer.session.handle.store.getState().lastCopyPrompts[actionId]
+        ?.browserAnnotations,
+    ).toEqual([annotationRecord(cropHash)]);
+    expect(ledger.store.chatDraftRootHashes().has(cropHash)).toBe(true);
+  }
+  renderer.session.handle.dispose();
+  await Promise.all(
+    build.mock.results.flatMap(({ type, value }) =>
+      type === "return" ? [value] : [],
+    ),
+  );
+  await bridge.flush();
+  if (scenario === "clear") {
+    expect(build).not.toHaveBeenCalled();
+    expect(window.firstSnapshot().landingDrafts).toEqual([]);
+  } else {
+    expect(JSON.stringify(window.firstSnapshot().landingDrafts)).toContain(
+      "fix the login bug",
+    );
+    expect(ledger.store.chatDraftRootHashes().has(cropHash)).toBe(true);
+    expect(ledger.view().deliveries).toEqual([]);
+  }
+}
+
+it.each([
+  "empty slot",
+  "occupied slot",
+  "late ledger",
+  "clear",
+  "sidecar",
+] as const)(
+  "holds a late refusal for its originating account across a restart with %s",
+  async (scenario) => {
     const { main, ledger, renderer } = await openChatWithMainAuth();
     renderer.composer.useComposerDraftStore
       .getState()
       .replaceDraft(address, MESSAGE_CONTENT, null);
+    const cropHash = "a".repeat(64);
+    if (scenario === "sidecar")
+      renderer.composer.useComposerDraftStore
+        .getState()
+        .addBrowserAnnotation(address, annotationRecord(cropHash));
     renderer.composer.recordComposerAuthoredEdit(address);
     await main.flush();
     const messageId = dispatchCaptured(renderer);
@@ -1041,7 +1110,7 @@ it.each(["empty", "occupied"] as const)(
     await main.flush();
 
     const newer =
-      slot === "empty"
+      scenario === "empty slot"
         ? null
         : {
             type: "doc",
@@ -1108,6 +1177,12 @@ it.each(["empty", "occupied"] as const)(
     );
     harness.preferences = restarted;
     restarted.setSignedIn("account-b", "b@example.test");
+    const file = join(main.directory, "landing-sends.json");
+    const parked = join(main.directory, "landing-sends-parked.json");
+    if (scenario === "late ledger") {
+      await rename(file, parked);
+      await mkdir(file);
+    }
     const reopened = await LandingSendsTestMain.attachWithDraftAccount(
       restarted.service,
       main.directory,
@@ -1118,16 +1193,37 @@ it.each(["empty", "occupied"] as const)(
     restarted.setSignedIn("account-a", "a@example.test");
     await restarted.flush();
     const original = await harness.openRenderer(restarted, reopened, "w3");
-    expect(
-      original.composer.readComposerDraftSnapshot(address).content,
-    ).toEqual(newer ?? MESSAGE_CONTENT);
-    if (newer !== null) {
+    if (scenario === "late ledger") {
+      expect(original.session.handle.store.getState().lastCopyPrompts).toEqual(
+        {},
+      );
+      await rmdir(file);
+      await rename(parked, file);
+      reopened.store.load();
+    }
+    await vi.waitFor(() =>
       expect(
-        original.session.handle.store.getState().lastCopyPrompts[
-          wire.clientActionId
-        ]?.content,
-      ).toEqual(MESSAGE_CONTENT);
+        original.composer.readComposerDraftSnapshot(address).content,
+      ).toEqual(newer ?? MESSAGE_CONTENT),
+    );
+    if (newer !== null) {
+      await vi.waitFor(() =>
+        expect(
+          original.session.handle.store.getState().lastCopyPrompts[
+            wire.clientActionId
+          ]?.content,
+        ).toEqual(MESSAGE_CONTENT),
+      );
       expect(reopened.view().deliveries).toEqual([]);
+      if (scenario === "clear" || scenario === "sidecar")
+        await checkDisplacedClose({
+          scenario,
+          main: restarted,
+          ledger: reopened,
+          renderer: original,
+          actionId: wire.clientActionId,
+          cropHash,
+        });
     }
   },
 );
@@ -1188,7 +1284,7 @@ it("permits the same image bytes on an inline retry and refuses different bytes"
   ).toMatchObject([{ content: original }, { content: inline }]);
 });
 
-async function parkImageRetry() {
+async function startImageSend() {
   const { main, ledger, renderer } = await start();
   const bytes = Uint8Array.of(1, 2, 3);
   const hash = createHash("sha256").update(bytes).digest("hex");
@@ -1259,13 +1355,6 @@ async function parkImageRetry() {
       token: null,
     });
   };
-  rejectAttachment(sent.clientActionId);
-  await reading.promise;
-  const emptied = { type: "doc", content: [{ type: "paragraph" }] };
-  expect(composer.readComposerDraftSnapshot(address).content).toEqual(emptied);
-  const frames = () =>
-    renderer.session.sent.filter((frame) => frame.kind === "send");
-  expect(frames()).toHaveLength(1);
   return {
     main,
     ledger,
@@ -1275,11 +1364,70 @@ async function parkImageRetry() {
     draftId,
     sent,
     rejectAttachment,
-    frames,
-    emptied,
+    frames: () =>
+      renderer.session.sent.filter((frame) => frame.kind === "send"),
+    reading: reading.promise,
+    reader,
     supplyBytes: () => read.resolve(bytes),
   };
 }
+
+async function parkImageRetry() {
+  const fixture = await startImageSend();
+  fixture.rejectAttachment(fixture.sent.clientActionId);
+  await fixture.reading;
+  const emptied = { type: "doc", content: [{ type: "paragraph" }] };
+  expect(
+    fixture.renderer.composer.readComposerDraftSnapshot(address).content,
+  ).toEqual(emptied);
+  expect(fixture.frames()).toHaveLength(1);
+  return { ...fixture, emptied };
+}
+
+async function restartImageLedger(
+  main: DesktopStateTestMain,
+  ledger: LandingSendsTestMain,
+) {
+  await ledger.close();
+  await main.quit();
+  const restarted = await DesktopStateTestMain.createIn(
+    main.directory,
+    new DesktopStateTestAuthSession(),
+    nodeDesktopStateFs,
+  );
+  harness.preferences = restarted;
+  const reopened = await LandingSendsTestMain.attach(
+    restarted.service,
+    main.directory,
+    new ManualSendsClock(),
+  );
+  harness.retirements = reopened;
+  await restarted.flush();
+  return { restarted, reopened };
+}
+
+it("hands back the draft without reading retry bytes when the first refusal cannot be saved", async () => {
+  const {
+    main,
+    ledger,
+    state,
+    content,
+    sent,
+    rejectAttachment,
+    frames,
+    reader,
+  } = await startImageSend();
+  ledger.fs.failNext = "write";
+  rejectAttachment(sent.clientActionId);
+  expect(state.getState().hashOnlyRecoveries).toEqual({});
+  const { restarted, reopened } = await restartImageLedger(main, ledger);
+  const replacement = await openRenderer(restarted, reopened, "w2");
+  expect(
+    replacement.composer.readComposerDraftSnapshot(address).content,
+  ).toEqual(content);
+  expect(frames()).toHaveLength(1);
+  expect(reader).not.toHaveBeenCalled();
+});
 
 it.each(["delivered", "refused", "closed"] as const)(
   "keeps the taken draft in custody until hash-only recovery is %s",
@@ -1365,21 +1513,7 @@ it.each(["before dispatch", "after dispatch"] as const)(
       supplyBytes();
       await vi.waitFor(() => expect(frames()).toHaveLength(2));
     }
-    await ledger.close();
-    await main.quit();
-    const restarted = await DesktopStateTestMain.createIn(
-      main.directory,
-      new DesktopStateTestAuthSession(),
-      nodeDesktopStateFs,
-    );
-    harness.preferences = restarted;
-    const reopened = await LandingSendsTestMain.attach(
-      restarted.service,
-      main.directory,
-      new ManualSendsClock(),
-    );
-    harness.retirements = reopened;
-    await restarted.flush();
+    const { restarted, reopened } = await restartImageLedger(main, ledger);
     const replacement = await openRenderer(restarted, reopened, "w2");
     expect(
       replacement.composer.readComposerDraftSnapshot(address).content,

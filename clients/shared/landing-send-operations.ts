@@ -299,6 +299,8 @@ export interface LandingDraftDeleteTarget {
 
 /** What every window hears after each change. */
 export interface LandingSendsView {
+  /** Changes when a chat may recover a different set of refused prompts. */
+  readonly displacedDraftRevision?: number;
   /** An unreadable import index holds older stamps and deliveries. */
   readonly coverage: "complete" | "fresh-only";
   readonly stamps: LandingSendStamps;

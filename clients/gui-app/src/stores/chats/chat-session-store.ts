@@ -18,6 +18,7 @@ import {
   settleDesktopChatDraftSend,
   finishDesktopDisplacedDraftReturn,
   hasSavedLandingRecovery,
+  useLandingSendStamps,
   type DesktopDraftDelivery,
 } from "@/lib/persist/landing-sends-port";
 import type { QueueEditDraftProof } from "@traycer-clients/shared/landing-send-operations";
@@ -4973,6 +4974,80 @@ export function createChatSessionStoreWithNotificationDependencies(
       applyBufferedDeltas();
     };
 
+    const restoreDisplacedChatDrafts = (): void => {
+      const state = get();
+      const expired = new Set(
+        Object.values(state.lastCopyPrompts)
+          .filter(
+            (prompt) =>
+              prompt.lifetime !== undefined &&
+              !draftWriteStillCurrent(prompt.lifetime),
+          )
+          .map((prompt) => prompt.clientActionId),
+      );
+      if (expired.size > 0)
+        set({
+          lastCopyPrompts: Object.fromEntries(
+            Object.entries(state.lastCopyPrompts).filter(
+              ([id]) => !expired.has(id),
+            ),
+          ),
+          errorNotices: state.errorNotices.filter(
+            (notice) => !expired.has(notice.clientActionId ?? ""),
+          ),
+        });
+      const lifetime = captureAccountWriteLifetime();
+      if (!draftWriteStillCurrent(lifetime)) return;
+      for (const { actionId, submitted } of readDesktopDisplacedChatDrafts(
+        chatDraftScope,
+      )) {
+        const state = get();
+        if (
+          state.failedSendRestoration?.clientActionId === actionId ||
+          Object.hasOwn(state.lastCopyPrompts, actionId) ||
+          state.deliveredLastCopyActionIds.has(actionId)
+        )
+          continue;
+        const draft = parseMirroredDraftRow(submitted);
+        const content = jsonContentRecordV100.schema.safeParse(draft?.content);
+        if (!content.success) continue;
+        const refused: UnrecoverableSend = {
+          clientActionId: actionId,
+          content: content.data,
+          browserAnnotations: parseBrowserAnnotationRecords(
+            draft?.browserAnnotations,
+          ),
+          circumstance: "A message was not confirmed after reconnect",
+          reasonIsRemovedProfile: false,
+          account: EMPTY_DEAD_SEND_ACCOUNT,
+        };
+        set({
+          errorNotices: appendErrorNotice(
+            state.errorNotices,
+            unrecoverableSendNotice(refused),
+            state.deliveredNoticeActionIds,
+          ),
+          lastCopyPrompts: {
+            ...state.lastCopyPrompts,
+            [actionId]: { ...unrecoverableSendPrompt(refused), lifetime },
+          },
+        });
+      }
+    };
+
+    const stopDisplacedRecovery = desktopLandingSends()
+      ? useLandingSendStamps.subscribe(({ view }, previous) => {
+          if (
+            view?.displacedDraftRevision ===
+            previous.view?.displacedDraftRevision
+          )
+            return;
+          queueMicrotask(() => {
+            if (!disposed && get().snapshotLoaded) restoreDisplacedChatDrafts();
+          });
+        })
+      : null;
+
     /**
      * The authoritative-snapshot fold, shared by BOTH lines.
      *
@@ -5004,41 +5079,6 @@ export function createChatSessionStoreWithNotificationDependencies(
      * the legacy scan, or the host's scalar - and the two agree by running the
      * same selection.
      */
-    const restoreDisplacedChatDrafts = (): void => {
-      for (const { actionId, submitted } of readDesktopDisplacedChatDrafts(
-        chatDraftScope,
-      )) {
-        const state = get();
-        if (
-          state.failedSendRestoration?.clientActionId === actionId ||
-          Object.hasOwn(state.lastCopyPrompts, actionId) ||
-          state.deliveredLastCopyActionIds.has(actionId)
-        )
-          continue;
-        const draft = parseMirroredDraftRow(submitted);
-        const content = jsonContentRecordV100.schema.safeParse(draft?.content);
-        if (!content.success) continue;
-        const refused: UnrecoverableSend = {
-          clientActionId: actionId,
-          content: content.data,
-          browserAnnotations: parseBrowserAnnotationRecords(
-            draft?.browserAnnotations,
-          ),
-          circumstance: "A message was not confirmed after reconnect",
-          reasonIsRemovedProfile: false,
-          account: EMPTY_DEAD_SEND_ACCOUNT,
-        };
-        set({
-          errorNotices: appendErrorNotice(
-            state.errorNotices,
-            unrecoverableSendNotice(refused),
-            state.deliveredNoticeActionIds,
-          ),
-          lastCopyPrompts: recordLastCopyPrompt(state.lastCopyPrompts, refused),
-        });
-      }
-    };
-
     const applyAuthoritativeSnapshot = (
       frame: ChatSnapshotFrame,
       extra: Partial<ChatSessionState> | null,
@@ -7679,6 +7719,8 @@ export function createChatSessionStoreWithNotificationDependencies(
         queueEdits: queueEditRecordsInCustody(state.queueEditRecords),
         accountForRetry: retryHandoffAccountFor,
       })) {
+        const lifetime = source.lifetime ?? captureAccountWriteLifetime();
+        if (!draftWriteStillCurrent(lifetime)) continue;
         const captureId = uuidv4();
         // Root the bytes for the capture. Registered BEFORE the first await:
         // `dispose()` drops this store from `liveChatSessionStores`
@@ -7697,7 +7739,8 @@ export function createChatSessionStoreWithNotificationDependencies(
         // account's landing partition.
         const startedAtGeneration = identityGeneration;
         const stillCurrent = (): boolean =>
-          identityGeneration === startedAtGeneration;
+          identityGeneration === startedAtGeneration &&
+          draftWriteStillCurrent(lifetime);
         // Released once the handoff's READS have settled, which is not the
         // same moment as its install. The image resolution is bounded but not
         // cancellable, so a deadline that fires leaves the original import
@@ -7766,7 +7809,11 @@ export function createChatSessionStoreWithNotificationDependencies(
               .getState()
               .drafts.find(({ id }) => id === outcome.draftId);
             try {
-              if (draft !== undefined && chatDraftScope !== null) {
+              if (
+                outcome.complete &&
+                draft !== undefined &&
+                chatDraftScope !== null
+              ) {
                 await flushLandingDraftProjection();
                 if (
                   stillCurrent() &&
@@ -8024,14 +8071,6 @@ export function createChatSessionStoreWithNotificationDependencies(
       // two cases are the same case.
     };
 
-    const recoveryCanDispatch = (recovery: HashOnlyRecoveryState): boolean => {
-      const clear = currentDesktopClearRevision();
-      return (
-        (clear === null || clear === recovery.lifetime.clearRevision) &&
-        accountWriteLifetimeCurrent(recovery.lifetime)
-      );
-    };
-
     /**
      * Hand a stalled recovery back to the composer, loudly - the ordinary
      * refusal outcome, reached late.
@@ -8112,7 +8151,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (
           alreadyRecorded ||
           mainKeptPrompt ||
-          !recoveryCanDispatch(recovery)
+          !draftWriteStillCurrent(recovery.lifetime)
         ) {
           return retired;
         }
@@ -8249,7 +8288,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (!Object.hasOwn(get().hashOnlyRecoveries, recovery.clientActionId)) {
         return;
       }
-      if (!recoveryCanDispatch(recovery)) {
+      if (!draftWriteStillCurrent(recovery.lifetime)) {
         abandonHashOnlyRecovery(recovery, recovery.reason, false);
         return;
       }
@@ -8287,7 +8326,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         get,
         frame,
         retriesActionId: recovery.clientActionId,
-        dispatchIsCurrent: () => recoveryCanDispatch(recovery),
+        dispatchIsCurrent: () => draftWriteStillCurrent(recovery.lifetime),
         pending: {
           clientActionId,
           action: "send",
@@ -13016,6 +13055,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       },
       dispose: () => {
         if (disposed) return;
+        stopDisplacedRecovery?.();
         unsubscribeSendTimings?.();
         sendTimings.clear();
         // BEFORE `disposed = true` and before the store leaves
@@ -14660,6 +14700,14 @@ export interface SendChatSessionMessageInput {
  * ambient state at dispatch time is frozen here instead, because the ambient
  * values belong to whatever the user is doing NOW, not to this send.
  */
+function draftWriteStillCurrent(lifetime: AccountWriteLifetime): boolean {
+  const clear = currentDesktopClearRevision();
+  return (
+    (clear === null || clear === lifetime.clearRevision) &&
+    accountWriteLifetimeCurrent(lifetime)
+  );
+}
+
 interface HashOnlyRecoveryState {
   readonly sentAt: number;
   readonly lifetime: AccountWriteLifetime;
@@ -14720,6 +14768,7 @@ interface UnrecordedPrompt {
    */
   readonly reason: string;
   readonly reasonIsRemovedProfile: boolean;
+  readonly lifetime?: AccountWriteLifetime;
 }
 
 /**
