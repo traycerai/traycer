@@ -1,6 +1,12 @@
 import type { ProvedBodyPlacement } from "@/lib/editor/place-uncovered-body-changes";
-import type { ArtifactBodyTakeoverSeed } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ArtifactBodyReplaySource,
+  ArtifactBodyTakeoverSeed,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
+  compareArtifactSeedCoverage,
+  readReceiptedReplayBase,
   seedCoversOutgoingBody,
   type ArtifactSeedRequirement,
 } from "./artifact-seed-coverage";
@@ -40,8 +46,33 @@ export interface SuccessorCopy extends Pick<
  */
 export type OutgoingBodyRuling =
   | { readonly kind: "proved"; readonly placement: ProvedBodyPlacement }
-  | { readonly kind: "unanswered"; readonly covered: boolean }
+  | {
+      readonly kind: "unanswered";
+      readonly covered: boolean;
+      readonly savedOffer?: {
+        readonly receipt: ArtifactSeedCoverage;
+        readonly successor: Uint8Array;
+      };
+    }
   | { readonly kind: "unproved" };
+
+/** Use the saved offer as the replay basis if its prefix can be recovered. */
+export function rebaseSavedBodyOffer(
+  artifactId: string,
+  source: ArtifactBodyReplaySource,
+  ruling: OutgoingBodyRuling | null,
+): ArtifactBodyReplaySource {
+  if (ruling?.kind !== "unanswered" || ruling.savedOffer === undefined)
+    return source;
+  const { receipt, successor } = ruling.savedOffer;
+  const baseUpdate = readReceiptedReplayBase(
+    artifactId,
+    source,
+    receipt,
+    successor,
+  );
+  return baseUpdate === null ? source : { ...source, baseUpdate };
+}
 
 /**
  * The position that covers the whole confirmed copy, or null when it is not
@@ -108,11 +139,22 @@ export function ruleOnOutgoingBody({
   });
   // A copy that holds the confirmed edits can still lack the unanswered ones,
   // and no answer for them comes after the move. They are placed again.
-  if (requirement.offered)
+  if (requirement.offered) {
+    const { receipt } = requirement;
+    if (
+      receipt !== null &&
+      compareArtifactSeedCoverage(copy.receipt, receipt) === "covered"
+    )
+      return {
+        kind: "unanswered",
+        covered: true,
+        savedOffer: { receipt, successor: copy.update },
+      };
     return {
       kind: "unanswered",
       covered: verdict === "holds" || covered(),
     };
+  }
   if (verdict === "holds") return { kind: "proved", placement: "by-word" };
   if (verdict === "holds-own-copy")
     return { kind: "proved", placement: "by-block" };

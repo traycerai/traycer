@@ -122,6 +122,7 @@ import {
   type ArtifactSeedRequirement,
 } from "./runtime/artifact-seed-coverage";
 import {
+  rebaseSavedBodyOffer,
   ruleOnOutgoingBody,
   type OutgoingBodyRuling,
   type SuccessorCopy,
@@ -4025,7 +4026,9 @@ export function createOpenEpicStore(
             else if (ruling?.kind === "proved") proved = ruling.placement;
             return {
               ...carry,
-              source: unplaced.source,
+              source: unplaced.placedUnanswered
+                ? unplaced.source
+                : rebaseSavedBodyOffer(artifactId, unplaced.source, ruling),
               unanswered,
               ...(proved === undefined ? {} : { proved }),
               covered: () => {

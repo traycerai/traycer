@@ -183,4 +183,70 @@ describe("an open document during a pool rollout", () => {
       }
     },
   );
+
+  it.each(["complete", "partial", "foreign", "missing"] as const)(
+    "carries only the typing the replacement still needs (%s receipt)",
+    async (receipt) => {
+      const openedByApp = new Map<number, OpenedCopy>();
+      const scenario = await openProofScenario({
+        name: `lost-answer-${receipt}`,
+        hosts: [0, 1].map(() => ({ hostId: POOL_HOST_ID, minor: 5 })),
+        seed: BASE,
+        seedPosition: 10,
+        openedByApp,
+      });
+      const outgoing = scenario.first;
+      outgoing.answerPosition = 11;
+      scenario.type("confirmed");
+      await scenario.settle();
+      expect(scenario.unsynced()).toBe(false);
+      const confirmed = textOf(outgoing.doc, scenario.artifactId);
+      expect(confirmed).toEqual([`${BASE[0]} confirmed`, BASE[1]]);
+
+      const before = outgoing.received().length;
+      outgoing.answers = false;
+      scenario.type("offered");
+      await scenario.settle();
+      const sent = outgoing.received().slice(before);
+      expect(sent).toHaveLength(1);
+      const offered = sent.at(0);
+      assertTestFixture(offered, "expected one unanswered batch");
+      expect(scenario.unsynced()).toBe(true);
+      if (receipt === "complete") Y.applyUpdate(outgoing.doc, offered.update);
+      const saved = textOf(outgoing.doc, scenario.artifactId);
+      expect(saved).toEqual(
+        receipt === "complete"
+          ? [`${BASE[0]} confirmed offered`, BASE[1]]
+          : confirmed,
+      );
+      openedByApp.set(1, {
+        paragraphs: saved,
+        seedPosition: receipt === "complete" ? 12 : 11,
+        answerPosition: 13,
+        ...(receipt === "missing"
+          ? {}
+          : {
+              receiptFrom: {
+                guid: receipt === "foreign" ? "other-guid" : outgoing.guid,
+                doc: outgoing.doc,
+              },
+            }),
+      });
+
+      scenario.lose(outgoing);
+      await scenario.settle();
+      scenario.type("later");
+      await scenario.settle();
+      expect(outgoing.received()).toHaveLength(before + 1);
+      scenario.replace(outgoing);
+      await scenario.settle();
+
+      const successor = scenario.servers().at(1);
+      assertTestFixture(successor, "expected the replacement pool");
+      const expected = [`${BASE[0]} confirmed offered later`, BASE[1]];
+      expect(scenario.shown()).toEqual(expected);
+      expect(textOf(successor.doc, scenario.artifactId)).toEqual(expected);
+      expect(scenario.unsynced()).toBe(false);
+    },
+  );
 });
