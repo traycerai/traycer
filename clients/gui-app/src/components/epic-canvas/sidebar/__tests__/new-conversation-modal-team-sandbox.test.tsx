@@ -73,6 +73,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   readStagedSandbox,
   useStagedSandboxStore,
+  type StagedChatLaunch,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import {
@@ -656,7 +657,7 @@ vi.mock(
       useStagedSandboxSend: (input: StagedSendInput) => {
         testState.stagedSendInput = input;
         return {
-          intercept: (): boolean => {
+          intercept: (chatLaunch: StagedChatLaunch | null): boolean => {
             testState.intercepts += 1;
             if (!testState.staged || input.surfaceKey === null) return false;
             const store = useStagedSandboxStore.getState();
@@ -666,6 +667,7 @@ vi.mock(
             }
             store.report(input.surfaceKey, {
               ownerId: input.ownerId,
+              chatLaunch,
               sendTaken: true,
             });
             store.begin(input.surfaceKey, false, Date.now(), false);
@@ -1106,6 +1108,8 @@ afterEach(() => {
   // A case's answer stays on the shared toolbar store until it is unset.
   testState.toolbarStore?.setState({
     catalog: { hostId: null, harnesses: undefined, modelsLoaded: false },
+    selection: { harnessId: "claude", modelSlug: "sonnet", profileId: null },
+    reasoning: "medium",
     values: {
       ultracode: false,
       selection: {
@@ -1284,6 +1288,11 @@ describe("new-conversation modal refusals at Send", () => {
     testState.stagedNotice = null;
     act(() =>
       testState.toolbarStore?.setState({
+        selection: {
+          harnessId: "traycer",
+          modelSlug: "claude-sonnet-5.5",
+          profileId: null,
+        },
         values: {
           ultracode: false,
           selection: {
@@ -1774,7 +1783,6 @@ describe("new-conversation modal's send on a staged sandbox", () => {
     ).not.toBeNull();
   });
 
-  // The toolbar shows Claude here: the pick is Codex · GPT-6.1-Sol · High.
   it.each([
     [
       "a suspended sandbox",
@@ -1800,8 +1808,16 @@ describe("new-conversation modal's send on a staged sandbox", () => {
     ],
     ["a new sandbox", NEW_SANDBOX],
   ] as const)(
-    "sends to %s on the model the person picked, not the one the toolbar shows",
+    "sends to %s on the displayed Codex model",
     async (_label, target) => {
+      testState.toolbarStore?.setState({
+        selection: {
+          harnessId: "codex",
+          modelSlug: "gpt-6.1-sol",
+          profileId: null,
+        },
+        reasoning: "high",
+      });
       renderModal(null);
       act(() => {
         useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, target);

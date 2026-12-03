@@ -11,6 +11,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, vi } from "vitest";
+import { useSyncExternalStore } from "react";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
@@ -33,10 +34,11 @@ import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-cl
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import type { ActivationOutcome } from "@/components/settings/host-scope/use-host-scope";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
+import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 
 export const HOST_ID = "host-test";
 export const WORK_PROFILE = "work-profile";
-export const SURFACE = "landing:window-test";
+export const LANDING_SURFACE = "landing:window-test";
 
 interface HostEntryFixture {
   readonly hostId: string;
@@ -79,7 +81,15 @@ const host = vi.hoisted(() => ({
   toolbar: null as ComposerToolbarStore | null,
   editContent: null as ComposerBodyProps["onDocumentChange"] | null,
   installEditor: null as (() => void) | null,
+  codexAvailable: false,
+  hostlessSource: false,
+  sandboxOfferedAgents: ["claude"] as ReadonlyArray<string>,
   providers: undefined as ReadonlyArray<ProviderCliState> | undefined,
+  providerStatus: "success" as "pending" | "error" | "success",
+  providerFetching: false,
+  providerStale: false,
+  providerRevision: 0,
+  providerListeners: new Set<() => void>(),
   binding: null as {
     readonly auth: object;
     readonly directory: HostDirectoryFixture;
@@ -116,6 +126,32 @@ const host = vi.hoisted(() => ({
     >(),
 }));
 
+export function updateProvidersQuery(update: {
+  readonly providers?: ReadonlyArray<ProviderCliState> | undefined;
+  readonly status?: "pending" | "error" | "success";
+  readonly fetching?: boolean;
+  readonly stale?: boolean;
+}): void {
+  if (Object.hasOwn(update, "providers")) host.providers = update.providers;
+  if (update.status !== undefined) host.providerStatus = update.status;
+  if (update.fetching !== undefined) host.providerFetching = update.fetching;
+  if (update.stale !== undefined) host.providerStale = update.stale;
+  host.providerRevision += 1;
+  for (const listener of host.providerListeners) listener();
+}
+
+export function setCodexProviderQuery(
+  status: "pending" | "error" | "success",
+  fetching: boolean,
+): void {
+  updateProvidersQuery({
+    providers: status === "pending" ? undefined : [signedOutCodex()],
+    status,
+    fetching,
+    stale: false,
+  });
+}
+
 const createEpic = vi.hoisted(() =>
   vi.fn((_input: unknown): Promise<unknown> => Promise.resolve(undefined)),
 );
@@ -140,6 +176,14 @@ export function setComposerPlacementUnavailable(unavailable: boolean): void {
   PLACEMENT_CLIENT.setUnavailable(unavailable);
 }
 
+export function setComposerPlacementHostless(hostless: boolean): void {
+  host.hostlessSource = hostless;
+}
+
+export function setSandboxOfferedAgents(agents: ReadonlyArray<string>): void {
+  host.sandboxOfferedAgents = agents;
+}
+
 let releaseCreate = (): void => undefined;
 
 function modelOption(harnessId: GuiHarnessId, slug: string): ModelOption {
@@ -160,6 +204,16 @@ function modelOption(harnessId: GuiHarnessId, slug: string): ModelOption {
     metadata: {},
   };
 }
+
+const HARNESS_CATALOG = {
+  harnesses: [harnessRow("claude", {}), harnessRow("codex", {})],
+};
+const CLAUDE_ONLY_CATALOG = {
+  harnesses: [
+    harnessRow("claude", {}),
+    harnessRow("codex", { available: false }),
+  ],
+};
 
 const CLAUDE_MODELS = { models: [modelOption("claude", "sonnet-5.5")] };
 const CODEX_MODELS = { models: [modelOption("codex", "gpt-6-astra")] };
@@ -253,12 +307,7 @@ vi.mock(
       typeof import("@/hooks/harnesses/use-gui-harness-catalog")
     >()),
     useGuiHarnessesQueryForClient: () => ({
-      data: {
-        harnesses: [
-          { id: "claude", available: true },
-          { id: "codex", available: false },
-        ],
-      },
+      data: host.codexAvailable ? HARNESS_CATALOG : CLAUDE_ONLY_CATALOG,
     }),
     useGuiHarnessModelsQueryForClient: (
       _client: unknown,
@@ -325,13 +374,17 @@ vi.mock("@/hooks/host/use-composer-placement", async () => {
   return {
     useComposerPlacement: () => {
       const selection = useSurfaceHostSelectionStore(
-        (state) => state.selections[SURFACE] ?? null,
+        (state) => state.selections[LANDING_SURFACE] ?? null,
       );
-      const resolvedHostId = selection ?? host.placementHostId;
+      const resolvedHostId =
+        selection ?? (host.hostlessSource ? null : host.placementHostId);
       const target = {
         resolvedHostId,
-        client: PLACEMENT_CLIENT,
-        hostLabel: resolvedHostId === HOST_ID ? "Local" : "Acme sandbox",
+        client: resolvedHostId === null ? null : PLACEMENT_CLIENT,
+        hostLabel:
+          resolvedHostId === null || resolvedHostId === HOST_ID
+            ? "Local"
+            : "Acme sandbox",
         isPinned: selection !== null,
         namedHostDead: false,
       };
@@ -342,7 +395,7 @@ vi.mock("@/hooks/host/use-composer-placement", async () => {
             host.placementHostId = hostId ?? HOST_ID;
             useSurfaceHostSelectionStore
               .getState()
-              .setSelection(SURFACE, hostId);
+              .setSelection(LANDING_SURFACE, hostId);
           },
           resolvedHostId,
           isPinned: selection !== null,
@@ -362,7 +415,7 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/hooks/host/use-composer-surface-host-pin")
     >()),
-    useComposerSurfaceHostKey: () => SURFACE,
+    useComposerSurfaceHostKey: () => LANDING_SURFACE,
   }),
 );
 vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
@@ -476,7 +529,10 @@ vi.mock(
       typeof import("@/hooks/sandboxes/use-sandbox-catalogue-query")
     >()),
     useSandboxCatalogue: () => ({
-      data: host.poolCatalogue ?? { providers: [], offeredAgents: ["claude"] },
+      data: host.poolCatalogue ?? {
+        providers: [],
+        offeredAgents: host.sandboxOfferedAgents,
+      },
       isFetching: false,
       isError: false,
       refetch: vi.fn(),
@@ -622,27 +678,38 @@ vi.mock(
       typeof import("@/hooks/providers/use-providers-list-query")
     >()),
     useProvidersListForClient: () => {
-      if (host.providers === undefined) {
+      useSyncExternalStore(
+        (listener) => {
+          host.providerListeners.add(listener);
+          return () => host.providerListeners.delete(listener);
+        },
+        () => host.providerRevision,
+      );
+      if (host.providers === undefined || host.providerStatus === "pending") {
         return {
-          status: "pending" as const,
-          isStale: false,
+          status: host.providerStatus,
+          isStale: host.providerStale,
           data: undefined,
-          isError: false,
-          isPending: true,
-          isSuccess: false,
-          isFetching: false,
-          fetchStatus: "idle" as const,
+          isError: host.providerStatus === "error",
+          isPending: host.providerStatus === "pending",
+          isSuccess: host.providerStatus === "success",
+          isFetching: host.providerFetching,
+          fetchStatus: host.providerFetching
+            ? ("fetching" as const)
+            : ("idle" as const),
         };
       }
       return {
-        status: "success" as const,
-        isStale: false,
+        status: host.providerStatus,
+        isStale: host.providerStale,
         data: { providers: host.providers },
-        isError: false,
+        isError: host.providerStatus === "error",
         isPending: false,
-        isSuccess: true,
-        isFetching: false,
-        fetchStatus: "idle" as const,
+        isSuccess: host.providerStatus === "success",
+        isFetching: host.providerFetching,
+        fetchStatus: host.providerFetching
+          ? ("fetching" as const)
+          : ("idle" as const),
       };
     },
   }),
@@ -652,6 +719,8 @@ import { LandingComposer } from "../landing-composer";
 import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -715,9 +784,60 @@ function signedOutClaude(): ProviderCliState {
   };
 }
 
+function signedOutCodex(): ProviderCliState {
+  return {
+    ...providerRow("codex", null),
+    auth: {
+      status: "unauthenticated",
+      badgeText: null,
+      label: null,
+      detail: null,
+    },
+    profiles: [
+      {
+        profileId: "terminal-login",
+        enabled: true,
+        kind: "ambient",
+        authType: "oauth",
+        label: "Terminal",
+        auth: {
+          status: "unauthenticated",
+          badgeText: null,
+          label: null,
+          detail: null,
+        },
+        identity: null,
+        usageUpdatedAt: null,
+        rateLimitStatus: "unknown",
+        rateLimitLimitedScopes: null,
+        duplicateOfProfileId: null,
+        ambientDriftNotice: null,
+        accentColor: null,
+      },
+      ...["one", "two", "three", "four"].map((suffix) =>
+        accountProfile(`codex-${suffix}`, `Codex ${suffix}`),
+      ),
+    ],
+  };
+}
+
 export function toolbar(): ComposerToolbarStore {
   if (host.toolbar === null) throw new Error("the composer did not mount");
   return host.toolbar;
+}
+
+export function selectCodexHarness(): void {
+  host.codexAvailable = true;
+  act(() => {
+    toolbar()
+      .getState()
+      .setSelection({
+        ...toolbar().getState().selection,
+        harnessId: "codex",
+        modelSlug: "gpt-6-astra",
+        profileId: null,
+      });
+  });
 }
 
 export function payloadAt(root: unknown, path: readonly string[]): unknown {
@@ -773,7 +893,7 @@ export function mountComposer(
   });
 }
 
-export async function prepareComposerContent(): Promise<void> {
+export function typeComposerContent(): void {
   const installEditor = host.installEditor;
   const editContent = host.editContent;
   if (installEditor === null || editContent === null) {
@@ -785,6 +905,10 @@ export async function prepareComposerContent(): Promise<void> {
   act(() => {
     editContent(TYPED, { from: 1, to: 1 });
   });
+}
+
+export async function prepareComposerContent(): Promise<void> {
+  typeComposerContent();
   await waitFor(() => {
     const button = screen.getByRole<HTMLButtonElement>("button", {
       name: "Submit landing",
@@ -830,10 +954,17 @@ beforeEach(() => {
   PLACEMENT_CLIENT.setUnavailable(false);
   useSelectionAuthorityStore.getState().reset();
   useSurfaceHostSelectionStore.setState({ selections: {} });
+  host.hostlessSource = false;
+  host.sandboxOfferedAgents = ["claude"];
   host.toolbar = null;
   host.editContent = null;
   host.installEditor = null;
+  host.codexAvailable = false;
   host.providers = [signedOutClaude()];
+  host.providerStatus = "success";
+  host.providerFetching = false;
+  host.providerStale = false;
+  host.providerRevision += 1;
   host.binding = null;
   host.originClient = null;
   host.environments = [];
@@ -864,6 +995,8 @@ beforeEach(() => {
       ),
   );
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  useStagedSandboxStore.setState({ bySurface: {} });
+  usePendingSandboxSendStore.setState({ sends: {} });
   useComposerHarnessMemoryStore.getState().resetForTests();
   useComposerRunSettingsStore.getState().resetForTests();
   useComposerRunSettingsStore
