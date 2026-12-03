@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   type RenderResult,
+  waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -14,7 +16,10 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
+import type {
+  ProviderId,
+  ProvidersClaudeArtifactsResponse,
+} from "@traycer/protocol/host/provider-schemas";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 
@@ -35,7 +40,17 @@ const BOTH_METHODS = {
   "providers.claudeArtifacts.set": { major: 1, minor: 0 },
 };
 
-function renderGroup(providerId: ProviderId): RenderResult {
+/** `answerSet` answers the write, which the mock host holds until then. */
+function renderGroup(providerId: ProviderId): RenderResult & {
+  readonly answerSet: (response: ProvidersClaudeArtifactsResponse) => void;
+} {
+  let answerSet: (response: ProvidersClaudeArtifactsResponse) => void = () =>
+    undefined;
+  const setResponse = new Promise<ProvidersClaudeArtifactsResponse>(
+    (resolve) => {
+      answerSet = resolve;
+    },
+  );
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -47,6 +62,7 @@ function renderGroup(providerId: ProviderId): RenderResult {
       requestId: () => "claude-artifacts-request",
       handlers: {
         "providers.claudeArtifacts.get": () => ({ allowed: false }),
+        "providers.claudeArtifacts.set": () => setResponse,
       },
     }),
     findHostById: (hostId) => (hostId === HOST_ID ? mockLocalHostEntry : null),
@@ -55,11 +71,12 @@ function renderGroup(providerId: ProviderId): RenderResult {
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
   state.client = spine.createRequester(mockLocalHostEntry);
-  return render(
+  const view = render(
     <QueryClientProvider client={queryClient}>
       <ClaudeArtifactsGroup providerId={providerId} hostId={HOST_ID} />
     </QueryClientProvider>,
   );
+  return { ...view, answerSet };
 }
 
 afterEach(() => {
@@ -91,5 +108,21 @@ describe("<ClaudeArtifactsGroup />", () => {
 
     const toggle = await screen.findByTestId("claude-artifacts-switch");
     expect(toggle.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("shows the requested value while the write is pending, then the host's answer", async () => {
+    recordNegotiatedHostManifest(HOST_ID, BOTH_METHODS);
+    const { answerSet } = renderGroup("claude-code");
+    const toggle = await screen.findByTestId("claude-artifacts-switch");
+
+    fireEvent.click(toggle);
+
+    await waitFor(() => {
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+    });
+    answerSet({ allowed: false });
+    await waitFor(() => {
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+    });
   });
 });
