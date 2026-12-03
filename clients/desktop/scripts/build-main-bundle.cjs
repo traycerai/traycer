@@ -34,7 +34,7 @@
  *     ship it alongside the packaged app.)
  */
 
-const { existsSync, mkdirSync, rmSync } = require("node:fs");
+const { existsSync, mkdirSync, readFileSync, rmSync } = require("node:fs");
 const path = require("node:path");
 const esbuild = require("esbuild");
 const { sentryEsbuildPlugin } = require("@sentry/esbuild-plugin");
@@ -93,6 +93,9 @@ const sharedConfig = {
   format: "cjs",
   tsconfig: tsconfigPath,
   external: ["electron", "*.node", "font-list"],
+  // Its CommonJS entry is a UMD wrapper that loads its siblings through a
+  // `require` parameter, which esbuild cannot follow.
+  alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
   // Source maps are useful when the packaged app surfaces a stack trace
   // through electron-log; "external" keeps them out of app.asar.
   sourcemap: "external",
@@ -102,6 +105,18 @@ const sharedConfig = {
   logOverride: { "import-is-undefined": "silent" },
   define: envDefines,
 };
+
+// A bundle is a single file, so a relative `require` left in it throws at
+// launch, before any window opens.
+function assertNoRelativeRequires(outfile) {
+  const unresolved = readFileSync(outfile, "utf8").match(
+    /\brequire\d*\(\s*["']\.{1,2}\/[^"']*["']\s*\)/g,
+  );
+  if (unresolved === null) return;
+  throw new Error(
+    `${path.relative(workspaceRoot, outfile)} has unresolved requires: ${unresolved.join(", ")}`,
+  );
+}
 
 async function build() {
   generateAnnotationOverlay();
@@ -148,6 +163,7 @@ async function build() {
       absWorkingDir: workspaceRoot,
       plugins,
     });
+    assertNoRelativeRequires(outfile);
     const ms = Date.now() - start;
     console.log(
       `[desktop] bundled ${label} → ${path.relative(workspaceRoot, outfile)} (${ms}ms)`,
