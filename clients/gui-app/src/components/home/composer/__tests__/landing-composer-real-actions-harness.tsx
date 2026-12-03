@@ -28,7 +28,7 @@ import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 
 export const HOST_ID = "host-test";
 export const WORK_PROFILE = "work-profile";
-const SURFACE = "landing:window-test";
+export const LANDING_SURFACE = "landing:window-test";
 
 interface HostEntryFixture {
   readonly hostId: string;
@@ -72,6 +72,8 @@ const host = vi.hoisted(() => ({
   editContent: null as ComposerBodyProps["onDocumentChange"] | null,
   installEditor: null as (() => void) | null,
   codexAvailable: false,
+  hostlessSource: false,
+  sandboxOfferedAgents: ["claude"] as ReadonlyArray<string>,
   providers: undefined as ReadonlyArray<ProviderCliState> | undefined,
   providerStatus: "success" as "pending" | "error" | "success",
   providerFetching: false,
@@ -136,6 +138,14 @@ const PLACEMENT_CLIENT = vi.hoisted(() => {
 
 export function setComposerPlacementUnavailable(unavailable: boolean): void {
   PLACEMENT_CLIENT.setUnavailable(unavailable);
+}
+
+export function setComposerPlacementHostless(hostless: boolean): void {
+  host.hostlessSource = hostless;
+}
+
+export function setSandboxOfferedAgents(agents: ReadonlyArray<string>): void {
+  host.sandboxOfferedAgents = agents;
 }
 
 let releaseCreate = (): void => undefined;
@@ -304,27 +314,37 @@ vi.mock("@/components/home/composer/composer-body", () => ({
   },
 }));
 vi.mock("@/hooks/host/use-composer-placement", () => {
-  const target = {
-    resolvedHostId: "host-test",
-    client: PLACEMENT_CLIENT,
-    hostLabel: "Local",
-    isPinned: false,
-    namedHostDead: false,
-  };
   return {
-    useComposerPlacement: () => ({
-      pin: {
-        selection: null,
-        setSelection: () => undefined,
-        resolvedHostId: "host-test",
-        isPinned: false,
-        latchOnFirstUse: () => undefined,
-      },
-      target,
-      submitTarget: target,
-      followsEffective: true,
-      hostLabelFor: () => "Local",
-    }),
+    useComposerPlacement: () => {
+      const target = host.hostlessSource
+        ? {
+            resolvedHostId: null,
+            client: null,
+            hostLabel: "Local",
+            isPinned: false,
+            namedHostDead: false,
+          }
+        : {
+            resolvedHostId: "host-test",
+            client: PLACEMENT_CLIENT,
+            hostLabel: "Local",
+            isPinned: false,
+            namedHostDead: false,
+          };
+      return {
+        pin: {
+          selection: null,
+          setSelection: () => undefined,
+          resolvedHostId: target.resolvedHostId,
+          isPinned: false,
+          latchOnFirstUse: () => undefined,
+        },
+        target,
+        submitTarget: target,
+        followsEffective: true,
+        hostLabelFor: () => "Local",
+      };
+    },
   };
 });
 vi.mock(
@@ -333,7 +353,7 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/hooks/host/use-composer-surface-host-pin")
     >()),
-    useComposerSurfaceHostKey: () => SURFACE,
+    useComposerSurfaceHostKey: () => LANDING_SURFACE,
   }),
 );
 vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
@@ -447,7 +467,10 @@ vi.mock(
       typeof import("@/hooks/sandboxes/use-sandbox-catalogue-query")
     >()),
     useSandboxCatalogue: () => ({
-      data: { providers: [], offeredAgents: ["claude"] },
+      data: {
+        providers: [],
+        offeredAgents: host.sandboxOfferedAgents,
+      },
       isFetching: false,
       isError: false,
       refetch: vi.fn(),
@@ -601,6 +624,8 @@ import { LandingComposer } from "../landing-composer";
 import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
@@ -830,6 +855,8 @@ export function recordedProfiles(epicId: string): {
 beforeEach(() => {
   localStorage.clear();
   PLACEMENT_CLIENT.setUnavailable(false);
+  host.hostlessSource = false;
+  host.sandboxOfferedAgents = ["claude"];
   host.toolbar = null;
   host.editContent = null;
   host.installEditor = null;
@@ -856,6 +883,8 @@ beforeEach(() => {
       ),
   );
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  useStagedSandboxStore.setState({ bySurface: {} });
+  usePendingSandboxSendStore.setState({ sends: {} });
   useComposerHarnessMemoryStore.getState().resetForTests();
   useComposerRunSettingsStore.getState().resetForTests();
   useComposerRunSettingsStore

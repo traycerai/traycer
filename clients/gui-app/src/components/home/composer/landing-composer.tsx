@@ -1525,7 +1525,12 @@ function resolveLandingSubmitBlock(args: {
   readonly submitBlockedHint: string | null;
 } {
   if (args.stagedAhead) {
-    return { submitBlocked: false, submitBlockedHint: null };
+    return {
+      submitBlocked: !args.defaultAccountReady,
+      submitBlockedHint: args.defaultAccountReady
+        ? null
+        : ACCOUNTS_LOADING_HINT,
+    };
   }
   let reasonHint = args.packPreparingHint;
   if (args.profileDisabled) {

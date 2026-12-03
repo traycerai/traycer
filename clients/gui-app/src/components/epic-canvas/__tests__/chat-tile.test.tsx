@@ -30,6 +30,7 @@ import {
   setLegendListScrollContainerScrollHeightOverride,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { modLabel } from "@/lib/keybindings/platform";
+import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import {
   LANDING_IMAGE_BUDGET_BYTES,
   tryReserveLandingImageBudget,
@@ -623,6 +624,12 @@ const composerProvidersTestState = vi.hoisted(() => {
   };
   return state;
 });
+const draftImageResolverTestState = vi.hoisted(() => ({
+  hash: null as string | null,
+  pending: null as Promise<ImageBytes | null> | null,
+  bytes: null as ImageBytes | null,
+  calls: [] as string[],
+}));
 vi.mock(
   "@/hooks/providers/use-providers-list-query",
   async (importOriginal) => {
@@ -654,6 +661,28 @@ vi.mock(
     };
   },
 );
+vi.mock("@/lib/drafts/resolve-draft-image-bytes", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/lib/drafts/resolve-draft-image-bytes")
+    >();
+  return {
+    ...actual,
+    resolveDraftImageBytes: (
+      hash: string,
+      target: Parameters<typeof actual.resolveDraftImageBytes>[1],
+    ) => {
+      if (hash !== draftImageResolverTestState.hash) {
+        return actual.resolveDraftImageBytes(hash, target);
+      }
+      draftImageResolverTestState.calls.push(hash);
+      return (
+        draftImageResolverTestState.pending ??
+        Promise.resolve(draftImageResolverTestState.bytes)
+      );
+    },
+  };
+});
 
 // `useGuiHarnessCatalogForClient` supplies the lower next-step surfaces. The
 // composer toolbar's host/model query stays pending unless a test explicitly
@@ -899,6 +928,30 @@ const PENDING_DRAFT_CONTENT: JsonContent = {
     {
       type: "paragraph",
       content: [{ type: "text", text: "pending message" }],
+    },
+  ],
+};
+const MOBILE_SEND_IMAGE_HASH = "f".repeat(64);
+const MOBILE_SEND_IMAGE_DRAFT: JsonContent = {
+  type: "doc",
+  content: [
+    {
+      type: "paragraph",
+      content: [
+        {
+          type: "imageAttachment",
+          attrs: {
+            id: "mobile-send-image",
+            fileName: "mobile.png",
+            hash: MOBILE_SEND_IMAGE_HASH,
+            b64content: null,
+            mimeType: "image/png",
+            size: 4,
+            byHashEligible: true,
+          },
+        },
+        { type: "text", text: "mobile first draft" },
+      ],
     },
   ],
 };
@@ -2402,6 +2455,10 @@ describe("<ChatTile />", () => {
     harnessCatalogTestState.pendingModelsProfileId = null;
     harnessCatalogTestState.failedModelsProfileId = null;
     composerProvidersTestState.providers = null;
+    draftImageResolverTestState.hash = null;
+    draftImageResolverTestState.pending = null;
+    draftImageResolverTestState.bytes = null;
+    draftImageResolverTestState.calls.length = 0;
     resetNegotiatedManifests();
   });
 
@@ -3140,6 +3197,122 @@ describe("<ChatTile />", () => {
     await waitFor(() => expect(__chainCountForTests()).toBe(0));
     expect(workspaceRpcTestState.writtenRunSettings).toEqual([]);
     expect((await sendDraft()).profileId).toBeNull();
+  });
+
+  it("keeps a mobile blank-chat draft when held image prep retries across a default-account change", async () => {
+    installSignedOutCodexAccounts();
+    const imageCapableCodexModel = {
+      ...modelCatalogRow("codex", "queued-model"),
+      metadata: { supportsImages: true },
+    };
+    replaceCodexModels([imageCapableCodexModel]);
+    viewport.mobile = true;
+    const read = Promise.withResolvers<ImageBytes | null>();
+    draftImageResolverTestState.hash = MOBILE_SEND_IMAGE_HASH;
+    draftImageResolverTestState.pending = read.promise;
+
+    await openHydratedChat(BLANK_CHAT);
+    await waitFor(() =>
+      expect(getFocusedComposerControls()?.catalogSelection.profileId).toBe(
+        "profile-work",
+      ),
+    );
+    act(() => {
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(CHAT_ADDRESS, MOBILE_SEND_IMAGE_DRAFT, null);
+    });
+    const editor = screen.getByTestId("composer-editor");
+    await waitFor(() =>
+      expect(editor.textContent).toContain("mobile first draft"),
+    );
+    expect(
+      await screen.findByRole("button", { name: /queued-model/ }),
+    ).not.toBeNull();
+    const send = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Send",
+    });
+    await waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+    await waitFor(() =>
+      expect(draftImageResolverTestState.calls).toEqual([
+        MOBILE_SEND_IMAGE_HASH,
+      ]),
+    );
+    expect(chatHarness.sent.filter((frame) => frame.kind === "send")).toEqual(
+      [],
+    );
+
+    const revisionBeforeEdit =
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.revision ?? 0;
+    fireEvent.focus(editor);
+    fireEvent.paste(editor, {
+      clipboardData: {
+        files: [],
+        items: [],
+        types: ["text/plain"],
+        getData: (type: string) =>
+          type === "text/plain" ? "edited while bytes load" : "",
+      },
+    });
+    await waitFor(() => {
+      const draft =
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)];
+      expect(draft?.revision).toBeGreaterThan(revisionBeforeEdit);
+    });
+    const editedDraft =
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)];
+    if (editedDraft === undefined) throw new Error("expected the edited draft");
+
+    harnessCatalogTestState.pendingModelsProfileId = null;
+    harnessCatalogTestState.failedModelsProfileId = null;
+    replaceCodexModels([imageCapableCodexModel]);
+    act(() =>
+      composerProvidersTestState.publish([
+        signedOutTerminalProvider("codex", [
+          "profile-home",
+          "profile-work",
+          "profile-team",
+          "profile-lab",
+        ]),
+      ]),
+    );
+    await waitFor(() =>
+      expect(getFocusedComposerControls()?.catalogSelection.profileId).toBe(
+        "profile-home",
+      ),
+    );
+    expect(
+      await screen.findByRole("button", { name: /queued-model/ }),
+    ).not.toBeNull();
+
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    draftImageResolverTestState.pending = null;
+    draftImageResolverTestState.bytes = bytes;
+    await act(async () => {
+      read.resolve(bytes);
+      await read.promise;
+    });
+
+    await waitFor(() => expect(send.disabled).toBe(false));
+    expect(chatHarness.sent.filter((frame) => frame.kind === "send")).toEqual(
+      [],
+    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
+    ).toEqual(editedDraft.content);
+
+    fireEvent.click(send);
+    await waitFor(() =>
+      expect(
+        chatHarness.sent.filter((frame) => frame.kind === "send"),
+      ).toHaveLength(1),
+    );
+    const sent = chatHarness.sent.find((frame) => frame.kind === "send");
+    if (sent?.kind !== "send") throw new Error("expected the second send");
+    expect(sent.settings.profileId).toBe("profile-home");
   });
 
   it("the first edit of a blank chat saves the shown account, which outlasts cleared drafts and a Terminal sign-in", async () => {

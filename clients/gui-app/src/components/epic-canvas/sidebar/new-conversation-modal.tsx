@@ -49,7 +49,11 @@ import {
   hashOnlyImageHashes,
   inlineHashOnlyImageBytes,
 } from "@/lib/composer/image-atoms";
-import { captureComposerSubmitGeneration } from "@/lib/composer/composer-submit-generation";
+import {
+  captureComposerSubmitGeneration,
+  submitAccountChangedOnHost,
+  type ComposerSubmitAccount,
+} from "@/lib/composer/composer-submit-generation";
 import { NO_HOST_HELD_HASHES } from "@/lib/composer/host-held-image-hashes";
 import { withHeldComposerContentImageRoots } from "@/lib/composer/composer-content-image-roots";
 import { appLogger } from "@/lib/logger";
@@ -891,23 +895,6 @@ function useNewConversationSandboxPlacement(
   return placement;
 }
 
-interface SubmitAccount {
-  readonly hostId: string | null;
-  readonly harnessId: GuiHarnessId;
-  readonly profileId: string | null;
-}
-
-function submitAccountChanged(
-  submitted: SubmitAccount,
-  current: SubmitAccount,
-): boolean {
-  return (
-    submitted.hostId === current.hostId &&
-    (submitted.harnessId !== current.harnessId ||
-      submitted.profileId !== current.profileId)
-  );
-}
-
 export function NewConversationModalBody(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -1002,8 +989,8 @@ export function NewConversationModalBody(props: {
    */
   const [submitReentryTick, setSubmitReentryTick] = useState(0);
   const handledSubmitReentryTick = useRef(0);
-  const submitReentryAccount = useRef<SubmitAccount | null>(null);
-  const startingReentry = useRef<SubmitAccount | null>(null);
+  const submitReentryAccount = useRef<ComposerSubmitAccount | null>(null);
+  const startingReentry = useRef<ComposerSubmitAccount | null>(null);
   // The picker store is lifted onto the always-mounted dialog so it survives
   // this body's focus-driven unmount (see the transient context); the hook falls
   // back to a local store when rendered outside the dialog.
@@ -2157,13 +2144,13 @@ export function NewConversationModalBody(props: {
       submitTargetRef.current.resolvedHostId === flightHostId
         ? hostHeldRef.current
         : NO_CONFIRMED_HASHES;
-    const submittedAccount: SubmitAccount = {
+    const submittedAccount: ComposerSubmitAccount = {
       ...toolbarStore.getState().selection,
       hostId: flightHostId,
     };
     if (
       reentryAccount !== null &&
-      submitAccountChanged(reentryAccount, submittedAccount)
+      submitAccountChangedOnHost(reentryAccount, submittedAccount)
     ) {
       return;
     }
@@ -2356,7 +2343,7 @@ export function NewConversationModalBody(props: {
             // Keep the draft if a provider update changed this host's account
             // while its attachments were being prepared.
             if (
-              submitAccountChanged(submittedAccount, {
+              submitAccountChangedOnHost(submittedAccount, {
                 ...toolbarStore.getState().selection,
                 hostId: submitTargetRef.current.resolvedHostId,
               })
@@ -2808,10 +2795,12 @@ function usePlacementAgentGates(input: {
       : readStagedSandbox(input.stagedSurfaceKey);
   const stagedCheck = stage === null ? null : stagedSignInCheck.check(stage);
   const checking = stagedCheck?.pending === true ? stagedCheck : null;
+  const accountHint = input.defaultAccountReady ? null : ACCOUNTS_LOADING_HINT;
   if (!active || stagedAhead) {
+    const hint = checking?.message ?? (active ? accountHint : null);
     return {
-      hint: checking?.message ?? null,
-      blocked: checking !== null,
+      hint,
+      blocked: hint !== null,
       refusal: null,
       sendRefusal: stagedCheck,
       stagedSignInCheck,
@@ -2819,9 +2808,7 @@ function usePlacementAgentGates(input: {
     };
   }
   return {
-    hint:
-      packGate.hint ??
-      (input.defaultAccountReady ? null : ACCOUNTS_LOADING_HINT),
+    hint: packGate.hint ?? accountHint,
     blocked:
       packGate.blocked || !input.defaultAccountReady || input.profileRemoved,
     refusal: sandboxAgentGate.notice,

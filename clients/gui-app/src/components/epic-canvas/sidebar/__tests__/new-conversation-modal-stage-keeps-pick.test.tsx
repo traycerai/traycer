@@ -42,18 +42,20 @@ const host = vi.hoisted(() => ({
   /** The host's Traycer list, by slug and chip label. */
   traycerHostModels: [{ slug: "traycer-default", label: "traycer-default" }],
   createChat: vi.fn((_input: unknown): Promise<unknown> => Promise.resolve({})),
-  providers: [] as {
-    readonly providerId: string;
-    readonly auth: { readonly status: string };
-    readonly profiles: readonly {
-      readonly profileId: string;
-      readonly kind: string;
-      readonly enabled: boolean;
-      readonly label?: string;
-      readonly auth: { readonly status: string };
-    }[];
-  }[],
-  providersFetchStatus: "idle" as "idle" | "fetching",
+  providers: undefined as
+    | ReadonlyArray<{
+        readonly providerId: string;
+        readonly auth: { readonly status: string };
+        readonly profiles: readonly {
+          readonly profileId: string;
+          readonly kind: string;
+          readonly enabled: boolean;
+          readonly label?: string;
+          readonly auth: { readonly status: string };
+        }[];
+      }>
+    | undefined,
+  providersFetchStatus: "idle" as "idle" | "fetching" | "error",
 }));
 
 function modelOption(harnessId: GuiHarnessId, slug: string): ModelOption {
@@ -168,28 +170,28 @@ vi.mock("@/hooks/providers/use-resolved-seeded-profile-id", () => ({
   useResolvedSeededProfileId: (_harnessId: string, profileId: string | null) =>
     profileId,
 }));
-vi.mock("@/hooks/providers/use-providers-list-query", () => ({
-  useProvidersList: () => ({
-    status: "success" as const,
-    isStale: false,
-    data: { providers: host.providers },
-    isError: false,
-    isPending: false,
-    isSuccess: true,
-    isFetching: false,
-    fetchStatus: "idle" as const,
-  }),
-  useProvidersListForClient: () => ({
-    status: "success" as const,
-    isStale: false,
-    data: { providers: host.providers },
-    isError: false,
-    isPending: false,
-    isSuccess: true,
-    isFetching: host.providersFetchStatus === "fetching",
-    fetchStatus: host.providersFetchStatus,
-  }),
-}));
+vi.mock("@/hooks/providers/use-providers-list-query", () => {
+  const result = () => {
+    const status = host.providersFetchStatus;
+    const isError = status === "error";
+    const hasData = host.providers !== undefined;
+    return {
+      status: isError ? "error" : "success",
+      isStale: false,
+      data: hasData ? { providers: host.providers } : undefined,
+      isError,
+      isPending: false,
+      isSuccess: !isError,
+      isFetching: status === "fetching",
+      fetchStatus:
+        status === "fetching" ? ("fetching" as const) : ("idle" as const),
+    };
+  };
+  return {
+    useProvidersList: result,
+    useProvidersListForClient: result,
+  };
+});
 
 // The editor and toolbar chrome are held by their own suites; the body hands
 // back the real toolbar store the modal built.
@@ -560,6 +562,7 @@ beforeEach(() => {
   host.providers = [];
   host.providersFetchStatus = "idle";
   useStagedSandboxStore.setState({ bySurface: {} });
+  usePendingSandboxSendStore.setState({ sends: {} });
   useComposerHarnessMemoryStore.getState().resetForTests();
   useNewConversationModalStore.getState().resetForTests();
   useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
@@ -577,6 +580,62 @@ afterEach(() => {
 });
 
 describe("a new-conversation modal with a sandbox staged", () => {
+  it("waits for an uncached source account before capturing a staged send", async () => {
+    host.harnesses = {
+      harnesses: [
+        { id: "claude", available: true },
+        { id: "codex", available: true },
+      ],
+    };
+    host.cloudModels = ["gpt-6-astra"];
+    host.providers = undefined;
+    host.providersFetchStatus = "error";
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-a", username: "user-a" },
+      profile: {
+        userId: "user-a",
+        userName: "user-a",
+        email: "user-a@example.com",
+      },
+    });
+    useNewConversationModalStore.getState().setSettings(EPIC_ID, {
+      ...PICK,
+      profileId: null,
+    });
+    useNewConversationModalStore
+      .getState()
+      .setAccountFollowsDefault(EPIC_ID, true);
+    act(() => {
+      useStagedSandboxStore.getState().stage(SURFACE, NEW_STAGE);
+    });
+
+    const view = renderModal();
+    act(() => host.installEditor?.());
+    const send = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Send",
+    });
+    expect(send.disabled).toBe(true);
+    expect(host.createChat).not.toHaveBeenCalled();
+
+    host.providers = codexListing();
+    host.providersFetchStatus = "idle";
+    view.rerender(<Harness />);
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBe("codex-one"),
+    );
+    await waitFor(() => expect(send.disabled).toBe(false));
+
+    await userEvent.click(send);
+    await waitFor(() => {
+      const pending = Object.values(
+        usePendingSandboxSendStore.getState().sends,
+      ).at(0);
+      expect(pending?.settings.profileId).toBe("codex-one");
+    });
+    expect(host.createChat).not.toHaveBeenCalled();
+  });
+
   it("writes the kept pick to its draft and not to the harness memory, and shows it after a reload", async () => {
     const first = renderModal();
     await waitFor(() =>
