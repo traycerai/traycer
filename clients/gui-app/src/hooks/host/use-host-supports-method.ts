@@ -4,6 +4,10 @@ import {
   getNegotiatedHostMethods,
   subscribeNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  getNegotiatedStreamMethodVersion,
+  subscribeNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import {
   hostRpcServingTierHostId,
@@ -105,4 +109,17 @@ export function readHostMethodSchemaVersion(
   const manifestHostId = manifestHostIdFor(hostId, method);
   if (manifestHostId === null) return null;
   return getNegotiatedHostMethodVersion(manifestHostId, method);
+}
+
+/**
+ * The version a `method` subscribe on `hostId` negotiates, from that host's
+ * last stream handshake; `null` before one, or when it cannot serve it.
+ */
+export function useNegotiatedStreamMethodVersion(
+  hostId: string | null,
+  method: string,
+): SchemaVersion | null {
+  return useSyncExternalStore(subscribeNegotiatedStreamVersions, () =>
+    hostId === null ? null : getNegotiatedStreamMethodVersion(hostId, method),
+  );
 }

@@ -490,6 +490,8 @@ function createProtocolChainHarness(
         epicId,
         chatId,
         expected: null,
+        expectationChecked: false,
+        onExpectationChecked: () => undefined,
         callbacks: nextCallbacks,
       });
       created.client = client;

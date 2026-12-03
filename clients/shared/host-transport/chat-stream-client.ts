@@ -9,7 +9,10 @@ import {
   type OpenChatSubscribeWindowedServerFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
-import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
+  type ChatOpenExpectation,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatSkeletonResume } from "@traycer/protocol/persistence/chat-transcript/skeleton-resume";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
@@ -32,7 +35,7 @@ import type {
   StreamContinuity,
   StreamFrameEnvelope,
 } from "./i-stream-session";
-import type { IStreamClient } from "./i-stream-client";
+import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
 
 /**
  * Typed handlers for a `chat.subscribe@1.1` session. The GUI chat store binds
@@ -286,6 +289,32 @@ function carriesSkeletonResume(version: SchemaVersion | null): boolean {
   );
 }
 
+/**
+ * Opens the chat stream. An open whose expectation no 1.49 peer has accepted
+ * yet pins the minor that carries it: a peer below would drop it unread, so
+ * the open is refused before the subscribe is sent, and the session closes
+ * with the pinned-version fatal error. Once accepted, an open is not pinned:
+ * each subscribe states the expectation at the line it negotiated, so a peer
+ * below 1.49 (the server pool for a chat at rest) is sent the open without it.
+ */
+function openChatSubscribeSession(
+  client: IStreamClient<HostStreamRpcRegistry>,
+  pinned: boolean,
+  paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, "chat.subscribe">,
+): IStreamSession {
+  if (!pinned) {
+    return client.subscribeWithParamsProvider("chat.subscribe", paramsProvider);
+  }
+  if (client.subscribeWithParamsProviderAtVersion === undefined) {
+    throw new Error("This stream transport cannot pin a schema version");
+  }
+  return client.subscribeWithParamsProviderAtVersion(
+    "chat.subscribe",
+    { major: 1, minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR },
+    paramsProvider,
+  );
+}
+
 export interface ChatStreamClientOptions {
   readonly wsStreamClient: IStreamClient<HostStreamRpcRegistry>;
   readonly epicId: string;
@@ -295,6 +324,13 @@ export interface ChatStreamClientOptions {
    * nothing. Held in memory only: it carries an account identifier.
    */
   readonly expected: ChatOpenExpectation | null;
+  /**
+   * Whether a 1.49 peer has already accepted an open stating `expected`.
+   * Until it has, the open is pinned at 1.49.
+   */
+  readonly expectationChecked: boolean;
+  /** Called once, when a pinned open's first frame shows the peer accepted it. */
+  readonly onExpectationChecked: () => void;
   readonly callbacks: ChatStreamCallbacks;
 }
 
@@ -330,18 +366,20 @@ export class ChatStreamClient {
         : null,
       expected: options.expected,
     });
-    // Never pinned. Each wire subscribe states the expectation at the line
-    // it negotiated: a peer at 1.49 or later checks it, and a peer below
-    // (the server pool for a chat at rest) is sent the open without it and
-    // serves the chat unchecked. The open that filed the expectation decided
-    // against the line of the peer it would be served from, and the tile
-    // keeps the expectation, so the next subscribe on a 1.49 peer states it
-    // again.
-    this.session = options.wsStreamClient.subscribeWithParamsProvider(
-      "chat.subscribe",
+    const pinned = options.expected !== null && !options.expectationChecked;
+    this.session = openChatSubscribeSession(
+      options.wsStreamClient,
+      pinned,
       paramsProvider,
     );
+    // The serving peer checks the expectation before it sends anything, so a
+    // pinned session's first frame is the acceptance.
+    let acceptanceReported = !pinned;
     this.session.onServerFrame((envelope, binaryPayload) => {
+      if (!acceptanceReported) {
+        acceptanceReported = true;
+        options.onExpectationChecked();
+      }
       this.handleServerFrame(envelope, binaryPayload);
     });
     this.session.onStatusChange((status, reason, retryCause, continuity) => {

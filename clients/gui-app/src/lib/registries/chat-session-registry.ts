@@ -60,7 +60,10 @@ import { setEpicChatWorkProbe } from "@/stores/epics/open-epic/session-registry"
 import { subscribeAgentActivity } from "@/stores/agent-activity-store";
 import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { useChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
+import {
+  markChatOpenExpectationChecked,
+  useChatOpenExpectation,
+} from "@/lib/chats/chat-open-expectations";
 import {
   useChatServingHostId,
   useChatServingSettled,
@@ -508,6 +511,15 @@ function useChatSessionHandleInContainer(input: {
             epicId: factoryEpicId,
             chatId: factoryChatId,
             expected: expectation?.expected ?? null,
+            expectationChecked: expectation?.checked ?? false,
+            onExpectationChecked: () => {
+              if (expectation !== null) {
+                markChatOpenExpectationChecked(
+                  { epicId, chatId, hostId },
+                  expectation.token,
+                );
+              }
+            },
             callbacks,
           });
         },

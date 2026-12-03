@@ -122,6 +122,7 @@ describe("the owner a copy opened by address takes once the re-check still names
         ADDRESS,
         { ownerUserId: OWNER_KEY, publicId: stated },
         PUBLIC_ID,
+        () => false,
       );
       const entry = readChatOpenExpectation(ADDRESS);
       answerReference(
@@ -163,6 +164,7 @@ describe("an owner already answered, once the question is no longer to be asked"
       ADDRESS,
       { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
       PUBLIC_ID,
+      () => false,
     );
     const entry = readChatOpenExpectation(ADDRESS);
     answerReference(

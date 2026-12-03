@@ -244,6 +244,14 @@ const RELAY_URL = "wss://relay.test/attach";
 const REMOTE_HOST_ID = "chat-registry-remote-host";
 const CHAT_PROFILE_USER_ID = "chat-test-user";
 
+/** The team sandbox fixture with no app version, so this build may own a session on it. */
+function ownableTeamSandbox(): RemoteHostDirectoryEntry {
+  return {
+    ...teamSandboxEntry,
+    remoteStatus: { ...teamSandboxEntry.remoteStatus, appVersion: null },
+  };
+}
+
 function remoteTarget(publicKey: string): RemoteHostDirectoryEntry {
   return {
     hostId: REMOTE_HOST_ID,
@@ -1434,8 +1442,8 @@ describe("the production chat stream client factory forwards every probe", () =>
  * A transport that puts `chat.subscribe` on its wire as the real one does: the
  * params provider is told the line the peer negotiates, and the payload goes
  * through that line's own open-request schema. A subscribe pinned to a minor
- * is refused outright, since a pin is how a peer below the line would be
- * closed on.
+ * the peer's line is below is refused: the session closes fatally
+ * `INCOMPATIBLE` and no payload is sent.
  */
 class NegotiatingChatClient extends FakeStreamClient {
   private readonly hostId: string;
@@ -1453,7 +1461,36 @@ class NegotiatingChatClient extends FakeStreamClient {
     method: string,
     paramsProvider: (onWireVersion: SchemaVersion | null) => unknown,
   ): FakeStreamSession {
+    return this.open(method, null, paramsProvider);
+  }
+
+  override subscribeWithParamsProviderAtVersion(
+    method: string,
+    schemaVersion: SchemaVersion,
+    paramsProvider: (onWireVersion: SchemaVersion | null) => unknown,
+  ): FakeStreamSession {
+    return this.open(method, schemaVersion, paramsProvider);
+  }
+
+  private open(
+    method: string,
+    pinnedTo: SchemaVersion | null,
+    paramsProvider: (onWireVersion: SchemaVersion | null) => unknown,
+  ): FakeStreamSession {
     const peer: SchemaVersion = { major: 1, minor: this.peerMinor };
+    if (pinnedTo !== null && peer.minor < pinnedTo.minor) {
+      const refused = this.subscribe(method, null);
+      refused.emitFatalWithCode("INCOMPATIBLE", "the peer is below the pin");
+      this.opened.push({
+        hostId: this.hostId,
+        pinned: true,
+        refused: true,
+        version: null,
+        params: null,
+        session: refused,
+      });
+      return refused;
+    }
     const canonical = canonicalForMethodVersionLine(
       hostStreamRpcRegistry["chat.subscribe"],
       "chat.subscribe",
@@ -1468,21 +1505,23 @@ class NegotiatingChatClient extends FakeStreamClient {
     const session = this.subscribe(method, prepared.onWirePayload);
     this.opened.push({
       hostId: this.hostId,
+      pinned: pinnedTo !== null,
+      refused: false,
       version: prepared.onWireVersion,
       params: prepared.onWirePayload,
       session,
     });
     return session;
   }
-
-  override subscribeWithParamsProviderAtVersion(): never {
-    throw new Error("chat.subscribe is never pinned to a minor");
-  }
 }
 
 interface WireOpen {
   readonly hostId: string;
-  readonly version: SchemaVersion;
+  /** Whether the open was pinned to the expectation's minor. */
+  readonly pinned: boolean;
+  /** Whether the peer's line was below the pin, which closes the session. */
+  readonly refused: boolean;
+  readonly version: SchemaVersion | null;
   readonly params: unknown;
   readonly session: FakeStreamSession;
 }
@@ -1525,13 +1564,9 @@ describe("a tile holding an open expectation follows the line of the peer servin
     };
     globalClientRef.value = buildGlobalClient();
     // A host this build may own a session on, with a session of its own.
-    const ownableTeamSandbox: RemoteHostDirectoryEntry = {
-      ...teamSandboxEntry,
-      remoteStatus: { ...teamSandboxEntry.remoteStatus, appVersion: null },
-    };
-    hostEntryRef.value = ownableTeamSandbox;
+    hostEntryRef.value = ownableTeamSandbox();
     readySessionHosts.value = new Set([OWNER_HOST_ID]);
-    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1", () => false);
 
     const { result } = renderHook(
       () => useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, true),
@@ -1553,58 +1588,110 @@ describe("a tile holding an open expectation follows the line of the peer servin
     return { result, opened, serve };
   }
 
-  function statesExpectation(open: WireOpen): boolean {
-    return (
-      typeof open.params === "object" &&
-      open.params !== null &&
-      "expected" in open.params &&
-      JSON.stringify(open.params.expected) === JSON.stringify(EXPECTED)
-    );
+  /** A server frame on `open`'s session: the peer accepting what it was opened with. */
+  function firstFrame(open: WireOpen): void {
+    act(() => {
+      open.session.emit(
+        { kind: "frame-for-test", hasBinaryPayload: false },
+        null,
+      );
+    });
   }
 
-  function statesNoExpectationKey(open: WireOpen): boolean {
-    return (
-      typeof open.params === "object" &&
-      open.params !== null &&
-      !("expected" in open.params)
-    );
+  function states(open: WireOpen | undefined): "expected" | "no-key" | "none" {
+    const params = open?.params;
+    if (typeof params !== "object" || params === null) return "none";
+    if (!("expected" in params)) return "no-key";
+    return JSON.stringify(params.expected) === JSON.stringify(EXPECTED)
+      ? "expected"
+      : "none";
   }
 
-  it("resubscribes on the pool without `expected` when the chat goes to rest, and states it again when it is live again, keeping the expectation filed", async () => {
+  const checked = () => readChatOpenExpectation(ADDRESS)?.checked;
+
+  it("pins the first open to the expectation's minor, and the first frame of a 1.49 peer marks it checked, without resubscribing", async () => {
     const { opened, serve } = await openExpectingTile();
 
     serve("live");
     await waitFor(() => expect(opened).toHaveLength(1));
-    expect(opened[0]?.hostId).toBe(OWNER_HOST_ID);
-    expect(opened[0]?.version.minor).toBe(AT_THE_LINE);
-    expect(statesExpectation(opened[0])).toBe(true);
-    expect(readChatOpenExpectation(ADDRESS)?.expected).toEqual(EXPECTED);
+
+    expect(opened[0]).toMatchObject({
+      hostId: OWNER_HOST_ID,
+      pinned: true,
+      refused: false,
+    });
+    expect(opened[0]?.version?.minor).toBe(AT_THE_LINE);
+    expect(states(opened[0])).toBe("expected");
+    expect(checked()).toBe(false);
+
+    firstFrame(opened[0]);
+
+    expect(checked()).toBe(true);
+    expect(opened).toHaveLength(1);
+    expect(opened[0]?.session.closed).toBe(false);
+  });
+
+  it("goes unpinned, and without `expected`, to the pool once checked, and states it again when the chat is live again, keeping the expectation filed", async () => {
+    const { opened, serve } = await openExpectingTile();
+    serve("live");
+    await waitFor(() => expect(opened).toHaveLength(1));
+    firstFrame(opened[0]);
 
     serve("at-rest");
     await waitFor(() => expect(opened).toHaveLength(2));
-    expect(opened[1]?.hostId).toBe(POOL_HOST_ID);
-    expect(opened[1]?.version.minor).toBe(BELOW_THE_LINE);
-    expect(statesNoExpectationKey(opened[1])).toBe(true);
+    expect(opened[1]).toMatchObject({
+      hostId: POOL_HOST_ID,
+      pinned: false,
+      refused: false,
+    });
+    expect(opened[1]?.version?.minor).toBe(BELOW_THE_LINE);
+    expect(states(opened[1])).toBe("no-key");
     expect(opened[1]?.session.closed).toBe(false);
     expect(readChatOpenExpectation(ADDRESS)?.expected).toEqual(EXPECTED);
+    expect(checked()).toBe(true);
 
     serve("live");
     await waitFor(() => expect(opened).toHaveLength(3));
-    expect(opened[2]?.hostId).toBe(OWNER_HOST_ID);
-    expect(opened[2]?.version.minor).toBe(AT_THE_LINE);
-    expect(statesExpectation(opened[2])).toBe(true);
+    expect(opened[2]).toMatchObject({
+      hostId: OWNER_HOST_ID,
+      pinned: false,
+      refused: false,
+    });
+    expect(states(opened[2])).toBe("expected");
     expect(readChatOpenExpectation(ADDRESS)?.expected).toEqual(EXPECTED);
   });
 
-  it("opens a chat at rest on the pool without `expected` from the first subscribe", async () => {
+  it("pins the first open when the chat is at rest too, so a pool below the line refuses it, and never checks the expectation", async () => {
     const { opened, serve } = await openExpectingTile();
 
     serve("at-rest");
     await waitFor(() => expect(opened).toHaveLength(1));
 
-    expect(opened[0]?.hostId).toBe(POOL_HOST_ID);
-    expect(statesNoExpectationKey(opened[0])).toBe(true);
-    expect(opened[0]?.session.closed).toBe(false);
+    expect(opened[0]).toMatchObject({
+      hostId: POOL_HOST_ID,
+      pinned: true,
+      refused: true,
+    });
+    expect(states(opened[0])).toBe("none");
+    expect(checked()).toBe(false);
+    expect(opened.some((open) => !open.pinned)).toBe(false);
     expect(readChatOpenExpectation(ADDRESS)?.expected).toEqual(EXPECTED);
+  });
+
+  it("keeps pinning, and checks nothing, when the first peer was below the line and the chat then goes live", async () => {
+    const { opened, serve } = await openExpectingTile();
+    serve("at-rest");
+    await waitFor(() => expect(opened).toHaveLength(1));
+
+    serve("live");
+    await waitFor(() => expect(opened).toHaveLength(2));
+
+    expect(opened[1]).toMatchObject({
+      hostId: OWNER_HOST_ID,
+      pinned: true,
+      refused: false,
+    });
+    expect(states(opened[1])).toBe("expected");
+    expect(checked()).toBe(false);
   });
 });

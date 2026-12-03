@@ -7,6 +7,7 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   __resetChatOpenExpectationsForTests,
+  markChatOpenExpectationChecked,
   readChatOpenExpectation,
   setChatOpenExpectation,
   type ChatOpenAddress,
@@ -31,12 +32,20 @@ afterEach(() => {
   __resetChatOpenExpectationsForTests();
 });
 
-function fileExpectation(): void {
+/** `belowLineOpens` is what the open decided again for a peer below 1.49 says. */
+function fileExpectation(belowLineOpens: boolean): void {
   setChatOpenExpectation(
     ADDRESS,
     { ownerUserId: "owner-1", publicId: "agt-public-1" },
     "agt-public-1",
+    () => belowLineOpens,
   );
+}
+
+function checkExpectation(): void {
+  const entry = readChatOpenExpectation(ADDRESS);
+  if (entry === null) throw new Error("no expectation is held");
+  markChatOpenExpectationChecked(ADDRESS, entry.token);
 }
 
 function mount(
@@ -62,7 +71,7 @@ describe("a tile opened by address whose open the serving host refused", () => {
   ])(
     "closes the tab, forgets the expectation and says why for %s",
     (code, notice) => {
-      fileExpectation();
+      fileExpectation(false);
       // Closing first: the expectation must still be held when the tab closes,
       // or the rebuilt session would open the chat the host just refused.
       let heldWhenClosed: unknown = "unread";
@@ -80,6 +89,94 @@ describe("a tile opened by address whose open the serving host refused", () => {
     },
   );
 
+  describe("when the pinned open is refused for the serving peer's line", () => {
+    it("keeps the tab and says nothing, forgetting only the expectation, where the rule for a peer below 1.49 opens the chat", () => {
+      fileExpectation(true);
+      const close = vi.fn();
+
+      mount("INCOMPATIBLE", close, true);
+
+      expect(close).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it("asks the rule when the refusal comes, not when the expectation was filed", () => {
+      let opens = false;
+      setChatOpenExpectation(
+        ADDRESS,
+        { ownerUserId: "owner-1", publicId: "agt-public-1" },
+        "agt-public-1",
+        () => opens,
+      );
+      opens = true;
+      const close = vi.fn();
+
+      mount("INCOMPATIBLE", close, true);
+
+      expect(close).not.toHaveBeenCalled();
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it("closes the tab and says it could not check where that rule refuses it", () => {
+      fileExpectation(false);
+      const close = vi.fn();
+
+      mount("INCOMPATIBLE", close, true);
+
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+      expect(toastError).toHaveBeenCalledWith(
+        "Couldn't check this agent",
+        expect.anything(),
+      );
+    });
+
+    it.each([
+      CHAT_EXPECTATION_MISMATCH_CODE,
+      CHAT_EXPECTATION_UNCONFIRMED_CODE,
+    ])(
+      "never takes the rule for %s, which a 1.49 peer states about the chat itself",
+      (code) => {
+        fileExpectation(true);
+        const close = vi.fn();
+
+        mount(code, close, true);
+
+        expect(close).toHaveBeenCalledTimes(1);
+        expect(toastError).toHaveBeenCalledTimes(1);
+      },
+    );
+  });
+
+  describe("once a 1.49 peer has accepted the expectation", () => {
+    it("treats INCOMPATIBLE as no refusal of it: nothing closes, nothing is said, the expectation stays", () => {
+      fileExpectation(false);
+      checkExpectation();
+      const close = vi.fn();
+
+      mount("INCOMPATIBLE", close, true);
+
+      expect(close).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(ADDRESS)).not.toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      CHAT_EXPECTATION_MISMATCH_CODE,
+      CHAT_EXPECTATION_UNCONFIRMED_CODE,
+    ])("still closes the tab for %s", (code) => {
+      fileExpectation(false);
+      checkExpectation();
+      const close = vi.fn();
+
+      mount(code, close, true);
+
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    });
+  });
+
   it.each([
     CHAT_EXPECTATION_MISMATCH_CODE,
     CHAT_EXPECTATION_UNCONFIRMED_CODE,
@@ -94,7 +191,7 @@ describe("a tile opened by address whose open the serving host refused", () => {
   });
 
   it("does nothing for a fatal code that is not a refusal of the expectation", () => {
-    fileExpectation();
+    fileExpectation(false);
     const close = vi.fn();
 
     mount("SOME_OTHER_FATAL", close, true);

@@ -1865,6 +1865,7 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
       ADDRESS,
       { ownerUserId: OWNER_B, publicId: PUBLIC_ID },
       PUBLIC_ID,
+      () => false,
     );
     seedCanvas([CHAT], CHAT.instanceId);
   });
@@ -2822,6 +2823,10 @@ class FakeServingWitness implements RetainingChatServingWitness {
   }
 
   reopen(_chat: ChatServingKey): void {}
+
+  endedUnservedFor(_chat: ChatServingKey): boolean {
+    return false;
+  }
 }
 
 describe("<TabGroupView /> published-copy fallback follows the chat's serving witness", () => {

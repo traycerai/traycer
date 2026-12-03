@@ -524,6 +524,8 @@ describe("ChatStreamClient protocol capability getters", () => {
         epicId: "epic-1",
         chatId: "chat-1",
         expected: null,
+        expectationChecked: false,
+        onExpectationChecked: () => undefined,
         callbacks: makeNoopCallbacks(() => undefined),
       });
 
@@ -546,6 +548,8 @@ describe("ChatStreamClient protocol capability getters", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks: makeNoopCallbacks(() => undefined),
     });
 
@@ -566,6 +570,8 @@ describe("ChatStreamClient protocol capability getters", () => {
         epicId: "epic-1",
         chatId: "chat-1",
         expected: null,
+        expectationChecked: false,
+        onExpectationChecked: () => undefined,
         callbacks: makeNoopCallbacks(() => undefined),
       });
 
@@ -588,6 +594,8 @@ describe("ChatStreamClient protocol capability getters", () => {
         epicId: "epic-1",
         chatId: "chat-1",
         expected: null,
+        expectationChecked: false,
+        onExpectationChecked: () => undefined,
         callbacks: makeNoopCallbacks(() => undefined),
       });
 
@@ -687,6 +695,8 @@ describe("ChatStreamClient", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks,
     });
     // Pinned to the FULL-SNAPSHOT line this test is about. `completeHandshake`
@@ -979,6 +989,8 @@ describe("ChatStreamClient shallow-vs-deep snapshot parse gating", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks: makeNoopCallbacks((frame) => {
         deliveredMessages.push(...frame.snapshot.chat.messages);
       }),
@@ -1011,6 +1023,8 @@ describe("ChatStreamClient shallow-vs-deep snapshot parse gating", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks: makeNoopCallbacks((frame) => {
         deliveredMessages.push(...frame.snapshot.chat.messages);
       }),
@@ -1052,6 +1066,8 @@ describe("ChatStreamClient shallow-vs-deep snapshot parse gating", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks: makeNoopCallbacks((frame) => {
         deliveredMessages.push(...frame.snapshot.chat.messages);
       }),
@@ -1114,6 +1130,8 @@ describe("ChatStreamClient shallow-vs-deep snapshot parse gating", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks: makeNoopCallbacks((frame) => {
         deliveredEvents.push(...frame.snapshot.chat.events);
       }),
@@ -1163,6 +1181,8 @@ describe("ChatStreamClient.sendAction interview projection", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks: makeNoopCallbacks(() => undefined),
     });
     completeHandshake(sockets[0]);
@@ -1195,6 +1215,8 @@ describe("ChatStreamClient.sendAction interview projection", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks: makeNoopCallbacks(() => undefined),
     });
     completeHandshakeAtVersion(sockets[0], { major: 1, minor: 6 });
@@ -1445,6 +1467,8 @@ describe("ChatStreamClient windowed line", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks,
     });
 
@@ -1573,6 +1597,8 @@ describe("ChatStreamClient windowed line", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks,
     });
 
@@ -1601,6 +1627,8 @@ describe("ChatStreamClient windowed line", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks: recordingCallbacks().callbacks,
     });
     windowedClient.requestTranscriptRange({
@@ -1628,6 +1656,8 @@ describe("ChatStreamClient windowed line", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks: recordingCallbacks().callbacks,
     });
     legacyClient.requestTranscriptRange({
@@ -1651,6 +1681,8 @@ describe("ChatStreamClient windowed line", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks: recordingCallbacks().callbacks,
     });
     client.close();
@@ -1809,6 +1841,8 @@ function runBrowserPayloadSession(
     epicId: "epic-1",
     chatId: "chat-1",
     expected: null,
+    expectationChecked: false,
+    onExpectationChecked: () => undefined,
     callbacks: {
       ...makeNoopCallbacks(() => undefined),
       onMessageAccepted: (frame) => {
@@ -1913,6 +1947,8 @@ describe("ChatStreamClient.autoPermissionModeProtocolSupported", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks: recordingCallbacks().callbacks,
     });
 
@@ -1931,6 +1967,8 @@ describe("ChatStreamClient.autoPermissionModeProtocolSupported", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks: recordingCallbacks().callbacks,
     });
 
@@ -1946,6 +1984,8 @@ describe("ChatStreamClient.autoPermissionModeProtocolSupported", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks: recordingCallbacks().callbacks,
     });
 
@@ -1999,6 +2039,8 @@ describe("ChatStreamClient skeleton resume (chat.subscribe@1.19)", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks,
     });
     const read = (version: SchemaVersion | null): unknown => {
@@ -2045,6 +2087,8 @@ describe("ChatStreamClient skeleton resume (chat.subscribe@1.19)", () => {
         epicId: "epic-1",
         chatId: "chat-1",
         expected: null,
+        expectationChecked: false,
+        onExpectationChecked: () => undefined,
         callbacks: resumeCallbacks(() => CLAIM).callbacks,
       });
       completeHandshakeAtVersion(sockets[0], { major: 1, minor });
@@ -2066,6 +2110,8 @@ describe("ChatStreamClient skeleton resume (chat.subscribe@1.19)", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks,
     });
     completeHandshakeAtVersion(sockets[0], { major: 1, minor: 18 });
@@ -2089,6 +2135,8 @@ describe("ChatStreamClient skeleton resume (chat.subscribe@1.19)", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks: {
         ...makeNoopCallbacks(() => undefined),
         onWindowedSnapshot: () => undefined,
@@ -2114,142 +2162,289 @@ describe("ChatStreamClient skeleton resume (chat.subscribe@1.19)", () => {
 
 describe("ChatStreamClient open expectation", () => {
   const EXPECTED = { ownerUserId: "owner-key-1", publicId: "agt-public-1" };
+  const LINE = CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR;
 
-  /**
-   * What the transport was asked to open. The pinned seam throws: an open is
-   * never pinned to a minor, whatever it expects.
-   */
+  interface RecordedOpen {
+    readonly method: string;
+    /** The minor the open was pinned to; `null` for a plain, negotiated subscribe. */
+    readonly pinnedTo: SchemaVersion | null;
+    readonly provider: (version: SchemaVersion | null) => unknown;
+  }
+
+  /** What the transport was asked to open, by which of its two subscribe seams. */
   function recordingClient(): {
     readonly wsStreamClient: IStreamClient<typeof hostStreamRpcRegistry>;
-    readonly subscribes: ReadonlyArray<{
-      readonly method: string;
-      readonly provider: (version: SchemaVersion | null) => unknown;
-    }>;
+    readonly opens: RecordedOpen[];
+    readonly session: StubStreamSession;
   } {
-    const subscribes: Array<{
-      readonly method: string;
-      readonly provider: (version: SchemaVersion | null) => unknown;
-    }> = [];
-    const session = new StubStreamSession({ major: 1, minor: 49 });
+    const opens: RecordedOpen[] = [];
+    const session = new StubStreamSession({ major: 1, minor: LINE });
     const wsStreamClient: IStreamClient<typeof hostStreamRpcRegistry> = {
       subscribe: () => {
         throw new Error("chat.subscribe must open through the params provider");
       },
       subscribeWithParamsProvider: (method, provider) => {
-        subscribes.push({ method, provider });
+        opens.push({ method, pinnedTo: null, provider });
         return session;
       },
-      subscribeWithParamsProviderAtVersion: () => {
-        throw new Error("chat.subscribe is never pinned to a minor");
+      subscribeWithParamsProviderAtVersion: (method, pinnedTo, provider) => {
+        opens.push({ method, pinnedTo, provider });
+        return session;
       },
-      getMethodSchemaVersion: () => ({ major: 1, minor: 49 }),
+      getMethodSchemaVersion: () => ({ major: 1, minor: LINE }),
     };
-    return { wsStreamClient, subscribes };
+    return { wsStreamClient, opens, session };
   }
 
   function open(
     wsStreamClient: IStreamClient<typeof hostStreamRpcRegistry>,
-    expected: typeof EXPECTED | null,
+    input: {
+      readonly expected: typeof EXPECTED | null;
+      readonly checked: boolean;
+      readonly onChecked: () => void;
+    },
   ): ChatStreamClient {
     return new ChatStreamClient({
       wsStreamClient,
       epicId: "epic-1",
       chatId: "chat-1",
-      expected,
+      expected: input.expected,
+      expectationChecked: input.checked,
+      onExpectationChecked: input.onChecked,
       callbacks: makeNoopCallbacks(() => undefined),
     });
   }
 
-  it("opens an expectation through the plain subscribe, and the provider's params carry it exactly", () => {
-    const { wsStreamClient, subscribes } = recordingClient();
+  const PARAMS_WITH_EXPECTATION = {
+    epicId: "epic-1",
+    chatId: "chat-1",
+    resume: null,
+    expected: EXPECTED,
+  };
 
-    const client = open(wsStreamClient, EXPECTED);
+  it("pins an expectation no 1.49 peer has accepted yet to 1.49, and the provider's params carry it exactly", () => {
+    const { wsStreamClient, opens } = recordingClient();
 
-    expect(subscribes).toHaveLength(1);
-    expect(subscribes[0]?.method).toBe("chat.subscribe");
-    expect(subscribes[0]?.provider({ major: 1, minor: 49 })).toEqual({
-      epicId: "epic-1",
-      chatId: "chat-1",
-      resume: null,
+    const client = open(wsStreamClient, {
       expected: EXPECTED,
+      checked: false,
+      onChecked: () => undefined,
     });
+
+    expect(opens).toHaveLength(1);
+    expect(opens[0]).toMatchObject({
+      method: "chat.subscribe",
+      pinnedTo: { major: 1, minor: LINE },
+    });
+    expect(opens[0]?.provider({ major: 1, minor: LINE })).toEqual(
+      PARAMS_WITH_EXPECTATION,
+    );
     client.close();
   });
 
-  it("opens no expectation with expected null in the params", () => {
-    const { wsStreamClient, subscribes } = recordingClient();
+  it("opens a checked expectation through the plain subscribe, still stating it in the params", () => {
+    const { wsStreamClient, opens } = recordingClient();
 
-    const client = open(wsStreamClient, null);
-
-    expect(subscribes).toHaveLength(1);
-    expect(subscribes[0]?.method).toBe("chat.subscribe");
-    expect(subscribes[0]?.provider({ major: 1, minor: 49 })).toEqual({
-      epicId: "epic-1",
-      chatId: "chat-1",
-      resume: null,
-      expected: null,
+    const client = open(wsStreamClient, {
+      expected: EXPECTED,
+      checked: true,
+      onChecked: () => undefined,
     });
+
+    expect(opens).toHaveLength(1);
+    expect(opens[0]?.pinnedTo).toBeNull();
+    expect(opens[0]?.provider({ major: 1, minor: LINE })).toEqual(
+      PARAMS_WITH_EXPECTATION,
+    );
     client.close();
+  });
+
+  it.each([true, false])(
+    "opens no expectation through a plain subscribe with expected null (checked %s)",
+    (checked) => {
+      const { wsStreamClient, opens } = recordingClient();
+
+      const client = open(wsStreamClient, {
+        expected: null,
+        checked,
+        onChecked: () => undefined,
+      });
+
+      expect(opens).toHaveLength(1);
+      expect(opens[0]?.pinnedTo).toBeNull();
+      expect(opens[0]?.provider({ major: 1, minor: LINE })).toEqual({
+        epicId: "epic-1",
+        chatId: "chat-1",
+        resume: null,
+        expected: null,
+      });
+      client.close();
+    },
+  );
+
+  it("reports the acceptance once, on the first server frame of a pinned open", () => {
+    const { wsStreamClient, session } = recordingClient();
+    let reported = 0;
+    const client = open(wsStreamClient, {
+      expected: EXPECTED,
+      checked: false,
+      onChecked: () => {
+        reported += 1;
+      },
+    });
+    expect(reported).toBe(0);
+
+    session.deliver({ kind: "frame-for-test", hasBinaryPayload: false });
+    session.deliver({ kind: "frame-for-test", hasBinaryPayload: false });
+
+    expect(reported).toBe(1);
+    client.close();
+  });
+
+  it.each([
+    ["a checked expectation", { expected: EXPECTED, checked: true }],
+    ["no expectation", { expected: null, checked: false }],
+  ])("reports nothing for %s", (_name, input) => {
+    const { wsStreamClient, session } = recordingClient();
+    let reported = 0;
+    const client = open(wsStreamClient, {
+      ...input,
+      onChecked: () => {
+        reported += 1;
+      },
+    });
+
+    session.deliver({ kind: "frame-for-test", hasBinaryPayload: false });
+
+    expect(reported).toBe(0);
+    client.close();
+  });
+
+  it("throws for a pinned open on a transport that cannot pin a schema version, and still opens one that is not pinned", () => {
+    const session = new StubStreamSession({ major: 1, minor: LINE });
+    const unpinned: IStreamClient<typeof hostStreamRpcRegistry> = {
+      subscribe: () => session,
+      subscribeWithParamsProvider: () => session,
+      getMethodSchemaVersion: () => ({ major: 1, minor: LINE }),
+    };
+    const noop = { onChecked: () => undefined };
+
+    expect(() =>
+      open(unpinned, { expected: EXPECTED, checked: false, ...noop }),
+    ).toThrow("This stream transport cannot pin a schema version");
+    expect(() =>
+      open(unpinned, { expected: EXPECTED, checked: true, ...noop }).close(),
+    ).not.toThrow();
+    expect(() =>
+      open(unpinned, { expected: null, checked: false, ...noop }).close(),
+    ).not.toThrow();
   });
 
   describe("on the wire, at the line the peer negotiated", () => {
-    function openOnWire(minor: number) {
+    function openOnWire(input: {
+      readonly checked: boolean;
+      readonly minor: number;
+    }) {
       const { factory, sockets } = makeFactory();
-      const statuses: string[] = [];
+      const closes: Array<string | null> = [];
+      let reported = 0;
       const client = new ChatStreamClient({
         wsStreamClient: makeWsStreamClient(factory),
         epicId: "epic-1",
         chatId: "chat-1",
         expected: EXPECTED,
+        expectationChecked: input.checked,
+        onExpectationChecked: () => {
+          reported += 1;
+        },
         callbacks: {
           ...makeNoopCallbacks(() => undefined),
-          onConnectionStatus: (status) => {
-            statuses.push(status);
+          onConnectionStatus: (status, reason) => {
+            if (status === "closed") {
+              closes.push(
+                reason?.kind === "fatalError" ? reason.details.code : null,
+              );
+            }
           },
         },
       });
-      completeHandshakeAtVersion(sockets[0], { major: 1, minor });
-      return { client, socket: sockets[0], statuses };
+      completeHandshakeAtVersion(sockets[0], { major: 1, minor: input.minor });
+      return {
+        client,
+        socket: sockets[0],
+        closes,
+        reported: () => reported,
+      };
     }
 
-    it("sends a peer below the expectation line the open without `expected`, and closes nothing", () => {
-      const { client, socket, statuses } = openOnWire(
-        CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR - 1,
-      );
+    it("pins an unchecked expectation at 1.49: a peer at the line is sent it stated, and its first frame is the acceptance", () => {
+      const { client, socket, closes, reported } = openOnWire({
+        checked: false,
+        minor: LINE,
+      });
+
+      const frame = parseText(socket.textSent[1]);
+      expect(frame.schemaVersion).toEqual({ major: 1, minor: LINE });
+      expect(frame.params).toMatchObject({
+        epicId: "epic-1",
+        chatId: "chat-1",
+        expected: EXPECTED,
+      });
+      expect(reported()).toBe(0);
+
+      socket.fireText({ kind: "frame-for-test", hasBinaryPayload: false });
+
+      expect(reported()).toBe(1);
+      expect(closes).toEqual([]);
+      client.close();
+    });
+
+    it("pins an unchecked expectation at 1.49: a peer below the line is sent no subscribe, the session closes INCOMPATIBLE, and nothing is accepted", () => {
+      const { client, socket, closes, reported } = openOnWire({
+        checked: false,
+        minor: LINE - 1,
+      });
+
+      const sent = socket.textSent.map(parseText);
+      expect(sent.some((frame) => frame.kind === "subscribe")).toBe(false);
+      expect(closes).toEqual(["INCOMPATIBLE"]);
+      expect(reported()).toBe(0);
+      client.close();
+    });
+
+    it("sends a peer below the line a checked expectation's open without `expected`, and closes nothing", () => {
+      const { client, socket, closes } = openOnWire({
+        checked: true,
+        minor: LINE - 1,
+      });
 
       expect(socket.textSent).toHaveLength(2);
       const frame = parseText(socket.textSent[1]);
       expect(frame).toMatchObject({
         kind: "subscribe",
         method: "chat.subscribe",
-        schemaVersion: {
-          major: 1,
-          minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR - 1,
-        },
+        schemaVersion: { major: 1, minor: LINE - 1 },
       });
       expect(isRecord(frame.params) && "expected" in frame.params).toBe(false);
       expect(socket.closed).toBeNull();
-      expect(statuses).not.toContain("closed");
+      expect(closes).toEqual([]);
       client.close();
     });
 
-    it("sends a peer at the expectation line the open stating `expected`", () => {
-      const { client, socket, statuses } = openOnWire(
-        CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
-      );
+    it("sends a peer at the line a checked expectation's open stating `expected` again", () => {
+      const { client, socket, closes } = openOnWire({
+        checked: true,
+        minor: LINE,
+      });
 
       const frame = parseText(socket.textSent[1]);
-      expect(frame.schemaVersion).toEqual({
-        major: 1,
-        minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
-      });
+      expect(frame.schemaVersion).toEqual({ major: 1, minor: LINE });
       expect(frame.params).toMatchObject({
         epicId: "epic-1",
         chatId: "chat-1",
         expected: EXPECTED,
       });
-      expect(socket.closed).toBeNull();
-      expect(statuses).not.toContain("closed");
+      expect(closes).toEqual([]);
       client.close();
     });
   });

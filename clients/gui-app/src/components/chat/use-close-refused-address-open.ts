@@ -15,9 +15,11 @@ import {
 } from "./located-agent-open";
 
 /**
- * The fatal close the transport raises itself when the serving host's line is
+ * The fatal close the transport raises itself when the serving peer's line is
  * below the version a session was pinned to: a host older than
- * `chat.subscribe@1.49`, which would drop the expectation unread.
+ * `chat.subscribe@1.49`, or the server pool, either of which would drop the
+ * expectation unread. Only an expectation no 1.49 peer has accepted yet is
+ * pinned.
  */
 const PINNED_LINE_REFUSED_CODE = "INCOMPATIBLE";
 
@@ -47,6 +49,11 @@ export function addressOpenRefusalNotice(
  * held to it. Closed first: forgetting it first would rebuild the session
  * without the expectation and open the chat the host just refused.
  *
+ * A first open refused for the serving peer's line is decided again under the
+ * rule for a peer below 1.49 (`belowLineOpens`): where that rule opens the
+ * chat, the expectation alone is forgotten and the tile stays, so the session
+ * is rebuilt unpinned; otherwise it is refused as above.
+ *
  * Only while an expectation is held: the same codes on a session that stated
  * none are not this tile's to act on.
  */
@@ -58,15 +65,38 @@ export function useCloseRefusedAddressOpen(input: {
 }): void {
   const { expectation, close } = input;
   const { epicId, chatId, hostId } = input.address;
+  // A checked expectation is not pinned, so the transport's own refusal is
+  // not about its line.
+  const pinnedRefusal =
+    expectation !== null &&
+    !expectation.checked &&
+    input.fatalCode === PINNED_LINE_REFUSED_CODE;
   const notice =
-    expectation === null ? null : addressOpenRefusalNotice(input.fatalCode);
+    expectation === null ||
+    (expectation.checked && input.fatalCode === PINNED_LINE_REFUSED_CODE)
+      ? null
+      : addressOpenRefusalNotice(input.fatalCode);
   const token = expectation?.token ?? null;
+  const belowLineOpens = expectation?.belowLineOpens ?? null;
   useEffect(() => {
     if (notice === null || token === null) return;
+    if (pinnedRefusal && belowLineOpens?.() === true) {
+      clearChatOpenExpectation({ epicId, chatId, hostId });
+      return;
+    }
     close();
     clearChatOpenExpectation({ epicId, chatId, hostId });
     // Keyed by the expectation, so a re-run of this effect for the same
     // refusal does not stack a second notice.
     toast.error(notice, { id: `address-open-refused:${token}` });
-  }, [notice, token, close, epicId, chatId, hostId]);
+  }, [
+    notice,
+    token,
+    pinnedRefusal,
+    belowLineOpens,
+    close,
+    epicId,
+    chatId,
+    hostId,
+  ]);
 }

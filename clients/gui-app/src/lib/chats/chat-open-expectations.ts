@@ -34,6 +34,20 @@ export interface ChatOpenExpectationEntry {
   /** The text the chip asked `agent.resolveReference` for, to ask it again. */
   readonly askedText: string;
   readonly token: string;
+  /**
+   * Whether a serving peer at `chat.subscribe@1.49` or later has accepted an
+   * open stating this expectation. Until then every open is pinned at 1.49;
+   * after it, a resubscribe on a peer below 1.49 (the server pool for a chat
+   * at rest) goes unpinned, without the expectation.
+   */
+  readonly checked: boolean;
+  /**
+   * The open decided again under the rule for a peer below 1.49, asked when
+   * the first, pinned open is refused for the peer's line: `true` opens the
+   * chat unpinned, `false` refuses it. Read at the refusal, from the task as
+   * it stands then.
+   */
+  readonly belowLineOpens: () => boolean;
 }
 
 export interface ChatOpenAddress {
@@ -63,6 +77,7 @@ export function setChatOpenExpectation(
   address: ChatOpenAddress,
   expected: ChatOpenExpectation,
   askedText: string,
+  belowLineOpens: () => boolean,
 ): void {
   const held = entries.get(keyOf(address));
   if (
@@ -71,6 +86,8 @@ export function setChatOpenExpectation(
     held.expected.ownerUserId === expected.ownerUserId &&
     held.expected.publicId === expected.publicId
   ) {
+    // The latest open decides a refusal; the token and what was checked stay.
+    entries.set(keyOf(address), { ...held, belowLineOpens });
     return;
   }
   nextToken += 1;
@@ -78,6 +95,8 @@ export function setChatOpenExpectation(
     expected,
     askedText,
     token: `expectation-${nextToken}`,
+    checked: false,
+    belowLineOpens,
   });
   watchTileClosesOnce();
   notify();
@@ -136,6 +155,21 @@ function watchTileClosesOnce(): void {
     }
     if (dropped) notify();
   });
+}
+
+/**
+ * Records that a 1.49 peer accepted an open stating the expectation `token`.
+ * A later expectation at the address is not marked by an earlier one's open.
+ */
+export function markChatOpenExpectationChecked(
+  address: ChatOpenAddress,
+  token: string,
+): void {
+  const key = keyOf(address);
+  const held = entries.get(key);
+  if (held === undefined || held.token !== token || held.checked) return;
+  entries.set(key, { ...held, checked: true });
+  notify();
 }
 
 /**

@@ -11,14 +11,14 @@ import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
+import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useTracyTranscriptOrigin } from "@/components/bots/tracy-transcript-origin-context";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { reaskAgentReference } from "@/hooks/agent/use-agent-reference-query";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import {
-  readHostMethodSchemaVersion,
-  useHostMethodSupport,
-} from "@/hooks/host/use-host-supports-method";
+import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
+import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
 import {
@@ -27,7 +27,7 @@ import {
 } from "@/lib/chats/chat-open-expectations";
 import {
   ChatServingWitnessContext,
-  readChatServingHostIdForOpen,
+  readChatServingForOpen,
 } from "@/lib/chats/chat-serving-witness";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { toastFromHostError } from "@/lib/host-error-toast";
@@ -43,6 +43,7 @@ import {
   AGENT_NOT_CHECKED_NOTICE,
   AGENT_NOT_IDENTIFIED_NOTICE,
   decideAgentChipClick,
+  decideAgentOpen,
   decideOfflineAgentChipClick,
   listedAgentMatch,
   type AgentChipSource,
@@ -51,6 +52,12 @@ import {
 } from "./located-agent-open";
 
 const METHOD = "agent.resolveReference";
+
+/** A serving line known to be below `chat.subscribe@1.49`. */
+const BELOW_EXPECTATION_LINE: SchemaVersion = {
+  major: 1,
+  minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR - 1,
+};
 
 /**
  * The click of a chip that opens a chat by its address: the chip a chat of the
@@ -167,6 +174,35 @@ export function useAgentAddressOpen(args: {
                 },
                 verdict.expected,
                 askedText,
+                // Asked if the first, pinned open is refused for the serving
+                // peer's line: the rule for a peer below 1.49, from the task
+                // as it stands then.
+                () => {
+                  const taskHostId =
+                    handle === null
+                      ? null
+                      : (getEpicSessionHandleHostId(handle) ?? canvasHostId);
+                  return (
+                    handle !== null &&
+                    taskHostId !== null &&
+                    decideAgentOpen({
+                      agent: verdict.agent,
+                      source,
+                      legacyWinner: readLegacyWinner(),
+                      openTask: {
+                        epicId: handle.epicId,
+                        matchFor: (agent) =>
+                          listedAgentMatch(
+                            handle.store.getState(),
+                            agent,
+                            taskHostId,
+                          ),
+                        hasOpenChatTile: () => false,
+                      },
+                      servingChatSubscribeVersion: BELOW_EXPECTATION_LINE,
+                    }).kind === "open-here"
+                  );
+                },
               );
             }
             openTile(
@@ -247,70 +283,98 @@ export function useAgentAddressOpen(args: {
             toastFromHostError(reask.error, AGENT_NOT_CHECKED_NOTICE);
             return;
           }
-          const sameTask =
-            handle !== null && handle.epicId === shown.identity.taskId;
-          // The task's host as it stands now, not at the click: the re-check
-          // may have outlasted a move of the session to another host.
-          const taskHostId =
+          // The task as it stands when asked, not at the click: the re-check,
+          // and the wait for the serving peer below, may outlast a move of the
+          // session to another host.
+          const taskHostNow = (): string | null =>
             handle === null
               ? null
               : (getEpicSessionHandleHostId(handle) ?? canvasHostId);
-          // The open task's list cannot be read against a host not yet known,
-          // and the collision rule needs it.
-          if (sameTask && taskHostId === null) {
-            toast.error(AGENT_NOT_CHECKED_NOTICE);
-            return;
-          }
-          const openTask: OpenTaskView | null =
-            handle === null || taskHostId === null
-              ? null
-              : {
-                  epicId: handle.epicId,
-                  matchFor: (agent) =>
-                    listedAgentMatch(
-                      handle.store.getState(),
-                      agent,
-                      taskHostId,
-                    ),
-                  hasOpenChatTile: (chatId, hostId) =>
-                    hasOpenChatTileAt(useEpicCanvasStore.getState(), {
-                      epicId: handle.epicId,
-                      chatId,
-                      hostId,
-                    }),
-                };
-          // The line that matters is the one of the peer the tile will dial:
-          // the chat's host while it is live, the pool at rest. Another task's
-          // chat is asked again there, so no peer is read for it here.
-          const servingHostId = sameTask
-            ? await readChatServingHostIdForOpen({
-                chat: {
-                  hostId: shown.ownerHostId,
-                  epicId: shown.identity.taskId,
-                  chatId: shown.identity.chatId,
-                },
-                witness: servingWitness,
-                chatHost: directory?.findById(shown.ownerHostId) ?? null,
-                listedStore: handle.store,
-                listHostId: taskHostId,
-                signal: click.signal,
-              })
-            : shown.ownerHostId;
-          // Aborted while waiting for the peer; `act` checks the signal again.
-          if (servingHostId === null) return;
-          act(
-            decideAgentChipClick({
+          const decide = (
+            servingChatSubscribeVersion: SchemaVersion | null,
+          ): AgentOpenVerdict | null => {
+            const taskHostId = taskHostNow();
+            const sameTask =
+              handle !== null && handle.epicId === shown.identity.taskId;
+            // The open task's list cannot be read against a host not yet
+            // known, and the collision rule needs it.
+            if (sameTask && taskHostId === null) return null;
+            const openTask: OpenTaskView | null =
+              handle === null || taskHostId === null
+                ? null
+                : {
+                    epicId: handle.epicId,
+                    matchFor: (agent) =>
+                      listedAgentMatch(
+                        handle.store.getState(),
+                        agent,
+                        taskHostId,
+                      ),
+                    hasOpenChatTile: (chatId, hostId) =>
+                      hasOpenChatTileAt(useEpicCanvasStore.getState(), {
+                        epicId: handle.epicId,
+                        chatId,
+                        hostId,
+                      }),
+                  };
+            return decideAgentChipClick({
               shown,
               source,
               legacyWinner: readLegacyWinner(),
               now: reask.kind === "answered" ? reask.response : null,
               openTask,
-              servingChatSubscribeVersion: readHostMethodSchemaVersion(
-                servingHostId,
-                "chat.subscribe",
-              ),
+              servingChatSubscribeVersion,
+            });
+          };
+          // Decided first with no line known. Only an open that files an
+          // expectation depends on the serving peer's line; every other
+          // verdict (a refusal, another task, a tile focused as it is) is
+          // acted on at once.
+          const unlined = decide(null);
+          if (unlined === null) {
+            toast.error(AGENT_NOT_CHECKED_NOTICE);
+            return;
+          }
+          if (unlined.kind !== "open-here" || unlined.expected === null) {
+            act(unlined);
+            return;
+          }
+          // The line that matters is the one of the peer the tile will dial:
+          // the chat's host while it is live, the pool at rest.
+          const serving = await readChatServingForOpen({
+            chat: {
+              hostId: shown.ownerHostId,
+              epicId: shown.identity.taskId,
+              chatId: shown.identity.chatId,
+            },
+            witness: servingWitness,
+            readFacts: () => ({
+              chatHost: directory?.findById(shown.ownerHostId) ?? null,
+              listedStore: handle?.store ?? null,
+              listHostId: taskHostNow(),
             }),
+            subscribeFacts: (listener) => {
+              const offDirectory = directory?.onChange(listener) ?? null;
+              const offStore = handle?.store.subscribe(listener) ?? null;
+              return () => {
+                offDirectory?.dispose();
+                offStore?.();
+              };
+            },
+            signal: click.signal,
+          });
+          if (serving.kind === "aborted") return;
+          if (serving.kind === "unserved") {
+            act({ kind: "not-checked" });
+            return;
+          }
+          // The line a subscribe on that peer negotiates, from its stream
+          // handshake. Unknown is not below: the open is pinned at 1.49, and
+          // a refusal for the peer's line is decided again there.
+          const lined = decide(
+            getNegotiatedStreamMethodVersion(serving.hostId, "chat.subscribe"),
           );
+          act(lined ?? { kind: "not-checked" });
         })
         .finally(() => {
           pendingClicks.current.delete(click);

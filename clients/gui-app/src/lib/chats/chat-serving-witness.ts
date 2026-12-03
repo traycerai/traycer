@@ -244,66 +244,106 @@ function useChatServingDecision(chat: ChatServingKey): ChatServingDecision {
   };
 }
 
-/**
- * The peer a tile opened now would serve `chat` from, read once for a click's
- * open decision by the same rules as {@link useChatServingHostId}. Where the
- * tile would wait for the server's first state, so does this: the chat is
- * retained on the witness until that state arrives or `signal` aborts
- * (`null`), then released.
- */
-export async function readChatServingHostIdForOpen(input: {
-  readonly chat: ChatServingKey;
-  readonly witness: RetainingChatServingWitness | null;
+/** What decides a chat's witness arm, read as it stands when asked. */
+export interface ChatServingFacts {
   readonly chatHost: HostDirectoryEntry | null;
   /** The open epic's store when it is the chat's own epic. */
   readonly listedStore: OpenEpicStoreHandle["store"] | null;
+  /** The host serving the open epic's list. */
   readonly listHostId: string | null;
+}
+
+export type ChatServingForOpen =
+  | { readonly kind: "served"; readonly hostId: string }
+  /**
+   * The pool ended the chat's stream before it sent a state (a chat it cannot
+   * show yet): no state comes until the chat is published.
+   */
+  | { readonly kind: "unserved" }
+  | { readonly kind: "aborted" };
+
+/**
+ * The peer a tile opened now would serve `chat` from, read for a click's open
+ * decision by the same rules as {@link useChatServingHostId}. Where the tile
+ * would wait for the server's first state, so does this: the chat is
+ * retained on the witness until that state arrives, the facts that decide
+ * whether to wait change so that it no longer applies, the pool ends the
+ * stream with no state, or `signal` aborts. The facts are read again on every
+ * change, so a chat whose host stops being the reason to wait (an evicted
+ * chat brought back, a session moved to another host) is answered from the
+ * facts then.
+ */
+export async function readChatServingForOpen(input: {
+  readonly chat: ChatServingKey;
+  readonly witness: RetainingChatServingWitness | null;
+  readonly readFacts: () => ChatServingFacts;
+  /** Calls `listener` whenever any of the facts may have changed. */
+  readonly subscribeFacts: (listener: () => void) => () => void;
   readonly signal: AbortSignal;
-}): Promise<string | null> {
+}): Promise<ChatServingForOpen> {
   const { chat, witness, signal } = input;
   const plan = readProcessHostRpcTierPlan();
-  const arm = chatServingWitnessArmOf({
-    chat,
-    chatHost: input.chatHost,
-    listedInEpic: input.listedStore !== null,
-    listHostId: input.listHostId,
-    listedEvicted:
-      input.listedStore?.getState().evictedChatIds.has(chat.chatId) ?? false,
-  });
-  if (witness === null || plan.pool === null || arm === null) {
-    return chat.hostId;
-  }
-  const settled = (): boolean =>
-    arm === "cross-host" ||
-    (isChatContinuingOnItsHost(chat) && isMachineArm(arm)) ||
-    witness.servingFor(chat) !== null;
-  const release = witness.retain(chat);
-  try {
-    await new Promise<void>((resolve) => {
-      if (signal.aborted || settled()) {
-        resolve();
-        return;
-      }
-      const check = (): void => {
-        if (!signal.aborted && !settled()) return;
-        offWitness();
-        offContinuing();
-        signal.removeEventListener("abort", check);
-        resolve();
-      };
-      const offWitness = witness.subscribe(check);
-      const offContinuing = subscribeChatsContinuingOnItsHost(check);
-      signal.addEventListener("abort", check);
+  const armNow = (): ChatServingWitnessArm | null => {
+    const facts = input.readFacts();
+    return chatServingWitnessArmOf({
+      chat,
+      chatHost: facts.chatHost,
+      listedInEpic: facts.listedStore !== null,
+      listHostId: facts.listHostId,
+      listedEvicted:
+        facts.listedStore?.getState().evictedChatIds.has(chat.chatId) ?? false,
     });
-    if (signal.aborted) return null;
+  };
+  if (signal.aborted) return { kind: "aborted" };
+  if (witness === null || plan.pool === null) {
+    return { kind: "served", hostId: chat.hostId };
+  }
+  // Settled: the answer as the tile would read it now, or null to wait.
+  const settledNow = (): ChatServingForOpen | null => {
+    const arm = armNow();
+    if (arm === null) return { kind: "served", hostId: chat.hostId };
+    const continuing = isChatContinuingOnItsHost(chat) && isMachineArm(arm);
+    if (
+      arm !== "cross-host" &&
+      !continuing &&
+      witness.servingFor(chat) === null
+    ) {
+      return witness.endedUnservedFor(chat) ? { kind: "unserved" } : null;
+    }
     const raw = witness.verdictFor(chat);
     const witnessVerdict =
       arm === "cross-host" && raw === "unknown" ? null : raw;
-    const verdict =
-      isChatContinuingOnItsHost(chat) && isMachineArm(arm)
-        ? "live"
-        : witnessVerdict;
-    return chatServingHostId(chat, verdict, plan);
+    return {
+      kind: "served",
+      hostId: chatServingHostId(
+        chat,
+        continuing ? "live" : witnessVerdict,
+        plan,
+      ),
+    };
+  };
+  if (armNow() === null) return { kind: "served", hostId: chat.hostId };
+  const release = witness.retain(chat);
+  try {
+    return await new Promise<ChatServingForOpen>((resolve) => {
+      const unsubscribes: Array<() => void> = [];
+      const check = (): void => {
+        const answer: ChatServingForOpen | null = signal.aborted
+          ? { kind: "aborted" }
+          : settledNow();
+        if (answer === null) return;
+        for (const unsubscribe of unsubscribes) unsubscribe();
+        signal.removeEventListener("abort", check);
+        resolve(answer);
+      };
+      unsubscribes.push(
+        witness.subscribe(check),
+        subscribeChatsContinuingOnItsHost(check),
+        input.subscribeFacts(check),
+      );
+      signal.addEventListener("abort", check);
+      check();
+    });
   } finally {
     release();
   }

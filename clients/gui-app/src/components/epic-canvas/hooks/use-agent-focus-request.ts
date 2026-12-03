@@ -15,7 +15,11 @@ import {
   AGENT_NOT_IDENTIFIED_NOTICE,
   decideAgentOpen,
   listedAgentMatch,
+  type AgentOpenVerdict,
+  type ListedAgentMatch,
 } from "@/components/chat/located-agent-open";
+import type { SchemaVersion } from "@traycer/protocol/framework/index";
+import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import {
   useCloudChatHasCloudAuthorization,
@@ -24,8 +28,8 @@ import {
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import {
-  useHostMethodSchemaVersion,
   useHostMethodSupport,
+  useNegotiatedStreamMethodVersion,
 } from "@/hooks/host/use-host-supports-method";
 import {
   hasOpenChatTileAt,
@@ -220,6 +224,59 @@ type Verdict =
   | { readonly kind: "fault"; readonly error: HostRpcError };
 
 /**
+ * The open a focus request's answer earns, once the answer names an agent of
+ * this task by the requested public id. Only an open that files an
+ * expectation depends on the serving peer's line, so only it waits for that
+ * peer to be known.
+ */
+function decideFocusOpen(input: {
+  readonly agent: ReferencedAgent;
+  readonly epicId: string;
+  readonly listed: ListedAgentMatch;
+  readonly answeredTileOpen: boolean;
+  readonly servingSettled: boolean;
+  readonly servingVersion: SchemaVersion | null;
+}): Verdict {
+  const { agent } = input;
+  const target = {
+    id: agent.identity.chatId,
+    name: titleOrUntitled(agent.title),
+    hostId: agent.ownerHostId,
+  };
+  const decideAt = (
+    servingChatSubscribeVersion: SchemaVersion | null,
+  ): AgentOpenVerdict =>
+    decideAgentOpen({
+      agent,
+      source: "host",
+      legacyWinner: false,
+      openTask: {
+        epicId: input.epicId,
+        matchFor: () => input.listed,
+        hasOpenChatTile: () => input.answeredTileOpen,
+      },
+      servingChatSubscribeVersion,
+    });
+  const unlined = decideAt(null);
+  const needsLine = unlined.kind === "open-here" && unlined.expected !== null;
+  if (needsLine && !input.servingSettled) return ASKING;
+  const decided = needsLine ? decideAt(input.servingVersion) : unlined;
+  switch (decided.kind) {
+    case "open-here":
+      return {
+        kind: "open",
+        target: { ...target, type: "chat" },
+        expected: decided.expected,
+      };
+    case "not-identified":
+    case "open-elsewhere":
+      return { kind: "refused", notice: AGENT_NOT_IDENTIFIED_NOTICE };
+    case "not-checked":
+      return { kind: "refused", notice: AGENT_NOT_CHECKED_NOTICE };
+  }
+}
+
+/**
  * Asks about a focus request that names an agent by its public id
  * (`focusAgentPublicId`), which a chip click in another task sends instead of
  * the agent's address. This task asks `agent.resolveReference` itself, through
@@ -289,7 +346,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   };
   const servingSettled = useChatServingSettled(servingKey);
   const servingHostId = useChatServingHostId(servingKey);
-  const servingVersion = useHostMethodSchemaVersion(
+  const servingVersion = useNegotiatedStreamMethodVersion(
     answeredHostId === null ? null : servingHostId,
     "chat.subscribe",
   );
@@ -317,36 +374,14 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     ) {
       return { kind: "refused", notice: AGENT_NOT_IDENTIFIED_NOTICE };
     }
-    if (!servingSettled) return ASKING;
-    const target = {
-      id: agent.identity.chatId,
-      name: titleOrUntitled(agent.title),
-      hostId: agent.ownerHostId,
-    };
-    const decided = decideAgentOpen({
+    return decideFocusOpen({
       agent,
-      source: "host",
-      legacyWinner: false,
-      openTask: {
-        epicId,
-        matchFor: () => listed,
-        hasOpenChatTile: () => answeredTileOpen,
-      },
-      servingChatSubscribeVersion: servingVersion,
+      epicId,
+      listed,
+      answeredTileOpen,
+      servingSettled,
+      servingVersion,
     });
-    switch (decided.kind) {
-      case "open-here":
-        return {
-          kind: "open",
-          target: { ...target, type: "chat" },
-          expected: decided.expected,
-        };
-      case "not-identified":
-      case "open-elsewhere":
-        return { kind: "refused", notice: AGENT_NOT_IDENTIFIED_NOTICE };
-      case "not-checked":
-        return { kind: "refused", notice: AGENT_NOT_CHECKED_NOTICE };
-    }
   }, [
     answer.error,
     result,
@@ -368,6 +403,8 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
         { epicId, chatId: verdict.target.id, hostId: verdict.target.hostId },
         verdict.expected,
         publicId,
+        // A chip the host answered never takes the rule for a peer below 1.49.
+        () => false,
       );
     }
     if (verdict.kind === "fault") {

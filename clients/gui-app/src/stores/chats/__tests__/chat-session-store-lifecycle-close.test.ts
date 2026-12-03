@@ -141,6 +141,8 @@ function makeRig(): Rig {
         epicId,
         chatId,
         expected: null,
+        expectationChecked: false,
+        onExpectationChecked: () => undefined,
         callbacks,
       });
       return {

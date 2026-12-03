@@ -139,6 +139,7 @@ const WITNESS: RetainingChatServingWitness = {
   retain: () => () => undefined,
   reopen: () => undefined,
   servingFor: () => null,
+  endedUnservedFor: () => false,
 };
 
 interface WrapperProps {

@@ -2131,6 +2131,7 @@ describe("PublishedChatTile - conversion to the live tile", () => {
     retain: () => () => undefined,
     reopen: () => undefined,
     servingFor: () => null,
+    endedUnservedFor: () => false,
   };
   const noopStreamClientFactory: EpicStreamClientFactory = () => ({
     applyUpdate: () => undefined,

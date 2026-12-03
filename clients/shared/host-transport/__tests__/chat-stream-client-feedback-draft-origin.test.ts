@@ -62,6 +62,8 @@ function openClient() {
     epicId: "epic-1",
     chatId: "chat-1",
     expected: null,
+    expectationChecked: false,
+    onExpectationChecked: () => undefined,
     callbacks: noopCallbacks({
       onWindowedSnapshot: (frame) => {
         heard.tail.push(...frame.snapshot.tail.messages);

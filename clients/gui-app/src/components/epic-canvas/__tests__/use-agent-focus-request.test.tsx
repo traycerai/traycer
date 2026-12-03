@@ -9,6 +9,10 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedStreamMethodVersions,
+  resetNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import {
   POOL_HOST_ID,
@@ -280,6 +284,7 @@ afterEach(() => {
   serving.pool = false;
   mocks.request.mockReset();
   resetNegotiatedManifests();
+  resetNegotiatedStreamVersions();
   __resetChatOpenExpectationsForTests();
   useAuthStore.getState().setSignedOut();
 });
@@ -668,13 +673,16 @@ describe("a route that names an agent whose chat is served by another peer", () 
     const client = new FakeStreamClient(true);
     serving.witness = new PoolChatServingWitness();
     serving.witness.setStreamClient(client);
-    recordNegotiatedHostManifest(HOST_ID, {
-      "agent.resolveReference": { major: 1, minor: 0 },
-      "chat.subscribe": { major: 1, minor: minors.owner },
-    });
-    recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "chat.subscribe": { major: 1, minor: minors.pool },
-    });
+    // What a chat.subscribe on each peer negotiates, from its stream handshake.
+    for (const [hostId, minor] of [
+      [HOST_ID, minors.owner],
+      [POOL_HOST_ID, minors.pool],
+    ] as const) {
+      recordNegotiatedStreamMethodVersions(
+        hostId,
+        new Map([["chat.subscribe", { major: 1, minor }]]),
+      );
+    }
     return client;
   }
 
@@ -776,5 +784,134 @@ describe("a route that names an agent whose chat is served by another peer", () 
     expect(expectationOf()).toMatchObject({
       expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
     });
+  });
+
+  it("reads the stream handshake's line, not the unary manifest, which says the pool is at the line", async () => {
+    const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+    for (const hostId of [HOST_ID, POOL_HOST_ID]) {
+      recordNegotiatedHostManifest(hostId, {
+        "agent.resolveReference": { major: 1, minor: 0 },
+        "chat.subscribe": { major: 1, minor: OWNER_AT_LINE },
+      });
+    }
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+    mount(route);
+    await waitFor(() => {
+      expect(client.sessions).toHaveLength(1);
+    });
+
+    state(client, "at-rest");
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        "Couldn't check this agent",
+        expect.anything(),
+      );
+    });
+    expect(latestRequest().agentTarget).toBeNull();
+  });
+
+  it("opens with the expectation, unchecked and refusing the rule for a peer below the line, when the peer's line is unknown", async () => {
+    const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+    resetNegotiatedStreamVersions();
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+    mount(route);
+    await waitFor(() => {
+      expect(client.sessions).toHaveLength(1);
+    });
+
+    state(client, "at-rest");
+
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(expectationOf()).toMatchObject({
+      expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
+      checked: false,
+    });
+    expect(expectationOf()?.belowLineOpens()).toBe(false);
+  });
+
+  it("refuses at once, with the witness silent, an answer for another task", async () => {
+    serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+    answerWith(agentAnswer({ taskId: OTHER_TASK_ID }));
+
+    mount(route);
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        "This agent could not be identified",
+        expect.anything(),
+      );
+    });
+    expect(latestRequest().agentTarget).toBeNull();
+    expect(expectationOf()).toBeNull();
+  });
+
+  it("refuses at once, with the witness silent, an answer that no longer states the public id", async () => {
+    serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+    answerWith({ ...agentAnswer({ taskId: TASK_ID }), publicId: null });
+
+    mount(route);
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        "This agent could not be identified",
+        expect.anything(),
+      );
+    });
+    expect(latestRequest().agentTarget).toBeNull();
+    expect(expectationOf()).toBeNull();
+  });
+
+  it("focuses a tile already open as it is, files no expectation, and does not wait for the peer", async () => {
+    serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId("tab-open", TASK_ID, "Task");
+    useEpicCanvasStore.getState().openTileInTab(
+      "tab-open",
+      makeOpenableNodeRef({
+        id: CHAT_ID,
+        instanceId: "inst-open",
+        type: "chat",
+        name: "Fix the build",
+        hostId: HOST_ID,
+      }),
+    );
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+
+    mountWith(route, (handle) => {
+      handle.store.setState({
+        chats: {
+          allIds: [CHAT_ID],
+          byId: {
+            [CHAT_ID]: {
+              id: CHAT_ID,
+              title: "Fix the build",
+              parentId: null,
+              createdAt: 0,
+              updatedAt: 0,
+              userId: OWNER_KEY,
+              ownedByViewer: true,
+              hostId: HOST_ID,
+              isTitleEditedByUser: false,
+              docResident: false,
+              archivedAt: null,
+              settings: null,
+              pendingMove: false,
+            },
+          },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(expectationOf()).toBeNull();
+    expect(toastError).not.toHaveBeenCalled();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   });
 });

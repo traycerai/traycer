@@ -136,6 +136,8 @@ function connect(version: SchemaVersion): {
     epicId: "epic-1",
     chatId: "chat-1",
     expected: null,
+    expectationChecked: false,
+    onExpectationChecked: () => undefined,
     callbacks: noopCallbacks(),
   });
   return { client, session };

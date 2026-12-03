@@ -61,10 +61,13 @@ import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-sto
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
-  recordNegotiatedHostManifest,
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedStreamMethodVersions,
+  resetNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { toast } from "sonner";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
@@ -1257,6 +1260,7 @@ describe("a bare agent public id in a message", () => {
 
   afterEach(() => {
     resetNegotiatedManifests();
+    resetNegotiatedStreamVersions();
     __resetChatOpenExpectationsForTests();
   });
 
@@ -1688,6 +1692,7 @@ describe("a bare agent public id in a message", () => {
         ADDRESS,
         { ownerUserId: OWNER_KEY, publicId: STORED_PUBLIC_ID },
         AGENT_ID,
+        () => false,
       );
       const held = readChatOpenExpectation(ADDRESS);
       answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
@@ -1757,11 +1762,13 @@ describe("a bare agent public id in a message", () => {
       expect(mocks.openTile).not.toHaveBeenCalled();
     });
 
+    // What a chat.subscribe on the serving host negotiates, from its stream
+    // handshake: the unary manifest never holds a stream method.
     function servingChatSubscribe(minor: number): void {
-      recordNegotiatedHostManifest(HOST_ID, {
-        "agent.resolveReference": { major: 1, minor: 0 },
-        "chat.subscribe": { major: 1, minor },
-      });
+      recordNegotiatedStreamMethodVersions(
+        HOST_ID,
+        new Map([["chat.subscribe", { major: 1, minor }]]),
+      );
     }
 
     it("says it could not check when the serving host's chat.subscribe line is known below the expectation's", async () => {
@@ -1777,6 +1784,22 @@ describe("a bare agent public id in a message", () => {
       expectNoticesNameNoOwner();
       expect(mocks.openTile).not.toHaveBeenCalled();
       expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    });
+
+    it("opens and files the expectation, unchecked, when the serving host's chat.subscribe is not known: the tile pins it", async () => {
+      answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
+      renderInEpic(openEpicListing({ chats: [] }));
+
+      await clickChip();
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(readChatOpenExpectation(ADDRESS)).toMatchObject({
+        expected: { ownerUserId: OWNER_KEY, publicId: STORED_PUBLIC_ID },
+        checked: false,
+      });
+      expect(toastError).not.toHaveBeenCalled();
     });
 
     it("opens and files the expectation when the serving host's chat.subscribe is negotiated at the expectation's line", async () => {

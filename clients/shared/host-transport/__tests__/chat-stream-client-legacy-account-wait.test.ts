@@ -15,6 +15,8 @@ it.each([46, 47])("delivers old wait-bearing chat frames on 1.%i", (minor) => {
     wsStreamClient,
     ...IDS,
     expected: null,
+    expectationChecked: false,
+    onExpectationChecked: () => undefined,
     callbacks: noopCallbacks({ onWindowedSnapshot, onTurnStateChanged }),
   });
   const accountWait = {
