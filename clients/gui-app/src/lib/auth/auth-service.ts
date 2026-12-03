@@ -4393,8 +4393,7 @@ export class AuthService
     }
     const result = this.applyLiveRotateOutcome(
       rotated,
-      userId,
-      generation,
+      { userId, bearer: currentToken, generation },
       "reactive",
     );
     if (result.status === "rotated") {
@@ -4497,8 +4496,7 @@ export class AuthService
    */
   private applyLiveRotateOutcome(
     rotated: TokenRotateResult,
-    userId: string,
-    generation: number,
+    attempted: Pick<LiveSessionAuthority, "userId" | "bearer" | "generation">,
     trigger: string,
   ): SameUserRotateResult {
     appLogger.info("[auth] live rotate outcome", {
@@ -4516,8 +4514,8 @@ export class AuthService
         // whose age we cannot bound reads as an offset we did not measure.
         const applied = this.adoptRotatedPairIntoLiveSession(
           rotated.pair,
-          userId,
-          generation,
+          attempted.userId,
+          attempted.generation,
         );
         if (applied.status === "rotated") {
           recordRotatedBearer(applied.token);
@@ -4532,8 +4530,8 @@ export class AuthService
         // either mismatch (→ transient, no session/UI change).
         return this.adoptRotatedPairIntoLiveSession(
           rotated.pair,
-          userId,
-          generation,
+          attempted.userId,
+          attempted.generation,
         );
       case "user-mismatch":
       case "deleted":
@@ -4551,7 +4549,7 @@ export class AuthService
       case "refresh-network":
         // Only while the refresh scheduler retries it every minute: what is
         // announced ends at the retry that succeeds.
-        if (this.isBearerRenewalDue()) {
+        if (this.isLiveRenewalDue(attempted.bearer)) {
           this.contextProvider.announceBearerRenewalDelayed();
         }
         return { status: "transient" };
@@ -4563,12 +4561,14 @@ export class AuthService
     }
   }
 
-  /** Whether the live bearer is inside the refresh scheduler's lead window. */
-  private isBearerRenewalDue(): boolean {
-    const expiresAtMs =
-      this.currentBearer === null
-        ? null
-        : readAccessTokenExpiryMs(this.currentBearer);
+  /**
+   * Whether `bearer` is still the live one, which an adoption or an account
+   * switch can replace while its renewal is in flight, and inside the refresh
+   * scheduler's lead window.
+   */
+  private isLiveRenewalDue(bearer: string): boolean {
+    if (this.currentBearer !== bearer) return false;
+    const expiresAtMs = readAccessTokenExpiryMs(bearer);
     return (
       expiresAtMs !== null &&
       expiresAtMs - Date.now() <= DEFAULT_REFRESH_LEAD_MS
@@ -4993,12 +4993,7 @@ export class AuthService
     // expiry and DEMOTES to `unverified` rather than clearing, so the local
     // plane survives a mid-session expiry; transient outcomes leave the bearer
     // for the reactive path. Identical handling to the reactive rotate.
-    this.applyLiveRotateOutcome(
-      rotated,
-      expected.userId,
-      expected.generation,
-      "proactive",
-    );
+    this.applyLiveRotateOutcome(rotated, expected, "proactive");
   }
 
   /**

@@ -705,14 +705,13 @@ describe("HostRuntime host-token era lifecycle", () => {
       provider.rotateCurrentBearer({ userId: "user-1", bearerToken: "tok-2" });
       provider.rotateCurrentBearer({ userId: "user-1", bearerToken: "tok-3" });
       expect(renew).toHaveBeenCalledTimes(2);
-      const afterSecondRotation = hostTokenRenewals.length;
 
       newer.resolve({ kind: "renewed", delayed: [] });
       await newer.promise;
       older.resolve({ kind: "renewed", delayed: ["era-runtime-local"] });
       await older.promise;
 
-      expect(hostTokenRenewals.slice(afterSecondRotation)).toEqual([
+      expect(hostTokenRenewals).toEqual([
         { hostId: "era-runtime-local", delayed: false },
       ]);
     } finally {
@@ -831,6 +830,39 @@ describe("HostRuntime host-token era lifecycle", () => {
     } finally {
       runtime.dispose();
       retireAllRemoteSessions();
+    }
+  });
+
+  it("keeps a computer delayed by its own renewal through the next sign-in renewal, until its own next renewal answers", async () => {
+    const { runtime, provider, runnerHost, hostTokenRenewals } = buildRuntime({
+      initialSignedIn: { userId: "user-1", bearer: "tok-1" },
+    });
+    const first = deferred<HostTokenRenewal>();
+    const second = deferred<HostTokenRenewal>();
+    vi.spyOn(runnerHost.hostTokens, "renew")
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    try {
+      runtime.start();
+      useLocalHost(runnerHost);
+      provider.rotateCurrentBearer({ userId: "user-1", bearerToken: "tok-2" });
+      first.resolve({ kind: "renewed", delayed: ["era-runtime-local"] });
+      await first.promise;
+      expect(hostTokenRenewals).toEqual([
+        { hostId: "era-runtime-local", delayed: true },
+      ]);
+
+      provider.rotateCurrentBearer({ userId: "user-1", bearerToken: "tok-3" });
+      expect(hostTokenRenewals).toHaveLength(1);
+
+      second.resolve({ kind: "renewed", delayed: [] });
+      await second.promise;
+      expect(hostTokenRenewals).toEqual([
+        { hostId: "era-runtime-local", delayed: true },
+        { hostId: "era-runtime-local", delayed: false },
+      ]);
+    } finally {
+      runtime.dispose();
     }
   });
 

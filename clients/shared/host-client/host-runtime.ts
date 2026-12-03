@@ -327,6 +327,9 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
   // not for a host process, so no process is compared.
   private renewalsStarted = 0;
   private readonly latestRenewal = new Map<string, number>();
+  // The place the last sign-in rotation's renewals took. Until the next one,
+  // only a sign-in renewal that could not reach authn takes a later place.
+  private lastRotation = 0;
 
   /** Takes the next place in the order for `hostIds`. */
   private startRenewal(userId: string, hostIds: readonly string[]): number {
@@ -345,18 +348,18 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
   }
 
   /**
-   * The sign-in was renewed, so it delays no host any more, including one that
-   * is no longer in use. A host's own renewal may still answer delayed. It may
-   * also not answer at all until the next sign-in: another window of this app
-   * renewed the host first.
+   * Ends the delay of every host the sign-in's own failed renewals delayed,
+   * also one no longer in use. It does not wait for the host's renewal, which
+   * may not answer until the next sign-in: another window renewed it first. A
+   * host delayed by its own renewal alone stays so until that succeeds.
    */
   private endSignInDelay(userId: string): void {
     const prefix = keyOf(userId, "");
-    const hostIds = Array.from(this.latestRenewal.keys())
-      .filter((key) => key.startsWith(prefix))
-      .map((key) => key.slice(prefix.length));
-    this.startRenewal(userId, hostIds);
-    for (const hostId of hostIds) this.onHostTokenRenewal(hostId, false);
+    for (const [key, place] of Array.from(this.latestRenewal)) {
+      if (place <= this.lastRotation || !key.startsWith(prefix)) continue;
+      this.latestRenewal.delete(key);
+      this.onHostTokenRenewal(key.slice(prefix.length), false);
+    }
   }
 
   private renewHostTokens(): void {
@@ -364,10 +367,11 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
     if (userId === undefined) return;
     this.endSignInDelay(userId);
     const hostIds = this.hostsInUse(userId);
+    const started = this.startRenewal(userId, hostIds);
+    this.lastRotation = started;
     if (hostIds.length === 0) return;
     const tokens = this.runnerHost.hostTokens;
     const era = tokens.era(userId);
-    const started = this.startRenewal(userId, hostIds);
     void tokens.renew(userId, hostIds).then(
       (renewal) => {
         // A renewal answered after this person left raises nothing for the

@@ -14,6 +14,7 @@ import {
   createOwnEnvironmentAuthRuntime,
   installOwnEnvironmentTransport,
   jsonResponse,
+  PROFILE,
   type OwnEnvironmentAuthRuntime,
   type OwnEnvironmentTransport,
 } from "@/hooks/environment/__tests__/own-environment-authn-test-support";
@@ -30,14 +31,15 @@ const COMPUTER = "outage-computer";
 const NOTICE = "Access checks are delayed. You can keep working.";
 const MINUTE_MS = 60_000;
 const THIRTY_MINUTES_MS = 30 * MINUTE_MS;
+const OTHER_USER_ID = "user-2";
 
 type Service = "answering" | "unreachable" | "host-token-refused";
 
-function jwtLivingFor(lifeMs: number): string {
+function jwtLivingFor(lifeMs: number, userId: string): string {
   const encode = (value: object): string =>
     Buffer.from(JSON.stringify(value)).toString("base64url");
   return `${encode({ alg: "none" })}.${encode({
-    id: USER_ID,
+    id: userId,
     exp: Math.trunc((Date.now() + lifeMs) / 1000),
   })}.signature`;
 }
@@ -53,6 +55,13 @@ interface Harness {
   refreshAttempts: () => number;
   /** The next list of signed-in sessions is answered even while the service is away. */
   answerNextSessionsList: () => void;
+  /** The service refuses this sign-in when asked who it belongs to. */
+  refuseSignIn: (token: string) => void;
+  /** The service answers `bearer`'s identity check as `userId`. */
+  knowSignInAs: (bearer: string, userId: string) => void;
+  /** The next refresh is held until `failHeldRefresh`, which refuses the connection. */
+  holdNextRefresh: () => void;
+  failHeldRefresh: () => void;
 }
 
 async function settle(): Promise<void> {
@@ -67,15 +76,31 @@ async function startSignedInHoldingToken(
   let refreshCalls = 0;
   let refreshAttempts = 0;
   let sessionListAnswers = 0;
+  const refusedSignIns = new Set<string>();
+  const signInOwners = new Map<string, string>();
+  let holdRefresh = false;
+  let heldRefresh: ((reason: Error) => void) | null = null;
   const transport = installOwnEnvironmentTransport((request) => {
     const path = request.url.pathname;
     if (request.url.origin !== AUTHN_BASE) return undefined;
+    if (path === "/api/v3/user/negotiated" || path === "/api/v3/user") {
+      const bearer = request.headers.get("Authorization")?.slice(7) ?? "";
+      if (refusedSignIns.has(bearer))
+        return new Response(null, { status: 401 });
+      const owner = signInOwners.get(bearer);
+      if (owner === undefined) return undefined;
+      return jsonResponse(200, {
+        ...PROFILE,
+        user: { ...PROFILE.user, id: owner },
+        userSubscription: { ...PROFILE.userSubscription, userID: owner },
+      });
+    }
     if (path === "/api/v3/user/sessions") {
       return jsonResponse(200, { sessions: [] });
     }
     if (path === "/api/v3/auth/refresh") {
       refreshCalls += 1;
-      const token = jwtLivingFor(60 * MINUTE_MS);
+      const token = jwtLivingFor(60 * MINUTE_MS, USER_ID);
       return jsonResponse(200, { token, refreshToken: `${token}-refresh` });
     }
     if (path === `/api/v3/hosts/${COMPUTER}/session-grant`) {
@@ -91,7 +116,15 @@ async function startSignedInHoldingToken(
   const answering = globalThis.fetch;
   globalThis.fetch = (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
-    if (url.pathname === "/api/v3/auth/refresh") refreshAttempts += 1;
+    if (url.pathname === "/api/v3/auth/refresh") {
+      refreshAttempts += 1;
+      if (holdRefresh) {
+        holdRefresh = false;
+        return new Promise<Response>((_resolve, reject) => {
+          heldRefresh = reject;
+        });
+      }
+    }
     const listed = url.pathname === "/api/v3/user/sessions";
     if (listed && sessionListAnswers > 0) {
       sessionListAnswers -= 1;
@@ -103,7 +136,7 @@ async function startSignedInHoldingToken(
   };
 
   const env = createOwnEnvironmentAuthRuntime();
-  const signInToken = jwtLivingFor(signInLifeMs);
+  const signInToken = jwtLivingFor(signInLifeMs, USER_ID);
   await env.runnerHost.tokenStore.signIn(
     { token: signInToken, refreshToken: `${signInToken}-refresh` },
     { id: USER_ID, email: "test@example.com", name: "Test User" },
@@ -158,6 +191,19 @@ async function startSignedInHoldingToken(
     refreshAttempts: () => refreshAttempts,
     answerNextSessionsList: () => {
       sessionListAnswers += 1;
+    },
+    refuseSignIn: (token) => {
+      refusedSignIns.add(token);
+    },
+    knowSignInAs: (bearer, userId) => {
+      signInOwners.set(bearer, userId);
+    },
+    holdNextRefresh: () => {
+      holdRefresh = true;
+    },
+    failHeldRefresh: () => {
+      heldRefresh?.(new TypeError("fetch failed"));
+      heldRefresh = null;
     },
   };
 }
@@ -253,6 +299,36 @@ describe("the access-check line while the sign-in service cannot be reached", ()
 
     harness.setService("answering");
     await advance(2 * MINUTE_MS);
+
+    expect(screen.queryByTestId("access-check-notice")).toBeNull();
+  });
+
+  it("raises nothing for a renewal that fails after the live sign-in was replaced by another account's", async () => {
+    harness = await startSignedInHoldingToken(5 * MINUTE_MS);
+    const replacement = jwtLivingFor(5 * MINUTE_MS, OTHER_USER_ID);
+    harness.refuseSignIn(harness.signInToken);
+    harness.knowSignInAs(replacement, OTHER_USER_ID);
+    harness.holdNextRefresh();
+
+    const checking = harness.env.auth.revalidateCurrentContext();
+    await vi.waitFor(() => expect(harness?.refreshAttempts()).toBe(1));
+    await harness.env.auth.ingestProjectedSessionSnapshot({
+      status: "signed-in",
+      token: replacement,
+      profile: {
+        userId: OTHER_USER_ID,
+        userName: "Other User",
+        email: "other@example.com",
+        avatarUrl: null,
+      },
+      contextMetadata: null,
+    });
+    expect(harness.env.auth.getCurrentSessionSnapshot().token).toBe(
+      replacement,
+    );
+    harness.setService("unreachable");
+    harness.failHeldRefresh();
+    await checking;
 
     expect(screen.queryByTestId("access-check-notice")).toBeNull();
   });
