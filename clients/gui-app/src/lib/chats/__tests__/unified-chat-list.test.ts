@@ -14,6 +14,7 @@ import {
   cloudChatRowKey,
   cloudChatRowLastActiveAt,
   indexOwnCloudChatsByLocalId,
+  landingCloudChat,
   localChatRowKey,
   mergeChatListEntries,
   selectUnfoldedCloudChats,
@@ -118,6 +119,44 @@ describe("cloudChatLastActiveAt", () => {
         }),
       ),
     ).toBe(200);
+  });
+});
+
+describe("landingCloudChat", () => {
+  function row(chatId: string, publishedAt: number, isOwnedByViewer: boolean) {
+    return {
+      ...cloudChat({
+        chatId,
+        ownerHostId: OTHER_HOST,
+        title: chatId,
+        publishedAt,
+        metadataUpdatedAt: publishedAt,
+        createdAt: 1,
+      }),
+      isOwnedByViewer,
+    };
+  }
+
+  it("prefers the viewer's own row over a newer collaborator row", () => {
+    const own = row("own", 100, true);
+
+    expect(landingCloudChat([row("theirs", 900, false), own])).toBe(own);
+  });
+
+  it("lands on the most recently active collaborator row when the viewer has none", () => {
+    const newest = row("newest", 300, false);
+
+    expect(
+      landingCloudChat([
+        row("old", 100, false),
+        newest,
+        row("mid", 200, false),
+      ]),
+    ).toBe(newest);
+  });
+
+  it("has nothing to land on for an empty list", () => {
+    expect(landingCloudChat([])).toBeNull();
   });
 });
 

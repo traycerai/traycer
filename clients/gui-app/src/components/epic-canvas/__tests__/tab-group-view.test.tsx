@@ -115,30 +115,6 @@ vi.mock("@/hooks/terminal/use-epic-terminal-authority", () => ({
 
 const VIEW_TAB_ID = "view-tab-1";
 
-function cloudRow(
-  chatId: string,
-  ownerUserId: string,
-  ownerHostId: string,
-  isOwnedByViewer: boolean,
-): CloudChatSummary {
-  return {
-    identity: { taskId: "epic-1", chatId, ownerUserId },
-    ownerHostId,
-    createdAt: 1,
-    visibility: "task",
-    title: null,
-    isTitleEditedByUser: false,
-    parentChatId: null,
-    isArchived: false,
-    runSettingsSummary: null,
-    metadataUpdatedAt: 1,
-    headSha256: null,
-    publishedAt: null,
-    throughRecordSeq: null,
-    isOwnedByViewer,
-  };
-}
-
 // The `use-cloud-chat-queries` mock below spreads `...actual`, so
 // `useCloudChatHasCloudAuthorization` / `cloudChatListAuthorizesRecordSweep` /
 // `isCloudChatListSettled` resolve to the REAL implementations, which read
@@ -198,6 +174,8 @@ interface TestState {
   /** The client `useEpicSessionHostClient` answers; null as a suite with no
    * host runtime has always seen. */
   sessionHostClient: HostClient<HostRpcRegistry> | null;
+  /** Collaborators' rows the same mock lists: chat id to its owner host. */
+  readonly collaboratorChatHostById: Map<string, string>;
   /** Whether the cloud list is still resolving, answered, or failed. */
   cloudListState: "pending" | "success" | "error" | "unsupported";
   /** Whether `epic.listChatRecords` has answered for this epic session. */
@@ -231,6 +209,7 @@ const testState = vi.hoisted((): TestState => ({
   cloudKnownChatIds: new Set(),
   otherCloudRows: [],
   sessionHostClient: null,
+  collaboratorChatHostById: new Map(),
   cloudListState: "success",
   chatRecordListAuthoritative: true,
   chatRetractionByChatId: new Map(),
@@ -403,6 +382,30 @@ vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
 // substitution this suite exists to assert. The return annotation is the
 // gate: the next field the row gains fails `compile` here instead of
 // quietly turning these tests red in CI.
+function cloudRow(
+  chatId: string,
+  ownerUserId: string,
+  ownerHostId: string,
+  isOwnedByViewer: boolean,
+): CloudChatSummary {
+  return {
+    identity: { taskId: "epic-1", chatId, ownerUserId },
+    ownerHostId,
+    createdAt: 1,
+    visibility: "task",
+    title: null,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: 1,
+    headSha256: null,
+    publishedAt: null,
+    throughRecordSeq: null,
+    isOwnedByViewer,
+  };
+}
+
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
@@ -420,6 +423,10 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
             chats: [
               ...[...testState.cloudKnownChatIds].map((chatId) =>
                 cloudRow(chatId, "user-1", "host-A", true),
+              ),
+              ...[...testState.collaboratorChatHostById].map(
+                ([chatId, ownerHostId]) =>
+                  cloudRow(chatId, "collaborator-1", ownerHostId, false),
               ),
               ...testState.otherCloudRows,
             ],
@@ -1034,6 +1041,7 @@ describe("<TabGroupView /> stable tile surface host routing (switch ON)", () => 
     testState.unreachableHostIds.clear();
     testState.fatalCloseCodeByChatId.clear();
     testState.cloudKnownChatIds.clear();
+    testState.collaboratorChatHostById.clear();
     testState.cloudListState = "success";
     testState.chatRecordListAuthoritative = true;
     testState.chatRetractionByChatId.clear();
@@ -1493,6 +1501,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
     testState.unreachableHostIds.clear();
     testState.fatalCloseCodeByChatId.clear();
     testState.cloudKnownChatIds.clear();
+    testState.collaboratorChatHostById.clear();
     testState.cloudListState = "success";
     testState.chatRecordListAuthoritative = true;
     testState.chatRetractionByChatId.clear();
@@ -1678,6 +1687,7 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
     testState.unreachableHostIds.clear();
     testState.fatalCloseCodeByChatId.clear();
     testState.cloudKnownChatIds.clear();
+    testState.collaboratorChatHostById.clear();
     testState.chatRetractionByChatId.clear();
     testState.sessionHostId = null;
     testState.stableTileSurfaceHostEnabled = false;
@@ -2046,6 +2056,7 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     testState.unreachableHostIds.clear();
     testState.fatalCloseCodeByChatId.clear();
     testState.cloudKnownChatIds.clear();
+    testState.collaboratorChatHostById.clear();
     testState.cloudListState = "success";
     testState.chatRecordListAuthoritative = true;
     testState.chatRetractionByChatId.clear();
@@ -2060,6 +2071,7 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     testState.unreachableHostIds.clear();
     testState.fatalCloseCodeByChatId.clear();
     testState.cloudKnownChatIds.clear();
+    testState.collaboratorChatHostById.clear();
     testState.chatRetractionByChatId.clear();
     testState.sessionHostId = null;
     testState.stableTileSurfaceHostEnabled = false;
@@ -2195,6 +2207,40 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     expect(
       container.querySelector(`[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`),
     ).toBeNull();
+  });
+
+  // A collaborator's chat owned by this host opens as a live tile with no
+  // local record. A host mints its chat ids, so that row is this tile's chat.
+  it("keeps the live surface for a same-host chat whose only row is a collaborator's on this host", async () => {
+    testState.missingArtifactIds.add(CHAT.id);
+    testState.sessionHostId = CHAT.hostId;
+    testState.collaboratorChatHostById.set(CHAT.id, CHAT.hostId);
+    seedCanvas([CHAT], CHAT.instanceId);
+    const { container } = render(groupView([CHAT], CHAT.instanceId, true));
+
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+      ).not.toBeNull();
+    });
+    expect(
+      container.querySelector('[data-testid="deleted-node-body"]'),
+    ).toBeNull();
+  });
+
+  // The same id on ANOTHER host is a different chat, so it attests nothing.
+  it("renders the deleted body when the only row sharing the chat id is a collaborator's on another host", async () => {
+    testState.missingArtifactIds.add(CHAT.id);
+    testState.sessionHostId = CHAT.hostId;
+    testState.collaboratorChatHostById.set(CHAT.id, "host-elsewhere");
+    seedCanvas([CHAT], CHAT.instanceId);
+    const { container } = render(groupView([CHAT], CHAT.instanceId, true));
+
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-testid="deleted-node-body"]'),
+      ).not.toBeNull();
+    });
   });
 
   it("keeps the live surface while the cloud list is still resolving after restart", async () => {
@@ -2356,6 +2402,7 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
     testState.unreachableHostIds.clear();
     testState.fatalCloseCodeByChatId.clear();
     testState.cloudKnownChatIds.clear();
+    testState.collaboratorChatHostById.clear();
     testState.cloudListState = "success";
     testState.chatRecordListAuthoritative = true;
     testState.chatRetractionByChatId.clear();

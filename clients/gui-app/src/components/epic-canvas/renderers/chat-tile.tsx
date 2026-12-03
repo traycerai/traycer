@@ -323,7 +323,7 @@ import { useHostRecoversMissingFolders } from "@/hooks/workspace/use-host-recove
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useQueuedPromptBlobRepair } from "@/hooks/chats/use-queued-prompt-blob-repair";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
-import { cloudRowIsViewersOwn } from "@/lib/chats/unified-chat-list";
+import { cloudRowKeepsChatTileLive } from "@/lib/chats/unified-chat-list";
 import { useChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
 import { flattenCollaborators } from "@/hooks/epics/use-epic-collaborators-query";
 import { useGuiHarnessCatalogForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
@@ -696,15 +696,18 @@ function LiveChatTile(props: ChatTileProps) {
     taskId: epicId,
     enabled: wantsCloudRecordEvidence,
   });
-  // The OWNER is half the identity, not a refinement of the id: `chatId` is
-  // host-minted and the list deliberately carries every task-visible row
-  // including collaborators'. A local chat ref is the viewer's own by
-  // construction, so an id-only match could open a collaborator's chat under
-  // this tab. Same rule `tab-group-view.tsx`'s arm applies to the same list.
+  // The id alone is not the identity: `chatId` is host-minted and the list
+  // deliberately carries every task-visible row including collaborators'. A
+  // row proves this tab's chat when it is the viewer's own, or when the tab's
+  // host owns it, since that host minted the id: a collaborator's chat opened
+  // on the host serving this task. A collaborator's row on another host is a
+  // different chat. Same predicate the canvas's two record gates read.
   const isCloudKnown =
     wantsCloudRecordEvidence &&
     (cloudChatsForRecordEvidence.data?.chats.some(
-      (chat) => chat.identity.chatId === node.id && cloudRowIsViewersOwn(chat),
+      (chat) =>
+        chat.identity.chatId === node.id &&
+        cloudRowKeepsChatTileLive(chat, tabHostId),
     ) ??
       false);
   // An open by address is evidence too: the click that filed it had the agent

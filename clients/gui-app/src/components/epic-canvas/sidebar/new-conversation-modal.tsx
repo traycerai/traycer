@@ -49,7 +49,11 @@ import {
   hashOnlyImageHashes,
   inlineHashOnlyImageBytes,
 } from "@/lib/composer/image-atoms";
-import { captureComposerSubmitGeneration } from "@/lib/composer/composer-submit-generation";
+import {
+  captureComposerSubmitGeneration,
+  submitAccountChangedOnHost,
+  type ComposerSubmitAccount,
+} from "@/lib/composer/composer-submit-generation";
 import { NO_HOST_HELD_HASHES } from "@/lib/composer/host-held-image-hashes";
 import { withHeldComposerContentImageRoots } from "@/lib/composer/composer-content-image-roots";
 import { appLogger } from "@/lib/logger";
@@ -210,7 +214,11 @@ import {
   handPendingSandboxSend,
   pickedRunSettings,
 } from "@/lib/sandboxes/pending-sandbox-send";
-import { useSignedOutTerminalDefaultAccount } from "@/hooks/providers/use-signed-out-terminal-default-account";
+import {
+  ACCOUNTS_LOADING_HINT,
+  useSignedOutTerminalDefaultAccount,
+} from "@/hooks/providers/use-signed-out-terminal-default-account";
+import { useProfilePinRemoved } from "@/hooks/providers/use-profile-pin-removed";
 import { useSurfaceActivity } from "@/components/home/composer/surface-activity-hooks";
 import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
 import { ComposerStagedSurfaceKeyProvider } from "@/components/composer/composer-staged-sandbox-context";
@@ -957,12 +965,6 @@ export function NewConversationModalBody(props: {
   const submitReentryRequested = useRef(false);
   const submitReentryAttempt = useRef(0);
   /**
-   * Whether the invocation about to run IS the re-entry, rather than a fresh
-   * press of Send. Only that distinction can reset `attempt` correctly, because
-   * a re-entry must inherit the count and a new submit must not.
-   */
-  const submitReentryInProgress = useRef(false);
-  /**
    * The re-entry's trigger, as STATE rather than a ref holding `handleSubmit`.
    *
    * The latch owner cannot call `handleSubmit` directly - it lives inside it -
@@ -987,13 +989,8 @@ export function NewConversationModalBody(props: {
    */
   const [submitReentryTick, setSubmitReentryTick] = useState(0);
   const handledSubmitReentryTick = useRef(0);
-  /**
-   * Whether a re-entry is queued but has not run - raised with the tick and
-   * lowered by the effect before it calls. The composer's equivalent is
-   * `submitReentrySource !== null`, which carries a payload; this surface's
-   * re-entry takes no argument, so the marker is the whole of it.
-   */
-  const submitReentryQueued = useRef(false);
+  const submitReentryAccount = useRef<ComposerSubmitAccount | null>(null);
+  const startingReentry = useRef<ComposerSubmitAccount | null>(null);
   // The picker store is lifted onto the always-mounted dialog so it survives
   // this body's focus-driven unmount (see the transient context); the hook falls
   // back to a local store when rendered outside the dialog.
@@ -1180,9 +1177,13 @@ export function NewConversationModalBody(props: {
   // commit, and must find this installed.
   useLayoutEffect(() => {
     toolbarStore.setState({
-      onShownPickKept: (settings) => setSettings(epicId, settings),
+      onShownPickKept: (settings) =>
+        handleToolbarSettingsChange(
+          settings,
+          toolbarStore.getState().accountChosen,
+        ),
     });
-  }, [epicId, setSettings, toolbarStore]);
+  }, [handleToolbarSettingsChange, toolbarStore]);
   // A draft whose account a person chose keeps it; otherwise its Terminal login
   // starts on the default account.
   const draftAccountFollowsDefault = useNewConversationModalStore((state) => {
@@ -1197,7 +1198,12 @@ export function NewConversationModalBody(props: {
     toolbarStore.getState().setAccountChosen(!draftAccountFollowsDefault);
   }, [draftAccountFollowsDefault, toolbarStore]);
   const surfaceActive = useSurfaceActivity();
-  useSignedOutTerminalDefaultAccount(toolbarStore, surfaceActive, hostClient);
+  const defaultAccountReady = useSignedOutTerminalDefaultAccount(
+    toolbarStore,
+    surfaceActive,
+    hostClient,
+    resolvedHostId,
+  );
   const harnessId = useStore(
     toolbarStore,
     (state) => state.selection.harnessId,
@@ -1205,6 +1211,12 @@ export function NewConversationModalBody(props: {
   const profileId = useStore(
     toolbarStore,
     (state) => state.selection.profileId,
+  );
+  const profileRemoved = useProfilePinRemoved(
+    hostClient,
+    harnessId,
+    profileId,
+    surfaceActive,
   );
   const mentionIntent = useMemo(
     () =>
@@ -1351,16 +1363,12 @@ export function NewConversationModalBody(props: {
     paste,
     hasPendingFileAttachment,
   );
-  const pickedModelSlug = useStore(
+  const modelSlug = useStore(
     toolbarStore,
-    (state) => state.values.selection.modelSlug,
+    (state) => state.selection.modelSlug,
   );
   const chipModel = useStore(toolbarStore, chipModelName);
   const chooseAnotherHostLabel = useStageFallbackHostLine(resolvedHostId);
-  const pickedHarnessId = useStore(
-    toolbarStore,
-    (state) => state.values.selection.harnessId,
-  );
   const {
     hint: agentHint,
     blocked: agentBlocked,
@@ -1372,12 +1380,13 @@ export function NewConversationModalBody(props: {
     client: hostClient,
     hostId: resolvedHostId,
     harnessId,
-    pickedHarnessId,
-    pickedModelSlug,
+    modelSlug,
     chipModel,
     chooseAnotherHostLabel,
     active: true,
     stagedAhead: workspaceGate.stagedAhead,
+    defaultAccountReady,
+    profileRemoved,
     stagedSurfaceKey: stagingSurfaceKey(sandboxStaging),
     onOpenTerminalInstead: openTerminalInstead,
     onChooseAnotherHost: () => {
@@ -1607,13 +1616,7 @@ export function NewConversationModalBody(props: {
       if (editorRef.current === null) return;
       const toolbar = toolbarStore.getState();
       if (toolbar.selection.modelSlug.length === 0) return;
-      const settings = buildChatRunSettings({
-        selection: toolbar.selection,
-        permission: toolbar.permission,
-        reasoning: toolbar.reasoning,
-        serviceTier: toolbar.serviceTier,
-        ultracode: toolbar.ultracode,
-      });
+      const settings = buildChatRunSettings(toolbar);
       if (settings.model.length === 0) return;
       // Global, single-selection billing context captured at create time; it
       // rides as a sibling of the per-chat settings on the initial message.
@@ -1946,8 +1949,9 @@ export function NewConversationModalBody(props: {
       const attempt = Symbol();
       stagedSubmitAttempt.current = attempt;
       const account = signedInUserId();
-      const settings = pickedRunSettings(toolbarStore.getState());
-      const settingsKey = JSON.stringify(settings);
+      const toolbar = toolbarStore.getState();
+      const settings = buildChatRunSettings(toolbar);
+      const settingsKey = JSON.stringify(toolbar.values);
       const revision =
         useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
           ?.revision ?? 0;
@@ -1961,8 +1965,7 @@ export function NewConversationModalBody(props: {
             stagedSubmitAttempt.current !== attempt ||
             readStagedSandbox(stagedKey) !== staged ||
             signedInUserId() !== account ||
-            JSON.stringify(pickedRunSettings(toolbarStore.getState())) !==
-              settingsKey ||
+            JSON.stringify(toolbarStore.getState().values) !== settingsKey ||
             (useNewConversationModalStore.getState().draftPatchesByEpicId[
               epicId
             ]?.revision ?? 0) !== revision
@@ -2053,9 +2056,9 @@ export function NewConversationModalBody(props: {
     // the next early return is added beside rather than into. ("The modal
     // unmounts between uses" would also bound it, but that is a fact about a
     // Dialog someone can make persistent without ever reading this file.)
-    const isReentry = submitReentryInProgress.current;
-    submitReentryInProgress.current = false;
-    if (!isReentry) submitReentryAttempt.current = 0;
+    const reentryAccount = startingReentry.current;
+    startingReentry.current = null;
+    if (reentryAccount === null) submitReentryAttempt.current = 0;
     // The ENTRY gate, restored. `submitPreparedDraft` re-checks `canSubmit`
     // live at the end, which is the check that matters for a condition that
     // arrives DURING the read - but without one here, a Cmd/Ctrl+Enter pressed
@@ -2065,6 +2068,16 @@ export function NewConversationModalBody(props: {
     // before resolution finished, the live check passed and the chat was
     // created from a keystroke the user had every reason to read as a no-op.
     if (!canSubmit) return;
+    const submittedAccount: ComposerSubmitAccount = {
+      ...toolbarStore.getState().selection,
+      hostId: resolvedHostId,
+    };
+    if (
+      reentryAccount !== null &&
+      submitAccountChangedOnHost(reentryAccount, submittedAccount)
+    ) {
+      return;
+    }
     if (sandboxAgentRefusal !== null) {
       raiseSendRefusal();
       return;
@@ -2327,6 +2340,15 @@ export function NewConversationModalBody(props: {
             // means "this request carries hash-only nodes the host must
             // resolve", and reading it off `inlined` makes it impossible to
             // claim that of a document a late paste left fully inline.
+            // Keep the draft if a provider update changed this host's account
+            // while its attachments were being prepared.
+            if (
+              submitAccountChangedOnHost(submittedAccount, {
+                ...toolbarStore.getState().selection,
+                hostId: submitTargetRef.current.resolvedHostId,
+              })
+            )
+              return;
             submitPreparedDraftRef.current(inlined, wireHashes.length > 0);
           },
         });
@@ -2349,25 +2371,15 @@ export function NewConversationModalBody(props: {
           // holds by ARGUMENT about today's control flow, not by construction,
           // and the argument dies the day someone adds an await to the fast
           // path.
-          if (!submitReentryQueued.current) submitReentryAttempt.current = 0;
+          if (submitReentryAccount.current === null)
+            submitReentryAttempt.current = 0;
           return;
         }
         submitReentryRequested.current = false;
         submitReentryAttempt.current += 1;
-        submitReentryInProgress.current = true;
-        // THE GAP IS A MACROTASK, NOT A COMMIT. This runs in a promise
-        // continuation, so React schedules the render through the Scheduler's
-        // MessageChannel instead of flushing inline, and the browser can
-        // dispatch queued input before the layout effect runs. The latch was
-        // released four lines up, so a keystroke landing in that window starts
-        // its OWN flight and the queued re-entry is then turned away by
-        // `draftImagePrepFlight` and silently dropped.
-        //
-        // That costs nothing: the user's own submit re-reads the live document
-        // and sends it, which is the same outcome the re-entry existed to
-        // produce - one send, current text. Recorded because the direct call
-        // this replaced could not be dropped, so the property is new.
-        submitReentryQueued.current = true;
+        // The scheduled render can yield to another explicit Send. Only the
+        // layout effect consumes this automatic retry's account.
+        submitReentryAccount.current = submittedAccount;
         setSubmitReentryTick((tick) => tick + 1);
       },
     ).catch((error: unknown) => {
@@ -2431,10 +2443,17 @@ export function NewConversationModalBody(props: {
   useLayoutEffect(() => {
     if (submitReentryTick === handledSubmitReentryTick.current) return;
     handledSubmitReentryTick.current = submitReentryTick;
-    submitReentryQueued.current = false;
+    const account = submitReentryAccount.current;
+    submitReentryAccount.current = null;
+    if (account === null) return;
+    startingReentry.current = account;
     handleSubmit();
   }, [submitReentryTick, handleSubmit]);
-  usePrimaryActionShortcut(true, handleSubmit);
+  const submitFromComposer = useCallback(() => {
+    submitReentryAccount.current = null;
+    handleSubmit();
+  }, [handleSubmit]);
+  usePrimaryActionShortcut(true, submitFromComposer);
   const handleDocumentChange = useCallback(
     (content: JsonContent, selection: { from: number; to: number }) => {
       setContent(epicId, content);
@@ -2527,7 +2546,7 @@ export function NewConversationModalBody(props: {
         // same id `hostClient` above resolves, so the toolbar's picker
         // offers this host's harnesses/models/profiles and creates profiles on it.
         hostId={resolvedHostId}
-        onSubmit={handleSubmit}
+        onSubmit={submitFromComposer}
         onDocumentChange={handleDocumentChange}
         onSelectionChange={handleSelectionChange}
       />
@@ -2735,12 +2754,13 @@ function usePlacementAgentGates(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
   readonly harnessId: GuiHarnessId | null;
-  readonly pickedHarnessId: GuiHarnessId | null;
-  readonly pickedModelSlug: string;
+  readonly modelSlug: string;
   readonly chipModel: string;
   readonly chooseAnotherHostLabel: string;
   readonly active: boolean;
   readonly stagedAhead: boolean;
+  readonly defaultAccountReady: boolean;
+  readonly profileRemoved: boolean;
   readonly stagedSurfaceKey: string | null;
   readonly onOpenTerminalInstead: () => void;
   readonly onChooseAnotherHost: () => void;
@@ -2761,8 +2781,8 @@ function usePlacementAgentGates(input: {
     active,
   });
   const stagedSignInCheck = useStagedSendSignInCheck({
-    harnessId: input.pickedHarnessId,
-    modelSlug: input.pickedModelSlug,
+    harnessId: input.harnessId,
+    modelSlug: input.modelSlug,
     modelName: input.chipModel,
     active: active && stagedAhead,
     chooseAnotherHostLabel: input.chooseAnotherHostLabel,
@@ -2775,10 +2795,12 @@ function usePlacementAgentGates(input: {
       : readStagedSandbox(input.stagedSurfaceKey);
   const stagedCheck = stage === null ? null : stagedSignInCheck.check(stage);
   const checking = stagedCheck?.pending === true ? stagedCheck : null;
+  const accountHint = input.defaultAccountReady ? null : ACCOUNTS_LOADING_HINT;
   if (!active || stagedAhead) {
+    const hint = checking?.message ?? (active ? accountHint : null);
     return {
-      hint: checking?.message ?? null,
-      blocked: checking !== null,
+      hint,
+      blocked: hint !== null,
       refusal: null,
       sendRefusal: stagedCheck,
       stagedSignInCheck,
@@ -2786,8 +2808,9 @@ function usePlacementAgentGates(input: {
     };
   }
   return {
-    hint: packGate.hint,
-    blocked: packGate.blocked,
+    hint: packGate.hint ?? accountHint,
+    blocked:
+      packGate.blocked || !input.defaultAccountReady || input.profileRemoved,
     refusal: sandboxAgentGate.notice,
     sendRefusal: sandboxAgentGate.notice,
     stagedSignInCheck,

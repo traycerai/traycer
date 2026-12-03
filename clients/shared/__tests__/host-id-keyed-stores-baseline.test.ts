@@ -515,6 +515,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "NOT-AN-ANSWER",
     reason: "Local record of what this command already wrote",
   },
+  "traycer-cli/src/host/lifecycle-files.ts::latestWrittenRecordText": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The text this process last wrote to each supervisor record, keyed by the file's path; it holds no host answer",
+  },
   "traycer-cli/src/internal/cli-host-tokens.ts::leases": {
     class: "NOT-AN-ANSWER",
     reason: "An object cache of bearer sources",

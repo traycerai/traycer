@@ -1,5 +1,6 @@
 import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
 import {
+  use,
   useCallback,
   useEffect,
   useMemo,
@@ -27,9 +28,10 @@ import {
 } from "@/components/epic-canvas/hooks/use-agent-focus-request";
 import { isTileRefRecordLive } from "@/stores/epics/canvas/canvas-selectors";
 import type {
-  RecordBackedEpicNodeKind,
+  EpicCanvasTileRef,
   TileLayoutNode,
 } from "@/stores/epics/canvas/types";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import {
   MANUAL_TILE_OPEN,
@@ -43,8 +45,20 @@ import {
 } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
 import { armRowNamesHeldChat } from "@/lib/chats/compose-task-chat-list";
-import { cloudRowIsViewersOwn } from "@/lib/chats/unified-chat-list";
 import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
+import {
+  cloudRowKeepsChatTileLive,
+  landingCloudChat,
+} from "@/lib/chats/unified-chat-list";
+import {
+  cloudChatOpensLive,
+  makeCloudChatOpenTileRef,
+} from "@/lib/chats/chat-open-tile-ref";
+import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
+import { displayTitle } from "@/lib/display-title";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
@@ -56,7 +70,8 @@ import {
 } from "@/lib/epic-selectors";
 import {
   resolveAutoOpenTarget,
-  type AutoOpenRecencyByNodeId,
+  type AutoOpenLanding,
+  type AutoOpenLandingChats,
   type AutoOpenRecord,
 } from "@/lib/epic-auto-open";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -153,6 +168,18 @@ export function useEpicRouteSynchronization(
   // The arm rows alone, from the lanes `useCloudChatList` above already holds
   // for this task, so this read opens no stream of its own.
   const armChats = useEnvironmentArmChats(epicId);
+  const cloudLandingChat = useMemo(
+    () => landingCloudChat(cloudChats.data?.chats ?? []),
+    [cloudChats.data],
+  );
+  const hasLandingCandidate = records.length > 0 || cloudLandingChat !== null;
+  const landingChatsAnswered = areLandingChatsAnswered(
+    chatRecordListAuthoritative,
+    records,
+    cloudChats,
+  );
+  const sessionHostId = useEpicSessionHostId();
+  const servingWitnessPresent = use(ChatServingWitnessContext) !== null;
   // A chat a member creates on a team host is environment-owned, so its row
   // reaches this client only as the arm's published cloud row - never as a
   // record that would retire the stand-in filed under the creator. The arm
@@ -554,7 +581,7 @@ export function useEpicRouteSynchronization(
         nestedFocusEnabled,
         nestedRouteTarget,
         focusArtifactId: requestedArtifactId,
-        recordCount: records.length,
+        hasLandingCandidate,
         requestOutrunsNestedRoute: focusRequestOutrunsNestedRoute,
         landingAwaitsFirstRecords,
       })
@@ -602,10 +629,12 @@ export function useEpicRouteSynchronization(
       records,
       focusArtifactId: requestedArtifactId,
       persistedFocus,
-      recency: landingRecency(
+      chats: landingChats(
         handle.store.getState(),
-        chatRecordListAuthoritative,
+        landingChatsAnswered,
+        cloudLandingChat,
       ),
+      session: { sessionHostId, servingWitnessPresent },
     });
     // The person acted while this request was waiting, so it is theirs to lose
     // rather than ours to honour over whatever they moved to. Spend the key so
@@ -635,7 +664,7 @@ export function useEpicRouteSynchronization(
         nullResolveSpendsKey({
           hasExplicitFocus,
           landingAwaitsFirstRecords,
-          chatRecordsAnswered: chatRecordListAuthoritative,
+          landingChatsAnswered,
         })
       ) {
         lastAutoOpenKey.current = key;
@@ -658,18 +687,7 @@ export function useEpicRouteSynchronization(
     // entry the user already navigated to, so the commit REPLACES rather than
     // pushing a second entry they would have to press Back through twice.
     openTileWithNavigation(
-      tileIntent(
-        {
-          id: target.id,
-          instanceId: uuidv4(),
-          type: target.type,
-          name: target.name,
-          hostId: target.hostId,
-        },
-        { tabId },
-        "single",
-        "deep_link",
-      ),
+      tileIntent(target, { tabId }, "single", "deep_link"),
       (targetEpicId, targetTabId, prepare) => {
         const focusTarget = prepare();
         if (focusTarget === null) return null;
@@ -733,7 +751,11 @@ export function useEpicRouteSynchronization(
     lastReturnSeq,
     focusRequestOutrunsNestedRoute,
     landingAwaitsFirstRecords,
-    chatRecordListAuthoritative,
+    landingChatsAnswered,
+    hasLandingCandidate,
+    cloudLandingChat,
+    sessionHostId,
+    servingWitnessPresent,
   ]);
 
   const lastSyncedFocus = useRef<string | null>(persistedFocus);
@@ -812,16 +834,18 @@ export function useEpicRouteSynchronization(
     if (!recordSweepRuns) return;
     const liveIds = new Set(records.map((record) => record.id));
     const hasLiveRecord = (id: string) => liveIds.has(id);
-    // VIEWER-OWNED rows only, matching `usePublishedChatFallbackRef`'s own
-    // filter: `chatId` is host-minted and the list carries collaborators'
-    // rows too, so an id-only set could keep a deleted viewer-owned tab open
-    // on the strength of a collaborator's row - a row the substitution
-    // resolver would then (correctly) refuse to serve, leaving the tab
-    // permanently loading instead of closed.
+    // Only rows that prove a same-host tile's chat, the predicate
+    // `usePublishedChatFallbackRef` gates on too: `chatId` is host-minted and
+    // the list carries collaborators' rows, so an id-only set could keep a
+    // deleted viewer-owned tab open on the strength of another host's chat
+    // that shares its id. Tiles bound to another host returned above in
+    // `isTileRefRecordLive`, so the projection host is the tile's host here.
     const cloudKnownIds = new Set(
-      (cloudChats.data?.chats ?? [])
-        .filter(cloudRowIsViewersOwn)
-        .map((chat) => chat.identity.chatId),
+      activeHostId === null
+        ? []
+        : (cloudChats.data?.chats ?? [])
+            .filter((chat) => cloudRowKeepsChatTileLive(chat, activeHostId))
+            .map((chat) => chat.identity.chatId),
     );
     // A tab opened by address is evidence too while its expectation is held,
     // as in `chat-tile.tsx`'s gate. Asked only for a same-host ref, so the
@@ -1025,19 +1049,66 @@ function awaitedFocusArtifactId(args: {
   return over ? undefined : focusArtifactId;
 }
 
-/** The resolver's recency input: `null` until the chat records are complete. */
-function landingRecency(
+/**
+ * Whether every chat a landing may choose has been heard of: this device's
+ * chat records, and the chats only the cloud lists, a collaborator's above
+ * all. The cloud list is waited for only when the records hold no chat: the
+ * viewer's own chat wins whatever that list says.
+ */
+function areLandingChatsAnswered(
+  chatRecordListAuthoritative: boolean,
+  records: ReadonlyArray<{ readonly type: string }>,
+  cloudChats: {
+    readonly isEnabled: boolean;
+    readonly isSuccess: boolean;
+    readonly isError: boolean;
+  },
+): boolean {
+  if (!chatRecordListAuthoritative) return false;
+  if (records.some((record) => record.type === "chat")) return true;
+  return !cloudChats.isEnabled || cloudChats.isSuccess || cloudChats.isError;
+}
+
+/** The resolver's chats input: `null` until the landing's chats are complete. */
+function landingChats(
   state: Pick<OpenEpicState, "chats">,
-  chatRecordsAnswered: boolean,
-): AutoOpenRecencyByNodeId | null {
-  return chatRecordsAnswered ? epicNodeRecency(state) : null;
+  landingChatsAnswered: boolean,
+  cloudChat: CloudChatSummary | null,
+): AutoOpenLandingChats<CloudChatSummary> | null {
+  if (!landingChatsAnswered) return null;
+  return { recencyByNodeId: epicNodeRecency(state), cloudChat };
+}
+
+/** The tile a landing opens. A cloud chat opens as its sidebar row would. */
+function landingTileRef(
+  landing: AutoOpenLanding<CloudChatSummary>,
+  session: {
+    readonly sessionHostId: string | null;
+    readonly servingWitnessPresent: boolean;
+  },
+): EpicCanvasTileRef {
+  if (landing.kind === "record") {
+    return { ...landing.record, instanceId: uuidv4() };
+  }
+  const { chat } = landing;
+  return makeCloudChatOpenTileRef({
+    chat,
+    name: displayTitle(chat.title ?? "", "agent"),
+    // Read as the landing opens: the owner can come or go while the lists
+    // are still answering.
+    opensLive: cloudChatOpensLive(
+      readHostDirectoryEntry(chat.ownerHostId),
+      session.servingWitnessPresent,
+    ),
+    sessionHostId: session.sessionHostId ?? UNKNOWN_HOST_PLACEHOLDER,
+  });
 }
 
 /**
  * Whether a resolve that found nothing ends the wait for this key.
  *
  * A request never does: its record has not projected yet. A landing does,
- * because it runs once per epic - except while the agent records are
+ * because it runs once per epic - except while the chats it chooses among are
  * unanswered, and on a canvas with no layout of its own, which is still waiting
  * for a record it may choose. A first batch holding only kinds a landing never
  * picks (html, canvas, file) must not close the door on the chat records that
@@ -1046,12 +1117,12 @@ function landingRecency(
 function nullResolveSpendsKey(args: {
   readonly hasExplicitFocus: boolean;
   readonly landingAwaitsFirstRecords: boolean;
-  readonly chatRecordsAnswered: boolean;
+  readonly landingChatsAnswered: boolean;
 }): boolean {
   return (
     !args.hasExplicitFocus &&
     !args.landingAwaitsFirstRecords &&
-    args.chatRecordsAnswered
+    args.landingChatsAnswered
   );
 }
 
@@ -1165,7 +1236,8 @@ function shouldSuppressLegacyAutoOpen(args: {
   readonly nestedFocusEnabled: boolean;
   readonly nestedRouteTarget: NestedFocusTarget | null;
   readonly focusArtifactId: string | undefined;
-  readonly recordCount: number;
+  /** A record, or a chat only the cloud lists, that something could open. */
+  readonly hasLandingCandidate: boolean;
   /**
    * Whether a request that is still waiting outranks the committed nested
    * target, because the route named no target when the request arrived. See
@@ -1189,7 +1261,7 @@ function shouldSuppressLegacyAutoOpen(args: {
     nestedFocusEnabled,
     nestedRouteTarget,
     focusArtifactId,
-    recordCount,
+    hasLandingCandidate,
     requestOutrunsNestedRoute,
     landingAwaitsFirstRecords,
   } = args;
@@ -1204,41 +1276,39 @@ function shouldSuppressLegacyAutoOpen(args: {
   ) {
     return true;
   }
-  if (recordCount === 0 && focusArtifactId === undefined) {
+  if (!hasLandingCandidate && focusArtifactId === undefined) {
     return true;
   }
   return false;
 }
 
-interface RouteOpenTarget {
-  readonly id: string;
-  readonly type: RecordBackedEpicNodeKind;
-  readonly name: string;
-  readonly hostId: string;
-}
-
 /**
  * What the auto-open effect opens: the address a public-id request was
  * answered with, which need not be in this task's list (another member's
- * chat) and so is not looked up there; else what the bare id or the landing
- * resolves to.
+ * chat) and so is not looked up there; else the tile the bare id or the
+ * landing resolves to.
  */
 function routeAutoOpenTarget(args: {
   readonly agentTarget: AgentFocusTarget | null;
   readonly records: ReadonlyArray<AutoOpenRecord>;
   readonly focusArtifactId: string | undefined;
   readonly persistedFocus: string | null;
-  readonly recency: AutoOpenRecencyByNodeId | null;
-}): RouteOpenTarget | null {
-  return (
-    args.agentTarget ??
-    resolveAutoOpenTarget(
-      args.records,
-      args.focusArtifactId ?? null,
-      args.persistedFocus,
-      args.recency,
-    )
+  readonly chats: AutoOpenLandingChats<CloudChatSummary> | null;
+  readonly session: {
+    readonly sessionHostId: string | null;
+    readonly servingWitnessPresent: boolean;
+  };
+}): EpicCanvasTileRef | null {
+  if (args.agentTarget !== null) {
+    return { ...args.agentTarget, instanceId: uuidv4() };
+  }
+  const landing = resolveAutoOpenTarget(
+    args.records,
+    args.focusArtifactId ?? null,
+    args.persistedFocus,
+    args.chats,
   );
+  return landing === null ? null : landingTileRef(landing, args.session);
 }
 
 /**
@@ -1246,7 +1316,7 @@ function routeAutoOpenTarget(args: {
  * landing, at its address for a public-id request.
  */
 function routeTargetActive(args: {
-  readonly target: RouteOpenTarget;
+  readonly target: EpicCanvasTileRef;
   readonly agentTarget: AgentFocusTarget | null;
   readonly activeArtifactId: string | null;
   readonly activeSatisfiesRequest: boolean;
