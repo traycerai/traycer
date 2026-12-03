@@ -45,6 +45,8 @@ export function listedChatRows(
       projectionOwnerUserId: Object.hasOwn(chatsById, ref.chatId)
         ? chatsById[ref.chatId].userId
         : undefined,
+      pendingMove:
+        ref.pendingMove || projectionPendingMove(chatsById, ref.chatId),
     });
   }
   for (const record of treeRecords) {
@@ -62,9 +64,21 @@ export function listedChatRows(
       ownerUserId,
       publicId: undefined,
       projectionOwnerUserId: ownerUserId,
+      pendingMove: chatsById[record.id].pendingMove,
     });
   }
   return rows;
+}
+
+/**
+ * The tile reads the projection's flag, so a chat either the list or the
+ * projection states as converting opens from no chip.
+ */
+function projectionPendingMove(
+  chatsById: Readonly<Record<string, ChatProjection>>,
+  chatId: string,
+): boolean {
+  return Object.hasOwn(chatsById, chatId) && chatsById[chatId].pendingMove;
 }
 
 export function useListedChatRows(): ReadonlyArray<ListedChatRow> {
@@ -108,7 +122,8 @@ export function listedChatAtClick(input: {
     const still = owners.some(
       (row) =>
         row.ownerUserId === drawn.ownerUserId &&
-        (row.hostId === null || row.hostId === drawn.record.hostId),
+        (row.hostId === null || row.hostId === drawn.record.hostId) &&
+        !row.pendingMove,
     );
     if (!still) return { kind: "gone" };
     return {
@@ -127,6 +142,7 @@ export function listedChatAtClick(input: {
   );
   if (owned.length === 1) {
     const [row] = owned;
+    if (row.pendingMove) return { kind: "gone" };
     return {
       kind: "owned",
       shown: {
@@ -138,6 +154,7 @@ export function listedChatAtClick(input: {
     };
   }
   if (owned.length > 1 || owners.length === 0) return { kind: "gone" };
+  if (owners[0].pendingMove) return { kind: "gone" };
   return chatId.startsWith(askedText)
     ? { kind: "ownerless" }
     : { kind: "gone" };
@@ -178,7 +195,8 @@ export function legacyWinnerAt(input: {
   return (
     legacy !== null &&
     legacy.roleClaim === null &&
-    legacy.agent.id === input.chatId
+    legacy.agent.id === input.chatId &&
+    !listedOwnersOf(state, input.chatId).some((row) => row.pendingMove)
   );
 }
 
@@ -187,6 +205,7 @@ export interface ListedOwner {
   /** `null` for a projection chat with no host of its own. */
   readonly hostId: string | null;
   readonly publicId: string | null | undefined;
+  readonly pendingMove: boolean;
 }
 
 /** Every row listed under a chat id now: the record list's, then the projection's when the list does not hold it. */
@@ -201,6 +220,8 @@ export function listedOwnersOf(
       ownerUserId: ref.ownerUserId,
       hostId: ref.hostId,
       publicId: ref.publicId,
+      pendingMove:
+        ref.pendingMove || projectionPendingMove(state.chats.byId, chatId),
     });
   }
   if (!Object.hasOwn(state.chats.byId, chatId)) return rows;
@@ -214,6 +235,7 @@ export function listedOwnersOf(
       ownerUserId: chat.userId,
       hostId: chat.hostId,
       publicId: undefined,
+      pendingMove: chat.pendingMove,
     });
   }
   return rows;

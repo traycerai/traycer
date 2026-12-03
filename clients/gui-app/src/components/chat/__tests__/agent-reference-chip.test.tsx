@@ -1596,6 +1596,217 @@ function InTheChipsPlace(props: { readonly onCommitted: () => void }) {
   return null;
 }
 
+describe("a chat the host is still converting from a terminal agent", () => {
+  const CONVERTING = { ...CHAT_A, pendingMove: true };
+
+  function listedRow(pendingMove: boolean) {
+    return {
+      ...listedRefRow({
+        chatId: CHAT_A_ID,
+        ownerUserId: OWNER_KEY,
+        publicId: PUBLIC_A,
+        title: "Fix the build",
+      }),
+      pendingMove,
+    };
+  }
+
+  /** Which store plane states the conversion: the projection's chat, or the record list's row. */
+  const PLANES = [
+    {
+      plane: "the projection's chat",
+      open: (pendingMove: boolean): OpenEpicStoreHandle =>
+        openEpicListing({
+          chats: [{ ...CHAT_A, pendingMove }],
+        }),
+      settle: (handle: OpenEpicStoreHandle): void => {
+        handle.store.setState({
+          chats: { allIds: [CHAT_A_ID], byId: { [CHAT_A_ID]: CHAT_A } },
+        });
+      },
+    },
+    {
+      plane: "the record list's row",
+      open: (pendingMove: boolean): OpenEpicStoreHandle => {
+        const handle = openEpicListing({ chats: [CHAT_A] });
+        answerListWith(handle, [listedRow(pendingMove)]);
+        return handle;
+      },
+      settle: (handle: OpenEpicStoreHandle): void => {
+        answerListWith(handle, [listedRow(false)]);
+      },
+    },
+  ];
+
+  it.each(PLANES)(
+    "is drawn as written, with no button and nothing asked, with the host not connected ($plane states it)",
+    ({ open }) => {
+      setHostReady(false);
+      const handle = open(true);
+      const { container } = renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
+
+      expect(container.textContent).toBe(`Ask ${CHAT_A_ID} now.`);
+      expect(screen.queryByRole("button")).toBeNull();
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+      expect(mocks.request).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(PLANES)(
+    "is drawn as written, and the host is never asked, with the host connected ($plane states it)",
+    ({ open }) => {
+      const { container } = renderMarkdown(open(true), `Ask ${CHAT_A_ID} now.`);
+
+      expect(container.textContent).toBe(`Ask ${CHAT_A_ID} now.`);
+      expect(screen.queryByRole("button")).toBeNull();
+      expect(mocks.request).not.toHaveBeenCalled();
+      expect(mocks.openTile).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(PLANES)(
+    "draws a button again, and a fresh click opens the chat, once the conversion ends ($plane states it)",
+    async ({ open, settle }) => {
+      const handle = open(true);
+      servingChatSubscribe(CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR);
+      answerWithPublicId();
+      renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
+      expect(screen.queryByRole("button")).toBeNull();
+
+      act(() => {
+        settle(handle);
+      });
+      fireEvent.click(await chipOfChatA());
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).not.toBeNull();
+    },
+  );
+
+  it("is drawn as written when the list's row is ready but the projection's chat is converting", () => {
+    const handle = openEpicListing({ chats: [CONVERTING] });
+    answerListWith(handle, [listedRow(false)]);
+
+    const { container } = renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
+
+    expect(container.textContent).toBe(`Ask ${CHAT_A_ID} now.`);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+
+  it("opens nothing, and says the agent could not be identified, when the row turns converting between the draw and the click", async () => {
+    const handle = openEpicListing({ chats: [CHAT_A] });
+    renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
+    const chip = await chipOfChatA();
+
+    act(() => {
+      handle.store.setState({
+        chats: { allIds: [CHAT_A_ID], byId: { [CHAT_A_ID]: CONVERTING } },
+      });
+      fireEvent.click(chip);
+    });
+
+    expect(toastError).toHaveBeenCalledWith(
+      "This agent could not be identified",
+    );
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(resolveCalls(mocks.request)).toBe(0);
+  });
+
+  it("opens nothing, for a chip drawn from a row with no owner, when its chat turns converting before the click", async () => {
+    const ownerless = { ...CHAT_A, userId: null };
+    const handle = openEpicListing({ chats: [ownerless] });
+    renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
+    const chip = await chipOfChatA();
+
+    act(() => {
+      handle.store.setState({
+        chats: {
+          allIds: [CHAT_A_ID],
+          byId: { [CHAT_A_ID]: { ...ownerless, pendingMove: true } },
+        },
+      });
+      fireEvent.click(chip);
+    });
+
+    expect(toastError).toHaveBeenCalledWith(
+      "This agent could not be identified",
+    );
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(resolveCalls(mocks.request)).toBe(0);
+  });
+
+  it("opens nothing for a chip the host answered when the task's chat turns converting while the re-check is pending", async () => {
+    servingChatSubscribe(CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR);
+    answerWithPublicId();
+    const handle = openEpicListing({ chats: [] });
+    renderMarkdown(handle, `Ask ${PUBLIC_A} now.`);
+    const chip = await chipOfChatA();
+    const askedAtDraw = resolveCalls(mocks.request);
+    const held = holdReCheck();
+    fireEvent.click(chip);
+    await waitFor(() => {
+      expect(resolveCalls(mocks.request)).toBe(askedAtDraw + 1);
+    });
+
+    act(() => {
+      handle.store.setState({
+        chats: { allIds: [CHAT_A_ID], byId: { [CHAT_A_ID]: CONVERTING } },
+      });
+    });
+    await held.releaseAndSettle();
+
+    expect(toastError).toHaveBeenCalledWith(
+      "This agent could not be identified",
+    );
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+  });
+
+  describe("with chat.subscribe below the open expectation, and a ready list row", () => {
+    function listedReady(): OpenEpicStoreHandle {
+      const handle = openEpicListing({ chats: [CHAT_A] });
+      answerListWith(handle, [listedRow(false)]);
+      return handle;
+    }
+
+    it("opens unpinned while nothing is converting", async () => {
+      const held = await clickAndHold(
+        listedReady(),
+        CHAT_A_ID,
+        BELOW_EXPECTATION,
+      );
+
+      await held.releaseAndSettle();
+
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it("draws the token as text, aborts the click, and says nothing, when the projection's chat turns converting while the re-check is pending", async () => {
+      const handle = listedReady();
+      const held = await clickAndHold(handle, CHAT_A_ID, BELOW_EXPECTATION);
+      const signal = reCheckSignal();
+      act(() => {
+        handle.store.setState({
+          chats: { allIds: [CHAT_A_ID], byId: { [CHAT_A_ID]: CONVERTING } },
+        });
+      });
+      expect(screen.queryByRole("button")).toBeNull();
+      expect(signal.aborted).toBe(true);
+
+      await held.releaseAndSettle();
+
+      expect(toastError).not.toHaveBeenCalled();
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+    });
+  });
+});
+
 describe("a pending re-check and the chip that asked it", () => {
   const SERVING = [
     { minor: BELOW_EXPECTATION, expectation: "none" },

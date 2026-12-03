@@ -8,8 +8,11 @@ import {
   chatProjection,
   listedRefRow,
   noopStreamClientFactory,
+  referencedAgent,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
+import { listedAgentMatch } from "@/components/chat/located-agent-open";
 import {
+  legacyWinnerAt,
   listedChatAtClick,
   listedChatRows,
 } from "@/components/chat/use-listed-chat-rows";
@@ -80,6 +83,7 @@ function drawn(
     ownerUserId,
     publicId,
     projectionOwnerUserId: undefined,
+    pendingMove: false,
   };
 }
 
@@ -101,6 +105,51 @@ describe("listedChatRows", () => {
       name: "Fix the build",
       hostId: HOST_ID,
     });
+  });
+
+  it("states pendingMove from the list row, and from the projection chat for a row the list does not hold", () => {
+    const converting = {
+      ...chatProjection(CHAT, "Fix the build"),
+      pendingMove: true,
+    };
+    const listed = store({
+      rows: [{ ...row("owner-1", "pub-1"), pendingMove: true }],
+      chats: [],
+    }).store.getState();
+    const projected = store({ rows: [], chats: [converting] }).store.getState();
+
+    expect(
+      listedChatRows(listed.chatRecordRefs.byKey, listed.chats.byId, []).map(
+        (r) => r.pendingMove,
+      ),
+    ).toEqual([true]);
+    expect(
+      listedChatRows(projected.chatRecordRefs.byKey, projected.chats.byId, [
+        chatRecord(converting),
+      ]).map((r) => r.pendingMove),
+    ).toEqual([true]);
+  });
+
+  it("draws a ready list row as converting while the projection's chat under its id is, and ready when both are", () => {
+    const rowsFor = (projectionPending: boolean) => {
+      const state = store({
+        rows: [row("owner-1", "pub-1")],
+        chats: [
+          {
+            ...chatProjection(CHAT, "Fix the build"),
+            pendingMove: projectionPending,
+          },
+        ],
+      }).store.getState();
+      return listedChatRows(
+        state.chatRecordRefs.byKey,
+        state.chats.byId,
+        [],
+      ).map((r) => r.pendingMove);
+    };
+
+    expect(rowsFor(true)).toEqual([true]);
+    expect(rowsFor(false)).toEqual([false]);
   });
 
   it("adds a projection chat the list does not hold under its owner, with no public id", () => {
@@ -182,6 +231,63 @@ describe("listedChatRows", () => {
   });
 });
 
+describe("legacyWinnerAt", () => {
+  const winner = (chat: ChatProjection): boolean =>
+    legacyWinnerAt({
+      state: store({ rows: [], chats: [chat] }).store.getState(),
+      text: CHAT,
+      chatId: CHAT,
+      roleClaimsEnabled: true,
+    });
+
+  it("names the chat the text stands for, until the host is converting it", () => {
+    const chat = chatProjection(CHAT, "Fix the build");
+
+    expect(winner(chat)).toBe(true);
+    expect(winner({ ...chat, pendingMove: true })).toBe(false);
+  });
+});
+
+describe("a ready list row over a projection chat the host is converting", () => {
+  const OWNER = "owner-1";
+  const state = (projectionPending: boolean) =>
+    store({
+      rows: [row(OWNER, "pub-1")],
+      chats: [
+        {
+          ...chatProjection(CHAT, "Fix the build"),
+          userId: OWNER,
+          pendingMove: projectionPending,
+        },
+      ],
+    }).store.getState();
+
+  it("is no legacy winner, and is one while the projection is ready", () => {
+    const winner = (projectionPending: boolean): boolean =>
+      legacyWinnerAt({
+        state: state(projectionPending),
+        text: CHAT,
+        chatId: CHAT,
+        roleClaimsEnabled: true,
+      });
+
+    expect(winner(false)).toBe(true);
+    expect(winner(true)).toBe(false);
+  });
+
+  it("collides for the agent at its address, and is the same while the projection is ready", () => {
+    const agent = referencedAgent({
+      taskId: OPEN_TASK_ID,
+      chatId: CHAT,
+      ownerUserId: OWNER,
+      ownerHostId: HOST_ID,
+    });
+
+    expect(listedAgentMatch(state(false), agent, HOST_ID)).toBe("same");
+    expect(listedAgentMatch(state(true), agent, HOST_ID)).toBe("collides");
+  });
+});
+
 describe("listedChatAtClick", () => {
   const OWNER = "owner-1";
   const click = (
@@ -237,6 +343,48 @@ describe("listedChatAtClick", () => {
       });
 
       expect(click(handle, drawn(OWNER, "pub"), CHAT)).toEqual({
+        kind: "gone",
+      });
+    });
+  });
+
+  describe("once the row is being converted from a terminal agent", () => {
+    const converting = (userId: string | null): ChatProjection => ({
+      ...chatProjection(CHAT, "Fix the build"),
+      userId,
+      pendingMove: true,
+    });
+
+    it("is gone for a chip drawn from an owned row, whether the list or the projection holds it", () => {
+      const listed = store({
+        rows: [{ ...row(OWNER, "pub"), pendingMove: true }],
+        chats: [],
+      });
+      const projected = store({ rows: [], chats: [converting(OWNER)] });
+
+      expect(click(listed, drawn(OWNER, "pub"), CHAT)).toEqual({
+        kind: "gone",
+      });
+      expect(click(projected, drawn(OWNER, "pub"), CHAT)).toEqual({
+        kind: "gone",
+      });
+    });
+
+    it("is gone for a chip drawn from a row with no owner, whose one owned row is converting", () => {
+      const handle = store({
+        rows: [{ ...row(OWNER, "pub"), pendingMove: true }],
+        chats: [],
+      });
+
+      expect(click(handle, drawn(null, undefined), CHAT)).toEqual({
+        kind: "gone",
+      });
+    });
+
+    it("is gone for a chip drawn from a row with no owner, whose chat has none and is converting", () => {
+      const handle = store({ rows: [], chats: [converting(null)] });
+
+      expect(click(handle, drawn(null, undefined), CHAT)).toEqual({
         kind: "gone",
       });
     });

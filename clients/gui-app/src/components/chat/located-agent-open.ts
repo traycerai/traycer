@@ -42,8 +42,9 @@ export function sameAgentAddress(
 /**
  * How the open task's list relates to an agent at an address: nothing listed
  * under its chat id, the one row listed there is this very agent, or a record
- * collides with it - an artifact under the id, or a chat row under the id
- * with another owner or host, beside it or instead of it.
+ * collides with it - an artifact under the id, a chat row under the id
+ * with another owner or host, beside it or instead of it, or a row the host
+ * is still converting from a terminal agent.
  * Every owner's row counts (`listedOwnersOf`), since tiles and sessions are
  * keyed by the bare chat id. A string, so a store selector can return it.
  */
@@ -62,7 +63,8 @@ export function listedAgentMatch(
   return rows.every(
     (row) =>
       row.ownerUserId === ownerUserId &&
-      (row.hostId ?? fallbackHostId) === agent.ownerHostId,
+      (row.hostId ?? fallbackHostId) === agent.ownerHostId &&
+      !row.pendingMove,
   )
     ? "same"
     : "collides";

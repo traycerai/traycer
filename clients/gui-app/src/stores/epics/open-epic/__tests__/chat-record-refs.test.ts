@@ -30,7 +30,12 @@ function row(
     originHostId: "host-1",
     title: `title ${chatId}`,
     publicId,
+    pendingMove: false,
   };
+}
+
+function pending(source: ChatRecordRefRow): ChatRecordRefRow {
+  return { ...source, pendingMove: true };
 }
 
 function snapshot(
@@ -109,6 +114,42 @@ describe("chatRecordRefsFromSnapshot", () => {
     const held = snapshot(EMPTY_CHAT_RECORD_REFS, rows, 0);
 
     expect(snapshot(held, [...rows], 0)).toBe(held);
+  });
+
+  it("keeps pendingMove on the ref of every row it carries", () => {
+    const refs = snapshot(
+      EMPTY_CHAT_RECORD_REFS,
+      [
+        pending(row("chat-a", "owner-1", "pub-a")),
+        row("chat-b", "owner-1", null),
+      ],
+      0,
+    );
+
+    expect(
+      Object.fromEntries(
+        Object.entries(refs.byKey).map(([key, ref]) => [key, ref.pendingMove]),
+      ),
+    ).toEqual({
+      [chatRecordKey("owner-1", "chat-a")]: true,
+      [chatRecordKey("owner-1", "chat-b")]: false,
+    });
+  });
+
+  it("is a new value when only a row's pendingMove moved, and the held one when it did not", () => {
+    const held = snapshot(
+      EMPTY_CHAT_RECORD_REFS,
+      [pending(row("chat-a", "owner-1", "pub-a"))],
+      0,
+    );
+
+    const ready = snapshot(held, [row("chat-a", "owner-1", "pub-a")], 0);
+
+    expect(ready).not.toBe(held);
+    expect(Object.values(ready.byKey).map((ref) => ref.pendingMove)).toEqual([
+      false,
+    ]);
+    expect(snapshot(ready, [row("chat-a", "owner-1", "pub-a")], 0)).toBe(ready);
   });
 
   describe("against a stream delta written while the list was in flight", () => {
@@ -191,6 +232,23 @@ describe("chatRecordRefsFromSnapshot", () => {
 });
 
 describe("stream deltas", () => {
+  it("keeps pendingMove on the ref of an upsert, and the next upsert flips it", () => {
+    const converting = applyChatRecordRefUpsert(
+      EMPTY_CHAT_RECORD_REFS,
+      pending(row("chat-a", "owner-1", "pub-a")),
+      true,
+    );
+    const converted = applyChatRecordRefUpsert(
+      converting,
+      row("chat-a", "owner-1", "pub-a"),
+      true,
+    );
+
+    const key = chatRecordKey("owner-1", "chat-a");
+    expect(converting.byKey[key]?.pendingMove).toBe(true);
+    expect(converted.byKey[key]?.pendingMove).toBe(false);
+  });
+
   it("states no public id for an upsert whose frame carried no key", () => {
     const refs = applyChatRecordRefUpsert(
       EMPTY_CHAT_RECORD_REFS,
@@ -312,6 +370,25 @@ describe("the open-epic store's chat references", () => {
     expect(publicIdsOf(store.getState().chatRecordRefs)).toEqual({
       [chatRecordKey("owner-1", "chat-a")]: "pub-a",
     });
+  });
+
+  it("takes pendingMove from the frame through the store, and lets the next frame end it", () => {
+    const { store } = openStore();
+    const key = chatRecordKey("owner-1", "chat-a");
+    const frame = (pendingMove: boolean): ChatRecordDelta => ({
+      kind: "upsert",
+      epicId: EPIC,
+      record: {
+        ...streamedChatRecord("chat-a", "owner-1", "title chat-a"),
+        pendingMove,
+      },
+    });
+
+    streamDelta(store, frame(true));
+    expect(store.getState().chatRecordRefs.byKey[key]?.pendingMove).toBe(true);
+
+    streamDelta(store, frame(false));
+    expect(store.getState().chatRecordRefs.byKey[key]?.pendingMove).toBe(false);
   });
 
   it("states null for an upsert whose frame carried a null public id, and none for a frame with no key", () => {

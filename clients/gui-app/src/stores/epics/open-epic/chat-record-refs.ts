@@ -23,6 +23,8 @@ export interface ChatRecordRef {
    * predates the field. Either way the row has none to match.
    */
   readonly publicId: string | null | undefined;
+  /** The host is still converting this chat from a terminal agent: nothing opens it yet. */
+  readonly pendingMove: boolean;
   /** The counter at the delta that wrote this entry; `null` for a snapshot's. */
   readonly deltaSeq: number | null;
 }
@@ -41,6 +43,7 @@ export interface ChatRecordRefRow {
   readonly originHostId: string;
   readonly title: string;
   readonly publicId?: string | null | undefined;
+  readonly pendingMove: boolean;
 }
 
 export const EMPTY_CHAT_RECORD_REFS: ChatRecordRefs = Object.freeze({
@@ -60,6 +63,7 @@ function refOf(
     hostId: row.originHostId,
     title: row.title,
     publicId: publicIdStated ? row.publicId : undefined,
+    pendingMove: row.pendingMove,
     deltaSeq,
   };
 }
@@ -71,6 +75,7 @@ function sameRef(a: ChatRecordRef, b: ChatRecordRef): boolean {
     a.hostId === b.hostId &&
     a.title === b.title &&
     a.publicId === b.publicId &&
+    a.pendingMove === b.pendingMove &&
     a.deltaSeq === b.deltaSeq
   );
 }

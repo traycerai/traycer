@@ -21,6 +21,11 @@ export interface ListedChatRow {
    * this row only when the two owners agree.
    */
   readonly projectionOwnerUserId: string | null | undefined;
+  /**
+   * The host is still converting the chat from a terminal agent. The row
+   * still counts toward ties, but nothing opens it until the conversion ends.
+   */
+  readonly pendingMove: boolean;
 }
 
 type LegacyCandidate =
@@ -54,6 +59,11 @@ export type AgentReferenceResolution =
   | ({ readonly kind: "legacy" } & LegacyAgentReference)
   /** More than one target: drawn as written, and never asked of the host. */
   | { readonly kind: "tie" }
+  /**
+   * One listed chat the host is still converting: drawn as written, and never
+   * asked of the host, until the conversion ends and the token draws again.
+   */
+  | { readonly kind: "pending-move" }
   | { readonly kind: "none" };
 
 type Side<T> =
@@ -64,6 +74,7 @@ type Side<T> =
 const NONE = { kind: "none" } as const;
 const MANY = { kind: "many" } as const;
 const TIE: AgentReferenceResolution = { kind: "tie" };
+const PENDING_MOVE: AgentReferenceResolution = { kind: "pending-move" };
 const NO_RESOLUTION: AgentReferenceResolution = { kind: "none" };
 
 /**
@@ -162,6 +173,7 @@ export function resolveLegacyAgentReference(args: {
 }
 
 function listedChat(chat: ListedChatRow): AgentReferenceResolution {
+  if (chat.pendingMove) return PENDING_MOVE;
   return { kind: "listed-chat", chat, label: chat.record.name };
 }
 

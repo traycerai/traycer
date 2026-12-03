@@ -516,6 +516,48 @@ describe("listedAgentMatch", () => {
     }
   });
 
+  it("collides when the one row under the chat id is this agent's but the host is still converting it", () => {
+    const converting = { ...row("owner-1"), pendingMove: true };
+
+    expect(
+      listedAgentMatch(
+        listing([converting]).store.getState(),
+        served,
+        "fallback-host",
+      ),
+    ).toBe("collides");
+  });
+
+  it("collides when the projection's chat under the chat id is still being converted", () => {
+    const handle = emptyStore();
+    handle.store.setState({
+      chats: {
+        allIds: ["chat-1"],
+        byId: {
+          "chat-1": {
+            id: "chat-1",
+            title: "Fix the build",
+            parentId: null,
+            createdAt: 0,
+            updatedAt: 0,
+            userId: "owner-1",
+            ownedByViewer: true,
+            hostId: HOST_ID,
+            isTitleEditedByUser: false,
+            docResident: false,
+            archivedAt: null,
+            settings: null,
+            pendingMove: true,
+          },
+        },
+      },
+    });
+
+    expect(
+      listedAgentMatch(handle.store.getState(), served, "fallback-host"),
+    ).toBe("collides");
+  });
+
   it("collides when the row under the chat id is served from another host", () => {
     expect(
       listedAgentMatch(

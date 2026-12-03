@@ -72,6 +72,7 @@ function ResolvedAgentReferenceChip(props: AgentReferenceChipProps) {
     case "none":
       return notAnAgent(props);
     case "tie":
+    case "pending-move":
       return referenceIdAsWritten(props.agentId, props.display);
     case "legacy":
       return (

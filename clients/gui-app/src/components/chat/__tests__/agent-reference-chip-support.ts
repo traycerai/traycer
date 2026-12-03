@@ -336,6 +336,7 @@ export function listedRefRow(row: {
     originHostId: HOST_ID,
     title: row.title,
     publicId: row.publicId,
+    pendingMove: false,
   };
 }
 

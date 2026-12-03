@@ -29,7 +29,16 @@ function chatRow(
     ownerUserId,
     publicId,
     projectionOwnerUserId: ownerUserId,
+    pendingMove: false,
   };
+}
+
+function pendingRow(
+  id: string,
+  publicId: string | null,
+  ownerUserId: string | null,
+): ListedChatRow {
+  return { ...chatRow(id, publicId, ownerUserId), pendingMove: true };
 }
 
 function roleClaim(claimId: string, agentId: string): RoleClaim {
@@ -145,12 +154,79 @@ describe("resolveAgentReference: the GUI order", () => {
       ownerUserId: "owner-1",
       publicId: undefined,
       projectionOwnerUserId: "owner-1",
+      pendingMove: false,
     };
 
     expect(resolveGui("storage-1", [old])).toMatchObject({
       kind: "listed-chat",
     });
     expect(resolveGui("undefined", [old])).toEqual({ kind: "none" });
+  });
+});
+
+describe("resolveAgentReference: a chat the host is still converting", () => {
+  const PENDING = { kind: "pending-move" };
+
+  it.each([
+    ["a whole public id", "9F3A1C20-AAAA"],
+    ["a whole storage id", "storage-1"],
+    ["a unique prefix of either", "9f3a1c2"],
+    ["a unique storage-id prefix", "storage"],
+  ])("is drawn as written for %s that names only it", (_case, text) => {
+    const chat = pendingRow("storage-1", "9f3a1c20-aaaa", "owner-1");
+
+    expect(resolveGui(text, [chat])).toEqual(PENDING);
+  });
+
+  it("still ties with another chat that shares the prefix, and never lands on either", () => {
+    const converting = pendingRow("shared-0001", null, "owner-1");
+    const other = chatRow("shared-0002", null, "owner-1");
+
+    expect(resolveGui("shared", [converting, other])).toEqual({ kind: "tie" });
+    expect(resolveGui("shared-0002", [converting, other])).toMatchObject({
+      kind: "listed-chat",
+      chat: { record: { id: "shared-0002" } },
+    });
+  });
+
+  it("still ties with a role claim held by another chat", () => {
+    const converting = pendingRow("ab12cd34-chat", null, "owner-1");
+    const other = agentRecord("other-chat", "chat", "Other");
+    const claim = roleClaim("ab12cd34-1111-4000-8000-000000000002", other.id);
+
+    expect(
+      resolveAgentReference({
+        referenceId: "ab12cd34",
+        records: [converting.record, other],
+        roleClaimsByAgentId: { [other.id]: [claim] },
+        chats: [converting],
+      }),
+    ).toEqual({ kind: "tie" });
+  });
+
+  it("is drawn as written for a role claim held by the converting chat itself", () => {
+    const converting = pendingRow("ab12cd34-chat", null, "owner-1");
+    const claim = roleClaim(
+      "ab12cd34-0000-4000-8000-000000000001",
+      converting.record.id,
+    );
+
+    expect(
+      resolveAgentReference({
+        referenceId: "ab12cd34",
+        records: [converting.record],
+        roleClaimsByAgentId: { [converting.record.id]: [claim] },
+        chats: [converting],
+      }),
+    ).toEqual(PENDING);
+  });
+
+  it("is a listed chat again once the conversion ends", () => {
+    const ready = chatRow("storage-1", "9f3a1c20-aaaa", "owner-1");
+
+    expect(resolveGui("storage-1", [ready])).toMatchObject({
+      kind: "listed-chat",
+    });
   });
 });
 
