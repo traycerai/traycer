@@ -3,6 +3,7 @@ import { yXmlFragmentToProseMirrorRootNode } from "@tiptap/y-tiptap";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import type {
   ArtifactBodyCarryManifest,
+  ArtifactBodyReplaySource,
   ArtifactBodyTakeoverSeed,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
@@ -10,7 +11,10 @@ import {
   type ArtifactSeedCoverage,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import * as Y from "yjs";
-import { snapshotContainsSnapshot } from "./body-update-coverage";
+import {
+  snapshotContainsBodyUpdate,
+  snapshotContainsSnapshot,
+} from "./body-update-coverage";
 import type { AcknowledgedBodyCarry } from "./worker/named-body-obligations";
 import { artifactProofSchema } from "./worker/artifact-replay-schema";
 import {
@@ -174,6 +178,46 @@ export function sameBodyContent(
     { ...a, body: a.body ?? empty },
     { ...b, body: b.body ?? empty },
   );
+}
+
+/**
+ * Recover the offered prefix from local history after the successor's receipt
+ * has proved it was saved. The served body also has to match the recovered
+ * prefix: history after a deletion may no longer retain the old content.
+ */
+export function readReceiptedReplayBase(
+  artifactId: string,
+  source: ArtifactBodyReplaySource,
+  receipt: ArtifactSeedCoverage,
+  successor: Uint8Array,
+): Uint8Array | null {
+  if (receipt.docGuid !== source.sourceDocGuid) return null;
+  const snapshot = decodeReceiptSnapshot(receipt.snapshotBase64);
+  if (snapshot === null) return null;
+
+  const local = new Y.Doc({ gc: false });
+  const prefix = new Y.Doc();
+  try {
+    Y.applyUpdate(local, source.localUpdate);
+    if (
+      local.store.pendingStructs !== null ||
+      local.store.pendingDs !== null ||
+      !snapshotContainsSnapshot(Y.snapshot(local), snapshot) ||
+      !snapshotContainsBodyUpdate(snapshot, source.baseUpdate)
+    )
+      return null;
+    Y.createDocFromSnapshot(local, snapshot, prefix);
+    const base = Y.encodeStateAsUpdate(prefix);
+    return Y.equalSnapshots(Y.snapshot(prefix), snapshot) &&
+      sameBodyContent(artifactId, base, successor)
+      ? base
+      : null;
+  } catch {
+    return null;
+  } finally {
+    prefix.destroy();
+    local.destroy();
+  }
 }
 
 function followsArchive(

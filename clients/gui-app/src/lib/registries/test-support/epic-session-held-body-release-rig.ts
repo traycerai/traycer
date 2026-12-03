@@ -248,7 +248,10 @@ export interface ReleaseRig {
   readonly poolDelivery: () => BodyDeliveryReading;
   readonly poolUndeliveredBodyIds: () => readonly string[];
   readonly observePoolDelivery: (listener: () => void) => () => void;
-  /** The pool's lane drops: the pool is gone. */
+  /**
+   * The pool's lanes drop and its session fails: the pool is gone. While its
+   * connection only reconnects, a window that owes it something stays.
+   */
   readonly poolLeaves: () => Promise<void>;
   /** The task is served by the computer; its seed arrives. */
   readonly computerSeeds: (seed: SeedOptions) => Promise<void>;
@@ -897,14 +900,29 @@ export async function openReleaseRig(
       await serveComputer();
     },
     poolLeaves: async () => {
-      const { session, lane } = pool();
+      const { session, lane, handle } = pool();
       assertPoolTaskLanes(session, "expected the pool's task lanes");
       act(() => {
         lane.callbacks.onConnectionStatus("reconnecting", null, null, null);
-        session.status.onConnectionStatus("reconnecting", null, null, null);
         session.state.onConnectionStatus("reconnecting", null, null, null);
+        session.status.onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: "UNAUTHORIZED",
+              reason: "test host refusal",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        );
       });
       await flushAll();
+      expect(handle.store.getState().poolTaskStatus).toBe("failed");
     },
     computerSeeds: async (seed) => {
       const computer = await openHost("host-a", 2, `${name}-computer`);

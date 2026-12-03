@@ -298,7 +298,11 @@ export interface SessionOpenPayload {
    * logical stream.
    */
   readonly cloudAuthorized?: boolean;
-  /** Window UUID v4 and page generation, separated by a dot. Older peers may omit it. */
+  /**
+   * Window UUID v4 and a generation, separated by a dot. The generation grows
+   * with each page load and with each connection to the server pool. Older
+   * peers may omit it.
+   */
   readonly windowLineageId?: string;
 }
 

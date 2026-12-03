@@ -18,6 +18,19 @@ import type {
  */
 const PAUSE_LIMIT_MS = 30_000;
 
+/**
+ * How long a window that is not finished with the pool waits for a pool it
+ * cannot reach, while it reaches the computer. A session retries without end,
+ * so no state says that a pool never comes back.
+ *
+ * It must be longer than a healthy pool can need. The session's longest backoff
+ * and one attempt with every step at its own timeout are 80 s: 30 s
+ * (RECONNECT_MAX_BACKOFF_MS), then 10 s to dial, 10 s to attach, 15 s for the
+ * handshake and 15 s to open. Shorter, and a window leaves a pool that was about
+ * to answer its last batch.
+ */
+const POOL_AWAY_LIMIT_MS = 90_000;
+
 /** One document that is open in the window, held open on the computer. */
 interface OpenDocument {
   readonly docKey: string;
@@ -70,7 +83,11 @@ export interface EpicSessionReturnWait {
  * Without one nothing can show what the computer's copy has taken in, so such a
  * document is neither waited for nor paused, and moves with its batch in flight.
  *
- * Time decides nothing about a word: the limit only ends a try.
+ * A pool whose connection only reconnects can still answer. A window that is
+ * not finished with it waits for it too, with nothing paused.
+ *
+ * Time decides nothing about a word: the limit only ends a try. Only a pool
+ * that stays out of reach is given up after a time.
  */
 export function createEpicSessionReturnWait({
   outgoing,
@@ -86,7 +103,10 @@ export function createEpicSessionReturnWait({
   readonly successorHostId: string;
   /** Whether a computer without the cloud is no place to move to. */
   readonly needsCloud: boolean;
-  /** While false the pool can answer nothing, so there is nothing to wait for. */
+  /**
+   * False once the pool's session has failed or is to be replaced: it answers
+   * nothing more. A connection that is only away does not count.
+   */
   readonly poolServes: () => boolean;
   /** The computer can never serve a document this window knows. */
   readonly computerTooOld: () => boolean;
@@ -100,6 +120,8 @@ export function createEpicSessionReturnWait({
   let changeQueued = false;
   let running: RunningPause | null = null;
   let missed: MissedTry | null = null;
+  let poolAwayTimer: number | null = null;
+  let poolGivenUp = false;
   let proved: readonly BodySuccession[] = [];
 
   /**
@@ -134,6 +156,23 @@ export function createEpicSessionReturnWait({
         artifactId
       ] === true
     );
+  }
+
+  function poolConnected(): boolean {
+    return outgoing.store.getState().hostTransportStatus === "open";
+  }
+
+  /** Starts the time over in a step that finds the pool back or the computer away. */
+  function watchPoolAway(isAway: boolean): void {
+    if (isAway === (poolAwayTimer !== null)) return;
+    poolGivenUp = false;
+    if (poolAwayTimer !== null) window.clearTimeout(poolAwayTimer);
+    poolAwayTimer = isAway
+      ? window.setTimeout(() => {
+          poolGivenUp = true;
+          noteChange();
+        }, POOL_AWAY_LIMIT_MS)
+      : null;
   }
 
   function poolRoomState(artifactId: string) {
@@ -494,7 +533,47 @@ export function createEpicSessionReturnWait({
     );
   }
 
+  function owesPool(artifactId: string): boolean {
+    return outgoing.readBodyDelivery?.(artifactId).owed === true;
+  }
+
+  /**
+   * Whether the document needs no pool any more: no batch is unanswered,
+   * nothing is owed, and what the pool confirmed to this window has reached the
+   * computer's copy.
+   */
+  function finishedWithPool(artifactId: string): boolean {
+    if (!poolAnswered(artifactId) || owesPool(artifactId)) return false;
+    if (confirmedRevision(artifactId) === null) return true;
+    return computerServes(artifactId)
+      ? servesReadOnly(artifactId) ||
+          computerHolds(artifactId, requiredPosition(artifactId))
+      : computerRefused(artifactId);
+  }
+
+  /** The step for a pool whose connection is away. */
+  function stepWhilePoolAway(involved: readonly string[]): boolean {
+    if (poolGivenUp || involved.every(finishedWithPool)) return true;
+    sendAgain("the pool's connection is away");
+    return false;
+  }
+
+  function tryPause(
+    obstacle: string | null,
+    involved: readonly string[],
+  ): void {
+    if (obstacle !== null) {
+      if (running !== null && lacksWordForGood(involved)) missed = missedNow();
+      sendAgain(obstacle);
+      return;
+    }
+    if (running === null && involved.some(owesPool) && reachedLastTry())
+      startPause();
+  }
+
   function step(): boolean {
+    const poolAway = !poolConnected();
+    watchPoolAway(poolAway && computerConnected());
     if (computerTooOld()) {
       sendAgain("the computer is too old for a document");
       return false;
@@ -505,6 +584,7 @@ export function createEpicSessionReturnWait({
     holdOpenDocuments(open);
     const involved = involvedDocuments(open);
     if (involved.length === 0) return true;
+    if (poolAway) return stepWhilePoolAway(involved);
     const served = [...open].every(
       (artifactId) => computerServes(artifactId) || computerRefused(artifactId),
     );
@@ -517,23 +597,13 @@ export function createEpicSessionReturnWait({
       proved = provedSuccessions();
       return true;
     }
-    const obstacle = obstacleToMove(served, involved);
-    if (obstacle !== null) {
-      if (running !== null && lacksWordForGood(involved)) missed = missedNow();
-      sendAgain(obstacle);
-    } else if (
-      running === null &&
-      involved.some(
-        (artifactId) => outgoing.readBodyDelivery?.(artifactId).owed === true,
-      ) &&
-      reachedLastTry()
-    )
-      startPause();
+    tryPause(obstacleToMove(served, involved), involved);
     return false;
   }
 
   function finish(): void {
     ended = true;
+    watchPoolAway(false);
     for (const unsubscribe of subscriptions) unsubscribe?.();
     for (const [artifactId, document] of [...documents])
       closeDocument(artifactId, document);
