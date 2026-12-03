@@ -115,11 +115,11 @@ const FAILED_TURN: HostNotificationsIndicatorState = {
   unreadCount: 1,
 };
 
-/** `hostId` reports an unread failed turn on the bot's chat. */
-function hostReportsFailure(hostId: string): void {
+/** `hostId` reports an unread failed turn on `chatId`. */
+function hostReportsFailure(hostId: string, chatId: string): void {
   const answer: HostNotificationsIndicatorStateResponse = {
     epics: {},
-    chats: { [BOT_ID]: FAILED_TURN },
+    chats: { [chatId]: FAILED_TURN },
     complete: true,
   };
   answers.byHost.set(hostId, answer);
@@ -196,7 +196,7 @@ afterEach(() => {
 describe("a bot's Failed, on the surfaces the app mounts", () => {
   it("the task panel reads a failed turn its bot's host reports", () => {
     warmTask();
-    hostReportsFailure(HOST_A);
+    hostReportsFailure(HOST_A, BOT_ID);
     const tabId = openTaskWithChatTile(HOST_A);
 
     render(<TaskPanel epicId={EPIC_ID} tabId={tabId} />, {
@@ -210,7 +210,7 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
 
   it("the task panel does not read another host's failed turn of a chat with the same id", () => {
     warmTask();
-    hostReportsFailure(HOST_B);
+    hostReportsFailure(HOST_B, BOT_ID);
     const tabId = openTaskWithChatTile(HOST_A);
 
     render(<TaskPanel epicId={EPIC_ID} tabId={tabId} />, {
@@ -224,7 +224,7 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
 
   it("the phone's open-tabs menu reads a failed turn its bot's host reports", async () => {
     warmTask();
-    hostReportsFailure(HOST_A);
+    hostReportsFailure(HOST_A, BOT_ID);
     const tabId = openTaskWithChatTile(HOST_A);
 
     render(
@@ -282,5 +282,52 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
       { wrapper: Providers },
     );
     expect(within(await openMenu()).queryByText("Failed")).toBeNull();
+  });
+
+  it("the phone's open-tabs menu shows a hostless bot's failed thread on host A only on a tile served by host A", async () => {
+    const threadId = "c-thread";
+    warmEpic(EPIC_ID, [
+      chatProjection(BOT_ID, {
+        title: "Deploy checker",
+        parentId: null,
+        chatKind: "bot",
+        hostId: null,
+        updatedAt: 1,
+      }),
+      chatProjection(threadId, {
+        title: "Why the deploy failed",
+        chatKind: "thread",
+        threadOf: BOT_ID,
+        hostId: HOST_A,
+        updatedAt: 2,
+      }),
+    ]);
+    hostReportsFailure(HOST_A, threadId);
+
+    const onB = openTaskWithChatTile(HOST_B);
+    render(
+      <MobileOpenTabsMenu
+        epicId={EPIC_ID}
+        tabId={onB}
+        trigger={<button type="button">Open tabs</button>}
+      />,
+      { wrapper: Providers },
+    );
+    expect(within(await openMenu()).queryByText("Failed")).toBeNull();
+    cleanup();
+    act(() => {
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    });
+
+    const onA = openTaskWithChatTile(HOST_A);
+    render(
+      <MobileOpenTabsMenu
+        epicId={EPIC_ID}
+        tabId={onA}
+        trigger={<button type="button">Open tabs</button>}
+      />,
+      { wrapper: Providers },
+    );
+    expect(within(await openMenu()).getByText("Failed")).toBeTruthy();
   });
 });

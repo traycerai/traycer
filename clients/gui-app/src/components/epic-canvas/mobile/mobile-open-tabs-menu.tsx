@@ -31,7 +31,9 @@ import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-c
 import {
   useOpenTaskBots,
   useOpenTaskChatRows,
+  useTaskChatFailures,
 } from "@/components/task-bots/task-panel/use-task-bots";
+import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -130,6 +132,7 @@ function OpenTabsListBody(props: {
   const { epicId, tabId } = props;
   const { tiles, currentInstanceId, selectTile } = useMobileEpicTiles(tabId);
   const bots = useOpenTaskBots(epicId);
+  const failures = useTaskChatFailures(epicId, useOpenTaskChatRows());
   // A bot's or a thread's chat, by tile; `null` for every other tile. A
   // tile is that chat only on the host that serves it: another host's chat
   // of the same id is another chat.
@@ -181,8 +184,7 @@ function OpenTabsListBody(props: {
                 epicId={epicId}
                 tile={tile}
                 chatId={chatId}
-                hostId={hostId}
-                bots={bots}
+                state={tabState(bots, chatId, hostId, failures)}
                 onClose={close}
               />
             ))}
@@ -249,9 +251,8 @@ function TaskTabRow(props: {
   readonly epicId: string;
   readonly tile: MobileEpicTile;
   readonly chatId: string;
-  /** The host serving the tile's chat. */
-  readonly hostId: string | null;
-  readonly bots: ReadonlyArray<TaskBotSummary>;
+  /** What the tile's bot or thread is doing, read for the tile's host. */
+  readonly state: TabState | null;
   readonly onClose: (tile: MobileEpicTile) => void;
 }): ReactNode {
   const { tile, chatId } = props;
@@ -269,11 +270,7 @@ function TaskTabRow(props: {
               fallback={<TaskChatTabMascot chatId={chatId} />}
             />
             <span className="min-w-0 flex-1 truncate">{label.title}</span>
-            <TaskTabState
-              chatId={chatId}
-              hostId={props.hostId}
-              bots={props.bots}
-            />
+            <TaskTabState state={props.state} />
           </DropdownMenuRadioItem>
           <Button
             type="button"
@@ -297,14 +294,10 @@ function TaskTabRow(props: {
  * What a bot is doing, as the task list's card says it, or whether a thread is
  * working or needs the person; nothing for a thread at rest.
  */
-function TaskTabState(props: {
-  readonly chatId: string;
-  readonly hostId: string | null;
-  readonly bots: ReadonlyArray<TaskBotSummary>;
-}): ReactNode {
+function TaskTabState(props: { readonly state: TabState | null }): ReactNode {
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const now = useSampledNow();
-  const state = tabState(props.bots, props.chatId, props.hostId);
+  const { state } = props;
   if (state === null) return null;
   if (state.kind === "needs-you") {
     return (
@@ -375,6 +368,29 @@ type TabState =
     };
 
 /**
+ * A resting bot's state as a tile on `hostId` shows it: Failed only for a
+ * failure filed under that host, of the bot's own chat when it is served
+ * there or of a thread served there. A chat whose host is not known adds no
+ * failure to a tile whose host is.
+ */
+function restingOnHost(
+  bot: TaskBotSummary,
+  hostId: string | null,
+  failures: ReadonlyMap<string, boolean>,
+): TaskBotState {
+  if (bot.state.kind !== "failed" || hostId === null) return bot.state;
+  const failedHere = [
+    bot.chat,
+    ...bot.threads.map((thread) => thread.chat),
+  ].some(
+    (chat) =>
+      chat.hostId === hostId &&
+      failures.get(chatFailureKey(hostId, chat.id)) === true,
+  );
+  return failedHere ? bot.state : { kind: "idle" };
+}
+
+/**
  * Whether a task chat on `chatHostId` is the chat a tile on `tileHostId`
  * shows; a chat whose host is not known is not told apart.
  */
@@ -389,6 +405,7 @@ function tabState(
   bots: ReadonlyArray<TaskBotSummary>,
   chatId: string,
   hostId: string | null,
+  failures: ReadonlyMap<string, boolean>,
 ): TabState | null {
   for (const bot of bots) {
     if (bot.chat.id === chatId && servedBy(bot.chat.hostId, hostId)) {
@@ -396,7 +413,11 @@ function tabState(
       if (bot.state.kind === "working") {
         return { kind: "working", agents: bot.state.agents };
       }
-      return { kind: "at-rest", state: bot.state, bot: bot.chat };
+      return {
+        kind: "at-rest",
+        state: restingOnHost(bot, hostId, failures),
+        bot: bot.chat,
+      };
     }
     const thread = bot.threads.find(
       (entry) =>
