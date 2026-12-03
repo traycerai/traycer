@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -327,17 +327,52 @@ describe("drainQuitState", () => {
     stop();
   });
 
+  it("reports no failure once the window file's own retry has saved the change", async () => {
+    const main = await launch();
+    const update = main.windows.update(WINDOW, {
+      landingDrafts: [oldDraft("retried")],
+    });
+    const changes = main.store.changeCount();
+    const save = main.store.flush.bind(main.store);
+    const failed = Promise.withResolvers<void>();
+    vi.spyOn(main.store, "flush").mockImplementationOnce(() => {
+      failed.resolve();
+      return Promise.reject(new Error("disk full"));
+    });
+    const flushRecords = main.service.flush.bind(main.service);
+    vi.spyOn(main.service, "flush").mockImplementationOnce(async () => {
+      await failed.promise;
+      await save();
+      await flushRecords();
+    });
+
+    await main.quit();
+
+    expect(main.store.changeCount()).toBe(changes);
+    expect(main.store.isDrained()).toBe(true);
+    await update;
+  });
+
   it("saves the records, then reports a window file that cannot be saved", async () => {
     const main = await launch();
-    const failure = new Error("disk full");
-    const refused = vi.spyOn(main.store, "flush").mockRejectedValue(failure);
+    // A directory holds the window file's name.
+    const blocked = join(directory, "desktop-windows.json");
+    await mkdir(blocked);
+    const update = main.windows.update(WINDOW, {
+      landingDrafts: [oldDraft("owed")],
+    });
+    const refused = expect(update).rejects.toThrow();
+    const saves = vi.spyOn(main.store, "flush");
     await savePick(main, "draft", "picked");
 
-    await expect(main.quit()).rejects.toBe(failure);
+    await expect(main.quit()).rejects.toThrow(/EISDIR|ENOTEMPTY|EEXIST/u);
 
-    expect(refused).toHaveBeenCalledTimes(1);
+    expect(saves).toHaveBeenCalledTimes(1);
+    expect(main.store.isDrained()).toBe(false);
     expect(main.service.unsavedStores()).toEqual([]);
     expect(main.service.isDrained()).toBe(true);
+    await refused;
+    await rm(blocked, { recursive: true });
   });
 
   it("puts back no pick of a draft removed while a resumed copy was waiting", async () => {

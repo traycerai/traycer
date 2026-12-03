@@ -56,5 +56,6 @@ export async function drainQuitState(deps: {
     if (windowsOwed(failure)) failure = await saveWindows();
     await service.flush();
   } while (windowsOwed(failure) || !service.isDrained());
-  if (failure !== null) throw failure.error;
+  // The file retries on its own, and may have saved since.
+  if (failure !== null && !windows.isDrained()) throw failure.error;
 }
