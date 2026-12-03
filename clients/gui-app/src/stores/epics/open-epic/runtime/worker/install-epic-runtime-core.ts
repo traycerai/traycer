@@ -260,6 +260,7 @@ export function installEpicRuntimeCore(
       environment: host.environment,
       factories,
       onBodyCutCoverage: (coverage) => host.publishBodyCutCoverage?.(coverage),
+      onBodyOffered: (offered) => host.publishBodyOffered?.(offered),
       delivery: createBatchingDelivery((patch) => {
         host.publishProjection(patch);
       }),
