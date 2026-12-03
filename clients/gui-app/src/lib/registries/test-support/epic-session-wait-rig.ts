@@ -80,6 +80,9 @@ const COMPUTER_FIRST_POSITION = 5;
 /** What every document says before anyone types. */
 export const WAIT_RIG_BASE_TEXT = "published words";
 
+/** The text of the paragraph nobody changes, when a document has one. */
+export const WAIT_RIG_UNCHANGED_TEXT = "a paragraph that nobody changes";
+
 /** Registers the per-test setup and cleanup of a suite that uses the rig. */
 export function useWaitRigHooks(): void {
   let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
@@ -355,6 +358,11 @@ export interface WaitRig {
    * serves the copy it holds (what it took, nothing more) on the new connection.
    */
   poolConnectionBreaks(artifactId: string): Promise<void>;
+  /**
+   * The cloud brings what the computer's copy has and the pool's lacks to the
+   * pool, and the pool sends it to the window.
+   */
+  cloudBringsComputerLinesToPool(artifactId: string): Promise<void>;
   /** The computer's copy already has everything the pool took of a document. */
   computerAlreadyHolds(artifactId: string): void;
   /** Another window of the person writes a line on the computer's copy. */
@@ -417,6 +425,8 @@ export async function openWaitRig(options: {
    * deleted documents from its first snapshot.
    */
   readonly deletedOnComputerCount: number;
+  /** A second paragraph with its own text, which nobody ever changes. */
+  readonly withUnchangedParagraph: boolean;
 }): Promise<WaitRig> {
   const { name } = options;
   const epicId = `epic-${name}`;
@@ -559,6 +569,12 @@ export async function openWaitRig(options: {
     const paragraph = new Y.XmlElement("paragraph");
     paragraph.insert(0, [new Y.XmlText(WAIT_RIG_BASE_TEXT)]);
     bodyOf(artifactId, seed).insert(0, [paragraph]);
+    if (options.withUnchangedParagraph) {
+      const unchanged = new Y.XmlElement("paragraph");
+      unchanged.insert(0, [new Y.XmlText(WAIT_RIG_UNCHANGED_TEXT)]);
+      const fragment = bodyOf(artifactId, seed);
+      fragment.insert(fragment.length, [unchanged]);
+    }
     const history = Y.encodeStateAsUpdate(seed);
     seed.destroy();
     const copy = (clientID: number): Y.Doc => {
@@ -994,6 +1010,19 @@ export async function openWaitRig(options: {
       await act(async () => {
         lane.callbacks.onConnectionStatus("open", null, null, null);
         deliverDoc(lane, poolEpoch, d.poolGuid, d.poolDoc);
+        await Promise.resolve();
+      });
+      await flush();
+    },
+    cloudBringsComputerLinesToPool: async (artifactId) => {
+      const d = document(artifactId);
+      const update = Y.encodeStateAsUpdate(
+        d.computerDoc,
+        Y.encodeStateVector(d.poolDoc),
+      );
+      Y.applyUpdate(d.poolDoc, update);
+      await act(async () => {
+        deliverDocUpdate(poolLaneOf(artifactId), poolEpoch, d.poolGuid, update);
         await Promise.resolve();
       });
       await flush();
