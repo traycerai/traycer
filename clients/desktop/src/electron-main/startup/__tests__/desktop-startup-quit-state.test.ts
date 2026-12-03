@@ -10,6 +10,7 @@ import {
   quitOutcome,
   useBootHarness,
   WORDS,
+  writeDraft,
 } from "./boot-harness";
 
 useBootHarness();
@@ -22,26 +23,6 @@ async function boot(rows: Parameters<typeof bootOneWindow>[0]) {
     "endLegacyLandingPicks",
   );
   return { renderer: await bootOneWindow(rows), endPicksCopy };
-}
-
-async function writeDraft(renderer: FakeRenderer, id: string): Promise<void> {
-  await invoke(RunnerHostInvoke.perWindowStateUpdate, renderer.window, {
-    landingDraftEdits: [
-      {
-        kind: "create",
-        clearRevision: 0,
-        draft: {
-          id,
-          content: { type: "doc" },
-          selection: null,
-          lastTouchedAt: 1,
-          settings: null,
-          workspace: null,
-          closed: false,
-        },
-      },
-    ],
-  });
 }
 
 function savedFile(): Promise<string> {

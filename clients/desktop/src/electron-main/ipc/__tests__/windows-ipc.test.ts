@@ -309,6 +309,7 @@ class FakeWindowRegistry implements IpcWindowRegistry {
    * `create` awaits.
    */
   duringCreate: (() => void) | null = null;
+  duringForceClose: (() => void) | null = null;
   beforeDestinationLoad: (() => Promise<void>) | null = null;
   holdReturnFromCreate: Promise<void> | null = null;
 
@@ -354,10 +355,11 @@ class FakeWindowRegistry implements IpcWindowRegistry {
 
   forceCloseById(
     windowId: string,
-    beforeDestroy: (() => void) | undefined,
+    authorizeDestroy: (() => boolean) | undefined,
   ): Promise<void> {
-    beforeDestroy?.();
     this.forceCloseRequests.push(windowId);
+    this.duringForceClose?.();
+    if (authorizeDestroy?.() === false) return Promise.resolve();
     const record = this.recordsByWindowId.get(windowId);
     if (record === undefined) {
       return Promise.resolve();
@@ -929,6 +931,56 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       }
     },
   );
+
+  it("keeps a refused move's window when main is withholding a draft saved there", async () => {
+    const registry = new FakeWindowRegistry();
+    registry.add("window-a", 101, buildWindow());
+    const { bridge, perWindowState } = await buildBridge(registry);
+    const moved = buildDraft("draft-a");
+    await perWindowState.update("window-a", { landingDrafts: [moved] });
+    let movedState: "unknown" | "retired" = "unknown";
+    const changes = new Set<() => void>();
+    perWindowState.bindDeliveredLandingDrafts({
+      retiredState: (id) => (id === moved.id ? movedState : "unknown"),
+      retirementReady: () => false,
+      sentFingerprints: () => new Set(),
+      latestSendSequence: () => null,
+      deliveryRevision: () => 0,
+      removalsWritten: () => undefined,
+      onRetirementChange(listener) {
+        changes.add(listener);
+        return () => changes.delete(listener);
+      },
+    });
+    bridge.install();
+    const loaded = Promise.withResolvers<void>();
+    registry.duringCreate = loaded.resolve;
+    // The draft reaches main while the close is being let through.
+    registry.duringForceClose = () => {
+      void perWindowState.update("created-1", {
+        landingDrafts: [buildDraft("draft-withheld")],
+      });
+    };
+    const move = draftWindowInvoke(
+      RunnerHostInvoke.windowsRequestOpenDraftInNewWindow,
+      101,
+      moved.id,
+    );
+    await loaded.promise;
+    movedState = "retired";
+    for (const listener of [...changes]) listener();
+
+    expect(await move).toEqual({ result: "not-found", windowId: "" });
+    expect(registry.forceCloseRequests).toEqual(["created-1"]);
+    expect(perWindowState.get("created-1").landingDrafts).toEqual([]);
+    expect(registry.getRecordById("created-1")).not.toBeNull();
+    expect(
+      perWindowState
+        .allSnapshots()
+        .flatMap(({ landingDrafts }) => landingDrafts.map(({ id }) => id)),
+    ).toContain("draft-withheld");
+    bridge.dispose();
+  });
 
   it("opens a moved draft from its durable route after main restarts", async () => {
     const directory = await mkdtemp(

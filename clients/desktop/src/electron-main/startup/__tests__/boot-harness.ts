@@ -61,6 +61,8 @@ const shell = vi.hoisted(() => ({
   profileCaptures: [] as Array<string | null>,
   // Holds a quit's last captures open, before the quit commits.
   profileCaptureHeld: null as Promise<void> | null,
+  // Runs in place of a window's page load, which fails when it rejects.
+  pageLoad: null as (() => Promise<void>) | null,
   // Electron's `app.quit()`: `before-quit` runs, and the app is gone unless a
   // listener called `preventDefault()`.
   quit: (): void => {
@@ -165,7 +167,7 @@ vi.mock("../../windows/window-factory", async () => {
       shell.windows.push(window);
       return window;
     },
-    loadMainWindow: () => Promise.resolve(),
+    loadMainWindow: () => shell.pageLoad?.() ?? Promise.resolve(),
   };
 });
 
@@ -630,6 +632,30 @@ export async function bootOneWindow(
   return renderer;
 }
 
+/** Saves a new landing draft in the window, as its renderer does. */
+export async function writeDraft(
+  renderer: FakeRenderer,
+  id: string,
+): Promise<void> {
+  await invoke(RunnerHostInvoke.perWindowStateUpdate, renderer.window, {
+    landingDraftEdits: [
+      {
+        kind: "create",
+        clearRevision: 0,
+        draft: {
+          id,
+          content: { type: "doc" },
+          selection: null,
+          lastTouchedAt: 1,
+          settings: null,
+          workspace: null,
+          closed: false,
+        },
+      },
+    ],
+  });
+}
+
 /** What the person ends up with once the quit has been decided. */
 export async function quitOutcome(): Promise<"app quit" | "app stayed open"> {
   await vi.waitFor(
@@ -678,6 +704,7 @@ export function useBootHarness(): void {
     shell.soundtrackFinishes = 0;
     shell.profileCaptures.length = 0;
     shell.profileCaptureHeld = null;
+    shell.pageLoad = null;
   });
 
   afterEach(() => {

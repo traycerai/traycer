@@ -2840,10 +2840,10 @@ function InEpicSurface(props: InEpicSurfaceProps) {
                               ownerKind: BOUND_OWNER_KIND,
                               workspacePath,
                             });
-                            pendingDefaultPathsRef.current.delete(
-                              workspacePath,
-                            );
                             applyWorktreeStagingWrite(lifetime, (staging) => {
+                              pendingDefaultPathsRef.current.delete(
+                                workspacePath,
+                              );
                               staging.unstageEntry(stagedKey, workspacePath);
                             });
                             return true;

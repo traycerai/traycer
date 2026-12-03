@@ -623,9 +623,9 @@ class FakeWindowRegistry implements IpcWindowRegistry {
 
   forceCloseById(
     windowId: string,
-    beforeDestroy: (() => void) | undefined,
+    authorizeDestroy: (() => boolean) | undefined,
   ): Promise<void> {
-    beforeDestroy?.();
+    if (authorizeDestroy?.() === false) return Promise.resolve();
     this.forceCloseRequests.push(windowId);
     const record = this.recordsByWindowId.get(windowId);
     if (record === undefined) {

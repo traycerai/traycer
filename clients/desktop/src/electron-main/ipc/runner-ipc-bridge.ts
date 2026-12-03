@@ -248,7 +248,7 @@ export interface IpcWindowRegistry {
   closeById(windowId: string): Promise<void>;
   forceCloseById(
     windowId: string,
-    beforeDestroy: (() => void) | undefined,
+    authorizeDestroy: (() => boolean) | undefined,
   ): Promise<void>;
   focusMru(): boolean;
   focusById(windowId: string): boolean;
@@ -289,6 +289,7 @@ export interface IpcPerWindowState
     LandingPreferenceWindows,
     Pick<
       PerWindowState,
+      | "holdsNoTabs"
       | "landingProjection"
       | "landingDraftMoveAdmission"
       | "waitForLandingDraftMove"

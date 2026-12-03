@@ -232,6 +232,16 @@ export class PerWindowState {
     return this.store.projectOrganizationLayout(snapshot);
   }
 
+  /** Whether main keeps no tab for the window, drafts withheld from it included. */
+  holdsNoTabs(windowId: string): boolean {
+    const { landingDrafts, epicTabs } = this.reconcileLandingSnapshot(
+      windowId,
+      this.storedSnapshot(windowId),
+      "store",
+    );
+    return landingDrafts.length === 0 && epicTabs.length === 0;
+  }
+
   /** Every window's snapshot as main holds it, written to disk or not. */
   allSnapshots(): readonly PerWindowSnapshot[] {
     return [...this.snapshots.values()];

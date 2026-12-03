@@ -366,7 +366,9 @@ function foldInterviewDrafts(local: Storage): FoldedRecord {
 function foldNewConversationDrafts(local: Storage): FoldedRecord {
   const record = parsedRecord(local.getItem(NEW_CONVERSATION_DRAFTS_ROUTE_KEY));
   const state = isRecord(record?.state) ? record.state : {};
-  const draftPatchesByEpicId = serializedEntries(state.draftPatchesByEpicId);
+  const draftPatchesByEpicId = serializedEntries(
+    withoutAgentMode(state.draftPatchesByEpicId),
+  );
   return {
     key: draftRecordKey(NEW_CONVERSATION_DRAFTS_ROUTE_KEY),
     record: jsonRecord({
@@ -381,6 +383,18 @@ function foldNewConversationDrafts(local: Storage): FoldedRecord {
       }),
     ),
   };
+}
+
+/** 1.5.x also kept a mode on each draft, for the terminal agents it offered. */
+function withoutAgentMode(drafts: unknown): Record<string, unknown> {
+  if (!isRecord(drafts)) return {};
+  return Object.fromEntries(
+    Object.entries(drafts).map(([epicId, draft]) => {
+      if (!isRecord(draft)) return [epicId, draft];
+      const { composerMode: _composerMode, ...kept } = draft;
+      return [epicId, kept];
+    }),
+  );
 }
 
 /** The submitted drafts' delete fences, each a draft entry of its own. */

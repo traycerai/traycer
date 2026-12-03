@@ -829,7 +829,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   let closeToTray: CloseToTray | null = null;
   async function requestWindowClose(
     windowId: string,
-    close: (nativeClose: boolean) => void,
+    close: (nativeClose: boolean) => boolean,
   ): Promise<void> {
     const bridge = state.bridge;
     const window = windowRegistry?.getWindowById(windowId);
@@ -897,8 +897,8 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
           windowRegistry?.getWindowById(windowId) === window &&
           !window.isDestroyed()
         ) {
-          close(sealed.nativeClose);
-          closeRequested = true;
+          closeRequested = close(sealed.nativeClose);
+          closing = closeRequested;
         }
       } finally {
         // Native close can return before the renderer actually unloads.
@@ -927,7 +927,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     void requestWindowClose(windowId, (nativeClose) => {
       if (nativeClose) {
         window.destroy();
-        return;
+        return true;
       }
       approvedNativeCloses.add(windowId);
       try {
@@ -935,6 +935,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       } finally {
         approvedNativeCloses.delete(windowId);
       }
+      return true;
     }).catch((error: unknown) => {
       log.warn("[desktop] window close failed", { windowId, error });
     });

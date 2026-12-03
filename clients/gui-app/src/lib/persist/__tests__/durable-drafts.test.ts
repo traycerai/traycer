@@ -830,12 +830,15 @@ describe("durable interview and new-agent drafts", () => {
         ).revision,
       ).not.toBeNull();
 
+      await main.flush();
+      const file = join(main.directory, "new-conversation-drafts.json");
+      const imported = await readFile(file, "utf8");
+      expect(imported).toContain("from 1.5.x");
+      expect(imported).not.toContain("composerMode");
+
       store.getState().setContent(ADDRESS.epicId, doc("edited"));
       await main.flush();
-      const saved = await readFile(
-        join(main.directory, "new-conversation-drafts.json"),
-        "utf8",
-      );
+      const saved = await readFile(file, "utf8");
       expect(saved).toContain("edited");
       expect(saved).not.toContain("composerMode");
     },
