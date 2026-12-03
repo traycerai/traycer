@@ -25,6 +25,7 @@ import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { environmentCloudHostError } from "@/lib/environment/environment-cloud-calls";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
 import { hostQueryKeys } from "@/lib/query-keys";
 import {
@@ -157,7 +158,10 @@ export function useEnvironmentMembersPages(
       // eslint-disable-next-line @tanstack/query/exhaustive-deps
       queryOptions<EnvironmentMembersResponseV12, HostRpcError>({
         queryKey: membersPageKey(pageEnvironmentId, cursor, viewerUserId),
-        meta: stampHostRpcMethod(undefined, METHOD),
+        meta: {
+          ...stampHostRpcMethod(undefined, METHOD),
+          ...signInReadMeta(viewerUserId, null),
+        },
         queryFn: () =>
           withHostQueryErrorBoundary(METHOD, async () => {
             cloudVerdictPreflight(METHOD)();

@@ -44,6 +44,10 @@ export interface WindowRegistryOptions<
 > {
   createWindow(request: CreateWindowRequest): TWindow;
   loadWindow(window: TWindow): Promise<void>;
+  readonly beforeForceClose?: (
+    windowId: string,
+    destroy: () => void,
+  ) => Promise<void>;
 }
 
 export interface WindowRegistryRecord<
@@ -70,6 +74,7 @@ export class WindowRegistry<
   private readonly events = new EventEmitter();
   private readonly createWindowFn: (request: CreateWindowRequest) => TWindow;
   private readonly loadWindowFn: (window: TWindow) => Promise<void>;
+  private readonly beforeForceClose: WindowRegistryOptions<TWindow>["beforeForceClose"];
   private readonly mru = new MruTracker();
   private readonly recordsByWindowId = new Map<
     string,
@@ -81,6 +86,7 @@ export class WindowRegistry<
   constructor(options: WindowRegistryOptions<TWindow>) {
     this.createWindowFn = options.createWindow;
     this.loadWindowFn = options.loadWindow;
+    this.beforeForceClose = options.beforeForceClose;
   }
 
   async create(options: WindowRegistryCreateOptions): Promise<string> {
@@ -203,16 +209,23 @@ export class WindowRegistry<
     return Promise.resolve();
   }
 
-  forceCloseById(windowId: string): Promise<void> {
+  async forceCloseById(
+    windowId: string,
+    beforeDestroy: (() => void) | undefined,
+  ): Promise<void> {
     const record = this.recordsByWindowId.get(windowId);
-    if (record === undefined) {
-      return Promise.resolve();
+    if (record === undefined) return;
+    const destroy = (): void => {
+      if (this.recordsByWindowId.get(windowId) !== record) return;
+      beforeDestroy?.();
+      this.unregister(record);
+      if (!record.window.isDestroyed()) record.window.destroy();
+    };
+    if (this.beforeForceClose === undefined) {
+      destroy();
+    } else {
+      await this.beforeForceClose(windowId, destroy);
     }
-    this.unregister(record);
-    if (!record.window.isDestroyed()) {
-      record.window.destroy();
-    }
-    return Promise.resolve();
   }
 
   focusMru(): boolean {

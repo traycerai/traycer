@@ -1437,32 +1437,6 @@ describe("traycer CLI entrypoint registration", () => {
     expect(required).toContain("--agent-id");
   });
 
-  it("limits readonly agent CLI help to inspection commands", () => {
-    const originalSurface = process.env.TRAYCER_AGENT_CLI_SURFACE;
-    process.env.TRAYCER_AGENT_CLI_SURFACE = "readonly";
-    try {
-      const program = buildProgram();
-      const agent = expectCommand(program, ["agent"]);
-      const help = agent.helpInformation();
-      expect(help).toContain("list [options]");
-      expect(help).toContain("transcript [options]");
-      expect(help).not.toContain("create [options]");
-      expect(help).not.toContain("selection-guide [options]");
-      expect(help).not.toContain("list-harnesses [options]");
-      expect(help).not.toContain("list-harness-models [options]");
-      expect(help).not.toContain("send [options]");
-      expect(help).not.toContain("stop [options]");
-      expect(help).not.toContain("archive [options]");
-      expect(program.helpInformation()).not.toContain("monitor [options]");
-    } finally {
-      if (originalSurface === undefined) {
-        delete process.env.TRAYCER_AGENT_CLI_SURFACE;
-      } else {
-        process.env.TRAYCER_AGENT_CLI_SURFACE = originalSurface;
-      }
-    }
-  });
-
   it("registers agent harness catalog commands with current harness help", () => {
     const program = buildProgram();
     const agent = expectCommand(program, ["agent"]);

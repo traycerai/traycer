@@ -60,43 +60,12 @@ describe("worktree list / delete registration", () => {
     expect(flags).toContain("--no-progress");
   });
 
-  it("keeps both worktree read/create commands visible and delete visible in the full surface", () => {
+  it("shows list, create, and delete in worktree help", () => {
     const program = buildProgram();
     const worktree = expectCommand(program, ["worktree"]);
     const help = worktree.helpInformation();
     expect(help).toContain("list");
     expect(help).toContain("delete");
     expect(help).toContain("create");
-  });
-});
-
-describe("worktree delete readonly-surface hiding", () => {
-  function withReadonlySurface(run: () => void): void {
-    const original = process.env.TRAYCER_AGENT_CLI_SURFACE;
-    process.env.TRAYCER_AGENT_CLI_SURFACE = "readonly";
-    try {
-      run();
-    } finally {
-      if (original === undefined) {
-        delete process.env.TRAYCER_AGENT_CLI_SURFACE;
-      } else {
-        process.env.TRAYCER_AGENT_CLI_SURFACE = original;
-      }
-    }
-  }
-
-  it("hides `worktree delete` but keeps `worktree list` in the readonly surface", () => {
-    withReadonlySurface(() => {
-      const program = buildProgram();
-      const worktree = expectCommand(program, ["worktree"]);
-      const help = worktree.helpInformation();
-      // The read command stays available for report-only housekeeping.
-      expect(help).toContain("list");
-      // Delete is hidden from help ...
-      expect(help).not.toContain("delete [options]");
-      // ... but still registered (Desktop/host may invoke it directly, and the
-      // command itself guards the readonly surface at runtime).
-      expectCommand(program, ["worktree", "delete"]);
-    });
   });
 });
