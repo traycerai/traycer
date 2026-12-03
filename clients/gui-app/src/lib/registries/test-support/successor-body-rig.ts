@@ -531,6 +531,11 @@ export interface MoveOptions {
   readonly sameAs?: ProofServer;
   /** The seed carries a receipt: a snapshot of this server's copy as it is now. */
   readonly receiptFrom?: ProofServer;
+  /**
+   * The person asks for the computer ("Open on original host") and the
+   * selection does not bring it back by itself.
+   */
+  readonly explicit?: boolean;
 }
 
 export interface ProofScenario {
@@ -914,6 +919,8 @@ export async function openProofScenario(
       assertTestFixture(previous, "expected a previous host");
       if (target.hostId === POOL_HOST_ID) {
         authority.goCold(previous.hostId);
+      } else if (move.explicit === true) {
+        getEpicSessionController().openOnOriginalHost(epicId);
       } else {
         // A computer that comes back has lost its connection first.
         if (previous.hostId === target.hostId)
