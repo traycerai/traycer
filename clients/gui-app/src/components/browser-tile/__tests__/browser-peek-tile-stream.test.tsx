@@ -2607,6 +2607,26 @@ describe("BrowserPeekTile capture recovery", () => {
     });
   }
 
+  function emitJpeg(sequence: number): void {
+    liveStream().emit(
+      {
+        kind: "frame",
+        hasBinaryPayload: true,
+        sequence,
+        metadata: {
+          offsetTop: 0,
+          pageScaleFactor: 1,
+          deviceWidth: 800,
+          deviceHeight: 600,
+          scrollOffsetX: 0,
+          scrollOffsetY: 0,
+          timestamp: 1,
+        },
+      },
+      new Uint8Array([sequence]),
+    );
+  }
+
   function receiveJpeg(): void {
     act(() => {
       liveStream().emit(
@@ -2619,23 +2639,7 @@ describe("BrowserPeekTile capture recovery", () => {
         },
         null,
       );
-      liveStream().emit(
-        {
-          kind: "frame",
-          hasBinaryPayload: true,
-          sequence: 7,
-          metadata: {
-            offsetTop: 0,
-            pageScaleFactor: 1,
-            deviceWidth: 800,
-            deviceHeight: 600,
-            scrollOffsetX: 0,
-            scrollOffsetY: 0,
-            timestamp: 1,
-          },
-        },
-        new Uint8Array([1, 2, 3]),
-      );
+      emitJpeg(7);
     });
   }
 
@@ -2698,7 +2702,7 @@ describe("BrowserPeekTile capture recovery", () => {
     }
   });
 
-  it.each(["unshown JPEG", "displayed JPEG"] as const)(
+  it.each(["unshown JPEG", "displayed JPEG", "replayed JPEG"] as const)(
     "uses the expected delay after a replacement with %s",
     (outcome) => {
       renderPeekTile(tile(true, 1));
@@ -2707,18 +2711,48 @@ describe("BrowserPeekTile capture recovery", () => {
       expect(client.subscribes).toHaveLength(2);
 
       receiveJpeg();
-      if (outcome === "displayed JPEG") {
+      if (outcome === "replayed JPEG") {
+        const stream = liveStream();
+        act(() => {
+          stream.emitContinuityStatus("reconnecting", "held");
+          stream.emitContinuityStatus("open", "continued");
+        });
+      }
+      if (outcome !== "unshown JPEG") {
         fireEvent.load(screen.getByAltText("Browser screencast"));
       }
 
       failCapture(nativeFailure);
-      const delay = outcome === "unshown JPEG" ? 4_000 : 2_000;
+      const delay = outcome === "displayed JPEG" ? 2_000 : 4_000;
       advance(delay - 1);
       expect(client.subscribes).toHaveLength(2);
       advance(1);
       expect(client.subscribes).toHaveLength(3);
     },
   );
+
+  it("resets the delay when the committed JPEG loads after the next frame arrives", () => {
+    renderPeekTile(tile(true, 1));
+    failCapture(nativeFailure);
+    advance(2_000);
+    expect(client.subscribes).toHaveLength(2);
+    receiveJpeg();
+    const image = screen.getByAltText("Browser screencast");
+
+    act(() => {
+      emitJpeg(8);
+      expect(image.getAttribute("src")).toBe("data:image/jpeg;base64,Bw==");
+      fireEvent.load(image);
+    });
+    expect(image.getAttribute("src")).toBe("data:image/jpeg;base64,CA==");
+    expect(screen.getByText("Live")).toBeTruthy();
+
+    failCapture(nativeFailure);
+    advance(1_999);
+    expect(client.subscribes).toHaveLength(2);
+    advance(1);
+    expect(client.subscribes).toHaveLength(3);
+  });
 
   it("replaces immediately when the runtime revision changes and restarts the backoff", () => {
     const rendered = renderPeekTile(tile(true, 1));

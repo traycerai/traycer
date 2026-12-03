@@ -403,7 +403,8 @@ export function useScreencastSession(
    * would tear down and re-register it at that rate.
    */
   const presentedImageRef = useRef<ScreencastImage | null>(null);
-  const pendingFreshJpegRef = useRef<ScreencastImage | null>(null);
+  // A newer receipt can arrive while the committed JPEG is still decoding.
+  const freshJpegReceipts = useRef<WeakSet<ScreencastImage> | null>(null);
   const displayedVideoRef = useRef<MediaStream | null>(null);
   const hostSilenceRef = useRef<HostSilenceWatch | null>(null);
   const videoRecovery = useRef<{
@@ -549,10 +550,9 @@ export function useScreencastSession(
         return;
       }
       if (
-        pendingFreshJpegRef.current === image &&
-        overlayButtonRef.current?.hidden === false
+        overlayButtonRef.current?.hidden === false &&
+        freshJpegReceipts.current?.delete(image) === true
       ) {
-        pendingFreshJpegRef.current = null;
         notifyFreshPixels?.();
       }
       hostSilenceRef.current?.noteJpegPresented(image);
@@ -700,7 +700,7 @@ export function useScreencastSession(
       continuity: StreamContinuity,
     ): void => {
       if (stream !== null && !isCurrent()) return;
-      if (status !== "open") pendingFreshJpegRef.current = null;
+      if (status !== "open") freshJpegReceipts.current = null;
       if (status !== "open" && continuity !== "held") {
         videoPlane.resetAttachment();
         attemptedVideo = false;
@@ -780,7 +780,8 @@ export function useScreencastSession(
         sequence: frame.sequence,
         run,
       };
-      pendingFreshJpegRef.current = image;
+      freshJpegReceipts.current ??= new WeakSet<ScreencastImage>();
+      freshJpegReceipts.current.add(image);
       hostSilence.noteJpegReceived(image);
       patchStreamState({ image });
     };
@@ -831,7 +832,7 @@ export function useScreencastSession(
       // sequence resets so the ended plane's stale one cannot linger.
       if (PRESENTED_SEQUENCE_RESET_KINDS.has(frame.kind)) {
         controller.retirePresentedFrame();
-        pendingFreshJpegRef.current = null;
+        freshJpegReceipts.current = null;
       }
       if (frame.kind === "frame") {
         onJpegFrame(frame, binaryPayload);
@@ -959,7 +960,7 @@ export function useScreencastSession(
       hostSilence.stop();
       if (hostSilenceRef.current === hostSilence) hostSilenceRef.current = null;
       if (streamRef.current === opened) streamRef.current = null;
-      pendingFreshJpegRef.current = null;
+      freshJpegReceipts.current = null;
       controller.retirePresentedFrame();
       controller.noteViewportEpoch(null);
       controller.setCaptureMode("jpeg");
