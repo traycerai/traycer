@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { log } from "../app/logger";
 import { applyQuitDecision } from "../startup/quit-decision";
+import { appIconBadgeWindows } from "../windows/app-icon-badge-windows";
 import type { IpcManagedWindow, RunnerIpcBridge } from "./runner-ipc-bridge";
 
 type OwnerExit =
@@ -78,9 +79,12 @@ export class UnsyncedExitGate {
           if (
             (windowId === null || id === windowId) &&
             isStillRegistered(id, window) &&
-            window.isVisible()
-          )
-            window.hide?.();
+            window.isVisible() &&
+            window.hide !== undefined
+          ) {
+            window.hide();
+            appIconBadgeWindows.hidden(id);
+          }
         }
         if (
           focused !== undefined &&
