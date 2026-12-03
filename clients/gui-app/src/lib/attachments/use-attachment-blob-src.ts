@@ -271,6 +271,7 @@ async function readArtifactAttachmentFromHost(
         { epicId: scope.epicId, artifactId: scope.artifactId, hash },
         signal,
       );
+      signal.throwIfAborted();
       if (response.ok) return bytesFromFoundAttachment(hash, response);
       if (response.reason === "missing") return null;
       clearDownloading ??= markIdentityDownloading(identity);

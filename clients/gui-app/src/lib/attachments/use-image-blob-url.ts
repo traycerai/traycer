@@ -4,6 +4,7 @@ import type { SubscribeImageRetry } from "@/lib/attachments/artifact-image-retry
 import {
   buildScopedImageCacheKey,
   imageBlobCache,
+  type ImageBlobLease,
   type ScopedImageBytesFetcher,
 } from "@/lib/attachments/image-blob-cache";
 
@@ -114,12 +115,7 @@ function useImageBlobAcquisition(
     let retryTimer: number | null = null;
     let unsubscribeRetry: (() => void) | undefined;
     let cancelUnavailable: (() => void) | null = null;
-    // Rebound to the LATEST attempt's lease on every `acquire()` call - a
-    // failed attempt's entry is already self-removed by the cache (see
-    // image-blob-cache.ts's poisoned-entry cleanup), so there is never a
-    // stale lease from an earlier attempt worth separately releasing before
-    // overwriting this.
-    let releaseLease: (() => void) | null = null;
+    let currentLease: ImageBlobLease | null = null;
 
     if (unavailableAfterMs !== null) {
       const unavailableTimer = window.setTimeout(() => {
@@ -148,10 +144,10 @@ function useImageBlobAcquisition(
         fetcher,
         subscribeRetry === null ? "grace" : "while-mounted",
       );
-      releaseLease = lease.release;
+      currentLease = lease;
       lease.promise
         .then((resolution) => {
-          if (!active) return;
+          if (!active || currentLease !== lease) return;
           unsubscribeRetry?.();
           unsubscribeRetry = undefined;
           cancelUnavailable?.();
@@ -166,7 +162,7 @@ function useImageBlobAcquisition(
           });
         })
         .catch(() => {
-          if (!active) return;
+          if (!active || currentLease !== lease) return;
           if (
             subscribeRetry === null &&
             attemptCount >= IMAGE_FETCH_MAX_ATTEMPTS
@@ -195,11 +191,22 @@ function useImageBlobAcquisition(
     acquire();
     unsubscribeRetry = subscribeRetry?.(() => {
       retryDelay = IMAGE_FETCH_RETRY_BASE_MS;
-      // A pending read already services this wake. A resolved image has no
-      // retry timer and can keep its scoped blob.
-      if (retryTimer === null) return;
-      window.clearTimeout(retryTimer);
-      retryTimer = null;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      const previous = currentLease;
+      currentLease = null;
+      if (previous !== null) {
+        // Another reader can already have replaced this shared acquisition
+        // on the same wake. Retire only the attempt we were waiting for.
+        imageBlobCache.supersedePending(
+          fetcher.scopeKey,
+          hash,
+          previous.promise,
+        );
+        previous.release();
+      }
       acquire();
     });
     return () => {
@@ -207,7 +214,7 @@ function useImageBlobAcquisition(
       unsubscribeRetry?.();
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       cancelUnavailable?.();
-      releaseLease?.();
+      currentLease?.release();
     };
   }, [hash, identity, mediaType, fetcher, unavailableAfterMs, subscribeRetry]);
 

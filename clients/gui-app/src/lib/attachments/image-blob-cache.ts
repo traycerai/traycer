@@ -206,6 +206,12 @@ export interface ImageBlobCache {
     fetcher: ScopedImageBytesFetcher,
     retention: ImageBlobRetention,
   ) => ImageBlobLease;
+  /** Abort this acquisition if it is still the current pending entry. */
+  supersedePending: (
+    scopeKey: string,
+    subject: string,
+    pending: ImageBlobLease["promise"],
+  ) => void;
   /** Live entry count (diagnostics/tests). */
   size: () => number;
   /**
@@ -380,6 +386,16 @@ export function createImageBlobCache(
     entries.delete(hash);
   };
 
+  const supersedePending: ImageBlobCache["supersedePending"] = (
+    scopeKey,
+    subject,
+    pending,
+  ) => {
+    const identity = buildScopedImageCacheKey(scopeKey, subject);
+    const entry = entries.get(identity);
+    if (entry?.inFlight === pending) dropEntry(identity, entry);
+  };
+
   const discard = (scopeKey: string, subject: string): void => {
     // Same derivation as `acquire`, for the same reason: the map is keyed by
     // the scoped identity, so a bare subject matches nothing. `discard` is
@@ -396,7 +412,13 @@ export function createImageBlobCache(
     for (const [hash, entry] of entries) dropEntry(hash, entry);
   };
 
-  return { acquire, size: () => entries.size, discard, clear };
+  return {
+    acquire,
+    supersedePending,
+    size: () => entries.size,
+    discard,
+    clear,
+  };
 }
 
 /**
