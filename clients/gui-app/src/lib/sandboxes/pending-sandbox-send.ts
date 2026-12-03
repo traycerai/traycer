@@ -1011,13 +1011,3 @@ export function pickedRunSettings(
     ultracode: shown ? toolbar.ultracode : toolbar.values.ultracode,
   });
 }
-
-/** The staged draft carries the account presented for its agent. */
-export function stagedChatRunSettings(
-  toolbar: ComposerToolbarState,
-): ChatRunSettings {
-  const settings = pickedRunSettings(toolbar);
-  return toolbar.selection.harnessId === settings.harnessId
-    ? { ...settings, profileId: toolbar.selection.profileId }
-    : settings;
-}

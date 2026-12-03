@@ -72,10 +72,6 @@ import {
   mintPendingSandboxTerminalTile,
   type TerminalLaunchTarget,
 } from "@/components/epic-canvas/sidebar/new-terminal-tile-ref";
-import {
-  findDefaultModel,
-  type ModelOption,
-} from "@/components/home/data/landing-options";
 import { chatForkTargetSupport } from "@/components/chat/chat-fork-target";
 import { resolveBase64ByHash } from "@/components/home/hooks/use-landing-composer-actions";
 import {
@@ -84,10 +80,11 @@ import {
 } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
+import { useGuiHarnessesQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
 import {
-  useGuiHarnessesQueryForClient,
-  useGuiHarnessModelsQueryForClient,
-} from "@/hooks/harnesses/use-gui-harness-catalog";
+  useSandboxDefaultModel,
+  type SandboxDefaultModel,
+} from "@/hooks/sandboxes/use-sandbox-default-model";
 import {
   ChatOpencodeLineContext,
   useChatOpencodeLine,
@@ -787,7 +784,7 @@ function executePendingReadiness(input: {
     PendingAgentReadiness,
     "readiness" | "profiles" | "removedProfiles"
   >;
-  readonly model: Pick<PendingDefaultModel, "model" | "refetch">;
+  readonly model: Pick<SandboxDefaultModel, "model" | "refetch">;
 }): void {
   const { decision, send, stage: current, client, requested, model } = input;
   const surfaceKey = pendingSendSurfaceKey(send.id);
@@ -803,7 +800,7 @@ function executePendingReadiness(input: {
       requested.readiness,
     );
   }
-  if (decision.effects.includes("fetch-model")) refetchModel();
+  if (decision.effects.includes("fetch-model")) void refetchModel();
   if (decision.effects.includes("report-not-sent")) notSent(surfaceKey);
   if (
     !decision.effects.includes("prepare") ||
@@ -877,12 +874,6 @@ interface PendingAgentReadiness {
   readonly refetch: () => void;
 }
 
-interface PendingDefaultModel {
-  readonly model: string | null;
-  readonly unavailable: boolean;
-  readonly refetch: () => void;
-}
-
 /** Delivery and explicit Retry observe the same destination query facts. */
 function usePendingDeliveryReadiness(
   send: PendingSandboxSend,
@@ -892,7 +883,7 @@ function usePendingDeliveryReadiness(
 ): {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly requested: PendingAgentReadiness;
-  readonly model: PendingDefaultModel;
+  readonly model: SandboxDefaultModel;
   readonly environment: PendingSendFacts;
 } {
   const client = useHostClientForHostId(stage?.createdHostId ?? null);
@@ -908,11 +899,14 @@ function usePendingDeliveryReadiness(
     opencodeLine,
   );
   const needsModel = send.settings.model.length === 0;
-  const model = useDefaultModelOnHost(
-    active && needsModel ? client : null,
-    send,
-    stage?.createdHostId ?? null,
-  );
+  const model = useSandboxDefaultModel({
+    client: active && needsModel ? client : null,
+    hostId: stage?.createdHostId ?? null,
+    requestId: send.id,
+    harnessId: send.settings.harnessId,
+    profileId: send.request.kind === "chat" ? send.settings.profileId : null,
+    automatic: false,
+  });
   const environment = useMemo<PendingSendFacts>(
     () => ({
       ...sandbox,
@@ -983,98 +977,6 @@ function useRequestedAgentOnHost(
     void refetchProviders();
   }, [refetchHarnesses, refetchProviders]);
   return { readiness, profiles, removedProfiles, refetch };
-}
-
-function defaultModelFromCatalog(
-  catalog: { readonly models: ReadonlyArray<ModelOption> } | undefined,
-): string | null {
-  return findDefaultModel(catalog?.models ?? [])?.slug ?? null;
-}
-
-/**
- * Resolve a missing model on the destination. A new chat reads the default
- * for the account captured at Send. If that read has no model, use the
- * harness default and let the host route that model on the recorded account.
- */
-function useDefaultModelOnHost(
-  client: HostClient<HostRpcRegistry> | null,
-  send: PendingSandboxSend,
-  hostId: string | null,
-): PendingDefaultModel {
-  const { harnessId } = send.settings;
-  const profileId =
-    send.request.kind === "chat" ? send.settings.profileId : null;
-  const opencodeLine = useChatOpencodeLine();
-  const models = useGuiHarnessModelsQueryForClient(client, harnessId, null, {
-    profileId,
-    // Observe the shared cache; only the kernel's fetch-model effect reads it.
-    enabled: false,
-    subscribed: client !== null,
-  });
-  const hasNamedAccount = profileId !== null && client !== null;
-  const harnessModels = useGuiHarnessModelsQueryForClient(
-    hasNamedAccount ? client : null,
-    harnessId,
-    null,
-    { profileId: null, enabled: false, subscribed: hasNamedAccount },
-  );
-  const identity = JSON.stringify([
-    send.id,
-    hostId,
-    harnessId,
-    profileId,
-    opencodeLine,
-    client !== null,
-  ]);
-  const [completed, setCompleted] = useState<string | null>(null);
-  const reading = useRef<string | null>(null);
-  useEffect(
-    () => () => {
-      if (reading.current === identity) reading.current = null;
-    },
-    [identity],
-  );
-  const refetchModels = models.refetch;
-  const refetchHarnessModels = harnessModels.refetch;
-  const refetch = useCallback((): void => {
-    if (reading.current === identity) return;
-    reading.current = identity;
-    setCompleted(null);
-    // A negative shared cache is not a read for this send. Only completion
-    // of its own requested read can refuse a default model; positive cache
-    // entries remain usable immediately.
-    const finish = (): void => {
-      if (reading.current !== identity) return;
-      reading.current = null;
-      setCompleted(identity);
-    };
-    const read = async (): Promise<void> => {
-      const answer = await refetchModels({ cancelRefetch: false }).catch(
-        () => null,
-      );
-      if (reading.current !== identity) return;
-      if (hasNamedAccount && !answer?.data?.models.length) {
-        await refetchHarnessModels({ cancelRefetch: false });
-      }
-    };
-    void read().then(finish, finish);
-  }, [hasNamedAccount, identity, refetchHarnessModels, refetchModels]);
-  if (client === null) return { model: null, refetch, unavailable: false };
-  const preferred = defaultModelFromCatalog(models.data);
-  const readFinished = completed === identity;
-  const useHarnessDefault =
-    readFinished && hasNamedAccount && preferred === null;
-  const resolved = useHarnessDefault ? harnessModels : models;
-  const model = useHarnessDefault
-    ? defaultModelFromCatalog(resolved.data)
-    : preferred;
-  const answered =
-    !resolved.isFetching && (resolved.data !== undefined || resolved.isError);
-  return {
-    model,
-    refetch,
-    unavailable: readFinished && model === null && answered,
-  };
 }
 
 /**

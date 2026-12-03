@@ -957,6 +957,7 @@ afterEach(() => {
   testState.placementAdmits = true;
   testState.toolbarStore?.setDefaultAccount(null);
   testState.toolbarStore?.setAccountChosen(false);
+  testState.toolbarStore?.setState({ reasoning: "medium" });
   testState.pickHarness = "codex";
   testState.pickModel = "gpt-6.1-sol";
   testState.packGateCalls = [];
@@ -1140,6 +1141,8 @@ function onlyPendingStage() {
 describe("LandingComposer direct submit gate", () => {
   it("keeps the staged draft when owner resolution is superseded", async () => {
     testState.catalogue = { providers: [], offeredAgents: ["codex"] };
+    testState.displayedHarness = "codex";
+    testState.modelSlug = "gpt-6.1-sol";
     const ownerResolution = Promise.withResolvers<LandingOwnerTeam | null>();
     testState.resolveOwnerForCreate.mockReturnValue(ownerResolution.promise);
     useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
@@ -1162,6 +1165,8 @@ describe("LandingComposer direct submit gate", () => {
 
   it("resolves a staged owner before balance refresh and keeps that owner for Start", async () => {
     testState.catalogue = { providers: [], offeredAgents: ["codex"] };
+    testState.displayedHarness = "codex";
+    testState.modelSlug = "gpt-6.1-sol";
     const ownerResolution = Promise.withResolvers<LandingOwnerTeam | null>();
     const refreshed =
       Promise.withResolvers<
@@ -1212,6 +1217,8 @@ describe("LandingComposer direct submit gate", () => {
     "keeps a changed %s after a held auth refresh, until another Send",
     async (change) => {
       testState.catalogue = { providers: [], offeredAgents: ["codex"] };
+      testState.displayedHarness = "codex";
+      testState.modelSlug = "gpt-6.1-sol";
       const refreshed =
         Promise.withResolvers<
           Pick<
@@ -1243,7 +1250,11 @@ describe("LandingComposer direct submit gate", () => {
         if (change === "draft") {
           testState.editorContent = replacement;
           testState.editContent?.(replacement, { from: 1, to: 1 });
-        } else testState.pickHarness = "claude";
+        } else {
+          testState.pickHarness = "claude";
+          testState.displayedHarness = "claude";
+          testState.modelSlug = "claude-sonnet";
+        }
       });
       rerender();
       await act(async () => {
@@ -1470,16 +1481,16 @@ describe("LandingComposer direct submit gate", () => {
     });
   });
 
-  // The task runs on the agent the person chose, never one the sandbox's
-  // catalog would put in its place while its pack is still preparing: the
-  // toolbar shows Claude here, and the pick is Codex · GPT-6.1-Sol · High.
   it.each([
     ["a new sandbox", NEW_STAGE],
     ["a suspended sandbox", EXISTING_RESUME],
     ["a stopped sandbox", EXISTING_START],
   ] as const)(
-    "sends to %s on the model the person picked, not the one the toolbar shows",
+    "sends to %s on the displayed Codex model",
     async (_label, target) => {
+      testState.displayedHarness = "codex";
+      testState.modelSlug = "gpt-6.1-sol";
+      testState.toolbarStore?.setState({ reasoning: "high" });
       useStagedSandboxStore.getState().stage("landing:window-test", target);
 
       await sendFromComposer();
@@ -1496,6 +1507,31 @@ describe("LandingComposer direct submit gate", () => {
       });
     },
   );
+
+  it("captures the shown account at staged Send when raw and shown selections differ", async () => {
+    expect(testState.toolbarStore?.rawSelection()).toMatchObject({
+      harnessId: "codex",
+      modelSlug: "gpt-6.1-sol",
+    });
+    expect(testState.toolbarStore?.shownSelection()).toMatchObject({
+      harnessId: "claude",
+      modelSlug: "claude-sonnet",
+    });
+    useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
+
+    await sendFromComposer();
+
+    expect(onlyPendingSend().settings).toEqual({
+      ultracode: false,
+      harnessId: "claude",
+      model: "claude-sonnet",
+      permissionMode: "supervised",
+      reasoningEffort: "medium",
+      serviceTier: null,
+      agentMode: "regular",
+      profileId: null,
+    });
+  });
 
   it("moves the composer's stage to the send, create key included, and keeps the composer's own empty", async () => {
     useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
@@ -1978,6 +2014,8 @@ describe("LandingComposer direct submit gate", () => {
 
     it("follows the pick after a refusal at Send: another unoffered agent switches the line, an offered one clears it", async () => {
       testState.pickHarness = "codex";
+      testState.displayedHarness = "codex";
+      testState.modelSlug = "gpt-6.1-sol";
       testState.catalogue = { providers: [], offeredAgents: ["traycer"] };
       useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
       const { rerender } = await sendFromComposer();
@@ -1986,6 +2024,8 @@ describe("LandingComposer direct submit gate", () => {
       );
 
       testState.pickHarness = "claude";
+      testState.displayedHarness = "claude";
+      testState.modelSlug = "claude-sonnet";
       act(() => testState.toolbarStore?.setState({}));
       rerender();
 
@@ -1994,6 +2034,8 @@ describe("LandingComposer direct submit gate", () => {
       );
 
       testState.pickHarness = "traycer";
+      testState.displayedHarness = "traycer";
+      testState.modelSlug = "traycer-default";
       act(() => testState.toolbarStore?.setState({}));
       rerender();
 

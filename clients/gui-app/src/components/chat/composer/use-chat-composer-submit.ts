@@ -611,13 +611,7 @@ export function useChatComposerSubmit(
         // lets `appendImageAttachmentAtoms` pair each record with its crop.
         const { annotationRecords: liveAnnotationRecords } =
           readDraftSidecars(draftAddress);
-        const settings = buildChatRunSettings({
-          selection: toolbar.selection,
-          permission: toolbar.permission,
-          reasoning: toolbar.reasoning,
-          serviceTier: toolbar.serviceTier,
-          ultracode: toolbar.ultracode,
-        });
+        const settings = buildChatRunSettings(toolbar);
         const submittedContent = appendImageAttachmentAtoms(
           buildSubmittedChatJSONContent(
             sendableContent,

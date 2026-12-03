@@ -17,7 +17,6 @@ import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -147,18 +146,15 @@ import {
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
+import { stagedChatAgentReadiness } from "@/lib/sandboxes/pending-sandbox-send";
 import {
-  pickedRunSettings,
-  stagedChatAgentReadiness,
-  stagedChatRunSettings,
-} from "@/lib/sandboxes/pending-sandbox-send";
-import {
+  buildChatRunSettings,
   permissionFromChatRunSettings,
   reasoningFromChatRunSettings,
   selectionFromChatRunSettings,
   serviceTierFromChatRunSettings,
 } from "@/lib/composer/chat-run-settings";
-import { useGuiHarnessModelsQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
+import { useSandboxDefaultModel } from "@/hooks/sandboxes/use-sandbox-default-model";
 import { handLandingSandboxSend } from "@/components/home/hooks/landing-sandbox-send-handoff";
 import {
   stagedSandboxPinSurfaceKey,
@@ -194,17 +190,15 @@ interface LandingComposerProps {
 
 type LandingSubmitToolbar = LandingComposerSubmitArgs["toolbar"];
 
-function landingComposerCanSubmit(args: {
+function landingDraftReadyToSend(args: {
   readonly isSubmitting: boolean;
   readonly attachmentPending: boolean;
-  readonly submitBlocked: boolean;
   readonly workspaceCanStart: boolean;
   readonly hasSubmittableContent: boolean;
 }): boolean {
   return (
     !args.isSubmitting &&
     !args.attachmentPending &&
-    !args.submitBlocked &&
     args.workspaceCanStart &&
     args.hasSubmittableContent
   );
@@ -249,12 +243,13 @@ interface StagedLandingModelReadiness {
 /** Executable and model readiness for a captured Start Page send. */
 function useStagedLandingChatReadiness(input: {
   readonly launch: StagedChatLaunch | null;
+  readonly requestId: string | null;
   readonly toolbarStore: ComposerToolbarStore;
   readonly hostId: string | null;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly providers: ReadonlyArray<ProviderCliState> | undefined;
 }): StagedLandingModelReadiness {
-  const { launch, toolbarStore, hostId, client, providers } = input;
+  const { launch, requestId, toolbarStore, hostId, client, providers } = input;
   const harnesses = useStore(toolbarStore, (state) =>
     launch !== null && state.catalog.hostId === hostId
       ? state.catalog.harnesses
@@ -270,78 +265,30 @@ function useStagedLandingChatReadiness(input: {
           null,
         ).kind;
   const needsModel = launch?.settings.model === "" && readiness === "ready";
-  const defaultModel = useStagedLandingDefaultModel({
+  const defaultModel = useSandboxDefaultModel({
     client: needsModel ? client : null,
+    hostId,
+    requestId,
     harnessId: launch?.settings.harnessId ?? "traycer",
-    profileId: launch === null ? null : launch.settings.profileId,
-    enabled: needsModel,
+    profileId: launch?.settings.profileId ?? null,
+    automatic: true,
   });
-  if (needsModel) return defaultModel;
-  return {
-    settled: readiness !== "waiting",
-    model: readiness === "ready" ? (launch?.settings.model ?? null) : null,
-    canRetryModel: false,
-    retryHandoff: defaultModel.retryHandoff,
-  };
-}
-
-function modelCatalogSettled(query: {
-  readonly isPending: boolean;
-  readonly isFetching: boolean;
-}): boolean {
-  return !query.isPending && !query.isFetching;
-}
-
-/** Resolve a concrete model while keeping the captured account for the send. */
-function useStagedLandingDefaultModel(input: {
-  readonly client: HostClient<HostRpcRegistry> | null;
-  readonly harnessId: GuiHarnessId;
-  readonly profileId: string | null;
-  readonly enabled: boolean;
-}): StagedLandingModelReadiness {
-  const { client, harnessId, profileId, enabled } = input;
-  const preferred = useGuiHarnessModelsQueryForClient(client, harnessId, null, {
-    profileId,
-    enabled,
-    subscribed: enabled,
-  });
-  const preferredModel = preferred.data?.models.at(0)?.slug ?? null;
-  const useHarnessDefault =
-    enabled &&
-    profileId !== null &&
-    preferredModel === null &&
-    modelCatalogSettled(preferred);
-  // Keep the fallback bound while the named lookup refetches. Retry can read
-  // it before that result renders.
-  const harnessModels = useGuiHarnessModelsQueryForClient(
-    profileId === null ? null : client,
-    harnessId,
-    null,
-    {
-      profileId: null,
-      enabled: useHarnessDefault,
-      subscribed: useHarnessDefault,
-    },
+  const model =
+    readiness === "ready" ? launch?.settings.model || defaultModel.model : null;
+  const canRetryModel = needsModel && defaultModel.unavailable;
+  const { refetch } = defaultModel;
+  const retryHandoff = useCallback(
+    () => (canRetryModel ? refetch() : null),
+    [canRetryModel, refetch],
   );
-  const catalog = useHarnessDefault ? harnessModels : preferred;
-  const model = catalog.data?.models.at(0)?.slug ?? null;
-  const settled = preferredModel !== null || modelCatalogSettled(catalog);
-  const { refetch: refetchPreferred } = preferred;
-  const { refetch: refetchHarness } = harnessModels;
-  const canRetryModel = enabled && settled && model === null;
-  const retryHandoff = useCallback((): Promise<void> | null => {
-    if (!canRetryModel) return null;
-    const reload = async (): Promise<void> => {
-      const answer = await refetchPreferred({ cancelRefetch: false }).catch(
-        () => null,
-      );
-      if (profileId !== null && !answer?.data?.models.length) {
-        await refetchHarness({ cancelRefetch: false });
-      }
-    };
-    return reload();
-  }, [canRetryModel, profileId, refetchHarness, refetchPreferred]);
-  return { settled, model, canRetryModel, retryHandoff };
+  return {
+    settled:
+      readiness !== "waiting" &&
+      (!needsModel || model !== null || canRetryModel),
+    model,
+    canRetryModel,
+    retryHandoff,
+  };
 }
 
 function useLandingStagedHandoffReadiness(input: {
@@ -360,14 +307,15 @@ function useLandingStagedHandoffReadiness(input: {
   readonly retryHandoff: () => Promise<void> | null;
 } {
   const { surfaceKey, ownerId, hostId, client, toolbarStore } = input;
-  const chatLaunch = useStagedSandboxStore((state) => {
+  const handoff = useStagedSandboxStore((state) => {
     const stage = state.bySurface[surfaceKey];
     return stage?.phase === "handoff" &&
       stage.createdHostId === hostId &&
       stage.ownerId === ownerId
-      ? (stage.chatLaunch ?? null)
+      ? stage
       : null;
   });
+  const chatLaunch = handoff?.chatLaunch ?? null;
   const checkProviders = chatLaunch !== null;
   const providers = useProvidersListForClient(client, {
     enabled: checkProviders,
@@ -378,6 +326,7 @@ function useLandingStagedHandoffReadiness(input: {
   );
   const chat = useStagedLandingChatReadiness({
     launch: chatLaunch,
+    requestId: handoff?.clientRequestId ?? null,
     toolbarStore,
     hostId,
     client,
@@ -855,21 +804,13 @@ export function LandingComposer(props: LandingComposerProps) {
     harnessId,
     active: activityEnabled,
   });
-  // The agent the person picked, which a staged send runs on the sandbox.
-  const pickedHarnessId = useStore(
-    toolbarStore,
-    (s) => s.values.selection.harnessId,
-  );
   const openStagedTerminal = useOpenLandingStagedTerminal(composerSurfaceKey);
-  const pickedModelSlug = useStore(
-    toolbarStore,
-    (s) => s.values.selection.modelSlug,
-  );
+  const modelSlug = useStore(toolbarStore, (s) => s.selection.modelSlug);
   const chipModel = useStore(toolbarStore, chipModelName);
   const chooseAnotherHostLabel = useStageFallbackHostLine(resolvedHostId);
   const stagedSignInCheck = useStagedSendSignInCheck({
-    harnessId: pickedHarnessId,
-    modelSlug: pickedModelSlug,
+    harnessId,
+    modelSlug,
     modelName: chipModel,
     active: activityEnabled && workspaceGate.stagedAhead,
     chooseAnotherHostLabel,
@@ -901,14 +842,17 @@ export function LandingComposer(props: LandingComposerProps) {
     stagedAhead: workspaceGate.stagedAhead,
     defaultAccountReady,
   });
-  const canSubmit = landingComposerCanSubmit({
+  const canSubmitCaptured = landingDraftReadyToSend({
     isSubmitting,
     attachmentPending,
-    submitBlocked:
-      submitBlocked || capturedChatSendPending(stagedNow, stagedOwnerId),
-    workspaceCanStart: workspaceCanStart && stagedCatalogueNotice === null,
+    workspaceCanStart,
     hasSubmittableContent,
   });
+  const canSubmit =
+    canSubmitCaptured &&
+    !submitBlocked &&
+    stagedCatalogueNotice === null &&
+    !capturedChatSendPending(stagedNow, stagedOwnerId);
 
   // A send on a staged sandbox (the sandboxes plan). Phase 2 resets the
   // draft's workspace to the new host's, which starts empty, then resubmits it
@@ -954,13 +898,7 @@ export function LandingComposer(props: LandingComposerProps) {
     client: hostClient,
     toolbarStore,
     canSubmit,
-    canSubmitCaptured: landingComposerCanSubmit({
-      isSubmitting,
-      attachmentPending,
-      submitBlocked: false,
-      workspaceCanStart,
-      hasSubmittableContent,
-    }),
+    canSubmitCaptured,
   });
   // The window's drafts share its pin and so its stage: the handoff is the
   // sending draft's alone. It is gone when the draft closes, not when this
@@ -1173,10 +1111,10 @@ export function LandingComposer(props: LandingComposerProps) {
       stagedSubmitAttempt.current = attempt;
       const account = signedInUserId();
       const toolbar = toolbarStore.getState();
-      const settings = stagedChatRunSettings(toolbar);
+      const settings = buildChatRunSettings(toolbar);
       // A later automatic account update leaves this Send's account intact.
       // Changes to the draft or the person's own pick supersede preparation.
-      const settingsKey = JSON.stringify(pickedRunSettings(toolbar));
+      const settingsKey = JSON.stringify(toolbar.values);
       const generation = captureComposerSubmitGeneration(
         () => runtimeStore.getState().contentRevision,
       );
@@ -1188,8 +1126,7 @@ export function LandingComposer(props: LandingComposerProps) {
         stagedSubmitAttempt.current === attempt &&
         readStagedSandbox(composerSurfaceKey) === staged &&
         signedInUserId() === account &&
-        JSON.stringify(pickedRunSettings(toolbarStore.getState())) ===
-          settingsKey &&
+        JSON.stringify(toolbarStore.getState().values) === settingsKey &&
         generation.stillCurrent();
 
       // An agent the sandbox does not offer is refused here,

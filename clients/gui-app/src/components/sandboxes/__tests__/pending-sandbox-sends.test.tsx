@@ -133,8 +133,8 @@ import {
   returnPendingSandboxSend,
   returnPendingSandboxSendToSandbox,
   recoverPendingSandboxSendsAfterTaskLoss,
-  stagedChatRunSettings,
 } from "@/lib/sandboxes/pending-sandbox-send";
+import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import { useNewConversationReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { openNewChatDraftRow } from "@/lib/drafts/draft-inventory-actions";
@@ -606,7 +606,14 @@ describe("a send waiting for the requested agent on its sandbox", () => {
 
     expect(toolbar.getState().values.selection.profileId).toBeNull();
     expect(toolbar.getState().selection.profileId).toBe(profileId);
-    const capturedSettings = stagedChatRunSettings(toolbar.getState());
+    const toolbarAtSend = toolbar.getState();
+    const capturedSettings = buildChatRunSettings({
+      selection: toolbarAtSend.selection,
+      permission: toolbarAtSend.permission,
+      reasoning: toolbarAtSend.reasoning,
+      serviceTier: toolbarAtSend.serviceTier,
+      ultracode: toolbarAtSend.ultracode,
+    });
     expect(capturedSettings).toEqual({
       ...PICKED_SETTINGS,
       model: "",
@@ -654,7 +661,14 @@ describe("a send waiting for the requested agent on its sandbox", () => {
     const toolbar = createNamedDefaultToolbar(sourceHostId, profileId);
     expect(toolbar.getState().values.selection.profileId).toBeNull();
     expect(toolbar.getState().selection.profileId).toBe(profileId);
-    const capturedSettings = stagedChatRunSettings(toolbar.getState());
+    const toolbarAtSend = toolbar.getState();
+    const capturedSettings = buildChatRunSettings({
+      selection: toolbarAtSend.selection,
+      permission: toolbarAtSend.permission,
+      reasoning: toolbarAtSend.reasoning,
+      serviceTier: toolbarAtSend.serviceTier,
+      ultracode: toolbarAtSend.ultracode,
+    });
     expect(capturedSettings).toMatchObject({ model: "", profileId });
 
     seed({ ...SEEDED, send: { settings: capturedSettings } });

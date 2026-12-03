@@ -209,7 +209,6 @@ import {
 import {
   handPendingSandboxSend,
   pickedRunSettings,
-  stagedChatRunSettings,
 } from "@/lib/sandboxes/pending-sandbox-send";
 import {
   ACCOUNTS_LOADING_HINT,
@@ -1377,16 +1376,12 @@ export function NewConversationModalBody(props: {
     paste,
     hasPendingFileAttachment,
   );
-  const pickedModelSlug = useStore(
+  const modelSlug = useStore(
     toolbarStore,
-    (state) => state.values.selection.modelSlug,
+    (state) => state.selection.modelSlug,
   );
   const chipModel = useStore(toolbarStore, chipModelName);
   const chooseAnotherHostLabel = useStageFallbackHostLine(resolvedHostId);
-  const pickedHarnessId = useStore(
-    toolbarStore,
-    (state) => state.values.selection.harnessId,
-  );
   const {
     hint: agentHint,
     blocked: agentBlocked,
@@ -1398,8 +1393,7 @@ export function NewConversationModalBody(props: {
     client: hostClient,
     hostId: resolvedHostId,
     harnessId,
-    pickedHarnessId,
-    pickedModelSlug,
+    modelSlug,
     chipModel,
     chooseAnotherHostLabel,
     active: true,
@@ -1635,13 +1629,7 @@ export function NewConversationModalBody(props: {
       if (editorRef.current === null) return;
       const toolbar = toolbarStore.getState();
       if (toolbar.selection.modelSlug.length === 0) return;
-      const settings = buildChatRunSettings({
-        selection: toolbar.selection,
-        permission: toolbar.permission,
-        reasoning: toolbar.reasoning,
-        serviceTier: toolbar.serviceTier,
-        ultracode: toolbar.ultracode,
-      });
+      const settings = buildChatRunSettings(toolbar);
       if (settings.model.length === 0) return;
       // Global, single-selection billing context captured at create time; it
       // rides as a sibling of the per-chat settings on the initial message.
@@ -1975,8 +1963,8 @@ export function NewConversationModalBody(props: {
       stagedSubmitAttempt.current = attempt;
       const account = signedInUserId();
       const toolbar = toolbarStore.getState();
-      const settings = stagedChatRunSettings(toolbar);
-      const settingsKey = JSON.stringify(pickedRunSettings(toolbar));
+      const settings = buildChatRunSettings(toolbar);
+      const settingsKey = JSON.stringify(toolbar.values);
       const revision =
         useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
           ?.revision ?? 0;
@@ -1990,8 +1978,7 @@ export function NewConversationModalBody(props: {
             stagedSubmitAttempt.current !== attempt ||
             readStagedSandbox(stagedKey) !== staged ||
             signedInUserId() !== account ||
-            JSON.stringify(pickedRunSettings(toolbarStore.getState())) !==
-              settingsKey ||
+            JSON.stringify(toolbarStore.getState().values) !== settingsKey ||
             (useNewConversationModalStore.getState().draftPatchesByEpicId[
               epicId
             ]?.revision ?? 0) !== revision
@@ -2780,8 +2767,7 @@ function usePlacementAgentGates(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
   readonly harnessId: GuiHarnessId | null;
-  readonly pickedHarnessId: GuiHarnessId | null;
-  readonly pickedModelSlug: string;
+  readonly modelSlug: string;
   readonly chipModel: string;
   readonly chooseAnotherHostLabel: string;
   readonly active: boolean;
@@ -2808,8 +2794,8 @@ function usePlacementAgentGates(input: {
     active,
   });
   const stagedSignInCheck = useStagedSendSignInCheck({
-    harnessId: input.pickedHarnessId,
-    modelSlug: input.pickedModelSlug,
+    harnessId: input.harnessId,
+    modelSlug: input.modelSlug,
     modelName: input.chipModel,
     active: active && stagedAhead,
     chooseAnotherHostLabel: input.chooseAnotherHostLabel,
