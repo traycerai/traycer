@@ -83,6 +83,7 @@ describe("the wait before a pool returns to a computer", () => {
       newOnPoolCount,
       deletedOnComputerCount: 0,
       withUnchangedParagraph: false,
+      statesPositions: { pool: true, computer: true },
     });
   const open = (name: string, documentCount: number) =>
     openColumnWait(name, documentCount, 0);
@@ -490,6 +491,7 @@ describe("the wait before a pool returns to a computer", () => {
       newOnPoolCount: 0,
       deletedOnComputerCount: 0,
       withUnchangedParagraph: false,
+      statesPositions: { pool: true, computer: true },
     });
     const [a, b] = rig.documents;
     const word = keyWords();
@@ -571,6 +573,7 @@ describe("the wait before a pool returns to a computer", () => {
         newOnPoolCount: 0,
         deletedOnComputerCount: 0,
         withUnchangedParagraph: true,
+        statesPositions: { pool: true, computer: true },
       });
       const [a, b] = rig.documents;
       const word = keyWords();
@@ -844,6 +847,7 @@ describe("the wait before a pool returns to a computer", () => {
         newOnPoolCount: 0,
         deletedOnComputerCount: 1,
         withUnchangedParagraph: false,
+        statesPositions: { pool: true, computer: true },
       });
       expect(name.length).toBeGreaterThan(0);
       const [a, b] = rig.documents;
@@ -961,9 +965,7 @@ describe("the wait before a pool returns to a computer", () => {
         const rig = await open(`given-up-${name.replaceAll(" ", "-")}`, 2);
         const [a, b] = rig.documents;
         const word = keyWords();
-        // Both servers state positions on the chain. The computer's position
-        // of A stays below the one the pool confirmed.
-        rig.statePositions();
+        // The computer's position of A stays below the one the pool confirmed.
         await sendFirstBatch(rig, word);
         const computer = await rig.beginReturn({
           sessionIndex: 2,
@@ -1100,6 +1102,7 @@ describe("the wait before a pool returns to a computer", () => {
         newOnPoolCount: 0,
         deletedOnComputerCount: 1,
         withUnchangedParagraph: false,
+        statesPositions: { pool: true, computer: true },
       });
       const [a, b] = rig.documents;
       const word = keyWords();
@@ -1182,6 +1185,7 @@ describe("the wait before a pool returns to a computer", () => {
         newOnPoolCount: 0,
         deletedOnComputerCount: 0,
         withUnchangedParagraph: true,
+        statesPositions: { pool: true, computer: true },
       });
       const { artifactId } = rig.documents[0];
       const word = keyWords();
