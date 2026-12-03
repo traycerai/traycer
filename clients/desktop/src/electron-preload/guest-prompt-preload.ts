@@ -1,23 +1,5 @@
 import { contextBridge, ipcRenderer, webFrame } from "electron";
-import {
-  GUEST_PAGE_COVERED_MARK,
-  GUEST_PAGE_KEY_CHANNEL,
-  GUEST_PROMPT_RELAYED_CHANNEL,
-} from "../ipc-contracts/guest-page-channels";
-import { installPageKeyCheck } from "./guest-page-keys";
-
-// Every frame of a guest's page runs this preload (its webview prefs turn
-// `nodeIntegrationInSubFrames` on, `webview-guest-birth.ts`), and a key
-// reaches only the frame it is typed in.
-contextBridge.executeInMainWorld({
-  func: installPageKeyCheck,
-  args: [
-    (report: unknown) => {
-      ipcRenderer.send(GUEST_PAGE_KEY_CHANNEL, report);
-    },
-    GUEST_PAGE_COVERED_MARK,
-  ],
-});
+import { GUEST_PROMPT_RELAYED_CHANNEL } from "../ipc-contracts/guest-prompt-channel";
 
 /**
  * Gives a tile's browser guest page Chromium's own `window.prompt` back.

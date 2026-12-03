@@ -1651,6 +1651,49 @@ describe("BrowserViewAgentFocus", () => {
     await pending;
   });
 
+  it("notes a key a DevTools client sent the app page as an agent's, and the person's own as theirs", async () => {
+    const h = new FocusHarness();
+    await h.dispatch(PRESS);
+
+    expect(h.emitAppKey(debuggerKey("r", "KeyR"))).toBe(false);
+    expect(h.emitAppKey(personKey("s", "KeyS"))).toBe(false);
+
+    expect(h.window.menuShortcutsIgnored).toEqual([true, false]);
+  });
+
+  it("notes a held key of the person's it sends on to the app page as theirs", async () => {
+    const h = new FocusHarness();
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(PRESS);
+    await untilQueued(h, "app");
+    expect(h.focus.redirectStrayKey(h.entry, personKey("a", "KeyA"))).toBe(
+      true,
+    );
+    expect(h.emitAppKey(personKey("b", "KeyB"))).toBe(true);
+    const sendCommand = vi.mocked(h.window.debugger.sendCommand);
+    const answer = sendCommand.getMockImplementation();
+    if (answer === undefined) throw new Error("expected the harness's answer");
+    // Chromium hands a dispatched key-down to the page's
+    // `before-input-event` before it answers.
+    sendCommand.mockImplementation((method, params, sessionId) => {
+      if (method === "Input.dispatchKeyEvent" && params.type === "rawKeyDown") {
+        h.emitAppKey(debuggerKey(String(params.key), String(params.code)));
+      }
+      return answer(method, params, sessionId);
+    });
+
+    const beforeSendOn = h.window.menuShortcutsIgnored.length;
+    h.flush();
+
+    expect(h.window.menuShortcutsIgnored.slice(beforeSendOn)).toEqual([
+      false,
+      false,
+    ]);
+    h.releaseMouseAnswers();
+    await pending;
+  });
+
   it("lets a re-park press through after a reclaim while the window is behind and the app has a frame", async () => {
     const h = new FocusHarness();
     h.window.setFocusedFrame(null);

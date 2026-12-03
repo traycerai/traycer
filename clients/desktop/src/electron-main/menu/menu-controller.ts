@@ -1,7 +1,15 @@
 import { requestWindowReload } from "./window-reload-controller";
-import { heldGuestIn, reloadFocusedPage } from "./reload-focused-page";
+import {
+  focusedPageIn,
+  heldGuestIn,
+  reloadFocusedPage,
+} from "./reload-focused-page";
 import { holdsAppKey } from "../app/held-guest-focus";
-import { unregisteredReloadItemFor } from "./reload-keys";
+import {
+  hostPlatformFromProcessPlatform,
+  keyTypesChord,
+  type BrowserViewKeyInput,
+} from "../browser-view/manager/browser-view-chords";
 import { BrowserWindow, Menu, app, type BaseWindow } from "electron";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
 import { canOpenDevTools, isDevBuild } from "../../config";
@@ -22,9 +30,29 @@ import type {
   IpcDesktopAuthSession,
   IpcPerWindowState,
 } from "../ipc/runner-ipc-bridge";
-import { buildApplicationMenu, viewReloadItems } from "./menu-builder";
+import {
+  buildApplicationMenu,
+  viewReloadItems,
+  type ViewReloadItem,
+} from "./menu-builder";
 import { toMenuHostPresentation, type MenuState } from "./menu-state";
 import { log } from "../app/logger";
+
+/**
+ * The View reload item a key is, when its accelerator does not run it for the
+ * app page's own key (Ctrl+R off macOS): main runs it while the app page
+ * holds a guest's focus.
+ */
+function heldReloadItemFor(
+  input: BrowserViewKeyInput,
+  platform: NodeJS.Platform,
+): ViewReloadItem | undefined {
+  const chordPlatform = hostPlatformFromProcessPlatform(platform);
+  return viewReloadItems(platform).find(
+    (item) =>
+      !item.runsForAppPage && keyTypesChord(input, item.chord, chordPlatform),
+  );
+}
 
 export interface MenuManagedWindow {
   isDestroyed(): boolean;
@@ -105,7 +133,7 @@ export class MenuController {
   constructor(options: MenuControllerOptions) {
     this.options = options;
     this.routesReloadKeys = viewReloadItems(options.platform).some(
-      (item) => !item.registerAccelerator,
+      (item) => !item.runsForAppPage,
     );
   }
 
@@ -176,6 +204,11 @@ export class MenuController {
     const menu = buildApplicationMenu(state, {
       command: (command, senderWindow) =>
         this.handleCommand(command, senderWindow, null),
+      tabHasFocus: (senderWindow) =>
+        senderWindow instanceof BrowserWindow &&
+        !senderWindow.isDestroyed() &&
+        !senderWindow.webContents.isDestroyed() &&
+        focusedPageIn(senderWindow.webContents) !== senderWindow.webContents,
       toggleAppDevTools: (senderWindow) => this.toggleAppDevTools(senderWindow),
       focusWindow: (windowId) => {
         this.options.windowRegistry.focusById(windowId);
@@ -229,10 +262,10 @@ export class MenuController {
   }
 
   /**
-   * The View menu's reload keys the native menu leaves unregistered (Ctrl+R
-   * off macOS, for terminals) run their item while the app page holds a
-   * guest's focus: the card over a page waiting on `prompt()`, or the key
-   * catcher. No terminal has the key then, and the native menu never sees it.
+   * The View menu's reload keys whose accelerators run nothing for the app
+   * page's key (Ctrl+R off macOS, for terminals) run their item while the app
+   * page holds a guest's focus: the card over a page waiting on `prompt()`, or
+   * the key catcher. No terminal has the key then.
    */
   private routeHeldGuestReloadKeys(window: MenuManagedWindow): void {
     if (!(window instanceof BrowserWindow) || window.isDestroyed()) return;
@@ -240,7 +273,7 @@ export class MenuController {
     if (this.reloadKeyListeners.has(host)) return;
     const onKey = (event: Electron.Event, input: Electron.Input): void => {
       if (input.type !== "keyDown") return;
-      const item = unregisteredReloadItemFor(input, this.options.platform);
+      const item = heldReloadItemFor(input, this.options.platform);
       // A key agent-focus holds runs when it is sent on, after the keys
       // typed before it, and so once.
       if (

@@ -79,6 +79,7 @@ import type {
 import {
   debuggerKey,
   FROM_DEBUGGER,
+  personKey,
 } from "../manager/__tests__/input-event-fixtures";
 
 // The popup path hands non-http(s) targets to the OS through the app's
@@ -449,6 +450,11 @@ class FakeDebugger implements BrowserViewDebugger {
 }
 
 class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
+  /** Each `setIgnoreMenuShortcuts` value, in order. */
+  readonly menuShortcutsIgnored: boolean[] = [];
+  setIgnoreMenuShortcuts(ignore: boolean): void {
+    this.menuShortcutsIgnored.push(ignore);
+  }
   readonly lifecycle: string[] = [];
   private readonly lifecycleWaiters: Array<() => void> = [];
   readonly focusedFrame = null;
@@ -939,8 +945,6 @@ interface Harness {
   readonly focusedTiles: BrowserViewTileKey[];
   readonly interactedTiles: BrowserViewTileKey[];
   readonly interactionWindowIds: string[];
-  /** Each key-down that reached a guest's page: its key and sender. */
-  readonly notedKeys: Array<readonly [string, "person" | "agent"]>;
   readonly pagePrompts: Array<
     BrowserViewPagePromptChange & { readonly windowId: string }
   >;
@@ -1045,7 +1049,6 @@ function createHarnessWithOptions(
   const focusedTiles: BrowserViewTileKey[] = [];
   const interactedTiles: BrowserViewTileKey[] = [];
   const interactionWindowIds: string[] = [];
-  const notedKeys: Array<readonly [string, "person" | "agent"]> = [];
   const guestInputHeld: Harness["guestInputHeld"] = [];
   const remoteDebuggingOn = harnessOptions?.remoteDebuggingOn ?? false;
   const pagePrompts: Harness["pagePrompts"] = [];
@@ -1166,9 +1169,6 @@ function createHarnessWithOptions(
     getWindow: (windowId) => windows.get(windowId) ?? null,
     getFocusWindow: () => null,
     isRemoteDebuggingOn: () => remoteDebuggingOn,
-    noteGuestKey: (_guest, input, byPerson) => {
-      notedKeys.push([input.key, byPerson ? "person" : "agent"]);
-    },
     isWindowShown: (windowId) => !hiddenWindowIds.has(windowId),
     isScreenLocked: () => false,
     isWindowHeldDrawing: () => false,
@@ -1382,7 +1382,6 @@ function createHarnessWithOptions(
     focusedTiles,
     interactedTiles,
     interactionWindowIds,
-    notedKeys,
     guestInputHeld,
     pagePrompts,
     heldDrawingWindowIds,
@@ -2520,19 +2519,6 @@ describe("BrowserViewManager native tab lifecycle", () => {
     view.emit("focus");
 
     expect(harness.focusedTiles).toEqual([BASE_TILE_KEY]);
-  });
-
-  it("names the window of a tile guest's page, and none for other contents", async () => {
-    const harness = createHarness();
-    const { view } = await attachNativeTab(
-      harness,
-      "window-1",
-      BASE_KEY,
-      "https://example.com/",
-    );
-
-    expect(harness.manager.tileGuestWindowId(view.id)).toBe("window-1");
-    expect(harness.manager.tileGuestWindowId(view.id + 9999)).toBeNull();
   });
 
   it("provisions CDP before acceptance and starts navigation only after acceptance", async () => {
@@ -12483,26 +12469,43 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     expect(harness.heldDrawingWindowIds).toEqual([]);
   });
 
+  const agentKeyA: BrowserViewElectronTabCdpDispatch["command"] = {
+    kind: "cdpDispatchKeyEvent",
+    type: "keyDown",
+    key: "a",
+    code: "KeyA",
+    text: "a",
+    modifiers: 0,
+    unmodifiedText: null,
+    windowsVirtualKeyCode: null,
+    location: null,
+    isKeypad: null,
+    autoRepeat: null,
+    commands: null,
+  };
+  /** Runs `pageKeys` as Chromium sends a dispatched key-down: before it answers. */
+  const onDispatchedKeyDown = (
+    view: FakeWebContents,
+    pageKeys: () => void,
+  ): void => {
+    const sendCommand = view.debugger.sendCommand.bind(view.debugger);
+    vi.spyOn(view.debugger, "sendCommand").mockImplementation(
+      (method, params, sessionId) => {
+        if (method === "Input.dispatchKeyEvent" && params.type === "keyDown") {
+          pageKeys();
+        }
+        return sendCommand(method, params, sessionId);
+      },
+    );
+  };
+
   it.each<{
     readonly kind: string;
     readonly command: BrowserViewElectronTabCdpDispatch["command"];
   }>([
     {
       kind: "cdpDispatchKeyEvent",
-      command: {
-        kind: "cdpDispatchKeyEvent",
-        type: "keyDown",
-        key: "a",
-        code: "KeyA",
-        text: "a",
-        modifiers: 0,
-        unmodifiedText: null,
-        windowsVirtualKeyCode: null,
-        location: null,
-        isKeypad: null,
-        autoRepeat: null,
-        commands: null,
-      },
+      command: agentKeyA,
     },
     {
       kind: "cdpInsertText",
@@ -12521,25 +12524,17 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     expect(harness.heldDrawingWindowIds).toEqual([]);
   });
 
-  it("sends an agent's Ctrl+R to its page as the agent sent it, and passes it on as the agent's", async () => {
+  it("sends an agent's Ctrl+R to its page as the agent sent it, and lets it through", async () => {
     const harness = createHarness();
     const { capability, view } = await attach(harness);
     const prevented = vi.fn();
-    const sendCommand = view.debugger.sendCommand.bind(view.debugger);
-    vi.spyOn(view.debugger, "sendCommand").mockImplementation(
-      (method, params, sessionId) => {
-        // Chromium hands a dispatched key-down to the page's
-        // `before-input-event` before it answers.
-        if (method === "Input.dispatchKeyEvent" && params.type === "keyDown") {
-          view.emit(
-            "before-input-event",
-            { preventDefault: prevented },
-            { ...debuggerKey("r", "KeyR"), control: true },
-          );
-        }
-        return sendCommand(method, params, sessionId);
-      },
-    );
+    onDispatchedKeyDown(view, () => {
+      view.emit(
+        "before-input-event",
+        { preventDefault: prevented },
+        { ...debuggerKey("r", "KeyR"), control: true },
+      );
+    });
 
     await expect(
       harness.manager.dispatchElectronTabCdp(
@@ -12571,7 +12566,34 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       }),
     );
     expect(prevented).not.toHaveBeenCalled();
-    expect(harness.notedKeys).toEqual([["r", "agent"]]);
+  });
+
+  it("leaves the person's key to the menu while an agent's key command is out", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    // The agent's key carries no native key code, so Chromium hands it to no
+    // `before-input-event` nor the menu; the person's reaches the page meanwhile.
+    onDispatchedKeyDown(view, () => {
+      view.emit(
+        "before-input-event",
+        { preventDefault: vi.fn() },
+        { ...personKey("r", "KeyR"), control: true },
+      );
+    });
+
+    await harness.manager.dispatchElectronTabCdp(
+      screenshotDispatch(capability, agentKeyA),
+    );
+
+    expect(view.debugger.commands).toContainEqual(
+      expect.objectContaining({
+        method: "Input.dispatchKeyEvent",
+        params: expect.not.objectContaining({
+          nativeVirtualKeyCode: expect.anything(),
+        }),
+      }),
+    );
+    expect(view.menuShortcutsIgnored).toEqual([false]);
   });
 
   it("releases drawing holds when frame-aligned input reaches its deadline", async () => {

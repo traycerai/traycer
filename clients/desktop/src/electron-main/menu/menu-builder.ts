@@ -16,6 +16,8 @@ import type { MenuState } from "./menu-state";
 
 export interface MenuBuildActions {
   command(command: MenuCommandId, senderWindow: BaseWindow | null): void;
+  /** Whether a browser tab's page holds `senderWindow`'s keyboard focus. */
+  tabHasFocus(senderWindow: BaseWindow | undefined): boolean;
   toggleAppDevTools(senderWindow: BaseWindow | undefined): void;
   focusWindow(windowId: string): void;
   openExternal(url: string): void;
@@ -193,8 +195,12 @@ export interface ViewReloadItem {
   readonly accelerator: string;
   /** `accelerator` as a chord, which the shared key matching reads. */
   readonly chord: ChordString;
-  /** Whether the native menu claims the accelerator on this platform. */
-  readonly registerAccelerator: boolean;
+  /**
+   * Whether the accelerator runs the item for a key the app page leaves
+   * unconsumed. Off macOS a terminal or composer keeps Ctrl+R, so Reload's
+   * runs for a browser tab's key only.
+   */
+  readonly runsForAppPage: boolean;
 }
 
 /** The View menu's reload items. */
@@ -207,14 +213,14 @@ export function viewReloadItems(
       command: "view.reload",
       accelerator: "CmdOrCtrl+R",
       chord: "mod+r",
-      registerAccelerator: registerTerminalConflictingAccelerator(platform),
+      runsForAppPage: platform === "darwin",
     },
     {
       label: "Force Reload",
       command: "view.forceReload",
       accelerator: "Shift+CmdOrCtrl+R",
       chord: "mod+shift+r",
-      registerAccelerator: true,
+      runsForAppPage: true,
     },
   ];
 }
@@ -233,11 +239,18 @@ function buildViewMenu(
   const submenu: MenuItemConstructorOptions[] = [
     ...viewReloadItems(state.platform).map(
       (item): MenuItemConstructorOptions => ({
-        id: item.command,
         label: item.label,
         accelerator: item.accelerator,
-        registerAccelerator: item.registerAccelerator,
-        click: (_item, window) => actions.command(item.command, window ?? null),
+        click: (_item, window, event) => {
+          if (
+            event.triggeredByAccelerator === true &&
+            !item.runsForAppPage &&
+            !actions.tabHasFocus(window)
+          ) {
+            return;
+          }
+          actions.command(item.command, window ?? null);
+        },
       }),
     ),
     { type: "separator" },
@@ -388,10 +401,12 @@ function registerTerminalConflictingAccelerator(
 }
 
 /**
- * Electron's role defaults register these Ctrl accelerators before the
- * renderer can apply its focused-terminal policy. Keep the native menu action,
- * but release its accelerator on Windows/Linux so the renderer or xterm owns
- * the key event. macOS keeps its native menu key equivalents.
+ * Off macOS a registered accelerator fires only for a key the focused page
+ * leaves unconsumed. These roles' Ctrl keys are the page's there: xterm types
+ * them in a terminal, and the renderer's keybindings decide them elsewhere.
+ * Registered, one the page left would also close the window, quit, or select
+ * all. Keep the native menu action, but release its accelerator on
+ * Windows/Linux. macOS keeps its native menu key equivalents.
  */
 function terminalConflictingRole(
   role: "close" | "quit" | "selectAll",
