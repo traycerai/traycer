@@ -1,22 +1,11 @@
 import { PACKAGE_MANAGER_UPGRADE_COMMAND } from "@traycer-clients/shared/cli-install/package-manager-upgrade-command";
 import { isStrictlyNewerHostVersion } from "@traycer-clients/shared/host-version/compare-host-versions";
-import { execFile } from "node:child_process";
 import { access, constants, realpath, stat } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
-import { promisify } from "node:util";
 import type { Environment } from "../runner/environment";
+import { readCliBinaryVersion } from "../store/cli-binary-version";
 import { wellKnownCliBinaryPath } from "../store/well-known-cli";
 import { DOCTOR_ISSUE_CODES, type DoctorIssue } from "./issues";
-
-const execFileAsync = promisify(execFile);
-
-// Generous for a cold ~100 MB binary. A binary that overruns reads as "version
-// unknown", which reports nothing.
-const CLI_VERSION_TIMEOUT_MS = 5_000;
-
-// What this will repeat into a report: another binary's output is not trusted
-// to be one short token.
-const PRINTABLE_VERSION = /^[\w.+-]{1,64}$/u;
 
 const DEFAULT_WINDOWS_EXECUTABLE_EXTENSIONS = ".COM;.EXE;.BAT;.CMD";
 
@@ -52,23 +41,6 @@ async function firstTraycerOnPath(): Promise<string | null> {
   return null;
 }
 
-async function reportedVersion(binary: string): Promise<string | null> {
-  try {
-    const { stdout } = await execFileAsync(binary, ["--version"], {
-      encoding: "utf8",
-      timeout: CLI_VERSION_TIMEOUT_MS,
-      // SIGKILL: a child that ignores SIGTERM holds this call for as long as it
-      // lives, however short the timeout.
-      killSignal: "SIGKILL",
-      windowsHide: true,
-    });
-    const version = stdout.trim();
-    return PRINTABLE_VERSION.test(version) ? version : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Whether a bare `traycer` runs something other than the CLI this environment
  * manages, on the PATH of the process running the doctor.
@@ -91,8 +63,8 @@ export async function probeCliShadowedOnPath(
     const pathBinaryRealPath = await realpath(pathBinary);
     if (pathBinaryRealPath === managedRealPath) return null;
     const [pathVersion, managedVersion] = await Promise.all([
-      reportedVersion(pathBinary),
-      reportedVersion(managedBinary),
+      readCliBinaryVersion(pathBinary),
+      readCliBinaryVersion(managedBinary),
     ]);
     if (pathVersion === null || managedVersion === null) return null;
     if (pathVersion === managedVersion) return null;

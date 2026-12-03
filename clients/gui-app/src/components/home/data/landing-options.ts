@@ -3,7 +3,6 @@ import {
   modelsForHarness,
   readableModelMatch,
   resolveModelBySlug,
-  tuiHarnessIdSchema,
   type GuiAgentModelOption,
   type GuiHarnessId,
   type GuiHarnessOption,
@@ -17,7 +16,6 @@ import {
   agentGuiListHarnessesV100,
   agentGuiListHarnessesV91,
 } from "@traycer/protocol/host/agent/gui/contracts";
-import type { TuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import {
   Eye,
   FilePen,
@@ -29,35 +27,6 @@ import {
 export type ProviderId = GuiHarnessId;
 export type ModelOption = GuiAgentModelOption;
 export type HarnessOption = GuiHarnessOption;
-
-// Landing composer surface: a free-text chat prompt vs. launching a terminal
-// (TUI) agent. The switcher in `LandingComposer` flips between the two; the
-// chat path drives `actions.submit`, the terminal path `selectTerminalAgent`.
-export type ComposerMode = "chat" | "terminal";
-
-const COMPOSER_MODES: ReadonlyArray<ComposerMode> = ["chat", "terminal"];
-
-export const DEFAULT_COMPOSER_MODE: ComposerMode = "chat";
-
-const NEXT_COMPOSER_MODE_BY_ID: Readonly<Record<ComposerMode, ComposerMode>> = {
-  chat: "terminal",
-  terminal: "chat",
-};
-
-export function isComposerMode(value: string): value is ComposerMode {
-  return COMPOSER_MODES.some((mode) => mode === value);
-}
-
-export function nextComposerMode(mode: ComposerMode): ComposerMode {
-  return NEXT_COMPOSER_MODE_BY_ID[mode];
-}
-
-// Gate for the terminal-launch flow: a harness picked in the (shared) model
-// picker that isn't TUI-capable can't start a terminal agent. Derived from the
-// protocol schema (the single source of truth) rather than a re-listed literal,
-export function isTuiHarnessId(value: string): value is TuiHarnessId {
-  return tuiHarnessIdSchema.safeParse(value).success;
-}
 
 // Hand-written duplicate of the protocol's `permissionModeSchema`. It stays
 // hand-written because `PERMISSION_OPTIONS` below has to pair each mode with

@@ -24,16 +24,23 @@ import type {
 const ACTIVATION_ENVELOPE_KIND = "notificationActivation";
 const ACTIVATION_ENVELOPE_VERSION = 1;
 
+const LEGACY_TERMINAL_AGENT_TILE_KIND = "terminal-agent";
+
 /**
  * Tile kinds a chat/approval/interview notification's `chatId` can resolve
- * to. `chat`/`terminal-agent` per `isChatArtifactTileType` in gui-app's
- * `notifications/payload.ts`; `terminal` too, because
- * `routeEpicChatNotification` there tries `routeLegacyTerminalNotification`
+ * to. `chat`, and the kind a restored snapshot still carries for a chat that
+ * was a terminal agent: main holds the raw snapshot, and only the renderer
+ * decodes it. `terminal` too, because `routeEpicChatNotification` in gui-app's
+ * `notifications/payload.ts` tries `routeLegacyTerminalNotification`
  * first - a legacy shape where `chatId` is actually a raw terminal id,
  * matched against `type === "terminal"` tiles - before falling back to the
  * chat-artifact lookup.
  */
-const CHAT_TILE_TYPES = new Set(["chat", "terminal-agent", "terminal"]);
+const CHAT_TILE_TYPES = new Set([
+  "chat",
+  LEGACY_TERMINAL_AGENT_TILE_KIND,
+  "terminal",
+]);
 
 /** Mirrors `NotificationPayloadKind` in gui-app's `notifications/payload.ts`. */
 const KNOWN_ROUTE_KINDS = new Set([
@@ -51,7 +58,7 @@ const KNOWN_ROUTE_KINDS = new Set([
 const KNOWN_FEED_SOURCES = new Set(["host", "app-local", "global"]);
 
 /**
- * Route kinds that resolve to a chat/terminal-agent tile via `chatId`.
+ * Route kinds that resolve to a chat tile via `chatId`.
  * `approval` and `interview` both route through the renderer's
  * `routeEpicChatNotification` exactly like `chat` (see `routeNotification` in
  * gui-app's `notifications/payload.ts`), so they need the same chat-tile
@@ -281,7 +288,7 @@ function findWindowIdForOpenContent(
 
 /**
  * Scans every live window's per-window snapshot for the epic tab that holds
- * this chat/terminal-agent tile. Returns the first matching windowId, or
+ * this chat tile. Returns the first matching windowId, or
  * null when the chat is not open anywhere - the caller falls back to
  * owned-or-MRU delivery in that case.
  */

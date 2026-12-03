@@ -4594,7 +4594,6 @@ describe("RunnerIpcBridge", () => {
           selection: null,
           lastTouchedAt: 0,
           settings: null,
-          composerMode: null,
           workspace: null,
           closed: null,
         },

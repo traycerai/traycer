@@ -685,7 +685,7 @@ export function formatHostVersion(version: string | null): string | null {
 
 /**
  * The stand-in row for a host a surface is PINNED to but the merged list has
- * never heard of — a terminal agent's own host, in a window that has since lost
+ * never heard of — an agent's own host, in a window that has since lost
  * sight of it.
  *
  * Deliberately a real `HostScopeOption` rather than a special case in the

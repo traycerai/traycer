@@ -286,7 +286,6 @@ const PROVIDER_MUTATION_OPERATIONS: Readonly<
   // (today: Antigravity, whose key has no provider-wide form at all).
   [providersMutationKeys.setProfileApiKey()[0]]: "api_key",
   [providersMutationKeys.clearProfileApiKey()[0]]: "api_key",
-  [providersMutationKeys.setTerminalAgentArgs()[0]]: "terminal_args",
   [providersMutationKeys.setEnvOverride()[0]]: "env_override",
   [providersMutationKeys.deleteEnvOverride()[0]]: "env_override",
   [providersMutationKeys.renameProfile()[0]]: "profile",

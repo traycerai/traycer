@@ -45,7 +45,6 @@ describe("collectReplicaMemoryTelemetry", () => {
       projectionCounts: () => ({
         artifacts: 4,
         chats: 2,
-        tuiAgents: 1,
         deletedArtifacts: 0,
         roleClaims: 3,
         treeNodes: 5,
@@ -56,7 +55,6 @@ describe("collectReplicaMemoryTelemetry", () => {
     expect(telemetry.projectionRowCounts).toEqual({
       artifacts: 4,
       chats: 2,
-      tuiAgents: 1,
       deletedArtifacts: 0,
       roleClaims: 3,
       treeNodes: 5,

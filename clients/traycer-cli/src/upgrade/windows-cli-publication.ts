@@ -239,6 +239,22 @@ export async function saveWindowsCliEvidence(
   }
 }
 
+/** Reads a signed release identity for the installed bytes without invoking them. */
+export async function readAuthenticatedWindowsCliVersion(
+  binaryPath: string,
+): Promise<string | null> {
+  try {
+    const evidence = await readWindowsCliEvidence(binaryPath);
+    if (evidence === null) return null;
+    return await archivedReleaseVersion(
+      evidence,
+      await hashFileSha256(binaryPath, null),
+    );
+  } catch {
+    return null;
+  }
+}
+
 async function archivedReleaseVersion(
   body: string | null,
   sha256: string,

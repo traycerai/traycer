@@ -1,4 +1,7 @@
-import { compareHostVersions } from "@traycer-clients/shared/host-version/compare-host-versions";
+import {
+  compareHostVersions,
+  isValidHostVersion,
+} from "@traycer-clients/shared/host-version/compare-host-versions";
 
 // The floor every CLI self-upgrade path publishes bytes against: the
 // version already installed.
@@ -48,4 +51,15 @@ export function wouldDowngradeCli(opts: {
     opts.installedVersion,
   );
   return comparison.comparable && comparison.ordering === "less";
+}
+
+// Preserve the existing downgrade floor when an executable answers with
+// a version that cannot be ordered, or gives no usable answer at all.
+export function versionForDowngradeCheck(
+  declared: string | null,
+  recorded: string,
+): string {
+  return declared !== null && isValidHostVersion(declared)
+    ? declared
+    : recorded;
 }

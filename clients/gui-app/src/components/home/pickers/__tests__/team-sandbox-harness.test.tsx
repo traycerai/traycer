@@ -235,7 +235,6 @@ function renderPanel(input: {
     activeProviderProfiles: [],
     profileEnablementPending: () => false,
     activeProviderState: null,
-    lockedHarnessId: null,
     degradedHarnessIds: new Set<GuiHarnessId>(),
     preparingByHarnessId: new Map<GuiHarnessId, ProviderPackPreparing>(),
     catalogHarnessesLoading: false,

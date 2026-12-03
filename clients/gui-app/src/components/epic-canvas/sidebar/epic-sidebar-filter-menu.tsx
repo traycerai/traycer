@@ -37,7 +37,6 @@ import {
   ARTIFACT_READ_OPTIONS,
   archiveVisibilityLabel,
   CHAT_DETAIL_LABELS,
-  CHAT_ORIGIN_OPTIONS,
   CHAT_OWNERSHIP_OPTIONS,
   selectedSummary,
   sortSummary,
@@ -62,7 +61,6 @@ import {
   type ArtifactStatusFilter,
   type ChatArchiveVisibility,
   type ChatOwnershipFilter,
-  type ChatOriginFilter,
 } from "@/stores/epics/left-panel-store";
 import { type LeftPanelId } from "@/lib/left-panel-ids";
 import {
@@ -237,7 +235,6 @@ export function ChatFilterMenu(props: {
   const filter = useChatFilter(epicId);
   const sort = useChatSort(epicId);
   const archiveVisibility = useChatArchiveVisibility(epicId);
-  const setChatOrigin = useLeftPanelStore((state) => state.setChatOrigin);
   const setChatOwnership = useLeftPanelStore((state) => state.setChatOwnership);
   const setChatArchiveVisibility = useLeftPanelStore(
     (state) => state.setChatArchiveVisibility,
@@ -260,11 +257,9 @@ export function ChatFilterMenu(props: {
   };
 
   const detailProps = {
-    filterOrigin: filter.origin,
     filterOwnership: filter.ownership,
     sort,
     archiveVisibility,
-    setChatOrigin: (origin: ChatOriginFilter) => setChatOrigin(epicId, origin),
     setChatOwnership: (ownership: ChatOwnershipFilter) =>
       setChatOwnership(epicId, ownership),
     setArchiveVisibility: (visibility: ChatArchiveVisibility) =>
@@ -272,9 +267,6 @@ export function ChatFilterMenu(props: {
     setSortField: (field: SortField) => setChatSortField(epicId, field),
     toggleSortDirection: () => toggleChatSortDirection(epicId),
   };
-  const currentInterface =
-    CHAT_ORIGIN_OPTIONS.find((option) => option.value === filter.origin)
-      ?.label ?? "All";
   const currentOwnership =
     CHAT_OWNERSHIP_OPTIONS.find((option) => option.value === filter.ownership)
       ?.label ?? "All";
@@ -338,15 +330,6 @@ export function ChatFilterMenu(props: {
               </ViewDetailEntry>
             ) : null}
             <DropdownMenuLabel className="mt-1">Filters</DropdownMenuLabel>
-            <ViewDetailEntry
-              detail="interface"
-              drillIn={menu.drillIn}
-              label="Interface"
-              summary={currentInterface}
-              onOpenDetail={menu.openDetail}
-            >
-              <ChatDetailContent detail="interface" {...detailProps} />
-            </ViewDetailEntry>
             <ViewDetailEntry
               detail="ownership"
               drillIn={menu.drillIn}
