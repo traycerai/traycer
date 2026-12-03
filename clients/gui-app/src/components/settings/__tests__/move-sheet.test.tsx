@@ -41,7 +41,10 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { MOVE_DISCLOSURE_VERSION } from "@/components/settings/move-sheet-model";
 import type { HostsRunningConfiguration } from "@/components/settings/environment/hosts-running-configuration-model";
-import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
+import {
+  buildEnvironmentClient,
+  environmentStatusFixture,
+} from "@/lib/environment/__tests__/environment-test-support";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 
@@ -192,6 +195,7 @@ interface MountOptions {
     | FakeEnvironmentCloudResponder;
   readonly firstPlanError?: Error;
   readonly stageError?: Error;
+  readonly statusUnreadable?: boolean;
 }
 
 function mount(options: MountOptions): Harness {
@@ -233,6 +237,11 @@ function mountWithRunning(
   const { client } = buildEnvironmentClient({
     hostId: HOST_ID,
     handlers: {
+      "environment.status": () => {
+        if (options.statusUnreadable === true)
+          throw new Error("status unavailable");
+        return environmentStatusFixture({ move: null });
+      },
       "environment.move.plan": (request) => {
         plans.push(request);
         if (planReads === 0 && options.firstPlanError !== undefined) {
@@ -312,6 +321,7 @@ function mountWithRunning(
   });
   runningPersonalMock.current = running;
   recordNegotiatedHostManifest(HOST_ID, {
+    "environment.status": { major: 1, minor: 3 },
     "environment.move.plan": { major: 2, minor: 0 },
     "environment.move.stage": { major: 1, minor: 0 },
     "environment.move.start": { major: 1, minor: 0 },
@@ -1112,6 +1122,26 @@ describe("<MoveSheet />", () => {
         request.url.endsWith("/move-acceptances"),
       ),
     ).toBe(false);
+  });
+
+  it("shows the start failure when Accept is refused and status cannot be read", async () => {
+    mount({
+      plans: [FIRST_PLAN],
+      statusUnreadable: true,
+      stageError: new HostRpcError({
+        code: "E_MOVE_NOT_AWAITING",
+        message: "no move awaits",
+        requestId: "stage-not-awaiting",
+        method: "environment.move.stage",
+        fatalDetails: null,
+      }),
+    });
+    await settle();
+    fireEvent.click(screen.getByTestId("move-sheet-accept"));
+    await settle();
+    expect(screen.getByText("Couldn't start the move.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText(/has no move waiting to start/)).toBeNull();
   });
 
   it("says nothing moved, and leaves the sheet open, when the host has no move waiting", async () => {

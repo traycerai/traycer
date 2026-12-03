@@ -416,13 +416,54 @@ export const environmentStatusMoveSchema = lazySchema(() =>
 );
 export type EnvironmentStatusMove = z.infer<typeof environmentStatusMoveSchema>;
 
+/** What a Stop did with one Personal sign-in folder; ids and the outcome only. */
+export const environmentMoveProfileResultSchema = lazySchema(() =>
+  z.object({
+    providerId: providerIdSchema,
+    profileId: z.string().min(1),
+    signIn: z.enum([
+      "not-needed",
+      "skipped",
+      "installed",
+      "installation-pending",
+      "sign-in-unavailable",
+      "installation-failed",
+    ]),
+  }),
+);
+export type EnvironmentMoveProfileResult = z.infer<
+  typeof environmentMoveProfileResultSchema
+>;
+
+/**
+ * The last Stop's sign-in results, as its own answer carried them, for an app
+ * whose answer was lost. `pending` while a Stop that keeps Personal sign-ins
+ * is still releasing them; `ended` once the Stop's results are known (none for
+ * a Stop that kept no sign-ins). Null with `stoppedAt` null, and for a stop
+ * this computer recorded no results for: there is nothing to say.
+ */
+export const environmentStopResultsSchema = lazySchema(() =>
+  z.discriminatedUnion("state", [
+    z.object({ state: z.literal("pending") }),
+    z.object({
+      state: z.literal("ended"),
+      profileResults: z.array(environmentMoveProfileResultSchema),
+    }),
+  ]),
+);
+export type EnvironmentStopResults = z.infer<
+  typeof environmentStopResultsSchema
+>;
+
 /**
  * Null until a start, never `not_found`; an attempt staged and never started
- * leaves it null. A `@1.2` answer upgrades with null.
+ * leaves it null. A `@1.2` answer upgrades with null. `stopResults` is null
+ * from a host that does not record them.
  */
 export const environmentStatusResponseSchemaV13 = lazySchema(() =>
   environmentStatusResponseSchemaV12.extend({
     move: environmentStatusMoveSchema.nullable().default(null),
+    stopResults: environmentStopResultsSchema.nullable().default(null),
   }),
 );
 export type EnvironmentStatusResponseV13 = z.infer<

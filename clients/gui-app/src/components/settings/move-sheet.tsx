@@ -82,6 +82,8 @@ import {
   type MoveSheetTarget,
 } from "@/stores/settings/move-sheet-store";
 
+const MOVE_START_FAILED = "Couldn't start the move.";
+
 /**
  * The move sheet: everything a computer that has not moved would send to
  * Personal, computed by that computer (`environment.move.plan`), shown
@@ -169,10 +171,7 @@ function MoveSheetBody(props: {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [planChanged, setPlanChanged] = useState(false);
   const [notAwaiting, setNotAwaiting] = useState(false);
-  const accept = useEnvironmentMoveStartMutation(
-    client,
-    "Couldn't start the move.",
-  );
+  const accept = useEnvironmentMoveStartMutation(client, MOVE_START_FAILED);
   const openProgress = useMoveProgressDialogStore((state) => state.openDialog);
   const { onClose } = props;
   // A re-run that resumes the accepted move asks nothing: the move's progress
@@ -330,6 +329,7 @@ function MoveSheetBody(props: {
             hostName={target.hostName}
             onMoveUnderWay={showProgress}
             onNotThisMove={onClose}
+            refusal={notAwaitingRefusal(planAnswered, plan.error)}
             pending={rerun.pending}
             onRetry={retryPlan}
           />
@@ -370,6 +370,8 @@ function MoveSheetBody(props: {
  * (`movedOnReading`): this move's progress, exactly as after Accept; the
  * existing nothing-moved line; or, for an attempt that is not this move, a
  * closed sheet that claims nothing, leaving the card to show the computer.
+ * An unreadable status says none of these: the refusal that brought the sheet
+ * here stays, with Retry (`refusal`: the plan's own, or the Accept's).
  */
 function MovedOnState(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -377,11 +379,11 @@ function MovedOnState(props: {
   readonly hostName: string;
   readonly onMoveUnderWay: () => void;
   readonly onNotThisMove: () => void;
+  readonly refusal: string;
   readonly pending: boolean;
   readonly onRetry: () => void;
 }): ReactNode {
   const { onMoveUnderWay, onNotThisMove } = props;
-  // Unread, the Accept or plan this sheet holds still moved nothing.
   const { data, unread } = useStatusReadFromNow(props.client, props.hostId);
   const reading = data === null ? null : movedOnReading(data);
   useEffect(() => {
@@ -392,8 +394,8 @@ function MovedOnState(props: {
   // Retry reads the plan again: the computer may yet wait for the person.
   return (
     <PlanRefusedLine
-      refusal={notAwaitingLine(props.hostName)}
-      testId="move-sheet-not-awaiting"
+      refusal={unread ? props.refusal : notAwaitingLine(props.hostName)}
+      testId={unread ? undefined : "move-sheet-not-awaiting"}
       pending={props.pending}
       onRetry={props.onRetry}
     />
@@ -506,6 +508,17 @@ function planRefusal(
     return { movedOn: false, refusal: rerun.stoppedLine };
   if (notAwaiting) return { movedOn: true, refusal: null };
   return { movedOn: false, refusal: refused?.message ?? null };
+}
+
+/**
+ * The refusal that brought the sheet to its moved-on state: this opening's
+ * refused plan, or else the Accept that found no move waiting.
+ */
+function notAwaitingRefusal(
+  answered: boolean,
+  error: { readonly message: string } | null,
+): string {
+  return answered && error !== null ? error.message : MOVE_START_FAILED;
 }
 
 /** A refused plan's line and its Retry. */

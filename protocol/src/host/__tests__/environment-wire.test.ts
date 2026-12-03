@@ -1693,7 +1693,11 @@ describe("environment.status@1.3 attempt targets", () => {
         ...answer,
         move: outcome,
       }),
-    ).toEqual({ ...answer, move: { ...outcome, target: null } });
+    ).toEqual({
+      ...answer,
+      stopResults: null,
+      move: { ...outcome, target: null },
+    });
   });
 
   it("round-trips a team target", () => {
@@ -1710,7 +1714,7 @@ describe("environment.status@1.3 attempt targets", () => {
         ...answer,
         move: teamMove,
       }),
-    ).toEqual({ ...answer, move: teamMove });
+    ).toEqual({ ...answer, stopResults: null, move: teamMove });
   });
 });
 

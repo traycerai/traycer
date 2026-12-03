@@ -295,7 +295,11 @@ export const environmentStatusUpgradeV12ToV13 = defineUpgradePath<
   from: environmentStatusV12.schemaVersion,
   to: environmentStatusV13.schemaVersion,
   upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({ ...response, move: null }),
+  upgradeResponse: (response) => ({
+    ...response,
+    move: null,
+    stopResults: null,
+  }),
 });
 
 /** `host.remoteAccess.set@1.0`: On and Off, through the host. */

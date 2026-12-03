@@ -1,3 +1,4 @@
+import { useHandedGivesStore } from "@/stores/settings/handed-gives-store";
 /** The Overview's settings source row, including the legacy team state. */
 import {
   act,
@@ -17,7 +18,10 @@ import {
   MockHostMessenger,
   type MockHandlerMap,
 } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRpcError,
+  HostTransportFailureError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -105,13 +109,13 @@ const mocks = vi.hoisted(() => ({
 const noteHostMembershipChanged = vi.hoisted(() =>
   vi.fn<(hostId: string) => void>(),
 );
-const toasts = vi.hoisted(() => ({ error: vi.fn() }));
+const toasts = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }));
 
 vi.mock("sonner", async (importOriginal) => ({
   ...(await importOriginal<typeof import("sonner")>()),
   toast: {
     error: toasts.error,
-    success: vi.fn(),
+    success: toasts.success,
     info: vi.fn(),
     warning: vi.fn(),
     message: vi.fn(),
@@ -170,6 +174,7 @@ vi.mock("@/hooks/bots/use-environment-list-query", async () => {
 vi.mock("@/hooks/environment/use-environment-reads", () => ({
   useEnvironmentStatusRead: () => ({ data: mocks.state.status }),
 }));
+import { HandedGiveEndings } from "@/components/settings/move/handed-give-endings";
 import { HostEnvironmentSection } from "@/components/settings/panels/host-environment-section";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { RunnerHostContext } from "@/providers/runner-host-context";
@@ -224,6 +229,8 @@ function registryItem(owner: HostOwnerPrincipal | undefined): HostListItem {
 
 interface MountedSection {
   readonly queryClient: QueryClient;
+  readonly unmount: () => void;
+  readonly remount: () => void;
   /** The computer goes away (the card unmounts) or comes back. */
   readonly setHostUsable: (usable: boolean) => void;
 }
@@ -312,6 +319,10 @@ function mountSection(
   const view = render(sectionFor(!shownFromRow));
   return {
     queryClient,
+    unmount: view.unmount,
+    remount: () => {
+      render(sectionFor(true));
+    },
     setHostUsable: (usable) => view.rerender(sectionFor(usable)),
   };
 }
@@ -374,7 +385,9 @@ function giveReadbackKey(): readonly unknown[] {
 }
 
 beforeEach(() => {
+  useHandedGivesStore.setState({ gives: [] });
   toasts.error.mockReset();
+  toasts.success.mockReset();
   mocks.state.teamRole = "editor";
   mocks.state.environmentListFails = false;
   mocks.state.client = null;
@@ -1343,6 +1356,203 @@ describe("HostEnvironmentSection's give and claim receipt across the computer's 
 });
 
 describe("TeamGiveDialog while its give is running", () => {
+  it.each(["given", "ended"] as const)(
+    "hands an open give to the watcher and says %s once",
+    async (ending) => {
+      const calls = giveCalls();
+      const events: string[] = [];
+      let status = giveMoveStatus("running", GIVE_ATTEMPT_ID, GIVE_TARGET);
+      const section = await openGive({
+        ...giveHostHandlers(calls, events),
+        "environment.status": () => status,
+      });
+      installGiveAcceptanceTransport(() => true, events);
+      fireEvent.click(
+        screen.getByRole("button", { name: "Confirm at this computer" }),
+      );
+      expect(
+        await screen.findByTestId("team-computer-transfer-progress"),
+      ).toBeTruthy();
+      section.unmount();
+      expect(useHandedGivesStore.getState().gives).toHaveLength(1);
+      if (ending === "given") {
+        mocks.auth.readHostOwnership.mockResolvedValue(
+          ownershipResult(TEAM_OWNER),
+        );
+        status = environmentStatusFixture({ move: null });
+      } else {
+        status = giveMoveStatus("needs_person", GIVE_ATTEMPT_ID, GIVE_TARGET);
+      }
+      render(
+        <QueryClientProvider client={section.queryClient}>
+          <HandedGiveEndings />
+        </QueryClientProvider>,
+      );
+      await waitFor(() =>
+        expect(useHandedGivesStore.getState().gives).toHaveLength(0),
+      );
+      if (ending === "given")
+        expect(toasts.success).toHaveBeenCalledExactlyOnceWith(GIVE_LINE);
+      else
+        expect(toasts.error).toHaveBeenCalledExactlyOnceWith(
+          "Giving this computer to Acme was not finished.",
+        );
+    },
+  );
+
+  it("takes a handed give back when the card remounts", async () => {
+    const { section } = await startRunningGiveThenClose();
+    section.unmount();
+    expect(useHandedGivesStore.getState().gives).toHaveLength(1);
+    section.remount();
+    await waitFor(() =>
+      expect(useHandedGivesStore.getState().gives).toHaveLength(0),
+    );
+    render(
+      <QueryClientProvider client={section.queryClient}>
+        <HandedGiveEndings />
+      </QueryClientProvider>,
+    );
+    expect(toasts.success).not.toHaveBeenCalled();
+    expect(toasts.error).not.toHaveBeenCalled();
+  });
+
+  it("settles a handed give silently after a different user signs in", async () => {
+    const { section } = await startRunningGiveThenClose();
+    section.unmount();
+    expect(useHandedGivesStore.getState().gives).toHaveLength(1);
+    useAuthStore.setState({
+      contextMetadata: { userId: "another-user", username: "Other" },
+    });
+    render(
+      <QueryClientProvider client={section.queryClient}>
+        <HandedGiveEndings />
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(useHandedGivesStore.getState().gives).toHaveLength(0),
+    );
+    expect(toasts.success).not.toHaveBeenCalled();
+    expect(toasts.error).not.toHaveBeenCalled();
+  });
+
+  it("follows a lost start answer through the matching attempt to its receipt", async () => {
+    const calls = giveCalls();
+    const events: string[] = [];
+    let status = giveMoveStatus("running", GIVE_ATTEMPT_ID, GIVE_TARGET);
+    mocks.auth.readHostOwnership
+      .mockResolvedValueOnce(ownershipResult(PERSON_OWNER))
+      .mockResolvedValue(ownershipResult(TEAM_OWNER));
+    const section = await openGive({
+      ...giveHostHandlers(calls, events),
+      "environment.move.start": (request) => {
+        calls.starts.push(request);
+        throw new HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: "answer lost",
+          requestId: "give",
+          method: "environment.move.start",
+          fatalDetails: null,
+        });
+      },
+      "environment.status": () => status,
+    });
+    installGiveAcceptanceTransport(() => true, events);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm at this computer" }),
+    );
+    expect(
+      await screen.findByTestId("team-computer-transfer-progress"),
+    ).toBeTruthy();
+    expect(screen.queryByText("answer lost")).toBeNull();
+    status = giveMoveStatus("done", GIVE_ATTEMPT_ID, GIVE_TARGET);
+    await act(async () => {
+      await section.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.status"),
+      });
+    });
+    expect(await screen.findByText(GIVE_LINE)).toBeTruthy();
+    expect(toasts.error).not.toHaveBeenCalled();
+  });
+
+  it("uses ownership when a lost start has no matching attempt", async () => {
+    const calls = giveCalls();
+    const events: string[] = [];
+    mocks.auth.readHostOwnership
+      .mockResolvedValueOnce(ownershipResult(PERSON_OWNER))
+      .mockResolvedValue(ownershipResult(TEAM_OWNER));
+    await openGive({
+      ...giveHostHandlers(calls, events),
+      "environment.move.start": (request) => {
+        calls.starts.push(request);
+        throw new HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: "answer lost",
+          requestId: "give",
+          method: "environment.move.start",
+          fatalDetails: null,
+        });
+      },
+      "environment.status": () => environmentStatusFixture({ move: null }),
+    });
+    installGiveAcceptanceTransport(() => true, events);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm at this computer" }),
+    );
+    expect(await screen.findByText(GIVE_LINE)).toBeTruthy();
+    expect(mocks.auth.readHostOwnership.mock.calls.length).toBeGreaterThan(1);
+    expect(screen.queryByText("answer lost")).toBeNull();
+    expect(toasts.error).not.toHaveBeenCalled();
+  });
+
+  it("keeps the receipt when a completed give is cleared from status", async () => {
+    const calls = giveCalls();
+    const events: string[] = [];
+    let status = giveMoveStatus("running", GIVE_ATTEMPT_ID, GIVE_TARGET);
+    const owner = Promise.withResolvers<HostOwnershipResult>();
+    mocks.auth.readHostOwnership
+      .mockResolvedValueOnce(ownershipResult(PERSON_OWNER))
+      .mockImplementation(() => owner.promise);
+    const section = await openGive({
+      ...giveHostHandlers(calls, events),
+      "environment.status": () => status,
+    });
+    installGiveAcceptanceTransport(() => true, events);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm at this computer" }),
+    );
+    expect(
+      await screen.findByTestId("team-computer-transfer-progress"),
+    ).toBeTruthy();
+    status = giveMoveStatus("done", GIVE_ATTEMPT_ID, GIVE_TARGET);
+    await act(async () => {
+      await section.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.status"),
+      });
+    });
+    const readsBeforeNull = mocks.auth.readHostOwnership.mock.calls.length;
+    status = environmentStatusFixture({ move: null });
+    await act(async () => {
+      await section.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.status"),
+      });
+    });
+    await waitFor(() =>
+      expect(mocks.auth.readHostOwnership.mock.calls.length).toBeGreaterThan(
+        readsBeforeNull,
+      ),
+    );
+    await act(async () => {
+      owner.resolve(ownershipResult(TEAM_OWNER));
+      await owner.promise;
+    });
+    expect(await screen.findByText(GIVE_LINE)).toBeTruthy();
+    expect(screen.queryByTestId("team-give-not-finished")).toBeNull();
+    expect(toasts.error).not.toHaveBeenCalledWith(
+      "Giving this computer to Acme was not finished.",
+    );
+  });
+
   it.each(["Escape", "X"])(
     "hides the plan refusal and closes by %s without cancelling the give",
     async (closeAction) => {

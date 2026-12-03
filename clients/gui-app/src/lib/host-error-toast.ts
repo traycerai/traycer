@@ -599,6 +599,14 @@ export function isHostTransportFailure(error: HostRpcError): boolean {
 }
 
 /**
+ * A call that brought no word from the computer, neither its answer nor a
+ * refusal: whether it ran is for the computer's own records to say.
+ */
+export function isHostAnswerLost(error: unknown): boolean {
+  return error instanceof HostRpcError && isTransportClassFailure(error);
+}
+
+/**
  * Error policy for background best-effort host mutations - calls fired by
  * presence changes or stream frames rather than a user gesture (e.g. marking
  * the viewed entity's notifications read). These self-heal on reconnect, so a
