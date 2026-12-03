@@ -93,12 +93,17 @@ function appRegionOf(locator: Locator): Promise<string> {
   );
 }
 
-test("tabs at the top draw no soundtrack or music button, and the content starts under the header", async ({
+// A window narrower than the phone header's breakpoint, in a browser with no
+// in-window menu, keeps the top placement under the mobile header: the one
+// place tabs at the top are still drawn.
+test("tabs at the top, under the mobile header of a narrow window, draw no soundtrack or music button, and the content starts under the header", async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 700, height: 800 });
   // This fixture is a development build, which offers a soundtrack.
   await open(page, "placement=top");
 
+  await expect(page.getByTestId("mobile-nav-trigger")).toBeVisible();
   await expect(
     page.getByRole("button", { name: /soundtrack|music/i }),
   ).toHaveCount(0);
@@ -115,7 +120,11 @@ for (const width of [1400, 1100, 900, 800, 768]) {
     await page.setViewportSize({ width, height: 800 });
     await open(page, "placement=left&account=1");
     await page.evaluate(() => window.__appColumnTopProbe?.openTabs(12));
-    await page.getByTestId("header-tab-strip-scroll").waitFor();
+    await expect(
+      page
+        .getByTestId("header-tab-strip-scroll")
+        .locator("[data-strip-item-id]"),
+    ).toHaveCount(12);
     await expectHeaderControlsInWindow(page, width);
     await expectTakesThePointer(
       page
@@ -150,10 +159,13 @@ test("in a zoomed Windows window the title band's menu stays clear of the captio
   ]) {
     await expect(list.getByTestId(control)).toBeInViewport({ ratio: 1 });
   }
-  const limit = await band.evaluate(
-    (node) =>
-      window.innerWidth - parseFloat(getComputedStyle(node).paddingRight),
+  // The band reserves the caption buttons' room: the fixture's stand-in for
+  // Windows' three 46px buttons and the 12px gutter.
+  const reserve = await band.evaluate((node) =>
+    parseFloat(getComputedStyle(node).paddingRight),
   );
+  expect(reserve).toBe(150);
+  const limit = (await page.evaluate(() => window.innerWidth)) - reserve;
   await expect
     .poll(() =>
       band

@@ -13,6 +13,7 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import { AppHeader } from "@/components/layout/header/app-header";
+import { WINDOW_TRAILING_INSET_CLASS } from "@/components/layout/header/title-bar-drag";
 import {
   appColumnChrome,
   sideStripOwnsTitleBar,
@@ -111,11 +112,11 @@ if (WCO === "win") {
   // macOS's 82px. `env(titlebar-area-*)` also cannot resolve outside an
   // installed window-controls-overlay app, so a stylesheet stands in for what
   // `WINDOW_TRAILING_INSET_CLASS` resolves to under Windows' three 46px caption
-  // buttons: 138px plus the 12px gutter.
+  // buttons: 138px plus the 12px gutter. It pads whatever carries that class,
+  // as the real inset does, so an element that stops carrying it loses it.
   document.documentElement.style.setProperty("--window-leading-inset", "0px");
   const caption = document.createElement("style");
-  caption.textContent =
-    'html.wco [data-testid="app-header"] { padding-right: 150px; }';
+  caption.textContent = `html.wco [class~="${WINDOW_TRAILING_INSET_CLASS}"] { padding-right: 150px; }`;
   document.head.append(caption);
 }
 
