@@ -72,7 +72,7 @@ function buildHost(): MockRunnerHost {
 const localSnapshot: LocalHostSnapshot = {
   hostId: "desktop-pid-1",
   websocketUrl: "ws://127.0.0.1:4917/rpc",
-  version: "1.2.3",
+  version: "2.0.0",
   pid: 4242,
   systemHostName: "hardiks-macbook",
   displayName: "hardiks-macbook",
@@ -119,7 +119,7 @@ function guiHarness(id: GuiHarnessId, label: string): GuiHarnessOption {
 function hostStatusResponse() {
   return {
     ready: true,
-    hostVersion: "1.2.3",
+    hostVersion: "2.0.0",
     protocolVersion: { major: 1, minor: 0 },
     busy: false,
     busySessionCount: 0,
