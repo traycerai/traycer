@@ -28,6 +28,12 @@ export interface CourierThreadSummary {
   readonly count: number | null;
   /** `null` for a thread with nothing in it yet. */
   readonly newest: CourierThreadNewest | null;
+  /**
+   * Whether the thread's transcript has anything in it, drawn here or not:
+   * rows the conversation leaves out (another agent's message, the agent's
+   * own prose) count, which `count` and `newest` do not.
+   */
+  readonly hasHistory: boolean;
 }
 
 /**
@@ -92,7 +98,7 @@ function sameSummary(
   a: CourierThreadSummary,
   b: CourierThreadSummary,
 ): boolean {
-  if (a.count !== b.count) return false;
+  if (a.count !== b.count || a.hasHistory !== b.hasHistory) return false;
   if (a.newest === null || b.newest === null) return a.newest === b.newest;
   return (
     a.newest.author === b.newest.author &&

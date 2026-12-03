@@ -64,7 +64,11 @@ export function courierThreadSummary(
       };
     }
   }
-  return { count: complete ? count : null, newest };
+  return {
+    count: complete ? count : null,
+    newest,
+    hasHistory: messages.length > 0,
+  };
 }
 
 /**

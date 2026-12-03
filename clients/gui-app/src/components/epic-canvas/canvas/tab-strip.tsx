@@ -747,7 +747,8 @@ export function DetailedViewMenuItem(props: {
 
 /**
  * Whether the chat is a thread started on its own, not from a message, whose
- * conversation, as last drawn here, has nothing in it yet.
+ * transcript, as last loaded here, has nothing in it yet: not what its
+ * conversation draws, which leaves out rows a Detailed view still shows.
  */
 function useIsBlankNewThread(chat: ActiveChatTile): boolean {
   // The host its conversation is keyed by, while it is such a thread.
@@ -762,12 +763,7 @@ function useIsBlankNewThread(chat: ActiveChatTile): boolean {
     hostId: threadHostId,
     chatId: chat.chatId,
   });
-  return (
-    threadHostId !== null &&
-    summary !== null &&
-    summary.count === 0 &&
-    summary.newest === null
-  );
+  return threadHostId !== null && summary !== null && !summary.hasHistory;
 }
 
 interface TabItemProps {
