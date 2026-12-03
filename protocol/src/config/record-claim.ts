@@ -209,7 +209,10 @@ async function listRecord(
   }
   const second = claims.length === 0 ? first : await readEntries(recordPath);
   if ("unproven" in second) {
-    return { listing: "neither", unproven: unproven ?? second.unproven };
+    return {
+      listing: first.includes(recordName) ? "record-listed" : "neither",
+      unproven: unproven ?? second.unproven,
+    };
   }
   return {
     listing: settleListing(recordName, first, claims, second),

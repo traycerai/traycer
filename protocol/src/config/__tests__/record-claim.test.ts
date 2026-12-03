@@ -428,6 +428,27 @@ describe("record absence proof", () => {
     await expect(access(first)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("reads a record the first listing showed as moved when the second listing fails", async () => {
+    const path = join(workDir, "supervisor.json");
+    const { rename } =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    writeFileSync(claim(path, await exitedPid()), "gone");
+    hooks.beforeRead = async () => writeFileSync(path, "successor");
+    hooks.afterRead = async () => {
+      await rename(path, claim(path, process.pid));
+      hooks.beforeRead = async () => {
+        throw Object.assign(new Error("listing failed"), { code: "EIO" });
+      };
+    };
+
+    expect(await readRecordProvingAbsence(path, async () => true)).toEqual({
+      kind: "unreadable",
+      cause: "record-moved-during-read",
+    });
+  });
+
   it("does not read a record as absent when its listed claimer puts it back and exits and another claims it before the claimer is judged", async () => {
     const path = join(workDir, "supervisor.json");
     const departed = claim(path, await exitedPid());
