@@ -347,16 +347,19 @@ export async function removeStaleRecordClaims(
  * other record under its claim: nothing is lost, but the name holds the
  * owner's record rather than that one until its owner writes again. A 1.5.4
  * claimer's put-back removes its claim when the name is taken, so against
- * 1.5.4 that record is lost. A record this process claimed aside that turns
- * out not to be the superseded one, and that cannot go back because a third
- * record took the name, stays under this process's claim for its life
- * unless its owner is provably gone. Best-effort.
+ * 1.5.4 that record is lost. A record this process claimed aside that
+ * cannot go back - a third record took the name and it is not superseded,
+ * or the link fails - stays under this process's claim, and each later call
+ * for that record tries the put-back again first. Best-effort.
  */
 export async function reclaimOwnRecord(
   recordPath: string,
   classify: ClassifyClaimedRecord,
   contested: ContestedReclaim,
 ): Promise<void> {
+  for (const [claimed, kept] of keptClaims) {
+    if (kept === recordPath) await putBack(claimed, recordPath, classify);
+  }
   const current = await readRegularFileNoFollow(recordPath).catch(() => null);
   if (current === null || current.kind === "unreadable") return;
   const claims = await readClaims(recordPath);
@@ -413,11 +416,18 @@ export async function reclaimOwnRecord(
 }
 
 /**
+ * The claims `putBack` kept, by claim path, with the record path each goes
+ * back to: this process holds them, so no reclaim takes them, and the next
+ * `reclaimOwnRecord` of that record tries them again first.
+ */
+const keptClaims = new Map<string, string>();
+
+/**
  * Link a record this process claimed aside back to its vacant name. When a
  * record took the name meanwhile, the claimed one is removed only when its
  * owner would call it `superseded`; otherwise, and when the link fails for
  * any other reason, it stays under the claim, which reads as in motion
- * rather than absent.
+ * rather than absent, and is kept for the next reclaim of that record.
  */
 async function putBack(
   claimed: string,
@@ -427,13 +437,22 @@ async function putBack(
   try {
     await link(claimed, recordPath);
   } catch (err) {
-    if (errorCode(err) !== "EEXIST") return;
-    const read = await readRegularFileNoFollow(claimed).catch(() => null);
+    const code = errorCode(err);
+    if (code === "ENOENT") {
+      keptClaims.delete(claimed);
+      return;
+    }
+    const read =
+      code === "EEXIST"
+        ? await readRegularFileNoFollow(claimed).catch(() => null)
+        : null;
     if (read?.kind !== "text" || (await classify(read.text)) !== "superseded") {
+      keptClaims.set(claimed, recordPath);
       return;
     }
   }
   await rm(claimed, { force: true }).catch(() => undefined);
+  keptClaims.delete(claimed);
 }
 
 function isMissingDirectory(cause: unknown): boolean {

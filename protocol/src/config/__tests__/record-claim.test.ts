@@ -287,7 +287,7 @@ describe("record claim absence proof", () => {
     ).toEqual(["supervisor-run.json"]);
   });
 
-  it("keeps both claims when every link into the vacant name fails", async () => {
+  it("keeps both claims when every link into the vacant name fails, and the next reclaim finishes once links work", async () => {
     const path = join(workDir, "supervisor-run.json");
     const own = recordClaimPath(path, "release", {
       pid: await exitedPid(),
@@ -319,6 +319,18 @@ describe("record claim absence proof", () => {
       kind: "unreadable",
       cause: "record-claimed-aside",
     });
+
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest", gone: "superseded" }),
+      "take-own",
+    );
+
+    expect(await readRecordProvingAbsence(path)).toEqual({
+      kind: "text",
+      text: "latest",
+    });
+    expect(readdirSync(workDir)).toEqual(["supervisor-run.json"]);
   });
 
   it("leaves the name to a record published after the superseded one is claimed aside, and removes that one", async () => {
