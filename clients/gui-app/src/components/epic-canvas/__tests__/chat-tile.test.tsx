@@ -1878,7 +1878,12 @@ function signedOutTerminalProvider(
 function installSignedOutCodexAccounts(): void {
   installResolvedToolbarCatalog();
   composerProvidersTestState.providers = [
-    signedOutTerminalProvider("codex", ["profile-work", "profile-home"]),
+    signedOutTerminalProvider("codex", [
+      "profile-work",
+      "profile-home",
+      "profile-team",
+      "profile-lab",
+    ]),
   ];
 }
 
@@ -3018,6 +3023,12 @@ describe("<ChatTile />", () => {
       },
     });
     expect(editor.textContent).toBe("first words");
+    const composer = getFocusedComposerControls();
+    if (composer === null) {
+      throw new Error("expected focused composer controls");
+    }
+    act(() => composer.controls.setReasoning("medium"));
+    expect(workspaceRpcTestState.writtenRunSettings).toEqual([]);
     await advanceLegendListTime(50);
     expect(workspaceRpcTestState.prestartSettings).toEqual([]);
 
@@ -3028,8 +3039,15 @@ describe("<ChatTile />", () => {
         workspaceRpcTestState.prestartSettings.map((sent) => sent.profileId),
       ).toEqual(["profile-home"]),
     );
+    await waitFor(() =>
+      expect(workspaceRpcTestState.writtenRunSettings[0]).toMatchObject({
+        reasoningEffort: "medium",
+        profileId: "profile-home",
+      }),
+    );
     expect(await sendDraft()).toMatchObject({
       model: "queued-model",
+      reasoningEffort: "medium",
       profileId: "profile-home",
     });
     expect(workspaceRpcTestState.prestartSettings).toHaveLength(1);

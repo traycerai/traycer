@@ -247,6 +247,7 @@ import {
   catalogSettledFor,
   chipModelName,
   withoutDefaultAccount,
+  type ComposerToolbarStoreState,
 } from "@/stores/composer/composer-toolbar-store";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import type { TerminalAgentLaunch } from "@/components/home/hooks/use-landing-composer-actions";
@@ -1216,9 +1217,13 @@ export function NewConversationModalBody(props: {
   // commit, and must find this installed.
   useLayoutEffect(() => {
     toolbarStore.setState({
-      onShownPickKept: (settings) => setSettings(epicId, settings),
+      onShownPickKept: (settings) =>
+        handleToolbarSettingsChange(
+          settings,
+          toolbarStore.getState().accountChosen,
+        ),
     });
-  }, [epicId, setSettings, toolbarStore]);
+  }, [handleToolbarSettingsChange, toolbarStore]);
   // A draft whose account a person chose keeps it; otherwise its Terminal login
   // starts on the default account.
   const draftAccountFollowsDefault = useNewConversationModalStore((state) => {
@@ -1233,7 +1238,12 @@ export function NewConversationModalBody(props: {
     toolbarStore.getState().setAccountChosen(!draftAccountFollowsDefault);
   }, [draftAccountFollowsDefault, toolbarStore]);
   const surfaceActive = useSurfaceActivity();
-  useSignedOutTerminalDefaultAccount(toolbarStore, surfaceActive, hostClient);
+  const defaultAccountReady = useSignedOutTerminalDefaultAccount(
+    toolbarStore,
+    surfaceActive,
+    hostClient,
+    resolvedHostId,
+  );
   const harnessId = useStore(
     toolbarStore,
     (state) => state.selection.harnessId,
@@ -1422,6 +1432,7 @@ export function NewConversationModalBody(props: {
     chooseAnotherHostLabel,
     active: chatComposerActive,
     stagedAhead: workspaceGate.stagedAhead,
+    defaultAccountReady,
     stagedSurfaceKey: stagingSurfaceKey(sandboxStaging),
     onOpenTerminalInstead: openTerminalInstead,
     onChooseAnotherHost: () => {
@@ -1680,13 +1691,13 @@ export function NewConversationModalBody(props: {
        * unresolved, and the two look identical from inside this function.
        */
       attachmentsByHash: boolean,
+      toolbar: ComposerToolbarStoreState,
     ) => {
       if (!canSubmit) return;
       // The document arrives as an argument now, but a surface with no editor
       // still has nothing to create from - and `cleanupAfterSubmit` below
       // reaches for the handle to clear it.
       if (editorRef.current === null) return;
-      const toolbar = toolbarStore.getState();
       if (toolbar.selection.modelSlug.length === 0) return;
       const settings = buildChatRunSettings({
         selection: toolbar.selection,
@@ -1961,7 +1972,6 @@ export function NewConversationModalBody(props: {
       rememberEpicIntent,
       setEpicRunSettings,
       setGlobalRunSettings,
-      toolbarStore,
       worktreeIntentForSubmit,
     ],
   );
@@ -2222,6 +2232,9 @@ export function NewConversationModalBody(props: {
       submitTargetRef.current.resolvedHostId === flightHostId
         ? hostHeldRef.current
         : NO_CONFIRMED_HASHES;
+    // Preparing attachments can wait through a provider-list update. Keep
+    // the settings from Send while the create still targets the same host.
+    const submittedToolbar = toolbarStore.getState();
     const pending = draftImageInliningNeeded(captured, NO_HOST_HELD_HASHES);
     const readRequiredHashes = (): ReadonlyArray<string> => {
       const live = editorRef.current;
@@ -2229,7 +2242,7 @@ export function NewConversationModalBody(props: {
       return draftImageInliningNeeded(live.getJSON(), liveHostHeld());
     };
     if (pending.length === 0) {
-      submitPreparedDraft(editorContent, false);
+      submitPreparedDraft(editorContent, false, submittedToolbar);
       return;
     }
     // One preparation at a time. A second Enter during resolution would
@@ -2408,7 +2421,13 @@ export function NewConversationModalBody(props: {
             // means "this request carries hash-only nodes the host must
             // resolve", and reading it off `inlined` makes it impossible to
             // claim that of a document a late paste left fully inline.
-            submitPreparedDraftRef.current(inlined, wireHashes.length > 0);
+            submitPreparedDraftRef.current(
+              inlined,
+              wireHashes.length > 0,
+              submitTargetRef.current.resolvedHostId === flightHostId
+                ? submittedToolbar
+                : toolbarStore.getState(),
+            );
           },
         });
       },
@@ -2945,6 +2964,7 @@ function usePlacementAgentGates(input: {
   readonly chooseAnotherHostLabel: string;
   readonly active: boolean;
   readonly stagedAhead: boolean;
+  readonly defaultAccountReady: boolean;
   readonly stagedSurfaceKey: string | null;
   readonly onOpenTerminalInstead: () => void;
   readonly onChooseAnotherHost: () => void;
@@ -2991,7 +3011,7 @@ function usePlacementAgentGates(input: {
   }
   return {
     hint: packGate.hint,
-    blocked: packGate.blocked,
+    blocked: packGate.blocked || !input.defaultAccountReady,
     refusal: sandboxAgentGate.notice,
     sendRefusal: sandboxAgentGate.notice,
     stagedSignInCheck,

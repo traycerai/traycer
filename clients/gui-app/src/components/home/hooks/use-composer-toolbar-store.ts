@@ -239,6 +239,7 @@ export function useComposerToolbarStore(
       hostId,
       chatLineCarriesAutoMode,
       ultracodeCarried,
+      defaultsSignedOutAccount,
     }),
   );
   // The store's `onSettingsChange` is ALWAYS this recording wrapper, even when

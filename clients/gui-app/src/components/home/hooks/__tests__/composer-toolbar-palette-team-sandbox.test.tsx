@@ -290,6 +290,7 @@ function renderComposer(defaultsSignedOutAccount: boolean | undefined) {
       store,
       defaultsSignedOutAccount === true,
       TEST_HOST_CLIENT,
+      "host-a",
     );
     return store;
   });

@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
 import type { ModelOption } from "@/components/home/data/landing-options";
+import userEvent from "@testing-library/user-event";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -48,9 +49,12 @@ const host = vi.hoisted(() => ({
       readonly profileId: string;
       readonly kind: string;
       readonly enabled: boolean;
+      readonly label?: string;
       readonly auth: { readonly status: string };
     }[];
   }[],
+  providersFetchStatus: "idle" as "idle" | "fetching",
+  renderPicker: false,
 }));
 
 function modelOption(harnessId: GuiHarnessId, slug: string): ModelOption {
@@ -123,13 +127,24 @@ vi.mock(
   }),
 );
 
-vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
-  useGuiHarnessesQueryForClient: () => ({ data: host.harnesses }),
-  useGuiHarnessModelsQueryForClient: (_client: unknown, harnessId: string) => {
-    if (harnessId === "claude") return { data: CLAUDE_MODELS };
-    return { data: harnessId === "traycer" ? traycerHostList() : CODEX_MODELS };
-  },
-}));
+vi.mock(
+  "@/hooks/harnesses/use-gui-harness-catalog",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/harnesses/use-gui-harness-catalog")
+    >()),
+    useGuiHarnessesQueryForClient: () => ({ data: host.harnesses }),
+    useGuiHarnessModelsQueryForClient: (
+      _client: unknown,
+      harnessId: string,
+    ) => {
+      if (harnessId === "claude") return { data: CLAUDE_MODELS };
+      return {
+        data: harnessId === "traycer" ? traycerHostList() : CODEX_MODELS,
+      };
+    },
+  }),
+);
 vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
   // The query's own shape: a read that has not answered is pending.
   useSandboxTraycerModels: () => {
@@ -183,28 +198,61 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
     isError: false,
     isPending: false,
     isSuccess: true,
-    isFetching: false,
-    fetchStatus: "idle" as const,
+    isFetching: host.providersFetchStatus === "fetching",
+    fetchStatus: host.providersFetchStatus,
   }),
 }));
 
 // The editor and toolbar chrome are held by their own suites; the body hands
 // back the real toolbar store the modal built.
-vi.mock("@/components/home/composer/composer-body", () => ({
-  ComposerBody: (props: ComposerBodyProps) => {
-    host.toolbar = props.toolbarStore;
-    host.bodySubmit = props.onSubmit;
-    host.installEditor = () => {
-      props.editorRef.current = editorHandle();
-    };
-    return (
-      <>
-        {props.workspaceControls}
-        {props.topBanner}
-      </>
-    );
-  },
-}));
+vi.mock("@/components/home/composer/composer-body", async () => {
+  const { HarnessModelPicker } =
+    await import("@/components/home/pickers/harness-model-picker");
+  const { TooltipProvider } = await import("@/components/ui/tooltip");
+  return {
+    ComposerBody: (props: ComposerBodyProps) => {
+      host.toolbar = props.toolbarStore;
+      host.bodySubmit = props.onSubmit;
+      host.installEditor = () => {
+        props.editorRef.current = editorHandle();
+      };
+      return (
+        <>
+          <button
+            type="button"
+            disabled={!props.canSubmit}
+            onClick={props.onSubmit}
+          >
+            Send
+          </button>
+          {host.renderPicker ? (
+            <TooltipProvider delayDuration={0}>
+              <HarnessModelPicker
+                withUltracode={false}
+                labelDisplay="responsive"
+                store={props.toolbarStore}
+                maxModeContext={{ kind: "none" }}
+                withServiceTier={false}
+                withReasoning
+                tuiOnly={false}
+                lockedHarnessId={null}
+                disabled={false}
+                registerActivation={false}
+                createProfileHostId={null}
+                runTargetHostId={null}
+                profileAdmission={null}
+                terminalLoginSurface={null}
+                embedding={null}
+              />
+            </TooltipProvider>
+          ) : null}
+          {props.workspaceControls}
+          {props.topBanner}
+        </>
+      );
+    },
+  };
+});
 
 const stubHostClient = {
   getActiveHostId: () => "host-a",
@@ -553,6 +601,8 @@ beforeEach(() => {
   ];
   host.createChat.mockReset();
   host.providers = [];
+  host.providersFetchStatus = "idle";
+  host.renderPicker = false;
   useStagedSandboxStore.setState({ bySurface: {} });
   useComposerHarnessMemoryStore.getState().resetForTests();
   useNewConversationModalStore.getState().resetForTests();
@@ -691,6 +741,31 @@ function claudeListing(profileIds: readonly string[]) {
           profileId,
           kind: "managed",
           enabled: true,
+          auth: { status: "authenticated" },
+        })),
+      ],
+    },
+  ];
+}
+
+function codexListing() {
+  return [
+    {
+      providerId: "codex",
+      auth: { status: "unauthenticated" },
+      profiles: [
+        {
+          profileId: "terminal-login",
+          kind: "ambient",
+          enabled: true,
+          label: "Terminal",
+          auth: { status: "unauthenticated" },
+        },
+        ...["one", "two", "three", "four"].map((suffix) => ({
+          profileId: `codex-${suffix}`,
+          kind: "managed",
+          enabled: true,
+          label: `Codex ${suffix}`,
           auth: { status: "authenticated" },
         })),
       ],
@@ -946,6 +1021,66 @@ describe("a new conversation seeded on a signed-out Terminal login", () => {
     }
     expect(globalLastRun.profileId).toBeNull();
     expect(epicLastRun.profileId).toBeNull();
+  });
+
+  it("sends the shown Codex account to create and the initial handoff during provider refetch", async () => {
+    host.harnesses = {
+      harnesses: [
+        { id: "claude", available: true },
+        { id: "codex", available: true },
+      ],
+    };
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-a", username: "user-a" },
+      profile: {
+        userId: "user-a",
+        userName: "user-a",
+        email: "user-a@example.com",
+      },
+    });
+    host.providers = codexListing();
+    host.renderPicker = true;
+    useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
+    useNewConversationModalStore
+      .getState()
+      .setSettings(EPIC_ID, { ...PICK, profileId: null });
+    useNewConversationModalStore
+      .getState()
+      .setAccountFollowsDefault(EPIC_ID, true);
+    host.createChat.mockResolvedValue({});
+    const view = renderModal();
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBe("codex-one"),
+    );
+    expect(screen.getByRole("button", { name: /Codex one/ })).toBeDefined();
+
+    host.providersFetchStatus = "fetching";
+    view.rerender(<Harness />);
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBe("codex-one"),
+    );
+    expect(screen.getByRole("button", { name: /Codex one/ })).toBeDefined();
+
+    act(() => host.installEditor?.());
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(host.createChat).toHaveBeenCalledTimes(1));
+    const request = host.createChat.mock.calls[0]?.[0];
+    expect(payloadAt(request, ["settings", "harnessId"])).toBe("codex");
+    expect(payloadAt(request, ["settings", "model"])).toBe("gpt-6-astra");
+    expect(payloadAt(request, ["settings", "profileId"])).toBe("codex-one");
+    expect(
+      payloadAt(request, ["initialMessage", "settings", "harnessId"]),
+    ).toBe("codex");
+    expect(payloadAt(request, ["initialMessage", "settings", "model"])).toBe(
+      "gpt-6-astra",
+    );
+    expect(
+      payloadAt(request, ["initialMessage", "settings", "profileId"]),
+    ).toBe("codex-one");
+    expect(payloadAt(request, ["initialMessage", "content"])).toEqual(
+      DIRTY_CONTENT,
+    );
   });
 
   it("creates the chat on Terminal after another writer keeps the same Terminal account", async () => {

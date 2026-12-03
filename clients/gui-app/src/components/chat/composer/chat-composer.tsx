@@ -13,6 +13,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -500,10 +501,28 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     input.hostId,
     "epic.updateChatRunSettings",
   );
+  const { onSettingsChange } = input;
+  const accountReady = useRef(input.defaultsSignedOutAccount !== true);
+  const deferredSettings = useRef<ChatRunSettings | null>(null);
+  const handleSettingsChange = useCallback(
+    (
+      settings: ChatRunSettings,
+      accountChosen: boolean,
+      displayedProfileId: string | null,
+    ) => {
+      if (!accountReady.current && !accountChosen) {
+        deferredSettings.current = settings;
+        return;
+      }
+      deferredSettings.current = null;
+      onSettingsChange?.(settings, accountChosen, displayedProfileId);
+    },
+    [onSettingsChange],
+  );
   const toolbarStore = useComposerToolbarStore(
     input.focused ? "chat-tile" : null,
     seedSource,
-    input.onSettingsChange,
+    onSettingsChange === null ? null : handleSettingsChange,
     {
       hostClient: input.hostClient,
       hostId: input.hostId,
@@ -521,7 +540,28 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     toolbarStore,
     input.focused && input.defaultsSignedOutAccount === true,
     input.hostClient,
+    input.hostId,
   );
+  // A settings edit makes a blank chat authoritative. Wait for the initial
+  // provider list before saving a non-account edit so it cannot pin Terminal
+  // while the account is still being resolved.
+  useLayoutEffect(() => {
+    accountReady.current = defaultAccountReady;
+    const settings = deferredSettings.current;
+    if (!defaultAccountReady || settings === null) return;
+    deferredSettings.current = null;
+    if (input.defaultsSignedOutAccount === true) {
+      const { selection } = toolbarStore.getState();
+      if (selection.harnessId === settings.harnessId) {
+        onSettingsChange?.(settings, false, selection.profileId);
+      }
+    }
+  }, [
+    defaultAccountReady,
+    input.defaultsSignedOutAccount,
+    onSettingsChange,
+    toolbarStore,
+  ]);
   return { seedSource, toolbarStore, defaultAccountReady };
 }
 
@@ -878,6 +918,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     packPreparingHint: agentRunGate.hint,
     packBlocked: agentRunGate.blocked,
     profileDisabled: profileEligibility.disabled,
+    defaultAccountReady,
     sendDisabled,
     sendDisabledHint,
   });
@@ -1457,6 +1498,7 @@ function resolveSendBlock(args: {
   readonly packPreparingHint: string | null;
   readonly packBlocked: boolean;
   readonly profileDisabled: boolean;
+  readonly defaultAccountReady: boolean;
   readonly sendDisabled: boolean | undefined;
   readonly sendDisabledHint: string | null | undefined;
 }): {
@@ -1465,6 +1507,7 @@ function resolveSendBlock(args: {
 } {
   return {
     sendBlocked:
+      !args.defaultAccountReady ||
       args.sendDisabled === true ||
       args.profileDisabled ||
       args.profileMissing ||

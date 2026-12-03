@@ -1,4 +1,4 @@
-import { act, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { commitProfileSelection } from "@/stores/composer/commit-selection";
 import {
@@ -8,6 +8,9 @@ import {
   payloadProfileId,
   recordedProfiles,
   submitShownProfile,
+  selectCodexHarness,
+  setCodexProviderQuery,
+  typeComposerContent,
   toolbar,
 } from "./landing-composer-real-actions-harness";
 
@@ -52,5 +55,48 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
       globalProfileId: WORK_PROFILE,
       epicProfileId: WORK_PROFILE,
     });
+  });
+
+  it("opens from cached Codex rows during refetch with the same account at Send", async () => {
+    setCodexProviderQuery("success", true);
+    mountComposer(null, null);
+    selectCodexHarness();
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBe("codex-one"),
+    );
+    expect(screen.getByRole("button", { name: /Codex one/ })).toBeDefined();
+    expect(toolbar().getState().selection.profileId).toBe("codex-one");
+
+    const request = await submitShownProfile("codex-one");
+    expect(
+      payloadProfileId(request, [
+        "chat",
+        "initialMessage",
+        "settings",
+        "profileId",
+      ]),
+    ).toBe("codex-one");
+  });
+
+  it("keeps the named Codex account when the list arrives during refetch after first input", async () => {
+    setCodexProviderQuery("pending", false);
+    mountComposer(null, null);
+    selectCodexHarness();
+    typeComposerContent();
+
+    act(() => setCodexProviderQuery("success", true));
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBe("codex-one"),
+    );
+    expect(screen.getByRole("button", { name: /Codex one/ })).toBeDefined();
+    const request = await submitShownProfile("codex-one");
+    expect(
+      payloadProfileId(request, [
+        "chat",
+        "initialMessage",
+        "settings",
+        "profileId",
+      ]),
+    ).toBe("codex-one");
   });
 });

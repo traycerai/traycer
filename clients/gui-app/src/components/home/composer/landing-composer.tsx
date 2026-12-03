@@ -71,7 +71,7 @@ import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-to
 import {
   catalogSettledFor,
   chipModelName,
-  showsDefaultAccount,
+  profileIdForRunHistory,
 } from "@/stores/composer/composer-toolbar-store";
 import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
 import { ComposerStagedSurfaceKeyProvider } from "@/components/composer/composer-staged-sandbox-context";
@@ -516,7 +516,12 @@ export function LandingComposer(props: LandingComposerProps) {
   useLayoutEffect(() => {
     toolbarStore.getState().setAccountChosen(!draftAccountFollowsDefault);
   }, [draftAccountFollowsDefault, toolbarStore]);
-  useSignedOutTerminalDefaultAccount(toolbarStore, activityEnabled, hostClient);
+  const defaultAccountReady = useSignedOutTerminalDefaultAccount(
+    toolbarStore,
+    activityEnabled,
+    hostClient,
+    activeHostId,
+  );
   const harnessId = useStore(toolbarStore, (s) => s.selection.harnessId);
   const profileId = useStore(toolbarStore, (s) => s.selection.profileId);
   const selectedModel = useStore(toolbarStore, (s) => s.selectedModel);
@@ -736,6 +741,7 @@ export function LandingComposer(props: LandingComposerProps) {
     packBlocked: packGate.blocked,
     profileDisabled: profileEligibility.disabled,
     stagedAhead: workspaceGate.stagedAhead,
+    defaultAccountReady,
   });
   const canSubmit = landingComposerCanSubmit({
     isSubmitting,
@@ -1141,9 +1147,7 @@ export function LandingComposer(props: LandingComposerProps) {
         permission: toolbar.permission,
         ultracode: toolbar.ultracode,
         accountChosen: toolbar.accountChosen,
-        profileIdForHistory: showsDefaultAccount(toolbar)
-          ? toolbar.values.selection.profileId
-          : undefined,
+        profileIdForHistory: profileIdForRunHistory(toolbar),
       },
       owner,
       teamSandboxHarnessBlocked: teamSandboxHarnessBlockedFor(
@@ -1462,6 +1466,7 @@ function resolveLandingSubmitBlock(args: {
   readonly packBlocked: boolean;
   readonly profileDisabled: boolean;
   readonly stagedAhead: boolean;
+  readonly defaultAccountReady: boolean;
 }): {
   readonly submitBlocked: boolean;
   readonly submitBlockedHint: string | null;
@@ -1476,7 +1481,11 @@ function resolveLandingSubmitBlock(args: {
     reasonHint = SIGNED_OUT_SEND_HINT;
   }
   return {
-    submitBlocked: args.profileDisabled || args.signedOut || args.packBlocked,
+    submitBlocked:
+      !args.defaultAccountReady ||
+      args.profileDisabled ||
+      args.signedOut ||
+      args.packBlocked,
     submitBlockedHint: args.workspaceDisabledHint ?? reasonHint,
   };
 }

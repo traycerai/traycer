@@ -1224,14 +1224,16 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       // (provider, model)'s remembered effort/tier, or the model's defaults).
       // Selecting a model keeps the picker open; it only closes on an outside
       // click / escape (handled by Popover's onOpenChange -> closeOnly).
-      const state = store.getState();
-      const profileId =
-        state.catalog.defaultsSignedOutAccount &&
-        state.selection.harnessId !== row.harnessId &&
-        activePanelProfileId === null
-          ? undefined
-          : activePanelProfileId;
-      commitSelection(store, row.harnessId, row.value, profileId);
+      commitSelection(
+        store,
+        row.harnessId,
+        row.value,
+        profileForModelCommit(
+          store.getState(),
+          row.harnessId,
+          activePanelProfileId,
+        ),
+      );
     },
     [
       activePanelProfileId,
@@ -1288,6 +1290,14 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
               ? selection.profileId
               : undefined,
         });
+        // A rail click in a new composer chooses a provider. Only a profile
+        // row click chooses its account.
+        const state = store.getState();
+        const profileId = profileForModelCommit(
+          state,
+          providerId,
+          resolvedProfileId,
+        );
         // Revisiting Claude's rail entry must not replace a delegated model
         // with the model remembered from a different chat.
         if (
@@ -1298,9 +1308,12 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
             store,
             providerId,
             providerSwitchSlug(embedding, providerId),
-            resolvedProfileId,
+            profileId,
           );
-        } else if (resolvedProfileId !== selection.profileId) {
+        } else if (
+          !state.catalog.defaultsSignedOutAccount &&
+          resolvedProfileId !== selection.profileId
+        ) {
           applyProfileSelection(store, resolvedProfileId);
         }
         setActiveRailEntry(providerId, resolvedProfileId);
@@ -1638,6 +1651,17 @@ function pickerFace(
   composerFace: ReactElement,
 ): ReactElement {
   return embedding === null ? composerFace : embedding.trigger;
+}
+
+function profileForModelCommit(
+  state: ComposerToolbarStoreState,
+  harnessId: ProviderId,
+  browsedProfileId: string | null,
+): string | null | undefined {
+  if (!state.catalog.defaultsSignedOutAccount) return browsedProfileId;
+  return harnessId === state.selection.harnessId
+    ? state.selection.profileId
+    : undefined;
 }
 
 /**

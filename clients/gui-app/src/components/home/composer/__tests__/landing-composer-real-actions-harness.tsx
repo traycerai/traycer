@@ -11,6 +11,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, vi } from "vitest";
+import { useSyncExternalStore } from "react";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ModelOption } from "@/components/home/data/landing-options";
@@ -69,7 +70,13 @@ const host = vi.hoisted(() => ({
   toolbar: null as ComposerToolbarStore | null,
   editContent: null as ComposerBodyProps["onDocumentChange"] | null,
   installEditor: null as (() => void) | null,
+  codexAvailable: false,
   providers: undefined as ReadonlyArray<ProviderCliState> | undefined,
+  providerStatus: "success" as "pending" | "error" | "success",
+  providerFetching: false,
+  providerStale: false,
+  providerRevision: 0,
+  providerListeners: new Set<() => void>(),
   binding: null as {
     readonly auth: object;
     readonly directory: HostDirectoryFixture;
@@ -78,6 +85,32 @@ const host = vi.hoisted(() => ({
   environments: [] as Array<EnvironmentFixture>,
   recordedHostRequests: [] as Array<RecordedHostRequest>,
 }));
+
+export function updateProvidersQuery(update: {
+  readonly providers?: ReadonlyArray<ProviderCliState> | undefined;
+  readonly status?: "pending" | "error" | "success";
+  readonly fetching?: boolean;
+  readonly stale?: boolean;
+}): void {
+  if (Object.hasOwn(update, "providers")) host.providers = update.providers;
+  if (update.status !== undefined) host.providerStatus = update.status;
+  if (update.fetching !== undefined) host.providerFetching = update.fetching;
+  if (update.stale !== undefined) host.providerStale = update.stale;
+  host.providerRevision += 1;
+  for (const listener of host.providerListeners) listener();
+}
+
+export function setCodexProviderQuery(
+  status: "pending" | "error" | "success",
+  fetching: boolean,
+): void {
+  updateProvidersQuery({
+    providers: status === "pending" ? undefined : [signedOutCodex()],
+    status,
+    fetching,
+    stale: false,
+  });
+}
 
 const createEpic = vi.hoisted(() =>
   vi.fn((_input: unknown): Promise<unknown> => Promise.resolve(undefined)),
@@ -224,7 +257,7 @@ vi.mock(
       data: {
         harnesses: [
           { id: "claude", available: true },
-          { id: "codex", available: false },
+          { id: "codex", available: host.codexAvailable },
         ],
       },
     }),
@@ -530,27 +563,38 @@ vi.mock(
       typeof import("@/hooks/providers/use-providers-list-query")
     >()),
     useProvidersListForClient: () => {
-      if (host.providers === undefined) {
+      useSyncExternalStore(
+        (listener) => {
+          host.providerListeners.add(listener);
+          return () => host.providerListeners.delete(listener);
+        },
+        () => host.providerRevision,
+      );
+      if (host.providers === undefined || host.providerStatus === "pending") {
         return {
-          status: "pending" as const,
-          isStale: false,
+          status: host.providerStatus,
+          isStale: host.providerStale,
           data: undefined,
-          isError: false,
-          isPending: true,
-          isSuccess: false,
-          isFetching: false,
-          fetchStatus: "idle" as const,
+          isError: host.providerStatus === "error",
+          isPending: host.providerStatus === "pending",
+          isSuccess: host.providerStatus === "success",
+          isFetching: host.providerFetching,
+          fetchStatus: host.providerFetching
+            ? ("fetching" as const)
+            : ("idle" as const),
         };
       }
       return {
-        status: "success" as const,
-        isStale: false,
+        status: host.providerStatus,
+        isStale: host.providerStale,
         data: { providers: host.providers },
-        isError: false,
+        isError: host.providerStatus === "error",
         isPending: false,
-        isSuccess: true,
-        isFetching: false,
-        fetchStatus: "idle" as const,
+        isSuccess: host.providerStatus === "success",
+        isFetching: host.providerFetching,
+        fetchStatus: host.providerFetching
+          ? ("fetching" as const)
+          : ("idle" as const),
       };
     },
   }),
@@ -621,9 +665,60 @@ function signedOutClaude(): ProviderCliState {
   };
 }
 
+function signedOutCodex(): ProviderCliState {
+  return {
+    ...providerRow("codex", null),
+    auth: {
+      status: "unauthenticated",
+      badgeText: null,
+      label: null,
+      detail: null,
+    },
+    profiles: [
+      {
+        profileId: "terminal-login",
+        enabled: true,
+        kind: "ambient",
+        authType: "oauth",
+        label: "Terminal",
+        auth: {
+          status: "unauthenticated",
+          badgeText: null,
+          label: null,
+          detail: null,
+        },
+        identity: null,
+        usageUpdatedAt: null,
+        rateLimitStatus: "unknown",
+        rateLimitLimitedScopes: null,
+        duplicateOfProfileId: null,
+        ambientDriftNotice: null,
+        accentColor: null,
+      },
+      ...["one", "two", "three", "four"].map((suffix) =>
+        accountProfile(`codex-${suffix}`, `Codex ${suffix}`),
+      ),
+    ],
+  };
+}
+
 export function toolbar(): ComposerToolbarStore {
   if (host.toolbar === null) throw new Error("the composer did not mount");
   return host.toolbar;
+}
+
+export function selectCodexHarness(): void {
+  host.codexAvailable = true;
+  act(() => {
+    toolbar()
+      .getState()
+      .setSelection({
+        ...toolbar().getState().selection,
+        harnessId: "codex",
+        modelSlug: "gpt-6-astra",
+        profileId: null,
+      });
+  });
 }
 
 export function payloadAt(root: unknown, path: readonly string[]): unknown {
@@ -679,7 +774,7 @@ export function mountComposer(
   });
 }
 
-export async function prepareComposerContent(): Promise<void> {
+export function typeComposerContent(): void {
   const installEditor = host.installEditor;
   const editContent = host.editContent;
   if (installEditor === null || editContent === null) {
@@ -691,6 +786,10 @@ export async function prepareComposerContent(): Promise<void> {
   act(() => {
     editContent(TYPED, { from: 1, to: 1 });
   });
+}
+
+export async function prepareComposerContent(): Promise<void> {
+  typeComposerContent();
   await waitFor(() => {
     const button = screen.getByRole<HTMLButtonElement>("button", {
       name: "Submit landing",
@@ -737,7 +836,12 @@ beforeEach(() => {
   host.toolbar = null;
   host.editContent = null;
   host.installEditor = null;
+  host.codexAvailable = false;
   host.providers = [signedOutClaude()];
+  host.providerStatus = "success";
+  host.providerFetching = false;
+  host.providerStale = false;
+  host.providerRevision += 1;
   host.binding = null;
   host.originClient = null;
   host.environments = [];
