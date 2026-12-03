@@ -3991,14 +3991,14 @@ async function activationArm(
     }
     const controller = createServiceController();
     const label = serviceLabelFor(args.environment);
-    // A live host on another version with no service registered for this
-    // home to relaunch it: stopping it would leave it down, and the label
-    // would address whatever service owns it. Refused as the swap arm refuses
-    // it (`leftWithoutService`), before the busy gate and before any stop -
-    // `--force` waives the gate, not this.
+    // A live host on another version that no registration would start again:
+    // stopping it would leave it down. Asked with the relaunch's own question
+    // (`relaunchRegistration`), not `status`, which reads the registration
+    // file the service manager may still hold loaded without. Refused before
+    // the busy gate and before any stop - `--force` waives the gate, not this.
     if (
       readingUnderLock.kind === "debt" &&
-      (await controller.status(label)).state === "not-installed"
+      (await controller.relaunchRegistration(label)).kind === "none"
     ) {
       throw cliError({
         code: CLI_ERROR_CODES.HOST_UPDATE_RESTART_REQUIRED,

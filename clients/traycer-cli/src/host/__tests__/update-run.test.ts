@@ -152,6 +152,7 @@ const mocks = vi.hoisted(() => ({
   identityVerdict: vi.fn(),
   assertHostNotBusy: vi.fn(),
   serviceStatus: vi.fn(),
+  relaunchRegistration: vi.fn(),
   applyHostWithAttempt: vi.fn(),
   stopHostForRestartWithAttempt: vi.fn(),
   relaunchHostAfterRestartWithAttempt: vi.fn(),
@@ -470,7 +471,10 @@ vi.mock("../busy-check", () => ({
 vi.mock("../../service", () => ({
   // A machine whose service is registered for this home: the activation arm
   // reads it before any stop (`HOST_UPDATE_RESTART_REQUIRED` otherwise).
-  createServiceController: () => ({ status: mocks.serviceStatus }),
+  createServiceController: () => ({
+    status: mocks.serviceStatus,
+    relaunchRegistration: mocks.relaunchRegistration,
+  }),
   serviceLabelFor: (environment: string) => ({
     id: `ai.traycer.host.${environment}`,
     displayName: "Traycer Host",
@@ -1237,6 +1241,9 @@ function armWorld(): void {
     listenUrl: null,
     pid: null,
   });
+  mocks.relaunchRegistration
+    .mockReset()
+    .mockResolvedValue({ kind: "registered" });
   mocks.observeAttemptRecoveryEvidence.mockImplementation(async () =>
     observationOfWorld(),
   );
@@ -1588,6 +1595,7 @@ describe("runHostUpdate - the activation-debt arm, decided under the lock", () =
         listenUrl: null,
         pid: null,
       });
+      mocks.relaunchRegistration.mockResolvedValue({ kind: "none" });
 
       await expect(runUpdate({ force })).rejects.toMatchObject({
         code: CLI_ERROR_CODES.HOST_UPDATE_RESTART_REQUIRED,
@@ -7094,6 +7102,7 @@ describe("acceptance: cells with no legacy ancestor", () => {
       listenUrl: null,
       pid: null,
     });
+    mocks.relaunchRegistration.mockResolvedValue({ kind: "none" });
 
     await expect(runUpdate({})).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_UPDATE_RESTART_REQUIRED,

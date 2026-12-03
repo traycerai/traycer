@@ -42,7 +42,7 @@ import {
   type HostTeardownProcess,
 } from "@traycer-clients/shared/host-lifecycle";
 import { readHostPidMetadataEvidence } from "../host/pid-metadata";
-import { readSupervisorRecordIn } from "../host/lifecycle-files";
+import { readSupervisorRecordProvingAbsence } from "../host/lifecycle-files";
 import {
   earlierTeardownEvidenceUnavailable,
   exactTeardownProcess,
@@ -410,7 +410,8 @@ async function runHostUninstallWithActuators(
       );
       if (prior !== null) {
         if (!entryRead.answered) throw unconfirmedStop("unknown");
-        const supervisor = await readSupervisorRecordIn(receiptHome);
+        const supervisor =
+          await readSupervisorRecordProvingAbsence(receiptHome);
         if (supervisor.kind === "invalid" || supervisor.kind === "unreadable") {
           throw unconfirmedStop("unknown");
         }
