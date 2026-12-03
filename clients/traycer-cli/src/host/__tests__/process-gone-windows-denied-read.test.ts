@@ -46,12 +46,12 @@ function dispatchWin32Command(
   if (scenario === null) {
     throw new Error("win32 scenario not configured for this test");
   }
-  if (command === "tasklist") {
+  if (command.endsWith("\\System32\\tasklist.exe")) {
     return scenario.livenessAlive
       ? `"tasklist.exe","${String(scenario.pid)}","Services","0","10,000 K"\r\n`
       : "";
   }
-  if (command !== "powershell") {
+  if (!command.endsWith("\\WindowsPowerShell\\v1.0\\powershell.exe")) {
     throw new Error(`unexpected command in win32 scenario: ${command}`);
   }
   const script = scriptTextFromArgs(args);

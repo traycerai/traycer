@@ -28,7 +28,6 @@ nx_parallel="${NX_PARALLEL:-8}"
 #
 # Override with NX_COMPILE_PARALLEL when you know the box can take it.
 nx_compile_parallel="${NX_COMPILE_PARALLEL:-3}"
-workspace_check_lane="${WORKSPACE_CHECK_LANE:-all}"
 
 # CI is GitHub Actions, which sets both variables itself. CI alone is not
 # enough: an agent's tool shell can export it on a laptop, and the CI lanes
@@ -36,6 +35,11 @@ workspace_check_lane="${WORKSPACE_CHECK_LANE:-all}"
 is_ci() {
   [ -n "${CI:-}" ] && [ -n "${GITHUB_ACTIONS:-}" ]
 }
+
+workspace_check_lane=all
+if is_ci; then
+  workspace_check_lane="${WORKSPACE_CHECK_LANE:-all}"
+fi
 
 # LOCAL runs differ from CI in three ways, all for memory. Agents commit from
 # several worktrees at once, and each check below holds a whole type program
@@ -135,18 +139,10 @@ run_affected() {
 run_local_affected() {
   local base="$1"
   shift
-  case "${workspace_check_lane}" in
-    lint) run_local_lint_checks "${base}" ;;
-    compile) run_compile_checks --base="${base}" "$@" ;;
-    build) run_build_checks --base="${base}" "$@" ;;
-    all)
-      run_local_lint_checks "${base}"
-      run_format_checks
-      run_compile_checks --base="${base}" "$@"
-      run_local_protocol_build "${base}"
-      ;;
-    *) echo "Unknown WORKSPACE_CHECK_LANE: ${workspace_check_lane}" >&2; exit 2 ;;
-  esac
+  run_local_lint_checks "${base}"
+  run_format_checks
+  run_compile_checks --base="${base}" "$@"
+  run_local_protocol_build "${base}"
 }
 
 if is_ci && [ -n "${NX_BASE:-}" ] && [ -n "${NX_HEAD:-}" ]; then

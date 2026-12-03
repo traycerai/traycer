@@ -81,6 +81,23 @@ export interface SandboxHtmlView {
   readonly commenting: boolean;
 }
 
+/**
+ * Where the reader is on a served page, as its script reports it
+ * (`traycer/notifications/html-view`) and is told it again
+ * (`traycer/html/scroll`) by the document that replaces it.
+ */
+export interface SandboxHtmlScroll {
+  readonly top: number;
+  readonly left: number;
+  /** The block at the top of the view, or `null` when the page had none. */
+  readonly anchor: {
+    readonly tag: string;
+    readonly text: string;
+    /** The block's top edge in the view, in px. */
+    readonly offset: number;
+  } | null;
+}
+
 /** The MCP Apps `hostContext`, as much of it as we fill. */
 export interface SandboxHostContext {
   readonly theme: ResolvedTheme;
@@ -149,6 +166,7 @@ export interface SandboxBridgeEvents {
   /** A playing board's wheel gesture it had no room to scroll by. */
   readonly onCanvasPan?: (gesture: CanvasPanGesture) => void;
   readonly onHtmlZoom?: (scale: number) => void;
+  readonly onHtmlScroll?: (scroll: SandboxHtmlScroll) => void;
   readonly onDoubleClick?: (element: CanvasElement) => void;
   readonly onTextSelection?: (selection: CanvasTextSelection | null) => void;
   readonly onPageError?: (error: CanvasPageError) => void;
@@ -398,6 +416,29 @@ function parseHtmlZoom(params: unknown): number | null {
   if (!isRecord(params) || typeof params.scale !== "number") return null;
   const { scale } = params;
   return Number.isFinite(scale) && scale >= 0.25 && scale <= 4 ? scale : null;
+}
+
+function parseHtmlScroll(params: unknown): SandboxHtmlScroll | null {
+  if (!isRecord(params)) return null;
+  const top = finiteSize(params.top);
+  const left = finiteSize(params.left);
+  if (top === null || left === null) return null;
+  const { anchor } = params;
+  if (
+    !isRecord(anchor) ||
+    typeof anchor.tag !== "string" ||
+    !/^[A-Za-z][A-Za-z0-9-]{0,63}$/.test(anchor.tag) ||
+    typeof anchor.text !== "string" ||
+    anchor.text.length > 120 ||
+    typeof anchor.offset !== "number" ||
+    !Number.isFinite(anchor.offset)
+  )
+    return { top, left, anchor: null };
+  return {
+    top,
+    left,
+    anchor: { tag: anchor.tag, text: anchor.text, offset: anchor.offset },
+  };
 }
 
 function finiteSize(value: unknown): number | null {
@@ -1025,6 +1066,21 @@ export class SandboxBridgeHost {
     });
   }
 
+  /** Opens a served page where the document it replaced was being read. */
+  restoreHtmlScroll(scroll: SandboxHtmlScroll): void {
+    if (
+      this.phase !== "ready" ||
+      this.options.document.kind !== "served" ||
+      this.isCanvasBoard()
+    )
+      return;
+    this.post({
+      jsonrpc: "2.0",
+      method: "traycer/html/scroll",
+      params: scroll,
+    });
+  }
+
   /**
    * Plain HTML proves readiness without an MCP App's initialized handshake.
    * Every served page carries the zoom script; a canvas board does not.
@@ -1188,7 +1244,13 @@ export class SandboxBridgeHost {
     }
   }
 
-  private relayHtmlZoom(params: unknown): void {
+  /** The viewer script's one notification carries a scroll or a zoom. */
+  private relayHtmlView(params: unknown): void {
+    const scroll = isRecord(params) ? parseHtmlScroll(params.scroll) : null;
+    if (scroll !== null) {
+      this.options.events.onHtmlScroll?.(scroll);
+      return;
+    }
     const scale = parseHtmlZoom(params);
     if (scale === null) return;
     this.options.events.onHtmlZoom?.(scale);
@@ -1254,7 +1316,7 @@ export class SandboxBridgeHost {
         }
         return;
       case "traycer/notifications/html-view":
-        this.relayHtmlZoom(params);
+        this.relayHtmlView(params);
         return;
       case "ui/notifications/initialized":
         this.onInitialized();

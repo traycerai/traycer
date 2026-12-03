@@ -1,6 +1,7 @@
 import {
   readSupervisorRelaunchInstalledIdentityAt,
   verifyUpdateMutationCapability,
+  withLifecycleTeardownContender,
   withSupervisorRelaunchContender,
   withUpdateContender,
   type UpdateContenderAdmission,
@@ -97,7 +98,7 @@ export async function withDesktopUpdateContender<T>(
   return mapDesktopContenderOutcome(contender);
 }
 
-export interface WithDesktopSupervisorRelaunchContenderOptions {
+interface WithDesktopInstalledIdentityContenderOptions {
   readonly hostHomeDir: string;
   readonly lockPath: string;
   /** The install record the park is judged against (`install.json`). */
@@ -105,6 +106,19 @@ export interface WithDesktopSupervisorRelaunchContenderOptions {
   readonly reason: string;
   readonly waitMs: number;
   readonly pollIntervalMs: number;
+}
+
+function desktopInstalledIdentityOptions(
+  options: WithDesktopInstalledIdentityContenderOptions,
+) {
+  return {
+    hostHomeDir: options.hostHomeDir,
+    reason: options.reason,
+    waitMs: options.waitMs,
+    pollIntervalMs: options.pollIntervalMs,
+    readInstalledIdentity: () =>
+      readSupervisorRelaunchInstalledIdentityAt(options.installRecordPath),
+  };
 }
 
 /**
@@ -122,27 +136,35 @@ export interface WithDesktopSupervisorRelaunchContenderOptions {
  * everything that applies or activates bytes keeps its own admission.
  */
 export async function withDesktopSupervisorRelaunchContender<T>(
-  options: WithDesktopSupervisorRelaunchContenderOptions,
+  options: WithDesktopInstalledIdentityContenderOptions,
   run: (
     capability: UpdateMutationCapability,
     cliLock: DesktopCliLockHandle,
   ) => Promise<T>,
 ): Promise<DesktopUpdateContenderOutcome<T>> {
   const contender = await withSupervisorRelaunchContender(
-    {
-      hostHomeDir: options.hostHomeDir,
-      reason: options.reason,
-      waitMs: options.waitMs,
-      pollIntervalMs: options.pollIntervalMs,
-      readInstalledIdentity: () =>
-        readSupervisorRelaunchInstalledIdentityAt(options.installRecordPath),
-    },
+    desktopInstalledIdentityOptions(options),
     async (capability) => underDesktopCliLock(options, capability, run),
   );
   return mapDesktopContenderOutcome(contender);
 }
 
-/** The whole-callback CLI lock both wrappers above take inside the attempt. */
+/** Admit a direct login item action over the same parks a start can admit. */
+export async function withDesktopLifecycleTeardownContender<T>(
+  options: WithDesktopInstalledIdentityContenderOptions,
+  run: (
+    capability: UpdateMutationCapability,
+    cliLock: DesktopCliLockHandle,
+  ) => Promise<T>,
+): Promise<DesktopUpdateContenderOutcome<T>> {
+  const contender = await withLifecycleTeardownContender(
+    desktopInstalledIdentityOptions(options),
+    (capability) => underDesktopCliLock(options, capability, run),
+  );
+  return mapDesktopContenderOutcome(contender);
+}
+
+/** The whole-callback CLI lock these wrappers take inside the attempt. */
 async function underDesktopCliLock<T>(
   options: {
     readonly hostHomeDir: string;

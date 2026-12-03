@@ -104,7 +104,10 @@ export function useProviderApiKeyChangeMutation<Variables>(
                 : PARTIAL_CHANGE_MESSAGES)[change.action],
             );
           }
-          return { ...outcome.response, keyChangeResult: outcome.result };
+          return {
+            state: outcome.response?.state ?? null,
+            keyChangeResult: outcome.result,
+          };
         }),
       onSuccess: () => {
         Analytics.getInstance().track(

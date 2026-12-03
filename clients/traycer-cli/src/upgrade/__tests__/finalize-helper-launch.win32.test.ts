@@ -1,11 +1,11 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -56,7 +56,7 @@ import type {
 // binary.
 //
 // `store/paths` binds its home root from `os.homedir()` at module load, and
-// scheduling unlinks the post-finalize marker and creates the CLI home dir,
+// scheduling creates the CLI home dir,
 // so every test redirects the home first and imports the modules after it
 // (dynamically, behind `vi.resetModules()`). Nothing here touches a real home.
 //
@@ -69,7 +69,6 @@ vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
-
 // Vitest's default is 5 s; these cases wait on a real PowerShell start (arm
 // wait up to 10 s), an 8 s helper tail, a 20 s poll and 30 s spawnSync limits.
 const TEST_TIMEOUT_MS = 60_000;
@@ -990,8 +989,7 @@ function probeBreakawayCapability(
 // way CreateProcessW's `lpCommandLine` expects: each argument double-quoted,
 // with the MSVCRT backslash/quote escaping rules a real process would need
 // (a run of backslashes doubles only when it precedes a `"`, and any literal
-// `"` is escaped). `command` is assumed unquoted-safe (always "powershell.exe"
-// here - no spaces, no quoting needed).
+// `"` is escaped). The executable may also need quoting.
 function buildWin32CommandLine(
   command: string,
   args: readonly string[],
@@ -1016,12 +1014,303 @@ function buildWin32CommandLine(
     result += "\\".repeat(backslashes * 2) + '"';
     return result;
   };
-  return [command, ...args.map(quoteArg)].join(" ");
+  return [command, ...args].map(quoteArg).join(" ");
 }
+
+// Launcher and guard probes stop before execution of the current CLI copy.
+function armProbeRunner() {
+  const path = join(workRoot, "runner.exe");
+  const bytes = "expected runner bytes";
+  writeFileSync(path, bytes);
+  return {
+    path,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    legacyDetached: false,
+  };
+}
+
+function ambientBreakawayForOwnershipTest(): "job-free" | "in-job" | "denied" {
+  const root = mkdtempSync(join(tmpdir(), "traycer-owned-pipe-probe-"));
+  try {
+    return probeBreakawayCapability(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function windowsSeaAvailable(path: string, required: boolean): boolean {
+  if (existsSync(path)) return true;
+  if (required)
+    throw new Error(`Windows handoff tests require the SEA build at ${path}`);
+  return false;
+}
+
+it("fails the required native lane if the Windows SEA is missing", () => {
+  const root = mkdtempSync(join(tmpdir(), "traycer-required-sea-"));
+  try {
+    const path = join(root, "traycer.exe");
+    expect(windowsSeaAvailable(path, false)).toBe(false);
+    expect(() => windowsSeaAvailable(path, true)).toThrow(
+      "require the SEA build",
+    );
+    writeFileSync(path, "fixture");
+    expect(windowsSeaAvailable(path, true)).toBe(true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const runnerPath = join(process.cwd(), "dist-sea", "traycer.exe");
+const hasWindowsSea =
+  process.platform === "win32" &&
+  windowsSeaAvailable(
+    runnerPath,
+    process.env.TRAYCER_REQUIRE_WINDOWS_SEA_TESTS === "true",
+  );
 
 describe.skipIf(process.platform !== "win32")(
   "the finalize helper's real PowerShell handoff",
   () => {
+    // Select the case from the OS probe before the production helper runs.
+    const ambient =
+      process.platform === "win32"
+        ? ambientBreakawayForOwnershipTest()
+        : "denied";
+    if (ambient === "job-free") {
+      it
+        .skipIf(!hasWindowsSea)
+        .each(["complete", "pipe-end", "partial", "late"] as const)(
+        "requires a complete and timely stop frame (%s)",
+        async (frame) => {
+          const {
+            scheduleFinalizationHelper,
+            defaultSpawnImpl,
+            defaultWriteImpl,
+            defaultHelperArmWaitDeps,
+          } = await loadHelper();
+          const startPath = join(workRoot, "start-admission.txt");
+          const parentSource = [
+            'const { createConnection } = require("node:net");',
+            'const { createInterface } = require("node:readline");',
+            'const { uptime } = require("node:os");',
+            'process.on("message", ({name, frame}) => {',
+            '  if (name === "exit") return process.exit(0);',
+            "  const socket = createConnection(name);",
+            '  createInterface({ input: socket }).on("line", line => {',
+            '    if (line === "armed") socket.write("stop\\n");',
+            '    if (line !== "owned") return;',
+            '    const stopped = "stopped " + Math.floor(uptime() * 1000) + " " + new Date().toISOString();',
+            '    if (frame === "pipe-end") socket.end(() => process.send("frame-attempted"));',
+            '    if (frame === "partial") socket.end(stopped, () => process.send("frame-attempted"));',
+            '    if (frame === "complete") socket.write(stopped + "\\n");',
+            '    if (frame === "late") setTimeout(() => { socket.write(stopped + "\\n"); process.send("frame-attempted"); }, 1000);',
+            "  });",
+            '  socket.on("error", () => {});',
+            "});",
+          ].join("\n");
+          const parent = spawn(process.execPath, ["-e", parentSource], {
+            stdio: ["ignore", "ignore", "inherit", "ipc"],
+            windowsHide: true,
+          });
+          const exited = new Promise<void>((resolve) => {
+            parent.once("exit", () => resolve());
+          });
+          const attempted = new Promise<void>((resolve, reject) => {
+            const cleanup = (): void => {
+              parent.off("message", onMessage);
+              parent.off("error", onError);
+              parent.off("exit", onExit);
+            };
+            const onMessage = (message: unknown): void => {
+              cleanup();
+              if (message !== "frame-attempted") {
+                reject(
+                  new Error(`Unexpected fixture message: ${String(message)}`),
+                );
+                return;
+              }
+              resolve();
+            };
+            const onError = (error: Error): void => {
+              cleanup();
+              reject(error);
+            };
+            const onExit = (
+              code: number | null,
+              signal: NodeJS.Signals | null,
+            ): void => {
+              cleanup();
+              reject(
+                new Error(
+                  `Fixture parent exited before frame-attempted (code=${String(code)}, signal=${String(signal)})`,
+                ),
+              );
+            };
+            parent.once("message", onMessage);
+            parent.once("error", onError);
+            parent.once("exit", onExit);
+          });
+          try {
+            if (parent.pid === undefined)
+              throw new Error("Fixture parent did not start");
+            const receipt = await scheduleFinalizationHelper({
+              environment: "production",
+              currentWindowsRunner: {
+                path: runnerPath,
+                sha256: createHash("sha256")
+                  .update(readFileSync(runnerPath))
+                  .digest("hex"),
+                legacyDetached: false,
+              },
+              stagedBinaryPath: join(workRoot, "staged.exe"),
+              livePath: join(workRoot, "live.exe"),
+              parentPid: parent.pid,
+              parentExitTimeoutSeconds: 10,
+              platform: "win32",
+              spawnImpl: defaultSpawnImpl,
+              writeImpl: async (path, body) => {
+                if (path.endsWith(".ps1")) {
+                  body = body.replace(
+                    "  # A late CreateProcess completion",
+                    `  [IO.File]::AppendAllText(${powershellSingleQuoted(startPath)}, ("$Mode parentExited=$($parent.HasExited)" + [Environment]::NewLine))
+  return $null
+  # A late CreateProcess completion`,
+                  );
+                  if (frame === "late")
+                    body = body.replace(
+                      /\$ownedUntil = \(Get-BootMilliseconds\) \+ [0-9]+/u,
+                      "$ownedUntil = (Get-BootMilliseconds) + 250",
+                    );
+                }
+                await defaultWriteImpl(path, body);
+              },
+              armWait: defaultHelperArmWaitDeps,
+            });
+            expect(
+              receipt.status,
+              `owned-pipe assertions require an armed helper: ${receipt.errorMessage}`,
+            ).toBe("armed");
+            const handoff = receipt.restartHandoff;
+            if (handoff === undefined)
+              throw new Error("Fixture helper did not offer its pipe");
+            parent.send({ name: `\\\\.\\pipe\\${handoff.pipe}`, frame });
+            if (frame === "complete") {
+              expect(await waitForFile(receipt.markerPath, 20_000)).toBe(true);
+              expect(readFileSync(startPath, "utf8").trim()).toMatch(
+                /^restart start-only [0-9]+ [0-9]+ [A-Za-z0-9_-]+ \S+ [0-9]+ parentExited=False$/u,
+              );
+              expect(
+                JSON.parse(readFileSync(receipt.markerPath, "utf8")),
+              ).toMatchObject({
+                status: "start-only",
+                serviceObservation: { status: "not-observed" },
+              });
+            } else {
+              await attempted;
+            }
+            expect(parent.exitCode).toBeNull();
+            parent.send({ name: "exit" });
+            await exited;
+            if (frame !== "complete") {
+              const helperPid = receipt.helperPid;
+              if (helperPid === null)
+                throw new Error("Missing armed helper PID");
+              const wait = spawnSync(
+                "powershell.exe",
+                [
+                  "-NoProfile",
+                  "-NonInteractive",
+                  "-Command",
+                  `try { $helper = [Diagnostics.Process]::GetProcessById(${helperPid}) } catch [ArgumentException] { exit 0 }; if ($helper.WaitForExit(20000)) { exit 0 }; exit 1`,
+                ],
+                { timeout: 25_000, windowsHide: true, encoding: "utf8" },
+              );
+              expect(wait.status, wait.stderr).toBe(0);
+              expect(existsSync(startPath)).toBe(false);
+              expect(existsSync(receipt.markerPath)).toBe(false);
+            }
+          } finally {
+            if (parent.exitCode === null) parent.kill();
+          }
+        },
+        TEST_TIMEOUT_MS,
+      );
+    }
+    if (ambient !== "job-free") {
+      it.skipIf(!hasWindowsSea)(
+        "uses the guarded parent fallback when its job prevents breakaway",
+        async () => {
+          const { copyFileSync } = await import("node:fs");
+          const { captureWindowsCliFixture } =
+            await import("../../__tests__/support/windows-cli-entry-image");
+          const { restartWithPendingCliUpgradeFinalize } =
+            await import("../../commands/host-restart");
+          const { writeCliManifest } =
+            await import("../../manifest/cli-manifest");
+          const { createServiceController, serviceLabelFor } =
+            await import("../../service");
+          const { cliInstallHomeDir } = await import("../../store/paths");
+          const {
+            defaultSpawnImpl,
+            defaultWriteImpl,
+            defaultHelperArmWaitDeps,
+          } = await loadHelper();
+          const label = serviceLabelFor("production");
+          const runner = join(workRoot, "fixture-cli.exe");
+          copyFileSync(runnerPath, runner);
+          const stagedBinaryPath = join(workRoot, "staged-cli.exe");
+          copyFileSync(runnerPath, stagedBinaryPath);
+          mkdirSync(cliInstallHomeDir("production"), { recursive: true });
+          await writeCliManifest("production", {
+            version: "1.4.0",
+            installedAt: new Date().toISOString(),
+            binaryPath: runner,
+            source: "manual",
+            pendingUpgrade: {
+              version: "1.5.0",
+              stagedBinaryPath,
+              stagedAt: new Date().toISOString(),
+              reason: "binary-locked",
+              allowDowngrade: false,
+            },
+          });
+          captureWindowsCliFixture(runner);
+          const stop = vi.fn(async () => ({ forcedRecycle: false }));
+          const relaunch = vi.fn(async () => undefined);
+          const result = await restartWithPendingCliUpgradeFinalize(
+            {
+              environment: "production",
+              controller: createServiceController(),
+              label,
+              parentPid: process.pid,
+              platform: "win32",
+              spawnImpl: defaultSpawnImpl,
+              armWait: defaultHelperArmWaitDeps,
+              force: true,
+              writeImpl: defaultWriteImpl,
+            },
+            { stop, relaunch },
+          );
+          if (ambient === "denied") {
+            expect(result.helper).toMatchObject({
+              status: "failed",
+              errorMessage: expect.stringContaining("launcher failed"),
+            });
+            expect(result.helper?.refusalReason).toBeUndefined();
+          } else {
+            expect(result.helper).toMatchObject({
+              status: "failed",
+              refusalReason: "in-job",
+            });
+          }
+          expect(stop).toHaveBeenCalledOnce();
+          expect(relaunch).toHaveBeenCalledExactlyOnceWith({
+            forcedRecycle: false,
+          });
+        },
+        TEST_TIMEOUT_MS,
+      );
+    }
     it(
       "arms through the real launcher from a temp directory with an apostrophe and non-ASCII characters (or refuses, verified either way against this runner's actual job state)",
       async () => {
@@ -1037,6 +1326,7 @@ describe.skipIf(process.platform !== "win32")(
         let survivedPath = "";
         const result = await scheduleFinalizationHelper({
           environment: "production",
+          currentWindowsRunner: armProbeRunner(),
           stagedBinaryPath: join(oddDir, "staged.exe"),
           livePath: join(oddDir, "live.exe"),
           parentPid: process.pid,
@@ -1105,6 +1395,7 @@ describe.skipIf(process.platform !== "win32")(
         let survivedPath = "";
         const result = await scheduleFinalizationHelper({
           environment: "production",
+          currentWindowsRunner: armProbeRunner(),
           stagedBinaryPath: join(cjkDir, "staged.exe"),
           livePath: join(cjkDir, "live.exe"),
           parentPid: process.pid,
@@ -1170,6 +1461,7 @@ describe.skipIf(process.platform !== "win32")(
         let survivedPath = "";
         const result = await scheduleFinalizationHelper({
           environment: "production",
+          currentWindowsRunner: armProbeRunner(),
           stagedBinaryPath: join(workRoot, "staged.exe"),
           livePath: join(workRoot, "live.exe"),
           parentPid: process.pid,
@@ -1281,6 +1573,7 @@ describe.skipIf(process.platform !== "win32")(
         // itself - the confined run below is what exercises the guard.
         const scheduled = await scheduleFinalizationHelper({
           environment: "production",
+          currentWindowsRunner: armProbeRunner(),
           stagedBinaryPath: join(workRoot, "staged.exe"),
           livePath: join(workRoot, "live.exe"),
           parentPid: process.pid,
@@ -1342,6 +1635,7 @@ describe.skipIf(process.platform !== "win32")(
         let guardScriptPath = "";
         const scheduled = await scheduleFinalizationHelper({
           environment: "production",
+          currentWindowsRunner: armProbeRunner(),
           stagedBinaryPath: join(workRoot, "staged.exe"),
           livePath: join(workRoot, "live.exe"),
           parentPid: process.pid,
@@ -1407,6 +1701,7 @@ describe.skipIf(process.platform !== "win32")(
           await loadHelper();
         const result = await scheduleFinalizationHelper({
           environment: "production",
+          currentWindowsRunner: armProbeRunner(),
           stagedBinaryPath: join(workRoot, "staged.exe"),
           livePath: join(workRoot, "live.exe"),
           parentPid: process.pid,
@@ -1451,14 +1746,17 @@ describe.skipIf(process.platform !== "win32")(
       TEST_TIMEOUT_MS,
     );
 
-    describe("a helper that arms after the CLI gave up", () => {
+    describe("a helper without a committed handoff", () => {
       // Runs the production script under real PowerShell, not detached.
-      async function runAbandonedScript(opts: { readonly abandoned: boolean }) {
-        const reachedPath = join(workRoot, "staged-reached");
-        const stagedBinaryPath = join(workRoot, "staged-stub.cmd");
+      async function runUncommittedScript(
+        state: "uncommitted" | "digest-mismatch" | "arm-publication-failed",
+      ) {
+        const runner = armProbeRunner();
+        const fallback = join(workRoot, "rejected-live.cmd");
+        const fallbackExecuted = join(workRoot, "fallback-executed");
         writeFileSync(
-          stagedBinaryPath,
-          `@echo off\r\ntype nul > "${reachedPath}"\r\n`,
+          fallback,
+          `@echo off\r\ntype nul > "${fallbackExecuted}"\r\n`,
         );
         const exitedParent = spawnSync("cmd.exe", ["/c", "exit", "0"]);
         if (exitedParent.pid === undefined) {
@@ -1466,11 +1764,11 @@ describe.skipIf(process.platform !== "win32")(
         }
         const { scheduleFinalizationHelper, defaultWriteImpl } =
           await loadHelper();
-        const { cliPostFinalizeMarkerPath } = await import("../../store/paths");
         const result = await scheduleFinalizationHelper({
           environment: "production",
-          stagedBinaryPath,
-          livePath: join(workRoot, "live.exe"),
+          currentWindowsRunner: runner,
+          stagedBinaryPath: join(workRoot, "staged.exe"),
+          livePath: fallback,
           parentPid: exitedParent.pid,
           parentExitTimeoutSeconds: 2,
           platform: "win32",
@@ -1485,10 +1783,16 @@ describe.skipIf(process.platform !== "win32")(
         });
         expect(result.status).toBe("failed");
         const scriptPath = result.scriptPath ?? "";
-        const abandonedPath = scriptPath.replace(/\.ps1$/, ".abandoned");
-        expect(existsSync(abandonedPath)).toBe(true);
-        if (!opts.abandoned) unlinkSync(abandonedPath);
-
+        const committedPath = scriptPath.replace(/\.ps1$/u, ".committed");
+        expect(existsSync(committedPath)).toBe(false);
+        if (state === "digest-mismatch") {
+          writeFileSync(runner.path, "replacement runner bytes");
+        }
+        const armedPath = result.armedPath ?? "";
+        if (state === "arm-publication-failed") {
+          writeFileSync(armedPath, "");
+        }
+        const markerPath = result.markerPath;
         // Launched through the same CREATE_BREAKAWAY_FROM_JOB escape the
         // production launcher uses - a plain spawnSync here would make this
         // a direct, non-broken-away child of the test process, which the
@@ -1496,19 +1800,24 @@ describe.skipIf(process.platform !== "win32")(
         // reasons that have nothing to do with what THIS test - the
         // abandoned-marker check that runs AFTER arming - is exercising.
         const run = runScriptWithBreakaway(scriptPath);
-        const markerPath = cliPostFinalizeMarkerPath("production");
         expect(markerPath.startsWith(workHome)).toBe(true);
-        const armedPath = result.armedPath ?? "";
         const notArmedPath = armedPath.replace(/\.armed$/, ".not-armed");
         return {
           harnessError: run.harnessError,
           exitCode: run.exitCode,
-          armed: existsSync(armedPath),
+          armed:
+            existsSync(armedPath) &&
+            /^[1-9][0-9]*$/u.test(readFileSync(armedPath, "utf8").trim()),
+          armedContents: existsSync(armedPath)
+            ? readFileSync(armedPath, "utf8")
+            : null,
           notArmedReason: existsSync(notArmedPath)
             ? readFileSync(notArmedPath, "utf8")
             : null,
-          reached: existsSync(reachedPath),
-          markerWritten: existsSync(markerPath),
+          fallbackExecuted: existsSync(fallbackExecuted),
+          marker: existsSync(markerPath)
+            ? JSON.parse(readFileSync(markerPath, "utf8"))
+            : null,
         };
       }
 
@@ -1539,12 +1848,10 @@ describe.skipIf(process.platform !== "win32")(
       // written one.
       function assertCreateDeniedRefusal(run: {
         readonly armed: boolean;
-        readonly reached: boolean;
-        readonly markerWritten: boolean;
+        readonly marker: unknown;
       }): void {
         expect(run.armed).toBe(false);
-        expect(run.reached).toBe(false);
-        expect(run.markerWritten).toBe(false);
+        expect(run.marker).toBeNull();
       }
 
       // The guard-refused branch: the script DID run (CreateProcessW
@@ -1559,21 +1866,21 @@ describe.skipIf(process.platform !== "win32")(
         readonly armed: boolean;
         readonly notArmedReason: string | null;
         readonly exitCode: number | null;
-        readonly reached: boolean;
-        readonly markerWritten: boolean;
+        readonly marker: unknown;
+        readonly fallbackExecuted: boolean;
       }): void {
         expect(run.armed).toBe(false);
         const reason = run.notArmedReason?.trim();
         expect(FIXED_NOT_ARMED_REASONS).toContain(reason);
         expect(run.exitCode).toBe(reason === "in-job" ? 0 : 1);
-        expect(run.reached).toBe(false);
-        expect(run.markerWritten).toBe(false);
+        expect(run.marker).toBeNull();
+        expect(run.fallbackExecuted).toBe(false);
       }
 
       it(
-        "exits without finalizing once the CLI has abandoned it",
+        "exits without finalizing when the parent never commits",
         async () => {
-          const run = await runAbandonedScript({ abandoned: true });
+          const run = await runUncommittedScript("uncommitted");
           if (isBreakawayAccessDenied(run.harnessError)) {
             process.stdout.write(
               `[finalize-helper launch test] branch: breakaway access-denied on this runner (${run.harnessError}) - asserting safe refusal\n`,
@@ -1582,27 +1889,22 @@ describe.skipIf(process.platform !== "win32")(
             return;
           }
           expect(run.harnessError).toBeNull();
-          if (!run.armed) {
-            process.stdout.write(
-              `[finalize-helper launch test] branch: broke away but still job-confined (reason=${run.notArmedReason}) - asserting safe refusal\n`,
-            );
+          if (run.notArmedReason !== null) {
             assertGuardRefusal(run);
             return;
           }
-          process.stdout.write(
-            "[finalize-helper launch test] branch: armed - asserting abandoned marker prevented finalize\n",
-          );
           expect(run.exitCode).toBe(0);
-          expect(run.reached).toBe(false);
-          expect(run.markerWritten).toBe(false);
+          expect(run.armed).toBe(true);
+          expect(run.fallbackExecuted).toBe(false);
+          expect(run.marker).toBeNull();
         },
         TEST_TIMEOUT_MS,
       );
 
       it(
-        "finalizes through the staged binary when nothing abandoned it",
+        "refuses a changed runner when digest verification is reached",
         async () => {
-          const run = await runAbandonedScript({ abandoned: false });
+          const run = await runUncommittedScript("digest-mismatch");
           if (isBreakawayAccessDenied(run.harnessError)) {
             process.stdout.write(
               `[finalize-helper launch test] branch: breakaway access-denied on this runner (${run.harnessError}) - asserting safe refusal\n`,
@@ -1611,18 +1913,48 @@ describe.skipIf(process.platform !== "win32")(
             return;
           }
           expect(run.harnessError).toBeNull();
-          if (!run.armed) {
-            process.stdout.write(
-              `[finalize-helper launch test] branch: broke away but still job-confined (reason=${run.notArmedReason}) - asserting safe refusal\n`,
-            );
+          if (run.notArmedReason !== "runner-unverified") {
             assertGuardRefusal(run);
+            process.stdout.write(
+              "[finalize-helper launch test] job guard refused before digest verification\n",
+            );
             return;
           }
           process.stdout.write(
-            "[finalize-helper launch test] branch: armed - asserting finalize reached the staged binary\n",
+            "[finalize-helper launch test] digest verification reached and refused\n",
           );
-          expect(run.exitCode).toBe(0);
-          expect(run.reached).toBe(true);
+          expect(run.exitCode).toBe(1);
+          expect(run.armed).toBe(false);
+          expect(run.fallbackExecuted).toBe(false);
+          expect(run.marker).toBeNull();
+        },
+        TEST_TIMEOUT_MS,
+      );
+
+      it(
+        "leaves relaunch to the parent when exclusive arm publication fails",
+        async () => {
+          const run = await runUncommittedScript("arm-publication-failed");
+          if (isBreakawayAccessDenied(run.harnessError)) {
+            assertCreateDeniedRefusal(run);
+            return;
+          }
+          expect(run.harnessError).toBeNull();
+          if (run.notArmedReason !== "arm-publish-failed") {
+            assertGuardRefusal(run);
+            process.stdout.write(
+              "[finalize-helper launch test] job guard refused before arm publication\n",
+            );
+            return;
+          }
+          process.stdout.write(
+            "[finalize-helper launch test] digest verified and exclusive arm publication refused\n",
+          );
+          expect(run.exitCode).toBe(1);
+          expect(run.armed).toBe(false);
+          expect(run.armedContents).toBe("");
+          expect(run.fallbackExecuted).toBe(false);
+          expect(run.marker).toBeNull();
         },
         TEST_TIMEOUT_MS,
       );

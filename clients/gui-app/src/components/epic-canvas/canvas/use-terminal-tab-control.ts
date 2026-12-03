@@ -16,8 +16,8 @@ export interface TerminalTabControl {
 
 /**
  * Shared by the tab strip and the phone's current-tile bar, so a terminal
- * reads the same title on both; only the strip renames through it. A host that serves only the plain verbs (the
- * Automations host) is never sent the legacy ones.
+ * reads the same title and renames the same way on both. A host that serves
+ * only the plain verbs (the Automations host) is never sent the legacy ones.
  */
 export function useTerminalTabControl(
   epicId: string,

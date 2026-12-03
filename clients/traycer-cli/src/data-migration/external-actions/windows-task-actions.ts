@@ -10,6 +10,7 @@ import type { CliInvocation } from "../../service/cli-binary";
 import { windowsTaskName, type ServiceLabel } from "../../service/label";
 import { runCommand } from "../../service/process-runner";
 import { WINDOWS_SCHTASKS_CREATE_TIMEOUT_MS } from "../../service/spawn-edge-bounds";
+import { taskDefinitionWithoutComments } from "../../service/platforms/windows-task-definition";
 import {
   buildWindowsHiddenHostLauncher,
   buildWindowsTaskActionForLauncher,
@@ -416,9 +417,11 @@ function sameDefinition(left: string, right: string): boolean {
  * a definition without `<Settings>`.
  */
 export function withTaskSettingsEnabled(
-  xml: string,
+  definition: string,
   enabled: boolean,
 ): string | null {
+  const xml = taskDefinitionWithoutComments(definition);
+  if (xml === null) return null;
   const match = /<Settings>([\s\S]*?)<\/Settings>/u.exec(xml);
   if (match === null) return null;
   const body = match[1] ?? "";

@@ -113,6 +113,16 @@ function cloudModelOptions() {
   return cloudCache.options;
 }
 
+vi.mock(
+  "@/hooks/sandboxes/use-task-sandbox-placement",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/sandboxes/use-task-sandbox-placement")
+    >()),
+    useTaskSandboxHost: () => null,
+  }),
+);
+
 vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
   useGuiHarnessesQueryForClient: () => ({ data: host.harnesses }),
   useGuiHarnessModelsQueryForClient: (_client: unknown, harnessId: string) => {
@@ -398,7 +408,11 @@ import { createAppQueryClient } from "@/lib/query-client";
 import { NewConversationModalBody } from "../new-conversation-modal";
 import { NewConversationTransientContext } from "../new-conversation-transient-context";
 import { pickedRunSettings } from "@/lib/sandboxes/pending-sandbox-send";
-import { chipModelName } from "@/stores/composer/composer-toolbar-store";
+import {
+  chipModelName,
+  createComposerToolbarStore,
+} from "@/stores/composer/composer-toolbar-store";
+import { commitProfileSelection } from "@/stores/composer/commit-selection";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -710,6 +724,53 @@ function payloadProfileId(root: unknown, path: readonly string[]): string {
   return value;
 }
 
+/** The mounted composer's target-host memory, with no cross-host pick. */
+function rememberOnTarget(
+  tier: "this host's" | "the legacy",
+  profileId: string,
+): void {
+  if (tier === "the legacy") {
+    useComposerHarnessMemoryStore.setState((state) => ({
+      legacy: {
+        ...state.legacy,
+        lastProfileByHarness: { claude: profileId },
+      },
+    }));
+    return;
+  }
+  const hostId = toolbar().getState().catalog.hostId;
+  if (hostId === null) throw new Error("the modal has no target host");
+  useComposerHarnessMemoryStore
+    .getState()
+    .recordProfileSelection(hostId, "claude", profileId);
+}
+
+/** A person's account pick made in another composer, on `hostId`. */
+function pickProfileOnHost(hostId: string, profileId: string | null): void {
+  const store = createComposerToolbarStore({
+    purpose: "run",
+    reasoningFallback: "model-default",
+    seedKey: `pick-on-${hostId}`,
+    values: {
+      ultracode: false,
+      permission: "supervised",
+      selection: {
+        harnessId: "claude",
+        modelSlug: EMPTY_TERMINAL_SEED.model,
+        profileId: null,
+      },
+      reasoning: "low",
+      serviceTier: "",
+    },
+    onSettingsChange: null,
+    tuiOnly: false,
+    chatLineCarriesAutoMode: null,
+    ultracodeCarried: false,
+    hostId,
+  });
+  commitProfileSelection(store, profileId);
+}
+
 describe("a new conversation seeded on a signed-out Terminal login", () => {
   beforeEach(() => {
     useNewConversationModalStore.getState().resetForTests();
@@ -732,16 +793,91 @@ describe("a new conversation seeded on a signed-out Terminal login", () => {
     );
   });
 
-  it("keeps the Terminal login when two profiles are signed in", async () => {
+  it("selects the first signed-in profile when two are signed in and none was picked", async () => {
     host.providers = claudeListing(["profile-work", "profile-home"]);
     renderModal();
     await waitFor(() =>
-      expect(toolbar().getState().selection.harnessId).toBe("claude"),
+      expect(toolbar().getState().selection.profileId).toBe("profile-work"),
     );
-    expect(toolbar().getState().selection.profileId).toBeNull();
+    // An automatic account is not a pick.
+    expect(toolbar().getState().accountChosen).toBe(false);
+    expect(toolbar().getState().values.selection.profileId).toBeNull();
+    expect(
+      useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness,
+    ).toEqual({});
   });
 
+  it("selects the profile last picked for the harness on another host", async () => {
+    host.providers = claudeListing(["profile-work", "profile-home"]);
+    pickProfileOnHost("host-b", "profile-home");
+    renderModal();
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBe("profile-home"),
+    );
+  });
+
+  it("selects the first signed-in profile when the picked one is not on this host", async () => {
+    host.providers = claudeListing(["profile-work", "profile-home"]);
+    pickProfileOnHost("host-b", "profile-elsewhere");
+    renderModal();
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBe("profile-work"),
+    );
+  });
+
+  it.each(["this host's", "the legacy"] as const)(
+    "moves to %s remembered profile when it arrives after the list, until an explicit Terminal pick replaces it",
+    async (tier) => {
+      host.providers = claudeListing(["profile-work", "profile-home"]);
+      renderModal();
+      await waitFor(() =>
+        expect(toolbar().getState().selection.profileId).toBe("profile-work"),
+      );
+
+      act(() => {
+        rememberOnTarget(tier, "profile-home");
+      });
+      await waitFor(() =>
+        expect(toolbar().getState().selection.profileId).toBe("profile-home"),
+      );
+      expect(toolbar().getState().accountChosen).toBe(false);
+
+      // A newer explicit Terminal pick: unusable here, so the first row.
+      act(() => {
+        pickProfileOnHost("host-b", null);
+      });
+      await waitFor(() =>
+        expect(toolbar().getState().selection.profileId).toBe("profile-work"),
+      );
+    },
+  );
+
+  it.each(["this host's", "the legacy"] as const)(
+    "keeps %s remembered profile through a settings edit",
+    async (tier) => {
+      host.providers = claudeListing(["profile-work", "profile-home"]);
+      renderModal();
+      await waitFor(() =>
+        expect(toolbar().getState().selection.profileId).toBe("profile-work"),
+      );
+      act(() => {
+        rememberOnTarget(tier, "profile-home");
+      });
+      await waitFor(() =>
+        expect(toolbar().getState().selection.profileId).toBe("profile-home"),
+      );
+
+      act(() => {
+        toolbar().getState().setReasoning("high");
+      });
+
+      expect(draftSettings()?.reasoningEffort).toBe("high");
+      expect(toolbar().getState().selection.profileId).toBe("profile-home");
+    },
+  );
+
   it("keeps a Terminal login the person already chose", async () => {
+    pickProfileOnHost("host-b", "profile-work");
     useNewConversationModalStore
       .getState()
       .setSettings(EPIC_ID, EMPTY_TERMINAL_SEED);

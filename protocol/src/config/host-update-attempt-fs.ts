@@ -5,6 +5,7 @@ import {
   lstatSync,
   openSync,
   readFileSync,
+  readSync,
 } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
@@ -140,8 +141,17 @@ interface NotRegular {
   readonly cause:
     | "attempt-record-is-symlink"
     | "attempt-record-not-a-regular-file"
-    | "attempt-record-swapped-at-open";
+    | "attempt-record-swapped-at-open"
+    | "attempt-record-appeared-at-open";
 }
+
+/**
+ * What a regular file that appears between a failed first open and the look
+ * after it means to the caller. `not-there-yet`: a poll opens it next time.
+ * `present`: the caller decides on the name being vacant, and a file there at
+ * the second look is not vacant.
+ */
+type AppearedAtOpen = "not-there-yet" | "present";
 
 type NoFollowOpen<Handle> =
   | { readonly kind: "opened"; readonly handle: Handle }
@@ -193,6 +203,28 @@ function notRegular(kind: ObservedPathKind): NotRegular {
   return { kind: "not-regular", cause: "attempt-record-swapped-at-open" };
 }
 
+// The open failed ENOENT and `after` is the pathname's kind now. A link or a
+// special file there is refused. A regular file is not there yet, for the next
+// read to open, when `priorStats` is null and the caller polls (`appeared`):
+// then the open was the first look, and with the descriptor flags a link at the
+// path fails ELOOP, not ENOENT, so the open saw no entry and one has since been
+// put in place. A caller that needs the name vacant gets it as present. On the
+// fallback the earlier lstat saw a file the open then missed, so the path
+// changed around the open and stays refused.
+function missingAtOpen(
+  after: ObservedPathKind,
+  priorStats: Stats | null,
+  appeared: AppearedAtOpen,
+): { readonly kind: "absent" } | NotRegular {
+  if (after.kind === "absent") return after;
+  if (after.kind === "regular-file" && priorStats === null) {
+    return appeared === "not-there-yet"
+      ? { kind: "absent" }
+      : { kind: "not-regular", cause: "attempt-record-appeared-at-open" };
+  }
+  return notRegular(after);
+}
+
 // Validate the OPENED descriptor, not the path - it is the one the bytes will
 // actually come from. `null` admits it. `after` is the fallback's second
 // pathname observation; the POSIX descriptor path takes none.
@@ -214,7 +246,10 @@ function openedVerdict(
     : { kind: "not-regular", cause: "attempt-record-swapped-at-open" };
 }
 
-async function openNoFollow(path: string): Promise<NoFollowOpen<FileHandle>> {
+async function openNoFollow(
+  path: string,
+  appeared: AppearedAtOpen,
+): Promise<NoFollowOpen<FileHandle>> {
   const { safe, flags } = openFlags();
 
   // Windows Node exposes neither flag. Its fallback admits only an existing
@@ -240,11 +275,9 @@ async function openNoFollow(path: string): Promise<NoFollowOpen<FileHandle>> {
     if (code === "ENOENT") {
       // `open` can see ENOENT after an attacker swaps a present pathname for
       // a dangling link. Re-classify the canonical pathname before calling
-      // this absence: only a second positive absence is safe to project as
-      // missing. A visible replacement is unreadable evidence, never a
-      // licence to continue as if no file existed.
-      const after = await lstatKind(path);
-      return after.kind === "absent" ? after : notRegular(after);
+      // this absence: a visible link or special file is unreadable evidence,
+      // never a licence to continue as if no file existed.
+      return missingAtOpen(await lstatKind(path), priorStats, appeared);
     }
     // `O_NOFOLLOW` reports a symlink as ELOOP on Linux and macOS; some
     // platforms use EMLINK. Either way the path IS a link and must not be
@@ -284,7 +317,9 @@ function closeQuietlySync(fd: number): void {
 
 // `openNoFollow` for synchronous callers, edge for edge; the comments there
 // say why each one is there. It has no swap seam.
-function openNoFollowSync(path: string): NoFollowOpen<number> {
+function openNoFollowSync(
+  path: string,
+): NoFollowOpen<{ fd: number; size: number }> {
   const { safe, flags } = openFlags();
 
   let priorStats: Stats | null = null;
@@ -301,8 +336,7 @@ function openNoFollowSync(path: string): NoFollowOpen<number> {
   } catch (err) {
     const code = errorCode(err);
     if (code === "ENOENT") {
-      const after = lstatKindSync(path);
-      return after.kind === "absent" ? after : notRegular(after);
+      return missingAtOpen(lstatKindSync(path), priorStats, "not-there-yet");
     }
     if (code === "ELOOP" || code === "EMLINK") {
       return { kind: "not-regular", cause: "attempt-record-is-symlink" };
@@ -322,7 +356,8 @@ function openNoFollowSync(path: string): NoFollowOpen<number> {
     const after =
       opened.isFile() && priorStats !== null ? lstatKindSync(path) : null;
     const refused = openedVerdict(opened, priorStats, after);
-    if (refused === null) return { kind: "opened", handle: fd };
+    if (refused === null)
+      return { kind: "opened", handle: { fd, size: opened.size } };
     closeQuietlySync(fd);
     return refused;
   } catch (err) {
@@ -337,12 +372,31 @@ function openNoFollowSync(path: string): NoFollowOpen<number> {
  * durable update record, shared with the host-start adoption proof so a
  * visible special entry can never be mistaken for an absent proof.
  */
-export async function readRegularFileNoFollow(
+export function readRegularFileNoFollow(
   path: string,
+): Promise<RegularFileNoFollowRead> {
+  return readTextNoFollow(path, "not-there-yet");
+}
+
+/**
+ * {@link readRegularFileNoFollow} for a decision that needs the name proven
+ * vacant: `absent` only when nothing was there at the open and at the look
+ * after it. A file that appears between the two reads `unreadable`
+ * (`attempt-record-appeared-at-open`), never absent.
+ */
+export function readRegularFileNoFollowProvingAbsence(
+  path: string,
+): Promise<RegularFileNoFollowRead> {
+  return readTextNoFollow(path, "present");
+}
+
+async function readTextNoFollow(
+  path: string,
+  appeared: AppearedAtOpen,
 ): Promise<RegularFileNoFollowRead> {
   let opened: NoFollowOpen<FileHandle>;
   try {
-    opened = await openNoFollow(path);
+    opened = await openNoFollow(path, appeared);
   } catch (err) {
     return { kind: "unreadable", cause: errorCode(err) ?? String(err) };
   }
@@ -368,30 +422,92 @@ export async function readRegularFileNoFollow(
  * object, so a link swapped in after a check is never followed. Any failure
  * other than absence is thrown as raised.
  */
-export async function readRegularFileBytesNoFollow(
+export function readRegularFileBytesNoFollow(
   path: string,
 ): Promise<RegularFileBytesRead> {
-  const opened = await openNoFollow(path);
+  return readBytesNoFollow(path, "not-there-yet", undefined);
+}
+
+/**
+ * {@link readRegularFileBytesNoFollow} for a decision that needs the name
+ * proven vacant: a file that appears between the open and the look after it
+ * is `not-regular`, never `absent`.
+ */
+export function readRegularFileBytesNoFollowProvingAbsence(
+  path: string,
+): Promise<RegularFileBytesRead> {
+  return readBytesNoFollow(path, "present", undefined);
+}
+
+/** Read a regular file without following links, allocating at most one byte above the limit. */
+export async function readBoundedRegularFileBytesNoFollow(
+  path: string,
+  maxBytes: number,
+): Promise<RegularFileBytesRead> {
+  return readBytesNoFollow(path, "not-there-yet", maxBytes);
+}
+
+async function readBytesNoFollow(
+  path: string,
+  appeared: AppearedAtOpen,
+  maxBytes: number | undefined,
+): Promise<RegularFileBytesRead> {
+  const opened = await openNoFollow(path, appeared);
   if (opened.kind === "absent") return opened;
-  if (opened.kind === "not-regular") return { kind: "not-regular" };
+  if (opened.kind === "not-regular") {
+    return { kind: "not-regular" };
+  }
   try {
-    return { kind: "bytes", bytes: await opened.handle.readFile() };
+    if (maxBytes === undefined) {
+      return { kind: "bytes", bytes: await opened.handle.readFile() };
+    }
+    const bytes = Buffer.alloc(maxBytes + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await opened.handle.read(
+        bytes,
+        offset,
+        bytes.length - offset,
+        null,
+      );
+      if (bytesRead === 0) {
+        return { kind: "bytes", bytes: bytes.subarray(0, offset) };
+      }
+      offset += bytesRead;
+    }
+    throw new Error("Record exceeds its byte limit");
   } finally {
     await opened.handle.close().catch(() => undefined);
   }
 }
 
-/** `readRegularFileBytesNoFollow` for synchronous callers. */
+/** `readRegularFileBytesNoFollow` for synchronous callers, with a byte limit when supplied. */
 export function readRegularFileBytesNoFollowSync(
   path: string,
+  maxBytes: number | undefined,
 ): RegularFileBytesRead {
   const opened = openNoFollowSync(path);
   if (opened.kind === "absent") return opened;
   if (opened.kind === "not-regular") return { kind: "not-regular" };
+  const { fd, size } = opened.handle;
   try {
-    return { kind: "bytes", bytes: readFileSync(opened.handle) };
+    if (maxBytes === undefined)
+      return { kind: "bytes", bytes: readFileSync(fd) };
+    if (size > maxBytes) throw new Error("Record exceeds its byte limit");
+
+    // The file may grow after fstat. Read at most one byte past the limit
+    // so a truncated prefix cannot be mistaken for the complete record.
+    const bytes = Buffer.alloc(maxBytes + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = readSync(fd, bytes, offset, bytes.length - offset, null);
+      if (count === 0)
+        return { kind: "bytes", bytes: bytes.subarray(0, offset) };
+      offset += count;
+    }
+    throw new Error("Record exceeds its byte limit");
   } finally {
-    closeQuietlySync(opened.handle);
+    closeQuietlySync(fd);
   }
 }
 

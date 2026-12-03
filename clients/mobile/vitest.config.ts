@@ -1,8 +1,10 @@
 import { resolve as resolveTestSetup } from "node:path";
 import { defineConfig } from "vitest/config";
 import path from "node:path";
+import { vitestRunTemp } from "../../scripts/vitest-run-temp";
 
 export default defineConfig({
+  plugins: [vitestRunTemp()],
   // The build bakes `__TRAYCER_MOBILE_CONFIG__` via `vite.config.ts`'s
   // `define`; tests never run through that config, so any module-scope read
   // of the global would throw a ReferenceError at import time without an
