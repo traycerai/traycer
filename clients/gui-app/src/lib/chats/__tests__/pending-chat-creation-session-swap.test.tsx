@@ -41,6 +41,8 @@ const NEW_HOST = "host-new";
 const CHAT_BEFORE = "chat-begun-before-swap";
 const CHAT_AFTER = "chat-begun-after-swap";
 const CHAT_SERVED = "chat-served-before-swap";
+const CHAT_A = "chat-a";
+const CHAT_B = "chat-b";
 const CHAT_RETRACTED = "chat-retracted-before-swap";
 const ENVIRONMENT_OWNER = "environment-1";
 const SETTINGS: ChatRunSettings = {
@@ -84,6 +86,14 @@ function signedInAs(userId: string): void {
 
 function mountedChatIds(handle: OpenedStoreForTest): string[] {
   return handle.store.getState().chats.allIds.slice().sort();
+}
+
+/** The successor's first list answer, which retires the rows carried provisionally. */
+async function answerFirstChatList(handle: OpenedStoreForTest): Promise<void> {
+  await act(async () => {
+    handle.store.getState().applyChatRecords([], null);
+    await handle.flush();
+  });
 }
 
 function chatCreatedAt(handle: OpenedStoreForTest, chatId: string): number {
@@ -154,6 +164,14 @@ describe("a pending chat row across an in-place session swap", () => {
 
     const successor = openLoadedEpicSessionAtHost(EPIC_ID, NEW_HOST);
     await replaceMountedEpicSessionCarryingChats(outgoing, successor);
+    await successor.flush();
+    // Before any answer: the creation it carries, and the served chat the old
+    // session showed as a record, held provisionally. Neither retired nor
+    // removed creation is back.
+    expect(mountedChatIds(successor)).toEqual([CHAT_BEFORE, CHAT_SERVED]);
+    // The rows the old session showed stand in until the first list answer;
+    // this case is about the creations carried beside them.
+    await answerFirstChatList(successor);
 
     expect(mountedChatIds(successor)).toEqual([CHAT_BEFORE]);
   });
@@ -197,6 +215,9 @@ describe("a pending chat row across an in-place session swap", () => {
     });
     await outgoing.flush();
     await swapped;
+    await successor.flush();
+    expect(mountedChatIds(successor)).toEqual([]);
+    await answerFirstChatList(successor);
 
     expect(mountedChatIds(successor)).toEqual([]);
   });
@@ -317,5 +338,197 @@ describe("a pending chat row across an in-place session swap", () => {
     );
     expect(successor.store.getState().holdsPendingChatCreations).toBe(false);
     expect(marked()).toBe(false);
+  });
+
+  describe("provisional rows of the replaced session", () => {
+    const CHAT_ORIGINAL_HOST = chatListRow(CHAT_SERVED, "", 1).originHostId;
+
+    async function showRows(
+      outgoing: OpenedStoreForTest,
+      chatIds: readonly string[],
+    ): Promise<void> {
+      mountEpicSession(outgoing);
+      outgoing.store.getState().applyChatRecords(
+        chatIds.map((chatId) => chatListRow(chatId, chatId, 1)),
+        null,
+      );
+      await outgoing.flush();
+    }
+
+    /** What the controller's `startRepoint` gives a candidate. */
+    async function carryAtCandidateCreation(
+      outgoing: OpenedStoreForTest,
+      successor: OpenedStoreForTest,
+    ): Promise<void> {
+      const shown = outgoing.store.getState();
+      successor.store
+        .getState()
+        .carryProvisionalRecords(
+          shown.chats,
+          shown.tuiAgents,
+          shown.recordStandIns,
+        );
+      await successor.flush();
+    }
+
+    function recordChatIds(handle: OpenedStoreForTest): string[][] {
+      const seen: string[][] = [];
+      handle.store.subscribe((state) => {
+        seen.push([...state.chats.allIds]);
+      });
+      return seen;
+    }
+
+    it("never shows a creation the successor cleared between the candidate carry and the swap", async () => {
+      const outgoing = openLoadedEpicSessionAtHost(EPIC_ID, OLD_HOST);
+      await showRows(outgoing, [CHAT_A, CHAT_B]);
+      beginPendingChatCreation(EPIC_ID, pending(CHAT_BEFORE));
+      await outgoing.flush();
+      expect(mountedChatIds(outgoing)).toEqual(
+        [CHAT_A, CHAT_B, CHAT_BEFORE].sort(),
+      );
+      const successor = openLoadedEpicSessionAtHost(EPIC_ID, NEW_HOST);
+      await carryAtCandidateCreation(outgoing, successor);
+      successor.store.getState().clearPendingChatCreation(CHAT_BEFORE);
+      await successor.flush();
+      const seen = recordChatIds(successor);
+
+      replaceMountedEpicSession(outgoing, successor);
+      await successor.flush();
+
+      expect(mountedChatIds(successor)).toEqual([CHAT_A, CHAT_B]);
+      expect(seen.flat()).not.toContain(CHAT_BEFORE);
+    });
+
+    it.each([
+      {
+        name: "a removal delta",
+        remove: (successor: OpenedStoreForTest) => {
+          successor.store.getState().applyChatRecordDelta({
+            kind: "remove",
+            epicId: EPIC_ID,
+            chatId: CHAT_A,
+            reason: "deleted",
+          });
+        },
+      },
+      {
+        name: "a confirmed deletion on the row's host",
+        remove: (successor: OpenedStoreForTest) => {
+          successor.store.getState().applyConfirmedChatMutation({
+            kind: "remove",
+            ownerUserId: USER_ID,
+            originHostId: CHAT_ORIGINAL_HOST,
+            chatId: CHAT_A,
+          });
+        },
+      },
+    ])(
+      "does not bring back a chat the successor removed by $name between the candidate carry and the swap",
+      async ({ remove }) => {
+        const outgoing = openLoadedEpicSessionAtHost(EPIC_ID, OLD_HOST);
+        await showRows(outgoing, [CHAT_A, CHAT_B]);
+        const successor = openLoadedEpicSessionAtHost(EPIC_ID, NEW_HOST);
+        await carryAtCandidateCreation(outgoing, successor);
+        expect(mountedChatIds(successor)).toEqual([CHAT_A, CHAT_B]);
+        remove(successor);
+        await successor.flush();
+        const seen = recordChatIds(successor);
+
+        replaceMountedEpicSession(outgoing, successor);
+        await successor.flush();
+
+        expect(mountedChatIds(successor)).toEqual([CHAT_B]);
+        expect(seen.flat()).not.toContain(CHAT_A);
+      },
+    );
+
+    it("keeps a chat out of the second successor of a chained swap when its deletion on its original host was confirmed before that carry", async () => {
+      const outgoing = openLoadedEpicSessionAtHost(EPIC_ID, OLD_HOST);
+      await showRows(outgoing, [CHAT_A, CHAT_B]);
+      const first = openLoadedEpicSessionAtHost(EPIC_ID, NEW_HOST);
+      replaceMountedEpicSession(outgoing, first);
+      await first.flush();
+      expect(mountedChatIds(first)).toEqual([CHAT_A, CHAT_B]);
+      expect(first.store.getState().chats.byId[CHAT_A].hostId).toBeNull();
+
+      const second = openLoadedEpicSessionAtHost(EPIC_ID, OLD_HOST);
+      second.store.getState().applyConfirmedChatMutation({
+        kind: "remove",
+        ownerUserId: USER_ID,
+        originHostId: CHAT_ORIGINAL_HOST,
+        chatId: CHAT_A,
+      });
+      await second.flush();
+      replaceMountedEpicSession(first, second);
+      await second.flush();
+
+      expect(mountedChatIds(second)).toEqual([CHAT_B]);
+    });
+
+    it("drops a creation from the stand-ins when its record arrives identical to it, and carries that chat at the next swap", async () => {
+      const outgoing = openLoadedEpicSessionAtHost(EPIC_ID, OLD_HOST);
+      mountEpicSession(outgoing);
+      beginPendingChatCreation(EPIC_ID, pending(CHAT_A));
+      beginPendingChatCreation(EPIC_ID, pending(CHAT_B));
+      await outgoing.flush();
+      expect(outgoing.store.getState().recordStandIns.pendingChatIds).toEqual([
+        CHAT_A,
+        CHAT_B,
+      ]);
+      const shownBefore = outgoing.store.getState().chats;
+      const createdAt = chatCreatedAt(outgoing, CHAT_A);
+
+      outgoing.store.getState().applyChatRecords(
+        [
+          {
+            ...chatListRow(CHAT_A, "", 1),
+            originHostId: OLD_HOST,
+            createdAt,
+            updatedAt: createdAt,
+          },
+        ],
+        null,
+      );
+      await outgoing.flush();
+
+      // The record projects exactly as its stand-in did, so the visible list
+      // did not change at all.
+      expect(outgoing.store.getState().chats).toBe(shownBefore);
+      expect(outgoing.store.getState().recordStandIns.pendingChatIds).toEqual([
+        CHAT_B,
+      ]);
+
+      const successor = openLoadedEpicSessionAtHost(EPIC_ID, NEW_HOST);
+      await carryAtCandidateCreation(outgoing, successor);
+      await replaceMountedEpicSessionCarryingChats(outgoing, successor);
+      await successor.flush();
+
+      const standIns = successor.store.getState().recordStandIns;
+      expect(mountedChatIds(successor)).toEqual([CHAT_A, CHAT_B]);
+      expect(standIns.provisionalChatSourceHosts).toEqual({
+        [CHAT_A]: OLD_HOST,
+      });
+      expect(standIns.pendingChatIds).toEqual([CHAT_B]);
+    });
+
+    it("keeps a provisional chat whose same-id chat on another host was deleted", async () => {
+      const outgoing = openLoadedEpicSessionAtHost(EPIC_ID, OLD_HOST);
+      await showRows(outgoing, [CHAT_A, CHAT_B]);
+      const successor = openLoadedEpicSessionAtHost(EPIC_ID, NEW_HOST);
+      await carryAtCandidateCreation(outgoing, successor);
+
+      successor.store.getState().applyConfirmedChatMutation({
+        kind: "remove",
+        ownerUserId: USER_ID,
+        originHostId: "host-elsewhere",
+        chatId: CHAT_A,
+      });
+      await successor.flush();
+      replaceMountedEpicSession(outgoing, successor);
+      await successor.flush();
+
+      expect(mountedChatIds(successor)).toEqual([CHAT_A, CHAT_B]);
+    });
   });
 });

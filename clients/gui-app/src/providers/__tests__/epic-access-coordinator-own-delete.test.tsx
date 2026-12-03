@@ -362,4 +362,42 @@ describe("a task this window is deleting, whose session hears epicDeleted", () =
       replace: true,
     });
   });
+
+  it("E: a re-subscribed status lane whose snapshot says deleted and carries no role closes the tab as deleted by name, not as lost access", async () => {
+    const session = await openSeededTab();
+    assertPoolTaskLanes(session, "expected the pool lanes");
+    const snapshot = epicStatusSubscribeServerFrameSchemaV11.parse({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      authorityEpoch: EPOCH,
+      securityEpoch: 1,
+      permissionRole: null,
+      cloudSyncStatus: "connected",
+      dirty: false,
+      migration: null,
+      deletion: {
+        state: "deleted",
+        attribution: {
+          deletedByDisplayName: DELETER,
+          deletedByTraycerUserId: "user-alice",
+        },
+      },
+    });
+    if (snapshot.kind !== "snapshot") throw new Error("expected a snapshot");
+
+    act(() => {
+      session.status.onSnapshot(snapshot, true);
+    });
+    await waitFor(() => expect(tabIsOpen()).toBe(false));
+
+    expect(mocks.toastInfo).toHaveBeenCalledExactlyOnceWith(
+      `${DELETED_TOAST} by ${DELETER}`,
+      ACCESS_TOAST_OPTIONS,
+    );
+    for (const toast of Object.values(mocks)) {
+      for (const [message] of toast.mock.calls) {
+        expect(String(message)).not.toContain("no longer have access");
+      }
+    }
+  });
 });

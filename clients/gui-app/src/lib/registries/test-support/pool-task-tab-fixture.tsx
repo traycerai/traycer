@@ -21,6 +21,12 @@ import {
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
+import type { BridgeMessageEventLike } from "@traycer-clients/shared/replica-runtime/worker/bridge-transports";
+import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
+import {
+  __setEpicRuntimeWorkerFactoryForTests,
+  getEpicRuntimeWorkerFactoryOverride,
+} from "@/lib/registries/epic-runtime-worker-factory-slot";
 
 /** The task and the open tab a suite's pool session is built for. */
 export interface PoolTaskTabIdentity {
@@ -52,9 +58,140 @@ export function mountPoolTab(
   readonly controller: EpicSessionController;
   readonly spy: PoolTaskTransportSpy;
 } {
+  const { controller, spy } = mountPoolTabOver(identity, ui, null);
+  return { controller, spy };
+}
+
+/**
+ * The worker's messages as a window receives them from a real worker: each in
+ * a task of its own, in the order it was posted, with the window's effects
+ * run between two of them. The fixture's bridge delivers every post at once,
+ * so everything a lane callback publishes reaches the window inside one
+ * synchronous turn and the window never acts on a fact before the next one
+ * arrives.
+ */
+export interface WorkerTurns {
+  /**
+   * From here on each worker message reaches the window in its own turn.
+   * Until it is called the session boots over the fixture's own delivery.
+   */
+  begin(): void;
+  /** Settles once no worker message is waiting for its turn. */
+  idle(): Promise<void>;
+}
+
+/**
+ * {@link openPoolTab} whose worker messages are handed to the window one per
+ * turn once the case calls `turns.begin()`. Every other user of the fixture
+ * keeps the fixture's own delivery.
+ */
+export function openPoolTabWithWorkerTurns(identity: PoolTaskTabIdentity): {
+  readonly controller: EpicSessionController;
+  readonly spy: PoolTaskTransportSpy;
+  readonly turns: WorkerTurns;
+} {
+  const turns = createWorkerTurns();
+  const { controller, spy } = mountPoolTabOver(
+    identity,
+    <EpicAccessCoordinator />,
+    turns,
+  );
+  return { controller, spy, turns: turns.api };
+}
+
+interface WorkerTurnsInstaller {
+  readonly api: WorkerTurns;
+  wrap(worker: RuntimeWorkerLike): RuntimeWorkerLike;
+}
+
+function createWorkerTurns(): WorkerTurnsInstaller {
+  let oneAtATime = false;
+  const waiting: (() => void)[] = [];
+  const idleWaiters: (() => void)[] = [];
+  let scheduled = false;
+
+  function settleIdle(): void {
+    if (waiting.length > 0 || scheduled) return;
+    for (const resolve of idleWaiters.splice(0)) resolve();
+  }
+  function scheduleNext(): void {
+    if (scheduled || waiting.length === 0) return;
+    scheduled = true;
+    setTimeout(() => {
+      scheduled = false;
+      const deliver = waiting.shift();
+      if (deliver !== undefined) act(deliver);
+      scheduleNext();
+      settleIdle();
+    }, 0);
+  }
+
+  return {
+    api: {
+      begin(): void {
+        oneAtATime = true;
+      },
+      idle(): Promise<void> {
+        return new Promise((resolve) => {
+          idleWaiters.push(resolve);
+          settleIdle();
+        });
+      },
+    },
+    wrap(worker): RuntimeWorkerLike {
+      const listeners = new Set<(event: BridgeMessageEventLike) => void>();
+      let terminated = false;
+      const dispatch = (event: BridgeMessageEventLike): void => {
+        for (const listener of [...listeners]) listener(event);
+      };
+      worker.addEventListener("message", (event) => {
+        if (!oneAtATime) {
+          dispatch(event);
+          return;
+        }
+        waiting.push(() => {
+          if (!terminated) dispatch(event);
+        });
+        scheduleNext();
+      });
+      return {
+        postMessage: (message, transfer) => {
+          worker.postMessage(message, transfer);
+        },
+        addEventListener: (_type, listener) => {
+          listeners.add(listener);
+        },
+        removeEventListener: (_type, listener) => {
+          listeners.delete(listener);
+        },
+        terminate: () => {
+          terminated = true;
+          worker.terminate();
+        },
+        onWorkerFault: (listener) => {
+          worker.onWorkerFault(listener);
+        },
+      };
+    },
+  };
+}
+
+function mountPoolTabOver(
+  identity: PoolTaskTabIdentity,
+  ui: ReactElement,
+  turns: WorkerTurnsInstaller | null,
+): {
+  readonly controller: EpicSessionController;
+  readonly spy: PoolTaskTransportSpy;
+} {
   const { epicId, tabId, tabName } = identity;
   const controller = getEpicSessionController();
   const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+  if (turns !== null) {
+    const spyFactory = getEpicRuntimeWorkerFactoryOverride();
+    if (spyFactory === null) throw new Error("the spy installed no worker");
+    __setEpicRuntimeWorkerFactoryForTests(() => turns.wrap(spyFactory()));
+  }
   // No computer is listed, so the pool serves the task.
   mountTestSelectionAuthority({ hosts: [] });
   openTestEpicTab(tabId, epicId, tabName);

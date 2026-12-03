@@ -53,6 +53,9 @@ import {
 } from "@/hooks/sandboxes/use-host-sandbox-end";
 import { useTerminalKillFor } from "@/hooks/terminal/use-terminal-kill-for-mutation";
 import { useTileOpenRequested } from "@/lib/canvas/tile-open/tile-open-provenance";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type {
   TerminalDataWriter,
   TerminalSessionStoreHandle,
@@ -408,6 +411,23 @@ function sleepsUntilRequested(input: {
  * Nor is an agent still being created, whose record does not exist yet: the
  * wait there is the setup the notice is showing.
  */
+/**
+ * The tiles whose bootstrap may attach to a running PTY but never create one:
+ * a cross-host replica (its owner creates), a restored tile nobody asked to
+ * start, and a provisional row (this session has not answered for it yet).
+ */
+function attachesOnly(reasons: {
+  readonly isCloudReplica: boolean;
+  readonly isSleepingUnrequested: boolean;
+  readonly awaitsAuthority: boolean;
+}): boolean {
+  return (
+    reasons.isCloudReplica ||
+    reasons.isSleepingUnrequested ||
+    reasons.awaitsAuthority
+  );
+}
+
 function TuiAgentAwaitingRecord(props: {
   readonly node: EpicNodeRef;
   readonly tileId: string;
@@ -465,6 +485,16 @@ function TuiAgentTileLive(
   const sessionId = props.node.id;
   const instanceId = props.node.instanceId;
   const agent = useEpicTerminalAgent(sessionId);
+  // A row held from the session this one replaced: its computer and residency
+  // are that session's. The tile attaches to a live PTY and navigates, but
+  // creates and changes nothing until this session's own list answers for it.
+  const awaitsAuthority = useMaybeEpicStore(
+    useCallback(
+      (state: OpenEpicState) => isProvisionalRecordRow(state, sessionId),
+      [sessionId],
+    ),
+    false,
+  );
   const hostEntry = useHostDirectoryEntry(hostId);
   // Read off the directory entry this component already holds rather than
   // opening a second reachability subscription per tile: the outer component
@@ -507,7 +537,7 @@ function TuiAgentTileLive(
   const prepareLaunchMutateAsync = prepareLaunch.mutateAsync;
   const preparePayload =
     useCallback(async (): Promise<TerminalCreatePayload | null> => {
-      if (agent === null) return null;
+      if (agent === null || awaitsAuthority) return null;
       // Unreachable while `adoptOnly` holds the create effect shut, and kept
       // as the second half of that gate rather than trusting one flag: this is
       // the function that would hand a null resume id to the owner host's
@@ -587,7 +617,7 @@ function TuiAgentTileLive(
         shellArgs: [...session.terminalShellArgs],
         worktreeBusyPaths: [...session.worktreeBusyPaths],
       };
-    }, [agent, epicId, prepareLaunchMutateAsync]);
+    }, [agent, awaitsAuthority, epicId, prepareLaunchMutateAsync]);
 
   const prepareLaunchReset = prepareLaunch.reset;
   const resetPrepare = useMemo(
@@ -650,7 +680,11 @@ function TuiAgentTileLive(
     // an agent archived while its PTY was alive reads `sleeping` until that
     // PTY exits, and a tile that refused to attach would show an asleep
     // notice over a session that is running right now.
-    adoptOnly: isCloudReplica || isSleepingUnrequested,
+    adoptOnly: attachesOnly({
+      isCloudReplica,
+      isSleepingUnrequested,
+      awaitsAuthority,
+    }),
     resetPrepare,
   });
   const hostHasSession = bootstrap.hostHasSession;
@@ -747,7 +781,7 @@ function TuiAgentTileLive(
     // ARM-RESTART-SUPPRESSION that has nothing to suppress, and it keeps the
     // refusal readable at the call site instead of resting entirely on a flag
     // handed to a hook three files away.
-    if (isCloudReplica) return;
+    if (isCloudReplica || awaitsAuthority) return;
     // Also the latch the restored-tile gate reads. Without it the gate would
     // refuse the very revive this function exists to perform: a reap stamps
     // the record `sleeping`, and on a restored tile that stamp would hold
@@ -756,7 +790,7 @@ function TuiAgentTileLive(
     setRevivedInTile(true);
     armRestartSuppression();
     retryTerminal();
-  }, [armRestartSuppression, isCloudReplica, retryTerminal]);
+  }, [armRestartSuppression, awaitsAuthority, isCloudReplica, retryTerminal]);
   /**
    * The PASSIVE reap, which is not a request.
    *
@@ -800,7 +834,11 @@ function TuiAgentTileLive(
     // affordance's absence is a rendering decision and this is the mutation:
     // the two should not be able to drift apart. `pendingRestartRef` is set
     // only below this line, so the deferred path cannot arm either.
-    if (!mayRestartAfterWorkspaceBindingChange(agent?.origin ?? null)) return;
+    if (
+      awaitsAuthority ||
+      !mayRestartAfterWorkspaceBindingChange(agent?.origin ?? null)
+    )
+      return;
     // A RESTART IS A REQUEST, and the latch has to be set here - above the
     // branch - because both arms below end in the same create.
     //
@@ -824,23 +862,27 @@ function TuiAgentTileLive(
     }
     pendingRestartRef.current = true;
     retryTerminal();
-  }, [agent?.origin, hostHasSession, performRestartKill, retryTerminal]);
+  }, [
+    agent?.origin,
+    awaitsAuthority,
+    hostHasSession,
+    performRestartKill,
+    retryTerminal,
+  ]);
   useEffect(() => {
     if (!pendingRestartRef.current) return;
     // REVALIDATED HERE, not just where the intent was armed. The arm and the
     // fire are separated by a round trip (`terminal.list` settling), and the
-    // projection can be replaced in between - so an intent recorded while this
-    // row was local must not fire against a row that is now a replica, whose
-    // PTY belongs to another machine.
-    //
-    // Today the ref can only be armed for a non-cloud row and a live
-    // registry row does not become a replica (the list union suppresses a
-    // cloud copy of an id this host holds), so this is unreachable in the
-    // shipped app. It is here because the invariant belongs at the point of
-    // EXECUTION: the arming guard protects the decision, this one protects the
-    // act, and only the second one is still true if a later edit moves the
-    // arming.
-    if (!mayRestartAfterWorkspaceBindingChange(agent?.origin ?? null)) {
+    // row can change in between: a session swap carries it into the successor
+    // as provisional, and a provisional row may not kill or recreate a PTY on
+    // the replaced session's computer. The same holds for a row that is now a
+    // replica, whose PTY belongs to another machine. An intent armed on an
+    // authoritative local row is dropped here once either is true, so the
+    // restart fires only against a row this session still owns.
+    if (
+      awaitsAuthority ||
+      !mayRestartAfterWorkspaceBindingChange(agent?.origin ?? null)
+    ) {
       pendingRestartRef.current = false;
       return;
     }
@@ -854,7 +896,7 @@ function TuiAgentTileLive(
       pendingRestartRef.current = false;
     }
     // `null`: list still settling, keep waiting.
-  }, [agent?.origin, hostHasSession, performRestartKill]);
+  }, [agent?.origin, awaitsAuthority, hostHasSession, performRestartKill]);
   // Lift the suppression once the recreated PTY is back (`hostHasSession`
   // cycles false → true), or the relaunch errored (the body then renders the
   // inline error, not the live host). Ref assignments only - no setState - so a
@@ -974,6 +1016,7 @@ function TuiAgentTileLive(
         epicId={epicId}
         viewTabId={props.viewTabId}
         agent={agent}
+        awaitsAuthority={awaitsAuthority}
         isOwnerActive={isOwnerActive}
         onWorkspaceBindingCommitted={restartAfterWorkspaceBindingChange}
       />
@@ -1250,6 +1293,8 @@ interface TerminalAgentPreLaunchToolbarProps {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly agent: TuiAgentProjection;
+  /** A provisional row: shown, never rebound, forked or stopped from here. */
+  readonly awaitsAuthority: boolean;
   readonly isOwnerActive: boolean;
   readonly onWorkspaceBindingCommitted: () => void;
 }
@@ -1350,6 +1395,7 @@ function TerminalAgentPreLaunchToolbar(
     toolbarHostId,
   ]);
   const forkDisabled =
+    props.awaitsAuthority ||
     props.hostClient === null ||
     props.agent.harnessSessionId === null ||
     !bindingQuery.isSuccess;
@@ -1403,7 +1449,7 @@ function TerminalAgentPreLaunchToolbar(
           seen; `mayRestartAfterWorkspaceBindingChange` is the other half. */}
       {props.agent.origin === "cloud" ? null : (
         <HostWorkspaceSelector
-          disabled={false}
+          disabled={props.awaitsAuthority}
           surface={{
             kind: "terminal-agent",
             hostId: props.hostId,
@@ -1542,11 +1588,13 @@ function TerminalAgentPreLaunchToolbar(
           viewTabId={props.viewTabId}
           layout="chip"
         />
-        <TerminalAgentHeaderControls
-          epicId={props.epicId}
-          viewTabId={props.viewTabId}
-          tuiAgentId={props.agent.id}
-        />
+        {props.awaitsAuthority ? null : (
+          <TerminalAgentHeaderControls
+            epicId={props.epicId}
+            viewTabId={props.viewTabId}
+            tuiAgentId={props.agent.id}
+          />
+        )}
       </div>
       <TerminalAgentForkDialog
         open={forkDialogIntent !== null}

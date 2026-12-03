@@ -15,6 +15,7 @@ import { readEpicDocRecordArms } from "@/stores/epics/open-epic/doc-record-arms"
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { ownValue } from "@/lib/own-value";
+import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 
 type ReparentRoute = ChatWriteRoute | "doc";
 
@@ -24,6 +25,7 @@ export function agentReparentRoute(
   node: ProjectedReparentNode,
   ownerHostId: string | null,
 ): ReparentRoute {
+  if (isProvisionalRecordRow(state, node.id)) return "unavailable";
   if (node.type === "terminal-agent") {
     const agent = ownValue(state.tuiAgents.byId, node.id);
     return agent === undefined || agent.docResident ? "doc" : "registry-rpc";

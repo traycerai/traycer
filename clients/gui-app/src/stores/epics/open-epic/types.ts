@@ -512,6 +512,30 @@ export const EMPTY_TERMINAL_AGENTS_SLICE: TerminalAgentsSlice = Object.freeze({
   allIds: EMPTY_ARRAY,
 });
 
+/**
+ * The rows the record slices show that are not records: what a swap must not
+ * carry as a record and what no write may act on. See
+ * `runtime/provisional-record-rows.ts`.
+ */
+export interface RecordStandIns {
+  /** Chats shown from a creation this session holds open. */
+  readonly pendingChatIds: readonly string[];
+  /** Chats shown provisionally, each with the host the replaced session showed it on. */
+  readonly provisionalChatSourceHosts: Readonly<Record<string, string | null>>;
+  /** Terminal agents shown provisionally. */
+  readonly provisionalTuiAgentIds: readonly string[];
+}
+
+const NO_PROVISIONAL_CHAT_SOURCE_HOSTS: Readonly<
+  Record<string, string | null>
+> = Object.freeze({});
+
+export const EMPTY_RECORD_STAND_INS: RecordStandIns = Object.freeze({
+  pendingChatIds: EMPTY_ARRAY,
+  provisionalChatSourceHosts: NO_PROVISIONAL_CHAT_SOURCE_HOSTS,
+  provisionalTuiAgentIds: EMPTY_ARRAY,
+});
+
 export const EMPTY_AGENT_ROLES_SLICE: AgentRolesSlice = Object.freeze({
   byAgentId: Object.freeze({} as Record<string, readonly RoleClaim[]>),
 });

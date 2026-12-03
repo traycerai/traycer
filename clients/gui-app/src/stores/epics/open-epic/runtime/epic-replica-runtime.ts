@@ -72,7 +72,13 @@ import type { HotDocBudgetSink } from "@/stores/replica-memory/hot-doc-budget";
 import type { EpicRuntimeAccountingPort } from "./epic-runtime-accounting-port";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import type { EpicDocRecordArms } from "../projection-helpers";
-import type { EpicArtifactRoomAvailability } from "../types";
+import type {
+  ChatsSlice,
+  EpicArtifactRoomAvailability,
+  RecordStandIns,
+  TerminalAgentsSlice,
+} from "../types";
+import type { ProvisionalRecordPlane } from "./provisional-record-rows";
 import type {
   PendingChatCreation,
   PendingChatCreationCloudRow,
@@ -389,6 +395,12 @@ export interface EpicReplicaRuntime {
   beginPendingChatCreation(pending: PendingChatCreation): void;
   carryPendingChatCreations(creations: readonly RetainedChatCreation[]): void;
   readPendingChatCreations(): readonly RetainedChatCreation[];
+  carryProvisionalRecords(
+    chats: ChatsSlice,
+    tuiAgents: TerminalAgentsSlice,
+    standIns: RecordStandIns,
+  ): void;
+  retireProvisionalRecords(plane: ProvisionalRecordPlane): void;
   clearPendingChatCreation(chatId: string): void;
   expirePendingChatCreationForCloudRow(row: PendingChatCreationCloudRow): void;
 
@@ -592,6 +604,8 @@ export function createEpicReplicaRuntime(
   let poolStatusAuthority: string | null = null;
   let poolRecordsAuthority: string | null = null;
   let poolTaskReady = false;
+  let poolOpenRecordsDenied = false;
+  let poolOpenStatus: "pending" | "closed" | "failed" = "pending";
   let poolTaskFenced = false;
   let poolPermissionTransition = false;
   /**
@@ -1427,11 +1441,15 @@ export function createEpicReplicaRuntime(
                 laneSelection.statusStreamClientFactory(id, {
                   ...callbacks,
                   onSnapshot: (frame, durability) => {
-                    callbacks.onSnapshot(frame, durability);
-                    poolStatusAuthority = frame.authorityEpoch;
-                    notePoolTaskReady();
-                    if (hasCarriedWritesToSend())
-                      drainWritePathsAfterReconnect();
+                    // A deleted snapshot also clears permission. Publish both
+                    // facts before a first-open candidate chooses how to close.
+                    delivery.batch(() => {
+                      callbacks.onSnapshot(frame, durability);
+                      poolStatusAuthority = frame.authorityEpoch;
+                      notePoolTaskReady();
+                      if (hasCarriedWritesToSend())
+                        drainWritePathsAfterReconnect();
+                    });
                   },
                   onTransition: (frame, durability) => {
                     poolPermissionTransition =
@@ -1443,7 +1461,17 @@ export function createEpicReplicaRuntime(
                     }
                   },
                 })
-            : laneSelection.statusStreamClientFactory,
+            : (id, callbacks) =>
+                laneSelection.statusStreamClientFactory(id, {
+                  ...callbacks,
+                  // As on the pool: a deleted snapshot also clears permission,
+                  // and the window closes the task on the first it reads.
+                  onSnapshot: (frame, durability) => {
+                    delivery.batch(() => {
+                      callbacks.onSnapshot(frame, durability);
+                    });
+                  },
+                }),
           getCurrentUserId,
           isDisposed: () => isDisposed() || poolTaskFenced,
           onStateSlices: (slices) => {
@@ -1463,6 +1491,10 @@ export function createEpicReplicaRuntime(
               records.publishLaneSnapshotLoaded();
               if (onPool) {
                 poolRecordsAuthority = authorityEpoch;
+                if (poolOpenStatus === "failed") {
+                  fencePoolTask("failed");
+                  return;
+                }
                 notePoolTaskReady();
                 if (hasCarriedWritesToSend()) drainWritePathsAfterReconnect();
               }
@@ -1480,27 +1512,8 @@ export function createEpicReplicaRuntime(
                 poolRecordsAuthority = null;
               }
               applyControlEvent(event);
-              if (
-                onPool &&
-                event.kind === "transport-status" &&
-                event.status === "closed" &&
-                event.reason?.kind === "fatalError" &&
-                event.reason.details.retryable !== true
-              ) {
-                if (event.reason.details.code === "EPIC_ACCESS_DENIED") {
-                  if (!event.ownsControlCycle) return;
-                  // The control lane's denial proves the viewer lost the task
-                  // even before a status snapshot: a retry, or a session
-                  // replacing a mounted one, can be refused before its first.
-                  if (!control.sink.read().accessLost)
-                    applyControlEvent({
-                      kind: "permission-changed",
-                      role: null,
-                    });
-                  if (poolTaskReady) return;
-                }
-                fencePoolTask("failed");
-              }
+              if (onPool && event.kind === "transport-status")
+                applyPoolLaneStatus(event);
             });
           },
           getWorkspaceContext: () =>
@@ -1557,13 +1570,74 @@ export function createEpicReplicaRuntime(
           onProbeOutcome: (outcome) => {
             applyProbeOutcome(outcome);
           },
-          onRequiredLaneUnsupported: () => {
-            applyRequiredLaneUnsupported();
+          onRequiredLaneUnsupported: (lane) => {
+            applyRequiredLaneUnsupported(lane);
           },
         });
 
   let installedArm: EpicAdapterArm | null = null;
   let unsubscribeLaneSupport: (() => void) | null = null;
+
+  function settlePoolOpenDenial(): void {
+    if (!poolOpenRecordsDenied || poolOpenStatus === "pending") return;
+    const { accessLost, epicDeleted } = control.sink.read();
+    if (!accessLost && epicDeleted === null) {
+      applyControlEvent({ kind: "permission-changed", role: null });
+    }
+  }
+
+  function endPoolOpenStatus(outcome: "closed" | "failed"): void {
+    poolOpenStatus = outcome;
+    settlePoolOpenDenial();
+    if (
+      outcome === "failed" &&
+      !poolOpenRecordsDenied &&
+      poolRecordsAuthority !== null
+    ) {
+      fencePoolTask("failed");
+    }
+  }
+
+  function applyPoolAccessDenied(ownsControlCycle: boolean): void {
+    if (!ownsControlCycle) {
+      if (!poolTaskReady) {
+        poolOpenRecordsDenied = true;
+        settlePoolOpenDenial();
+      }
+      return;
+    }
+    if (!control.sink.read().accessLost)
+      applyControlEvent({ kind: "permission-changed", role: null });
+    if (!poolTaskReady) fencePoolTask("failed");
+  }
+
+  function applyPoolLaneStatus(
+    event: Extract<EpicControlEvent, { kind: "transport-status" }>,
+  ): void {
+    if (event.status !== "closed") return;
+    const fatal =
+      event.reason?.kind === "fatalError" &&
+      event.reason.details.retryable !== true
+        ? event.reason.details.code
+        : null;
+    if (fatal === "EPIC_ACCESS_DENIED") {
+      if (event.ownsControlCycle || event.carriesRecords)
+        applyPoolAccessDenied(event.ownsControlCycle);
+      return;
+    }
+    // EPIC_NOT_FOUND is the pool's task-wide refusal. An independent status
+    // failure can precede the records verdict, so leave records alive for it.
+    if (
+      !poolTaskReady &&
+      event.ownsControlCycle &&
+      fatal !== "EPIC_NOT_FOUND"
+    ) {
+      endPoolOpenStatus(fatal === null ? "closed" : "failed");
+      return;
+    }
+    if (fatal !== null || (event.carriesRecords && poolOpenStatus === "failed"))
+      fencePoolTask("failed");
+  }
 
   function notePoolTaskReady(): void {
     if (
@@ -1966,11 +2040,14 @@ export function createEpicReplicaRuntime(
    * arm, reset the planes, open `@1`. Idempotent - the arm reports once, and
    * an arm already replaced is not replaced again.
    */
-  function applyRequiredLaneUnsupported(): void {
-    if (disposed) return;
-    if (installedArm !== "lanes") return;
+  function applyRequiredLaneUnsupported(lane: "status" | "other"): void {
+    if (disposed || (!onPool && installedArm !== "lanes")) return;
     if (onPool) {
-      fencePoolTask("failed");
+      if (lane === "status" && !poolTaskReady) {
+        delivery.batch(() => endPoolOpenStatus("failed"));
+      } else {
+        fencePoolTask("failed");
+      }
       return;
     }
     executeTransition("legacy");
@@ -2001,7 +2078,11 @@ export function createEpicReplicaRuntime(
    * on any transport where the manifest CAN decide, it already has.
    */
   function applyProbeOutcome(outcome: EpicLaneProbeOutcome): void {
-    if (disposed || onPool) return;
+    if (disposed) return;
+    if (onPool) {
+      if (outcome === "unsupported") applyRequiredLaneUnsupported("status");
+      return;
+    }
     if (installedArm === "lanes") return;
     if (outcome === "succeeded") {
       executeTransition("lanes");
@@ -2104,6 +2185,7 @@ export function createEpicReplicaRuntime(
     // Fence incoming frames and end subscriptions while keeping the local
     // replica and its unsynced work available for the registry to retain.
     delivery.batch(() => {
+      if (onPool && poolOpenRecordsDenied) endPoolOpenStatus("closed");
       records.detach();
       detachWhateverIsOpen("transport-only");
       control.noteTransportDetached();
@@ -2290,6 +2372,12 @@ export function createEpicReplicaRuntime(
       records.carryPendingChatCreations(creations);
     },
     readPendingChatCreations: () => records.readPendingChatCreations(),
+    carryProvisionalRecords: (chats, tuiAgents, standIns) => {
+      records.carryProvisionalRecords(chats, tuiAgents, standIns);
+    },
+    retireProvisionalRecords: (plane) => {
+      records.retireProvisionalRecords(plane);
+    },
     clearPendingChatCreation: (chatId) => {
       records.clearPendingChatCreation(chatId);
     },
