@@ -1026,15 +1026,7 @@ function applyGuestPresentation(
     null,
   );
   applyGuestViewport(guest, null);
-  if (guest.drawHoldId !== null) {
-    const width = guest.retainedSize?.width || PARKED_VIEWPORT_WIDTH_PX;
-    const height = guest.retainedSize?.height || PARKED_VIEWPORT_HEIGHT_PX;
-    // Limit the invisible filter's surface to the guest's own painted area.
-    const style = guest.wrapper.style;
-    style.width = `${width}px`;
-    style.height = `${height}px`;
-    style.transform = drawHeldTransform(width, height);
-  }
+  if (guest.drawHoldId !== null) fitDrawHeldGuest(guest);
 }
 
 /**
@@ -1043,10 +1035,16 @@ function applyGuestPresentation(
  * it divides positions by 1 + x * horizontal + y * vertical. The one-pixel
  * inset allows for rounding. Viewport units track window resize and app zoom.
  */
-function drawHeldTransform(width: number, height: number): string {
+function fitDrawHeldGuest(guest: GuestRecord): void {
+  const width = guest.retainedSize?.width || PARKED_VIEWPORT_WIDTH_PX;
+  const height = guest.retainedSize?.height || PARKED_VIEWPORT_HEIGHT_PX;
   const horizontal = `max(0, calc(1px / max(1px, 100vw - 1px) - 1 / ${width}))`;
   const vertical = `max(0, calc(1px / max(1px, 100vh - 1px) - 1 / ${height}))`;
-  return `matrix3d(1, 0, 0, ${horizontal}, 0, 1, 0, ${vertical}, 0, 0, 1, 0, 0, 0, 0, 1)`;
+  // Limit the invisible filter's surface to the guest's own painted area.
+  const style = guest.wrapper.style;
+  style.width = `${width}px`;
+  style.height = `${height}px`;
+  style.transform = `matrix3d(1, 0, 0, ${horizontal}, 0, 1, 0, ${vertical}, 0, 0, 1, 0, 0, 0, 0, 1)`;
 }
 
 function applyGuestViewport(
