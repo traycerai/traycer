@@ -155,11 +155,11 @@ describe("BrowserViewEntryFactory", () => {
     const pass = { preventDefault: vi.fn() };
 
     contents.emit("before-input-event", pass, {
-      ...personKey("r", "KeyR"),
+      ...personKey("k", "KeyK"),
       control: true,
     });
     contents.emit("before-input-event", pass, {
-      ...debuggerKey("r", "KeyR"),
+      ...debuggerKey("k", "KeyK"),
       control: true,
     });
 
@@ -169,7 +169,7 @@ describe("BrowserViewEntryFactory", () => {
 
   it("passes on as the person's a marked key the agent focus guard vouches it is sending on for them", () => {
     const { agentFocus, contents } = createHarness({ now: 0 }, false);
-    const sentOn = { ...debuggerKey("r", "KeyR"), control: true };
+    const sentOn = { ...debuggerKey("k", "KeyK"), control: true };
     // The guard's own vouching, through `sendHeldKeys`, is
     // `browser-view-agent-focus.test.ts`'s.
     const vouches = vi

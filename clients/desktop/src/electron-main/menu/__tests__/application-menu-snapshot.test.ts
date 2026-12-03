@@ -47,19 +47,20 @@ import {
 import { notePress, noteTyped } from "../menu-reload-target";
 
 /** A page whose frame holds its window's focus while it is `focusedFrame`. */
-class FakePage {
-  focusedFrame: object | null = null;
-  readonly frame = {};
-
-  constructor() {
-    electronState.pagesByFrame.set(this.frame, this);
-  }
-  isDevToolsFocused(): boolean {
-    return false;
-  }
-  isDestroyed(): boolean {
-    return false;
-  }
+function fakePage(): {
+  readonly page: Pick<WebContents, "isDevToolsFocused" | "isDestroyed"> & {
+    focusedFrame: WebContents["focusedFrame"];
+  };
+  readonly frame: NonNullable<WebContents["focusedFrame"]>;
+} {
+  const page = {
+    focusedFrame: null,
+    isDevToolsFocused: () => false,
+    isDestroyed: () => false,
+  };
+  const frame = {} as NonNullable<WebContents["focusedFrame"]>;
+  electronState.pagesByFrame.set(frame, page);
+  return { page, frame };
 }
 
 function menuItem(
@@ -162,13 +163,13 @@ function buildApplicationMenu(click: (...args: readonly unknown[]) => void): {
   };
 }
 
-const app = new FakePage();
-const tab = new FakePage();
+const { page: app, frame: appFrame } = fakePage();
+const { page: tab, frame: tabFrame } = fakePage();
 const sender = app as WebContents;
 
 beforeEach(() => {
   electronState.applicationMenu = null;
-  app.focusedFrame = app.frame;
+  app.focusedFrame = appFrame;
   noteTyped(sender);
   electronState.windowsByWebContents.clear();
   electronState.windowsByWebContents.set(sender, electronState.browserWindow);
@@ -265,10 +266,10 @@ describe("application menu snapshots", () => {
     const click = vi.fn();
     const application = buildApplicationMenu(click);
     electronState.applicationMenu = application.menu;
-    app.focusedFrame = tab.frame;
+    app.focusedFrame = tabFrame;
     const snapshot = readApplicationMenuSnapshot(sender);
     // The open menu holds the focus once it is open.
-    app.focusedFrame = app.frame;
+    app.focusedFrame = appFrame;
 
     executeApplicationMenuItem(sender, snapshot.revision, "file/0");
 
@@ -281,9 +282,9 @@ describe("application menu snapshots", () => {
     const click = vi.fn();
     const application = buildApplicationMenu(click);
     electronState.applicationMenu = application.menu;
-    app.focusedFrame = tab.frame;
+    app.focusedFrame = tabFrame;
     notePress(sender);
-    app.focusedFrame = app.frame;
+    app.focusedFrame = appFrame;
     const snapshot = readApplicationMenuSnapshot(sender);
 
     executeApplicationMenuItem(sender, snapshot.revision, "file/0");
