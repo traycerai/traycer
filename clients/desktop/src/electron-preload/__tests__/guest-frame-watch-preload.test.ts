@@ -20,7 +20,7 @@ function isGuestFrameWatch(value: unknown): value is GuestFrameWatch {
   return (
     typeof value === "object" &&
     value !== null &&
-    ["sequence", "scrolledSince", "inputs", "alive"].every(
+    ["scrolls", "inputs", "alive"].every(
       (name) => typeof Reflect.get(value, name) === "function",
     )
   );
@@ -44,12 +44,11 @@ describe("guest frame-watch preload", () => {
           capture: true,
         },
       );
-      const since = watch.sequence();
+      const since = watch.scrolls();
 
       window.dispatchEvent(new Event(type));
 
-      expect(watch.scrolledSince(window, since)).toBe(true);
-      expect(watch.scrolledSince(window, watch.sequence())).toBe(false);
+      expect(watch.scrolls()).toBe(since + 1);
     },
   );
 

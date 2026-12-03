@@ -8056,10 +8056,10 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
      */
     scrolls: Map<string, (target: ScrollTarget) => void>;
     /**
-     * Each scroll or scroll-end event an owner's document had, in order, as
-     * the guest's frame-watch preload counts them; by owner.
+     * The owner whose document had each scroll or scroll-end event, in order,
+     * as the guest's frame-watch preload counts them.
      */
-    scrollEvents: { key: string; target: ScrollTarget }[];
+    scrollEvents: string[];
     /** Input each document's frame-watch preload counted, by `session:frameId`. */
     inputCounts: Map<string, number>;
     /** Documents, by `session:frameId`, the guests' preloads did not run in. */
@@ -8507,19 +8507,8 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
         ...(preloadedIn !== null
           ? {
               [GUEST_FRAME_WATCH_GLOBAL]: {
-                sequence: () => frames.scrollEvents.length,
-                scrolledSince: (target: unknown, since: number) =>
-                  frames.scrollEvents
-                    .slice(since)
-                    .some(
-                      (event) =>
-                        event.key === key &&
-                        (event.target === "document"
-                          ? document
-                          : event.target === "holder"
-                            ? holder
-                            : null) === target,
-                    ),
+                scrolls: () =>
+                  frames.scrollEvents.filter((owner) => owner === key).length,
                 inputs: () => frames.inputCounts.get(preloadedIn) ?? 0,
                 alive: () => !frames.preloadDropped.includes(preloadedIn),
               },
@@ -8679,7 +8668,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       preloadDropped: [],
       preloadMissing: [],
       scroll: (key, target, type, stoppedByPage) => {
-        frames.scrollEvents.push({ key, target });
+        frames.scrollEvents.push(key);
         if (!stoppedByPage) frames.scrolls.get(`${key} ${type}`)?.(target);
       },
       input: (world, type, stoppedByPage) => {
@@ -10386,25 +10375,27 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     expect(view.crops).toEqual([]);
   });
 
-  it.each([
-    { target: "document", result: MOVED },
-    { target: "holder", result: MOVED },
-    { target: "elsewhere", result: CROPPED_SCREENSHOT },
-  ] as const)(
-    "answers a CDP screenshot of a frame whose document gets a scroll event on the $target while it is copied",
-    async ({ target, result }) => {
-      const { result: answered } = await screenshotCutFrame(
-        WIDE_FRAME,
-        (frames) => {
-          frames.ownerAncestors["root:FRAME-2"] = [ANCESTOR];
-          frames.onFence = () => {
-            frames.onFence = null;
-            frames.scroll("root:FRAME-2", target, "scroll", false);
-          };
-        },
-      );
+  // A scroll anywhere in the document may move the frame: anchor positioning
+  // places it by a scroller outside its own chain.
+  it.each(
+    (["document", "holder", "elsewhere"] as const).flatMap((target) =>
+      (["scroll", "scrollend"] as const).flatMap((type) =>
+        [true, false].map((preloaded) => ({ target, type, preloaded })),
+      ),
+    ),
+  )(
+    "refuses a CDP screenshot of a frame whose document gets a $type event on the $target while it is copied (the preload counts it: $preloaded)",
+    async ({ target, type, preloaded }) => {
+      const { result } = await screenshotCutFrame(WIDE_FRAME, (frames) => {
+        frames.ownerAncestors["root:FRAME-2"] = [ANCESTOR];
+        if (!preloaded) frames.unpreloaded = ["root:FRAME-1"];
+        frames.onFence = () => {
+          frames.onFence = null;
+          frames.scroll("root:FRAME-2", target, type, false);
+        };
+      });
 
-      expect(answered).toEqual(result);
+      expect(result).toEqual(MOVED);
     },
   );
 
@@ -10412,7 +10403,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     { target: "document", type: "scroll", result: MOVED },
     { target: "holder", type: "scroll", result: MOVED },
     { target: "document", type: "scrollend", result: MOVED },
-    { target: "elsewhere", type: "scroll", result: CROPPED_SCREENSHOT },
+    { target: "elsewhere", type: "scroll", result: MOVED },
   ] as const)(
     "answers a CDP screenshot of a frame whose page stops a $type event on the $target before the desktop's listener while it is copied",
     async ({ target, type, result }) => {

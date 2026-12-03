@@ -9,10 +9,8 @@ export const GUEST_FRAME_WATCH_GLOBAL = "__traycerGuestFrameWatch";
 export const ELECTRON_ISOLATED_WORLD_NAME = "Electron Isolated Context";
 
 export interface GuestFrameWatch {
-  /** How many scroll and scroll-end events the document has had. */
-  readonly sequence: () => number;
-  /** Whether `target` had one after `sequence()` answered `since`. */
-  readonly scrolledSince: (target: EventTarget, since: number) => boolean;
+  /** How many scroll and scroll-end events the document has had, of any target. */
+  readonly scrolls: () => number;
   /**
    * How many events of input that can scroll the document or one holding it
    * (`wheel`, `touchstart`, `touchmove`, `pointerdown`, `keydown`) it had.

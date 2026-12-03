@@ -12,15 +12,14 @@ import {
  * desktop reads the counts over CDP while it screenshots a frame
  * (`GuestFrameWatch`).
  */
-let sequence = 0;
-const scrolled = new WeakMap<EventTarget, number>();
 const listening = { capture: true, passive: true };
-const note = (event: Event): void => {
-  sequence += 1;
-  if (event.target !== null) scrolled.set(event.target, sequence);
+
+let scrolls = 0;
+const scrolled = (): void => {
+  scrolls += 1;
 };
-addEventListener("scroll", note, listening);
-addEventListener("scrollend", note, listening);
+addEventListener("scroll", scrolled, listening);
+addEventListener("scrollend", scrolled, listening);
 
 let inputs = 0;
 const count = (): void => {
@@ -48,8 +47,7 @@ addEventListener(
 );
 
 const watch: GuestFrameWatch = {
-  sequence: () => sequence,
-  scrolledSince: (target, since) => (scrolled.get(target) ?? 0) > since,
+  scrolls: () => scrolls,
   inputs: () => inputs,
   alive: () => {
     heard = false;

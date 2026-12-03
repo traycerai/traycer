@@ -295,16 +295,17 @@ export const WATCH_LIMIT_MS = 30_000;
  * of it its document shows, is read as its `IntersectionObserver` computes it:
  * once the frame is painted, from where it is drawn, so after every script the
  * frame runs and with each box rounded as it is drawn. Any of them unlike its
- * first read, a scroll of the document or of an element the owner is in, an
+ * first read, a scroll anywhere in the document (anchor positioning can place
+ * the owner by a scroller it is not in, which the compositor moves alone), an
  * animation that may move a box (anything but opacity and colours) running or
- * about to on any of those elements, or a view transition running on any of
- * them, the root included, is a move. `end()` answers whether none was seen.
+ * about to on the owner or an element it is in, or a view transition running
+ * on any of them, the root included, is a move. `end()` answers whether none was seen.
  *
  * Scrolls are `scroll` and `scroll-end` events. Run `counted`, in the world
  * the guests' preloads run in, it reads the guest frame-watch preload's count,
- * whose listeners came before any page script's and so heard every one (a
- * document without it is a move). Otherwise it listens from the call on, after
- * the page's own listeners, which {@link refuseHiddenListeners} checks.
+ * whose listeners came before any page script's and so heard every one.
+ * Otherwise it listens from the call on, after the page's own listeners,
+ * which {@link refuseHiddenListeners} checks.
  */
 const WATCH_OWNER = `function (counted) {
   const readClips = ${READ_CLIPS};
@@ -337,18 +338,15 @@ const WATCH_OWNER = `function (counted) {
   };
   const first = read();
   let firstShown = null;
-  const counts = counted ? (globalThis[${JSON.stringify(GUEST_FRAME_WATCH_GLOBAL)}] ?? null) : null;
-  const since = counts === null ? 0 : counts.sequence();
-  let moved = first === null || (counted && counts === null);
+  const counts = counted ? globalThis[${JSON.stringify(GUEST_FRAME_WATCH_GLOBAL)}] : null;
+  const since = counts === null ? 0 : counts.scrolls();
+  let moved = first === null;
   let watching = true;
-  // A scroll of the document or of an element the owner is in.
-  const held = new Set([document]);
-  for (let node = owner; node !== null; node = parentOf(node)) held.add(node);
   const listening = { capture: true, passive: true };
   const scrollTypes = counted ? [] : ["scroll", "scrollend"];
-  const scrolled = (event) => {
-    if (held.has(event.target)) moved = true;
-    if (moved) stop();
+  const scrolled = () => {
+    moved = true;
+    stop();
   };
   for (const type of scrollTypes) addEventListener(type, scrolled, listening);
   const check = () => {
@@ -391,10 +389,7 @@ const WATCH_OWNER = `function (counted) {
     end: () => {
       if (watching) compare(shown.takeRecords());
       check();
-      if (counts !== null && !moved &&
-        (!counts.alive() || [...held].some((target) => counts.scrolledSince(target, since)))) {
-        moved = true;
-      }
+      if (counts !== null && !moved && (!counts.alive() || counts.scrolls() !== since)) moved = true;
       stop();
       return !moved;
     },
@@ -418,7 +413,7 @@ const HELD_INPUT_MS = 200;
  *
  * Run `counted`, in the world the guests' preloads run in, it reads the guest
  * frame-watch preload's input count, whose listeners came before any page
- * script's and so heard every one (a document without it may have had input).
+ * script's and so heard every one.
  * Otherwise it listens from the call on, after the page's own listeners,
  * which {@link refuseHiddenListeners} checks, and drops its listeners at the
  * end or the limit. `document.open()` drops every listener on the window, the
@@ -426,11 +421,11 @@ const HELD_INPUT_MS = 200;
  * page uses, and answers that input may have come unless it is heard.
  */
 const WATCH_INPUT = `(counted) => {
-  const counts = counted ? (globalThis[${JSON.stringify(GUEST_FRAME_WATCH_GLOBAL)}] ?? null) : null;
+  const counts = counted ? globalThis[${JSON.stringify(GUEST_FRAME_WATCH_GLOBAL)}] : null;
   const since = counts === null ? 0 : counts.inputs();
   const own = "traycer-input-watch-" + Math.random().toString(36).slice(2);
   const listening = { capture: true, passive: true };
-  let touched = counted && counts === null;
+  let touched = false;
   let heard = false;
   const touch = () => { touched = true; };
   const listeners = counted ? [] : [
