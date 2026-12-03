@@ -835,7 +835,13 @@ function arrayElements(
 interface ArrayMethod {
   readonly items: readonly number[];
   readonly result:
-    "none" | "copy" | "item" | "index" | "returns" | "flatReturns" | "reduced";
+    | "none"
+    | "copy"
+    | "item"
+    | "index"
+    | "returns"
+    | "flatReturns"
+    | "reduced";
 }
 
 const ARRAY_METHODS: ReadonlyMap<string, ArrayMethod> = new Map<
