@@ -56,7 +56,8 @@ const hoisted = vi.hoisted(() => ({
   createStoreBackedRevalidator: vi.fn(),
   revalidateCurrentContext: vi.fn(),
   refreshOutcome: "rotated" as "rotated" | "rejected" | "network-error",
-  refreshedToken: "refreshed-bearer",
+  signInToken: "",
+  refreshedToken: "",
 }));
 
 vi.mock("../../internal/host-auth", async (importOriginal) => {
@@ -182,7 +183,7 @@ function stage(input: {
   readonly client: FakeStreamClient;
 }): void {
   hoisted.resolveHostAuth.mockResolvedValue({
-    token: "sign-in-bearer",
+    token: hoisted.signInToken,
     authnBaseUrl: "https://authn.test",
     userId: "user-1",
   });
@@ -271,13 +272,16 @@ async function runList(): Promise<CommandResult> {
   return buildBotListCommand()(makeCtx());
 }
 
+let signInCase = 0;
 beforeEach(() => {
   vi.resetAllMocks();
+  signInCase += 1;
   hoisted.refreshOutcome = "rotated";
-  hoisted.refreshedToken = "refreshed-bearer";
+  hoisted.signInToken = `si-${signInCase}`;
+  hoisted.refreshedToken = `ri-${signInCase}`;
   hoisted.resolveEndpoint.mockResolvedValue(ENDPOINT);
   hoisted.resolveHostAuth.mockResolvedValue({
-    token: "sign-in-bearer",
+    token: hoisted.signInToken,
     authnBaseUrl: "https://authn.test",
     userId: "user-1",
   });
@@ -396,7 +400,9 @@ describe("bot list", () => {
     });
     expect(result.exitCode).toBe(0);
     expect(hoisted.validateIdentity).toHaveBeenCalledTimes(1);
-    expect(hoisted.validateIdentity.mock.calls[0]?.[1]).toBe("sign-in-bearer");
+    expect(hoisted.validateIdentity.mock.calls[0]?.[1]).toBe(
+      hoisted.signInToken,
+    );
     expect(hoisted.callHostRpc.mock.calls.map(([method]) => method)).toEqual([
       "bot.list",
     ]);
@@ -440,7 +446,7 @@ describe("bot list", () => {
     expect(result.human).toBe("Personal\n  no bots");
     expect(
       hoisted.validateIdentity.mock.calls.map(([, token]) => token),
-    ).toEqual(["sign-in-bearer", "refreshed-bearer"]);
+    ).toEqual([hoisted.signInToken, hoisted.refreshedToken]);
     expect(hoisted.revalidateCurrentContext).toHaveBeenCalledTimes(1);
   });
 
@@ -469,8 +475,8 @@ describe("bot list", () => {
     hoisted.resolveHostAuth.mockImplementation(async () => ({
       token:
         hoisted.validateIdentity.mock.calls.length >= 2
-          ? "refreshed-bearer"
-          : "sign-in-bearer",
+          ? hoisted.refreshedToken
+          : hoisted.signInToken,
       authnBaseUrl: "https://authn.test",
       userId: "user-1",
     }));
@@ -484,7 +490,7 @@ describe("bot list", () => {
     expect(hoisted.revalidateCurrentContext).toHaveBeenCalledTimes(1);
     expect(
       hoisted.validateIdentity.mock.calls.map(([, token]) => token),
-    ).toEqual(["sign-in-bearer", "refreshed-bearer"]);
+    ).toEqual([hoisted.signInToken, hoisted.refreshedToken]);
   });
 
   it("reports authn unreachable with whoami's line when the sign-in read cannot reach authn", async () => {
@@ -757,7 +763,7 @@ describe("bot list", () => {
       expect(hoisted.readHostOwnership).toHaveBeenCalledTimes(1);
       expect(hoisted.readHostOwnership).toHaveBeenCalledWith(
         "https://authn.test",
-        "sign-in-bearer",
+        hoisted.signInToken,
         THIS_HOST_ID,
       );
     });
@@ -824,7 +830,7 @@ describe("bot list", () => {
       stageThreeEnvironments();
       hoisted.resolveHostAuth
         .mockResolvedValueOnce({
-          token: "sign-in-bearer",
+          token: hoisted.signInToken,
           authnBaseUrl: "https://authn.test",
           userId: "user-1",
         })
