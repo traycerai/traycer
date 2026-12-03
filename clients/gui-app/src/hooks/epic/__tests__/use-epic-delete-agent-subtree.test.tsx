@@ -6,7 +6,7 @@ import { useEpicDeleteAgentSubtree } from "@/hooks/epic/use-epic-delete-agent-su
 
 const deletionRuntime = vi.hoisted(() => {
   const calls: Array<{
-    kind: "chat" | "terminal-agent";
+    kind: "chat";
     id: string;
     hostId: string;
   }> = [];
@@ -15,19 +15,15 @@ const deletionRuntime = vi.hoisted(() => {
   let releaseFirst: (() => void) | null = null;
   let shouldHoldFirstChat = false;
   let failureChatId: string | null = null;
-  let failureTuiAgentId: string | null = null;
+  let refusedChatId: string | null = null;
   let blockedReason: string | null = null;
   let blockedReasonAfterFirstDelete: string | null = null;
 
-  const node = (
-    id: string,
-    type: "chat" | "terminal-agent",
-    parentId: string | null,
-  ) => ({
+  const node = (id: string, parentId: string | null) => ({
     id,
     parentId,
     title: id,
-    type,
+    type: "chat",
     status: null,
     createdAt: 0,
     updatedAt: 0,
@@ -35,18 +31,16 @@ const deletionRuntime = vi.hoisted(() => {
 
   const makeState = () => ({
     chatRecordListAuthoritative: true,
-    tuiAgentRecordListAuthoritative: true,
     tree: {
       rootIds: ["root"],
       childrenByParent: {
-        root: ["chat-child", "terminal-child"],
+        root: ["chat-child"],
         "chat-child": ["chat-grandchild"],
       },
       nodeById: {
-        root: node("root", "chat", null),
-        "chat-child": node("chat-child", "chat", "root"),
-        "terminal-child": node("terminal-child", "terminal-agent", "root"),
-        "chat-grandchild": node("chat-grandchild", "chat", "chat-child"),
+        root: node("root", null),
+        "chat-child": node("chat-child", "root"),
+        "chat-grandchild": node("chat-grandchild", "chat-child"),
       },
     },
     chats: {
@@ -55,9 +49,6 @@ const deletionRuntime = vi.hoisted(() => {
         "chat-child": { hostId: "host-child", docResident: false },
         "chat-grandchild": { hostId: "host-grandchild", docResident: false },
       },
-    },
-    tuiAgents: {
-      byId: { "terminal-child": { hostId: "host-terminal" } },
     },
   });
   let state = makeState();
@@ -78,8 +69,8 @@ const deletionRuntime = vi.hoisted(() => {
     setFailureChatId(id: string | null) {
       failureChatId = id;
     },
-    setTuiAgentFailure(id: string | null) {
-      failureTuiAgentId = id;
+    setRefusedChatId(id: string | null) {
+      refusedChatId = id;
     },
     setBlockedReason(reason: string | null) {
       blockedReason = reason;
@@ -91,10 +82,7 @@ const deletionRuntime = vi.hoisted(() => {
       releaseFirst?.();
     },
     blockedReasonForState(current: typeof state): string | null {
-      if (
-        !current.chatRecordListAuthoritative ||
-        !current.tuiAgentRecordListAuthoritative
-      ) {
+      if (!current.chatRecordListAuthoritative) {
         return "Nested agents are still loading.";
       }
       return calls.length > 0 && blockedReasonAfterFirstDelete !== null
@@ -113,18 +101,10 @@ const deletionRuntime = vi.hoisted(() => {
         });
       }
       if (input.chatId === failureChatId) throw new Error("delete rejected");
+      if (input.chatId === refusedChatId) {
+        return { deleted: false, outcome: "applied" as const };
+      }
       return { deleted: true, outcome: "applied" as const };
-    },
-    deleteTuiAgent: (input: { tuiAgentId: string; hostId: string }) => {
-      calls.push({
-        kind: "terminal-agent",
-        id: input.tuiAgentId,
-        hostId: input.hostId,
-      });
-      return Promise.resolve({
-        deleted: input.tuiAgentId !== failureTuiAgentId,
-        outcome: "applied" as const,
-      });
     },
   };
 });
@@ -142,12 +122,6 @@ vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
 
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   useEpicDeleteChatInBatch: () => ({ mutateAsync: deletionRuntime.deleteChat }),
-}));
-
-vi.mock("@/hooks/epic/use-epic-tui-agent-mutations", () => ({
-  useEpicDeleteTuiAgentInBatch: () => ({
-    mutateAsync: deletionRuntime.deleteTuiAgent,
-  }),
 }));
 
 vi.mock("@/lib/epics/agent-subtree-delete", async (importOriginal) => {
@@ -174,12 +148,7 @@ function wrapper({ children }: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-const CONFIRMED_IDS = [
-  "chat-grandchild",
-  "chat-child",
-  "terminal-child",
-  "root",
-] as const;
+const CONFIRMED_IDS = ["chat-grandchild", "chat-child", "root"] as const;
 
 describe("useEpicDeleteAgentSubtree", () => {
   afterEach(() => {
@@ -193,7 +162,7 @@ describe("useEpicDeleteAgentSubtree", () => {
     deletionRuntime.rolledBackIds.length = 0;
     deletionRuntime.setHoldFirstChat(false);
     deletionRuntime.setFailureChatId(null);
-    deletionRuntime.setTuiAgentFailure(null);
+    deletionRuntime.setRefusedChatId(null);
     deletionRuntime.setBlockedReason(null);
     deletionRuntime.setBlockedReasonAfterFirstDelete(null);
     deletionRuntime.resetState();
@@ -213,7 +182,6 @@ describe("useEpicDeleteAgentSubtree", () => {
     expect(deletionRuntime.calls).toEqual([
       { kind: "chat", id: "chat-grandchild", hostId: "host-grandchild" },
       { kind: "chat", id: "chat-child", hostId: "host-child" },
-      { kind: "terminal-agent", id: "terminal-child", hostId: "host-terminal" },
       { kind: "chat", id: "root", hostId: "host-root" },
     ]);
     expect(deletionRuntime.preparedIds).toEqual([...CONFIRMED_IDS]);
@@ -243,7 +211,6 @@ describe("useEpicDeleteAgentSubtree", () => {
     expect(deletionRuntime.calls.map(({ id }) => id)).toEqual([
       "chat-grandchild",
       "chat-child",
-      "terminal-child",
       "root",
     ]);
     expect(deletionRuntime.calls[0]?.hostId).toBe("host-grandchild");
@@ -262,7 +229,7 @@ describe("useEpicDeleteAgentSubtree", () => {
     });
     await waitFor(() =>
       expect(result.current.mutation.error?.message).toContain(
-        "Deleted 1 of 4 agents",
+        "Deleted 1 of 3 agents",
       ),
     );
 
@@ -275,8 +242,8 @@ describe("useEpicDeleteAgentSubtree", () => {
     expect(result.current.mutation.isPending).toBe(false);
   });
 
-  it("stops when a terminal-agent delete reports false after an earlier delete succeeds", async () => {
-    deletionRuntime.setTuiAgentFailure("terminal-child");
+  it("stops when a chat delete reports false after an earlier delete succeeds", async () => {
+    deletionRuntime.setRefusedChatId("chat-child");
     const { result } = renderHook(() => useEpicDeleteAgentSubtree(), {
       wrapper,
     });
@@ -287,7 +254,7 @@ describe("useEpicDeleteAgentSubtree", () => {
     });
     await waitFor(() =>
       expect(result.current.mutation.error?.message).toContain(
-        "Deleted 2 of 4 agents",
+        "Deleted 1 of 3 agents",
       ),
     );
 
@@ -295,9 +262,8 @@ describe("useEpicDeleteAgentSubtree", () => {
     expect(deletionRuntime.calls.map(({ id }) => id)).toEqual([
       "chat-grandchild",
       "chat-child",
-      "terminal-child",
     ]);
-    expect(deletionRuntime.rolledBackIds).toEqual(["terminal-child"]);
+    expect(deletionRuntime.rolledBackIds).toEqual(["chat-child"]);
   });
 
   it("refuses a confirmation snapshot that no longer matches the tree", async () => {
@@ -351,7 +317,7 @@ describe("useEpicDeleteAgentSubtree", () => {
     });
     await waitFor(() =>
       expect(result.current.mutation.error?.message).toContain(
-        "Deleted 1 of 4 agents",
+        "Deleted 1 of 3 agents",
       ),
     );
 
@@ -363,26 +329,6 @@ describe("useEpicDeleteAgentSubtree", () => {
 
   it("refuses an incomplete chat-record snapshot before attempting any row", async () => {
     deletionRuntime.state.chatRecordListAuthoritative = false;
-    const { result } = renderHook(() => useEpicDeleteAgentSubtree(), {
-      wrapper,
-    });
-
-    let deleted = true;
-    await act(async () => {
-      deleted = await result.current.deleteSubtree("root", CONFIRMED_IDS);
-    });
-    await waitFor(() =>
-      expect(result.current.mutation.error?.message).toContain(
-        "Nested agents are still loading",
-      ),
-    );
-
-    expect(deleted).toBe(false);
-    expect(deletionRuntime.calls).toEqual([]);
-  });
-
-  it("refuses an incomplete terminal-agent record snapshot before attempting any row", async () => {
-    deletionRuntime.state.tuiAgentRecordListAuthoritative = false;
     const { result } = renderHook(() => useEpicDeleteAgentSubtree(), {
       wrapper,
     });

@@ -886,7 +886,7 @@ export function emitTerminalCrashedNotification(input: {
   const isRecoveryExhausted = input.cause === "recovery-exhausted";
   useAppLocalNotificationsStore.getState().upsert({
     // Deaths must not key only on `instanceId`: app-local upsert is
-    // first-write-wins, while a terminal-agent can die more than once over its
+    // first-write-wins, while a terminal can die more than once over its
     // lifetime. UUIDs make two independent death observations distinct even if
     // they occur in the same millisecond.
     id: `terminal.crashed:${input.instanceId}:${uuidv4()}`,

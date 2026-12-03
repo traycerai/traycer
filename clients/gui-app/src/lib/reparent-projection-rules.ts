@@ -12,10 +12,9 @@ import type {
  * epic Y.Doc's maps.
  *
  * `@/lib/reparent-rules` resolves nodes straight out of the doc's
- * `artifacts` / `chats` / `tuiAgents` maps, which was the whole truth while
- * every node lived there. It no longer is: chats became host-owned registry
- * records (chats-off-YJS) and terminal agents follow them (the TUI
- * eviction), so a registry-backed agent has NO doc entry and the doc-based
+ * `artifacts` / `chats` maps, which was the whole truth while every node
+ * lived there. It no longer is: chats became host-owned registry records
+ * (chats-off-YJS), so a registry-backed agent has NO doc entry and the doc-based
  * evaluator answers `missing-node` for a row that is plainly on screen. The
  * projected `TreeSlice` is the union the sidebar actually renders - doc
  * entries, registry rows, pending creations - so it is the only surface that
@@ -47,7 +46,7 @@ export type ProjectedReparentEvaluation =
     };
 
 export function nodeFamilyOf(type: EpicTreeNodeType): NodeFamily {
-  return type === "chat" || type === "terminal-agent" ? "agent" : "artifact";
+  return type === "chat" ? "agent" : "artifact";
 }
 
 export function resolveProjectedReparentNode(

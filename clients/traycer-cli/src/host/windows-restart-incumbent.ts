@@ -185,9 +185,14 @@ export function windowsRestartSlotIsEmpty(
       supervisorPath,
       supervisorIncarnation,
     );
-    if (supervisor === null) return true;
-    const record = supervisorIncarnation(supervisor);
-    return record !== null && gone(record);
+    if (supervisor !== null) {
+      const record = supervisorIncarnation(supervisor);
+      if (record === null || !gone(record)) return false;
+    }
+    // A running supervisor puts its run state back before its record, and may
+    // do so after the run state was read here: the slot is empty only while
+    // the run state is still the one judged above.
+    return readLifecycleRecord(runPath, runStateIncarnation) === run;
   } catch {
     return false;
   }

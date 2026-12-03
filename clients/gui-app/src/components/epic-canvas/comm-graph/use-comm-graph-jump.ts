@@ -10,10 +10,10 @@
  *
  * - `gui_block` / `gui_message` → open the owning chat and scroll its
  *   transcript to the anchored block / delivered message.
- * - `tui_session` → open the terminal agent. That IS the whole behavior; a
- *   terminal has no in-transcript anchor to scroll to.
+ * - `tui_session` → open the chat the terminal agent became, no scroll: the
+ *   session has no in-transcript anchor.
  * - `origin: null` → open the owning agent's tile, no scroll, NO ERROR. This is
- *   a common and legitimate shape (some TUI rows carry no anchor at all), not a
+ *   a common and legitimate shape (some rows carry no anchor at all), not a
  *   failure.
  *
  * The one case with nothing to do is a row whose agent this epic does not
@@ -211,7 +211,7 @@ export function useCommGraphJump(
         return false;
       }
       if (event.messageText === null) return false;
-      return agentById.get(event.senderAgentId)?.kind === "chat";
+      return agentById.has(event.senderAgentId);
     },
     [agentById, isOriginAvailable],
   );
@@ -228,7 +228,7 @@ export function useCommGraphJump(
         return;
       }
       const sender = agentById.get(event.senderAgentId);
-      if (sender === undefined || sender.kind !== "chat") return;
+      if (sender === undefined) return;
       openTile(openAgentIntent(epicId, sender), "user");
       requestJump(event.hostId, event.senderAgentId, {
         kind: "sent-message",
@@ -245,7 +245,7 @@ export function useCommGraphJump(
       if (!isOriginAvailable(event)) return false;
       if (event.kind !== "agent_created") return false;
       if (event.receiverAgentId === null) return false;
-      return agentById.get(event.receiverAgentId)?.kind === "chat";
+      return agentById.has(event.receiverAgentId);
     },
     [agentById, isOriginAvailable],
   );
@@ -257,7 +257,7 @@ export function useCommGraphJump(
         return;
       }
       const created = agentById.get(event.receiverAgentId);
-      if (created === undefined || created.kind !== "chat") return;
+      if (created === undefined) return;
       openTile(openAgentIntent(epicId, created), "user");
       requestJump(event.hostId, event.receiverAgentId, {
         kind: "first-message",

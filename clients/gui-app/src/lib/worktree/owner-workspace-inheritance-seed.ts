@@ -4,14 +4,12 @@ import type {
 } from "@traycer/protocol/host/worktree-schemas";
 import {
   buildForkWorkspaceSeed,
-  buildForkWorkspaceSeedFromWorkspaceFolders,
   type ForkWorkspaceSeed,
 } from "@/lib/worktree/fork-workspace-seed";
 
 export function buildOwnerWorkspaceInheritanceSeed(input: {
   readonly binding: WorktreeBinding | null;
   readonly stagedIntent: WorktreeIntent | null;
-  readonly fallbackWorkspaceFolders: readonly string[];
   readonly hostId: string | null;
 }): ForkWorkspaceSeed | null {
   const stagedIntent =
@@ -23,10 +21,5 @@ export function buildOwnerWorkspaceInheritanceSeed(input: {
     stagedIntent,
     hostId: input.hostId,
   });
-  if (bindingSeed.intent !== null) return bindingSeed;
-  if (input.fallbackWorkspaceFolders.length === 0) return null;
-  return buildForkWorkspaceSeedFromWorkspaceFolders(
-    input.fallbackWorkspaceFolders,
-    input.hostId,
-  );
+  return bindingSeed.intent === null ? null : bindingSeed;
 }

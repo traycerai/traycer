@@ -26,11 +26,7 @@ export function useArtifactsOpenerItems(
   const epicId = ctx.activeEpicId;
 
   if (projection === null || epicId === null) return [];
-  const tree = projectTreeSlice(
-    projection.artifacts,
-    projection.chats,
-    projection.tuiAgents,
-  );
+  const tree = projectTreeSlice(projection.artifacts, projection.chats);
   const itemByNodeId = new Map<string, CommandItem>();
   for (const id of projection.artifacts.allIds) {
     const artifact = projection.artifacts.byId[id];
@@ -62,11 +58,7 @@ export function useArtifactsOpenerItems(
     const childIds = Object.hasOwn(tree.childrenByParent, nodeId)
       ? tree.childrenByParent[nodeId]
       : [];
-    if (
-      item !== undefined &&
-      node.type !== "chat" &&
-      node.type !== "terminal-agent"
-    ) {
+    if (item !== undefined && node.type !== "chat") {
       items.push({
         ...item,
         artifactTreeRow: {

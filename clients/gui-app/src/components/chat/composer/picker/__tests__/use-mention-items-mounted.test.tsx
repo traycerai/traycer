@@ -7,7 +7,6 @@ import type { UseEpicMentionEntriesParams } from "@/hooks/composer/use-epic-ment
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   EMPTY_CHATS_SLICE,
-  EMPTY_TERMINAL_AGENTS_SLICE,
   type ArtifactProjection,
 } from "@/stores/epics/open-epic/types";
 import {
@@ -280,7 +279,6 @@ function openEpicHandleHoldingArtifacts(
 ): OpenEpicStoreOnlyHandle {
   const state = {
     chats: EMPTY_CHATS_SLICE,
-    tuiAgents: EMPTY_TERMINAL_AGENTS_SLICE,
     artifacts: {
       byId: Object.fromEntries(
         artifacts.map((artifact) => [artifact.id, artifact]),

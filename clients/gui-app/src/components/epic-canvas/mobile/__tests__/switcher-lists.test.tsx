@@ -134,7 +134,6 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   // Read by the archive rule the Show facet brings with it.
   useEpicArchivedNodeIds: (): ReadonlyArray<string> => [],
   useEpicChatHarnessId: () => null,
-  useMaybeEpicTuiAgentHarnessId: () => null,
   useEpicPermissionRole: () => holder.role,
   // The chat projection's OWN host. Deliberately distinct from the `hostId` on
   // the records above, which is the app-wide ACTIVE host for chat rows.
@@ -208,10 +207,6 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   useEpicRenameChat: () => ({ mutate: vi.fn(), isPending: false }),
   useEpicDeleteChat: () => ({ mutate: vi.fn(), isPending: false }),
-}));
-vi.mock("@/hooks/epic/use-epic-tui-agent-mutations", () => ({
-  useEpicRenameTuiAgent: () => ({ mutate: vi.fn(), isPending: false }),
-  useEpicDeleteTuiAgent: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 vi.mock("@/hooks/epic/use-epic-node-mutations", () => ({
   useEpicDeleteArtifact: () => ({ mutate: vi.fn(), isPending: false }),

@@ -14,6 +14,7 @@ import {
   type EpicRouteFocusIntent,
   useEpicRouteSynchronization,
 } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
+import { markOptionalFocusRequest } from "@/lib/optional-focus-requests";
 import { isRouteBookkeepingState } from "@/lib/tab-navigation/route-bookkeeping";
 import type {
   EpicCanvasTileRef,
@@ -99,7 +100,6 @@ interface TestState {
    * because the substitution resolver refuses to serve them. */
   cloudCollaboratorChatIds: ReadonlySet<string>;
   chatRecordListAuthoritative: boolean;
-  tuiAgentRecordListAuthoritative: boolean;
   /**
    * The verdict `useCloudChatHasCloudAuthorization()` answers - whether this session
    * may SPEND the account's cloud capability. `false` models `unverified`: the
@@ -135,7 +135,6 @@ const testState = vi.hoisted<TestState>(() => ({
   cloudChatIds: new Set<string>(),
   cloudCollaboratorChatIds: new Set<string>(),
   chatRecordListAuthoritative: true,
-  tuiAgentRecordListAuthoritative: true,
   cloudAuthorized: true,
   canvasStore: {
     renameTab: vi.fn(),
@@ -264,9 +263,6 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicArtifactRecords: () => testState.records,
   useEpicChatRecordListAuthoritative: () =>
     testState.chatRecordListAuthoritative,
-  useEpicTuiAgentRecordListAuthoritative: () =>
-    testState.tuiAgentRecordListAuthoritative,
-  useEpicTuiAgentRecordListFailed: () => false,
   useEpicLastFocusedArtifactId: () => null,
   useEpicSnapshotLoaded: () => true,
   useEpicTitle: () => "",
@@ -471,7 +467,6 @@ function resetStores(): void {
   testState.cloudChatIds = new Set();
   testState.cloudCollaboratorChatIds = new Set();
   testState.chatRecordListAuthoritative = true;
-  testState.tuiAgentRecordListAuthoritative = true;
   testState.cloudAuthorized = true;
   vi.mocked(testState.canvasStore.renameTab).mockClear();
   tileNavigationMocks.openTile.mockClear();
@@ -1723,6 +1718,198 @@ describe("useEpicRouteSynchronization", () => {
     });
   });
 
+  function coldFocusIntent(
+    tabId: string,
+    focusArtifactId: string,
+    focusedAt: number,
+  ): EpicRouteFocusIntent {
+    return {
+      ...routeIntent(tabId, undefined, undefined),
+      focusArtifactId,
+      focusedAt,
+    };
+  }
+
+  it("opens the chat an optional focus names once the late list includes it", async () => {
+    await withRealCanvas("Optional arrives", async ({ tabId, mount }) => {
+      testState.useRealResolver = true;
+      testState.chatRecordListAuthoritative = false;
+      testState.records = [];
+      const focusedAt = 4_101;
+      markOptionalFocusRequest({
+        epicId: EPIC_ID,
+        artifactId: "chat-converted",
+        focusedAt,
+      });
+      const intent = coldFocusIntent(tabId, "chat-converted", focusedAt);
+      const hook = mount(intent);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
+
+      testState.chatRecordListAuthoritative = true;
+      testState.records = [
+        landingRecord("chat-older", "chat"),
+        landingRecord("chat-converted", "chat"),
+      ];
+      hook.rerender(intent);
+
+      expect(openedTileIds()).toEqual(["chat-converted"]);
+    });
+  });
+
+  it("lands on the ordinary chat when an optional focus is absent from the answered list", async () => {
+    await withRealCanvas("Optional absent", async ({ tabId, mount }) => {
+      testState.useRealResolver = true;
+      testState.chatRecordListAuthoritative = false;
+      testState.records = [];
+      const focusedAt = 4_102;
+      markOptionalFocusRequest({
+        epicId: EPIC_ID,
+        artifactId: "pty-gone",
+        focusedAt,
+      });
+      const intent = coldFocusIntent(tabId, "pty-gone", focusedAt);
+      const hook = mount(intent);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
+
+      testState.chatRecordListAuthoritative = true;
+      testState.records = [
+        landingRecord("chat-landing", "chat"),
+        landingRecord("spec-1", "spec"),
+      ];
+      hook.rerender(intent);
+
+      expect(openedTileIds()).toEqual(["chat-landing"]);
+    });
+  });
+
+  it("keeps waiting on an ordinary deep link the answered list lacks, then opens its record", async () => {
+    await withRealCanvas("Ordinary waits", async ({ tabId, mount }) => {
+      testState.useRealResolver = true;
+      testState.chatRecordListAuthoritative = false;
+      testState.records = [];
+      const focusedAt = 4_103;
+      const intent = coldFocusIntent(tabId, "chat-late", focusedAt);
+      const hook = mount(intent);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
+
+      testState.chatRecordListAuthoritative = true;
+      testState.records = [landingRecord("chat-landing", "chat")];
+      hook.rerender(intent);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
+
+      testState.records = [
+        landingRecord("chat-landing", "chat"),
+        landingRecord("chat-late", "chat"),
+      ];
+      hook.rerender(intent);
+
+      expect(openedTileIds()).toEqual(["chat-late"]);
+    });
+  });
+
+  it("replaces a populated canvas route once an optional focus is absent, and defers until then", async () => {
+    testState.nestedFocusEnabled = true;
+    testState.useRealResolver = true;
+    testState.chatRecordListAuthoritative = false;
+    testState.records = [];
+    setSinglePaneCanvas(
+      "pane-current",
+      [specTile("artifact-current", "tile-current", "Current artifact")],
+      "tile-current",
+    );
+    const focusedAt = 4_201;
+    markOptionalFocusRequest({
+      epicId: EPIC_ID,
+      artifactId: "pty-absent",
+      focusedAt,
+    });
+    const optional = coldFocusIntent(TAB_ID, "pty-absent", focusedAt);
+    const hook = renderHook(
+      (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+      { initialProps: optional },
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(testState.navigate).not.toHaveBeenCalled();
+
+    testState.chatRecordListAuthoritative = true;
+    testState.records = [landingRecord("chat-other", "chat")];
+    hook.rerender(optional);
+    await waitFor(() => {
+      expect(testState.navigate).toHaveBeenCalled();
+    });
+    expect(lastNavigateSearchPatch()).toMatchObject({
+      focusPaneId: "pane-current",
+      focusTileInstanceId: "tile-current",
+    });
+    expect(lastNavigateOptions()).toMatchObject({ replace: true });
+
+    hook.unmount();
+    testState.navigate.mockClear();
+    renderHook(
+      (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+      { initialProps: coldFocusIntent(TAB_ID, "chat-late", 4_202) },
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(testState.navigate).not.toHaveBeenCalled();
+  });
+
+  it("lands normally when the route returns to an earlier optional focus the answered list lacks", async () => {
+    await withRealCanvas("Earlier optional", async ({ tabId, mount }) => {
+      testState.useRealResolver = true;
+      testState.chatRecordListAuthoritative = false;
+      testState.records = [];
+      const firstAt = 4_301;
+      const secondAt = 4_302;
+      markOptionalFocusRequest({
+        epicId: EPIC_ID,
+        artifactId: "pty-first",
+        focusedAt: firstAt,
+      });
+      markOptionalFocusRequest({
+        epicId: EPIC_ID,
+        artifactId: "pty-second",
+        focusedAt: secondAt,
+      });
+      const hook = mount(coldFocusIntent(tabId, "pty-second", secondAt));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
+
+      const first = coldFocusIntent(tabId, "pty-first", firstAt);
+      hook.rerender(first);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
+
+      testState.chatRecordListAuthoritative = true;
+      testState.records = [
+        landingRecord("chat-landing", "chat"),
+        landingRecord("spec-1", "spec"),
+      ];
+      hook.rerender(first);
+
+      expect(openedTileIds()).toEqual(["chat-landing"]);
+    });
+  });
+
   it("lands on a canvas with no layout when the route names a pane that is gone", async () => {
     await withRealCanvas("Stale route", async ({ tabId, mount }) => {
       testState.useRealResolver = true;
@@ -1997,131 +2184,6 @@ describe("useEpicRouteSynchronization", () => {
         sameIdOtherEpic.instanceId,
         otherHostChat.instanceId,
       ]);
-    });
-  });
-
-  /**
-   * The prune is the destructive direction: a recovery entry forgotten while
-   * the list is unanswered is gone for good, though the agent is alive.
-   */
-  it("keeps a same-host terminal agent's recovery entry until its own list is authoritative", async () => {
-    testState.autoOpenTarget = null;
-    testState.records = [];
-    testState.tuiAgentRecordListAuthoritative = false;
-    const closedAgent: EpicCanvasTileRef = {
-      id: "tui-recovery",
-      instanceId: "inst-tui-recovery",
-      type: "terminal-agent",
-      name: "Closed agent",
-      hostId: "host-1",
-    };
-    const deletedSpec = specTile("deleted-spec", "inst-deleted-spec", "Gone");
-    const recordClosedTab = (tabId: string, tile: EpicCanvasTileRef): void => {
-      recordClosedHeaderTab({
-        kind: "epic",
-        tab: { epicId: EPIC_ID, tabId, name: EPIC_ID },
-        canvas: canvasWithSingleTile(tile),
-        index: 0,
-      });
-    };
-    recordClosedTab("closed-agent-tab", closedAgent);
-    recordClosedTab("closed-spec-tab", deletedSpec);
-    const intent: EpicRouteFocusIntent = {
-      epicId: EPIC_ID,
-      tabId: TAB_ID,
-      focusedAt: undefined,
-      focusArtifactId: undefined,
-      focusThreadId: undefined,
-      focusPaneId: undefined,
-      focusTileInstanceId: undefined,
-    };
-    const { rerender } = renderHook(
-      (props: EpicRouteFocusIntent) => useEpicRouteSynchronization(props),
-      { initialProps: intent },
-    );
-
-    // The spec going proves the prune ran and judged the agent.
-    await waitFor(() => {
-      expect(recoveryTiles().map(({ tile }) => tile.instanceId)).toEqual([
-        closedAgent.instanceId,
-      ]);
-    });
-
-    testState.tuiAgentRecordListAuthoritative = true;
-    rerender({ ...intent });
-
-    await waitFor(() => {
-      expect(recoveryTiles()).toEqual([]);
-    });
-  });
-
-  it("does not close a same-host terminal agent until its own list is authoritative", async () => {
-    testState.autoOpenTarget = null;
-    testState.tuiAgentRecordListAuthoritative = false;
-    const unansweredAgent: EpicCanvasTileRef = {
-      id: "tui-list-unanswered",
-      instanceId: "inst-tui-list-unanswered",
-      type: "terminal-agent",
-      name: "Terminal-agent list unanswered",
-      hostId: "host-1",
-    };
-    const removedSpec: EpicCanvasTileRef = {
-      id: "removed-spec",
-      instanceId: "inst-removed-spec",
-      type: "spec",
-      name: "Removed spec",
-      hostId: "host-1",
-    };
-    testState.canvasRoot = {
-      kind: "pane",
-      id: "group-1",
-      tabInstanceIds: [unansweredAgent.instanceId, removedSpec.instanceId],
-      activeTabId: unansweredAgent.instanceId,
-      previewTabId: null,
-      activationHistory: [unansweredAgent.instanceId],
-    };
-    testState.canvasTiles = {
-      [unansweredAgent.instanceId]: unansweredAgent,
-      [removedSpec.instanceId]: removedSpec,
-    };
-
-    const intent: EpicRouteFocusIntent = {
-      epicId: EPIC_ID,
-      tabId: TAB_ID,
-      focusedAt: undefined,
-      focusArtifactId: undefined,
-      focusThreadId: undefined,
-      focusPaneId: undefined,
-      focusTileInstanceId: undefined,
-    };
-    const { rerender } = renderHook(
-      (props: EpicRouteFocusIntent) => useEpicRouteSynchronization(props),
-      { initialProps: intent },
-    );
-
-    // The sweep ran: the spec closing proves the agent was judged and kept.
-    await waitFor(() => {
-      expect(testState.canvasStore.closeCanvasTab).toHaveBeenCalledWith(
-        TAB_ID,
-        "group-1",
-        removedSpec.instanceId,
-      );
-    });
-    expect(testState.canvasStore.closeCanvasTab).not.toHaveBeenCalledWith(
-      TAB_ID,
-      "group-1",
-      unansweredAgent.instanceId,
-    );
-
-    testState.tuiAgentRecordListAuthoritative = true;
-    rerender({ ...intent });
-
-    await waitFor(() => {
-      expect(testState.canvasStore.closeCanvasTab).toHaveBeenCalledWith(
-        TAB_ID,
-        "group-1",
-        unansweredAgent.instanceId,
-      );
     });
   });
 

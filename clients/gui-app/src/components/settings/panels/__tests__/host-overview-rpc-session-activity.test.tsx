@@ -80,7 +80,6 @@ function createTerminalHandle(sessionId: string): TerminalSessionStoreHandle {
     cols: 80,
     rows: 24,
     reattachMode: "fresh",
-    kind: "terminal-agent",
     viewer: "presentation",
     streamClientFactory: () => ({
       supportsViewerFrames: () => false,

@@ -18,7 +18,7 @@ export interface AutoOpenRecord {
 /**
  * Last-activity clock per node id, for the rows that have one.
  *
- * Only agent rows (chats, terminal-agents) carry activity; artifact rows
+ * Only agent rows (chats) carry activity; artifact rows
  * (spec / ticket / story / review) are ABSENT from this map rather than mapped
  * to `0`, because "never had an activity clock" and "last active at the epoch"
  * must not rank alike. An empty map is the legal "no recency available for this
@@ -37,9 +37,7 @@ interface AutoOpenTarget {
  * Kinds a LANDING may choose for itself.
  *
  * Plain terminals are renderer-only and never live in the cloud-backed records
- * auto-open consumes, so they stay excluded. Terminal-agents (TUI agents) ARE
- * record-backed and openable, so focusing one - e.g. from the resource monitor -
- * must resolve to that agent rather than falling back to an arbitrary chat.
+ * auto-open consumes, so they stay excluded.
  *
  * Deliberately NARROWER than the set an explicit request may name: an object
  * artifact (html / canvas / file) is something a person asks for by name, not
@@ -48,7 +46,7 @@ interface AutoOpenTarget {
  */
 type AutoOpenLandingKind = Extract<
   RecordBackedEpicNodeKind,
-  "chat" | "terminal-agent" | "spec" | "ticket" | "story" | "review"
+  "chat" | "spec" | "ticket" | "story" | "review"
 >;
 
 function isAutoOpenLandingKind(
@@ -56,7 +54,6 @@ function isAutoOpenLandingKind(
 ): type is AutoOpenLandingKind {
   return (
     type === "chat" ||
-    type === "terminal-agent" ||
     type === "spec" ||
     type === "ticket" ||
     type === "story" ||
@@ -167,7 +164,7 @@ function findFirstOpenableInTree(
  * TREE order that carries it - so nodes sharing the newest stamp resolve to
  * the same node the tree-first fallback would have chosen. The alternative, a
  * single pass over `records`, would break ties by the record array's own
- * grouping (chats, then terminal-agents, then artifacts), which is not an
+ * grouping (chats, then artifacts), which is not an
  * order any surface shows.
  */
 function findMostRecentlyActiveInTree(

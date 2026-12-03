@@ -618,6 +618,44 @@ describe("findWindowIdForOpenChat", () => {
     ).toBe("window-a");
   });
 
+  it("returns null when a terminal-agent snapshot tile's host disagrees with originHostId", () => {
+    const registry = new FakeRegistry(["window-a"]);
+    const state = new FakePerWindowState([
+      [
+        "window-a",
+        snapshotWithTile({
+          tabId: "tab-1",
+          epicId: "epic-1",
+          tileId: "chat-1",
+          tileType: "terminal-agent",
+          hostId: "host-other",
+        }),
+      ],
+    ]);
+    expect(
+      findWindowIdForOpenChat(registry, state, "epic-1", "chat-1", "host-1"),
+    ).toBeNull();
+  });
+
+  it("matches a terminal-agent snapshot tile when its host agrees with originHostId", () => {
+    const registry = new FakeRegistry(["window-a"]);
+    const state = new FakePerWindowState([
+      [
+        "window-a",
+        snapshotWithTile({
+          tabId: "tab-1",
+          epicId: "epic-1",
+          tileId: "chat-1",
+          tileType: "terminal-agent",
+          hostId: "host-1",
+        }),
+      ],
+    ]);
+    expect(
+      findWindowIdForOpenChat(registry, state, "epic-1", "chat-1", "host-1"),
+    ).toBe("window-a");
+  });
+
   it("matches a raw terminal tile type, for the legacy chatId-as-terminal-id shape", () => {
     const registry = new FakeRegistry(["window-a"]);
     const state = new FakePerWindowState([

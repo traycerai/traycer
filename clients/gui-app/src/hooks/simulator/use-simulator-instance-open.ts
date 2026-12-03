@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { hostUnavailability } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   HostRpcError,
-  isTransientHostRpcFailure,
+  mayHaveReachedHost,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hasReadyRemoteSession } from "@traycer-clients/shared/host-transport/remote/index";
 import type {
@@ -60,7 +60,7 @@ interface OpenVariables {
  * instance and a `requestId` the host names it by. The answer, or the
  * sessions stream's session carrying that `requestId`, places the tile (see
  * `SimulatorCatalogProvider`). An answer that never arrives is not a
- * failure: the stream says how it ended. A repeated click is its own open,
+ * failure: the stream says how it ended. A request that never left is one. A repeated click is its own open,
  * answered in its own right; the panel's pending row is keyed by what the
  * open NAMED, so the two share one (see `buildSimulatorListGroups`).
  *
@@ -117,7 +117,7 @@ export function useSimulatorInstanceOpen(epicId: string): {
         );
         return null;
       } catch (error) {
-        if (error instanceof HostRpcError && isTransientHostRpcFailure(error)) {
+        if (mayHaveReachedHost(error)) {
           updateSimulatorPendingOpen(requestId, { answerLost: true });
           return null;
         }

@@ -1766,7 +1766,6 @@ describe("DraftMirrorSession", () => {
               content: draft.content,
               selection: draft.selection,
               runSettings: draft.settings,
-              composerMode: draft.composerMode,
               workspace: draft.workspace,
               closed: draft.closed,
               supersedes: draft.supersedes,

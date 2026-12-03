@@ -21,8 +21,8 @@ import { resolveEpicId, resolveSenderAgentId } from "../internal/agent-context";
 import type { CommandFn } from "../runner/runner";
 
 /**
- * `traycer agent role claim|list|relinquish` - the Claude TUI surface of the
- * Task role registry (`agent.roles.*`).
+ * `traycer agent role claim|list|relinquish` - the CLI surface of the Task
+ * role registry (`agent.roles.*`).
  *
  * Every command validates the request it builds through the PROTOCOL request
  * schema (`parseUserInput`) BEFORE any transport: role/scope normalization

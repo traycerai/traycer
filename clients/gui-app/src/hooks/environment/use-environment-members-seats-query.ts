@@ -13,6 +13,7 @@ import {
   useEnvironmentCloud,
 } from "@/hooks/environment/use-environment-cloud";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import {
   authorizesCloudCapability,
@@ -55,7 +56,10 @@ export function useEnvironmentMembersSeatsQuery(
       ),
       queryFn: () =>
         beginEnvironmentCloudOperation(cloud)(METHOD, { environmentId }),
-      meta: stampHostRpcMethod(undefined, METHOD),
+      meta: {
+        ...stampHostRpcMethod(undefined, METHOD),
+        ...signInReadMeta(viewerId, null),
+      },
       enabled: enabled && cloud !== null && viewerId.length > 0 && authorized,
       gcTime: 0,
       retry: false,

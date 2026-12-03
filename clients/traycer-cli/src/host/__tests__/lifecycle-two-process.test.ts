@@ -489,6 +489,14 @@ async function startSupervisorWorker(
     child.once("error", reject);
   });
   if (child.pid === undefined) throw new Error("supervisor worker has no pid");
+  const kill = async (): Promise<void> => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.kill("SIGKILL");
+    await exited;
+  };
+  cleanups.push(kill);
+  // A write to a worker that exited: its closed stdout fails the command.
+  child.stdin.on("error", () => undefined);
   const command = async (value: string): Promise<string> => {
     child.stdin.write(`${value}\n`);
     const next = await lines.next();
@@ -507,12 +515,6 @@ async function startSupervisorWorker(
     await command("exit");
     await exited;
   };
-  const kill = async (): Promise<void> => {
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    child.kill("SIGKILL");
-    await exited;
-  };
-  cleanups.push(async () => kill());
   return { pid: child.pid, paths, command, exited, stop, kill };
 }
 
@@ -606,6 +608,7 @@ realProcessScenarios(
         await first.command("write");
         await second.command("write");
         await first.command("write");
+        await expectLiveWorker(first, "unattended");
         await first.stop();
         await second.command("tick");
         await expectLiveWorker(second, "foreground");

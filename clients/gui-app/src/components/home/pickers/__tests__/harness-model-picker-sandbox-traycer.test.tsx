@@ -412,7 +412,6 @@ function renderPicker(): ComposerToolbarStore {
       serviceTier: "",
     },
     onSettingsChange: null,
-    tuiOnly: false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
     hostId: HOST_ID,
@@ -427,8 +426,6 @@ function renderPicker(): ComposerToolbarStore {
           maxModeContext={{ kind: "none" }}
           withServiceTier={false}
           withReasoning
-          tuiOnly={false}
-          lockedHarnessId={null}
           disabled={false}
           registerActivation
           createProfileHostId={null}
@@ -566,7 +563,6 @@ function SandboxComposerPicker(props: {
     {
       hostClient: null,
       hostId: props.hostId,
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       stagedSurfaceKey: props.target === "staged" ? STAGED_SURFACE : null,
@@ -581,8 +577,6 @@ function SandboxComposerPicker(props: {
       maxModeContext={{ kind: "none" }}
       withServiceTier={false}
       withReasoning
-      tuiOnly={false}
-      lockedHarnessId={null}
       disabled={false}
       registerActivation
       createProfileHostId={null}

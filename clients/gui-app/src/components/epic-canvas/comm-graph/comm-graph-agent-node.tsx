@@ -2,9 +2,8 @@
  * One agent on the communication-graph canvas.
  *
  * Icons come from the SAME renderers the nav surfaces use
- * (`EpicNodeTabIcon` → `StaticEpicNodeIcon` / `HarnessIcon`), so a chat, a
- * Claude terminal agent, and a Codex terminal agent read identically here and
- * in the sidebar, per-kind icon-color settings included. `variant="live"` also
+ * (`EpicNodeTabIcon` → `StaticEpicNodeIcon`), so a chat reads identically here
+ * and in the sidebar, per-kind icon-color settings included. `variant="live"` also
  * gives the node the existing progress/awareness icon for free.
  *
  * HOVER IS THE SIDEBAR'S HOVER, not a lookalike: `AgentHoverTooltip` is the

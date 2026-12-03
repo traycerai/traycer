@@ -307,12 +307,18 @@ function newQuitter(
     withdrawDecision: () => undefined,
     askNatively: async () => ({ kind: "keep", remember: false }),
     publishState: () => undefined,
-    unsyncedEditsGate: async () => "proceed",
+    createUnsyncedEditsGate: () => ({
+      check: async () => true,
+      seal: async () => () => undefined,
+      restorePresentation: () => undefined,
+    }),
     runUpdateInstallSequence: async () => {
       updateSeqCalls += 1;
     },
-    authorizeQuitAfterFlush: () => {
+    authorizeQuitAfterFlush: async (commit) => {
+      if (!commit()) return false;
       authorized += 1;
+      return true;
     },
     authorizeQuitNow: () => undefined,
     stayOpen: () => undefined,

@@ -29,16 +29,14 @@ describe("agentAppearance", () => {
   it("is a pure function of the agent id, kind and harness", () => {
     // The office is redrawn from scratch on every mount and in every window;
     // an appearance that drifted would make the same agent a different person.
-    expect(agentAppearance("agent-7", "terminal-agent", "claude")).toEqual(
-      agentAppearance("agent-7", "terminal-agent", "claude"),
+    expect(agentAppearance("agent-7", "chat", "claude")).toEqual(
+      agentAppearance("agent-7", "chat", "claude"),
     );
   });
 
   it("gives commandcode its own warm neutral accent, distinct from every other harness", () => {
     expect(HARNESS_ACCENT.commandcode).toBe("#a8a29e");
-    expect(agentAppearance("a", "terminal-agent", "commandcode").accent).toBe(
-      "#a8a29e",
-    );
+    expect(agentAppearance("a", "chat", "commandcode").accent).toBe("#a8a29e");
     const sharing = Object.entries(HARNESS_ACCENT).filter(
       ([, accent]) => accent === HARNESS_ACCENT.commandcode,
     );
@@ -47,10 +45,10 @@ describe("agentAppearance", () => {
   });
 
   it("carries the harness brand color as its accent", () => {
-    expect(agentAppearance("a", "terminal-agent", "codex").accent).toBe(
+    expect(agentAppearance("a", "chat", "codex").accent).toBe(
       HARNESS_ACCENT.codex,
     );
-    expect(agentAppearance("a", "terminal-agent", "opencode").accent).toBe(
+    expect(agentAppearance("a", "chat", "opencode").accent).toBe(
       HARNESS_ACCENT.opencode,
     );
   });
@@ -64,7 +62,7 @@ describe("agentAppearance", () => {
     // envelopes with nothing at all, which reads as a rendering bug rather
     // than as a harness nobody assigned a color to.
     for (const harnessId of guiHarnessIdSchema.options) {
-      const accent = agentAppearance("a", "terminal-agent", harnessId).accent;
+      const accent = agentAppearance("a", "chat", harnessId).accent;
       expect(accent, harnessId).toBe(HARNESS_ACCENT[harnessId]);
       expect(accent, harnessId).toMatch(/^#[0-9a-f]{6}$/);
     }
@@ -80,7 +78,7 @@ describe("agentAppearance", () => {
   });
 
   it("distributes across every curated list", () => {
-    const looks = IDS.map((id) => agentAppearance(id, "terminal-agent", null));
+    const looks = IDS.map((id) => agentAppearance(id, "chat", null));
     expect(new Set(looks.map((look) => look.shirt)).size).toBeGreaterThan(4);
     expect(new Set(looks.map((look) => look.skin)).size).toBeGreaterThan(3);
     expect(new Set(looks.map((look) => look.hair)).size).toBeGreaterThan(4);
@@ -103,7 +101,7 @@ describe("agentAppearance", () => {
   });
 
   it("emits colors the rasterizer can parse", () => {
-    const look = agentAppearance("agent-3", "terminal-agent", "cursor");
+    const look = agentAppearance("agent-3", "chat", "cursor");
     for (const value of [
       look.skin,
       look.hair,

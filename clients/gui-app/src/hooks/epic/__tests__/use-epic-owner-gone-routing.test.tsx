@@ -46,7 +46,6 @@ import {
   useEpicArchiveChat,
   useEpicDeleteChat,
 } from "@/hooks/epic/use-epic-chat-mutations";
-import { useEpicDeleteTuiAgent } from "@/hooks/epic/use-epic-tui-agent-mutations";
 import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -58,7 +57,6 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { useCloudChatDeletions } from "@/lib/chats/cloud-chat-deletions";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
@@ -82,7 +80,6 @@ const DIRECTORY: readonly HostDirectoryEntry[] = [SESSION, OWNER, OTHER];
 const EPIC_ID = "epic-owner-gone";
 const VIEWER_ID = "viewer-owner-gone";
 const CHAT_ID = "chat-on-owner";
-const TUI_ID = "tui-on-owner";
 
 const spineRef = vi.hoisted<{
   value: HostClient<HostRpcRegistry> | null;
@@ -158,7 +155,6 @@ function createFixture(): Fixture {
   const handshake = new Map<string, SchemaVersion>([
     ["epic.setChatArchived", { major: 1, minor: 1 }],
     ["epic.deleteChat", { major: 1, minor: 2 }],
-    ["epic.deleteTuiAgent", { major: 1, minor: 1 }],
   ]);
   const outcomeOn = (
     hostId: string,
@@ -205,11 +201,6 @@ function createFixture(): Fixture {
             publicationChatId: CHAT_ID,
             ...outcomeOn(hostId),
           };
-        },
-        "epic.deleteTuiAgent": () => {
-          const hostId = lastCallHost(messengerRef.current ?? messenger);
-          calls.push({ method: "epic.deleteTuiAgent", hostId });
-          return { deleted: true, ...outcomeOn(hostId) };
         },
       },
     },
@@ -288,13 +279,12 @@ function writeCalls(): Call[] {
 
 let fixture: Fixture;
 
-/** A handshake at the given minors of the three owner-gone writes. */
+/** A handshake at the given minors of the owner-gone writes. */
 function negotiate(
   hostId: string,
   minors: {
     readonly setChatArchived: number;
     readonly deleteChat: number;
-    readonly deleteTuiAgent: number;
   },
 ): void {
   recordNegotiatedHostManifest(hostId, {
@@ -308,18 +298,12 @@ function negotiate(
       minor: minors.deleteChat,
       supportedMajors: [1],
     },
-    "epic.deleteTuiAgent": {
-      major: 1,
-      minor: minors.deleteTuiAgent,
-      supportedMajors: [1],
-    },
   });
 }
 
 const OWNER_GONE_MINORS = {
   setChatArchived: 1,
   deleteChat: 2,
-  deleteTuiAgent: 1,
 } as const;
 
 beforeEach(() => {
@@ -375,19 +359,6 @@ async function deleteChat(): Promise<void> {
   });
 }
 
-async function deleteTuiAgent(): Promise<void> {
-  const { result } = renderHook(() => useEpicDeleteTuiAgent(), {
-    wrapper: fixture.wrapper,
-  });
-  await act(async () => {
-    await result.current.mutateAsync({
-      epicId: EPIC_ID,
-      tuiAgentId: TUI_ID,
-      hostId: OWNER.hostId,
-    });
-  });
-}
-
 /** Each write the messenger saw and the dispatch floor it carried. */
 function writeFloors(): {
   readonly method: string;
@@ -404,13 +375,6 @@ function writeFloors(): {
 function chatListKey(hostId: string): readonly unknown[] {
   return [
     ...hostQueryKeys.methodScope(hostId, "epic.listChatRecords"),
-    { epicId: EPIC_ID },
-  ];
-}
-
-function tuiAgentListKey(hostId: string): readonly unknown[] {
-  return [
-    ...hostQueryKeys.methodScope(hostId, "epic.listTuiAgents"),
     { epicId: EPIC_ID },
   ];
 }
@@ -467,27 +431,6 @@ describe("owner session down -> a live host takes the write", () => {
     ]);
   });
 
-  it("deletes a terminal agent through the session host and says the agent may keep running until its host reconnects", async () => {
-    await deleteTuiAgent();
-
-    expect(writeCalls()).toEqual([
-      { method: "epic.deleteTuiAgent", hostId: SESSION.hostId },
-    ]);
-    expect(successToasts()).toEqual([
-      "Removed. The agent may keep running on Mock Remote Host until that host reconnects. Its files are untouched",
-    ]);
-  });
-
-  it("words a chat delete and a terminal-agent delete differently: only the agent may still be running", async () => {
-    await deleteChat();
-    await deleteTuiAgent();
-
-    expect(successToasts()).toEqual([
-      "Removed. Files on Mock Remote Host are untouched",
-      "Removed. The agent may keep running on Mock Remote Host until that host reconnects. Its files are untouched",
-    ]);
-  });
-
   it("uses another live host when the session host is down too", async () => {
     publishLeases(
       lease(SESSION.hostId, "dead"),
@@ -508,15 +451,12 @@ describe("owner session down -> a live host takes the write", () => {
     negotiate(SESSION.hostId, {
       setChatArchived: 0,
       deleteChat: 1,
-      deleteTuiAgent: 0,
     });
 
     await archive(true);
     await deleteChat();
-    await deleteTuiAgent();
 
     expect(writeCalls().map((call) => call.hostId)).toEqual([
-      OTHER.hostId,
       OTHER.hostId,
       OTHER.hostId,
     ]);
@@ -525,7 +465,6 @@ describe("owner session down -> a live host takes the write", () => {
   it("sends each stand-in write under the floor of the minor that writes another host's record", async () => {
     await archive(true);
     await deleteChat();
-    await deleteTuiAgent();
 
     expect(writeFloors()).toEqual([
       {
@@ -539,53 +478,7 @@ describe("owner session down -> a live host takes the write", () => {
         method: "epic.deleteChat",
         floor: { method: "epic.deleteChat", version: { major: 1, minor: 2 } },
       },
-      {
-        method: "epic.deleteTuiAgent",
-        floor: {
-          method: "epic.deleteTuiAgent",
-          version: { major: 1, minor: 1 },
-        },
-      },
     ]);
-  });
-
-  it("closes the deleted agent's tiles once a stand-in answers a terminal-agent delete", async () => {
-    const closeTiles = vi.spyOn(
-      useEpicCanvasStore.getState(),
-      "closeConfirmedDeletedAgentTiles",
-    );
-
-    await deleteTuiAgent();
-
-    expect(closeTiles).toHaveBeenCalledWith(
-      EPIC_ID,
-      TUI_ID,
-      OWNER.hostId,
-      "terminal-agent",
-    );
-  });
-
-  it("refuses a stand-in whose connection negotiated an older minor than its cached manifest: nothing is written and the agent tile stays", async () => {
-    // The route was chosen on a manifest that said the stand-in could write
-    // another host's record; the connection that carries the write has since
-    // restarted on the owner-only minor. Without the floor it would answer
-    // `applied` for a record it never held.
-    fixture.handshake.set("epic.deleteTuiAgent", { major: 1, minor: 0 });
-    const closeTiles = vi.spyOn(
-      useEpicCanvasStore.getState(),
-      "closeConfirmedDeletedAgentTiles",
-    );
-
-    const failure = await deleteTuiAgent().then(
-      () => null,
-      (error: unknown) => error,
-    );
-
-    expect(failure).toBeInstanceOf(HostMethodVersionUnsatisfiedError);
-    expect(writeCalls()).toEqual([]);
-    expect(fixture.messenger.dispatched).toEqual([]);
-    expect(closeTiles).not.toHaveBeenCalled();
-    expect(successToasts()).toEqual([]);
   });
 
   it("refuses a stand-in chat delete the same way", async () => {
@@ -599,18 +492,6 @@ describe("owner session down -> a live host takes the write", () => {
     expect(failure).toBeInstanceOf(HostMethodVersionUnsatisfiedError);
     expect(writeCalls()).toEqual([]);
     expect(successToasts()).toEqual([]);
-  });
-
-  it("does not count a requested terminal-agent delete as a stopped agent", async () => {
-    const track = vi.spyOn(Analytics.getInstance(), "track");
-
-    await deleteTuiAgent();
-
-    expect(
-      track.mock.calls.filter(
-        ([event]) => event === AnalyticsEvent.TerminalAgentStopped,
-      ),
-    ).toEqual([]);
   });
 
   it("reads the host's answer, not its own routing: an `applied` reply says nothing extra", async () => {
@@ -641,11 +522,9 @@ describe("owner and session host down -> a third host takes the write", () => {
     );
   });
 
-  it("refreshes the stand-in's chat and terminal-agent lists after an archive, and no unrelated host's", async () => {
+  it("refreshes the stand-in's chat list after an archive, and no unrelated host's", async () => {
     seedList(chatListKey(OTHER.hostId));
-    seedList(tuiAgentListKey(OTHER.hostId));
     seedList(chatListKey(UNRELATED_HOST_ID));
-    seedList(tuiAgentListKey(UNRELATED_HOST_ID));
 
     await archive(true);
 
@@ -653,9 +532,7 @@ describe("owner and session host down -> a third host takes the write", () => {
       { method: "epic.setChatArchived", hostId: OTHER.hostId },
     ]);
     expect(isInvalidated(chatListKey(OTHER.hostId))).toBe(true);
-    expect(isInvalidated(tuiAgentListKey(OTHER.hostId))).toBe(true);
     expect(isInvalidated(chatListKey(UNRELATED_HOST_ID))).toBe(false);
-    expect(isInvalidated(tuiAgentListKey(UNRELATED_HOST_ID))).toBe(false);
   });
 
   it("refreshes the stand-in's chat list after a chat delete", async () => {
@@ -670,19 +547,6 @@ describe("owner and session host down -> a third host takes the write", () => {
     expect(isInvalidated(chatListKey(OTHER.hostId))).toBe(true);
     expect(isInvalidated(chatListKey(UNRELATED_HOST_ID))).toBe(false);
   });
-
-  it("refreshes the stand-in's terminal-agent list after a terminal-agent delete", async () => {
-    seedList(tuiAgentListKey(OTHER.hostId));
-    seedList(tuiAgentListKey(UNRELATED_HOST_ID));
-
-    await deleteTuiAgent();
-
-    expect(writeCalls()).toEqual([
-      { method: "epic.deleteTuiAgent", hostId: OTHER.hostId },
-    ]);
-    expect(isInvalidated(tuiAgentListKey(OTHER.hostId))).toBe(true);
-    expect(isInvalidated(tuiAgentListKey(UNRELATED_HOST_ID))).toBe(false);
-  });
 });
 
 describe("unchanged paths", () => {
@@ -691,12 +555,10 @@ describe("unchanged paths", () => {
 
     await archive(true);
     await deleteChat();
-    await deleteTuiAgent();
 
     expect(writeFloors()).toEqual([
       { method: "epic.setChatArchived", floor: null },
       { method: "epic.deleteChat", floor: null },
-      { method: "epic.deleteTuiAgent", floor: null },
     ]);
   });
 
@@ -705,27 +567,12 @@ describe("unchanged paths", () => {
 
     await archive(true);
     await deleteChat();
-    await deleteTuiAgent();
 
     expect(writeCalls().map((call) => call.hostId)).toEqual([
       OWNER.hostId,
       OWNER.hostId,
-      OWNER.hostId,
     ]);
     expect(successToasts()).toEqual([]);
-  });
-
-  it("counts an applied terminal-agent delete as a stopped agent", async () => {
-    publishLeases(lease(SESSION.hostId, "ready"), lease(OWNER.hostId, "ready"));
-    const track = vi.spyOn(Analytics.getInstance(), "track");
-
-    await deleteTuiAgent();
-
-    expect(
-      track.mock.calls.filter(
-        ([event]) => event === AnalyticsEvent.TerminalAgentStopped,
-      ),
-    ).toEqual([[AnalyticsEvent.TerminalAgentStopped, { source: "direct_ui" }]]);
   });
 
   it("with no live host the write still goes to the owner", async () => {
@@ -808,35 +655,6 @@ describe("a stand-in's `applied` delete and a stand-in's failed delete", () => {
     expect(confirmedDeletionOwners()).toEqual([OWNER.hostId]);
   });
 
-  it("closes an `applied` terminal-agent delete's tiles under the stand-in that owned the agent", async () => {
-    publishLeases(
-      lease(SESSION.hostId, "ready"),
-      lease(OWNER.hostId, "dead"),
-      lease(OTHER.hostId, "ready"),
-    );
-    fixture.ownerAsHostsSeeIt = SESSION.hostId;
-    const closeTiles = vi.fn();
-    const original =
-      useEpicCanvasStore.getState().closeConfirmedDeletedAgentTiles;
-    useEpicCanvasStore.setState({
-      closeConfirmedDeletedAgentTiles: closeTiles,
-    });
-    try {
-      await deleteTuiAgent();
-    } finally {
-      useEpicCanvasStore.setState({
-        closeConfirmedDeletedAgentTiles: original,
-      });
-    }
-
-    expect(closeTiles).toHaveBeenCalledWith(
-      EPIC_ID,
-      TUI_ID,
-      SESSION.hostId,
-      "terminal-agent",
-    );
-  });
-
   it("refreshes the stand-in's cloud chat list when its delete fails after it may have committed", async () => {
     publishLeases(
       lease(SESSION.hostId, "dead"),
@@ -889,7 +707,6 @@ describe("a `requested` answer that names its owner", () => {
     // the stand-in wrote OTHER's cloud row and says so.
     fixture.requestedFor = OTHER.hostId;
     seedList(chatListKey(OTHER.hostId));
-    seedList(tuiAgentListKey(OTHER.hostId));
     const closeTiles = vi.fn();
     const original =
       useEpicCanvasStore.getState().closeConfirmedDeletedAgentTiles;
@@ -899,7 +716,6 @@ describe("a `requested` answer that names its owner", () => {
     try {
       await archive(true);
       await deleteChat();
-      await deleteTuiAgent();
     } finally {
       useEpicCanvasStore.setState({
         closeConfirmedDeletedAgentTiles: original,
@@ -909,19 +725,13 @@ describe("a `requested` answer that names its owner", () => {
     expect(writeCalls().map((call) => call.hostId)).toEqual([
       SESSION.hostId,
       SESSION.hostId,
-      SESSION.hostId,
     ]);
     expect(confirmedDeletionOwners()).toEqual([OTHER.hostId]);
-    expect(closeTiles.mock.calls).toEqual([
-      [EPIC_ID, CHAT_ID, OTHER.hostId, "chat"],
-      [EPIC_ID, TUI_ID, OTHER.hostId, "terminal-agent"],
-    ]);
+    expect(closeTiles.mock.calls).toEqual([[EPIC_ID, CHAT_ID, OTHER.hostId]]);
     expect(isInvalidated(chatListKey(OTHER.hostId))).toBe(true);
-    expect(isInvalidated(tuiAgentListKey(OTHER.hostId))).toBe(true);
     expect(successToasts()).toEqual([
       "Archived. Mock In-Process Host will finish when it is back",
       "Removed. Files on Mock In-Process Host are untouched",
-      "Removed. The agent may keep running on Mock In-Process Host until that host reconnects. Its files are untouched",
     ]);
   });
 
@@ -941,9 +751,7 @@ describe("a `requested` answer that names its owner", () => {
     }
 
     expect(confirmedDeletionOwners()).toEqual([OWNER.hostId]);
-    expect(closeTiles.mock.calls).toEqual([
-      [EPIC_ID, CHAT_ID, OWNER.hostId, "chat"],
-    ]);
+    expect(closeTiles.mock.calls).toEqual([[EPIC_ID, CHAT_ID, OWNER.hostId]]);
     expect(successToasts()).toEqual([
       "Removed. Files on Mock Remote Host are untouched",
     ]);

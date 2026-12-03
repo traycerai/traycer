@@ -3,6 +3,7 @@ import {
   MANAGED_ACCOUNT_UNCONFIRMED,
 } from "../internal/managed-host-auth";
 import { execFileSync } from "node:child_process";
+import { readCliBinaryVersion } from "../store/cli-binary-version";
 import {
   access,
   lstat,
@@ -33,7 +34,10 @@ import {
 // The SAME predicate `finalizePendingCliUpgrade` declines a publication
 // with, so the card and the publish path cannot disagree about whether a
 // staged record will ever be applied.
-import { wouldDowngradeCli } from "../upgrade/downgrade-floor";
+import {
+  versionForDowngradeCheck,
+  wouldDowngradeCli,
+} from "../upgrade/downgrade-floor";
 import {
   markerDescribesUpgrade,
   readPostFinalizeMarker,
@@ -750,6 +754,13 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
     const stagedExists = await pendingUpgradeFinalisable({
       stagedBinaryPath: pendingUpgrade.pending.stagedBinaryPath,
     });
+    const declaredVersion = await readCliBinaryVersion(
+      pendingUpgrade.binaryPath,
+    );
+    const installedVersion = versionForDowngradeCheck(
+      declaredVersion,
+      pendingUpgrade.currentVersion,
+    );
     // The same pair `finalizePendingCliUpgrade` reads, in the same order:
     // ordering AND consent. A record the person asked for by name with
     // `--allow-downgrade` WILL be published on the next restart, so calling it
@@ -757,7 +768,7 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
     // completes it. Only an unconsented backwards record is stale.
     const supersededByOrdering =
       wouldDowngradeCli({
-        installedVersion: pendingUpgrade.currentVersion,
+        installedVersion,
         candidateVersion: pendingUpgrade.pending.version,
       }) && !pendingUpgrade.pending.allowDowngrade;
     // ...with ONE exception, and it is the superseded record's own marker.
@@ -790,6 +801,7 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
         stagedAt: pendingUpgrade.pending.stagedAt,
       },
       stagedExists,
+      declaredVersion,
     );
     if (settled !== null && !supersededOverFailedMarker) {
       issues.push(settled);
@@ -861,7 +873,7 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
         message:
           `cli upgrade staged ${pendingUpgrade.pending.version} at ` +
           `${pendingUpgrade.pending.stagedBinaryPath}, but the installed cli is ` +
-          `${pendingUpgrade.currentVersion}, which is newer. The swap will not be ` +
+          `${installedVersion}, which is newer. The swap will not be ` +
           `applied. To install ${pendingUpgrade.pending.version} anyway, run ` +
           // The whole quoted command stays inside ONE literal. The
           // parseability guard scans this source for single-quoted traycer
@@ -882,7 +894,7 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
           stagedBinaryPath: pendingUpgrade.pending.stagedBinaryPath,
           stagedAt: pendingUpgrade.pending.stagedAt,
           reason: pendingUpgrade.pending.reason,
-          currentVersion: pendingUpgrade.currentVersion,
+          currentVersion: installedVersion,
           binaryPath: pendingUpgrade.binaryPath,
           source: pendingUpgrade.source,
           finalizeMarker: finalizeMarkerDetail(finalizeMarker),
@@ -1392,6 +1404,7 @@ function postFinalizeMarkerIssue(
   read: PostFinalizeMarkerRead,
   pending: PendingUpgradeFacts,
   stagedExists: boolean,
+  declaredVersion: string | null,
 ): DoctorIssue | null {
   if (read.status !== "present") return null;
   const marker = read.marker;
@@ -1444,6 +1457,8 @@ function postFinalizeMarkerIssue(
   // report every completed swap as a missing-stage failure.
   if (marker.status === "swap-failed" && !stagedExists) return null;
   if (marker.status === "swapped") {
+    if (declaredVersion !== null && declaredVersion !== pending.version)
+      return null;
     // The bytes are already swapped; only the manifest is behind. INFO, not
     // warning: nothing is broken and nothing is at risk, so this must not
     // flip `host doctor`'s exit code (which keys off error/fatal) for a

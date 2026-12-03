@@ -11,10 +11,11 @@ import type {
 } from "@/lib/composer/types";
 import { normalizeComposerContent } from "@/lib/composer/composer-content-normalizer";
 import {
-  mentionAttachmentFromAttrs,
+  mentionAttachmentFromAttrs as decodeMentionAttrs,
   numberValue,
   stringValue,
 } from "@traycer/protocol/common/composer-mention-attrs";
+import { normalizeLegacyAgentMention } from "@/lib/composer/mentions/legacy";
 import {
   extractPlainTextFromComposerJSONContent,
   extractPlainTextFromComposerNodes,
@@ -33,12 +34,11 @@ import {
  *
  * They are re-exported here under their original names deliberately: this
  * module has ~20 importers across the GUI, and the point of the move was to
- * share one implementation, not to rename every call site. Import either path;
- * they are the same function object.
+ * share one implementation, not to rename every call site. The one exception is
+ * `mentionAttachmentFromAttrs` below, which the GUI decodes through.
  */
 export {
   extractPlainTextFromComposerJSONContent,
-  mentionAttachmentFromAttrs,
   mentionPlainTextFromAttrs,
   numberValue,
   quotePrefixLines,
@@ -46,6 +46,18 @@ export {
   slashCommandPlainTextFromAttrs,
   stringValue,
 };
+
+/**
+ * The protocol's mention decode, with a historical `terminal-agent` mention
+ * read as the chat it became (`normalizeLegacyAgentMention`). Every GUI decode
+ * of a mention node goes through here.
+ */
+export function mentionAttachmentFromAttrs(
+  attrs: Record<string, unknown> | undefined,
+): MentionAttachment | null {
+  const mention = decodeMentionAttrs(attrs);
+  return mention === null ? null : normalizeLegacyAgentMention(mention);
+}
 
 // Recognizes both picker triggers. This is only the LEXICAL shape - `$` in
 // particular matches far more prose than it should (`$20`, `$PATH`), so what a
@@ -559,9 +571,6 @@ function entityMentionId(
 ): string {
   if (mention.contextType === "epic") return mention.epicId;
   if (mention.contextType === "chat") return mention.chatId ?? mention.path;
-  if (mention.contextType === "terminal-agent") {
-    return mention.terminalAgentId ?? mention.path;
-  }
   if (mention.contextType === "terminal") {
     return mention.terminalId ?? mention.path;
   }

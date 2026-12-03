@@ -35,12 +35,40 @@ import {
   HostTransportFailureError,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  markMayHaveReachedHost,
+  markNeverSent,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 
 const UNKNOWN_OUTCOME_NOTICE =
   "No reply came back from the Traycer host, so this may or may not have gone through.";
 
 const UNREACHABLE_NOTICE =
   "Traycer can't reach that host right now, so nothing on it was changed. Try again once it is reachable.";
+
+function markedNeverSent(): HostTransportFailureError {
+  const error = new HostTransportFailureError({
+    code: "RPC_ERROR",
+    message: "Remote session is closed",
+    requestId: "req-marked",
+    method: "epic.deleteChat",
+    fatalDetails: null,
+  });
+  markNeverSent(error);
+  return error;
+}
+
+function sentPlain(): HostRpcError {
+  const error = new HostRpcError({
+    code: "RPC_ERROR",
+    message: "the session ended with the request pending",
+    requestId: "req-sent-plain",
+    method: "epic.deleteChat",
+    fatalDetails: null,
+  });
+  markMayHaveReachedHost(error);
+  return error;
+}
 
 function notReady(): RetryableTransportError {
   return new RetryableTransportError({
@@ -146,6 +174,26 @@ describe("toastFromOwnerHostWriteError", () => {
     expect(vi.mocked(toast).mock.calls[0][1]?.id).toMatch(
       /^owner-host-batch-result:/,
     );
+  });
+
+  it("says nothing on the host changed when the session was closed before the write left", () => {
+    toastFromOwnerHostWriteError(markedNeverSent(), "Couldn't delete agent.");
+
+    expect(vi.mocked(toast.message).mock.calls[0]?.[0]).toBe(
+      UNREACHABLE_NOTICE,
+    );
+    expect(toastFromHostError).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("says no reply came back for a plain error marked as sent, and does not use the fallback toast", () => {
+    toastFromOwnerHostWriteError(sentPlain(), "Couldn't delete agent.");
+
+    expect(toast.message).not.toHaveBeenCalled();
+    expect(toastFromHostError).not.toHaveBeenCalled();
+    expect(vi.mocked(toast).mock.calls.map((call) => call[0])).toEqual([
+      UNKNOWN_OUTCOME_NOTICE,
+    ]);
   });
 
   it("says no reply came back for a write aborted after its send, under a new id each time", () => {
@@ -332,6 +380,52 @@ describe("toastFromOwnerHostBatchWriteFailures", () => {
       "Traycer can't reach the hosts these agents run on, so nothing on them was changed. Try again once they are reachable.",
     );
     expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("names the one host when every counted write was closed before it left", () => {
+    toastFromOwnerHostBatchWriteFailures(
+      [
+        {
+          kind: "agent",
+          hostId: "host-a",
+          selectedRows: 1,
+          error: markedNeverSent(),
+        },
+        {
+          kind: "agent",
+          hostId: "host-a",
+          selectedRows: 1,
+          error: markedNeverSent(),
+        },
+      ],
+      DELETE_COPY,
+    );
+
+    expect(vi.mocked(toast.message).mock.calls[0]?.[0]).toBe(
+      "Traycer can't reach the host these agents run on, so nothing on it was changed. Try again once it is reachable.",
+    );
+    expect(toastFromHostError).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("says no reply came back for one counted write whose plain error was marked sent", () => {
+    toastFromOwnerHostBatchWriteFailures(
+      [
+        {
+          kind: "agent",
+          hostId: "host-a",
+          selectedRows: 1,
+          error: sentPlain(),
+        },
+      ],
+      DELETE_COPY,
+    );
+
+    expect(toast.message).not.toHaveBeenCalled();
+    expect(toastFromHostError).not.toHaveBeenCalled();
+    expect(vi.mocked(toast).mock.calls.map((call) => call[0])).toEqual([
+      UNKNOWN_OUTCOME_NOTICE,
+    ]);
   });
 
   it("does not count a write whose answer was lost as failed when another applied", () => {
