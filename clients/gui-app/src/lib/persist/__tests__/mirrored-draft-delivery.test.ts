@@ -3,7 +3,7 @@ import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport
 import type { ChatTranscriptDerived } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatQueueState } from "@traycer/protocol/host/agent/gui/subscribe";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   type DraftsUpsertResponse,
   type DraftWrite,
@@ -24,7 +24,6 @@ import {
   DesktopStateTestMain,
 } from "./desktop-state-test-bridge";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
-import { launchDesktopDraftWindow } from "./desktop-draft-window";
 import { LandingSendsTestMain } from "./landing-sends-test-main";
 import { ManualSendsClock } from "./undelivered-sends-test-main";
 import {
@@ -32,85 +31,18 @@ import {
   PICKED_SETTINGS,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 
-const identity = {
-  epicId: "task",
-  chatId: "chat",
-  hostId: "host-a",
-  snapshotHostId: "host-a",
-  userId: "account-a",
-};
-const address = { epicId: identity.epicId, chatId: identity.chatId };
-const base = { hasBinaryPayload: false as const, ...address };
-const target = { hostId: identity.hostId, accountId: identity.userId };
-let preferences: DesktopStateTestMain | null = null;
-let retirements: LandingSendsTestMain | null = null;
-const cleanup: Array<() => void> = [];
+import {
+  address,
+  base,
+  createMirroredDraftDeliveryHarness,
+  dispatchCaptured,
+  identity,
+  target,
+  type Renderer,
+} from "./mirrored-draft-delivery-test-support";
 
-afterEach(async () => {
-  for (const dispose of cleanup.splice(0).reverse()) dispose();
-  await retirements?.close();
-  await preferences?.close();
-  retirements = null;
-  preferences = null;
-});
-
-interface Renderer {
-  readonly session: import("@/stores/chats/__tests__/chat-session-test-support").LegacyChatSessionHarness;
-  readonly chat: typeof import("@/stores/chats/__tests__/chat-session-test-support");
-  readonly port: typeof import("@/lib/persist/landing-sends-port");
-  readonly composer: typeof import("@/stores/composer/composer-draft-store");
-  readonly interview: typeof import("@/stores/composer/interview-draft-store");
-  readonly mirror: typeof import("@/lib/drafts/draft-mirror-coordinator");
-}
-
-async function openRenderer(
-  main: DesktopStateTestMain,
-  ledger: LandingSendsTestMain,
-  windowId: string,
-): Promise<Renderer> {
-  await launchDesktopDraftWindow(main, windowId, null);
-  const port = await import("@/lib/persist/landing-sends-port");
-  port.installDesktopLandingSends(ledger.openWindow(windowId).landingSends);
-  const { useAuthStore } = await import("@/stores/auth/auth-store");
-  useAuthStore.setState({
-    status: "signed-in",
-    contextMetadata: { userId: target.accountId, username: "tester" },
-    profile: {
-      userId: target.accountId,
-      userName: "tester",
-      email: "tester@example.test",
-    },
-  });
-  const chat =
-    await import("@/stores/chats/__tests__/chat-session-test-support");
-  const session = chat.createLegacyChatSessionHarness(identity);
-  cleanup.push(() => session.handle.dispose());
-  chat.emitLegacySnapshot(session.callbacks(), identity, {
-    pendingFallback: undefined,
-    pendingReturn: undefined,
-  });
-  return {
-    session,
-    chat,
-    port,
-    composer: await import("@/stores/composer/composer-draft-store"),
-    interview: await import("@/stores/composer/interview-draft-store"),
-    mirror: await import("@/lib/drafts/draft-mirror-coordinator"),
-  };
-}
-
-async function start() {
-  window.localStorage.clear();
-  const main = await DesktopStateTestMain.create();
-  preferences = main;
-  const ledger = await LandingSendsTestMain.attach(
-    main.service,
-    main.directory,
-    new ManualSendsClock(),
-  );
-  retirements = ledger;
-  return { main, ledger, renderer: await openRenderer(main, ledger, "w1") };
-}
+const harness = createMirroredDraftDeliveryHarness();
+const { openRenderer, start, cleanup } = harness;
 
 it("holds a confirmed mirrored delivery through a failed ledger write and Clear", async () => {
   const { main, ledger, renderer } = await start();
@@ -319,23 +251,6 @@ it("withholds a persisted composer draft while confirmed retirement is pending o
   expect(second.composer.readComposerDraftSnapshot(address).draftId).toBeNull();
 });
 
-function dispatchCaptured(first: Renderer) {
-  const dispatched = first.session.handle.store.getState().sendMessage({
-    content: MESSAGE_CONTENT,
-    sender: { type: "user", userId: target.accountId },
-    settings: PICKED_SETTINGS,
-    attachments: [],
-    deliveryPolicy: "auto",
-    restore: {
-      content: MESSAGE_CONTENT,
-      browserAnnotations: [],
-      ...first.mirror.captureComposerDraftDeliveries(address, target.hostId),
-    },
-  });
-  if (dispatched === null) throw new Error("expected a chat send");
-  return dispatched.messageId;
-}
-
 const editedContent = {
   type: "doc",
   content: [
@@ -413,7 +328,7 @@ it.each(["readable", "unread"])(
       main.directory,
       clock,
     );
-    retirements = restarted;
+    harness.retirements = restarted;
     const after = await openRenderer(main, restarted, "w2");
     after.session.callbacks().onMessageDeliveryChanged({
       ...base,
@@ -592,13 +507,13 @@ it.each([undefined, "legacy-composer-chat"])(
       }),
     );
     const main = await DesktopStateTestMain.create();
-    preferences = main;
+    harness.preferences = main;
     const ledger = await LandingSendsTestMain.attach(
       main.service,
       main.directory,
       new ManualSendsClock(),
     );
-    retirements = ledger;
+    harness.retirements = ledger;
     const sending = await openRenderer(main, ledger, "w1");
     const { draftId } = sending.composer.readComposerDraftSnapshot(address);
     if (draftId === null) throw new Error("expected derived legacy draft ID");
@@ -950,14 +865,14 @@ async function reopenSuccessorObserver(
       new DesktopStateTestAuthSession(),
       nodeDesktopStateFs,
     );
-    preferences = activeMain;
+    harness.preferences = activeMain;
   }
   const active = await LandingSendsTestMain.attach(
     activeMain.service,
     activeMain.directory,
     new ManualSendsClock(),
   );
-  retirements = active;
+  harness.retirements = active;
   if (unreadLedger) {
     await clearWithUnreadSendLedger(activeMain, active, "second-clear");
     active.store.load();
@@ -993,13 +908,13 @@ async function reopenWithUnreadOwner(
       },
     },
   );
-  preferences = activeMain;
+  harness.preferences = activeMain;
   const active = await LandingSendsTestMain.attach(
     activeMain.service,
     activeMain.directory,
     new ManualSendsClock(),
   );
-  retirements = active;
+  harness.retirements = active;
   expect(active.store.retirementReady()).toBe(true);
   const before = activeMain.service.publishedClearRevision();
   await expect(
@@ -1351,6 +1266,7 @@ it.each([
   "replacement snapshot",
   "accepted transcript message",
   "late queue update with unread ledger",
+  "replacement snapshot after a failed association write",
 ])(
   "retires an accepted queue edit without its action acknowledgement using %s",
   async (path) => {
@@ -1362,6 +1278,8 @@ it.each([
     if (draftId === null) throw new Error("expected a draft");
     await main.flush();
     const original = queueWithPrompt(MESSAGE_CONTENT);
+    if (path === "replacement snapshot after a failed association write")
+      ledger.fs.failNext = "write";
     submitTrackedQueueEdit(sender, original);
     sender.session
       .callbacks()

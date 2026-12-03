@@ -87,7 +87,10 @@ import {
   UNDELIVERED_SENDS_CLEARED_BY_STORE,
   type UndeliveredSendsClearFence,
 } from "./undelivered-sends-store";
-import { LANDING_SENDS_CLEARED_BY_STORE } from "./landing-send-store";
+import {
+  isChatSendRecoveryFile,
+  LANDING_SENDS_CLEARED_BY_STORE,
+} from "./landing-send-store";
 import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
   loggableError,
@@ -4424,7 +4427,8 @@ export class DesktopStateService {
         name !== IMPORT_FILE_NAME &&
         name !== DRAFT_IMAGES_DIRECTORY_NAME &&
         !UNDELIVERED_SENDS_CLEARED_BY_STORE.has(name) &&
-        !LANDING_SENDS_CLEARED_BY_STORE.has(name),
+        !LANDING_SENDS_CLEARED_BY_STORE.has(name) &&
+        !isChatSendRecoveryFile(name),
     );
     const named = [...this.clearNameSources].flatMap((source) => source());
     return [...new Set([...listed, ...named])];

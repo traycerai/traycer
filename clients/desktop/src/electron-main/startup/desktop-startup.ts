@@ -1319,6 +1319,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     tray,
     desktopStateStore,
     desktopStateService,
+    landingSends,
     windowGeometryPersistence,
     quitState: shellQuitState,
   });
@@ -1775,6 +1776,7 @@ interface LifecycleServices {
   readonly tray: DesktopTrayController | null;
   readonly desktopStateStore: DesktopStateStore;
   readonly desktopStateService: DesktopStateService;
+  readonly landingSends: LandingSendStore;
   readonly windowGeometryPersistence: WindowGeometryPersistence;
   readonly quitState: ShellQuitState;
 }
@@ -1813,12 +1815,14 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
   // short-circuit so `app.quit()` can complete.
   const quitGate = new QuitGate({
     flushState: flushShellState,
-    flushDesktopState: () =>
-      services.desktopStateService.flush().catch((err) => {
+    flushDesktopState: async () => {
+      await services.desktopStateService.flush().catch((err) => {
         log.error("[desktop] desktop state flush failed", {
           error: loggableError(err),
         });
-      }),
+      });
+      services.landingSends.flushChatSendRecovery();
+    },
     flushTimeoutMs: QUIT_STATE_FLUSH_TIMEOUT_MS,
     schedule: (delayMs, callback) => {
       const handle = setTimeout(callback, delayMs);

@@ -46,9 +46,11 @@ it("keeps the modal draft through sandbox creation and a refused fallback, then 
   const create = deferred<CreateChatResponseV12>();
   mocks.createChatDeferred = create.promise;
   answerHost(SANDBOX_HOST, CODEX_READY);
+  ledger.fs.failNext = "write";
   mount();
 
   await waitForCreateChats(1);
+  act(() => ledger.clock.advance(1_000));
   const request = createChatCalls().at(0)?.input;
   if (request === undefined) throw new Error("expected sandbox create");
   const { epicId, chatId } = request;
