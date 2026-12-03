@@ -820,6 +820,7 @@ describe("HostRuntime host-token renewal across a sign-in rotation", () => {
     };
     const heldToken = issueHostToken(outgoingSignIn, "held", startSeconds);
     const mints: string[] = [];
+    const attachGrants: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn<typeof fetch>(async (input, init) => {
@@ -829,14 +830,25 @@ describe("HostRuntime host-token renewal across a sign-in rotation", () => {
           "Bearer ",
           "",
         );
-        if (url.endsWith(`/${RELAY_HOST_ID}/attach-grant`))
+        if (url.endsWith(`/${RELAY_HOST_ID}/attach-grant`)) {
+          const grant =
+            attachGrants.length === 0
+              ? heldToken
+              : issueHostToken(
+                  signIn,
+                  `attach-${attachGrants.length + 1}`,
+                  Math.floor(Date.now() / 1000),
+                );
+          attachGrants.push(grant);
           return jsonResponse({
             grant: "relay-pass",
             role: "client",
             expires_in: 300,
-            session_grant: heldToken,
-            session_grant_expires_in: outgoingEnd - Date.now() / 1000,
+            session_grant: grant,
+            session_grant_expires_in:
+              (readAccessTokenExpiryMs(grant) ?? 0) / 1000 - Date.now() / 1000,
           });
+        }
         if (!url.endsWith(`/${RELAY_HOST_ID}/session-grant`))
           return new Response("unexpected", { status: 503 });
         mints.push(signIn);
@@ -945,15 +957,15 @@ describe("HostRuntime host-token renewal across a sign-in rotation", () => {
         ),
       );
       expect(relayPeer.heldCredential).toBe(offersUpdate ? renewed : heldToken);
-      // Issued a later second than the token the session opened on, the
-      // renewal is the one a fresh open presents, and every host admits.
+      // Issued a later second than the opening token, the renewal wins the
+      // ordering used by hosts that accept live updates.
       expect(
         readHostTokenOrderClaims(renewed)?.issuedAtSeconds ?? 0,
       ).toBeGreaterThan(
         readHostTokenOrderClaims(heldToken)?.issuedAtSeconds ?? 0,
       );
       if (!offersUpdate) {
-        // The next session's open presents the renewal.
+        // A host without updates admits the next session on its own grant.
         remote.session.close();
         retireAllRemoteSessions();
         const reopened = createRemoteHostTransport(transportOptions);
@@ -961,7 +973,10 @@ describe("HostRuntime host-token renewal across a sign-in rotation", () => {
         reopened.session.start();
         await vi.waitFor(() => expect(reopened.session.isReady()).toBe(true));
         expect(relayPeer.openCount).toBe(2);
-        expect(relayPeer.heldCredential).toBe(renewed);
+        expect(attachGrants).toHaveLength(2);
+        expect(relayPeer.heldCredential).toBe(attachGrants[1]);
+        expect(relayPeer.heldCredential).not.toBe(heldToken);
+        expect(relayPeer.heldCredential).not.toBe(renewed);
         reopened.session.close();
         return;
       }
@@ -1026,7 +1041,7 @@ describe("HostRuntime host-token renewal across a sign-in rotation", () => {
     await carriesTheRenewal(true, true);
   });
 
-  it("holds a renewal issued a later second for the next open when a production host takes none in place and authn issued the first in the held token's second", async () => {
+  it("retains the later-second renewal and mints a new grant for the next open when a production host offers no updates", async () => {
     await carriesTheRenewal(true, false);
   });
 });

@@ -96,6 +96,13 @@ class RelaySocket implements StreamWebSocketLike {
   }
 }
 
+const SPENT_GRANT: FatalErrorDetails = {
+  code: "UNAUTHORIZED",
+  reason: "the session grant was already used",
+  incompatibleMethods: null,
+  upgradeGuidance: null,
+};
+
 const CREDENTIAL_ENDED: FatalErrorDetails = {
   code: "UNAUTHORIZED",
   reason: "the host says the token expired",
@@ -113,6 +120,8 @@ export class RemoteMuxTestPeer {
     readonly reason: string;
   }> = [];
   openAckCapabilities: readonly string[] = [];
+  refuseSpentGrants = false;
+  private readonly spentGrants = new Set<string>();
   private readonly hostKeys: NoiseKeyPair = generateStaticKeyPair();
   private readonly connections: RelayConnection[] = [];
   private readonly openRefusals: FatalErrorDetails[] = [];
@@ -251,13 +260,19 @@ export class RemoteMuxTestPeer {
     if (message.type !== MuxFrameType.OPEN) return;
     const open = message.json ?? {};
     this.opens.push(open);
+    const presented = presentedGrant(open.authz);
     const refusal =
-      this.openRefusals.shift() ?? this.refuseEveryOpen ?? undefined;
-    if (refusal !== undefined) {
+      this.openRefusals.shift() ??
+      this.refuseEveryOpen ??
+      (this.refuseSpentGrants && this.spentGrants.has(presented)
+        ? SPENT_GRANT
+        : null);
+    if (refusal !== null) {
       await this.sendFatal(connection, refusal);
       return;
     }
-    const presented = presentedGrant(open.authz);
+    if (this.refuseSpentGrants && presented.length > 0)
+      this.spentGrants.add(presented);
     this.heldCredential = presented.length > 0 ? presented : null;
     await this.sendMessage(connection, {
       type: MuxFrameType.OPEN_ACK,
