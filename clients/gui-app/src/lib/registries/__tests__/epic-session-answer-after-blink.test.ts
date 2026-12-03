@@ -5,6 +5,10 @@
  * the word, the window has to read synced and the word has to be there once. If
  * it does not, the word is sent again. Every test checks what the window shows,
  * what the computer was sent and what the computer holds in the end.
+ *
+ * The suite covers what comes after the offer. The rig computes the offer
+ * itself, from the document the window shows; what the window really offers
+ * the computer on a return is not exercised here.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -105,6 +109,10 @@ describe.each([
     await rig.connectionReturns();
 
     expect(rig.snapshot().unsynced, "vdb is owed").toBe(true);
+    expect(rig.pendingSend(), "only vdb goes again").toEqual({
+      textTheComputerHas: 0,
+      textTheComputerLacks: 1,
+    });
     await rig.settle();
     await rig.reaches([`${BASE} vda vdb`]);
     expect(occurrences(rig.snapshot().computer, "vda")).toBe(1);
@@ -158,6 +166,12 @@ describe.each([
       rig.connectionBlinks();
       await rig.type(edits.remove(0, "blue"));
       await rig.connectionReturns();
+      // Before the computer answers: the deletion it applied is settled and
+      // only the second is owed; one it never received is still owed beside it.
+      expect(
+        rig.snapshot().owedCuts,
+        "the deletions the window still owes",
+      ).toBe(applied ? 1 : 2);
       expect(
         rig.snapshot().unsynced,
         "the deletions are not all answered",
