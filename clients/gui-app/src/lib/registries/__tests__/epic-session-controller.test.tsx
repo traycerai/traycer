@@ -20613,6 +20613,149 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
     expect(pin.isCurrent()).toBe(false);
   });
 
+  // The archive entry grows with every confirmed edit, and a read of it gives
+  // every edit confirmed so far, whatever was read before and however many
+  // edits there are (the updates are joined in groups).
+  describe("reading the acknowledged archive again after more edits", () => {
+    /** What a read of the archive holds: one entry, as text. */
+    function archivedTexts(rig: DirtyComputerBodyRig): string[] {
+      const entries =
+        rig.sourceHandle.readAcknowledgedBodyCarry?.(rig.artifactId) ?? [];
+      expect(entries).toHaveLength(1);
+      const [entry] = entries;
+      assertTestFixture(entry, "expected the archive entry");
+      const doc = new Y.Doc();
+      onTestFinished(() => doc.destroy());
+      Y.applyUpdate(doc, entry.source.localUpdate);
+      return artifactParagraphTexts(
+        doc.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+      );
+    }
+
+    function removeParagraphNamed(fragment: Y.XmlFragment, text: string) {
+      const index = artifactParagraphTexts(fragment).indexOf(text);
+      expect(index).toBeGreaterThanOrEqual(0);
+      fragment.delete(index, 1);
+    }
+
+    it("gives every confirmed edit at each of three reads, in one entry, across groups of 32 and a word deleted after it was read", async () => {
+      const name = "positioned-reread";
+      const rig = await openRig(name, 1181);
+      const shownWorker = rig.spy.workers.at(0);
+      assertTestFixture(shownWorker, "expected the computer's worker");
+      const worker = shownWorker;
+      const shownBody = rig.sourceHandle.store
+        .getState()
+        .getArtifactFragment(rig.artifactId);
+      assertTestFixture(shownBody, "expected the shown body");
+      const windowBody = shownBody;
+      const host = sourceCopy(rig, 1181);
+      let acknowledged = 0;
+      let position = 5;
+
+      /** The host takes the window's next write and confirms it. */
+      async function confirmNextWrite(): Promise<void> {
+        await waitFor(() =>
+          expect(rig.sourceLane.updates.length).toBeGreaterThan(acknowledged),
+        );
+        const write = rig.sourceLane.updates[acknowledged];
+        assertTestFixture(write, "expected the window's write");
+        acknowledged += 1;
+        Y.applyUpdate(host, write.update);
+        position += 1;
+        await act(async () => {
+          deliverPositionedDocAck(rig.sourceLane, `${name}-computer-epoch`, {
+            docGuid: `${name}-computer-guid`,
+            coverageStateVectorBase64: encodeDocStateVectorBase64(host),
+            publishedSeq: position,
+          });
+          await worker.flush();
+        });
+      }
+      /** Makes each edit in turn: one write for each, confirmed on its own. */
+      async function confirm(
+        edits: readonly ((fragment: Y.XmlFragment) => void)[],
+      ): Promise<void> {
+        for (const edit of edits) {
+          edit(windowBody);
+          await act(async () => {
+            await worker.flush();
+          });
+          await confirmNextWrite();
+        }
+        await waitFor(() =>
+          expect(
+            rig.sourceHandle.readOwedBodyCuts?.(rig.artifactId),
+          ).toHaveLength(0),
+        );
+      }
+      const add = (word: string) => (body: Y.XmlFragment) =>
+        appendArtifactParagraph(body, word);
+
+      // The window's first write is the rig's own word.
+      await confirmNextWrite();
+      // Several edits in a row, one entry.
+      await confirm(["w1", "w2", "w3", "w4"].map(add));
+      expect(archivedTexts(rig)).toEqual([
+        PUBLISHED,
+        "tk1",
+        "w1",
+        "w2",
+        "w3",
+        "w4",
+      ]);
+
+      // More edits in the same entry, and a word read before is deleted.
+      await confirm([
+        add("x1"),
+        (body) => removeParagraphNamed(body, "w2"),
+        add("x2"),
+      ]);
+      expect(archivedTexts(rig)).toEqual([
+        PUBLISHED,
+        "tk1",
+        "w1",
+        "w3",
+        "w4",
+        "x1",
+        "x2",
+      ]);
+
+      // More than 32 edits before a read, so a second group of updates.
+      const many = Array.from({ length: 40 }, (_, at) => `y${String(at)}`);
+      await confirm(many.map(add));
+      expect(archivedTexts(rig)).toEqual([
+        PUBLISHED,
+        "tk1",
+        "w1",
+        "w3",
+        "w4",
+        "x1",
+        "x2",
+        ...many,
+      ]);
+
+      // A word confirmed in the last group and deleted, then a fourth read.
+      await confirm([(body) => removeParagraphNamed(body, "y3"), add("z1")]);
+      expect(archivedTexts(rig)).toEqual([
+        PUBLISHED,
+        "tk1",
+        "w1",
+        "w3",
+        "w4",
+        "x1",
+        "x2",
+        ...many.filter((word) => word !== "y3"),
+        "z1",
+      ]);
+      expect(
+        (
+          rig.sourceHandle.readAcknowledgedBodyCarry?.(rig.artifactId) ?? []
+        ).map((entry) => entry.publishedSeq),
+      ).toEqual([position]);
+    });
+  });
+
   describe("settlement", () => {
     it.each([
       { label: "at", seedSeq: 5 },
