@@ -104,46 +104,61 @@ async function outcomeOfAnswer(
 }
 
 describe("an update that is on its way when the exit is sealed", () => {
-  // The window reads as clean, its fence is held, and an update that no input
+  // The window reads as clean and holds its fence. An update that no input
   // fence stops (an active composition, an async editor action) is delivered
-  // the instant after. The app may go ahead only if the person is asked about
-  // it.
-  it("a quit is not decided without asking about it", async () => {
-    const rig = await bootFenced([], []);
-    rig.b.answer = "userCancelled";
-    rig.b.typeAfterSealReply = [WORDS];
+  // the instant after the sealing answer, and the window's body-edit admission
+  // refuses it: it is not applied, so the exit goes ahead on what was sealed
+  // and nothing the person has is lost unseen. (The fence is not asserted
+  // released here: the window, or the app, is gone.)
+  it.each(["quit", "window close"] as const)(
+    "GUARD: a %s goes ahead on the sealed answer when an update delivered after the seal is refused",
+    async (exit) => {
+      const rig = await bootFenced([], []);
+      rig.b.refuseEditsWhileFenced = true;
+      rig.b.answer = "userCancelled";
+      rig.b.typeAfterSealReply = [WORDS];
+      const gone = new Promise<void>((resolve) => {
+        rig.b.window.once("closed", () => {
+          resolve();
+        });
+      });
 
-    shell.quit();
+      startExit(exit, rig);
 
-    expect(await quitOutcome()).toBe("app stayed open");
-    expect(rig.b.quitQuestions).toHaveLength(1);
-    expect(rig.b.heldFences.size).toBe(0);
-  });
+      if (exit === "quit") {
+        expect(await quitOutcome()).toBe("app quit");
+      } else {
+        await gone;
+        expect(rig.b.window.isDestroyed()).toBe(true);
+      }
+      expect(rig.b.quitQuestions).toHaveLength(0);
+      expect(rig.b.refusedEdits).toEqual([[WORDS]]);
+      expect(rig.b.holdsWords()).toBe(false);
+    },
+  );
 
-  it("a window close is not decided without asking about it", async () => {
-    const rig = await bootFenced([], []);
-    rig.b.answer = "hold";
-    rig.b.typeAfterSealReply = [WORDS];
+  // GUARD (passes today): an update delivered before the sealing answer is in
+  // that answer, so it is compared and the person is asked about it.
+  it.each(["quit", "window close"] as const)(
+    "GUARD: a %s is asked about an update delivered before the seal answer",
+    async (exit) => {
+      const rig = await bootFenced([], []);
+      rig.b.refuseEditsWhileFenced = true;
+      rig.b.answer = "hold";
+      // The window reads as clean, and the update lands before the seal.
+      rig.b.typeAfterFreshReply = [WORDS];
 
-    startExit("window close", rig);
-    await vi.waitFor(
-      () => {
-        expect(
-          rig.b.quitQuestions.length > 0 || rig.b.window.isDestroyed(),
-        ).toBe(true);
-      },
-      { timeout: 3_000 },
-    );
+      startExit(exit, rig);
+      await held(rig.b, 1);
 
-    expect(rig.b.window.isDestroyed()).toBe(false);
-    await held(rig.b, 1);
-    await rig.b.answerHeld("userCancelled");
-    await askedAgain("window close", rig);
-    expect(shell.captureStarted).toBe(0);
-    expect(shell.profileCaptures).toEqual([]);
-    expect(rig.b.window.isDestroyed()).toBe(false);
-    expect(rig.b.heldFences.size).toBe(0);
-  });
+      expect(rig.b.quitEpicIds).toEqual([["epic-words"]]);
+      expect(await outcomeOfAnswer(exit, rig, "userCancelled")).toBe(
+        exit === "quit" ? "app stayed open" : "window kept",
+      );
+      expect(shell.captureStarted).toBe(0);
+      expect(rig.b.heldFences.size).toBe(0);
+    },
+  );
 });
 
 describe("a window that can no longer answer", () => {

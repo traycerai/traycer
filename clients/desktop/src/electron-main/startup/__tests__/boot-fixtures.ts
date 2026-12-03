@@ -215,6 +215,14 @@ export class FakeRenderer {
    * input event stops. Consumed by the one answer.
    */
   typeAfterSealReply: UnsyncedEditsSnapshot | null = null;
+  /**
+   * A fence-capable renderer that refuses an update delivered while it holds a
+   * fence, as the shipped one's body-edit admission does: the update is not
+   * applied, so the rows stay what the seal answered.
+   */
+  refuseEditsWhileFenced = false;
+  /** The updates this renderer refused, in the order they were delivered. */
+  readonly refusedEdits: UnsyncedEditsSnapshot[] = [];
   /** A renderer that has stopped answering anything main sends it. */
   wedged = false;
   private readonly held: string[] = [];
@@ -289,9 +297,11 @@ export class FakeRenderer {
       void Promise.resolve().then(async () => {
         const snapshot = this.rows;
         const sealTyped = sealing ? this.typeAfterSealReply : null;
-        const typed = sealTyped ?? this.typeAfterFreshReply;
         if (sealTyped !== null) this.typeAfterSealReply = null;
-        else this.typeAfterFreshReply = null;
+        const refused = sealTyped !== null && this.refuseEditsWhileFenced;
+        if (refused) this.refusedEdits.push(sealTyped);
+        const typed = refused ? null : (sealTyped ?? this.typeAfterFreshReply);
+        if (sealTyped === null) this.typeAfterFreshReply = null;
         if (typed !== null) this.rows = typed;
         await this.invoke(
           RunnerHostInvoke.freshUnsyncedSnapshotResponse,
