@@ -24,7 +24,7 @@ const MENU_CLICK = { triggeredByAccelerator: false };
 /** Menu actions that do nothing, which a test spreads and overrides. */
 const NO_ACTIONS: MenuBuildActions = {
   command: () => undefined,
-  tabHasFocus: () => true,
+  reloadKeyAllowed: () => true,
   focusWindow: () => undefined,
   openExternal: () => undefined,
   toggleAppDevTools: () => undefined,
@@ -327,11 +327,14 @@ describe("buildApplicationMenu", () => {
     for (const platform of ["darwin", "win32", "linux"] as const) {
       for (const tabHasFocus of [false, true]) {
         const command = vi.fn();
+        const reloadKeyAllowed = vi.fn<MenuBuildActions["reloadKeyAllowed"]>(
+          (item) => item.runsForAppPage || tabHasFocus,
+        );
         const items = template(
           buildApplicationMenu(buildState(platform), {
             ...NO_ACTIONS,
             command,
-            tabHasFocus: () => tabHasFocus,
+            reloadKeyAllowed,
           }),
         );
         const viewMenu = menuByLabel(items, "View").submenu ?? [];
@@ -343,6 +346,9 @@ describe("buildApplicationMenu", () => {
         });
 
         expect(reload.registerAccelerator).toBeUndefined();
+        expect(reloadKeyAllowed).toHaveBeenCalledTimes(
+          platform === "darwin" ? 0 : 2,
+        );
         expect(command.mock.calls).toEqual([
           ...(platform === "darwin" || tabHasFocus
             ? [["view.reload", senderWindow]]
