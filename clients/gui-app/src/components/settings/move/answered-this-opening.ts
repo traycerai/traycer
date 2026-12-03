@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from "react";
+import { useCallback, useState, useSyncExternalStore } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 
 /**
@@ -18,6 +18,22 @@ export function answerCount(queryClient: QueryClient, hash: string): number {
   return queryClient.getQueryCache().get(hash)?.state.dataUpdateCount ?? 0;
 }
 
+/**
+ * {@link answerCount}, kept current by that entry's own events only. The
+ * cache tells its listeners at once when any query is built, which happens
+ * while some other component renders; that is never this entry's answer.
+ */
+export function useAnswerCount(queryClient: QueryClient, hash: string): number {
+  const subscribe = useCallback(
+    (onChange: () => void) =>
+      queryClient.getQueryCache().subscribe((event) => {
+        if (event.query.queryHash === hash) onChange();
+      }),
+    [queryClient, hash],
+  );
+  return useSyncExternalStore(subscribe, () => answerCount(queryClient, hash));
+}
+
 /** `data`, once the entry `hash` names has answered since this component first read it; null before. */
 export function useAnsweredSinceMount<Data>(
   queryClient: QueryClient,
@@ -30,9 +46,6 @@ export function useAnsweredSinceMount<Data>(
   }));
   if (start.hash !== hash)
     setStart({ hash, count: answerCount(queryClient, hash) });
-  const count = useSyncExternalStore(
-    (onChange) => queryClient.getQueryCache().subscribe(onChange),
-    () => answerCount(queryClient, hash),
-  );
+  const count = useAnswerCount(queryClient, hash);
   return start.hash === hash && count > start.count ? data : null;
 }

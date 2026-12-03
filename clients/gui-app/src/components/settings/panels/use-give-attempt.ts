@@ -1,7 +1,9 @@
-import { useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { answerCount } from "@/components/settings/move/answered-this-opening";
+import {
+  answerCount,
+  useAnswerCount,
+} from "@/components/settings/move/answered-this-opening";
 import {
   useHostQuery,
   useHostQueryEntryHash,
@@ -45,10 +47,7 @@ export function useGiveAttempt(
   const hash = useHostQueryEntryHash<HostRpcRegistry, "environment.status">(
     entry,
   );
-  const answers = useSyncExternalStore(
-    (onChange) => queryClient.getQueryCache().subscribe(onChange),
-    () => answerCount(queryClient, hash),
-  );
+  const answers = useAnswerCount(queryClient, hash);
   const move = status.data?.move ?? null;
   const own =
     attempt !== null && move?.attemptId === attempt.attemptId ? move : null;
