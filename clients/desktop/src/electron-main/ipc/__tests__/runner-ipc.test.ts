@@ -6275,6 +6275,62 @@ describe("RunnerIpcBridge", () => {
     expect(() => invokeSync(GUEST_PROMPT_RELAYED_CHANNEL)).toThrow();
   });
 
+  it("tells only a relayed guest's main frame that its prompts have somewhere to go", async () => {
+    const mod = await import("../register-runner-ipc");
+    const { NativeDialogRelay } =
+      await import("../../browser-view/capture/native-dialog-relay");
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "https://authn.example.invalid",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+    // A guest's webContents, with Electron's own dialog listener on it.
+    const guest = Object.assign(new EventEmitter(), {
+      id: 78,
+      isDestroyed: () => false,
+    });
+    guest.on("-run-dialog", () => undefined);
+    const relay = new NativeDialogRelay(
+      guest,
+      {
+        opened: () => undefined,
+        closed: () => undefined,
+        present: () => new Promise(() => undefined),
+        remoteHeldChanged: () => undefined,
+      },
+      () => "",
+    );
+    expect(relay.install()).toBe(true);
+    const ask = (parent: object | null): unknown => {
+      const event: {
+        returnValue: unknown;
+        sender: typeof guest;
+        senderFrame: { parent: object | null };
+      } = {
+        returnValue: undefined,
+        sender: guest,
+        senderFrame: { parent },
+      };
+      for (const listener of ipcMainState.syncListeners.get(
+        GUEST_PROMPT_RELAYED_CHANNEL,
+      ) ?? []) {
+        listener(event);
+      }
+      return event.returnValue;
+    };
+
+    expect(ask(null)).toBe(true);
+    expect(ask({})).toBe(false);
+    relay.dispose();
+    bridge.dispose();
+  });
+
   it("hears a guest page's key reports, a malformed one without throwing, until disposed", async () => {
     const mod = await import("../register-runner-ipc");
     const bridge = new mod.RunnerIpcBridge({
