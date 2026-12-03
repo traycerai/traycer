@@ -147,6 +147,48 @@ export function appendParagraph(fragment: Y.XmlFragment, text: string): void {
   fragment.insert(fragment.length, [paragraph]);
 }
 
+/**
+ * What a real computer does with a batch it takes: it compares the texts and
+ * writes the difference under its own client id, so the window's own ids are
+ * not in its copy.
+ */
+export function writeTexts(
+  doc: Y.Doc,
+  artifactId: string,
+  texts: readonly string[],
+): void {
+  const fragment = doc.getXmlFragment(artifactBodyFragmentName(artifactId));
+  doc.transact(() => {
+    const current = paragraphTexts(fragment);
+    texts.forEach((next, index) => {
+      const before = current.at(index);
+      if (before === undefined) {
+        appendParagraph(fragment, next);
+        return;
+      }
+      let head = 0;
+      while (
+        head < before.length &&
+        head < next.length &&
+        before[head] === next[head]
+      )
+        head += 1;
+      let tail = 0;
+      while (
+        tail < before.length - head &&
+        tail < next.length - head &&
+        before[before.length - 1 - tail] === next[next.length - 1 - tail]
+      )
+        tail += 1;
+      const text = paragraphTextAt(fragment, index);
+      text.delete(head, before.length - head - tail);
+      text.insert(head, next.slice(head, next.length - tail));
+    });
+    if (current.length > texts.length)
+      fragment.delete(texts.length, current.length - texts.length);
+  });
+}
+
 /** The receipt a computer sends for a copy that holds exactly `doc`. */
 export function receiptOf(docGuid: string, doc: Y.Doc): ArtifactSeedCoverage {
   const bytes = Y.encodeSnapshot(Y.snapshot(doc));
@@ -182,11 +224,15 @@ export interface HoldLane {
     },
   ): void;
   /** The answer for everything `doc` holds. */
-  docAck(docGuid: string, doc: Y.Doc): void;
+  docAck(docGuid: string, doc: Y.Doc, position: number | undefined): void;
   /** What the server says of its copy against the cloud; a document in its room has it, one on the chain never. */
   bodySync(state: BodySyncState): void;
   /** The cloud's copy, or anything else the server learns, reaches its copy. */
-  docUpdate(docGuid: string, update: Uint8Array): void;
+  docUpdate(
+    docGuid: string,
+    update: Uint8Array,
+    position: number | undefined,
+  ): void;
   setStatus(status: ConnectionStatus): void;
 }
 
@@ -345,15 +391,24 @@ function installHoldSpy(
               Y.encodeStateAsUpdate(doc),
             ),
           bodySync: (state) => send({ kind: "bodySync", ...base, state }, null),
-          docUpdate: (docGuid, update) =>
-            send({ kind: "docUpdate", ...base, docGuid }, update),
-          docAck: (docGuid, doc) =>
+          docUpdate: (docGuid, update, position) =>
+            send(
+              {
+                kind: "docUpdate",
+                ...base,
+                docGuid,
+                ...(position === undefined ? {} : { publishedSeq: position }),
+              },
+              update,
+            ),
+          docAck: (docGuid, doc, position) =>
             send(
               {
                 kind: "docAck",
                 ...base,
                 docGuid,
                 coverageStateVectorBase64: encodeDocStateVectorBase64(doc),
+                ...(position === undefined ? {} : { publishedSeq: position }),
               },
               null,
             ),
@@ -502,8 +557,8 @@ export interface HoldHost {
   readonly session: HoldSession;
   readonly handle: OpenEpicStoreHandle;
   readonly lane: HoldLane;
-  /** Updates this lane has been sent, as the whole paragraph texts they make. */
-  readonly sentTexts: string[];
+  /** The copy's text after each frame the window sent it that added something the copy did not have. */
+  readonly addedTexts: string[];
 }
 
 export interface HoldRig {
@@ -533,6 +588,11 @@ export interface HoldRig {
   setMinor: (hostId: string, minor: number) => void;
   /** The effective host changes and that host's task opens. */
   openHost: (hostId: string, epoch: string) => Promise<HoldHost>;
+  /**
+   * The server's task lane states a new authority epoch: the server is replaced
+   * by another one of the same kind, and the app opens a task on it.
+   */
+  replaceHost: (host: HoldHost, epoch: string) => Promise<HoldHost>;
   /** The lane stops answering but the session is not replaced. */
   dropLane: (host: HoldHost) => void;
   /** The same lane reports itself open again, with no new session. */
@@ -548,8 +608,25 @@ export interface HoldRig {
     doc: Y.Doc,
     update: Uint8Array,
   ) => Promise<void>;
+  /** The same, and the copy now derives from `position` on the chain. */
+  learnsAt: (
+    host: HoldHost,
+    frame: {
+      readonly docGuid: string;
+      readonly doc: Y.Doc;
+      readonly update: Uint8Array;
+      readonly position: number;
+    },
+  ) => Promise<void>;
   /** The server answers the batch it has taken, covering `doc`. */
   acknowledge: (host: HoldHost, docGuid: string, doc: Y.Doc) => Promise<void>;
+  /** The same, stating `position` on the chain for the revision the batch landed in. */
+  acknowledgeAt: (
+    host: HoldHost,
+    docGuid: string,
+    doc: Y.Doc,
+    position: number,
+  ) => Promise<void>;
   /**
    * The server serves `doc` and then takes and answers whatever the window
    * sends it. Returns the step that takes what the window has sent since.
@@ -670,9 +747,13 @@ export async function openHoldRig(options: {
   const bodyOf = (doc: Y.Doc) =>
     doc.getXmlFragment(artifactBodyFragmentName(artifactId));
 
-  const openHost = async (hostId: string, epoch: string): Promise<HoldHost> => {
+  // `index` is the position of the session the app opens for this host.
+  const openHostAt = async (
+    index: number,
+    hostId: string,
+    epoch: string,
+  ): Promise<HoldHost> => {
     const previous = registry.peek(epicId);
-    const index = spy.sessions.length;
     hostOf.next = hostId;
     setTestEffectiveHost(hostId, true);
     await waitFor(() => expect(spy.sessions).toHaveLength(index + 1));
@@ -702,8 +783,11 @@ export async function openHoldRig(options: {
     await waitFor(() => expect(liveLane()).toBeDefined());
     const lane = liveLane();
     assertTestFixture(lane, "expected the next host's body lane");
-    return { hostId, epoch, session, handle, lane, sentTexts: [] };
+    return { hostId, epoch, session, handle, lane, addedTexts: [] };
   };
+
+  const openHost = (hostId: string, epoch: string) =>
+    openHostAt(spy.sessions.length, hostId, epoch);
 
   // The first host opens and serves the seed.
   await waitFor(() => expect(spy.sessions).toHaveLength(1));
@@ -738,7 +822,7 @@ export async function openHoldRig(options: {
     session: firstSession,
     handle: computerHandle,
     lane: computerLane,
-    sentTexts: [],
+    addedTexts: [],
   };
   const serve: HoldRig["serve"] = async (host, frame) => {
     let taken = 0;
@@ -748,10 +832,19 @@ export async function openHoldRig(options: {
         const writes = host.lane.updates.slice(taken);
         if (writes.length === 0) continue;
         taken = host.lane.updates.length;
+        const textBefore = paragraphTexts(bodyOf(frame.doc)).join(" | ");
+        const stateBefore = Y.encodeStateVector(frame.doc);
         for (const { update } of writes) Y.applyUpdate(frame.doc, update);
-        host.sentTexts.push(paragraphTexts(bodyOf(frame.doc)).join(" | "));
+        const textAfter = paragraphTexts(bodyOf(frame.doc)).join(" | ");
+        const stateAfter = Y.encodeStateVector(frame.doc);
+        // A frame that repeats what the copy already has adds nothing.
+        const sameState =
+          stateBefore.length === stateAfter.length &&
+          stateBefore.every((byte, index) => byte === stateAfter[index]);
+        if (textBefore !== textAfter || !sameState)
+          host.addedTexts.push(textAfter);
         await act(async () => {
-          host.lane.docAck(frame.docGuid, frame.doc);
+          host.lane.docAck(frame.docGuid, frame.doc, undefined);
           await Promise.resolve();
         });
       }
@@ -783,6 +876,35 @@ export async function openHoldRig(options: {
   );
   expect(registry.hasUnsyncedEdits(epicId)).toBe(false);
 
+  const learn = async (
+    host: HoldHost,
+    frame: {
+      readonly docGuid: string;
+      readonly doc: Y.Doc;
+      readonly update: Uint8Array;
+      readonly position: number | undefined;
+    },
+  ) => {
+    Y.applyUpdate(frame.doc, frame.update);
+    await act(async () => {
+      host.lane.docUpdate(frame.docGuid, frame.update, frame.position);
+      await Promise.resolve();
+    });
+    await flush();
+  };
+  const answer = async (
+    host: HoldHost,
+    docGuid: string,
+    doc: Y.Doc,
+    position: number | undefined,
+  ) => {
+    await act(async () => {
+      host.lane.docAck(docGuid, doc, position);
+      await Promise.resolve();
+    });
+    await flush();
+  };
+
   return {
     epicId,
     artifactId,
@@ -811,6 +933,16 @@ export async function openHoldRig(options: {
     flush,
     setMinor: (hostId, minor) => minors.set(hostId, minor),
     openHost,
+    replaceHost: async (host, epoch) => {
+      const { status } = host.session;
+      assertTestFixture(status, "expected the replaced server's status lane");
+      const index = spy.sessions.length;
+      act(() => {
+        status.onSnapshot(poolStatusLaneSnapshot(`${host.epoch}-replaced`), true);
+      });
+      await waitFor(() => expect(spy.sessions).toHaveLength(index + 1));
+      return openHostAt(index, host.hostId, epoch);
+    },
     dropLane: (host) => act(() => host.lane.setStatus("reconnecting")),
     serve,
     reopenLane: (host) => act(() => host.lane.setStatus("open")),
@@ -822,20 +954,12 @@ export async function openHoldRig(options: {
       });
       await flush();
     },
-    learns: async (host, docGuid, doc, update) => {
-      Y.applyUpdate(doc, update);
-      await act(async () => {
-        host.lane.docUpdate(docGuid, update);
-        await Promise.resolve();
-      });
-      await flush();
-    },
-    acknowledge: async (host, docGuid, doc) => {
-      await act(async () => {
-        host.lane.docAck(docGuid, doc);
-        await Promise.resolve();
-      });
-      await flush();
-    },
+    learns: (host, docGuid, doc, update) =>
+      learn(host, { docGuid, doc, update, position: undefined }),
+    learnsAt: (host, frame) => learn(host, frame),
+    acknowledge: (host, docGuid, doc) =>
+      answer(host, docGuid, doc, undefined),
+    acknowledgeAt: (host, docGuid, doc, position) =>
+      answer(host, docGuid, doc, position),
   };
 }
