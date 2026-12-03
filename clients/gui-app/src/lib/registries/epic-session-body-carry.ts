@@ -4,7 +4,10 @@ import type {
   WriteBinding,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { appLogger } from "@/lib/logger";
-import type { ArtifactSeedRequirement } from "@/stores/epics/open-epic/runtime/artifact-seed-coverage";
+import {
+  withUnansweredEdits,
+  type ArtifactSeedRequirement,
+} from "@/stores/epics/open-epic/runtime/artifact-seed-coverage";
 import {
   liveHandleHasUnsyncedEdits,
   type HeldArtifactBody,
@@ -77,7 +80,9 @@ function heldRequirementReader({
         cut.sourceAttachment === source.attachment &&
         (cut.receipt !== null || cut.coveredUpdate !== null),
     );
-    return requirement ?? null;
+    return captured === undefined || requirement === undefined
+      ? null
+      : withUnansweredEdits(requirement, captured);
   };
   const initial = requirements.then(select);
   let recovered: Promise<ArtifactSeedRequirement | null> | null = null;

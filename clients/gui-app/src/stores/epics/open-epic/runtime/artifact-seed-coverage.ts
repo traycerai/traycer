@@ -73,6 +73,30 @@ export type ArtifactSeedRequirement = NonNullable<
   ArtifactBodyCarryManifest["seedRequirements"]
 >[number];
 
+type SeedCoverageRequirement = Omit<
+  ArtifactSeedRequirement,
+  "offered" | "publishedSeq"
+>;
+
+/**
+ * `selected`, offered when its server was given an unanswered edit of the same
+ * document in any copy: an archived one can stand beside the live one.
+ */
+export function withUnansweredEdits(
+  selected: ArtifactSeedRequirement,
+  requirements: readonly ArtifactSeedRequirement[],
+): ArtifactSeedRequirement {
+  return {
+    ...selected,
+    offered: requirements.some(
+      ({ artifactId, sourceDocGuid, offered }) =>
+        offered &&
+        artifactId === selected.artifactId &&
+        sourceDocGuid === selected.sourceDocGuid,
+    ),
+  };
+}
+
 function decodeArchiveAuthority(
   artifactId: string,
   update: Uint8Array,
@@ -300,7 +324,7 @@ function proveArchiveStructure(
  * placed on the seed as such.
  */
 function coversConfirmedBasis(
-  requirement: Omit<ArtifactSeedRequirement, "offered">,
+  requirement: SeedCoverageRequirement,
   receipt: ArtifactSeedCoverage | undefined,
 ): boolean {
   if (receipt === undefined || requirement.coveredUpdate === null) return false;
@@ -323,7 +347,7 @@ function coversConfirmedBasis(
 }
 
 export function seedCoversOutgoingBody(
-  requirement: Omit<ArtifactSeedRequirement, "offered">,
+  requirement: SeedCoverageRequirement,
   receipt: ArtifactSeedCoverage | undefined,
   seedUpdate: Uint8Array,
 ): boolean {
