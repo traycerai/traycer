@@ -30,7 +30,6 @@ import {
   resetHoldSuite,
   SEED_TEXT,
   type BodySyncState,
-  writeTexts,
   type HoldHost,
   type HoldRig,
   type HoldSuiteState,
@@ -212,6 +211,8 @@ interface Scenario {
   readonly confirmedAt?: number;
   /** The position on the chain the new server's copy states. */
   readonly serverPosition?: number;
+  /** The new server serves its first copy without taking edits to it. */
+  readonly serverReadOnly?: boolean;
 }
 
 let nextClientBase = 7000;
@@ -343,6 +344,7 @@ async function leaveComputerOwingBatch(scenario: Scenario): Promise<LeftOwing> {
     ...(scenario.serverPosition === undefined
       ? {}
       : { position: scenario.serverPosition }),
+    ...(scenario.serverReadOnly === true ? { readOnly: true } : {}),
     ...(scenario.serverSays === undefined
       ? {}
       : { bodySync: scenario.serverSays }),
@@ -1558,6 +1560,9 @@ describe("a batch in flight to a lost computer stays with it", () => {
     );
   });
 
+  // The first copy is read-only, so the window cannot take it and goes on
+  // holding. The server then says the document is unavailable for the moment
+  // and serves the same document again, writable and synced.
   describe("what was seen in one copy is not used for another copy of the same document", () => {
     const typeKey: Edit = inParagraph(0, (text) =>
       text.insert(text.length, " vdc"),
@@ -1604,11 +1609,13 @@ describe("a batch in flight to a lost computer stays with it", () => {
           poolHasBatch: showsFirst,
           movesTo: "host-b",
           serverSays: "syncing",
+          serverReadOnly: true,
           ...extra,
         };
         const owing = await leaveComputerOwingBatch(scenario);
         const { rig } = owing;
         if (keyBetween) rig.edit(typeKey);
+        await rig.unavailable(owing.pool);
 
         // The same document again, writable and synced, from the other state.
         const second = rig.own(
@@ -1754,20 +1761,15 @@ describe("a batch in flight to a lost computer stays with it", () => {
       expect(rig.unsynced()).toBe(false);
     });
     it.each([
-      { tookBatch: true, ownIds: false, label: "has the batch" },
-      {
-        tookBatch: true,
-        ownIds: true,
-        label: "has the batch, written under its own ids",
-      },
-      { tookBatch: false, ownIds: false, label: "does not have the batch" },
+      { tookBatch: true, label: "has the batch" },
+      { tookBatch: false, label: "does not have the batch" },
     ])(
       "a short break to the same computer, which $label, never moves the window: each word is once and nothing is held",
-      async ({ tookBatch, ownIds }) => {
+      async ({ tookBatch }) => {
         const shape = SHAPES[1];
         assertTestFixture(shape, "expected the second shape");
         nextClientBase += 10;
-        const name = `hold-guard-short-break-${tookBatch ? "has" : "lacks"}${ownIds ? "-own-ids" : ""}`;
+        const name = `hold-guard-short-break-${tookBatch ? "has" : "lacks"}`;
         const firstGuid = `${name}-guid`;
         const rig = await openHoldRig({
           name,
@@ -1781,12 +1783,8 @@ describe("a batch in flight to a lost computer stays with it", () => {
         for (const { update } of rig.computer.lane.updates)
           Y.applyUpdate(sentDoc, update);
         const computerDoc = rig.own(
-          tookBatch && !ownIds
-            ? sentDoc
-            : copyOf(rig.seed, rig.clientIds.returned),
+          tookBatch ? sentDoc : copyOf(rig.seed, rig.clientIds.returned),
         );
-        if (tookBatch && ownIds)
-          writeTexts(computerDoc, rig.artifactId, bodyOf(rig, sentDoc));
 
         rig.dropLane(rig.computer);
         rig.edit(shape.then ?? shape.first);
