@@ -1,0 +1,251 @@
+import "./team-provider-profiles-test-support";
+import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import {
+  admitCurrentUserToTeamWindow,
+  mountTeamPageThroughBoundary,
+  teamLoginStartedAnswer,
+  teamAwaitLoginSignInRequestAnswer,
+  teamProfileRecord,
+  teamProfileRecordHttpBoundary,
+  teamProfileRecordsBody,
+  type TeamBoundaryPageHarness,
+  type TeamPageRole,
+} from "./team-configuration-test-support";
+import { negotiateMethods, reachableHost } from "./mcp-skills-test-support";
+import {
+  claudeLoginProviderRow,
+  handlers,
+  teamProviderProfile,
+} from "./team-providers-test-support";
+
+// The real dialog, with the host it was asked to sign in on recorded.
+const loginRequests = vi.hoisted((): { hostIds: Array<string | null> } => ({
+  hostIds: [],
+}));
+vi.mock("./../team-profile-login-dialog", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../team-profile-login-dialog")>();
+  return {
+    ...actual,
+    TeamProfileLoginDialog: (
+      props: Parameters<typeof actual.TeamProfileLoginDialog>[0],
+    ) => {
+      loginRequests.hostIds.push(props.targetHostId);
+      return actual.TeamProfileLoginDialog(props);
+    },
+  };
+});
+const loginHostIds = loginRequests.hostIds;
+
+const VIEWING_HOST_ID = reachableHost.hostId;
+const TEAM_PROFILE_ID = "agy-team";
+const SIGN_IN_LINE = "Sign in to see usage";
+
+const TEAM_RECORD = teamProfileRecord({
+  profileId: TEAM_PROFILE_ID,
+  harnessId: "antigravity",
+  name: "Team Antigravity",
+  readerLabel: "live",
+  kind: "oauth_code",
+});
+
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  useProvidersFocusStore.setState(useProvidersFocusStore.getInitialState());
+  loginRequests.hostIds.length = 0;
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+async function mountTeamAntigravity(
+  role: TeamPageRole,
+  hosts: readonly EnvironmentHostRecordV12[],
+): Promise<TeamBoundaryPageHarness> {
+  teamProfileRecordHttpBoundary.list = {
+    status: 200,
+    body: teamProfileRecordsBody([TEAM_RECORD]),
+  };
+  const harness = mountTeamPageThroughBoundary(
+    role,
+    {
+      ...handlers(() => []),
+      "environment.host.list": () => ({ hosts: [...hosts] }),
+      "environment.plans.list": () => ({
+        plans: [
+          {
+            profileId: TEAM_PROFILE_ID,
+            harness: "antigravity",
+            status: "linked" as const,
+            linkedBy: { name: "Ada", you: false },
+          },
+        ],
+      }),
+      "providers.list": () => ({
+        providers: [
+          {
+            ...claudeLoginProviderRow(),
+            providerId: "antigravity" as const,
+            usageReporting: true,
+            profiles: [
+              teamProviderProfile({
+                profileId: TEAM_PROFILE_ID,
+                label: "Team Antigravity",
+                authStatus: "authenticated",
+                personNotice: null,
+                apiKeyConfigured: false,
+              }),
+            ],
+          },
+        ],
+        native: null,
+        offersSignIns: true,
+      }),
+      "host.getRateLimitUsage": () => ({
+        totalTokens: 0,
+        remainingTokens: 0,
+        providerRateLimits: {
+          provider: "antigravity" as const,
+          available: false as const,
+          reason: "not_signed_in" as const,
+        },
+      }),
+      "providers.startLogin": () => teamLoginStartedAnswer(),
+      "providers.awaitLogin": () => teamAwaitLoginSignInRequestAnswer(),
+    },
+    "providers",
+  );
+  negotiateMethods({
+    "host.getRateLimitUsage": { major: 6, minor: 1 },
+    "providers.startLogin": { major: 1, minor: 5 },
+    "providers.awaitLogin": { major: 2, minor: 5 },
+  });
+  await waitFor(() => {
+    expect(useAuthStore.getState().contextMetadata?.userId).toBe(
+      "team-test-user",
+    );
+  });
+  admitCurrentUserToTeamWindow();
+  return harness;
+}
+
+function armUsageSignInFocus(profileId: string): void {
+  useProvidersFocusStore.getState().setProfileFocus({
+    harnessId: "antigravity",
+    hostId: VIEWING_HOST_ID,
+    profileId,
+    startSignIn: true,
+  });
+}
+
+describe("team Providers usage sign-in", () => {
+  it("opens the team profile's sign-in from a popover or comparison focus for an editor", async () => {
+    const harness = await mountTeamAntigravity("editor", [reachableHost]);
+    armUsageSignInFocus(TEAM_PROFILE_ID);
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Sign in again",
+    });
+    expect(dialog).toBeTruthy();
+    // The request is consumed, so a later visit does not reopen it.
+    await waitFor(() => {
+      expect(useProvidersFocusStore.getState().focusHarnessId).toBeNull();
+    });
+  });
+
+  it("opens the same sign-in from the team quota card's line for an editor", async () => {
+    const harness = await mountTeamAntigravity("editor", [reachableHost]);
+    useProvidersFocusStore.getState().setFocusHarnessId("antigravity");
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: SIGN_IN_LINE }),
+    );
+
+    expect(
+      await screen.findByRole("dialog", { name: "Sign in again" }),
+    ).toBeTruthy();
+    await waitFor(() => {
+      expect(harness.paramsOf("providers.startLogin")).toMatchObject([
+        {
+          providerId: "antigravity",
+          target: { profileId: TEAM_PROFILE_ID },
+        },
+      ]);
+    });
+  });
+
+  it("gives a viewer a disabled quota line and no dialog, for the line and for a focus request", async () => {
+    const harness = await mountTeamAntigravity("viewer", [reachableHost]);
+    armUsageSignInFocus(TEAM_PROFILE_ID);
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+
+    const line = await screen.findByRole("button", { name: SIGN_IN_LINE });
+    expect(line.hasAttribute("disabled")).toBe(true);
+    await userEvent.click(line);
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(harness.paramsOf("providers.startLogin")).toEqual([]);
+  });
+
+  it("selects the host a focus request names and signs in there when that host is eligible", async () => {
+    const other: EnvironmentHostRecordV12 = {
+      ...reachableHost,
+      hostId: "host-b",
+      hostLabel: "Studio",
+    };
+    const harness = await mountTeamAntigravity("editor", [
+      reachableHost,
+      other,
+    ]);
+    useProvidersFocusStore.getState().setProfileFocus({
+      harnessId: "antigravity",
+      hostId: other.hostId,
+      profileId: TEAM_PROFILE_ID,
+      startSignIn: true,
+    });
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+
+    expect(
+      await screen.findByRole("dialog", { name: "Sign in again" }),
+    ).toBeTruthy();
+    expect(loginHostIds).toContain(other.hostId);
+    expect(loginHostIds).not.toContain(reachableHost.hostId);
+  });
+
+  it("starts no sign-in on any other host when the named host is not eligible", async () => {
+    const offline: EnvironmentHostRecordV12 = {
+      ...reachableHost,
+      hostId: "host-b",
+      hostLabel: "Studio",
+      reachable: false,
+    };
+    const harness = await mountTeamAntigravity("editor", [
+      reachableHost,
+      offline,
+    ]);
+    useProvidersFocusStore.getState().setProfileFocus({
+      harnessId: "antigravity",
+      hostId: offline.hostId,
+      profileId: TEAM_PROFILE_ID,
+      startSignIn: true,
+    });
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+
+    // The page settles on the host it can view, and nothing asks for a login.
+    await screen.findByRole("button", { name: SIGN_IN_LINE });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(harness.paramsOf("providers.startLogin")).toEqual([]);
+    expect(loginHostIds).toEqual([]);
+  });
+});
