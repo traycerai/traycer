@@ -9,6 +9,7 @@ import {
   judgeSuccessorBody,
   type DocumentStreamMinor,
 } from "./judge-successor-body";
+import type { BodyChanges } from "./body-change-in-copy";
 import type { AcknowledgedBodyCarry } from "./worker/named-body-obligations";
 
 /** What an outgoing session left of one document. */
@@ -18,6 +19,8 @@ export interface OutgoingBody {
   readonly requirement: ArtifactSeedRequirement;
   /** The edits of this window that its server confirmed. */
   readonly confirmed: readonly AcknowledgedBodyCarry[];
+  /** What they changed in the confirmed copy, or null until it is read. */
+  readonly ownChanges: BodyChanges | null;
 }
 
 /** The new server's copy of the same document. */
@@ -30,9 +33,9 @@ export interface SuccessorCopy extends Pick<
 }
 
 /**
- * - `proved`: the copy holds every edit the old server confirmed, and nothing
- *   else was given to that server. What the window shows beyond the confirmed
- *   text is typing no server has, and is placed once.
+ * - `proved`: the copy holds every edit of this window that the old server
+ *   confirmed, and nothing else was given to that server. What the window shows
+ *   beyond the confirmed text is typing no server has, and is placed once.
  * - `unanswered`: the old server was given edits it never answered, so it may
  *   hold them. `covered` says whether the window may take the copy; they are
  *   then placed with the rest, and can come out twice.
@@ -50,7 +53,7 @@ export type OutgoingBodyRuling =
 function confirmedPosition({
   requirement,
   confirmed,
-}: OutgoingBody): number | null {
+}: Pick<OutgoingBody, "requirement" | "confirmed">): number | null {
   let position = requirement.publishedSeq;
   for (const { source, publishedSeq } of confirmed) {
     if (source.sourceDocGuid !== requirement.sourceDocGuid) continue;
@@ -60,9 +63,28 @@ function confirmedPosition({
   return position;
 }
 
-function hasConfirmedEdit({ requirement, confirmed }: OutgoingBody): boolean {
+function hasConfirmedEdit({
+  requirement,
+  confirmed,
+}: Pick<OutgoingBody, "requirement" | "confirmed">): boolean {
   return confirmed.some(
     ({ source }) => source.sourceDocGuid === requirement.sourceDocGuid,
+  );
+}
+
+/**
+ * Whether two stated positions decide alone if a copy has taken in an edit this
+ * window had confirmed. Where one is missing, or there is no such edit, the
+ * content can show it.
+ */
+export function positionsDecide(
+  outgoing: Pick<OutgoingBody, "requirement" | "confirmed">,
+  copy: Pick<SuccessorCopy, "publishedSeq">,
+): boolean {
+  return (
+    copy.publishedSeq !== undefined &&
+    confirmedPosition(outgoing) !== null &&
+    hasConfirmedEdit(outgoing)
   );
 }
 
@@ -95,6 +117,7 @@ export function ruleOnOutgoingBody({
       hostId: outgoing.hostId,
       publishedSeq,
       body: requirement.coveredUpdate,
+      ownChanges: outgoing.ownChanges,
     },
     successor: {
       hostId: copy.hostId,
@@ -110,16 +133,10 @@ export function ruleOnOutgoingBody({
   if (verdict === "holds") return { kind: "proved", placement: "by-word" };
   if (verdict === "holds-own-copy")
     return { kind: "proved", placement: "by-block" };
-  // Two stated positions decide alone whether a copy has taken in an edit this
-  // window had confirmed. Where one is missing, or there is no such edit, the
-  // copy can still name the old document up to what was confirmed, or hold the
-  // same text. That includes a server whose minor is not known yet: one known
-  // to be too old serves no copy a window is offered.
-  const positionsDecide =
-    publishedSeq !== null &&
-    successorSeq !== null &&
-    hasConfirmedEdit(outgoing);
-  return verdict === "behind" && !positionsDecide && covered()
+  // Without positions the copy can still name the old document up to what was
+  // confirmed, or hold the same text. That includes a server whose minor is not
+  // known yet: one known to be too old serves no copy a window is offered.
+  return verdict === "behind" && !positionsDecide(outgoing, copy) && covered()
     ? { kind: "proved", placement: "by-word" }
     : { kind: "unproved" };
 }

@@ -129,6 +129,11 @@ export interface AcknowledgedBodyCarry {
   readonly publishedSeq: number | null;
 }
 
+export interface AcknowledgedBodyEntry extends AcknowledgedBodyCarry {
+  /** Each edit the entry was joined from, in order. `source` has their sum. */
+  readonly updates: readonly Uint8Array[];
+}
+
 /**
  * Where this window's edits of one document stand with the session's server.
  */
@@ -1429,7 +1434,7 @@ export function createNamedBodyObligations(options: Options) {
         : (acknowledgedRevisions.get(artifactId) ?? 0),
     readAcknowledgedCarry(
       includes: (artifactId: string) => boolean,
-    ): readonly AcknowledgedBodyCarry[] {
+    ): readonly AcknowledgedBodyEntry[] {
       return [...acknowledgedEdits].flatMap(([artifactId, edits]) =>
         includes(artifactId)
           ? edits.map((edit) => ({
@@ -1438,6 +1443,7 @@ export function createNamedBodyObligations(options: Options) {
               cutId: edit.cutId,
               artifactId,
               publishedSeq: edit.publishedSeq,
+              updates: [...edit.updates],
               source: captureRendererBodyCut(
                 edit.docGuid,
                 edit.sequence,

@@ -81,6 +81,19 @@ function readElement(
   return node;
 }
 
+/** One top-level block of a body, as {@link readArtifactDocument} reads it. */
+export function readArtifactElement(
+  element: Y.XmlElement | Y.XmlText | Y.XmlHook,
+  schema: Schema,
+): ProseMirrorNode {
+  if (!(element instanceof Y.XmlElement))
+    throw new Error("Invalid body root child");
+  return readElement(schema, element, {
+    trackNode: undefined,
+    omitElements: new Set(),
+  });
+}
+
 /**
  * The first node or mark under `parent` that `schema` does not declare, named
  * for a person to read (`node "<name>"` or `mark "<name>"`), or null. These

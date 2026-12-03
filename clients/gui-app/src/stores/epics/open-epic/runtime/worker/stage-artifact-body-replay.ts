@@ -427,7 +427,7 @@ function sharedSeedOrder(
   return order;
 }
 
-function hasCompleteHistory(doc: Y.Doc): boolean {
+export function hasCompleteHistory(doc: Y.Doc): boolean {
   return doc.store.pendingStructs === null && doc.store.pendingDs === null;
 }
 

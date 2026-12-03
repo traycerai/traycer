@@ -10,6 +10,7 @@ import {
   type ArtifactSeedCoverage,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import * as Y from "yjs";
+import { bodyHoldsChanges, type BodyChanges } from "./body-change-in-copy";
 import { snapshotContainsSnapshot } from "./body-update-coverage";
 import type { AcknowledgedBodyCarry } from "./worker/named-body-obligations";
 import { artifactProofSchema } from "./worker/artifact-replay-schema";
@@ -262,9 +263,33 @@ export function proveAcknowledgedArchive(
 }
 
 /**
- * The proof of an archive whose own computer serves the seed
- * (`servedByItsConfirmer`): the seed holds every entry. Null while the seed
- * cannot be read.
+ * The proof of an archive by this window's own changes: around each of them the
+ * seed reads as the copy that the old server confirmed ({@link bodyHoldsChanges}).
+ * An entry whose position and the seed's are both stated is decided by them
+ * alone. Null where the seed does not show every entry.
+ */
+export function proveArchiveByOwnChanges(
+  artifactId: string,
+  archive: readonly AcknowledgedBodyCarry[],
+  seed: ArchiveProofSeed,
+  ownChanges: BodyChanges,
+): AcknowledgedArchiveProof | null {
+  const positioned = positionCoveredCuts(archive, seed.publishedSeq);
+  const isBehind = archive.some(
+    ({ cutId, publishedSeq }) =>
+      publishedSeq !== null &&
+      seed.publishedSeq !== undefined &&
+      !positioned.has(cutId),
+  );
+  return isBehind || !bodyHoldsChanges(artifactId, ownChanges, seed.update)
+    ? null
+    : proveArchiveServedAgain(artifactId, archive, seed);
+}
+
+/**
+ * The proof of an archive that the seed is known to hold whole, as when its own
+ * computer serves the seed (`servedByItsConfirmer`). Null while the seed cannot
+ * be read.
  */
 export function proveArchiveServedAgain(
   artifactId: string,

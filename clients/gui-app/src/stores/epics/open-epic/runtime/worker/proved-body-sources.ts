@@ -50,11 +50,11 @@ function recordOf({
 }
 
 /**
- * Records that the successor's document holds everything the source's server
- * confirmed. True of every later copy of that document too, and the source's
- * lane is gone, so its server confirms nothing more to this window. Kept
- * because a later copy cannot always show it: with no position the proof is
- * the same text, and the next word typed there ends that.
+ * Records that the successor's document holds every edit of this window that
+ * the source's server confirmed. True of every later copy of that document too,
+ * and the source's lane is gone, so its server confirms nothing more to this
+ * window. Kept because a later copy cannot always show it: with no position the
+ * proof is the text, and the next word typed there can end that.
  */
 export function noteProvedBodySource(
   succession: BodySuccession,
