@@ -319,6 +319,79 @@ describe("column 1, proof: the successor holds what the old server confirmed", (
     });
   });
 
+  describe("a receipt that contradicts the position", () => {
+    it("a copy at position 11 with a receipt for an edit confirmed at 12 is behind, and holds once it states 12", async () => {
+      const scenario = await open(
+        "receipt-contradicts",
+        [pool(5), computer(5)],
+        10,
+      );
+      const { artifactId } = scenario;
+      await confirmWords(scenario, scenario.first, [
+        { word: "vb", position: 12 },
+      ]);
+      const next = await scenario.moveToNext({
+        seed: bodyDoc(artifactId, [`${SEED} vb`], 7017),
+        seedPosition: 11,
+        receiptFrom: scenario.first,
+      });
+      await scenario.settle();
+
+      expect(scenario.shownBy()).toBe(POOL_HOST_ID);
+      expect(next.received()).toHaveLength(0);
+
+      next.refresh(() => undefined, { publishedSeq: 12 });
+      await scenario.settle();
+
+      expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
+      expect(scenario.unsynced()).toBe(false);
+      expect(next.received()).toHaveLength(0);
+      expect(textOf(next.doc, artifactId)).toEqual([`${SEED} vb`]);
+    });
+  });
+
+  describe("never: a chain document that is closed when the pool is lost", () => {
+    it("the old room's text is not the document and takes nothing; the same computer at minor 5 opens it and takes typing", async () => {
+      const scenario = await open("never-closed", [pool(5), computer(1)], 10);
+      const { artifactId } = scenario;
+      scenario.closeTile();
+      // The computer comes back at minor 1, then the pool stops serving.
+      const old = await scenario.moveToNext({
+        seed: bodyDoc(artifactId, ["old room words"], 7018),
+        seedPosition: undefined,
+      });
+      scenario.lose(scenario.first);
+      await scenario.settle();
+
+      // The person opens the document again.
+      scenario.openTile();
+      await scenario.settle();
+
+      expect(scenario.shown()).not.toContainEqual("old room words");
+      scenario.tryType("vq1");
+      await scenario.settle();
+      expect(old.received()).toHaveLength(0);
+      expect(textOf(old.doc, artifactId)).toEqual(["old room words"]);
+
+      // The same computer comes back with a current build and a copy from the chain.
+      const sent = old.received().length;
+      scenario.lose(old);
+      scenario.restart(old, {
+        minor: 5,
+        seed: bodyDoc(artifactId, [SEED], 7019),
+        seedPosition: 12,
+      });
+      await scenario.settle();
+
+      expect(scenario.shown()).toEqual([SEED]);
+      expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
+      scenario.type("vq2");
+      await scenario.settle();
+      expect(old.received()).toHaveLength(sent + 1);
+      expect(textOf(old.doc, artifactId)).toEqual([`${SEED} vq2`]);
+    });
+  });
+
   describe("holds and behind, by the same text", () => {
     it("guard: a confirmed word with no position and a copy that states one hold by same text", async () => {
       const scenario = await open(
