@@ -20,6 +20,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import type { BridgeMessageEventLike } from "@traycer-clients/shared/replica-runtime/worker/bridge-transports";
+import type { StreamCloseReason } from "@traycer/protocol/host-transport/stream-session";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { useHistoryOpenItem } from "@/components/epics/use-history-open-item";
@@ -258,6 +259,65 @@ function deliverSnapshot(
   });
 }
 
+/** How the status lane ends without saying anything about deletion. */
+type StatusEnd = "host close" | "non-access fatal" | "incompatible method";
+
+function statusEndReason(end: StatusEnd): StreamCloseReason | null {
+  switch (end) {
+    case "host close":
+      return null;
+    case "non-access fatal":
+      return {
+        kind: "fatalError",
+        details: {
+          code: "INTERNAL_ERROR",
+          reason: "The status stream could not be served",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          retryable: false,
+        },
+        signInVerdict: null,
+      };
+    case "incompatible method":
+      return {
+        kind: "fatalError",
+        details: {
+          code: "INCOMPATIBLE",
+          reason: "The host cannot serve the status stream",
+          incompatibleMethods: [
+            {
+              method: "epic.status.subscribe",
+              clientCanonical: { major: 1, minor: 2 },
+              hostCanonical: null,
+              blocking: "host-missing-method",
+            },
+          ],
+          upgradeGuidance: {
+            clientShouldUpgrade: false,
+            hostShouldUpgrade: true,
+          },
+          retryable: false,
+        },
+        signInVerdict: null,
+      };
+  }
+}
+
+function endStatus(
+  session: CapturedPoolTaskSession | undefined,
+  end: StatusEnd,
+): void {
+  assertPoolTaskLanes(session, "expected the pool lanes being opened");
+  act(() => {
+    session.status.onConnectionStatus(
+      "closed",
+      statusEndReason(end),
+      null,
+      null,
+    );
+  });
+}
+
 /** What the window shows once the person's open has settled. */
 async function settledOutcome(tabId: string, presented: readonly string[]) {
   await waitFor(() =>
@@ -476,5 +536,53 @@ describe("a first open of a task another desktop deleted", () => {
     expect(await settledOutcome(tabId, presented)).toEqual(
       oneToast(DELETED_BY_NAME),
     );
+  });
+
+  describe("when only the records lane reports the denial", () => {
+    const STATUS_ENDS: readonly StatusEnd[] = [
+      "host close",
+      "non-access fatal",
+      "incompatible method",
+    ];
+
+    it.each(STATUS_ENDS)(
+      "closes with one access toast when a plain state-lane denial is followed by the status lane's %s",
+      async (end) => {
+        const { tabId, presented, session } = await clickStaleRow();
+
+        closeDenied(session, "state");
+        endStatus(session, end);
+
+        expect(await settledOutcome(tabId, presented)).toEqual(
+          oneToast(ACCESS_LOST),
+        );
+      },
+    );
+
+    it.each(STATUS_ENDS)(
+      "closes with one access toast when the status lane's %s is followed by a plain state-lane denial",
+      async (end) => {
+        const { tabId, presented, session } = await clickStaleRow();
+
+        endStatus(session, end);
+        closeDenied(session, "state");
+
+        expect(await settledOutcome(tabId, presented)).toEqual(
+          oneToast(ACCESS_LOST),
+        );
+      },
+    );
+
+    it("closes with one deletion toast when the still-open status lane delivers the deleted snapshot after a plain state-lane denial", async () => {
+      const { tabId, presented, session } = await clickStaleRow();
+
+      closeDenied(session, "state");
+      deliverSnapshot(session, deletedBy(DELETER));
+      closeDenied(session, "status");
+
+      expect(await settledOutcome(tabId, presented)).toEqual(
+        oneToast(DELETED_BY_NAME),
+      );
+    });
   });
 });
