@@ -729,10 +729,17 @@ export interface HoldRig {
   ) => Promise<() => Promise<void>>;
 }
 
+/** A stable base for the client ids of one test, with room for the ids a test derives from it. */
+function clientBaseFor(name: string): number {
+  let hash = 7;
+  for (const character of name)
+    hash = (hash * 31 + character.charCodeAt(0)) % 90000;
+  return 1000 + hash * 100;
+}
+
 export async function openHoldRig(options: {
   readonly name: string;
   readonly firstGuid: string;
-  readonly clientBase: number;
   /** The host that serves the window first: the computer unless a case says the pool. */
   readonly firstHostId?: string;
   /** The paragraphs the document starts with; the first is `SEED_TEXT`. */
@@ -771,10 +778,13 @@ export async function openHoldRig(options: {
   openTestEpicTab(`tab-${name}`, epicId, "Hold task");
   getEpicSessionController().attachSurface(epicId, `tab-${name}`);
 
+  // Client ids come from the name, so two writers' words at one place end in
+  // the same order whichever rows ran before.
+  const clientBase = clientBaseFor(name);
   const clientIds = {
-    computer: options.clientBase,
-    pool: options.clientBase + 1,
-    returned: options.clientBase + 3,
+    computer: clientBase,
+    pool: clientBase + 1,
+    returned: clientBase + 3,
   };
   const owned: Y.Doc[] = [];
   const own = <T extends Y.Doc>(doc: T): T => {

@@ -217,7 +217,6 @@ interface Scenario {
   readonly serverAnswers?: boolean;
 }
 
-let nextClientBase = 7000;
 
 /** The window on the computer, the batch in flight and unanswered, the computer lost, the pool serving. */
 interface LeftOwing {
@@ -276,13 +275,11 @@ async function confirmWord(
 }
 
 async function leaveComputerOwingBatch(scenario: Scenario): Promise<LeftOwing> {
-  nextClientBase += 10;
   const { shape } = scenario;
   const firstGuid = `${scenario.name}-computer-guid`;
   const rig = await openHoldRig({
     name: scenario.name,
     firstGuid,
-    clientBase: nextClientBase,
     ...(scenario.seedParagraphs === undefined
       ? {}
       : { seedParagraphs: scenario.seedParagraphs }),
@@ -487,28 +484,15 @@ describe("a batch in flight to a lost computer stays with it", () => {
   beforeEach(() => resetHoldSuite(suite));
   afterEach(() => cleanupHoldSuite(suite));
 
-  const PATHS = [
-    {
-      label: "D: the computer wrote the batch to its disk and died",
-      poolHasBatch: false,
-    },
-    {
-      label: "E: the computer's save of the batch reached the pool's copy",
-      poolHasBatch: true,
-    },
-  ] as const;
-
-  describe.each(PATHS)("$label", ({ poolHasBatch }) => {
+  describe("D: the computer wrote the batch to its disk and died, and the pool's copy does not have it", () => {
     it.each(SHAPES)(
       "$label: nothing reaches the pool, and each word is once when the computer returns with a receipt that covers it",
       async (shape) => {
-        // Base: E with nothing typed after the batch already holds and ends
-        // once, so those two rows pass there and guard that the hold keeps it.
         const scenario: Scenario = {
-          name: `hold-${poolHasBatch ? "e" : "d"}-${shape.label.replaceAll(" ", "-")}`,
+          name: `hold-d-${shape.label.replaceAll(" ", "-")}`,
           shape,
           tookBatch: true,
-          poolHasBatch,
+          poolHasBatch: false,
         };
         const owing = await leaveComputerOwingBatch(scenario);
         const typed = typedTexts(owing.rig, shape, null);
@@ -536,6 +520,114 @@ describe("a batch in flight to a lost computer stays with it", () => {
         if (shape.then === null) expect(computer.addedTexts).toEqual([]);
       },
     );
+
+    it("the pool's copy has no change at first and shows it in a later update, because the computer saved it late: the hold ends by itself, only what was typed after it is placed, and each word is once", async () => {
+      const shape = SHAPES[1];
+      assertTestFixture(shape, "expected the second shape");
+      const scenario: Scenario = {
+        name: "hold-late-save",
+        shape,
+        tookBatch: true,
+        poolHasBatch: false,
+      };
+      const owing = await leaveComputerOwingBatch(scenario);
+      const { rig } = owing;
+      const typed = typedTexts(rig, shape, null);
+      expect(whileAway(owing)).toEqual({
+        sentToPool: [],
+        atPool: owing.poolAtSeed,
+        shownBy: COMPUTER_HOST_ID,
+        held: COMPUTER_HOST_ID,
+        shown: typed,
+        unsynced: true,
+      });
+
+      // The computer's save reaches the pool's copy.
+      await rig.learns(
+        owing.pool,
+        `${scenario.name}-pool-guid`,
+        owing.poolDoc,
+        Y.encodeStateAsUpdate(owing.journal, Y.encodeStateVector(owing.poolDoc)),
+      );
+      await owing.takeServer();
+      await waitFor(() => expect(rig.unsynced()).toBe(false));
+      expect({
+        shownBy: rig.shownBy(),
+        held: rig.held(),
+        shown: rig.shown(),
+        atPool: bodyOf(rig, owing.poolDoc),
+        addedToPool: owing.pool.addedTexts,
+      }).toEqual({
+        shownBy: POOL_HOST_ID,
+        held: null,
+        shown: typed,
+        atPool: typed,
+        addedToPool: [typed.join(" | ")],
+      });
+    });
+  });
+
+  describe("E: the computer's save of the batch reached the pool's copy: the window moves to the pool at once", () => {
+    it.each(SHAPES)(
+      "$label: nothing is sent for the word, what was typed after it is placed once on the pool, the window reads synced, and each word is once when the computer comes back with its copy",
+      async (shape) => {
+        const scenario: Scenario = {
+          name: `hold-e-${shape.label.replaceAll(" ", "-")}`,
+          shape,
+          tookBatch: true,
+          poolHasBatch: true,
+        };
+        const owing = await leaveComputerOwingBatch(scenario);
+        const typed = typedTexts(owing.rig, shape, null);
+
+        expect(whileAway(owing)).toEqual({
+          sentToPool: shape.then === null ? [] : [typed.join(" | ")],
+          atPool: typed,
+          shownBy: POOL_HOST_ID,
+          held: null,
+          shown: typed,
+          unsynced: false,
+        });
+
+        const { document } = await computerReturns(
+          scenario,
+          owing,
+          "receipt covers",
+        );
+        expect(owing.rig.shown()).toEqual(typed);
+        expect(bodyOf(owing.rig, document)).toEqual(typed);
+        expect(owing.rig.held()).toBeNull();
+        expect(owing.rig.unsynced()).toBe(false);
+      },
+    );
+
+    it("the computer never comes back: the person types on and it is saved on the pool", async () => {
+      const shape = SHAPES[1];
+      assertTestFixture(shape, "expected the second shape");
+      const owing = await leaveComputerOwingBatch({
+        name: "hold-e-never-returns",
+        shape,
+        tookBatch: true,
+        poolHasBatch: true,
+      });
+      const { rig } = owing;
+      rig.edit(inParagraph(0, (text) => text.insert(text.length, " vdc")));
+      await owing.takeServer();
+      const typed = [`${SEED_TEXT} vda vdb vdc`];
+      expect({
+        shownBy: rig.shownBy(),
+        held: rig.held(),
+        shown: rig.shown(),
+        atPool: bodyOf(rig, owing.poolDoc),
+        unsynced: rig.unsynced(),
+      }).toEqual({
+        shownBy: POOL_HOST_ID,
+        held: null,
+        shown: typed,
+        atPool: typed,
+        unsynced: false,
+      });
+    });
   });
 
   describe("the receipt does not cover the batch: the computer never took it", () => {
@@ -1267,12 +1359,10 @@ describe("a batch in flight to a lost computer stays with it", () => {
 
   describe("a direct move from one computer to another, with no batch in flight", () => {
     it("what the person typed after the first computer's connection was gone is placed once on the second, and the window reads synced", async () => {
-      nextClientBase += 10;
       const name = "hold-direct-move";
       const rig = await openHoldRig({
         name,
         firstGuid: `${name}-guid`,
-        clientBase: nextClientBase,
       });
       rig.dropLane(rig.computer);
       rig.edit(atEnd(" vda"));
@@ -1452,13 +1542,11 @@ describe("a batch in flight to a lost computer stays with it", () => {
     ])(
       "a word a pool confirmed, somebody else wrote in the same paragraph, and a computer's copy that $copy: it says synced; the window ends when it has both words and waits when it lacks the confirmed word",
       async ({ lacksMine }) => {
-        nextClientBase += 10;
         const name = `hold-pool-confirmed-${lacksMine ? "lacks" : "has"}`;
         const rig = await openHoldRig({
           name,
           firstGuid: `${name}-guid`,
           firstHostId: POOL_HOST_ID,
-          clientBase: nextClientBase,
         });
         rig.edit(mine);
         await rig.flush();
@@ -1717,11 +1805,9 @@ describe("a batch in flight to a lost computer stays with it", () => {
 
   describe("guards: nothing changes for these", () => {
     it("a window with nothing in flight and nothing confirmed moves to the pool at once, and what it types there is saved there", async () => {
-      nextClientBase += 10;
       const rig = await openHoldRig({
         name: "hold-guard-clean",
         firstGuid: "hold-guard-clean-computer-guid",
-        clientBase: nextClientBase,
       });
       rig.dropLane(rig.computer);
       const pool = await rig.openHost(
@@ -1753,12 +1839,10 @@ describe("a batch in flight to a lost computer stays with it", () => {
     });
 
     it("a batch in flight to a pool is not held: the window carries it to the computer, which has not read it, as before", async () => {
-      nextClientBase += 10;
       const rig = await openHoldRig({
         name: "hold-guard-pool",
         firstGuid: "hold-guard-pool-guid",
         firstHostId: POOL_HOST_ID,
-        clientBase: nextClientBase,
       });
       rig.edit(atEnd(" vda"));
       await rig.flush();
@@ -1789,13 +1873,11 @@ describe("a batch in flight to a lost computer stays with it", () => {
       async ({ tookBatch }) => {
         const shape = SHAPES[1];
         assertTestFixture(shape, "expected the second shape");
-        nextClientBase += 10;
         const name = `hold-guard-short-break-${tookBatch ? "has" : "lacks"}`;
         const firstGuid = `${name}-guid`;
         const rig = await openHoldRig({
           name,
           firstGuid,
-          clientBase: nextClientBase,
         });
         rig.edit(shape.first);
         await rig.flush();

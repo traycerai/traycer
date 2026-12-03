@@ -13,6 +13,7 @@ import { waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
+  appendParagraph,
   assertTestFixture,
   cleanupHoldSuite,
   COMPUTER_HOST_ID,
@@ -178,7 +179,7 @@ const STORIES: readonly Story[] = [
     once: ["vn2c", "other"],
     absent: [],
     beside: [
-      "published words vn2b vn2c other",
+      "published words vn2b other",
       "published words vn2b vn2c",
     ],
   },
@@ -196,6 +197,14 @@ const STORIES: readonly Story[] = [
   },
 ];
 
+/** The stories where the second pool's copy has the change and nobody wrote right beside it. */
+const POOL_HAS_THE_CHANGE = STORIES.filter(
+  (story) => story.taken && story.beside === undefined,
+);
+const HOLDING = STORIES.filter(
+  (story) => !(story.taken && story.beside === undefined),
+);
+
 function timesIn(texts: readonly string[], word: string): number {
   return texts
     .join(" ")
@@ -208,7 +217,6 @@ const bodyOf = (rig: HoldRig, doc: Y.Doc) =>
 const fragmentOf = (rig: HoldRig, doc: Y.Doc) =>
   doc.getXmlFragment(artifactBodyFragmentName(rig.artifactId));
 
-let nextClientBase = 11000;
 
 interface Moved {
   readonly rig: HoldRig;
@@ -218,6 +226,8 @@ interface Moved {
   /** The computer's own copy: the confirmed word, and the person's change if it took it. */
   readonly journal: Y.Doc;
   readonly secondDoc: Y.Doc;
+  /** Takes what the window has sent the second pool since, and answers it. */
+  readonly takeSecond: () => Promise<void>;
   /** The document the lost computer served: the confirmed word, and nothing of the second change. */
   readonly base: Y.Doc;
   readonly computerGuid: string;
@@ -225,13 +235,11 @@ interface Moved {
 
 /** The window on the first pool, which confirms a word at position 72 and is lost. */
 async function firstPoolConfirms(name: string) {
-  nextClientBase += 10;
   const guid = `${name}-first-pool-guid`;
   const rig = await openHoldRig({
     name,
     firstGuid: guid,
     firstHostId: POOL_HOST_ID,
-    clientBase: nextClientBase,
     seedParagraphs: [SEED],
   });
   const { lane } = rig.computer;
@@ -304,7 +312,7 @@ async function twoServersLost(
 
   // What the computer wrote to its disk: the change under its own ids.
   const journal = rig.own(copyOf(base, rig.clientIds.computer + 1));
-  story.edit(fragmentOf(rig, journal));
+  if (story.taken) story.edit(fragmentOf(rig, journal));
   rig.readFirstSession(pool.firstSessionRead);
   const second = await rig.openHost(POOL_HOST_ID, `${name}-second-pool-epoch`);
   const secondDoc = rig.own(
@@ -318,7 +326,7 @@ async function twoServersLost(
     ),
   );
   story.other?.(fragmentOf(rig, secondDoc));
-  await rig.serve(second, {
+  const takeSecond = await rig.serve(second, {
     docGuid: pool.sameDocumentAsComputer
       ? `${name}-computer-guid`
       : `${name}-second-pool-guid`,
@@ -333,6 +341,7 @@ async function twoServersLost(
     second,
     journal,
     secondDoc,
+    takeSecond,
     base,
     computerGuid: `${name}-computer-guid`,
   };
@@ -343,7 +352,88 @@ describe("two servers lost, one after the other", () => {
   beforeEach(() => resetHoldSuite(suite));
   afterEach(() => cleanupHoldSuite(suite));
 
-  it.each(STORIES)(
+  it.each(POOL_HAS_THE_CHANGE)(
+    "$label: the second pool's copy has the change: the window moves to it, nothing is sent, the window reads synced, and each change is there once when a computer comes back",
+    async (story) => {
+      const name = `two-lost-pool-has-${story.label.replaceAll(/[^a-z]+/gu, "-")}`;
+      const moved = await twoServersLost(name, story, false, SECOND_POOL);
+      const { rig, second } = moved;
+      await rig.flush();
+      expect({
+        sent: second.addedTexts,
+        shownBy: rig.shownBy(),
+        held: rig.held(),
+        unsynced: rig.unsynced(),
+      }).toEqual({
+        sent: [],
+        shownBy: POOL_HOST_ID,
+        held: null,
+        unsynced: false,
+      });
+      const shownAtPool = rig.shown();
+      assertTestFixture(shownAtPool, "expected the window to show the document");
+      expect(timesIn(shownAtPool, "vn2b")).toBe(1);
+      for (const word of story.once)
+        expect(timesIn(shownAtPool, word)).toBe(1);
+
+      rig.dropLane(second);
+      const back = await rig.openHost(COMPUTER_HOST_ID, `${name}-back-epoch`);
+      const returned = rig.own(
+        joinDocs(rig.clientIds.returned, moved.journal, moved.secondDoc),
+      );
+      const take = await rig.serve(back, {
+        docGuid: `${name}-back-guid`,
+        doc: returned,
+        receipt: null,
+        position: 74,
+      });
+      await take();
+      await waitFor(() => expect(rig.unsynced()).toBe(false));
+      const shown = rig.shown();
+      assertTestFixture(shown, "expected the window to show the document");
+      expect(timesIn(shown, "vn2b")).toBe(1);
+      for (const word of story.once) expect(timesIn(shown, word)).toBe(1);
+      expect(bodyOf(rig, returned)).toEqual(shown);
+      expect(rig.held()).toBeNull();
+    },
+  );
+
+  it("the second pool's copy has no change at first and shows it in a later update, because the computer saved it late: the hold ends by itself and the window reads synced", async () => {
+    const [story] = STORIES.filter((one) => one.label === "word, nothing else");
+    assertTestFixture(story, "expected the word story");
+    const name = "two-lost-late-save";
+    const moved = await twoServersLost(name, story, false, {
+      ...SECOND_POOL,
+      withoutTheChange: true,
+    });
+    const { rig, second } = moved;
+    expect({
+      sent: second.addedTexts,
+      held: rig.held() !== null,
+      unsynced: rig.unsynced(),
+    }).toEqual({ sent: [], held: true, unsynced: true });
+
+    await rig.learns(
+      second,
+      `${name}-second-pool-guid`,
+      moved.secondDoc,
+      Y.encodeStateAsUpdate(moved.journal, Y.encodeStateVector(moved.secondDoc)),
+    );
+    await rig.flush();
+    await waitFor(() => expect(rig.unsynced()).toBe(false));
+    expect({
+      sent: second.addedTexts,
+      shownBy: rig.shownBy(),
+      held: rig.held(),
+    }).toEqual({ sent: [], shownBy: POOL_HOST_ID, held: null });
+    const shown = rig.shown();
+    assertTestFixture(shown, "expected the window to show the document");
+    expect(timesIn(shown, "vn2b")).toBe(1);
+    expect(timesIn(shown, "vn2c")).toBe(1);
+    expect(bodyOf(rig, moved.secondDoc)).toEqual(shown);
+  });
+
+  it.each(HOLDING)(
     "$label: the second pool gets nothing and the window holds; when a computer serves its copy each change is there once and the window reads synced",
     async (story) => {
       const name = `two-lost-${story.label.replaceAll(/[^a-z]+/gu, "-")}`;
@@ -426,30 +516,44 @@ describe("two servers lost, one after the other", () => {
   });
 
   describe("the person types on while the second pool serves", () => {
-    const [first] = STORIES;
-    assertTestFixture(first, "expected the first story");
-    it.each([
-      {
-        where: "a word after the change",
-        typed: typeAtEnd(1, " vn2d"),
-      },
+    const typedOn = [
+      { where: "a word after the change", typed: typeAtEnd(1, " vn2d") },
       {
         where: "a word in another paragraph",
-        typed: typeAtEnd(0, " vn2d"),
+        typed: (fragment: Y.XmlFragment) => appendParagraph(fragment, "vn2d"),
       },
-    ])(
-      "$where: the second pool gets nothing of it, and when the computer is back everything is there once and the window reads synced",
-      async ({ where, typed }) => {
-        const name = `two-lost-typed-on-${where.replaceAll(/[^a-z]+/gu, "-")}`;
-        const moved = await twoServersLost(name, first, false, SECOND_POOL);
+    ];
+    const withCopy = typedOn.flatMap((row) => [
+      { ...row, poolHasChange: true, copy: "has", label: "paragraph, line changed" },
+      { ...row, poolHasChange: false, copy: "does not have", label: "paragraph, not taken" },
+    ]);
+    it.each(withCopy)(
+      "$where, the second pool's copy $copy the change: the window moves or holds, the second pool gets only what was typed after it, and when the computer is back everything is there once and the window reads synced",
+      async ({ where, typed, poolHasChange, label }) => {
+        const story = STORIES.find((one) => one.label === label);
+        assertTestFixture(story, "expected the story");
+        const name = `two-lost-typed-on-${poolHasChange ? "has" : "lacks"}-${where.replaceAll(/[^a-z]+/gu, "-")}`;
+        const moved = await twoServersLost(name, story, false, SECOND_POOL);
         const { rig, second } = moved;
         rig.edit(typed);
         await rig.flush();
-        expect({
-          sent: second.addedTexts,
-          held: rig.held() !== null,
-          unsynced: rig.unsynced(),
-        }).toEqual({ sent: [], held: true, unsynced: true });
+        await moved.takeSecond();
+        if (poolHasChange) {
+          // The change is there: only the typing goes to the second pool.
+          expect({
+            shownBy: rig.shownBy(),
+            held: rig.held(),
+            unsynced: rig.unsynced(),
+          }).toEqual({ shownBy: POOL_HOST_ID, held: null, unsynced: false });
+          expect(second.addedTexts).toHaveLength(1);
+          expect(timesIn(second.addedTexts, "vn2d")).toBe(1);
+        } else {
+          expect({
+            sent: second.addedTexts,
+            held: rig.held() !== null,
+            unsynced: rig.unsynced(),
+          }).toEqual({ sent: [], held: true, unsynced: true });
+        }
 
         rig.dropLane(second);
         const back = await rig.openHost(COMPUTER_HOST_ID, `${name}-back-epoch`);
@@ -466,16 +570,17 @@ describe("two servers lost, one after the other", () => {
         await waitFor(() => expect(rig.unsynced()).toBe(false));
         const shown = rig.shown();
         assertTestFixture(shown, "expected the window to show the document");
+        const reads = `the document reads ${JSON.stringify(shown)}`;
         for (const word of ["vn2b", "new", "other", "vn2d"])
-          expect(timesIn(shown, word)).toBe(1);
+          expect(timesIn(shown, word), reads).toBe(1);
         expect(bodyOf(rig, returned)).toEqual(shown);
-        expect(second.addedTexts).toEqual([]);
+        if (!poolHasChange) expect(second.addedTexts).toEqual([]);
         expect(rig.held()).toBeNull();
       },
     );
   });
 
-  describe("the second computer is not the one that was lost, and says synced", () => {
+  describe("the second computer is not the one that was lost", () => {
     it.each(
       STORIES.filter(
         (story) =>
@@ -498,14 +603,21 @@ describe("two servers lost, one after the other", () => {
           docGuid: `${name}-other-guid`,
           doc: copy,
           receipt: null,
-          bodySync: "synced",
+          position: 74,
         });
         await take();
         await waitFor(() => expect(rig.unsynced()).toBe(false));
         const shown = rig.shown();
         assertTestFixture(shown, "expected the window to show the document");
-        expect(timesIn(shown, "vn2b")).toBe(1);
-        for (const word of story.once) expect(timesIn(shown, word)).toBe(1);
+        const reads = `the document reads ${JSON.stringify(shown)}`;
+        if (story.beside === undefined) {
+          expect(timesIn(shown, "vn2b"), reads).toBe(1);
+          for (const word of story.once)
+            expect(timesIn(shown, word), reads).toBe(1);
+        } else {
+          // Somebody wrote right beside the change: the accepted cost.
+          expect(shown).toEqual(story.beside);
+        }
         expect(bodyOf(rig, copy)).toEqual(shown);
         expect(rig.held()).toBeNull();
       },
@@ -520,13 +632,11 @@ describe("two servers lost, one after the other", () => {
 
     it("the first pool was sent the word and did not answer; a computer served a copy without it, the window placed it there and the computer is lost too; a second pool serves without it: it gets nothing, the window holds, and when a computer is back with the word it is there once", async () => {
       const name = "two-lost-first-pool-sent-the-word";
-      nextClientBase += 10;
       const firstGuid = `${name}-first-pool-guid`;
       const rig = await openHoldRig({
         name,
         firstGuid,
         firstHostId: POOL_HOST_ID,
-        clientBase: nextClientBase,
         seedParagraphs: [SEED],
       });
       const word = typeAtEnd(0, " vda");
