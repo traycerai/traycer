@@ -1,3 +1,4 @@
+import { signOutSessionViaHttp } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
 import type {
   SandboxSetupApproval,
   SandboxSetupServerResult,
@@ -2463,7 +2464,16 @@ export class AuthService
     });
   }
 
-  async signOut(): Promise<boolean> {
+  signOut(): Promise<boolean> {
+    return this.finishSignOut(true);
+  }
+
+  /** Session management already revoked this family (and its dependants). */
+  signOutAfterRevocation(): Promise<boolean> {
+    return this.finishSignOut(false);
+  }
+
+  private async finishSignOut(endServerSession: boolean): Promise<boolean> {
     if (this.isDisposed()) {
       return false;
     }
@@ -2481,9 +2491,22 @@ export class AuthService
     // Tear down any in-flight attempt: abort it and cancel its main-process
     // device poll so no ~10-minute poll leaks.
     this.discardActiveAttempt();
+    if (endServerSession) {
+      try {
+        const stored = await this.tokenStore.get();
+        if (stored !== null) {
+          await signOutSessionViaHttp(
+            this.runnerHost.authnBaseUrl,
+            stored.refreshToken,
+          );
+        }
+      } catch {
+        // A failed credential read must not prevent the local delete attempt.
+      }
+    }
     // The single file-destroying path in the app (the other is `traycer logout`).
-    // `delete()` rejects if the delete cannot land; a failed sign-out must stay
-    // signed in and surface, never falsely report signed-out.
+    // A failed delete must surface: server revocation may have succeeded,
+    // but the credentials are still on disk and local cleanup is unfinished.
     const deleteError = await this.tokenStore.delete().then(
       () => null,
       (error: unknown) => error ?? new Error("sign-out delete rejected"),
@@ -2510,7 +2533,7 @@ export class AuthService
         }
         return false;
       }
-      // The session is still live - re-arm the proactive refresh we paused.
+      // Resume refresh so it can observe the server verdict after a failed delete.
       this.refreshScheduler.start();
       return false;
     }
