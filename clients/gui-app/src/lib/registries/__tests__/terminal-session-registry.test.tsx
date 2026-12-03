@@ -391,7 +391,6 @@ describe("useTerminalSessionHandle acquire-time defunct guard", () => {
             cols: 80,
             rows: 24,
             reattachMode: "fresh",
-            kind: "terminal",
             enabled: true,
             viewer: "presentation",
           }),
