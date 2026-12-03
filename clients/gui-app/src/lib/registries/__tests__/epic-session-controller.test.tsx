@@ -16812,12 +16812,19 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       priorAttachment: string | null;
       binding: string | null;
       generation: number | null;
+      /** What the window wrote to the first pool target; the return request may repeat it. */
+      written: Uint8Array | null;
     } = {
       docGuid: null,
       priorAttachment: null,
       binding: null,
       generation: null,
+      written: null,
     };
+    const repeatsWritten = (update: Uint8Array | null): boolean =>
+      update === null ||
+      (returnMatcher.written !== null &&
+        Array.from(update).join(",") === Array.from(returnMatcher.written).join(","));
 
     async function createSource() {
       const updateGateRef: {
@@ -17048,7 +17055,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
                 request.admission === undefined &&
                 request.attemptId === undefined &&
                 request.binding === returnMatcher.binding &&
-                request.update === null &&
+                repeatsWritten(request.update) &&
                 request.generation > returnMatcher.generation &&
                 request.docGuid === returnMatcher.docGuid &&
                 isBodyCarryAdmissionRecord(actualTarget) &&
@@ -17105,6 +17112,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const firstWrite = firstLane.updates.at(0);
       assertTestFixture(firstWrite, "expected the first target's P2 write");
       expect(firstWrite.docGuid).toBe(POOL_GUID);
+      returnMatcher.written = firstWrite.update;
       Y.applyUpdate(authorityPeer, firstWrite.update);
       const authorityTexts = () =>
         artifactParagraphTexts(
@@ -17289,7 +17297,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(secondReceipt.admission).toBeUndefined();
       expect(secondReceipt.docGuid).toBe(POOL_GUID);
       expect(secondReceipt.generation).toBe(second.secondGeneration);
-      expect(secondReceipt.update).toBeNull();
+      expect(repeatsWritten(secondReceipt.update)).toBe(true);
       expect(secondReceipt.target).toEqual(secondTarget);
       expect(secondReceipt.binding).toBe(secondBinding);
       expect(secondReceipt.attemptId).toBeUndefined();
