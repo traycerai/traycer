@@ -22,16 +22,11 @@ export interface BodySuccession extends BodySource {
  * - `before-own-edits`: not even this window's edits that it confirmed, which
  *   are placed again.
  *
- * The last two were seen in one copy and say nothing of another one: the edits
- * between `before` and `update` are there, or they are missing.
+ * The last two were seen in one copy and say nothing of another one.
  */
 export type ProvedBodyBase =
-  | { readonly kind: "confirmed" }
-  | {
-      readonly kind: "credited" | "before-own-edits";
-      readonly before: Uint8Array;
-      readonly update: Uint8Array;
-    };
+  | { readonly kind: "confirmed" | "before-own-edits" }
+  | { readonly kind: "credited"; readonly update: Uint8Array };
 
 interface ProvedSource {
   readonly placement: ProvedBodyPlacement;
@@ -43,8 +38,8 @@ interface PlacedEdits {
   readonly localUpdate: Uint8Array;
   /** What was written to the successor's document for them, if anything. */
   readonly update: Uint8Array | null;
-  /** The generation of the successor's copy they were written to. */
-  readonly generation: number | undefined;
+  /** The copy they were written to, as a Yjs snapshot. */
+  readonly seedSnapshot: Uint8Array;
 }
 
 interface SourceRecord {
@@ -105,73 +100,45 @@ export function provedBodySource(
   return recordOf(succession).proved.get(succession.successorDocGuid) ?? null;
 }
 
-/** The copy of the successor's document that an attempt places on. */
-interface SuccessorCopy extends Omit<BodySuccession, "sourceDocGuid"> {
-  readonly generation: number | undefined;
-}
-
-interface SeenInCopy {
-  readonly record: SourceRecord;
-  readonly base: Exclude<ProvedBodyBase, { kind: "confirmed" }>;
-  readonly here: PlacedEdits | undefined;
-}
-
-/** What was seen in an earlier copy, or in this one with nothing written yet. */
-function seenBefore({
-  source,
-  artifactId,
-  successorDocGuid,
-  generation,
-}: SuccessorCopy): readonly SeenInCopy[] {
-  const byDocument = records.get(source)?.get(artifactId);
-  return [...(byDocument?.values() ?? [])].flatMap((record) => {
-    const base = record.proved.get(successorDocGuid)?.base;
-    const here = record.placed.get(successorDocGuid);
-    return base === undefined ||
-      base.kind === "confirmed" ||
-      (here !== undefined && here.generation === generation)
-      ? []
-      : [{ record, base, here }];
-  });
-}
-
-/** Whether edits were written on what another copy of the document showed. */
-export function placedOnOlderCopy(copy: SuccessorCopy): boolean {
-  return seenBefore(copy).some(({ here }) => here !== undefined);
-}
-
 /**
- * Forgets what was seen in another copy of the document, so that this one is
- * judged from the start. What was written on it is kept where this copy shows
- * all of it, which is then not written again, or still shows what it was
- * written on. True where anything is not as it was.
+ * Forgets what was seen in another copy of the successor's document than
+ * `resident`, the one this window holds now, so that this one is judged from
+ * the start. True where anything was forgotten.
+ *
+ * Edits that were written stay recorded while `resident` still has the copy
+ * they were written to: the worker then has them too, and sends them however
+ * often the document is served again. Where it was built anew without that
+ * copy, they can no longer be applied to it.
  */
-export function reviewSeenCopies(
-  copy: SuccessorCopy,
-  isShown: (before: Uint8Array, after: Uint8Array) => boolean,
+export function forgetOtherCopies(
+  {
+    source,
+    artifactId,
+    successorDocGuid,
+  }: Omit<BodySuccession, "sourceDocGuid">,
+  resident: Y.Doc | null,
 ): boolean {
-  const { successorDocGuid, generation } = copy;
-  let changed = false;
-  for (const { record, base, here } of seenBefore(copy)) {
-    if (here !== undefined && isShown(base.before, here.localUpdate)) {
-      record.placed.set(successorDocGuid, {
-        ...here,
-        generation,
-        update: null,
-      });
-      changed = true;
-    } else if (
+  let forgotten = false;
+  for (const record of records.get(source)?.get(artifactId)?.values() ?? []) {
+    const base = record.proved.get(successorDocGuid)?.base;
+    if (base === undefined || base.kind === "confirmed") continue;
+    const here = record.placed.get(successorDocGuid);
+    if (
       here !== undefined &&
-      isShown(base.before, base.update) === (base.kind === "credited")
-    ) {
-      record.placed.set(successorDocGuid, { ...here, generation });
-    } else {
-      record.placed.delete(successorDocGuid);
-      record.proved.delete(successorDocGuid);
-      changed = true;
-    }
+      (resident === null || hasCopy(resident, here.seedSnapshot))
+    )
+      continue;
+    record.placed.delete(successorDocGuid);
+    record.proved.delete(successorDocGuid);
+    forgotten = true;
   }
-  return changed;
+  return forgotten;
+}
+
+function hasCopy(doc: Y.Doc, snapshot: Uint8Array): boolean {
+  const { sv } = Y.decodeSnapshot(snapshot);
+  const held = Y.snapshot(doc).sv;
+  return [...sv].every(([client, clock]) => (held.get(client) ?? 0) >= clock);
 }
 
 /** Records edits of a source as written to the successor's document. */

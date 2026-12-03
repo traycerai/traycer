@@ -125,16 +125,14 @@ import {
   type OutgoingBodyRuling,
   type SuccessorCopy,
 } from "./runtime/held-window-rule";
-import { copyShowsChange } from "./runtime/copy-shows-change";
 import type { ProvedBodyPlacement } from "@/lib/editor/place-uncovered-body-changes";
 import {
+  forgetOtherCopies,
   notePlacedBodyEdits,
   noteProvedBodySource,
   noteSettledBodyEdits,
-  placedOnOlderCopy,
   provedBodySource,
   readUnplacedBodyEdits,
-  reviewSeenCopies,
 } from "./runtime/worker/proved-body-sources";
 import { ARTIFACT_SUBSCRIBE_BODY_SYNC_MINOR } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -3199,51 +3197,23 @@ export function createOpenEpicStore(
       "docGuid" | "update" | "receipt" | "publishedSeq"
     >;
 
-    /**
-     * Leaves nothing in force that was seen in another copy than the one
-     * served now. False where that copy has to be read first, and cannot be.
-     */
-    async function reviewSources(
+    /** Leaves nothing in force that was seen in another copy than this one. */
+    function judgeFromTheStart(
       held: HeldArtifactBody | null,
       target: BodyTarget,
-      seed: ArtifactBodyTakeoverSeed | null,
-      isFresh: () => boolean,
-    ): Promise<boolean> {
+    ): void {
       const sources = new Set(heldContext.readCarrySources());
       if (held !== null) sources.add(held.source);
-      const generation = readGeneration();
-      const copies = [...sources].map((source) => ({
-        source,
-        artifactId,
-        successorDocGuid: target.docGuid,
-        generation,
-      }));
-      const isWritten = copies.some(placedOnOlderCopy);
-      const served =
-        seed ??
-        (isWritten
-          ? await readBodyProgressSeed(artifactId, watch, null)
-          : null);
-      if (
-        !isFresh() ||
-        readGeneration() !== generation ||
-        (isWritten &&
-          (served?.docGuid !== target.docGuid ||
-            served.generation !== generation))
-      )
-        return false;
-      const isShown = (before: Uint8Array, after: Uint8Array) =>
-        served !== null &&
-        copyShowsChange({
+      const resident = bodyDocs.fragment(artifactId, artifactId)?.doc ?? null;
+      for (const source of sources) {
+        const succession = {
+          source,
           artifactId,
-          before: [before],
-          after: [after],
-          copy: [served.update],
-        });
-      // What was staged on it goes too.
-      for (const copy of copies)
-        if (reviewSeenCopies(copy, isShown)) stagedCarry = null;
-      return true;
+          successorDocGuid: target.docGuid,
+        };
+        // What was staged on it goes too.
+        if (forgetOtherCopies(succession, resident)) stagedCarry = null;
+      }
     }
 
     /**
@@ -3368,15 +3338,14 @@ export function createOpenEpicStore(
       if (held === null && archived.length === 0) {
         const generation = readGeneration();
         const isServed = () => isCurrent() && readGeneration() === generation;
-        return (await reviewSources(held, target, null, isServed))
-          ? {
-              kind: "ready",
-              seed: null,
-              archives,
-              isFresh: isServed,
-              heldRuling: null,
-            }
-          : { kind: "wait", for: "proof" };
+        judgeFromTheStart(held, target);
+        return {
+          kind: "ready",
+          seed: null,
+          archives,
+          isFresh: isServed,
+          heldRuling: null,
+        };
       }
       const reading = (seedRead ??= readBodyProgressSeed(
         artifactId,
@@ -3428,7 +3397,9 @@ export function createOpenEpicStore(
         isFresh,
       });
       if (byPosition !== null) return byPosition;
-      const heldRuling = await ruleOnHeldDisplay(held, target, seed, isFresh);
+      judgeFromTheStart(held, target);
+      const heldRuling =
+        held === null ? null : await ruleOnHeldDisplay(held, seed, isFresh);
       if (heldRuling !== null && heldRuling.kind !== "ruled") return heldRuling;
       const isRuled = (origin: OpenEpicStoreHandle, sourceDocGuid: string) =>
         provedBodySource({
@@ -3456,24 +3427,16 @@ export function createOpenEpicStore(
       readonly ruling: OutgoingBodyRuling;
     }
 
-    /**
-     * The ruling on the held display, if there is one, or what is waited for
-     * before any source can be ruled on in this copy.
-     */
+    /** The ruling, or what the held display waits for before it can be taken. */
     async function ruleOnHeldDisplay(
-      held: HeldArtifactBody | null,
-      target: BodyTarget,
+      held: HeldArtifactBody,
       seed: ArtifactBodyTakeoverSeed,
       isFresh: () => boolean,
     ): Promise<
       | HeldBodyRuling
       | { readonly kind: "wait"; readonly for: "capture" | "proof" }
       | { readonly kind: "unreadable"; readonly content: string }
-      | null
     > {
-      if (!(await reviewSources(held, target, seed, isFresh)))
-        return { kind: "wait", for: "proof" };
-      if (held === null) return null;
       const requirement = await held.readRequirement(isFresh);
       if (!isFresh()) return { kind: "wait", for: "proof" };
       if (requirement === null) return { kind: "wait", for: "capture" };
@@ -3929,7 +3892,7 @@ export function createOpenEpicStore(
                 return staged;
               },
               commit: (request, staged) => {
-                notePlaced(staged, request.generation);
+                notePlaced(staged);
                 state.pending = dispatchBodyProgressCarry(
                   request,
                   staged,
@@ -4154,17 +4117,14 @@ export function createOpenEpicStore(
               };
         }
 
-        function notePlaced(
-          staged: StagedBodyCarries,
-          generation: number,
-        ): void {
+        function notePlaced(staged: StagedBodyCarries): void {
           for (const carry of staged.placedCarries) {
             const succession = successionOf(carry);
             if (carry.proved === undefined || succession === null) continue;
             notePlacedBodyEdits(succession, {
               localUpdate: carry.source.localUpdate,
               update: staged.update,
-              generation,
+              seedSnapshot: staged.seedSnapshot,
             });
           }
         }
@@ -4353,7 +4313,7 @@ export function createOpenEpicStore(
             writableCarryGeneration(artifactId, target.docGuid) !== generation
           )
             return { settlement: { kind: "wait", for: "proof" } };
-          notePlaced(staged, generation);
+          notePlaced(staged);
           const result = dispatchBodyProgressCarry(
             {
               artifactId,
