@@ -289,6 +289,12 @@ export interface HoldRig {
   openHost: (hostId: string, epoch: string) => Promise<HoldHost>;
   /** The lane stops answering but the session is not replaced. */
   dropLane: (host: HoldHost) => void;
+  /** The same lane reports itself open again, with no new session. */
+  reopenLane: (host: HoldHost) => void;
+  /** How many servers the window has opened a task on. */
+  sessionCount: () => number;
+  /** The server answers the batch it has taken, covering `doc`. */
+  acknowledge: (host: HoldHost, docGuid: string, doc: Y.Doc) => Promise<void>;
   /**
    * The server serves `doc` and then takes and answers whatever the window
    * sends it. Returns the step that takes what the window has sent since.
@@ -536,5 +542,17 @@ export async function openHoldRig(options: {
         ),
       ),
     serve,
+    reopenLane: (host) =>
+      act(() =>
+        host.lane.callbacks.onConnectionStatus("open", null, null, null),
+      ),
+    sessionCount: () => spy.sessions.length,
+    acknowledge: async (host, docGuid, doc) => {
+      await act(async () => {
+        deliverAck(host.lane, docGuid, doc);
+        await Promise.resolve();
+      });
+      await flush();
+    },
   };
 }
