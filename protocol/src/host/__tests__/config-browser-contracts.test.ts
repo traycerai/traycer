@@ -7,9 +7,9 @@ import {
 
 /**
  * `config.browser.*` is the machine-user-global agent browser-access switch.
- * It is registered exactly like `config.logLevels.*` - one v1.0 line, no
- * upgrade paths, and `degrade: { kind: "unsupported" }` so a host that predates
- * the switch reports the method as missing rather than answering for it.
+ * Both methods open at v1.0 with no downgrade path and
+ * `degrade: { kind: "unsupported" }`, so a host that predates the switch
+ * reports the method as missing rather than answering for it.
  */
 describe("config.browser contracts", () => {
   it("registers get and set at v1.0 with the unsupported degrade", () => {
@@ -28,7 +28,8 @@ describe("config.browser contracts", () => {
     expect(hostRpcRegistry["config.browser.set"][1].versions[0].contract).toBe(
       configBrowserSetV10,
     );
-    expect(hostRpcRegistry["config.browser.get"][1].latestMinor).toBe(0);
+    // `@1.1` names the copy the answer came from.
+    expect(hostRpcRegistry["config.browser.get"][1].latestMinor).toBe(1);
     // `@1.1` carries the save's proposal id.
     expect(hostRpcRegistry["config.browser.set"][1].latestMinor).toBe(1);
   });

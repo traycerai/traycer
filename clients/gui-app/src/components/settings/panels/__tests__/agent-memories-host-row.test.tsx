@@ -1673,7 +1673,12 @@ describe("Memories ▸ the host row's write", () => {
       );
       expect(await line()).toContain("Running agents pick this up");
       expect(cachedReads(harness)).toEqual([
-        { enabled: true, revision: null, environmentId: null },
+        {
+          enabled: true,
+          revision: null,
+          environmentId: null,
+          shownCopy: null,
+        },
       ]);
       expect(toast.error).not.toHaveBeenCalled();
     });
