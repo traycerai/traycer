@@ -73,6 +73,8 @@ import {
   type IdleHandoffOutcome,
 } from "./pending-activation-idle-monitor";
 import type { HostUpdateAttemptPhase } from "@traycer/protocol/config/host-update-attempt";
+import { readRecordProvingAbsence } from "@traycer/protocol/config/record-claim";
+import { supervisorRecordPath } from "@traycer/protocol/config/supervisor-record";
 import { hostUpdateFailureMessage } from "@traycer-clients/shared/host-update/store-format-refusal-copy";
 import { HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE } from "@traycer/protocol/host/lifecycle-constants";
 import { readHostServiceOwner } from "./host-owner";
@@ -136,6 +138,7 @@ import {
   AUTOMATIC_INTENTS_QUIESCED_MESSAGE,
   HOST_NOT_SERVICE_RUN_MESSAGE,
   HOST_REMOVED_BY_USER_MESSAGE,
+  HOST_TEARDOWN_RUN_UNCONFIRMED_MESSAGE,
   HOST_RESTART_TARGET_CHANGED_MESSAGE,
   HOST_STARTUP_TURNED_OFF_NOTE,
   HOST_UNINSTALL_HOST_BUSY_MESSAGE,
@@ -316,6 +319,13 @@ export interface AutomaticIntentHold {
 }
 
 /** What a host start resolves while host starts are suspended. */
+/**
+ * Why Uninstall or Remove left the login item alone on packaged macOS: the
+ * running host is a terminal run, or the supervisor record could not be read
+ * to tell.
+ */
+type LoginItemTeardownOverRun = "terminal-run" | "run-unconfirmed";
+
 interface HostStartSuspended {
   readonly kind: "deferred";
   readonly message: string;
@@ -6356,12 +6366,6 @@ export class HostController {
           if (outcome.kind !== "acquired") {
             return this.desktopContenderRefusal(outcome);
           }
-          if (outcome.result === "terminal-run") {
-            return {
-              kind: "deferred",
-              message: HOST_NOT_SERVICE_RUN_MESSAGE,
-            };
-          }
           if (outcome.result !== "unregistered") {
             return this.loginItemTeardownRefusal(outcome.result, false);
           }
@@ -7373,15 +7377,25 @@ export class HostController {
     return run.admittedAs === "foreground";
   }
 
-  /** The refusal a teardown route answers over a terminal run. */
+  /**
+   * The refusal a teardown route answers over a terminal run, or over a
+   * supervisor record it could not read.
+   */
   private terminalRunRefusal<T>(
     kind: "uninstallHost" | "removeTraycer",
+    over: LoginItemTeardownOverRun,
   ): MutationOutcome<T> {
     log.info("[host-controller] host mutation refused", {
       kind,
-      reason: "not-service-run",
+      reason: over === "terminal-run" ? "not-service-run" : "run-unconfirmed",
     });
-    return { kind: "deferred", message: HOST_NOT_SERVICE_RUN_MESSAGE };
+    return {
+      kind: "deferred",
+      message:
+        over === "terminal-run"
+          ? HOST_NOT_SERVICE_RUN_MESSAGE
+          : HOST_TEARDOWN_RUN_UNCONFIRMED_MESSAGE,
+    };
   }
 
   /**
@@ -7389,14 +7403,33 @@ export class HostController {
    * place. Uninstall and Remove refuse it before touching the registration.
    * Read under the update lock, so a terminal run cannot begin between the
    * check and unregistering the login item.
+   *
+   * `supervisor.json` is read first with the proving read: a record that
+   * appeared at the read, or one a supervisor has claimed aside to check whose
+   * it is, is `unreadable`, never `absent`. Such a record may be a terminal
+   * run's, so Uninstall and Remove refuse (`run-unconfirmed`) and Disable
+   * leaves the host running, as over a terminal run. A proven absence, and a
+   * record that reads, go on as before.
    */
+  private async teardownMacLoginItem(
+    reason: "host-controller-deregister",
+  ): Promise<DesktopUpdateContenderOutcome<LoginItemTeardownOutcome>>;
+  private async teardownMacLoginItem(
+    reason: "host-controller-uninstall" | "host-controller-remove",
+  ): Promise<
+    DesktopUpdateContenderOutcome<
+      LoginItemTeardownOutcome | LoginItemTeardownOverRun
+    >
+  >;
   private async teardownMacLoginItem(
     reason:
       | "host-controller-deregister"
       | "host-controller-uninstall"
       | "host-controller-remove",
   ): Promise<
-    DesktopUpdateContenderOutcome<LoginItemTeardownOutcome | "terminal-run">
+    DesktopUpdateContenderOutcome<
+      LoginItemTeardownOutcome | LoginItemTeardownOverRun
+    >
   > {
     return withDesktopLifecycleTeardownContender(
       {
@@ -7409,10 +7442,14 @@ export class HostController {
       },
       async (
         capability,
-      ): Promise<LoginItemTeardownOutcome | "terminal-run"> => {
-        const terminalRun = await this.isTerminalHostRun();
+      ): Promise<LoginItemTeardownOutcome | LoginItemTeardownOverRun> => {
+        const supervisor = await readRecordProvingAbsence(
+          supervisorRecordPath(this.layout.rootDir),
+        );
+        const unconfirmed = supervisor.kind === "unreadable";
+        const terminalRun = unconfirmed || (await this.isTerminalHostRun());
         if (terminalRun && reason !== "host-controller-deregister") {
-          return "terminal-run";
+          return unconfirmed ? "run-unconfirmed" : "terminal-run";
         }
         return unregisterHostLoginItemWithAttempt(
           capability,
@@ -7470,8 +7507,11 @@ export class HostController {
           if (outcome.kind !== "acquired") {
             return this.desktopContenderRefusal(outcome);
           }
-          if (outcome.result === "terminal-run") {
-            return this.terminalRunRefusal("uninstallHost");
+          if (
+            outcome.result === "terminal-run" ||
+            outcome.result === "run-unconfirmed"
+          ) {
+            return this.terminalRunRefusal("uninstallHost", outcome.result);
           }
           if (outcome.result !== "unregistered") {
             return this.loginItemTeardownRefusal(outcome.result, true);
@@ -7520,7 +7560,7 @@ export class HostController {
   async removeTraycer(): Promise<MutationOutcome<RemoveTraycerOk>> {
     // Over a terminal run the removal is refused before any step below.
     if (await this.isTerminalHostRun()) {
-      return this.terminalRunRefusal("removeTraycer");
+      return this.terminalRunRefusal("removeTraycer", "terminal-run");
     }
     // Persist the sentinel FIRST, before entering the lane, so any
     // already-queued automatic intent that hasn't executed yet observes it
@@ -7547,8 +7587,11 @@ export class HostController {
         if (unregistered.kind !== "acquired") {
           return this.desktopContenderRefusal(unregistered);
         }
-        if (unregistered.result === "terminal-run") {
-          return this.terminalRunRefusal("removeTraycer");
+        if (
+          unregistered.result === "terminal-run" ||
+          unregistered.result === "run-unconfirmed"
+        ) {
+          return this.terminalRunRefusal("removeTraycer", unregistered.result);
         }
         startupTurnedOff = unregistered.result !== "exit-evidence-unavailable";
         if (unregistered.result !== "unregistered") {

@@ -233,6 +233,13 @@ export const AUTOMATIC_INTENTS_HELD_MESSAGE =
 export const HOST_NOT_SERVICE_RUN_MESSAGE =
   "A host you started in a terminal is running, and Traycer leaves it alone. Stop it there to continue.";
 
+// Uninstall or Remove on packaged macOS found the supervisor record
+// unreadable - being replaced, claimed aside by a supervisor checking whose it
+// is, or failing to read - so it cannot tell a terminal run from the
+// service's, and refuses before it turns anything off.
+export const HOST_TEARDOWN_RUN_UNCONFIRMED_MESSAGE =
+  "Nothing was removed. Traycer couldn't tell whether a host you started in a terminal is running. Try again in a moment.";
+
 // `host uninstall --all` kept the install because it could not confirm the
 // host stopped: the stop failed, the host is still running, or its pid record
 // or process could not be read. None of these shows the host is not

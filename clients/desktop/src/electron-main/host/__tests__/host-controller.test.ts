@@ -373,6 +373,7 @@ import {
   HOST_NOT_SERVICE_RUN_MESSAGE,
   HOST_REMOVED_BY_USER_MESSAGE,
   HOST_RESTART_TARGET_CHANGED_MESSAGE,
+  HOST_TEARDOWN_RUN_UNCONFIRMED_MESSAGE,
   HOST_STARTUP_TURNED_OFF_NOTE,
   HOST_UNINSTALL_HOST_BUSY_MESSAGE,
   HOST_UNINSTALL_HOST_RUNNING_MESSAGE,
@@ -427,6 +428,9 @@ import {
   updateAttemptRecordPath,
 } from "@traycer/protocol/config/host-update-attempt-paths";
 import { hostStopIntentPath } from "@traycer/protocol/config/host-stop-intent";
+import { ownPidStartFingerprintAsync } from "@traycer/protocol/config/credentials-lock";
+import { recordClaimPath } from "@traycer/protocol/config/record-claim";
+import { supervisorRecordPath } from "@traycer/protocol/config/supervisor-record";
 import type {
   HostUpdateAttemptExecution,
   HostUpdateAttemptPhase,
@@ -8620,6 +8624,46 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
     expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
     expect(uninstallSpawnCount()).toBe(0);
   });
+
+  // A supervisor that claims `supervisor.json` aside to check whose it is
+  // leaves the name vacant; the record-run read sees no supervisor. The
+  // teardown's proving read sees the held claim and refuses before the login
+  // item is touched.
+  it.each([
+    ["uninstallHost(true)", (c: HostController) => c.uninstallHost(true)],
+    ["removeTraycer", (c: HostController) => c.removeTraycer()],
+  ] as const)(
+    "%s refuses on packaged macOS while supervisor.json is claimed aside - no login-item unregister, no CLI spawn",
+    async (_name, teardown) => {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+      readSupervisorRunMock.mockResolvedValue({
+        state: "not-running",
+        supervisorPid: null,
+        admittedAs: null,
+        cliVersion: null,
+      });
+      const { rootDir } = getHostFsLayout("production");
+      mkdirSync(rootDir, { recursive: true });
+      writeFileSync(
+        recordClaimPath(supervisorRecordPath(rootDir), "release", {
+          pid: process.pid,
+          fingerprint: await ownPidStartFingerprintAsync(),
+        }),
+        "claimed",
+      );
+      const controller = newController("production");
+
+      const outcome = await teardown(controller);
+
+      expect(outcome).toEqual({
+        kind: "deferred",
+        message: HOST_TEARDOWN_RUN_UNCONFIRMED_MESSAGE,
+      });
+      expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
+      expect(uninstallSpawnCount()).toBe(0);
+      expect(await isHostRemovedByUser()).toBe(false);
+    },
+  );
 
   it("removeTraycer proceeds over a non-packaged host with no supervisor running", async () => {
     readSupervisorRunMock.mockResolvedValue({
