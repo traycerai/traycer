@@ -1,4 +1,7 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import * as Y from "yjs";
+import { artifactProofSchema } from "./worker/artifact-replay-schema";
+import { readArtifactBodyReplayProof } from "./worker/stage-artifact-body-replay";
 
 /**
  * The paragraphs of a body in document order, each with the containers it
@@ -135,5 +138,44 @@ export function copyHoldsChange(
   return (
     holdsOutcome(was, is, has) &&
     (sameIndex(was, is, has, change) || sameNeighbour(is, has, change))
+  );
+}
+
+/** A body for {@link copyHoldsChange}, or null when it cannot be read whole. */
+function readBody(
+  artifactId: string,
+  updates: readonly Uint8Array[],
+): ProseMirrorNode | null {
+  const doc = new Y.Doc();
+  try {
+    for (const update of updates) Y.applyUpdate(doc, update);
+    const proof = readArtifactBodyReplayProof(doc, artifactId);
+    if (proof?.canvas !== null) return null;
+    return proof.body ?? artifactProofSchema.topNodeType.create();
+  } finally {
+    doc.destroy();
+  }
+}
+
+/**
+ * {@link copyHoldsChange} for documents, each given as the Yjs updates that
+ * make it whole. False when one of them cannot be read.
+ */
+export function copyHoldsBodyChange({
+  artifactId,
+  before,
+  after,
+  copy,
+}: {
+  readonly artifactId: string;
+  readonly before: readonly Uint8Array[];
+  readonly after: readonly Uint8Array[];
+  readonly copy: readonly Uint8Array[];
+}): boolean {
+  const [was, is, has] = [before, after, copy].map((updates) =>
+    readBody(artifactId, updates),
+  );
+  return (
+    was !== null && is !== null && has !== null && copyHoldsChange(was, is, has)
   );
 }
