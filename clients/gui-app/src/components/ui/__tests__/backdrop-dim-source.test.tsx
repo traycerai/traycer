@@ -40,7 +40,7 @@ function Frame(props: { readonly open: boolean }): ReactNode {
         onPromote={() => undefined}
         onClose={() => undefined}
         onEscapeKeyDown={() => undefined}
-        onOpenAutoFocus={undefined}
+        focusOnOpen
       >
         {null}
       </PromotableModalFrame>

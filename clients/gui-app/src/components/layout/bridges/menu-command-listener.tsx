@@ -245,7 +245,7 @@ export function MenuCommandListener() {
         signOut: () => {
           void useSignOutConfirmStore
             .getState()
-            .signOut(queryClient, authService);
+            .signOut(queryClient, authService, "signOut");
         },
         navigateSettings: () => {
           // Signed out there is no tab host to open Settings in:

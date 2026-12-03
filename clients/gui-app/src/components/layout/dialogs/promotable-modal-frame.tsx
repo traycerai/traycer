@@ -30,7 +30,11 @@ interface PromotableModalFrameProps {
    * body that consumed the key itself.
    */
   readonly onEscapeKeyDown: (event: KeyboardEvent) => void;
-  readonly onOpenAutoFocus: ((event: Event) => void) | undefined;
+  /**
+   * Whether opening moves focus into the frame. `false` leaves focus where it
+   * is, for a caller whose focus belongs to a surface outside the frame.
+   */
+  readonly focusOnOpen: boolean;
   readonly children: ReactNode;
 }
 
@@ -123,7 +127,14 @@ export function PromotableModalFrame(
         data-slot="dialog-content"
         aria-describedby={undefined}
         className={cn(FRAME_CONTENT_CLASS, props.contentClassName)}
-        onOpenAutoFocus={props.onOpenAutoFocus}
+        // The frame takes focus itself. Radix would give it to the first
+        // control, which is a title-bar button (Settings' Previous track), and
+        // that button's tooltip opens on focus as if it had been pressed. The
+        // first Tab still reaches the title bar.
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          if (props.focusOnOpen) contentRef.current?.focus();
+        }}
         onCloseAutoFocus={returnFocusOnClose}
         onPointerDownOutside={preventUnlessGenuineBackdropGesture}
         onInteractOutside={preventUnlessGenuineBackdropGesture}
