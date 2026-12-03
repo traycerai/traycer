@@ -28,6 +28,7 @@ import {
   useChatEvictionServing,
   useChatServing,
   useChatServingHostId,
+  readChatServingHostIdForOpen,
   useChatServingSettled,
   type ChatEvictionServing,
 } from "@/lib/chats/chat-serving-witness";
@@ -545,5 +546,286 @@ describe("a machine's chat routed by its own eviction fact", () => {
       eviction: { served: false, held: false },
     });
     witness.dispose();
+  });
+});
+
+describe("the peer a click's open decision reads", () => {
+  const released: Array<() => void> = [];
+
+  function openEpic(): OpenEpicStoreHandle {
+    return createOpenEpicStore({
+      epicId: CHAT.epicId,
+      hostId: CHAT.hostId,
+      userId: null,
+      onWakeTransport: () => {},
+      runtime: INERT_RUNTIME,
+      accounting: createRecordingAccountingPort().port,
+    });
+  }
+
+  function setup() {
+    const client = new StatusDrivableClient(true);
+    const witness = new PoolChatServingWitness();
+    witness.setStreamClient(client);
+    return { client, witness };
+  }
+
+  /** A frame on the newest stream the witness opened. */
+  function frame(client: StatusDrivableClient, serving: ChatServing): void {
+    act(() => {
+      client.drivable.at(-1)?.emit(servingFrame(serving), null);
+    });
+  }
+
+  /** What a read answers once it has, and whether it has. */
+  function track(read: Promise<string | null>) {
+    const outcome: { answered: boolean; value: string | null } = {
+      answered: false,
+      value: null,
+    };
+    const done = read.then((value) => {
+      outcome.answered = true;
+      outcome.value = value;
+    });
+    return { outcome, done };
+  }
+
+  function read(input: {
+    readonly witness: PoolChatServingWitness | null;
+    readonly entry: HostDirectoryEntry | null;
+    readonly signal: AbortSignal;
+    readonly listedStore: OpenEpicStoreHandle["store"] | null;
+    readonly listHostId: string | null;
+  }): Promise<string | null> {
+    return readChatServingHostIdForOpen({
+      chat: CHAT,
+      witness: input.witness,
+      chatHost: input.entry,
+      listedStore: input.listedStore,
+      listHostId: input.listHostId,
+      signal: input.signal,
+    });
+  }
+
+  const TEAM = remoteEntry(CHAT.hostId, sandboxFacts("team-1"));
+  const MACHINE = remoteEntry(CHAT.hostId, null);
+
+  afterEach(() => {
+    for (const release of released.splice(0)) release();
+  });
+
+  it("is the chat's own host, asking the witness nothing, for a chat the witness is not asked about", async () => {
+    const { client, witness } = setup();
+
+    await expect(
+      read({
+        witness,
+        entry: MACHINE,
+        signal: new AbortController().signal,
+        listedStore: null,
+        listHostId: null,
+      }),
+    ).resolves.toBe(CHAT.hostId);
+    await expect(
+      read({
+        witness: null,
+        entry: TEAM,
+        signal: new AbortController().signal,
+        listedStore: null,
+        listHostId: null,
+      }),
+    ).resolves.toBe(CHAT.hostId);
+
+    expect(client.subscribes).toHaveLength(0);
+    witness.dispose();
+  });
+
+  it("waits for a team sandbox's first state while retaining the chat, then reads that peer and lets go", async () => {
+    const { client, witness } = setup();
+    const { outcome, done } = track(
+      read({
+        witness,
+        entry: TEAM,
+        signal: new AbortController().signal,
+        listedStore: null,
+        listHostId: null,
+      }),
+    );
+    await Promise.resolve();
+
+    expect(client.subscribes).toHaveLength(1);
+    expect(outcome.answered).toBe(false);
+
+    frame(client, AT_REST);
+    await done;
+
+    expect(outcome).toEqual({ answered: true, value: POOL_HOST_ID });
+    expect(client.drivable[0]?.closed).toBe(true);
+    witness.dispose();
+  });
+
+  it("reads the chat's own host once the state says live", async () => {
+    const { client, witness } = setup();
+    const pending = read({
+      witness,
+      entry: TEAM,
+      signal: new AbortController().signal,
+      listedStore: null,
+      listHostId: null,
+    });
+
+    frame(client, LIVE);
+
+    await expect(pending).resolves.toBe(CHAT.hostId);
+    expect(client.drivable[0]?.closed).toBe(true);
+    witness.dispose();
+  });
+
+  it("answers at once from a state the witness already holds", async () => {
+    const { client, witness } = setup();
+    const holder = witness.retain(CHAT);
+    released.push(holder);
+    frame(client, AT_REST);
+
+    await expect(
+      read({
+        witness,
+        entry: TEAM,
+        signal: new AbortController().signal,
+        listedStore: null,
+        listHostId: null,
+      }),
+    ).resolves.toBe(POOL_HOST_ID);
+
+    expect(client.drivable[0]?.closed).toBe(false);
+    witness.dispose();
+  });
+
+  it("opens nothing and lets go when the click is aborted while it waits", async () => {
+    const { client, witness } = setup();
+    const abort = new AbortController();
+    const { outcome, done } = track(
+      read({
+        witness,
+        entry: TEAM,
+        signal: abort.signal,
+        listedStore: null,
+        listHostId: null,
+      }),
+    );
+    await Promise.resolve();
+    expect(client.drivable[0]?.closed).toBe(false);
+
+    abort.abort();
+    await done;
+
+    expect(outcome).toEqual({ answered: true, value: null });
+    expect(client.drivable[0]?.closed).toBe(true);
+    witness.dispose();
+  });
+
+  it("answers nothing, and lets go, for a click already aborted", async () => {
+    const { client, witness } = setup();
+    const abort = new AbortController();
+    abort.abort();
+
+    await expect(
+      read({
+        witness,
+        entry: TEAM,
+        signal: abort.signal,
+        listedStore: null,
+        listHostId: null,
+      }),
+    ).resolves.toBeNull();
+
+    expect(client.drivable.every((session) => session.closed)).toBe(true);
+    witness.dispose();
+  });
+
+  it("waits for an evicted chat's first state and reads the pool when it is at rest", async () => {
+    const { client, witness } = setup();
+    const epic = openEpic();
+    act(() => {
+      epic.store
+        .getState()
+        .applyChatRecordEvictions([{ chatId: CHAT.chatId, evicted: true }]);
+    });
+    const { outcome, done } = track(
+      read({
+        witness,
+        entry: MACHINE,
+        signal: new AbortController().signal,
+        listedStore: epic.store,
+        listHostId: CHAT.hostId,
+      }),
+    );
+    await Promise.resolve();
+    expect(outcome.answered).toBe(false);
+
+    frame(client, AT_REST);
+    await done;
+
+    expect(outcome.value).toBe(POOL_HOST_ID);
+    witness.dispose();
+    epic.dispose();
+  });
+
+  it("reads an evicted chat its host brought back as served by that host, without waiting", async () => {
+    const { client, witness } = setup();
+    const epic = openEpic();
+    act(() => {
+      epic.store
+        .getState()
+        .applyChatRecordEvictions([{ chatId: CHAT.chatId, evicted: true }]);
+    });
+    act(() => {
+      released.push(holdChatOnItsHost(CHAT));
+    });
+
+    await expect(
+      read({
+        witness,
+        entry: MACHINE,
+        signal: new AbortController().signal,
+        listedStore: epic.store,
+        listHostId: CHAT.hostId,
+      }),
+    ).resolves.toBe(CHAT.hostId);
+
+    expect(client.drivable.every((session) => session.closed)).toBe(true);
+    witness.dispose();
+    epic.dispose();
+  });
+
+  it("keeps a cross-host chat on its machine without waiting while the witness knows nothing, and reads the pool at rest", async () => {
+    const { client, witness } = setup();
+    const epic = openEpic();
+
+    await expect(
+      read({
+        witness,
+        entry: MACHINE,
+        signal: new AbortController().signal,
+        listedStore: epic.store,
+        listHostId: "host-listing",
+      }),
+    ).resolves.toBe(CHAT.hostId);
+    expect(client.drivable.every((session) => session.closed)).toBe(true);
+
+    const holder = witness.retain(CHAT);
+    released.push(holder);
+    frame(client, AT_REST);
+    await expect(
+      read({
+        witness,
+        entry: MACHINE,
+        signal: new AbortController().signal,
+        listedStore: epic.store,
+        listHostId: "host-listing",
+      }),
+    ).resolves.toBe(POOL_HOST_ID);
+    witness.dispose();
+    epic.dispose();
   });
 });

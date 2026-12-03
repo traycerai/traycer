@@ -1,3 +1,7 @@
+import {
+  useChatServingHostId,
+  useChatServingSettled,
+} from "@/lib/chats/chat-serving-witness";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { useStore } from "zustand";
@@ -275,8 +279,18 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
           hostId: answeredHostId,
         }),
   );
+  // The line of the peer the tile will dial: the chat's host while it is
+  // live, the pool at rest. Decided only once that peer is (the tile waits
+  // for the same answer before it subscribes).
+  const servingKey = {
+    hostId: answeredHostId ?? "",
+    epicId,
+    chatId: answeredChatId ?? "",
+  };
+  const servingSettled = useChatServingSettled(servingKey);
+  const servingHostId = useChatServingHostId(servingKey);
   const servingVersion = useHostMethodSchemaVersion(
-    answeredHostId,
+    answeredHostId === null ? null : servingHostId,
     "chat.subscribe",
   );
 
@@ -303,6 +317,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     ) {
       return { kind: "refused", notice: AGENT_NOT_IDENTIFIED_NOTICE };
     }
+    if (!servingSettled) return ASKING;
     const target = {
       id: agent.identity.chatId,
       name: titleOrUntitled(agent.title),
@@ -341,6 +356,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     publicId,
     listed,
     answeredTileOpen,
+    servingSettled,
     servingVersion,
   ]);
 

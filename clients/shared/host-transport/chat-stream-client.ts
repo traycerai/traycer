@@ -9,10 +9,7 @@ import {
   type OpenChatSubscribeWindowedServerFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
-import {
-  CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
-  type ChatOpenExpectation,
-} from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatSkeletonResume } from "@traycer/protocol/persistence/chat-transcript/skeleton-resume";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
@@ -35,7 +32,7 @@ import type {
   StreamContinuity,
   StreamFrameEnvelope,
 } from "./i-stream-session";
-import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
+import type { IStreamClient } from "./i-stream-client";
 
 /**
  * Typed handlers for a `chat.subscribe@1.1` session. The GUI chat store binds
@@ -289,30 +286,6 @@ function carriesSkeletonResume(version: SchemaVersion | null): boolean {
   );
 }
 
-/**
- * Opens the chat stream. An open that carries an expectation pins the minor
- * that carries it: a host below strips `expected` silently and would serve the
- * chat unchecked, so it is refused before the subscribe is sent, and the
- * session closes with the pinned-version fatal error.
- */
-function openChatSubscribeSession(
-  client: IStreamClient<HostStreamRpcRegistry>,
-  expected: ChatOpenExpectation | null,
-  paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, "chat.subscribe">,
-): IStreamSession {
-  if (expected === null) {
-    return client.subscribeWithParamsProvider("chat.subscribe", paramsProvider);
-  }
-  if (client.subscribeWithParamsProviderAtVersion === undefined) {
-    throw new Error("This stream transport cannot pin a schema version");
-  }
-  return client.subscribeWithParamsProviderAtVersion(
-    "chat.subscribe",
-    { major: 1, minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR },
-    paramsProvider,
-  );
-}
-
 export interface ChatStreamClientOptions {
   readonly wsStreamClient: IStreamClient<HostStreamRpcRegistry>;
   readonly epicId: string;
@@ -357,9 +330,15 @@ export class ChatStreamClient {
         : null,
       expected: options.expected,
     });
-    this.session = openChatSubscribeSession(
-      options.wsStreamClient,
-      options.expected,
+    // Never pinned. Each wire subscribe states the expectation at the line
+    // it negotiated: a peer at 1.49 or later checks it, and a peer below
+    // (the server pool for a chat at rest) is sent the open without it and
+    // serves the chat unchecked. The open that filed the expectation decided
+    // against the line of the peer it would be served from, and the tile
+    // keeps the expectation, so the next subscribe on a 1.49 peer states it
+    // again.
+    this.session = options.wsStreamClient.subscribeWithParamsProvider(
+      "chat.subscribe",
       paramsProvider,
     );
     this.session.onServerFrame((envelope, binaryPayload) => {

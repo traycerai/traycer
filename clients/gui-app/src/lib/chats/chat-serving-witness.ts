@@ -16,7 +16,12 @@ import {
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { ChatServing } from "@traycer/protocol/host/chat-serving/index";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
-import { useChatContinuingOnItsHost } from "@/lib/chats/chat-continuing-on-host";
+import {
+  isChatContinuingOnItsHost,
+  subscribeChatsContinuingOnItsHost,
+  useChatContinuingOnItsHost,
+} from "@/lib/chats/chat-continuing-on-host";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import type { RetainingChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
@@ -87,16 +92,34 @@ function useChatServingWitnessArm(
       : null;
   const listHostId = useEpicSessionHostId();
   const listedEvicted = useListedEvicted(listedStore, chat.chatId);
+  return chatServingWitnessArmOf({
+    chat,
+    chatHost,
+    listedInEpic: listedStore !== null,
+    listHostId,
+    listedEvicted,
+  });
+}
+
+function chatServingWitnessArmOf(input: {
+  readonly chat: ChatServingKey;
+  readonly chatHost: HostDirectoryEntry | null;
+  /** Whether the open epic is the chat's own, so its list speaks about it. */
+  readonly listedInEpic: boolean;
+  readonly listHostId: string | null;
+  readonly listedEvicted: boolean;
+}): ChatServingWitnessArm | null {
+  const { chat, chatHost, listHostId } = input;
   if (chatHost === null) return null;
   if (isTeamSandboxHostDirectoryEntry(chatHost)) return "team-sandbox";
   if (
-    listedStore === null ||
+    !input.listedInEpic ||
     listHostId === null ||
     !isMachineHostDirectoryEntry(chatHost)
   )
     return null;
   if (chat.hostId !== listHostId) return "cross-host";
-  return listedEvicted ? "evicted" : null;
+  return input.listedEvicted ? "evicted" : null;
 }
 
 interface ApplicableWitness {
@@ -219,6 +242,71 @@ function useChatServingDecision(chat: ChatServingKey): ChatServingDecision {
     verdict: continuing && isMachineArm(arm) ? "live" : witnessVerdict,
     witnessVerdict,
   };
+}
+
+/**
+ * The peer a tile opened now would serve `chat` from, read once for a click's
+ * open decision by the same rules as {@link useChatServingHostId}. Where the
+ * tile would wait for the server's first state, so does this: the chat is
+ * retained on the witness until that state arrives or `signal` aborts
+ * (`null`), then released.
+ */
+export async function readChatServingHostIdForOpen(input: {
+  readonly chat: ChatServingKey;
+  readonly witness: RetainingChatServingWitness | null;
+  readonly chatHost: HostDirectoryEntry | null;
+  /** The open epic's store when it is the chat's own epic. */
+  readonly listedStore: OpenEpicStoreHandle["store"] | null;
+  readonly listHostId: string | null;
+  readonly signal: AbortSignal;
+}): Promise<string | null> {
+  const { chat, witness, signal } = input;
+  const plan = readProcessHostRpcTierPlan();
+  const arm = chatServingWitnessArmOf({
+    chat,
+    chatHost: input.chatHost,
+    listedInEpic: input.listedStore !== null,
+    listHostId: input.listHostId,
+    listedEvicted:
+      input.listedStore?.getState().evictedChatIds.has(chat.chatId) ?? false,
+  });
+  if (witness === null || plan.pool === null || arm === null) {
+    return chat.hostId;
+  }
+  const settled = (): boolean =>
+    arm === "cross-host" ||
+    (isChatContinuingOnItsHost(chat) && isMachineArm(arm)) ||
+    witness.servingFor(chat) !== null;
+  const release = witness.retain(chat);
+  try {
+    await new Promise<void>((resolve) => {
+      if (signal.aborted || settled()) {
+        resolve();
+        return;
+      }
+      const check = (): void => {
+        if (!signal.aborted && !settled()) return;
+        offWitness();
+        offContinuing();
+        signal.removeEventListener("abort", check);
+        resolve();
+      };
+      const offWitness = witness.subscribe(check);
+      const offContinuing = subscribeChatsContinuingOnItsHost(check);
+      signal.addEventListener("abort", check);
+    });
+    if (signal.aborted) return null;
+    const raw = witness.verdictFor(chat);
+    const witnessVerdict =
+      arm === "cross-host" && raw === "unknown" ? null : raw;
+    const verdict =
+      isChatContinuingOnItsHost(chat) && isMachineArm(arm)
+        ? "live"
+        : witnessVerdict;
+    return chatServingHostId(chat, verdict, plan);
+  } finally {
+    release();
+  }
 }
 
 /**

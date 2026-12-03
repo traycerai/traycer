@@ -309,8 +309,10 @@ export type ChatOpenExpectation = z.infer<typeof chatOpenExpectationSchema>;
  * access gets `CHAT_NOT_VISIBLE` whatever it sends. Then a different owner or
  * public id closes {@link CHAT_EXPECTATION_MISMATCH_CODE}, and a public id the
  * host cannot prove for its chat closes
- * {@link CHAT_EXPECTATION_UNCONFIRMED_CODE}. A host below 1.49 strips the key,
- * so a client never opens with an expectation there: it pins the minor.
+ * {@link CHAT_EXPECTATION_UNCONFIRMED_CODE}. A peer below 1.49 (an older host,
+ * or the server pool, which does not check it) is sent the open without the
+ * key, so it serves the chat unchecked: a client decides whether to open
+ * against the line of the peer the chat will be served from.
  */
 export const chatSubscribeOpenRequestSchemaV149 = lazySchema(() =>
   chatSubscribeOpenRequestSchemaV119.extend({

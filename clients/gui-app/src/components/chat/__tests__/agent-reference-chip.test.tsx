@@ -33,6 +33,15 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import {
+  POOL_HOST_ID,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
+import {
+  remoteEntry,
+  sandboxFacts,
+} from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import {
   AGENT_ID,
   HOST_ID,
@@ -63,6 +72,8 @@ import {
   __resetChatOpenExpectationsForTests,
   readChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
+import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
+import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { AgentRolesEnabledContext } from "@/hooks/runner/use-runner-feature-settings-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -109,6 +120,17 @@ const mocks = vi.hoisted(() => {
   };
 });
 
+// The open chat's own host as the directory lists it, whether the build has a
+// pool, and the witness the click asks: nothing is asked about a chat's serving
+// peer unless all three are set.
+const serving = vi.hoisted(
+  (): {
+    entry: HostDirectoryEntry | null;
+    pool: boolean;
+    witness: PoolChatServingWitness | null;
+  } => ({ entry: null, pool: false, witness: null }),
+);
+
 function setHostReady(ready: boolean): void {
   mocks.readiness.ready = ready;
   for (const listener of mocks.readiness.listeners) listener();
@@ -129,7 +151,35 @@ function subscribeAgentRoles(listener: () => void): () => void {
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useOptionalHostClient: () => mocks.client,
+  useHostBinding: () =>
+    serving.entry === null
+      ? null
+      : {
+          directory: {
+            findById: (hostId: string) =>
+              hostId === "host-test" ? serving.entry : null,
+          },
+        },
 }));
+
+vi.mock(
+  "@traycer-clients/shared/host-client/host-rpc-routing",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-client/host-rpc-routing")
+      >();
+    const { poolEntry } =
+      await import("@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures");
+    return {
+      ...actual,
+      readProcessHostRpcTierPlan: () =>
+        serving.pool
+          ? actual.createHostRpcTierPlan(poolEntry)
+          : actual.readProcessHostRpcTierPlan(),
+    };
+  },
+);
 
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
@@ -199,7 +249,9 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
     <StrictMode>
       <QueryClientProvider client={queryClient}>
         <AgentRolesEnabledContext value={agentRolesEnabled}>
-          <TooltipProvider>{props.children}</TooltipProvider>
+          <ChatServingWitnessContext.Provider value={serving.witness}>
+            <TooltipProvider>{props.children}</TooltipProvider>
+          </ChatServingWitnessContext.Provider>
         </AgentRolesEnabledContext>
       </QueryClientProvider>
     </StrictMode>
@@ -315,6 +367,10 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  serving.witness?.dispose();
+  serving.witness = null;
+  serving.entry = null;
+  serving.pool = false;
   disposeOpenEpicListings();
   vi.clearAllMocks();
   mocks.request.mockReset();
@@ -1804,6 +1860,203 @@ describe("a chat the host is still converting from a terminal agent", () => {
       expect(mocks.openTile).not.toHaveBeenCalled();
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
     });
+  });
+});
+
+describe("a click on a chat of a team sandbox, decided by the chat.subscribe of the peer that serves it", () => {
+  const AT_THE_LINE = CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR;
+
+  /** A team sandbox's chat, the pool at `poolMinor`, and the server's state not yet heard. */
+  function serveChat(poolMinor: number): FakeStreamClient {
+    serving.entry = remoteEntry(HOST_ID, sandboxFacts("team-1"));
+    serving.pool = true;
+    const client = new FakeStreamClient(true);
+    serving.witness = new PoolChatServingWitness();
+    serving.witness.setStreamClient(client);
+    recordNegotiatedHostManifest(POOL_HOST_ID, {
+      "chat.subscribe": { major: 1, minor: poolMinor },
+    });
+    return client;
+  }
+
+  function state(client: FakeStreamClient, at: "live" | "at-rest"): void {
+    act(() => {
+      client.sessions[0]?.emit(
+        {
+          kind: "serving",
+          hasBinaryPayload: false,
+          serving: { ownerHostId: HOST_ID, state: at, catchingUp: null },
+        },
+        null,
+      );
+    });
+  }
+
+  /** The click's re-check answered, and the click now waiting on the witness. */
+  async function answered(
+    client: FakeStreamClient,
+    held: { readonly releaseAndSettle: () => Promise<void> },
+  ): Promise<void> {
+    await held.releaseAndSettle();
+    await waitFor(() => {
+      expect(client.sessions).toHaveLength(1);
+    });
+  }
+
+  function listedReady(): OpenEpicStoreHandle {
+    const handle = openEpicListing({ chats: [CHAT_A] });
+    answerListWith(handle, [
+      {
+        ...listedRefRow({
+          chatId: CHAT_A_ID,
+          ownerUserId: OWNER_KEY,
+          publicId: PUBLIC_A,
+          title: "Fix the build",
+        }),
+        pendingMove: false,
+      },
+    ]);
+    return handle;
+  }
+
+  const SERVED_FROM = [
+    {
+      owner: AT_THE_LINE,
+      pool: AT_THE_LINE - 1,
+      at: "at-rest",
+      opens: "unpinned",
+    },
+    { owner: AT_THE_LINE, pool: AT_THE_LINE - 1, at: "live", opens: "filed" },
+    {
+      owner: AT_THE_LINE - 1,
+      pool: AT_THE_LINE,
+      at: "at-rest",
+      opens: "filed",
+    },
+    {
+      owner: AT_THE_LINE - 1,
+      pool: AT_THE_LINE,
+      at: "live",
+      opens: "unpinned",
+    },
+  ] as const;
+
+  it.each(SERVED_FROM)(
+    "opens the old lookup's winner $opens with the host at 1.$owner, the pool at 1.$pool, and the chat $at",
+    async ({ owner, pool, at, opens }) => {
+      const client = serveChat(pool);
+      const held = await clickAndHold(listedReady(), CHAT_A_ID, owner);
+      await answered(client, held);
+
+      state(client, at);
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(
+        readChatOpenExpectation(addressOf(CHAT_A_ID)) === null
+          ? "unpinned"
+          : "filed",
+      ).toBe(opens);
+      expect(toastError).not.toHaveBeenCalled();
+    },
+  );
+
+  it("opens nothing, and says it could not check, for a chip the host answered, with the chat at rest on a pool below the line and its host at it", async () => {
+    const client = serveChat(AT_THE_LINE - 1);
+    servingChatSubscribe(AT_THE_LINE);
+    answerWithPublicId();
+    renderMarkdown(openEpicListing({ chats: [] }), `Ask ${PUBLIC_A} now.`);
+    const chip = await chipOfChatA();
+    const askedAtDraw = resolveCalls(mocks.request);
+    const held = holdReCheck();
+    fireEvent.click(chip);
+    await waitFor(() => {
+      expect(resolveCalls(mocks.request)).toBe(askedAtDraw + 1);
+    });
+    await answered(client, held);
+
+    state(client, "at-rest");
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+    });
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+  });
+
+  it("opens a chip the host answered with the expectation when the chat is live on its host at the line", async () => {
+    const client = serveChat(AT_THE_LINE - 1);
+    servingChatSubscribe(AT_THE_LINE);
+    answerWithPublicId();
+    renderMarkdown(openEpicListing({ chats: [] }), `Ask ${PUBLIC_A} now.`);
+    const chip = await chipOfChatA();
+    const askedAtDraw = resolveCalls(mocks.request);
+    const held = holdReCheck();
+    fireEvent.click(chip);
+    await waitFor(() => {
+      expect(resolveCalls(mocks.request)).toBe(askedAtDraw + 1);
+    });
+    await answered(client, held);
+
+    state(client, "live");
+
+    await waitFor(() => {
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    });
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).not.toBeNull();
+  });
+
+  it("opens nothing, and says it could not check, for a list chip named by its public id, which the old lookup does not win, with the chat at rest on a pool below the line", async () => {
+    const client = serveChat(AT_THE_LINE - 1);
+    const handle = openEpicListing({ chats: [CHAT_A] });
+    statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
+    const held = await clickAndHold(handle, PUBLIC_A, AT_THE_LINE);
+    await answered(client, held);
+
+    state(client, "at-rest");
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+    });
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+  });
+
+  it("decides nothing while the server has not said which peer serves the chat, holding the chat's state subscribed", async () => {
+    const client = serveChat(AT_THE_LINE - 1);
+    const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
+
+    await answered(client, held);
+
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+    expect(client.sessions[0]?.closed).toBe(false);
+
+    state(client, "at-rest");
+    await waitFor(() => {
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    });
+    expect(client.sessions[0]?.closed).toBe(true);
+  });
+
+  it("opens nothing, says nothing, and lets the chat's state go when the chip is unmounted while the click waits for the peer", async () => {
+    const client = serveChat(AT_THE_LINE - 1);
+    const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
+    const signal = reCheckSignal();
+    await answered(client, held);
+    expect(client.sessions[0]?.closed).toBe(false);
+
+    held.view.unmount();
+    expect(signal.aborted).toBe(true);
+    await waitFor(() => {
+      expect(client.sessions[0]?.closed).toBe(true);
+    });
+    state(client, "at-rest");
+
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
   });
 });
 

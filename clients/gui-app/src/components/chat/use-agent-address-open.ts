@@ -1,5 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import {
+  use,
   useCallback,
   useLayoutEffect,
   useRef,
@@ -24,7 +25,11 @@ import {
   hasOpenChatTileAt,
   setChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
-import type { HostRpcRegistry } from "@/lib/host";
+import {
+  ChatServingWitnessContext,
+  readChatServingHostIdForOpen,
+} from "@/lib/chats/chat-serving-witness";
+import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
   navigateToTabIntent,
@@ -86,6 +91,8 @@ export function useAgentAddressOpen(args: {
   const navigate = useNavigate();
   const tracyOrigin = useTracyTranscriptOrigin();
   const readiness = useReactiveHostReadiness(hostClient);
+  const servingWitness = use(ChatServingWitnessContext);
+  const directory = useHostBinding()?.directory ?? null;
   // Decided before the click, from what is known then. Unknown support (the
   // handshake has not answered) is not absent: it opens nothing rather than
   // taking the unpinned exception. The open task's own host link stands for
@@ -234,7 +241,7 @@ export function useAgentAddressOpen(args: {
       // Once started, a re-check that cannot answer opens nothing: there is
       // no second, unpinned attempt.
       void reaskAgentReference(askClient, askedTaskId, askedText, click.signal)
-        .then((reask) => {
+        .then(async (reask) => {
           if (click.signal.aborted) return;
           if (reask.kind === "fault") {
             toastFromHostError(reask.error, AGENT_NOT_CHECKED_NOTICE);
@@ -272,6 +279,25 @@ export function useAgentAddressOpen(args: {
                       hostId,
                     }),
                 };
+          // The line that matters is the one of the peer the tile will dial:
+          // the chat's host while it is live, the pool at rest. Another task's
+          // chat is asked again there, so no peer is read for it here.
+          const servingHostId = sameTask
+            ? await readChatServingHostIdForOpen({
+                chat: {
+                  hostId: shown.ownerHostId,
+                  epicId: shown.identity.taskId,
+                  chatId: shown.identity.chatId,
+                },
+                witness: servingWitness,
+                chatHost: directory?.findById(shown.ownerHostId) ?? null,
+                listedStore: handle.store,
+                listHostId: taskHostId,
+                signal: click.signal,
+              })
+            : shown.ownerHostId;
+          // Aborted while waiting for the peer; `act` checks the signal again.
+          if (servingHostId === null) return;
           act(
             decideAgentChipClick({
               shown,
@@ -280,7 +306,7 @@ export function useAgentAddressOpen(args: {
               now: reask.kind === "answered" ? reask.response : null,
               openTask,
               servingChatSubscribeVersion: readHostMethodSchemaVersion(
-                shown.ownerHostId,
+                servingHostId,
                 "chat.subscribe",
               ),
             }),
@@ -300,6 +326,8 @@ export function useAgentAddressOpen(args: {
       offline,
       handle,
       canvasHostId,
+      servingWitness,
+      directory,
       openTile,
       navigate,
       tracyOrigin,

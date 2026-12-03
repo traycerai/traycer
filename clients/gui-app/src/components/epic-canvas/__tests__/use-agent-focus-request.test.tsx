@@ -5,9 +5,22 @@ import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
+  recordNegotiatedHostManifest,
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import {
+  POOL_HOST_ID,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
+import {
+  remoteEntry,
+  sandboxFacts,
+} from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
+import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
+import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import {
   AgentFocusRequestEffects,
@@ -59,6 +72,44 @@ const mocks = vi.hoisted(() => {
     },
   };
 });
+
+// The chat's own host, as the directory lists it, and whether the build has a
+// pool: nothing is asked about a chat's serving peer unless both are set.
+const serving = vi.hoisted(
+  (): {
+    entry: HostDirectoryEntry | null;
+    pool: boolean;
+    witness: PoolChatServingWitness | null;
+  } => ({ entry: null, pool: false, witness: null }),
+);
+
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: (hostId: string) =>
+    hostId === "host-1" ? serving.entry : null,
+}));
+
+vi.mock("@/hooks/environment/use-environment-arms", () => ({
+  useEnvironmentArmChats: () => [],
+}));
+
+vi.mock(
+  "@traycer-clients/shared/host-client/host-rpc-routing",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-client/host-rpc-routing")
+      >();
+    const { poolEntry } =
+      await import("@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures");
+    return {
+      ...actual,
+      readProcessHostRpcTierPlan: () =>
+        serving.pool
+          ? actual.createHostRpcTierPlan(poolEntry)
+          : actual.readProcessHostRpcTierPlan(),
+    };
+  },
+);
 
 vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
   useReactiveHostReadiness: () => ({
@@ -196,7 +247,9 @@ function mountWith(
   render(
     <QueryClientProvider client={queryClient}>
       <EpicSessionContext value={handle}>
-        <Route {...props} />
+        <ChatServingWitnessContext.Provider value={serving.witness}>
+          <Route {...props} />
+        </ChatServingWitnessContext.Provider>
       </EpicSessionContext>
     </QueryClientProvider>,
   );
@@ -221,6 +274,10 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  serving.witness?.dispose();
+  serving.witness = null;
+  serving.entry = null;
+  serving.pool = false;
   mocks.request.mockReset();
   resetNegotiatedManifests();
   __resetChatOpenExpectationsForTests();
@@ -594,5 +651,130 @@ describe("a route that names a bare id", () => {
       asking: false,
     });
     expect(mocks.request).not.toHaveBeenCalled();
+  });
+});
+
+describe("a route that names an agent whose chat is served by another peer", () => {
+  const OWNER_AT_LINE = CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR;
+  const BELOW_LINE = CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR - 1;
+
+  /** A team sandbox's chat, the owner host and the pool at the given chat.subscribe minors. */
+  function serveFrom(minors: {
+    readonly owner: number;
+    readonly pool: number;
+  }): FakeStreamClient {
+    serving.entry = remoteEntry(HOST_ID, sandboxFacts("team-1"));
+    serving.pool = true;
+    const client = new FakeStreamClient(true);
+    serving.witness = new PoolChatServingWitness();
+    serving.witness.setStreamClient(client);
+    recordNegotiatedHostManifest(HOST_ID, {
+      "agent.resolveReference": { major: 1, minor: 0 },
+      "chat.subscribe": { major: 1, minor: minors.owner },
+    });
+    recordNegotiatedHostManifest(POOL_HOST_ID, {
+      "chat.subscribe": { major: 1, minor: minors.pool },
+    });
+    return client;
+  }
+
+  function state(client: FakeStreamClient, at: "live" | "at-rest"): void {
+    act(() => {
+      client.sessions[0]?.emit(
+        {
+          kind: "serving",
+          hasBinaryPayload: false,
+          serving: { ownerHostId: HOST_ID, state: at, catchingUp: null },
+        },
+        null,
+      );
+    });
+  }
+
+  const route = {
+    focusArtifactId: undefined,
+    focusAgentPublicId: PUBLIC_ID,
+    active: null,
+  } as const;
+
+  const expectationOf = () =>
+    readChatOpenExpectation({
+      epicId: TASK_ID,
+      chatId: CHAT_ID,
+      hostId: HOST_ID,
+    });
+
+  it("keeps asking until the server's first state names the peer, and decides nothing before", async () => {
+    const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+
+    mount(route);
+    await waitFor(() => {
+      expect(client.sessions).toHaveLength(1);
+    });
+    await waitFor(() => {
+      expect(mocks.request).toHaveBeenCalledTimes(1);
+    });
+
+    expect(latestRequest()).toMatchObject({ asking: true, agentTarget: null });
+    expect(toastError).not.toHaveBeenCalled();
+    expect(expectationOf()).toBeNull();
+  });
+
+  it("refuses as not checked when the chat is at rest on a pool below the expectation line, though its own host is at it", async () => {
+    const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+    mount(route);
+    await waitFor(() => {
+      expect(client.sessions).toHaveLength(1);
+    });
+
+    state(client, "at-rest");
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        "Couldn't check this agent",
+        expect.anything(),
+      );
+    });
+    expect(latestRequest().agentTarget).toBeNull();
+    expect(expectationOf()).toBeNull();
+  });
+
+  it("opens with the expectation when the same chat is live on its host at the line", async () => {
+    const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+    mount(route);
+    await waitFor(() => {
+      expect(client.sessions).toHaveLength(1);
+    });
+
+    state(client, "live");
+
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(expectationOf()).toMatchObject({
+      expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
+    });
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("reads the pool and not its own host when the host is below the line and the pool at it", async () => {
+    const client = serveFrom({ owner: BELOW_LINE, pool: OWNER_AT_LINE });
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+    mount(route);
+    await waitFor(() => {
+      expect(client.sessions).toHaveLength(1);
+    });
+
+    state(client, "at-rest");
+
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(expectationOf()).toMatchObject({
+      expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
+    });
   });
 });
