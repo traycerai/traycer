@@ -1060,8 +1060,14 @@ describe("the wait before a pool returns to a computer", () => {
       expect(rig.hasUnsyncedEdits()).toBe(false);
     });
 
-    it("right next to my paragraph: the window stays on the pool, typeable and saving, until the pool has the other window's line, and then moves with everything once", async () => {
-      const rig = await open("other-window-next", 1);
+    /**
+     * The other window's line stands right next to the person's paragraph on
+     * the computer, and the pool does not have it. The window has paused its
+     * sending for the first try: the clock then moves past the pause.
+     */
+    const nextToMine = async (name: string) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const rig = await open(name, 1);
       const { artifactId } = rig.documents[0];
       const word = keyWords();
       await sendFirstBatch(rig, word);
@@ -1079,15 +1085,56 @@ describe("the wait before a pool returns to a computer", () => {
         rig.servingHostId(),
         "the pool does not have the other window's line",
       ).toBe(POOL_HOST_ID);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(31_000);
+      });
+      return { rig, artifactId, computer, word };
+    };
+
+    it("right next to my paragraph, and the person stops typing: the window stays on the pool, saving, until the line reaches the pool, and then moves at once with everything once", async () => {
+      const { rig, artifactId, computer, word } =
+        await nextToMine("other-window-next");
       rig.type(artifactId, word());
       await rig.poolSettles(artifactId);
       expect(rig.hasUnsyncedEdits(), "saved by the pool").toBe(false);
       expect(rig.servingHostId()).toBe(POOL_HOST_ID);
       expectNeverReadOnly(rig);
 
-      // The cloud brings the line to the pool.
+      // The cloud brings the line to the pool: no click, no further wait.
       await rig.cloudBringsComputerLinesToPool(artifactId);
       await rig.poolSettles(artifactId);
+      await rig.computerTakesPoolSave(computer, artifactId);
+      await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
+      await rig.computerServes(computer, artifactId);
+      const d = rig.doc(artifactId);
+      const everything = [`${WAIT_RIG_BASE_TEXT}${d.typed}`, otherLine];
+      expect(rig.shown(artifactId), "the window").toEqual(everything);
+      expect(
+        documentParagraphs(artifactId, d.computerDoc),
+        "the computer",
+      ).toEqual(everything);
+      expect(rig.hasUnsyncedEdits()).toBe(false);
+    });
+
+    it("right next to my paragraph, and the person types without a pause: the line reaches the pool while a batch is unanswered, and the window moves with the next save of the pool, once and with everything", async () => {
+      const { rig, artifactId, computer, word } = await nextToMine(
+        "other-window-next-typing",
+      );
+      // A batch is out, taken by the pool and not answered; another word waits.
+      rig.type(artifactId, word());
+      await rig.flush();
+      expect(rig.poolTakes(artifactId), "a batch is out").toBeGreaterThan(0);
+      rig.type(artifactId, word());
+      // The cloud brings the line to the pool in the middle of that batch.
+      await rig.cloudBringsComputerLinesToPool(artifactId);
+      expect(rig.servingHostId(), "the computer has taken in nothing yet").toBe(
+        POOL_HOST_ID,
+      );
+
+      // The pool answers that batch and finds another word waiting.
+      await rig.poolAnswers(artifactId);
+      await rig.flush();
+      rig.type(artifactId, word());
       await rig.computerTakesPoolSave(computer, artifactId);
       await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
       await rig.computerServes(computer, artifactId);
