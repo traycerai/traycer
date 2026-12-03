@@ -248,8 +248,9 @@ export interface ScreencastSessionOptions {
   ) => void;
   /** A new subscription or a fresh transport open. */
   readonly onStreamStarted: () => void;
-  /** The current viewer has no stream that can resume. */
-  readonly onStreamStopped: () => void;
+  /** The current viewer has no stream that can resume. Only an application failure has a reason here. */
+  readonly onStreamStopped: (failure: string | null) => void;
+  readonly onFreshPixels?: () => void;
   /**
    * What `mod+t` means on the surface hosting this tile, or `null` where it
    * means nothing and the chord belongs to the remote page. See
@@ -402,6 +403,8 @@ export function useScreencastSession(
    * would tear down and re-register it at that rate.
    */
   const presentedImageRef = useRef<ScreencastImage | null>(null);
+  const pendingFreshJpegRef = useRef<ScreencastImage | null>(null);
+  const displayedVideoRef = useRef<MediaStream | null>(null);
   const hostSilenceRef = useRef<HostSilenceWatch | null>(null);
   const videoRecovery = useRef<{
     readonly owner: VideoPlaneSession;
@@ -535,6 +538,7 @@ export function useScreencastSession(
     [client],
   );
 
+  const notifyFreshPixels = options.onFreshPixels;
   const notePresented = useCallback(
     (image: ScreencastImage) => {
       if (
@@ -544,6 +548,13 @@ export function useScreencastSession(
       ) {
         return;
       }
+      if (
+        pendingFreshJpegRef.current === image &&
+        overlayButtonRef.current?.hidden === false
+      ) {
+        pendingFreshJpegRef.current = null;
+        notifyFreshPixels?.();
+      }
       hostSilenceRef.current?.noteJpegPresented(image);
       patchStreamState((base) =>
         base.heldPresentation?.jpegAtHold === image
@@ -551,7 +562,7 @@ export function useScreencastSession(
           : withLivePixels(base, "jpeg"),
       );
     },
-    [controller, patchStreamState],
+    [controller, patchStreamState, notifyFreshPixels],
   );
 
   // Input held for a stream that has not opened outlives a replaced
@@ -564,11 +575,13 @@ export function useScreencastSession(
   );
 
   const onStreamStarted = useEffectEvent(() => options.onStreamStarted());
-  const onStreamStopped = useEffectEvent(() => options.onStreamStopped());
+  const onStreamStopped = useEffectEvent((failure: string | null) =>
+    options.onStreamStopped(failure),
+  );
   useEffect(() => {
     if (client === null || !visible) {
       streamRef.current = null;
-      onStreamStopped();
+      onStreamStopped(null);
       return;
     }
     onStreamStarted();
@@ -687,6 +700,7 @@ export function useScreencastSession(
       continuity: StreamContinuity,
     ): void => {
       if (stream !== null && !isCurrent()) return;
+      if (status !== "open") pendingFreshJpegRef.current = null;
       if (status !== "open" && continuity !== "held") {
         videoPlane.resetAttachment();
         attemptedVideo = false;
@@ -696,7 +710,7 @@ export function useScreencastSession(
         controller.noteViewportEpoch(null);
         controller.setCaptureMode("jpeg");
         controller.noteStreamLost(status !== "closed");
-        if (status === "closed") onStreamStopped();
+        if (status === "closed") onStreamStopped(null);
       } else if (status === "open" && continuity !== "continued") {
         onStreamStarted();
         // Restate the measured geometry for THIS round - see `lastViewportRef`.
@@ -766,6 +780,7 @@ export function useScreencastSession(
         sequence: frame.sequence,
         run,
       };
+      pendingFreshJpegRef.current = image;
       hostSilence.noteJpegReceived(image);
       patchStreamState({ image });
     };
@@ -816,6 +831,7 @@ export function useScreencastSession(
       // sequence resets so the ended plane's stale one cannot linger.
       if (PRESENTED_SEQUENCE_RESET_KINDS.has(frame.kind)) {
         controller.retirePresentedFrame();
+        pendingFreshJpegRef.current = null;
       }
       if (frame.kind === "frame") {
         onJpegFrame(frame, binaryPayload);
@@ -864,10 +880,10 @@ export function useScreencastSession(
         }
       }
       videoPlane.handleServerFrame(frame);
-      handleScreencastFrame(frame, patchStreamState, hostSilence.stop);
-      if (frame.kind === "failed" || frame.kind === "complete") {
-        onStreamStopped();
-      }
+      handleScreencastFrame(frame, patchStreamState, (failure) => {
+        hostSilence.stop();
+        onStreamStopped(failure);
+      });
       if (frame.kind === "navState") {
         controller.noteNavState(frame.url, frame.loading);
         patchStreamState((base) => ({
@@ -943,6 +959,7 @@ export function useScreencastSession(
       hostSilence.stop();
       if (hostSilenceRef.current === hostSilence) hostSilenceRef.current = null;
       if (streamRef.current === opened) streamRef.current = null;
+      pendingFreshJpegRef.current = null;
       controller.retirePresentedFrame();
       controller.noteViewportEpoch(null);
       controller.setCaptureMode("jpeg");
@@ -1012,6 +1029,14 @@ export function useScreencastSession(
     requestCloseTabRef.current = options.onRequestCloseTab;
     const watchdog = hostSilenceRef.current;
     if (videoView.active) {
+      if (
+        videoView.media !== displayedVideoRef.current &&
+        canPresentPixels(planeView.lifecycle) &&
+        overlayButtonRef.current?.hidden === false
+      ) {
+        displayedVideoRef.current = videoView.media;
+        notifyFreshPixels?.();
+      }
       videoModeAwaitingCommitRef.current = false;
       if (watchdog?.isSilent() === true) {
         queueMicrotask(watchdog.presentationCommitted);
@@ -1484,7 +1509,7 @@ function withLivePixels(
 function handleScreencastFrame(
   frame: BrowserScreencastServerFrame,
   patch: (patch: ScreencastStatePatch) => void,
-  stopHostSilence: () => void,
+  onEnd: (failure: string | null) => void,
 ): void {
   if (frame.kind === "started" || frame.kind === "resized") {
     patch({
@@ -1496,23 +1521,23 @@ function handleScreencastFrame(
     return;
   }
   if (frame.kind === "failed") {
-    stopHostSilence();
     patch({
       lifecycle: "failed",
       hostSilent: false,
       details: frame.reason,
       heldPresentation: null,
     });
+    onEnd(frame.reason);
     return;
   }
   if (frame.kind === "complete") {
-    stopHostSilence();
     patch({
       lifecycle: "complete",
       hostSilent: false,
       details: "Screencast ended.",
       heldPresentation: null,
     });
+    onEnd(null);
   }
 }
 

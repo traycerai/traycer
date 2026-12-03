@@ -1,7 +1,15 @@
 import { useBrowserViewport } from "./use-browser-viewport";
 import { BrowserViewportToolbar } from "./browser-viewport-toolbar";
 import { BrowserViewportFrame } from "./browser-viewport-frame";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { backoffFor } from "@traycer/protocol/host-transport/backoff";
 import { AlertTriangle, Monitor, Pause, Radio, WifiOff } from "lucide-react";
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
 import { BROWSER_DIALOG_MESSAGE_MAX_CHARS } from "@traycer/protocol/host/browser/contracts";
@@ -134,51 +142,120 @@ interface BrowserPeekTileProps {
   readonly completeMeans: BrowserPeekCompleteMeaning;
 }
 
-/**
- * A wake can change the revision while the host is still serving this viewer.
- * Remount only after both a revision change and the end of the stream, in
- * either order, so a replacement starts with fresh tile state.
- */
+// The application stream reports only a reason string. These reasons are
+// emitted by native open failures and the CDP capture pump's deadlines.
+const RETRYABLE_CAPTURE_FAILURES = new Set([
+  "Couldn't open the tab. Try again.",
+  "Screencast CDP session did not open in time",
+  "Screencast CDP command timed out",
+]);
+
 export function BrowserPeekTile(props: BrowserPeekTileProps) {
   const { runtimeRevision } = props.node;
-  const [viewer, setViewer] = useState({
+  const { visible } = props;
+  const [viewer, setViewer] = useState<{
+    generation: number;
+    openedAtRevision: number;
+    observedRevision: number;
+    end: "stopped" | "retry" | null;
+    attempt: number;
+  }>({
     generation: 0,
-    revision: runtimeRevision,
-    stopped: false,
+    openedAtRevision: runtimeRevision,
+    observedRevision: runtimeRevision,
+    end: null,
+    attempt: 0,
   });
-  if (viewer.stopped && viewer.revision !== runtimeRevision) {
+
+  // The runtime can change before or after the stream ends.
+  const runtimeReplaced =
+    viewer.end !== null && viewer.openedAtRevision !== runtimeRevision;
+  if (runtimeReplaced || viewer.observedRevision !== runtimeRevision) {
     setViewer({
-      generation: viewer.generation + 1,
-      revision: runtimeRevision,
-      stopped: false,
+      ...viewer,
+      observedRevision: runtimeRevision,
+      attempt: 0,
+      ...(runtimeReplaced
+        ? {
+            generation: viewer.generation + 1,
+            openedAtRevision: runtimeRevision,
+            end: null,
+          }
+        : {}),
     });
+  } else if (!visible && viewer.end === "retry") {
+    setViewer({ ...viewer, end: "stopped" });
   }
+
+  const { generation, attempt } = viewer;
+  const waitingToRetry = viewer.end === "retry";
+  const streamVisible = visible && !waitingToRetry;
+  useEffect(() => {
+    if (!visible || !waitingToRetry) return;
+    const timer = window.setTimeout(
+      () => {
+        setViewer((current) =>
+          current.generation === generation && current.end === "retry"
+            ? { ...current, end: null, attempt: current.attempt + 1 }
+            : current,
+        );
+      },
+      backoffFor(attempt, 2_000, 30_000),
+    );
+    return () => window.clearTimeout(timer);
+  }, [visible, waitingToRetry, generation, attempt]);
+
   const onStreamStarted = (): void => {
-    // Subscribing again to a replacement client can report the same revision.
     setViewer((current) =>
-      !current.stopped && current.revision === runtimeRevision
+      current.generation !== generation ||
+      (current.end === null && current.openedAtRevision === runtimeRevision)
         ? current
-        : { ...current, revision: runtimeRevision, stopped: false },
+        : { ...current, openedAtRevision: runtimeRevision, end: null },
     );
   };
-  const onStreamStopped = (): void => {
+  const onStreamStopped = (failure: string | null): void => {
+    setViewer((current) => {
+      if (current.generation !== generation || current.end === "retry") {
+        return current;
+      }
+      if (
+        visible &&
+        failure !== null &&
+        RETRYABLE_CAPTURE_FAILURES.has(failure)
+      ) {
+        // Mount a clean first-open viewer now and let it subscribe after the delay.
+        return { ...current, generation: generation + 1, end: "retry" };
+      }
+      return current.end === "stopped"
+        ? current
+        : { ...current, end: "stopped" };
+    });
+  };
+  const onFreshPixels = useCallback(() => {
     setViewer((current) =>
-      current.stopped ? current : { ...current, stopped: true },
+      current.end === null && current.attempt !== 0
+        ? { ...current, attempt: 0 }
+        : current,
     );
-  };
+  }, []);
+
   return (
     <BrowserPeekViewer
-      key={viewer.generation}
+      key={generation}
       {...props}
+      streamVisible={streamVisible}
       onStreamStarted={onStreamStarted}
       onStreamStopped={onStreamStopped}
+      onFreshPixels={onFreshPixels}
     />
   );
 }
 
 interface BrowserPeekViewerProps extends BrowserPeekTileProps {
+  readonly streamVisible: boolean;
   readonly onStreamStarted: () => void;
-  readonly onStreamStopped: () => void;
+  readonly onStreamStopped: (failure: string | null) => void;
+  readonly onFreshPixels: () => void;
 }
 
 /**
@@ -211,12 +288,13 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     hostId: node.hostId,
     sessionId: node.sessionId,
     tabId: node.tabId,
-    visible,
+    visible: props.streamVisible,
     captureDormantSnapshot: (video, wasActivePlane) => {
       snapshotVideoFrameIntoPeekCache(frameCacheKey, video, wasActivePlane);
     },
     onStreamStarted: props.onStreamStarted,
     onStreamStopped: props.onStreamStopped,
+    onFreshPixels: props.onFreshPixels,
   });
   // A peeked session can be isolated too; the toolbar has to say so rather
   // than describe saved logins that this session never had.
