@@ -239,6 +239,22 @@ function harness() {
   };
 }
 
+function lineageSource(options: unknown): () => string {
+  const source: unknown = Reflect.get(Object(options), "windowLineageId");
+  if (typeof source !== "function") {
+    throw new Error("windowLineageId is not a function");
+  }
+  return () => String(source());
+}
+
+function parseLineage(value: string): { id: string; number: number } {
+  const separator = value.lastIndexOf(".");
+  return {
+    id: value.slice(0, separator),
+    number: Number(value.slice(separator + 1)),
+  };
+}
+
 function sessionFor(
   sessions: readonly CountingSession[],
   label: string,
@@ -255,19 +271,22 @@ afterEach(() => {
 });
 
 describe("RuntimeHostMessenger binding map", () => {
-  it("passes the page lineage to both pool and computer mux transport compositions", async () => {
+  it("sends the page's own number on a computer's OPEN, and a higher one on each OPEN to the pool", async () => {
     const h = harness();
-    const windowLineageId = getWindowLineageId();
 
     await h.request(poolEntry);
     await h.request(h.physicalHost());
 
     expect(mocks.createPoolHostTransport).toHaveBeenCalledTimes(1);
-    expect(mocks.createPoolHostTransport.mock.calls[0]?.[0]).toEqual(
-      expect.objectContaining({ windowLineageId }),
-    );
+    const poolSource = lineageSource(mocks.createPoolHostTransport.mock.calls[0]?.[0]);
+    const first = parseLineage(poolSource());
+    const second = parseLineage(poolSource());
+    expect(first.id).toBe(second.id);
+    expect(second.number).toBeGreaterThan(first.number);
+    expect(`${first.id}.${first.number}`).toBe(getWindowLineageId());
+
     expect(h.opened).toHaveLength(1);
-    expect(h.opened[0]?.windowLineageId).toBe(windowLineageId);
+    expect(lineageSource(h.opened[0])()).toBe(getWindowLineageId());
     h.dispose();
   });
 
