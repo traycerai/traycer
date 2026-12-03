@@ -1398,13 +1398,13 @@ describe("returned credential grants at a local team door", () => {
               return lookup;
             },
           },
-          updateForCurrentUser: async (change) => {
+          updateForCurrentUser: async (change, onUnreadable) => {
             if (holdNextOwnerUpdate) {
               holdNextOwnerUpdate = false;
               beginReconciliation();
               await reconciliationGate;
             }
-            return updateForCurrentUser(change);
+            return updateForCurrentUser(change, onUnreadable);
           },
         };
       };

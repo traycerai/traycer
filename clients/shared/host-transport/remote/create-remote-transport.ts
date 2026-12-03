@@ -37,6 +37,10 @@ import {
   hostTokenSessionAuth,
   type HostTokenStateSink,
 } from "@traycer-clients/shared/auth/host-token-lease";
+import {
+  isUsableHostToken,
+  type HostToken,
+} from "@traycer-clients/shared/auth/host-token-store";
 import { decodeHostPublicKey } from "./noise-channel";
 import { processReleasedHosts } from "../released-sign-on";
 import {
@@ -307,10 +311,31 @@ export function createRemoteHostTransport<
       // A closed session's mints report nothing: its grant mint and its
       // fresh-mint recovery can answer after the last consumer has left.
       let sessionClosed = false;
+      // The host token this session most recently obtained or was told of,
+      // assigned in event order: the one a mint returns, as it returns, and
+      // the one a store announce for this host carries. A save's outcome
+      // assigns nothing. A value from an earlier era of the person's is none.
+      let latest: {
+        readonly token: HostToken;
+        readonly era: number;
+      } | null = null;
+      const hostToken = (): string | null => {
+        // Read first: reading the era can drop the person's tokens, and the
+        // announce of that clears the session's value.
+        const era = options.hostTokens.era(options.userId);
+        return isIssuedHostTokenEra(era) &&
+          latest !== null &&
+          latest.era === era &&
+          isUsableHostToken(latest.token, Date.now())
+          ? latest.token.token
+          : null;
+      };
       const onState: HostTokenStateSink = (stateHostId, kind) => {
         if (!sessionClosed) options.onState(stateHostId, kind);
       };
-      // `null` when the sign-in or attach retires before mint completion.
+      // `null` when the sign-in or attach retires before the mint completes.
+      // A host token it brings while the attach still asks is the session's
+      // the moment it returns, pushed then, and only then saved.
       const mintInEra = async (
         signInToken: string,
         era: number,
@@ -328,16 +353,26 @@ export function createRemoteHostTransport<
           signInToken,
         );
         if (options.hostTokens.era(options.userId) !== era) return null;
-        if (outcome.kind === "ok" && stillAsked())
-          await options.hostTokens.adopt(
+        if (outcome.kind !== "ok" || !stillAsked()) return outcome;
+        const own = { token: outcome.hostToken, era };
+        latest = own;
+        created.notifyBearerRotated();
+        if (epoch === null) return outcome;
+        await options.hostTokens
+          .adopt(
             options.userId,
             options.hostId,
-            epoch === null || epoch === undefined
+            epoch === undefined
               ? outcome.hostToken
               : { ...outcome.hostToken, credentialEpoch: epoch },
             era,
             stillAsked,
-          );
+          )
+          .catch(() => undefined);
+        // A save that settles with no announce for this host is pushed here,
+        // as an announce is: the push at the mint may have carried a sign-in
+        // the session no longer sends.
+        if (latest === own) created.notifyBearerRotated();
         return outcome;
       };
       // authn refused the sign-in: refresh, unless the dial sequence this
@@ -422,9 +457,7 @@ export function createRemoteHostTransport<
         attachBaseUrl: options.relayAttachUrl,
         hostStaticPublicKey,
         grantProvider,
-        hostToken: () =>
-          options.hostTokens.current(options.userId, options.hostId)?.token ??
-          null,
+        hostToken,
         releasedSignOn: {
           signIn: bearer,
           mayPresentSignIn: options.opensReleasedWay,
@@ -472,8 +505,15 @@ export function createRemoteHostTransport<
         if (
           change.userId === options.userId &&
           change.hostId === options.hostId
-        )
+        ) {
+          const era = options.hostTokens.era(options.userId);
+          const held = options.hostTokens.current(
+            options.userId,
+            options.hostId,
+          );
+          latest = held === null ? null : { token: held, era };
           created.notifyBearerRotated();
+        }
       });
       // A team host ends a removed member's session with this fatal; the app
       // turns the first report for a team into its one toast and one close of

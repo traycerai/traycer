@@ -282,6 +282,7 @@ export class CredentialsStoreUnavailableError extends Error {
 type PendingContinuation =
   | {
       readonly kind: "pair";
+      readonly baseEpoch: number;
       readonly expectedToken: string;
       readonly pair: StoredCredentials;
     }
@@ -707,6 +708,7 @@ export function createCredentialsMutationStore(
       // longer on disk, so there is nothing left to protect.
       if (
         file === null ||
+        state.epoch !== p.baseEpoch ||
         file.user.id !== p.pair.user.id ||
         file.token !== p.expectedToken
       ) {
@@ -947,9 +949,21 @@ export function createCredentialsMutationStore(
     const p = pending;
     if (p === null) return file;
     if (p.kind === "pair") {
-      // Overlay only while disk still holds the exact base we spent past; a
-      // sibling sign-out (file null) or rotation (token changed) self-corrects.
-      return file !== null && file.token === p.expectedToken ? p.pair : file;
+      if (
+        file === null ||
+        file.user.id !== p.pair.user.id ||
+        file.token !== p.expectedToken
+      )
+        return file;
+      // A sign-out and return can put the same bearer back on disk.
+      const sidecar = await readSidecar(paths.metaPath);
+      const holdsBase =
+        sidecar.kind === "missing"
+          ? p.baseEpoch === 0
+          : sidecar.kind === "present" &&
+            sidecar.state.epoch === p.baseEpoch &&
+            !hasTombstone(sidecar.state);
+      return holdsBase ? p.pair : file;
     }
     // firstWrite: overlay the minted pair only while the guarded snapshot still
     // holds AND no sign-out / newer epoch has landed since. `file === null`
@@ -1102,7 +1116,12 @@ export function createCredentialsMutationStore(
         // memory and land it under a fresh lock later. The armed marker is
         // what stops a SIBLING process from re-spending the base this
         // process just burned.
-        pending = { kind: "pair", expectedToken: file.token, pair: next };
+        pending = {
+          kind: "pair",
+          baseEpoch: state.epoch,
+          expectedToken: file.token,
+          pair: next,
+        };
         scheduleContinuationRetry();
         return { outcome: "commit-failed", credentials: next, rejection: null };
       },

@@ -269,8 +269,11 @@ export function hostTokenFileModule(
     ...actual,
     createHostTokenFilePersistence: (options) => {
       const real = actual.createHostTokenFilePersistence(options);
-      const afterPublish = async (work: Promise<HostTokenTable>) => {
+      const afterPublish = async <T extends HostTokenTable | null>(
+        work: Promise<T>,
+      ): Promise<T> => {
         const next = await work;
+        if (next === null) return next;
         publishLag.written?.();
         if (publishLag.hold !== null) await publishLag.hold;
         return next;

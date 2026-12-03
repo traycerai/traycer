@@ -409,6 +409,49 @@ describe("credentials WAL", () => {
       expect(await readCredentialsFile(paths.credentialsPath)).toEqual(CREDS);
     });
 
+    it("advances an interrupted released rotate when its landed file is above the committed floor", async () => {
+      const signedIn = committed(
+        await commitMutation({
+          paths,
+          op: "signIn",
+          target: { kind: "write", credentials: CREDS },
+          currentState: defaultSidecarState(0),
+        }),
+      );
+      const credentials = { ...CREDS, token: "released-rotate" };
+      const floorCandidate = signedIn.state.mtimeFloorMs + 60_000;
+      await writeCredentialsFile(
+        paths.credentialsPath,
+        credentials,
+        floorCandidate,
+      );
+      const pending: PendingRecord = {
+        op: "rotate",
+        nextEpoch: signedIn.state.epoch,
+        targetDigest: digestCredentials(credentials),
+        floorCandidate,
+      };
+      const releasedState: SidecarState = {
+        ...signedIn.state,
+        pending,
+      };
+      await writeSidecarState(paths.metaPath, releasedState);
+
+      const recovered = await recoverPending({ paths, state: releasedState });
+
+      expect(recovered.epoch).toBeGreaterThan(signedIn.state.epoch);
+      expect(recovered.lastMutation).toBe("rotate");
+      expect(recovered.mtimeFloorMs).toBeGreaterThan(floorCandidate);
+      expect(recovered.pending).toBeNull();
+      expect(await readCredentialsFile(paths.credentialsPath)).toEqual(
+        credentials,
+      );
+      expect(await readSidecar(paths.metaPath)).toEqual({
+        kind: "present",
+        state: recovered,
+      });
+    });
+
     it("publishes the tombstone when rolling back an absent pending write", async () => {
       await recordCredentialsSignOut(paths.credentialsPath);
       const markerPath = credentialsSignOutGenerationPath(

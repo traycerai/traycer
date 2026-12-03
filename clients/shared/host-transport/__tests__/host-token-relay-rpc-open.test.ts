@@ -15,6 +15,7 @@ import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-clien
 import {
   createHostTokenSource,
   createMemoryHostTokenPersistence,
+  type HostTokenPersistence,
   type HostTokenMintOutcome,
 } from "@traycer-clients/shared/auth/host-token-source";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
@@ -522,6 +523,132 @@ describe("remote RPC relay OPEN host-token frame", () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     retireAllRemoteSessions();
+  });
+
+  it("opens with the attach's relay grant when credential capture is unavailable", async () => {
+    const peer = new RemoteMuxTestPeer();
+    const entry = directoryEntryFor(
+      {
+        name: "team computer",
+        hostId: "relay-null-capture-team-host",
+        kind: "machine",
+        owner: { kind: "team", id: "team-a", name: "Alpha" },
+      },
+      peer,
+    );
+    const relayHostToken = "attach-host-grant";
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            grant: "relay-pass",
+            role: "client",
+            expires_in: 300,
+            session_grant: relayHostToken,
+            session_grant_expires_in: 300,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const memory = createMemoryHostTokenPersistence();
+    let captures = 0;
+    const persistence: HostTokenPersistence = {
+      ...memory,
+      sessionAuthority: {
+        readCurrentGrant: async (
+          _userId,
+          _hostId,
+          _expectedSignIn,
+          _cached,
+        ) => ({ epoch: null, grant: null }),
+        capture: async (userId) => {
+          captures += 1;
+          return { currentUserId: userId, session: null };
+        },
+        update: (change) => memory.update((table) => change(table, null)),
+      },
+    };
+    const hostTokens = createHostTokenSource({
+      persistence,
+      mint: async () => ({ kind: "no-sign-in" }),
+      signIn: (userId) => (userId === USER_ID ? SIGN_IN_TOKEN : null),
+      now: () => Date.now(),
+    });
+    const lease = new MutableBearerLease(SIGN_IN_TOKEN, USER_ID);
+    const transport = createRemoteHostTransport({
+      opensReleasedWay: () => false,
+      confirmRowBeforeSignIn: null,
+      hostId: entry.hostId,
+      userId: USER_ID,
+      relayAttachUrl: entry.websocketUrl ?? "",
+      authnBaseUrl: "https://authn.test",
+      hostPublicKey: entry.publicKey,
+      bearer: () => lease,
+      hostTokens,
+      door: null,
+      showsNobodySignedIn: false,
+      onState: () => undefined,
+      cloudAuthorized: () => true,
+      auth: null,
+      clock: null,
+      rpcRegistry: hostRpcRegistry,
+      streamRegistry: hostStreamRpcRegistry,
+      webSocketFactory: peer.factory,
+      requestId: () => "request-relay-null-capture",
+      evidence: NO_TRANSPORT_EVIDENCE,
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      proactiveWakeEligible: false,
+    });
+    if (transport === null) throw new Error("remote transport did not build");
+
+    const stop = new AbortController();
+    let unsubscribe = (): void => undefined;
+    const admitted = new Promise<"admitted">((resolve) => {
+      unsubscribe = transport.session.subscribeAvailabilityRecovered(() =>
+        resolve("admitted"),
+      );
+    });
+    try {
+      transport.session.start();
+      const firstCall = transport.messenger
+        .request(
+          "host.status",
+          {},
+          {
+            idempotencyKey: null,
+            replayMustBeKeyed: false,
+            requiredHostMethodVersion: null,
+            authority: {
+              endpoint: {
+                hostId: entry.hostId,
+                websocketUrl: entry.websocketUrl,
+              },
+              bearer: lease,
+              abortSignal: stop.signal,
+            },
+          },
+        )
+        .then(
+          () => "answered",
+          () => "refused",
+        );
+
+      expect(await Promise.race([admitted, firstCall])).toBe("admitted");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(captures).toBe(1);
+      expect(peer.opens[0]?.authz).toEqual({
+        v: OPEN_AUTHZ_SESSION_GRANT_VERSION,
+        grant: relayHostToken,
+      });
+      expect(hostTokens.current(USER_ID, entry.hostId)).toBeNull();
+      expect(await memory.load()).toEqual(new Map());
+    } finally {
+      unsubscribe();
+      stop.abort();
+      transport.session.close();
+      retireAllRemoteSessions();
+    }
   });
 
   it("ends an attach-grant 403 team_membership_required as not-a-member", async () => {

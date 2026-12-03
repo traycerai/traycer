@@ -764,6 +764,10 @@ function createPersonTokens(
     signIn: (id) =>
       id === userId && !leftTheFile.has(id) ? readLeaseBearer(lease) : null,
     now: Date.now,
+    hasLocalSignIn: async (id, bearer) => {
+      const held = await store.read().catch(() => null);
+      return held?.user.id === id && held.token === bearer;
+    },
     mayStore: (id, currentUserId) => {
       if (id !== currentUserId) leftTheFile.add(id);
       return !leftTheFile.has(id);

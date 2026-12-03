@@ -8,6 +8,8 @@ import {
 } from "@traycer/protocol/config/credentials-fs";
 import { withCredentialsLock } from "@traycer/protocol/config/credentials-lock";
 import {
+  committedCredentialEpoch,
+  hasTombstone,
   readSidecar,
   recoverPending,
   type CommitPaths,
@@ -55,17 +57,16 @@ async function readSession(
   state: SidecarState | null,
 ): Promise<HostTokenCredentialSession | null> {
   const credentials = await readCredentialsFile(credentialsPath);
-  if (credentials === null) return null;
+  if (credentials === null) {
+    if ((await fileMtimeMsOrZero(credentialsPath)) !== 0)
+      throw new Error("Credentials file could not be read");
+    return null;
+  }
   const { token: bearer, user } = credentials;
-  // A committed write records the observed mtime. A replacement left by an
-  // older writer need not have been recorded in the WAL.
-  const epoch =
-    state !== null &&
-    state.lastMutation !== null &&
-    state.lastMutation !== "signOut" &&
-    (await fileMtimeMsOrZero(credentialsPath)) === state.mtimeFloorMs
-      ? state.epoch
-      : null;
+  const epoch = committedCredentialEpoch(
+    state,
+    await fileMtimeMsOrZero(credentialsPath),
+  );
   return { userId: user.id, epoch, signIn: hostSignInKey(bearer) };
 }
 
@@ -92,6 +93,15 @@ async function readWithCommittedSession<T>(
   return result;
 }
 
+function grantsAtEpoch(
+  hosts: ReadonlyMap<string, StoredHostToken>,
+  epoch: number | null,
+): Map<string, StoredHostToken> {
+  return new Map(
+    Array.from(hosts).filter(([, grant]) => grant.credentialEpoch === epoch),
+  );
+}
+
 function currentGrants(
   table: HostTokenTable,
   session: HostTokenCredentialSession | null,
@@ -100,12 +110,7 @@ function currentGrants(
   if (session === null || session.epoch === null) return current;
   const hosts = table.get(session.userId);
   if (hosts === undefined) return current;
-  const matches = new Map(
-    Array.from(hosts).filter(
-      ([, entry]) => entry.credentialEpoch === session.epoch,
-    ),
-  );
-  return new Map([[session.userId, matches]]);
+  return new Map([[session.userId, grantsAtEpoch(hosts, session.epoch)]]);
 }
 
 export function createHostTokenFilePersistence(options: {
@@ -135,12 +140,20 @@ export function createHostTokenFilePersistence(options: {
     return result.value;
   };
   const scoped = options.scopeToCredentialSession === true;
-  const readLockedSession = async () => {
+  const readLockedSession = async (permitUncommitted: boolean) => {
     const sidecar = await readSidecar(paths.metaPath);
-    const state =
-      sidecar.kind === "present"
-        ? await recoverPending({ paths, state: sidecar.state })
-        : null;
+    if (sidecar.kind !== "present")
+      return readSession(paths.credentialsPath, null);
+    let state: SidecarState;
+    try {
+      state = await recoverPending({ paths, state: sidecar.state });
+    } catch (cause) {
+      // An accepted refresh can still hold the base file if recovery cannot
+      // clear a prepared write. Pending sign-out cannot authorize that fallback.
+      if (!permitUncommitted) throw cause;
+      if (hasTombstone(sidecar.state)) return null;
+      return readSession(paths.credentialsPath, null);
+    }
     return readSession(paths.credentialsPath, state);
   };
   const writeTable = (table: HostTokenTable) =>
@@ -149,31 +162,57 @@ export function createHostTokenFilePersistence(options: {
     table: HostTokenTable,
     session: HostTokenCredentialSession | null,
   ): HostTokenTable => {
-    if (session?.epoch !== null || !table.has(session.userId)) return table;
-    // A recorded rotation must not revive grants we observed under a replaced
-    // credentials file whose original epoch could not be established.
+    if (session === null) return table;
+    const hosts = table.get(session.userId);
+    if (hosts === undefined) return table;
+    const current = grantsAtEpoch(hosts, session.epoch);
+    if (current.size === hosts.size) return table;
     const next = new Map(table);
-    next.delete(session.userId);
+    if (current.size === 0) next.delete(session.userId);
+    else next.set(session.userId, current);
     return next;
   };
-  const transact = (
+  const readForGrant = async (permitUncommitted: boolean) => {
+    const session = await readLockedSession(permitUncommitted);
+    if (session?.epoch === null) {
+      // A released writer may record the old epoch after a visible replacement.
+      const table = await readTable(path).catch(() => null);
+      if (table !== null) {
+        const next = removeUnprovedGrants(table, session);
+        if (next !== table) await writeTable(next).catch(() => undefined);
+      }
+    }
+    return session;
+  };
+  const rethrow = (cause: unknown): never => {
+    throw cause;
+  };
+  const transact = <T>(
     change: (
       table: HostTokenTable,
       session: HostTokenCredentialSession | null,
     ) => HostTokenTable,
-    allowUnavailableCredentials: boolean,
-  ): Promise<HostTokenTable> =>
+    permitUncommitted: boolean,
+    onUnreadable: (cause: unknown) => T,
+  ): Promise<HostTokenTable | T> =>
     withLock(async () => {
       if (options.beforeChange !== undefined) await options.beforeChange();
       let session: HostTokenCredentialSession | null = null;
       if (scoped) {
-        const read = readLockedSession();
-        session = allowUnavailableCredentials
-          ? await read.catch(() => null)
-          : await read;
+        try {
+          session = await readLockedSession(permitUncommitted);
+        } catch (cause) {
+          return onUnreadable(cause);
+        }
       }
       const previous = await readTable(path);
-      const next = change(removeUnprovedGrants(previous, session), session);
+      const updated = change(previous, session);
+      const next =
+        updated === previous
+          ? previous
+          : permitUncommitted && session !== null && session.epoch !== null
+            ? currentGrants(updated, session)
+            : removeUnprovedGrants(updated, session);
       if (next !== previous) await writeTable(next);
       return scoped ? currentGrants(next, session) : next;
     });
@@ -183,9 +222,15 @@ export function createHostTokenFilePersistence(options: {
       const committed = await readWithCommittedSession(paths, async (session) =>
         currentGrants(await readTable(path), session),
       ).catch(() => null);
-      return committed ?? transact((latest) => latest, false);
+      return (
+        committed ??
+        withLock(async () => {
+          const session = await readForGrant(false);
+          return currentGrants(await readTable(path), session);
+        })
+      );
     },
-    update: (change) => transact(change, false),
+    update: (change) => transact(change, false, rethrow),
     ...(scoped
       ? {
           sessionAuthority: {
@@ -223,7 +268,9 @@ export function createHostTokenFilePersistence(options: {
               // Recovery can settle a prepared credential write. Select from
               // that result before sending a mint.
               return withLock(async () => {
-                const session = await readLockedSession().catch(() => null);
+                const session = await readLockedSession(false).catch(
+                  () => null,
+                );
                 return select(session);
               });
             },
@@ -237,6 +284,10 @@ export function createHostTokenFilePersistence(options: {
                   session.signIn === expectedSignIn
                     ? session
                     : null,
+                ...(session?.userId === userId &&
+                session.signIn !== expectedSignIn
+                  ? { otherSession: session }
+                  : {}),
               });
               const committed = await readWithCommittedSession(
                 paths,
@@ -244,26 +295,30 @@ export function createHostTokenFilePersistence(options: {
               ).catch(() => null);
               if (committed !== null) return committed;
               return withLock(async () => {
-                const session = await readLockedSession().catch(() => null);
-                if (session?.epoch === null) {
-                  const table = await readTable(path);
-                  const next = removeUnprovedGrants(table, session);
-                  if (next !== table) await writeTable(next);
+                try {
+                  return identify(await readForGrant(true));
+                } catch {
+                  return {
+                    currentUserId: null,
+                    session: null,
+                    unreadable: true,
+                  };
                 }
-                return identify(session);
               });
             },
-            update: (change) => transact(change, true),
+            update: (change) => transact(change, true, () => null),
           },
           updateForCurrentUser: (
             change: (
               table: HostTokenTable,
               userId: string | null,
             ) => HostTokenTable,
+            onUnreadable: "defer" | "throw",
           ) =>
             transact(
               (latest, session) => change(latest, session?.userId ?? null),
               false,
+              onUnreadable === "defer" ? () => new Map() : rethrow,
             ),
         }
       : {}),

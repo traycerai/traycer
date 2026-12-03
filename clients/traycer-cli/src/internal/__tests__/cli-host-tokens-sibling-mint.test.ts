@@ -39,6 +39,12 @@ const harness = vi.hoisted(() => ({
   onSend: null as ((index: number) => void) | null,
   table: new Map() as HostTokenTable,
   refreshes: 0,
+  hold: 1,
+  credentialSession: null as {
+    readonly userId: string;
+    readonly signInToken: string;
+    readonly epoch: number;
+  } | null,
 }));
 
 const credentialsFile = vi.hoisted(() => ({ path: "" }));
@@ -72,21 +78,27 @@ vi.mock("../../../../shared/auth/auth-validation", async (importOriginal) => {
   };
 });
 
-vi.mock("@traycer-clients/shared/auth/host-token-file", async () =>
-  (await import("./host-token-file-test-support")).hostTokenFileOver({
+vi.mock("@traycer-clients/shared/auth/host-token-file", async () => {
+  const support = await import("./host-token-file-test-support");
+  const memory = {
     load: async () => harness.table,
     update: async (change: (table: HostTokenTable) => HostTokenTable) => {
       harness.table = change(harness.table);
       return harness.table;
     },
-  }),
-);
+  };
+  return support.hostTokenFileOverScoped(
+    memory,
+    () => harness.credentialSession,
+  );
+});
 vi.mock("@traycer/protocol/config/credentials", async (importOriginal) =>
-  (await import("./host-token-file-test-support")).credentialsHolding(
+  (await import("./host-token-file-test-support")).credentialsHoldingForSession(
     await importOriginal<
       typeof import("@traycer/protocol/config/credentials")
     >(),
     () => userId,
+    () => harness.credentialSession?.signInToken ?? SIGN_IN,
   ),
 );
 
@@ -107,7 +119,7 @@ vi.mock(
         new Promise<HostTokenMintOutcome>((resolve) => {
           const index = harness.mints.length;
           harness.mints.push({ hostId, signIn });
-          if (index === 0) harness.held.push(resolve);
+          if (index < harness.hold) harness.held.push(resolve);
           else
             resolve({
               kind: "ok",
@@ -141,8 +153,14 @@ beforeEach(async () => {
   harness.onSend = null;
   harness.refreshes = 0;
   harness.table = new Map();
+  harness.hold = 1;
   hostCount += 1;
   hostId = `77777777-7777-4777-8777-${String(hostCount).padStart(12, "0")}`;
+  harness.credentialSession = {
+    userId,
+    signInToken: SIGN_IN,
+    epoch: 1,
+  };
   processReleasedHosts.forgetAll();
   workDir = await mkdtemp(join(tmpdir(), "traycer-sibling-mint-"));
   credentialsFile.path = join(workDir, "credentials");
@@ -150,6 +168,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   processReleasedHosts.forgetAll();
+  harness.credentialSession = null;
   credentialsFile.path = "";
   await rm(workDir, {
     recursive: true,
@@ -171,6 +190,7 @@ function tokenOf(answer: CliHostBearer): string | null {
  */
 async function sessionOverFile(): Promise<{
   readonly tokens: CliHostTokens;
+  readonly lease: CliSignInHandle["lease"];
   readonly readFile: () => Promise<void>;
   readonly dispose: () => void;
 }> {
@@ -180,6 +200,7 @@ async function sessionOverFile(): Promise<{
   );
   return {
     tokens: handle.tokens,
+    lease: handle.lease,
     readFile: () => handle.revalidator.adoptStoredSignIn(),
     dispose: () => handle.dispose(),
   };
@@ -207,6 +228,11 @@ describe("a refused mint whose stored sign-in moved on while a sibling session b
       harness.onSend = null;
       // The stored sign-in moves on while X's request is out.
       await other.signIn(credentialsOf(SIGN_IN_MOVED), false, null);
+      harness.credentialSession = {
+        userId,
+        signInToken: SIGN_IN_MOVED,
+        epoch: 1,
+      };
       // Y reads the file now, so it asks on the sign-in the file holds.
       await y.readFile();
       const boughtByY = await y.tokens.mintFresh(hostId, null);
@@ -244,5 +270,29 @@ describe("a refused mint whose stored sign-in moved on while a sibling session b
       SIGN_IN,
       SIGN_IN_MOVED,
     ]);
+  });
+
+  it("adopts a same-owner sibling bearer after a stale capture and retries the usable mint", async () => {
+    const other = createCliCredentialsStore();
+    await other.signIn(credentialsOf(SIGN_IN), false, null);
+    const session = await sessionOverFile();
+    try {
+      await other.signIn(credentialsOf(SIGN_IN_MOVED), false, null);
+      harness.credentialSession = {
+        userId,
+        signInToken: SIGN_IN_MOVED,
+        epoch: 1,
+      };
+      harness.hold = 0;
+
+      const minted = await session.tokens.mintFresh(hostId, null);
+
+      expect(tokenOf(minted)).toBe("host-token-bought-0");
+      expect(harness.mints.map((mint) => mint.signIn)).toEqual([SIGN_IN_MOVED]);
+      expect(session.lease.getBearerToken()).toBe(SIGN_IN_MOVED);
+    } finally {
+      session.dispose();
+      other.dispose();
+    }
   });
 });

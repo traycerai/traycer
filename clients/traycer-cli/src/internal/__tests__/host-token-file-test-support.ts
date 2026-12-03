@@ -113,6 +113,10 @@ function hostTokenFileOverForSession(
                 current?.userId === userId && current.signIn === expectedSignIn
                   ? current
                   : null,
+              ...(current?.userId === userId &&
+              current.signIn !== expectedSignIn
+                ? { otherSession: current }
+                : {}),
             };
           },
           update: async (change) => {
@@ -127,6 +131,8 @@ function hostTokenFileOverForSession(
         updateForCurrentUser: async (change) => {
           await beforeChange();
           const current = await session(null);
+          if (current?.epoch === null)
+            return currentGrants(await memory.load(), current);
           const updated = await memory.update((table) =>
             change(table, current?.userId ?? null),
           );

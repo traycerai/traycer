@@ -118,6 +118,31 @@ function nextEpochFor(op: MutationKind, currentEpoch: number): number {
   return nextEpoch;
 }
 
+/** The full credential epoch applies only to the file the settled WAL describes. */
+export function committedCredentialEpoch(
+  state: SidecarState | null,
+  fileMtimeMs: number,
+): number | null {
+  return state !== null &&
+    state.pending === null &&
+    state.lastMutation !== null &&
+    state.lastMutation !== "signOut" &&
+    state.mtimeFloorMs === fileMtimeMs
+    ? state.epoch
+    : null;
+}
+
+function writeEpochFor(
+  op: MutationKind,
+  state: SidecarState,
+  baseMtimeMs: number,
+): number {
+  const establishesSession =
+    (op === "rotate" || op === "updateProfile") &&
+    committedCredentialEpoch(state, baseMtimeMs) === null;
+  return nextEpochFor(establishesSession ? "signIn" : op, state.epoch);
+}
+
 /** The state to assume when the sidecar is absent (fresh machine / upgrade). */
 export function defaultSidecarState(fMtimeMs: number): SidecarState {
   return {
@@ -191,13 +216,12 @@ export async function commitMutation(args: {
   let nextEpoch: number;
   try {
     // Floor captured before any F mutation; digest of the intended bytes.
-    floorCandidate = Math.max(
-      currentState.mtimeFloorMs,
-      await fileMtimeMsOrZero(paths.credentialsPath),
-    );
+    const fileMtimeMs = await fileMtimeMsOrZero(paths.credentialsPath);
+    floorCandidate = Math.max(currentState.mtimeFloorMs, fileMtimeMs);
     targetDigest =
       target.kind === "write" ? digestCredentials(target.credentials) : null;
-    nextEpoch = nextEpochFor(op, currentState.epoch);
+    // Rotation and profile changes can carry forward only a recorded session.
+    nextEpoch = writeEpochFor(op, currentState, fileMtimeMs);
   } catch (err) {
     recordCredentialsCommitFailure(err);
     return { kind: "commit-failed", error: err };
@@ -292,7 +316,15 @@ export async function recoverPending(args: {
       pending.floorCandidate,
     );
     const recovered = await finalize(paths.metaPath, {
-      epoch: pending.nextEpoch,
+      // A released writer may have prepared without checking the base mtime.
+      epoch: Math.max(
+        pending.nextEpoch,
+        writeEpochFor(
+          pending.op,
+          { ...state, pending: null },
+          pending.floorCandidate,
+        ),
+      ),
       lastMutation: pending.op,
       mtimeFloorMs: Math.max(pending.floorCandidate, mtimeMs),
       pending: null,

@@ -624,6 +624,9 @@ describe("traycer login credentials a host already running", () => {
     const cleanup = cliHostTokens.forgetCliHostTokens;
     const bearer = "return-a";
     const grant = { token: "fresh-a", expiresAtMs: 50_000 };
+    const cleanupCall: { operation: Promise<void> | null } = {
+      operation: null,
+    };
     const delay = vi
       .spyOn(cliHostTokens, "forgetCliHostTokens")
       .mockImplementationOnce(async (userId) => {
@@ -644,11 +647,17 @@ describe("traycer login credentials a host already running", () => {
             owner: null,
           }),
         ).resolves.toEqual({ kind: "ok", token: grant });
-        await cleanup(userId);
+        const operation = cleanup(userId);
+        cleanupCall.operation = operation;
+        return operation;
       });
     try {
       expect((await logoutCommand(makeCtx())).exitCode).toBe(0);
       expect(delay).toHaveBeenCalledWith(departed.user.id);
+      const operation = cleanupCall.operation;
+      if (operation === null)
+        throw new Error("logout did not start host-token cleanup");
+      await expect(operation).resolves.toBeUndefined();
     } finally {
       delay.mockRestore();
     }

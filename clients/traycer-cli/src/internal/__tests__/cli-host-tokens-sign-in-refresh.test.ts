@@ -12,7 +12,10 @@ import type {
   HostTokenSource,
 } from "../../../../shared/auth/host-token-source";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
-import type { CredentialsMutationStore } from "@traycer/protocol/config/credentials-mutation";
+import type {
+  CredentialsMutationStore,
+  MutationResult,
+} from "@traycer/protocol/config/credentials-mutation";
 import type { StoredCredentials } from "@traycer/protocol/config/credentials";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { Environment } from "../../runner/environment";
@@ -51,6 +54,11 @@ const harness = vi.hoisted(() => ({
   table: new Map() as HostTokenTable,
   /** How many of the first mint requests are held; every later one is answered ok. */
   hold: 1,
+  credentialSession: null as {
+    readonly userId: string;
+    readonly signInToken: string;
+    readonly epoch: number;
+  } | null,
 }));
 
 const credentialsFile = vi.hoisted(() => ({
@@ -153,15 +161,29 @@ vi.mock("../../../../shared/auth/auth-validation", async (importOriginal) => {
   };
 });
 
-vi.mock("@traycer-clients/shared/auth/host-token-file", async () =>
-  (await import("./host-token-file-test-support")).hostTokenFileOver({
+vi.mock("@traycer-clients/shared/auth/host-token-file", async () => {
+  const support = await import("./host-token-file-test-support");
+  const memory = {
     load: async () => harness.table,
     update: async (change: (table: HostTokenTable) => HostTokenTable) => {
       harness.table = change(harness.table);
       return harness.table;
     },
-  }),
-);
+  };
+  const ordinary = support.hostTokenFileOver(memory);
+  const scoped = support.hostTokenFileOverScoped(
+    memory,
+    () => harness.credentialSession,
+  );
+  return {
+    createHostTokenFilePersistence: (
+      options: Parameters<typeof ordinary.createHostTokenFilePersistence>[0],
+    ) =>
+      harness.credentialSession === null
+        ? ordinary.createHostTokenFilePersistence(options)
+        : scoped.createHostTokenFilePersistence(options),
+  };
+});
 vi.mock("@traycer/protocol/config/credentials", async (importOriginal) =>
   (await import("./host-token-file-test-support")).credentialsHolding(
     await importOriginal<
@@ -212,6 +234,7 @@ beforeEach(async () => {
   credentialsFile.refreshed.splice(0);
   harness.mints.splice(0);
   harness.hold = 1;
+  harness.credentialSession = null;
   createdSources.splice(0);
   harness.table = new Map();
   hostCount += 1;
@@ -256,6 +279,7 @@ afterEach(async () => {
   injected.wrapStore = null;
   injected.rotate = null;
   injected.onAdopt = null;
+  harness.credentialSession = null;
   credentialsFile.path = "";
   await rm(caseDir, { recursive: true, force: true });
   processReleasedHosts.forgetAll();
@@ -324,6 +348,55 @@ async function saveSignInToFile(token: string): Promise<void> {
     store.dispose();
   }
 }
+
+describe("accepted refreshes whose credentials remain in a process overlay", () => {
+  it("mints with the accepted overlay without persisting a grant at an uncommitted epoch", async () => {
+    const overlayCredentials: StoredCredentials = {
+      token: "sign-in-accepted-overlay",
+      refreshToken: "refresh-accepted-overlay",
+      savedAt: "2026-01-02T00:00:00.000Z",
+      user: { id: USER_ID, email: "user@example.test", name: "User" },
+    };
+    harness.hold = 0;
+    harness.credentialSession = {
+      userId: USER_ID,
+      signInToken: SIGN_IN_A,
+      epoch: 1,
+    };
+    let commitAttempts = 0;
+    injected.wrapStore = (registryStore) => {
+      let overlay: StoredCredentials | null = null;
+      return {
+        ...registryStore,
+        read: async () => overlay ?? registryStore.read(),
+        rotate: async (): Promise<MutationResult> => {
+          commitAttempts += 1;
+          // A spent refresh stays readable in this process while its save fails.
+          overlay = overlayCredentials;
+          return {
+            outcome: "commit-failed",
+            credentials: overlayCredentials,
+            rejection: null,
+            diskPressure: null,
+          };
+        },
+      };
+    };
+
+    const { lease, tokens } = await acquire(null);
+    await expect(tokens.refreshSignIn()).resolves.toBe("rotated");
+    expect(commitAttempts).toBeGreaterThan(1);
+    expect(lease.getBearerToken()).toBe(overlayCredentials.token);
+
+    const hostBearer = await tokens.hostBearerFor(hostId, true);
+
+    expect(hostBearer?.getBearerToken()).toBe("host-token-1");
+    expect(harness.mints.map((mint) => mint.signIn)).toEqual([
+      overlayCredentials.token,
+    ]);
+    expect(harness.table).toEqual(new Map());
+  });
+});
 
 describe("a mint refusal's recovery refreshes only the sign-in it was refused for", () => {
   it("ends holding the sign-in a foreground recovery saved, with exactly one rotation, when the background mint's refusal of the earlier sign-in arrives late", async () => {
