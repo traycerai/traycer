@@ -450,6 +450,7 @@ export function createEpicSessionHandle(
         onWorkerLost: () => bodyTarget?.onWorkerLost?.(),
         onBodyCutCoverage: (coverage) =>
           bodyTarget?.onBodyCutCoverage?.(coverage),
+        onBodyOffered: (offered) => bodyTarget?.onBodyOffered?.(offered),
         applyDocUpdate: (docKey, update, docGuid, attachment) => {
           bodyTarget?.applyDocUpdate(docKey, update, docGuid, attachment);
         },

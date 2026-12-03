@@ -189,7 +189,7 @@ describe("the bridge vocabulary and its version", () => {
     // 19 publishes exact renderer cut coverage on the body return leg.
     // 20 reads an outgoing session's pending chat creations and carries them
     // to its successor.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(20);
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(21);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
@@ -216,6 +216,7 @@ describe("the bridge vocabulary and its version", () => {
       "accounting/settle",
       "body/doc-in",
       "body/cuts-covered",
+      "body/offered",
       "body/awareness-in",
     ]);
     // CALLS too, which this pin did not cover until `mutation/apply` was added

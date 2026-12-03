@@ -23,6 +23,7 @@ import type {
   ReplayCompletion,
   BodyCutAcknowledgement,
   BodyCutCoverage,
+  BodyOffered,
   RuntimeWorkerCallRequest,
   WriteBinding,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -508,6 +509,7 @@ export interface ArtifactRoomTierSources {
    */
   readonly onDivergenceChanged: () => void;
   readonly onBodyCutCoverage?: (coverage: BodyCutCoverage) => void;
+  readonly onBodyOffered?: (offered: BodyOffered) => void;
   readonly onSentBatchRevoked?: (artifactRoomId: string) => void;
   readonly isDisposed: () => boolean;
   /**
@@ -923,6 +925,8 @@ export function createArtifactRoomTier(
   const docGuidByRoom = new Map<string, string>();
   const attachmentByRoom = new Map<string, AttachmentId>();
   const replacedBodies = new Map<string, Map<CutId, ArchivedBody>>();
+  /** The rooms {@link publishOffered} last stated as offered. */
+  const offeredRooms = new Set<string>();
   let writeEpoch = 0;
 
   /**
@@ -999,6 +1003,28 @@ export function createArtifactRoomTier(
     finishPendingCarrySeed(entry, false);
     for (const resolve of entry.carryWaiters.keys()) resolve(false);
     entry.carryWaiters.clear();
+  }
+
+  function holdsUnansweredOffer(entry: ArtifactRoomReplicaEntry): boolean {
+    return entry.inFlightUpdate !== null || entry.offeredUpdate !== null;
+  }
+
+  /**
+   * States whether the room's server was given edits it has not answered, when
+   * that changed. An archived body counts: its server was given the batch, and
+   * a replay of it is not that server's answer.
+   */
+  function publishOffered(artifactRoomId: string): void {
+    const live = replicas.get(artifactRoomId);
+    const offered =
+      (live !== undefined && holdsUnansweredOffer(live)) ||
+      Array.from(replacedBodies.get(artifactRoomId)?.values() ?? []).some(
+        ({ entry }) => holdsUnansweredOffer(entry),
+      );
+    if (offered === offeredRooms.has(artifactRoomId)) return;
+    if (offered) offeredRooms.add(artifactRoomId);
+    else offeredRooms.delete(artifactRoomId);
+    sources.onBodyOffered?.({ docKey: artifactRoomId, offered });
   }
 
   function retireCoveredOffer(
@@ -1359,6 +1385,7 @@ export function createArtifactRoomTier(
       ...(entry.sourceAttachment === null
         ? {}
         : { sourceAttachment: entry.sourceAttachment }),
+      offered: holdsUnansweredOffer(entry),
     };
     const covered =
       entry.coveredDoc ?? (hasLocalWork(entry) ? null : entry.doc);
@@ -1435,6 +1462,7 @@ export function createArtifactRoomTier(
     if (outcome.kind !== "sent" && entry.inFlightUpdate === receipt) {
       entry.inFlightUpdate = null;
     }
+    publishOffered(artifactRoomId);
     return outcome;
   }
 
@@ -1687,6 +1715,7 @@ export function createArtifactRoomTier(
     entry.pendingReconcileUpdate = null;
     entry.inFlightUpdate = null;
     entry.dirtyWatermarkStateVectorBase64 = null;
+    publishOffered(artifactRoomId);
     scheduleCooldown(artifactRoomId);
   }
 
@@ -1743,6 +1772,7 @@ export function createArtifactRoomTier(
           replica.pendingReconcileUpdate = null;
           replica.inFlightUpdate = null;
           replica.dirtyWatermarkStateVectorBase64 = null;
+          publishOffered(artifactRoomId);
         }
         onDivergenceChanged();
         // The clear above removed this room's dirty pin - re-arm the linger so
@@ -1952,6 +1982,7 @@ export function createArtifactRoomTier(
     } else {
       disposeReplaySource(entry);
     }
+    publishOffered(artifactRoomId);
   }
 
   function readArchivedBody(
@@ -2070,6 +2101,7 @@ export function createArtifactRoomTier(
     if (cuts.size === 0) replacedBodies.delete(artifactRoomId);
     budget?.release(replayHolderKey(artifactRoomId, source.budgetId));
     disposeReplaySource(source.entry);
+    publishOffered(artifactRoomId);
   }
 
   function disposeReplaySourcesFor(artifactRoomId: string): void {
@@ -2687,6 +2719,7 @@ export function createArtifactRoomTier(
       entry.pendingReconcileUpdate = null;
       entry.inFlightUpdate = null;
       entry.dirtyWatermarkStateVectorBase64 = null;
+      publishOffered(artifactRoomId);
       onDivergenceChanged();
       // Dropping the dirty state just removed this room's last non-lease pin.
       // Nothing else will re-arm the timer for it, so an unleased room would
@@ -3312,6 +3345,10 @@ export function createArtifactRoomTier(
       // local edits the host has not yet seen.
       const entry = getOrCreateReplica(artifactRoomId);
       applyAuthorityUpdate(artifactRoomId, entry, snapshotBytes);
+      // A copy that holds a batch offered before the reconnect is its answer:
+      // the reconcile below then has nothing to send, so no ack follows.
+      if (entry.coveredDoc !== null)
+        retireCoveredOffer(entry, entry.coveredDoc);
       coverAcknowledgedReplays(artifactRoomId, entry);
       coverRendererCuts(artifactRoomId, entry, snapshotBytes, {
         deltaSeedHostVector:
@@ -3322,6 +3359,7 @@ export function createArtifactRoomTier(
         entry.latestHostStateVectorBase64 = hostStateVectorBase64;
       }
       reconcileAfterSnapshot(entry, artifactRoomId, hostStateVectorBase64);
+      publishOffered(artifactRoomId);
       // A snapshot with no watermark proves nothing about what the host has
       // durably seen, so it cannot clear the dirty mark: the room stays dirty
       // until one carrying a vector covers it. Clearing here would report a
@@ -3457,6 +3495,8 @@ export function createArtifactRoomTier(
         entry.dirtyWatermarkStateVectorBase64 = null;
       }
       flushPending(artifactRoomId);
+      // After the flush: a queued batch that went out keeps the room offered.
+      publishOffered(artifactRoomId);
       if (batch !== null) reconsiderPendingCarrySeed(entry, batch);
       if (!hasLocalWork(entry)) releaseCarryBaseline(entry);
       onDivergenceChanged();

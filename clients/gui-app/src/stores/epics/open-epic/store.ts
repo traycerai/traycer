@@ -146,6 +146,7 @@ import {
 import {
   createNamedBodyObligations,
   type AcknowledgedBodyCarry,
+  type BodyDelivery,
   type StagedBodySettlement,
 } from "./runtime/worker/named-body-obligations";
 import type { RuntimeProjectionHandlers } from "@traycer-clients/shared/replica-runtime/worker/runtime-projection-subscription";
@@ -1478,6 +1479,24 @@ export interface OpenEpicStoreHandle {
   readonly mountedBodyOwesWork?: (artifactId: string) => boolean;
   /** Whether that body owes work the host has not acknowledged. */
   readonly mountedBodyOwesUnacknowledgedWork?: (artifactId: string) => boolean;
+  /**
+   * Where this window's edits of one document stand with this session's
+   * server. See {@link BodyDelivery}.
+   */
+  readonly readBodyDelivery?: (artifactId: string) => BodyDelivery;
+  /** Every document with an unanswered edit, its editor open or closed. */
+  readonly undeliveredBodyIds?: () => readonly string[];
+  /** Called when an answer of the two reads above can have changed. */
+  readonly observeBodyDelivery?: (listener: () => void) => () => void;
+  /**
+   * The document as this session's server confirmed it, with nothing in flight
+   * or never sent in it, and the `confirmed.revision` it was read at. Null when
+   * the worker cannot give it, or an edit was confirmed during the read.
+   */
+  readonly readConfirmedBody?: (artifactId: string) => Promise<{
+    readonly revision: number;
+    readonly body: Uint8Array;
+  } | null>;
   readonly isBodyWriterSealed?: (artifactId: string) => boolean;
   readonly sealBodyWriter?: (artifactId: string) => () => void;
   readonly pinBodyCarry?: (
@@ -2713,6 +2732,25 @@ export function createOpenEpicStore(
       NO_TRANSFER,
     );
     return answer.seedRequirements;
+  }
+
+  async function readConfirmedBody(
+    artifactId: string,
+  ): Promise<{ readonly revision: number; readonly body: Uint8Array } | null> {
+    const revision = namedBodies.acknowledgedCarryRevision(artifactId);
+    const requirements = await callOrNullOnTeardown(() =>
+      readBodySeedRequirements(artifactId),
+    );
+    const docGuid = bodyDocs.docGuid(artifactId);
+    const body = requirements?.findLast(
+      ({ sourceDocGuid }) =>
+        sourceDocGuid !== null && sourceDocGuid === docGuid,
+    )?.coveredUpdate;
+    return body === null ||
+      body === undefined ||
+      revision !== namedBodies.acknowledgedCarryRevision(artifactId)
+      ? null
+      : { revision, body };
   }
 
   function stageHeldCarryCandidate(
@@ -5300,6 +5338,10 @@ export function createOpenEpicStore(
       namedBodies.mountedBodyOwesWork(artifactId),
     mountedBodyOwesUnacknowledgedWork: (artifactId) =>
       namedBodies.mountedBodyOwesUnacknowledgedWork(artifactId),
+    readBodyDelivery: (artifactId) => namedBodies.readDelivery(artifactId),
+    undeliveredBodyIds: () => namedBodies.undeliveredKeys(),
+    observeBodyDelivery: (listener) => namedBodies.observeDelivery(listener),
+    readConfirmedBody,
     isBodyWriterSealed: (artifactId) => sealedBodyWriters.has(artifactId),
     sealBodyWriter,
     pinBodyCarry,
@@ -5310,6 +5352,7 @@ export function createOpenEpicStore(
     body: {
       onBodyCutCoverage: (coverage) =>
         namedBodies.noteBodyCutCoverage(coverage),
+      onBodyOffered: (offered) => namedBodies.noteBodyOffered(offered),
       onWorkerLost: () => {
         bodyWorkerLost = true;
         for (const drain of bodyWriterDrains) drain();
