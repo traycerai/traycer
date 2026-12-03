@@ -19,7 +19,13 @@ import { NativeBrowserViewLifecycle } from "../native-browser-view-lifecycle";
 import { BrowserViewPopups } from "../browser-view-popups";
 import { BrowserViewDebugSessions } from "../debug-session-for";
 import { FakeWebContents } from "../../debug/__tests__/browser-debug-session-test-support";
-import { debuggerKey, FROM_DEBUGGER, personKey } from "./input-event-fixtures";
+import {
+  debuggerKey,
+  FROM_DEBUGGER,
+  keyDropped,
+  personKey,
+} from "./input-event-fixtures";
+import { sendingPersonsKeyOn } from "../tool-keys";
 
 function identity(registrationId: string): BrowserViewNativeIdentity {
   const lifecycle = new NativeBrowserViewLifecycle();
@@ -142,36 +148,27 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
 }
 
 describe("BrowserViewEntryFactory", () => {
-  it("passes each key on to the page as the person's, or a DevTools client's as an agent's", () => {
+  it("passes the person's key on to the page, and drops a DevTools client's key-down and key-up", () => {
     const { contents } = createHarness({ now: 0 }, false);
-    const pass = { preventDefault: vi.fn() };
+    const tools = { ...debuggerKey("r", "KeyR"), control: true };
 
-    contents.emit("before-input-event", pass, {
-      ...personKey("r", "KeyR"),
-      control: true,
-    });
-    contents.emit("before-input-event", pass, {
-      ...debuggerKey("r", "KeyR"),
-      control: true,
-    });
-
-    expect(contents.menuShortcutsIgnored).toEqual([false, true]);
-    expect(pass.preventDefault).not.toHaveBeenCalled();
+    expect(
+      keyDropped(contents, { ...personKey("r", "KeyR"), control: true }),
+    ).toBe(false);
+    expect(keyDropped(contents, tools)).toBe(true);
+    expect(keyDropped(contents, { ...tools, type: "keyUp" })).toBe(true);
   });
 
-  it("passes on as the person's a marked key the agent focus guard vouches it is sending on for them", () => {
-    const { agentFocus, contents } = createHarness({ now: 0 }, false);
+  it("passes on as the person's a marked key main is sending on for them", () => {
+    const { contents } = createHarness({ now: 0 }, false);
     const sentOn = { ...debuggerKey("r", "KeyR"), control: true };
-    // The guard's own vouching, through `sendHeldKeys`, is
-    // `browser-view-agent-focus.test.ts`'s.
-    const vouches = vi
-      .spyOn(agentFocus, "takePersonsKey")
-      .mockReturnValueOnce(true);
+    // `sendHeldKeys` notes each one so (`browser-view-agent-focus.test.ts`).
+    const sent = sendingPersonsKeyOn(contents, sentOn);
 
-    contents.emit("before-input-event", { preventDefault: vi.fn() }, sentOn);
+    expect(keyDropped(contents, sentOn)).toBe(false);
+    expect(keyDropped(contents, sentOn)).toBe(true);
 
-    expect(vouches).toHaveBeenCalledWith(contents, sentOn);
-    expect(contents.menuShortcutsIgnored).toEqual([false]);
+    sent();
   });
 
   it("calls preventDefault exactly when handleGuestMouse drops the press", () => {

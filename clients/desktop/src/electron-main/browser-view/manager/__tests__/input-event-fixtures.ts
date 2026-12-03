@@ -27,3 +27,21 @@ export function debuggerKey(key: string, code: string): Input {
   Reflect.set(input, "_modifiers", FROM_DEBUGGER);
   return input;
 }
+
+/** Emits `input` to `page`'s `before-input-event`; whether a listener dropped it. */
+export function keyDropped(
+  page: { emit(event: string, ...args: unknown[]): boolean },
+  input: Input,
+): boolean {
+  let dropped = false;
+  page.emit(
+    "before-input-event",
+    {
+      preventDefault: (): void => {
+        dropped = true;
+      },
+    },
+    input,
+  );
+  return dropped;
+}
