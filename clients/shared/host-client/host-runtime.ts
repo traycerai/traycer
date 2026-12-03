@@ -371,8 +371,7 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
     for (const [key, record] of Array.from(this.latestRenewal)) {
       if (!record.signInDelay || !key.startsWith(prefix)) continue;
       this.latestRenewal.set(key, { ...record, signInDelay: false });
-      if (!record.tokenDelay)
-        this.onHostTokenRenewal(key.slice(prefix.length), false);
+      this.onHostTokenRenewal(key.slice(prefix.length), record.tokenDelay);
     }
   }
 
@@ -404,8 +403,9 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
             ...record,
             tokenDelay,
           });
-          // The sign-in's own delay stays until the sign-in is renewed.
-          if (!record.signInDelay) this.onHostTokenRenewal(hostId, tokenDelay);
+          // The sign-in's own delay stays until the sign-in is renewed. It is
+          // reported again: a state that blocked then may be gone.
+          this.onHostTokenRenewal(hostId, tokenDelay || record.signInDelay);
         }
       },
       () => undefined,

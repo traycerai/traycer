@@ -886,7 +886,10 @@ describe("HostRuntime host-token era lifecycle", () => {
       provider.announceBearerRenewalDelayed();
       provider.rotateCurrentBearer({ userId: "user-1", bearerToken: "tok-3" });
 
+      // The answer, the failed sign-in renewal, and the end of that delay each
+      // report the computer delayed: its own delay still holds at the third.
       expect(hostTokenRenewals).toEqual([
+        { hostId: LOCAL, delayed: true },
         { hostId: LOCAL, delayed: true },
         { hostId: LOCAL, delayed: true },
       ]);
@@ -895,6 +898,7 @@ describe("HostRuntime host-token era lifecycle", () => {
       await next.promise;
 
       expect(hostTokenRenewals).toEqual([
+        { hostId: LOCAL, delayed: true },
         { hostId: LOCAL, delayed: true },
         { hostId: LOCAL, delayed: true },
         { hostId: LOCAL, delayed: false },
@@ -922,12 +926,21 @@ describe("HostRuntime host-token era lifecycle", () => {
       await pending.promise;
       provider.rotateCurrentBearer({ userId: "user-1", bearerToken: "tok-3" });
 
-      expect(hostTokenRenewals).toEqual([{ hostId: LOCAL, delayed: true }]);
+      // The failed sign-in renewal, the answer that arrives under it (reported
+      // delayed again: a blocking state may have hidden the first), and the end
+      // of the sign-in's delay while the computer's own delay holds.
+      expect(hostTokenRenewals).toEqual([
+        { hostId: LOCAL, delayed: true },
+        { hostId: LOCAL, delayed: true },
+        { hostId: LOCAL, delayed: true },
+      ]);
 
       next.resolve({ kind: "renewed", delayed: [] });
       await next.promise;
 
       expect(hostTokenRenewals).toEqual([
+        { hostId: LOCAL, delayed: true },
+        { hostId: LOCAL, delayed: true },
         { hostId: LOCAL, delayed: true },
         { hostId: LOCAL, delayed: false },
       ]);
@@ -982,7 +995,10 @@ describe("HostRuntime host-token era lifecycle", () => {
       earlier.resolve({ kind: "renewed", delayed: [] });
       await earlier.promise;
 
+      // The failed sign-in renewal, then the earlier answer reported with that
+      // delay still in force: the repeat is ignored by the setter.
       expect(hostTokenRenewals).toEqual([
+        { hostId: "era-runtime-local", delayed: true },
         { hostId: "era-runtime-local", delayed: true },
       ]);
     } finally {

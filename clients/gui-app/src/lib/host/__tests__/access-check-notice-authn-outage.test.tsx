@@ -18,8 +18,12 @@ import {
   type OwnEnvironmentAuthRuntime,
   type OwnEnvironmentTransport,
 } from "@/hooks/environment/__tests__/own-environment-authn-test-support";
+import type { HostTokenRenewal } from "@traycer-clients/shared/auth/host-token-source";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { noteHostTokenRefusal } from "@/lib/host/host-door-observer";
+import {
+  appHostDoorObserver,
+  noteHostTokenRefusal,
+} from "@/lib/host/host-door-observer";
 import {
   hostDoorStateFor,
   useHostDoorStateStore,
@@ -354,6 +358,65 @@ describe("the access-check line while the sign-in service cannot be reached", ()
 
     expect(useAuthStore.getState().status).toBe("unverified");
     expect(screen.queryByTestId("access-check-notice")).toBeNull();
+  });
+
+  it("shows the line once a blocking state is gone and the computer's own renewal answers delayed under the sign-in's failure, and keeps it until that renewal answers", async () => {
+    harness = await startSignedInHoldingToken(THIRTY_MINUTES_MS, "answering");
+    let answerOwn: (renewal: HostTokenRenewal) => void = () => undefined;
+    let answerNext: (renewal: HostTokenRenewal) => void = () => undefined;
+    vi.spyOn(harness.env.runnerHost.hostTokens, "renew")
+      .mockReturnValueOnce(
+        new Promise<HostTokenRenewal>((resolve) => {
+          answerOwn = resolve;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise<HostTokenRenewal>((resolve) => {
+          answerNext = resolve;
+        }),
+      );
+    // The sign-in is renewed; the computer's own renewal is left pending.
+    await advance(21 * MINUTE_MS);
+    expect(harness.refreshCalls()).toBe(1);
+    noteHostTokenRefusal(COMPUTER, "token-unavailable");
+
+    // Up to the next sign-in renewal, then its first failed attempt.
+    harness.setService("unreachable");
+    await advance(48 * MINUTE_MS);
+    const attemptsBefore = harness.refreshAttempts();
+    for (let step = 0; step < 300; step += 1) {
+      if (harness.refreshAttempts() > attemptsBefore) break;
+      await advance(1_000);
+    }
+    expect(harness.refreshAttempts()).toBe(attemptsBefore + 1);
+    expect(hostDoorStateFor(COMPUTER)?.kind).toBe("token-unavailable");
+    expect(screen.queryByTestId("access-check-notice")).toBeNull();
+
+    // The computer admits a connection on the held token: the state goes.
+    const release = appHostDoorObserver(COMPUTER).admitted();
+    expect(hostDoorStateFor(COMPUTER)).toBeNull();
+    const attemptsAtAdmission = harness.refreshAttempts();
+
+    // Its own renewal answers delayed before any retry of the sign-in.
+    await act(async () => {
+      answerOwn({ kind: "renewed", delayed: [COMPUTER] });
+      await Promise.resolve();
+    });
+    expect(harness.refreshAttempts()).toBe(attemptsAtAdmission);
+    expect(screen.getByTestId("access-check-notice").textContent).toBe(NOTICE);
+
+    // The service returns and the sign-in is renewed: its own delay holds.
+    harness.setService("answering");
+    await advance(2 * MINUTE_MS);
+    expect(harness.refreshCalls()).toBe(2);
+    expect(screen.getByTestId("access-check-notice").textContent).toBe(NOTICE);
+
+    await act(async () => {
+      answerNext({ kind: "renewed", delayed: [] });
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("access-check-notice")).toBeNull();
+    release();
   });
 
   it("control: shows the line while only the computer's host token is refused, and takes it away once it is granted again", async () => {
