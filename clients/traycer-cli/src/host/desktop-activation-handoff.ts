@@ -18,12 +18,15 @@ import {
   type HostUpdateRunArgs,
 } from "./update-run";
 import {
+  publishedHostProcessGoneAsync,
   readHostPidMetadata,
   readHostPidMetadataEvidence,
   samePublishedHostProcess,
   type HostPidMetadata,
 } from "./pid-metadata";
 import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
+import { isHostBelowCompatibilityFloor } from "./compat-recovery";
+import { releasedHostShutdownIdentityError } from "../service/platforms/desktop-agent-shutdown";
 import { withStopTargetGuard } from "../service/stop-target";
 import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, CliError, isErrnoException } from "../runner/errors";
@@ -33,9 +36,17 @@ async function readIdleActivationHost(
   environment: Environment,
   requireCooperativeStop: boolean,
 ): Promise<HostPidMetadata | null> {
+  const initial = await readHostPidMetadata(environment);
+  if (initial === null) return null;
+  if (
+    requireCooperativeStop &&
+    initial.processStartIdentity === null &&
+    isHostBelowCompatibilityFloor(initial.version) &&
+    !(await publishedHostProcessGoneAsync(initial))
+  ) {
+    throw releasedHostShutdownIdentityError();
+  }
   try {
-    const initial = await readHostPidMetadata(environment);
-    if (initial === null) return null;
     if (requireCooperativeStop) {
       if (initial.processStartIdentity === null) return null;
       const verdict = await getPublishedProcessIdentityVerdict(

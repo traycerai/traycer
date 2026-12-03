@@ -431,6 +431,13 @@ async function takeoverDesktopRegistration(
       null,
     );
   }
+  if (
+    claimHere &&
+    agentProbe.running &&
+    (await releasedHostUpdateShutdown(label.environment)) !== undefined
+  ) {
+    throw updateShutdownDeferred();
+  }
   const logger = createCliLogger(label.environment);
   if (
     outcome !== null &&
@@ -447,12 +454,6 @@ async function takeoverDesktopRegistration(
             : `pid ${outcome.pid} outlived the shutdown grace`,
       },
     );
-  }
-  if (
-    claimHere &&
-    (await releasedHostUpdateShutdown(label.environment)) !== undefined
-  ) {
-    throw updateShutdownDeferred();
   }
   const agentTarget = `${guiTarget}/${desktopAgent.agentLabelId}`;
   // The wait (`bootoutAndWait`) is load-bearing here for the same reason it is in
@@ -1030,9 +1031,6 @@ async function standDownLiveCliLabelHost(
   ) {
     return { kind: "not-applicable" };
   }
-  if ((await releasedHostUpdateShutdown(label.environment)) !== undefined) {
-    throw updateShutdownDeferred();
-  }
   const { pid } = cliProbe;
   const logger = createCliLogger(label.environment);
   if (!cliProbe.running) {
@@ -1042,6 +1040,9 @@ async function standDownLiveCliLabelHost(
     );
     await unloadCliLabelJob(label, cliProbe, run, retiredAgentLabelId);
     return { kind: "cli-host-stopped", cooperativeStop: "no-host" };
+  }
+  if ((await releasedHostUpdateShutdown(label.environment)) !== undefined) {
+    throw updateShutdownDeferred();
   }
   const outcome = await requestCooperativeShutdown(
     label.environment,

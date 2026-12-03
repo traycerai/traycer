@@ -7,7 +7,10 @@ import {
 } from "../../host/pid-metadata";
 import type { Environment } from "../../runner/environment";
 import { CLI_ERROR_CODES, cliError, type CliError } from "../../runner/errors";
-import { requestStrictCooperativeShutdown } from "./desktop-agent-shutdown";
+import {
+  releasedHostShutdownIdentityError,
+  requestStrictCooperativeShutdown,
+} from "./desktop-agent-shutdown";
 
 /** Keep the shutdown decision with a running host below the compatibility floor. */
 export async function releasedHostUpdateShutdown(
@@ -21,16 +24,15 @@ export async function releasedHostUpdateShutdown(
   ) {
     return undefined;
   }
+  if (metadata.processStartIdentity === null) {
+    throw releasedHostShutdownIdentityError();
+  }
   return {
     shutdownMode: "require-cooperative",
-    ...(metadata.processStartIdentity === null
-      ? {}
-      : {
-          expectedShutdownHost: {
-            pid: metadata.pid,
-            startIdentity: metadata.processStartIdentity,
-          },
-        }),
+    expectedShutdownHost: {
+      pid: metadata.pid,
+      startIdentity: metadata.processStartIdentity,
+    },
   };
 }
 

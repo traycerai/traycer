@@ -176,6 +176,7 @@ vi.mock("../../../host/pid-metadata", () => ({
   // Constant rather than derived from `MOCKS.isProcessAlive`, whose call
   // counts the exit-wait tests pin; no test here asserts the report.
   publishedHostProcessGone: () => false,
+  publishedHostProcessGoneAsync: async () => false,
 }));
 
 vi.mock("../../../store/cli-lock", async (importOriginal) => {
@@ -6064,10 +6065,21 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       });
     });
 
-    it("resolves cli-host-stopped/no-host via the idle unload path (no claim) when the CLI-label job's state is explicitly not running (state = waiting, no pid)", async () => {
+    it("unloads an idle CLI job with no claim when the unstamped 1.5.4 record is stale", async () => {
       const { calls, controller } = stageStandDownRunner({
         pid: null,
         stateLine: "waiting",
+      });
+
+      const staleHost = {
+        ...HOST_PID_METADATA,
+        version: "1.5.4",
+        processStartIdentity: null,
+      };
+      MOCKS.readHostPidMetadata.mockResolvedValue(staleHost);
+      MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+        kind: "read",
+        metadata: staleHost,
       });
 
       await expect(
@@ -6076,6 +6088,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
         kind: "cli-host-stopped",
         cooperativeStop: "no-host",
       });
+      expect(MOCKS.probeHostHealth).toHaveBeenCalledOnce();
       expect(MOCKS.requestCooperativeShutdown).not.toHaveBeenCalled();
       const bootout = calls.find((c) => c.args[0] === "bootout");
       expect(bootout?.args).toEqual([

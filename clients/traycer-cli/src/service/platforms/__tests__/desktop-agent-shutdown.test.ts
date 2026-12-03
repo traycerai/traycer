@@ -652,6 +652,28 @@ describe("requestCooperativeShutdown", () => {
     expect(legacyRequest.onWirePayload).not.toHaveProperty("restartCause");
   });
 
+  it("gives recovery guidance before an exact update can address an unstamped released host", async () => {
+    MOCKS.readHostPidMetadata.mockResolvedValue({
+      ...LIVE_METADATA,
+      version: "1.5.4",
+    });
+    await expect(
+      requestStrictCooperativeShutdown(
+        "production",
+        "restart",
+        null,
+        undefined,
+        undefined,
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      message: expect.stringContaining(
+        "stop it from its terminal or service manager",
+      ),
+    });
+    expect(MOCKS.callHostRpcAtEndpoint).not.toHaveBeenCalled();
+  });
+
   it("reports a commit denial as busy when an exact update stop requires cooperative shutdown", async () => {
     const exactHost = {
       ...LIVE_METADATA,

@@ -274,7 +274,12 @@ export function createServiceInstallLifecycle(
           status.state === "not-installed" &&
           (await controller.relaunchRegistration(label)).kind === "none"
         ) {
-          if (shutdown?.expectedShutdownHost !== undefined) {
+          if (
+            shutdown?.expectedShutdownHost !== undefined ||
+            (options.shutdown !== undefined &&
+              (await releasedHostUpdateShutdown(options.environment)) !==
+                undefined)
+          ) {
             throw updateShutdownDeferred();
           }
           return;
