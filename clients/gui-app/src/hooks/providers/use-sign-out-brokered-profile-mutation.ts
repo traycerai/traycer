@@ -144,7 +144,11 @@ function readOnSignIn<T>(
 
 const SIGN_OUT_METHOD = "providers.signOutProfile";
 
-/** Ends the fenced authn connection and reports whether this call unlinked it. */
+/**
+ * Ends the fenced authn connection using the entry's binding version.
+ * The row's presence counter belongs to this computer. An absent entry means
+ * the computer is already disconnected. Returns whether this call unlinked it.
+ */
 async function disconnect(
   client: HostClient<HostRpcRegistry>,
   cloud: EnvironmentCloud | null,
