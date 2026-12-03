@@ -118,6 +118,15 @@ const mocks = vi.hoisted(() => {
       requestWithSignal,
     },
     openTile: vi.fn<(intent: unknown, source: unknown) => void>(),
+    // The attach attempt a click runs on the serving peer when its line is
+    // not known yet: a test makes it record the peer's handshake and end.
+    settleAttempt:
+      vi.fn<
+        (
+          hostId: string,
+          signal: AbortSignal,
+        ) => Promise<"settled" | "not-shared">
+      >(),
     navigateToTabIntent:
       vi.fn<(navigate: unknown, intent: unknown, source: unknown) => void>(),
     readiness: { ready: true, listeners: new Set<() => void>() },
@@ -202,6 +211,10 @@ vi.mock(
     };
   },
 );
+
+vi.mock("@/lib/host/use-durable-stream-transport", () => ({
+  useSharedSessionAttempt: () => mocks.settleAttempt,
+}));
 
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
@@ -374,6 +387,12 @@ beforeEach(() => {
   mocks.readiness.ready = true;
   mocks.agentRoles.enabled = true;
   mocks.roleClaims.current = {};
+  mocks.settleAttempt.mockReset();
+  // Unless a test says otherwise, the attempt reaches a peer at the line.
+  mocks.settleAttempt.mockImplementation((hostId) => {
+    servingChatSubscribe(CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR, hostId);
+    return Promise.resolve("settled");
+  });
   recordNegotiatedHostMethods(HOST_ID, ["agent.resolveReference"]);
   answerReference("none", {});
   toastError.mockClear();
@@ -2115,18 +2134,49 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     expect(mocks.openTile).not.toHaveBeenCalled();
   });
 
-  describe("with the serving peer's line unknown", () => {
-    it("files the expectation, unchecked, for the old lookup's winner, so the tile pins it", async () => {
-      const client = serveChat(AT_THE_LINE - 1);
+  describe("with the serving peer's line not known yet", () => {
+    /** What the attach attempt on the peer records, where a test says it records anything. */
+    function attemptRecords(line: number | null): void {
+      mocks.settleAttempt.mockImplementation((hostId) => {
+        if (line !== null) servingChatSubscribe(line, hostId);
+        return Promise.resolve("settled");
+      });
+    }
+
+    /** A click on a list chip that is the old lookup's winner, its re-check answered. */
+    async function clickWinner(client: FakeStreamClient): Promise<void> {
       const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
       resetNegotiatedStreamVersions();
       await answered(client, held);
+    }
+
+    /** A click on a chip the host answered, its re-check answered. */
+    async function clickAnswered(client: FakeStreamClient): Promise<void> {
+      answerWithPublicId();
+      renderMarkdown(openEpicListing({ chats: [] }), `Ask ${PUBLIC_A} now.`);
+      const chip = await chipOfChatA();
+      const askedAtDraw = resolveCalls(mocks.request);
+      const held = holdReCheck();
+      fireEvent.click(chip);
+      await waitFor(() => {
+        expect(resolveCalls(mocks.request)).toBe(askedAtDraw + 1);
+      });
+      await answered(client, held);
+    }
+
+    it("runs one attempt on the peer serving a chat at rest, and opens the old lookup's winner with the expectation, unchecked, once it records the line", async () => {
+      const client = serveChat(AT_THE_LINE - 1);
+      resetNegotiatedStreamVersions();
+      attemptRecords(AT_THE_LINE);
+      await clickWinner(client);
 
       state(client, "at-rest");
 
       await waitFor(() => {
         expect(mocks.openTile).toHaveBeenCalledTimes(1);
       });
+      expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      expect(mocks.settleAttempt.mock.calls[0]?.[0]).toBe(POOL_HOST_ID);
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toMatchObject({
         expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_A },
         checked: false,
@@ -2134,46 +2184,181 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       expect(toastError).not.toHaveBeenCalled();
     });
 
-    it("files the expectation, unchecked, for a chip the host answered", async () => {
+    it("runs the attempt on the chat's own host while it is live, for a chip the host answered", async () => {
       const client = serveChat(AT_THE_LINE - 1);
       resetNegotiatedStreamVersions();
-      answerWithPublicId();
-      renderMarkdown(openEpicListing({ chats: [] }), `Ask ${PUBLIC_A} now.`);
-      const chip = await chipOfChatA();
-      const askedAtDraw = resolveCalls(mocks.request);
-      const held = holdReCheck();
-      fireEvent.click(chip);
-      await waitFor(() => {
-        expect(resolveCalls(mocks.request)).toBe(askedAtDraw + 1);
-      });
-      await answered(client, held);
+      attemptRecords(AT_THE_LINE);
+      await clickAnswered(client);
 
       state(client, "live");
 
       await waitFor(() => {
         expect(mocks.openTile).toHaveBeenCalledTimes(1);
       });
+      expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      expect(mocks.settleAttempt.mock.calls[0]?.[0]).toBe(HOST_ID);
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))?.checked).toBe(
         false,
       );
     });
 
-    /** What a tile's refusal of the pinned open does, read from the expectation the click filed. */
-    function refusePinnedOpen(): { readonly close: () => void } {
-      const close = vi.fn();
-      renderHook(() =>
-        useCloseRefusedAddressOpen({
-          address: addressOf(CHAT_A_ID),
-          expectation: readChatOpenExpectation(addressOf(CHAT_A_ID)),
-          fatalCode: "INCOMPATIBLE",
-          close,
-        }),
-      );
-      return { close };
-    }
-
-    it("keeps the tile, clears the expectation and says nothing when the pinned open is refused for the peer's line, for the old lookup's winner", async () => {
+    it("decides once on the line the attempt records: a peer below the line opens the old lookup's winner without an expectation", async () => {
       const client = serveChat(AT_THE_LINE - 1);
+      resetNegotiatedStreamVersions();
+      attemptRecords(AT_THE_LINE - 1);
+      await clickWinner(client);
+
+      state(client, "at-rest");
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it("decides once on the line the attempt records: a peer below the line is not checked for a chip the host answered", async () => {
+      const client = serveChat(AT_THE_LINE - 1);
+      resetNegotiatedStreamVersions();
+      attemptRecords(AT_THE_LINE - 1);
+      await clickAnswered(client);
+
+      state(client, "at-rest");
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      });
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+    });
+
+    it("asks no attempt when the line is already known", async () => {
+      const client = serveChat(AT_THE_LINE);
+      const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
+      await answered(client, held);
+
+      state(client, "at-rest");
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(mocks.settleAttempt).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["records nothing", () => undefined],
+      [
+        "records a handshake that names no chat.subscribe line",
+        (hostId: string) => {
+          recordNegotiatedStreamMethodVersions(
+            hostId,
+            new Map([["host.status", { major: 1, minor: 0 }]]),
+          );
+        },
+      ],
+    ])(
+      "is not checked, and frees the chip for another press, when the attempt %s",
+      async (_title, record) => {
+        const client = serveChat(AT_THE_LINE - 1);
+        resetNegotiatedStreamVersions();
+        mocks.settleAttempt.mockImplementation((hostId) => {
+          record(hostId);
+          return Promise.resolve("settled");
+        });
+        await clickWinner(client);
+
+        state(client, "at-rest");
+
+        await waitFor(() => {
+          expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+        });
+        expect(mocks.openTile).not.toHaveBeenCalled();
+        expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+        fireEvent.click(await chipOfChatA());
+        await waitFor(() => {
+          expect(resolveCalls(mocks.request)).toBe(2);
+        });
+      },
+    );
+
+    it("is not checked when the attempt reports a target that is not shared and records nothing", async () => {
+      const client = serveChat(AT_THE_LINE - 1);
+      resetNegotiatedStreamVersions();
+      mocks.settleAttempt.mockResolvedValue("not-shared");
+      await clickAnswered(client);
+
+      state(client, "live");
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      });
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+    });
+
+    it("decides nothing while the attempt is running", async () => {
+      const client = serveChat(AT_THE_LINE - 1);
+      resetNegotiatedStreamVersions();
+      const gate = Promise.withResolvers<void>();
+      mocks.settleAttempt.mockImplementation(async (hostId) => {
+        await gate.promise;
+        servingChatSubscribe(AT_THE_LINE, hostId);
+        return "settled";
+      });
+      await clickWinner(client);
+
+      state(client, "at-rest");
+      await waitFor(() => {
+        expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      });
+
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(toastError).not.toHaveBeenCalled();
+      await act(async () => {
+        gate.resolve();
+        await gate.promise;
+      });
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("opens nothing and says nothing when the chip is unmounted while the attempt runs, even if the attempt then records the line", async () => {
+      const client = serveChat(AT_THE_LINE - 1);
+      resetNegotiatedStreamVersions();
+      const gate = Promise.withResolvers<void>();
+      let attemptSignal: AbortSignal | null = null;
+      mocks.settleAttempt.mockImplementation(async (hostId, signal) => {
+        attemptSignal = signal;
+        await gate.promise;
+        servingChatSubscribe(AT_THE_LINE, hostId);
+        return "settled";
+      });
+      const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
+      resetNegotiatedStreamVersions();
+      await answered(client, held);
+      state(client, "at-rest");
+      await waitFor(() => {
+        expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      });
+
+      held.view.unmount();
+      expect((attemptSignal as AbortSignal | null)?.aborted).toBe(true);
+      await act(async () => {
+        gate.resolve();
+        await gate.promise;
+      });
+
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(toastError).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+    });
+
+    it("never lets a refusal of the tile's open clear the expectation, with the chip unmounted and agent roles changed since", async () => {
+      const client = serveChat(AT_THE_LINE - 1);
+      resetNegotiatedStreamVersions();
+      attemptRecords(AT_THE_LINE);
       const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
       resetNegotiatedStreamVersions();
       await answered(client, held);
@@ -2181,85 +2366,38 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       await waitFor(() => {
         expect(mocks.openTile).toHaveBeenCalledTimes(1);
       });
-      toastError.mockClear();
+      const filed = readChatOpenExpectation(addressOf(CHAT_A_ID));
+      expect(filed?.checked).toBe(false);
+      held.view.unmount();
+      act(() => {
+        setAgentRolesEnabled(false);
+      });
+      const close = vi.fn();
 
-      const { close } = refusePinnedOpen();
+      renderHook(() =>
+        useCloseRefusedAddressOpen({
+          address: addressOf(CHAT_A_ID),
+          expectation: readChatOpenExpectation(addressOf(CHAT_A_ID)),
+          fatalClose: {
+            code: "INCOMPATIBLE",
+            reason: "chat.subscribe",
+            incompatibleMethods: [
+              {
+                method: "chat.subscribe",
+                clientCanonical: { major: 1, minor: 49 },
+                hostCanonical: { major: 1, minor: 48 },
+                blocking: "no-bridge",
+              },
+            ],
+            upgradeGuidance: null,
+          },
+          close,
+        }),
+      );
 
       expect(close).not.toHaveBeenCalled();
-      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBe(filed);
       expect(toastError).not.toHaveBeenCalled();
-    });
-
-    it("closes the tile and says it could not check when the pinned open is refused for the peer's line, for a chip the host answered", async () => {
-      const client = serveChat(AT_THE_LINE - 1);
-      resetNegotiatedStreamVersions();
-      answerWithPublicId();
-      renderMarkdown(openEpicListing({ chats: [] }), `Ask ${PUBLIC_A} now.`);
-      const chip = await chipOfChatA();
-      const askedAtDraw = resolveCalls(mocks.request);
-      const held = holdReCheck();
-      fireEvent.click(chip);
-      await waitFor(() => {
-        expect(resolveCalls(mocks.request)).toBe(askedAtDraw + 1);
-      });
-      await answered(client, held);
-      state(client, "at-rest");
-      await waitFor(() => {
-        expect(mocks.openTile).toHaveBeenCalledTimes(1);
-      });
-
-      const { close } = refusePinnedOpen();
-
-      expect(close).toHaveBeenCalledTimes(1);
-      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
-      expect(toastError).toHaveBeenCalledWith(
-        "Couldn't check this agent",
-        expect.anything(),
-      );
-    });
-
-    it("reads the rule for a peer below the line from the task as it stands at the refusal: a chat no longer listed is refused", async () => {
-      const client = serveChat(AT_THE_LINE - 1);
-      const handle = listedReady();
-      const held = await clickAndHold(handle, CHAT_A_ID, AT_THE_LINE);
-      resetNegotiatedStreamVersions();
-      await answered(client, held);
-      state(client, "at-rest");
-      await waitFor(() => {
-        expect(mocks.openTile).toHaveBeenCalledTimes(1);
-      });
-      expect(
-        readChatOpenExpectation(addressOf(CHAT_A_ID))?.belowLineOpens(),
-      ).toBe(true);
-
-      act(() => {
-        handle.store.setState({ chats: { allIds: [], byId: {} } });
-      });
-
-      expect(
-        readChatOpenExpectation(addressOf(CHAT_A_ID))?.belowLineOpens(),
-      ).toBe(false);
-    });
-
-    it("reads the rule for a peer below the line from the task's host as it stands at the refusal: a chat the list holds with no host of its own collides once the session moved", async () => {
-      const client = serveChat(AT_THE_LINE - 1);
-      const handle = openEpicListing({ chats: [{ ...CHAT_A, hostId: null }] });
-      const held = await clickAndHold(handle, CHAT_A_ID, AT_THE_LINE);
-      resetNegotiatedStreamVersions();
-      await answered(client, held);
-      state(client, "at-rest");
-      await waitFor(() => {
-        expect(mocks.openTile).toHaveBeenCalledTimes(1);
-      });
-      expect(
-        readChatOpenExpectation(addressOf(CHAT_A_ID))?.belowLineOpens(),
-      ).toBe(true);
-
-      handleHostIds.set(handle, "host-moved-to");
-
-      expect(
-        readChatOpenExpectation(addressOf(CHAT_A_ID))?.belowLineOpens(),
-      ).toBe(false);
     });
   });
 
@@ -2277,6 +2415,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
         });
         expect(mocks.openTile).not.toHaveBeenCalled();
         expect(client.subscribes).toHaveLength(0);
+        expect(mocks.settleAttempt).not.toHaveBeenCalled();
         expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
       };
     }

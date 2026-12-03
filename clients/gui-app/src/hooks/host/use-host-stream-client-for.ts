@@ -25,6 +25,7 @@ import {
 import {
   createPoolHostTransport,
   createRemoteHostTransport,
+  type RemoteHostTransport,
 } from "@traycer-clients/shared/host-transport/remote/index";
 import type {
   HostStatusDTO,
@@ -263,32 +264,8 @@ function liveLocalRow(
   };
 }
 
-/**
- * Constructs a per-host stream client with the standard dial/heartbeat
- * timings - the single place those timings live, shared by the app-wide
- * `HostStreamProvider`, the transient per-tab binding hook below, and the
- * session-owned durable transport (`openDurableStreamTransport`). Non-hook so
- * it can be called wherever a stream transport must be OWNED for a non-React
- * lifetime.
- *
- * Selects the transport by `target.kind` (T14, mirrors `useHostClientFor`'s
- * `buildMessenger`):
- *  - `local`: a `WsStreamClient` dialing `endpoint` (read live on each
- *    (re)dial, so a host respawn on a new url is followed without a client
- *    rebuild); `auth` wires UNAUTHORIZED recovery (null = terminal, for
- *    one-shot streams).
- *  - `remote`: a persistent `RemoteSession` (Noise-NK + mux) behind a
- *    `RemoteStreamClient`, built the SAME way `useHostClientFor` builds its
- *    RPC messenger for the same host - an independent session, not a shared
- *    one (a true single mux session per host across the RPC/stream/app-wide
- *    consumers is a further optimization, not required for this transport
- *    selection). Returns `null` when the host's public key does not decode
- *    (a malformed registry row degrades to "unconnectable").
- *
- * `bearer` is read live on each (re)dial for both branches so a credential
- * rotation is reflected.
- */
-export function buildHostStreamClient(params: {
+/** What {@link buildHostStreamClient} builds a host's stream client from. */
+export interface HostStreamClientBuildParams {
   readonly target: HostDirectoryEntry;
   readonly endpoint: HostEndpointProvider;
   readonly bearer: BearerSourceProvider;
@@ -339,9 +316,19 @@ export function buildHostStreamClient(params: {
    * host on every open session; a local one-shot does not.
    */
   readonly watchHostTokens: boolean;
-}): IHostStreamClient<HostStreamRpcRegistry> | null {
-  if (hostDirectoryEntryNeedsUpdate(params.target, MINIMUM_HOST_VERSION))
-    return null;
+}
+
+/**
+ * The shared `(hostId, userId)` session transport behind a pool or remote
+ * target (`"not-shared"` for a local or mock one, which has none), or `null`
+ * when it is refused before any dial.
+ */
+function buildSharedSessionTransport(
+  params: HostStreamClientBuildParams,
+):
+  | RemoteHostTransport<HostRpcRegistry, HostStreamRpcRegistry>
+  | "not-shared"
+  | null {
   if (isPoolHostDirectoryEntry(params.target)) {
     // The server pool: the remote session on a direct leg, never the plain
     // per-socket client below. Its credentials are fixed by the entry's kind.
@@ -366,7 +353,7 @@ export function buildHostStreamClient(params: {
     if (params.autoStart) {
       poolTransport.session.start();
     }
-    return poolTransport.streamClient;
+    return poolTransport;
   }
   if (params.target.kind === "remote") {
     // Fail closed: an incomplete remote row (no public key / no relay url)
@@ -422,8 +409,43 @@ export function buildHostStreamClient(params: {
     if (params.autoStart) {
       remoteTransport.session.start();
     }
-    return remoteTransport.streamClient;
+    return remoteTransport;
   }
+  return "not-shared";
+}
+
+/**
+ * Constructs a per-host stream client with the standard dial/heartbeat
+ * timings - the single place those timings live, shared by the app-wide
+ * `HostStreamProvider`, the transient per-tab binding hook below, and the
+ * session-owned durable transport (`openDurableStreamTransport`). Non-hook so
+ * it can be called wherever a stream transport must be OWNED for a non-React
+ * lifetime.
+ *
+ * Selects the transport by `target.kind` (T14, mirrors `useHostClientFor`'s
+ * `buildMessenger`):
+ *  - `local`: a `WsStreamClient` dialing `endpoint` (read live on each
+ *    (re)dial, so a host respawn on a new url is followed without a client
+ *    rebuild); `auth` wires UNAUTHORIZED recovery (null = terminal, for
+ *    one-shot streams).
+ *  - `remote`: a persistent `RemoteSession` (Noise-NK + mux) behind a
+ *    `RemoteStreamClient`, built the SAME way `useHostClientFor` builds its
+ *    RPC messenger for the same host - an independent session, not a shared
+ *    one (a true single mux session per host across the RPC/stream/app-wide
+ *    consumers is a further optimization, not required for this transport
+ *    selection). Returns `null` when the host's public key does not decode
+ *    (a malformed registry row degrades to "unconnectable").
+ *
+ * `bearer` is read live on each (re)dial for both branches so a credential
+ * rotation is reflected.
+ */
+export function buildHostStreamClient(
+  params: HostStreamClientBuildParams,
+): IHostStreamClient<HostStreamRpcRegistry> | null {
+  if (hostDirectoryEntryNeedsUpdate(params.target, MINIMUM_HOST_VERSION))
+    return null;
+  const shared = buildSharedSessionTransport(params);
+  if (shared !== "not-shared") return shared?.streamClient ?? null;
   // An allowlist, not a fall-through: the plain per-socket client presents
   // the host-only token to its named endpoint. Only local socket kinds reach
   // it.
@@ -529,6 +551,46 @@ export function buildHostStreamClient(params: {
     client.onClosed(stopWatching);
   }
   return client;
+}
+
+/**
+ * Brings the shared `(hostId, userId)` session a pool or remote target's
+ * streams ride on to the end of one attach attempt, without subscribing to
+ * anything: one `host.status` is parked on it until the attempt ends. Its
+ * `openAck` records the host's stream versions before the parked request is
+ * released, so once this settles the negotiated-stream-version registry says
+ * what a subscribe on that host would negotiate, or still says nothing.
+ *
+ * The attempt's own ends settle it: ready, the attempt dropping, a terminal
+ * fatal, a close, the host detaching, or `signal` aborting (the caller reads
+ * its own signal to tell that end apart). A session already
+ * terminal is not asked. `"not-shared"` for a local or mock target, whose
+ * per-socket client handshakes only on a subscribe; nothing is opened for it.
+ * The session is acquired as the tile would acquire it and released at once,
+ * so it lingers warm for the tile that follows.
+ */
+export async function settleSharedSessionAttempt(
+  params: HostStreamClientBuildParams,
+  signal: AbortSignal,
+): Promise<"settled" | "not-shared"> {
+  if (hostDirectoryEntryNeedsUpdate(params.target, MINIMUM_HOST_VERSION)) {
+    return "settled";
+  }
+  const shared = buildSharedSessionTransport({ ...params, autoStart: true });
+  if (shared === "not-shared") return "not-shared";
+  if (shared === null) return "settled";
+  try {
+    if (shared.session.isClosed() || shared.session.terminalFatal() !== null) {
+      return "settled";
+    }
+    // Its answer is not what is waited for: the attempt's end is.
+    await shared.session
+      .sendUnary("host.status", {}, null, signal, null, undefined, false, null)
+      .catch(() => undefined);
+    return "settled";
+  } finally {
+    shared.streamClient.close("shared-session-attempt-settled");
+  }
 }
 
 /**

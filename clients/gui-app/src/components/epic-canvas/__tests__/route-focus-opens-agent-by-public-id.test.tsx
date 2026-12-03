@@ -9,6 +9,11 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedStreamMethodVersions,
+  resetNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
 import { AgentFocusRequestEffects } from "@/components/epic-canvas/hooks/use-agent-focus-request";
 import {
   type EpicRouteFocusIntent,
@@ -275,6 +280,17 @@ beforeEach(() => {
   resetNestedFocusNavigationIntentsForTests();
   __resetChatOpenExpectationsForTests();
   recordNegotiatedHostMethods(HOST_ID, ["agent.resolveReference"]);
+  // The line a subscribe on the chat's host negotiates, from its stream
+  // handshake: an open that states the expectation is decided on it.
+  recordNegotiatedStreamMethodVersions(
+    HOST_ID,
+    new Map([
+      [
+        "chat.subscribe",
+        { major: 1, minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR },
+      ],
+    ]),
+  );
   useAuthStore
     .getState()
     .setSignedIn(
@@ -288,6 +304,7 @@ afterEach(() => {
   cleanup();
   hostMocks.request.mockReset();
   resetNegotiatedManifests();
+  resetNegotiatedStreamVersions();
   __resetChatOpenExpectationsForTests();
   useAuthStore.getState().setSignedOut();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);

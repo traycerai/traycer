@@ -6,6 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { toast } from "sonner";
 import {
   afterEach,
   beforeEach,
@@ -31,8 +32,11 @@ import {
 } from "@/components/chat/__tests__/agent-reference-chip-support";
 import {
   __resetChatOpenExpectationsForTests,
+  markChatOpenExpectationChecked,
+  readChatOpenExpectation,
   setChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { ChatServing } from "@traycer/protocol/host/chat-serving/index";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type {
@@ -166,6 +170,13 @@ interface TestState {
   /** Per-chat `fatalClose.code` the `useExistingChatSessionFatalClose` mock
    * answers; unlisted chat ids answer `null` (no fatal close observed). */
   readonly fatalCloseCodeByChatId: Map<string, string>;
+  /** Per-chat full `fatalClose` the same mock answers while the open
+   * expectation still holds the token it names: a reissued expectation
+   * rebuilds the session, which has no fatal close. */
+  readonly fatalCloseByChatId: Map<
+    string,
+    { readonly token: string; readonly details: FatalErrorDetails }
+  >;
   /** Chat ids the `useCloudChatList` mock answers as present
    * (the same-host cloud-known exemption). */
   readonly cloudKnownChatIds: Set<string>;
@@ -206,6 +217,7 @@ const testState = vi.hoisted((): TestState => ({
   unreachableHostIds: new Set(),
   sessionHostId: null,
   fatalCloseCodeByChatId: new Map(),
+  fatalCloseByChatId: new Map(),
   cloudKnownChatIds: new Set(),
   otherCloudRows: [],
   sessionHostClient: null,
@@ -332,7 +344,16 @@ vi.mock("@/lib/registries/chat-session-registry", () => ({
     subscribe: () => () => undefined,
   }),
   useExistingChatSessionHandle: () => null,
-  useExistingChatSessionFatalClose: (_epicId: string, chatId: string) => {
+  useExistingChatSessionFatalClose: (epicId: string, chatId: string) => {
+    const full = testState.fatalCloseByChatId.get(chatId);
+    if (full !== undefined) {
+      const held = readChatOpenExpectation({
+        epicId,
+        chatId,
+        hostId: testState.sessionHostId ?? "",
+      });
+      return held?.token === full.token ? full.details : null;
+    }
     const code = testState.fatalCloseCodeByChatId.get(chatId);
     return code === undefined
       ? null
@@ -1865,7 +1886,6 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
       ADDRESS,
       { ownerUserId: OWNER_B, publicId: PUBLIC_ID },
       PUBLIC_ID,
-      () => false,
     );
     seedCanvas([CHAT], CHAT.instanceId);
   });
@@ -2974,4 +2994,96 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       container.querySelector(`[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`),
     ).toBeNull();
   });
+});
+
+describe("<TabGroupView /> a chat opened by address whose session closed fatally", () => {
+  const ADDRESS = { epicId: "epic-1", chatId: CHAT.id, hostId: CHAT.hostId };
+  const EXPECTED = { ownerUserId: "owner-b", publicId: "agt-public-1" };
+  const toastError = vi.spyOn(toast, "error");
+
+  function closedWith(
+    code: string,
+    hostCanonical: { readonly major: number; readonly minor: number } | null,
+  ): FatalErrorDetails {
+    return {
+      code,
+      reason: code,
+      incompatibleMethods: [
+        {
+          method: "chat.subscribe",
+          clientCanonical: { major: 1, minor: 49 },
+          hostCanonical,
+          blocking:
+            hostCanonical === null ? "host-missing-method" : "no-bridge",
+        },
+      ],
+      upgradeGuidance: null,
+    };
+  }
+
+  function holdExpectation(checked: boolean): string {
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
+    const entry = readChatOpenExpectation(ADDRESS);
+    if (entry === null) throw new Error("no expectation is held");
+    if (checked) markChatOpenExpectationChecked(ADDRESS, entry.token);
+    return entry.token;
+  }
+
+  function closeWith(token: string, details: FatalErrorDetails): void {
+    testState.fatalCloseByChatId.set(CHAT.id, { token, details });
+  }
+
+  beforeEach(() => {
+    toastError.mockClear();
+    __resetChatOpenExpectationsForTests();
+    testState.sessionHostId = CHAT.hostId;
+    seedCanvas([CHAT], CHAT.instanceId);
+  });
+
+  afterEach(() => {
+    cleanup();
+    __resetChatOpenExpectationsForTests();
+    testState.fatalCloseByChatId.clear();
+    testState.sessionHostId = null;
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
+  });
+
+  it("reissues a checked expectation, closing nothing and saying nothing, when the close verifies the peer's chat.subscribe line below 1.49", async () => {
+    const token = holdExpectation(true);
+    closeWith(token, closedWith("INCOMPATIBLE", { major: 1, minor: 48 }));
+
+    render(groupView([CHAT], CHAT.instanceId, true));
+
+    await waitFor(() => {
+      expect(readChatOpenExpectation(ADDRESS)?.token).not.toBe(token);
+    });
+    expect(readChatOpenExpectation(ADDRESS)).toMatchObject({
+      expected: EXPECTED,
+      checked: true,
+    });
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["an unchecked expectation", false],
+    ["a checked expectation, for a method that is missing", true],
+  ])(
+    "leaves %s as it is for an INCOMPATIBLE close that is not a verified line",
+    async (_title, checked) => {
+      const token = holdExpectation(checked);
+      closeWith(
+        token,
+        closedWith("INCOMPATIBLE", checked ? null : { major: 1, minor: 48 }),
+      );
+
+      render(groupView([CHAT], CHAT.instanceId, true));
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(readChatOpenExpectation(ADDRESS)?.token).toBe(token);
+      expect(toastError).not.toHaveBeenCalled();
+    },
+  );
 });

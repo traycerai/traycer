@@ -11,7 +11,6 @@ import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
-import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useTracyTranscriptOrigin } from "@/components/bots/tracy-transcript-origin-context";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { reaskAgentReference } from "@/hooks/agent/use-agent-reference-query";
@@ -30,6 +29,7 @@ import {
   readChatServingForOpen,
 } from "@/lib/chats/chat-serving-witness";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
+import { useSharedSessionAttempt } from "@/lib/host/use-durable-stream-transport";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
   navigateToTabIntent,
@@ -43,7 +43,6 @@ import {
   AGENT_NOT_CHECKED_NOTICE,
   AGENT_NOT_IDENTIFIED_NOTICE,
   decideAgentChipClick,
-  decideAgentOpen,
   decideOfflineAgentChipClick,
   listedAgentMatch,
   type AgentChipSource,
@@ -52,12 +51,6 @@ import {
 } from "./located-agent-open";
 
 const METHOD = "agent.resolveReference";
-
-/** A serving line known to be below `chat.subscribe@1.49`. */
-const BELOW_EXPECTATION_LINE: SchemaVersion = {
-  major: 1,
-  minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR - 1,
-};
 
 /**
  * The click of a chip that opens a chat by its address: the chip a chat of the
@@ -99,6 +92,7 @@ export function useAgentAddressOpen(args: {
   const tracyOrigin = useTracyTranscriptOrigin();
   const readiness = useReactiveHostReadiness(hostClient);
   const servingWitness = use(ChatServingWitnessContext);
+  const settleSharedSessionAttempt = useSharedSessionAttempt();
   const directory = useHostBinding()?.directory ?? null;
   // Decided before the click, from what is known then. Unknown support (the
   // handshake has not answered) is not absent: it opens nothing rather than
@@ -174,35 +168,6 @@ export function useAgentAddressOpen(args: {
                 },
                 verdict.expected,
                 askedText,
-                // Asked if the first, pinned open is refused for the serving
-                // peer's line: the rule for a peer below 1.49, from the task
-                // as it stands then.
-                () => {
-                  const taskHostId =
-                    handle === null
-                      ? null
-                      : (getEpicSessionHandleHostId(handle) ?? canvasHostId);
-                  return (
-                    handle !== null &&
-                    taskHostId !== null &&
-                    decideAgentOpen({
-                      agent: verdict.agent,
-                      source,
-                      legacyWinner: readLegacyWinner(),
-                      openTask: {
-                        epicId: handle.epicId,
-                        matchFor: (agent) =>
-                          listedAgentMatch(
-                            handle.store.getState(),
-                            agent,
-                            taskHostId,
-                          ),
-                        hasOpenChatTile: () => false,
-                      },
-                      servingChatSubscribeVersion: BELOW_EXPECTATION_LINE,
-                    }).kind === "open-here"
-                  );
-                },
               );
             }
             openTile(
@@ -369,12 +334,26 @@ export function useAgentAddressOpen(args: {
             return;
           }
           // The line a subscribe on that peer negotiates, from its stream
-          // handshake. Unknown is not below: the open is pinned at 1.49, and
-          // a refusal for the peer's line is decided again there.
-          const lined = decide(
-            getNegotiatedStreamMethodVersion(serving.hostId, "chat.subscribe"),
+          // handshake. Not known yet: bring the peer's shared session to the
+          // end of one attach attempt, which records it, and read it then.
+          // The open is decided once, on a known line; a peer whose handshake
+          // names no `chat.subscribe` line is not checked.
+          let line = getNegotiatedStreamMethodVersion(
+            serving.hostId,
+            "chat.subscribe",
           );
-          act(lined ?? { kind: "not-checked" });
+          if (line === null) {
+            await settleSharedSessionAttempt(serving.hostId, click.signal);
+            line = getNegotiatedStreamMethodVersion(
+              serving.hostId,
+              "chat.subscribe",
+            );
+          }
+          if (line === null) {
+            act({ kind: "not-checked" });
+            return;
+          }
+          act(decide(line) ?? { kind: "not-checked" });
         })
         .finally(() => {
           pendingClicks.current.delete(click);
@@ -391,6 +370,7 @@ export function useAgentAddressOpen(args: {
       handle,
       canvasHostId,
       servingWitness,
+      settleSharedSessionAttempt,
       directory,
       openTile,
       navigate,

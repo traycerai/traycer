@@ -146,6 +146,15 @@ const mocks = vi.hoisted(() => {
     navigateToTabIntent:
       vi.fn<(navigate: unknown, intent: unknown, source: unknown) => void>(),
     openTile: vi.fn<(intent: unknown, source: unknown) => void>(),
+    // The attach attempt a click runs on the serving host when its line is
+    // not known yet: a test makes it record the host's handshake and end.
+    settleAttempt:
+      vi.fn<
+        (
+          hostId: string,
+          signal: AbortSignal,
+        ) => Promise<"settled" | "not-shared">
+      >(),
     openEpicInBackground:
       vi.fn<
         (epicId: string, title: string | undefined, source: string) => void
@@ -160,6 +169,10 @@ const mocks = vi.hoisted(() => {
     operations: [] as Array<Promise<unknown>>,
   };
 });
+
+vi.mock("@/lib/host/use-durable-stream-transport", () => ({
+  useSharedSessionAttempt: () => mocks.settleAttempt,
+}));
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -340,6 +353,20 @@ beforeEach(() => {
   });
   mocks.records = [];
   mocks.operations.length = 0;
+  mocks.settleAttempt.mockReset();
+  // Unless a test says otherwise, the attempt reaches a host at the line.
+  mocks.settleAttempt.mockImplementation((hostId) => {
+    recordNegotiatedStreamMethodVersions(
+      hostId,
+      new Map([
+        [
+          "chat.subscribe",
+          { major: 1, minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR },
+        ],
+      ]),
+    );
+    return Promise.resolve("settled");
+  });
   useTaskLossRegister.setState({ byUserId: {} });
   useAuthStore
     .getState()
@@ -1692,7 +1719,6 @@ describe("a bare agent public id in a message", () => {
         ADDRESS,
         { ownerUserId: OWNER_KEY, publicId: STORED_PUBLIC_ID },
         AGENT_ID,
-        () => false,
       );
       const held = readChatOpenExpectation(ADDRESS);
       answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
@@ -1786,7 +1812,7 @@ describe("a bare agent public id in a message", () => {
       expect(readChatOpenExpectation(ADDRESS)).toBeNull();
     });
 
-    it("opens and files the expectation, unchecked, when the serving host's chat.subscribe is not known: the tile pins it", async () => {
+    it("runs one attempt on the serving host when its chat.subscribe is not known, and opens and files the expectation, unchecked, once it records the line", async () => {
       answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
       renderInEpic(openEpicListing({ chats: [] }));
 
@@ -1795,11 +1821,57 @@ describe("a bare agent public id in a message", () => {
       await waitFor(() => {
         expect(mocks.openTile).toHaveBeenCalledTimes(1);
       });
+      expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      expect(mocks.settleAttempt.mock.calls[0]?.[0]).toBe(HOST_ID);
       expect(readChatOpenExpectation(ADDRESS)).toMatchObject({
         expected: { ownerUserId: OWNER_KEY, publicId: STORED_PUBLIC_ID },
         checked: false,
       });
       expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it("says it could not check when the attempt records a line below the expectation's", async () => {
+      mocks.settleAttempt.mockImplementation(() => {
+        servingChatSubscribe(BELOW_EXPECTATION_MINOR);
+        return Promise.resolve("settled");
+      });
+      answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
+      renderInEpic(openEpicListing({ chats: [] }));
+
+      await clickChip();
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      });
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    });
+
+    it("says it could not check when the attempt records no chat.subscribe line", async () => {
+      mocks.settleAttempt.mockResolvedValue("settled");
+      answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
+      renderInEpic(openEpicListing({ chats: [] }));
+
+      await clickChip();
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      });
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    });
+
+    it("asks no attempt when the line is already known", async () => {
+      servingChatSubscribe(CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR);
+      answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
+      renderInEpic(openEpicListing({ chats: [] }));
+
+      await clickChip();
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(mocks.settleAttempt).not.toHaveBeenCalled();
     });
 
     it("opens and files the expectation when the serving host's chat.subscribe is negotiated at the expectation's line", async () => {

@@ -67,6 +67,15 @@ const mocks = vi.hoisted(() => {
     vi.fn<(method: string, params: unknown) => Promise<unknown>>();
   return {
     request,
+    // The attach attempt run on the serving peer when its line is not known
+    // yet: a test makes it record the peer's handshake and end.
+    settleAttempt:
+      vi.fn<
+        (
+          hostId: string,
+          signal: AbortSignal,
+        ) => Promise<"settled" | "not-shared">
+      >(),
     client: {
       getActiveHostId: () => "host-1",
       getRequestContextUserId: () => "user-test",
@@ -86,6 +95,10 @@ const serving = vi.hoisted(
     witness: PoolChatServingWitness | null;
   } => ({ entry: null, pool: false, witness: null }),
 );
+
+vi.mock("@/lib/host/use-durable-stream-transport", () => ({
+  useSharedSessionAttempt: () => mocks.settleAttempt,
+}));
 
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: (hostId: string) =>
@@ -186,6 +199,9 @@ interface RouteProps {
 
 let latest: RouteFocusRequest | null = null;
 
+/** The request the route names: a new one is a later focus on the same agent. */
+const requestClock = { at: 1 };
+
 function latestRequest(): RouteFocusRequest {
   if (latest === null) throw new Error("the route request was never read");
   return latest;
@@ -198,7 +214,7 @@ function Route(props: RouteProps): ReactNode {
     tabId: TAB_ID,
     focusArtifactId: props.focusArtifactId,
     focusAgentPublicId: props.focusAgentPublicId,
-    focusedAt: 1,
+    focusedAt: requestClock.at,
     activeArtifactId: props.active?.id ?? null,
     activeArtifactRef: props.active,
   });
@@ -211,7 +227,7 @@ function Route(props: RouteProps): ReactNode {
       epicId={TASK_ID}
       tabId={TAB_ID}
       publicId={props.focusAgentPublicId}
-      focusedAt={1}
+      focusedAt={requestClock.at}
     />
   ) : null;
 }
@@ -237,7 +253,7 @@ function mount(props: RouteProps): void {
 function mountWith(
   props: RouteProps,
   prepare: (handle: OpenEpicStoreHandle) => void,
-): void {
+): { readonly rerender: () => void; readonly unmount: () => void } {
   const handle = openStoreForTest({
     epicId: TASK_ID,
     userId: null,
@@ -248,19 +264,43 @@ function mountWith(
     writeCommand: null,
   });
   prepare(handle);
-  render(
+  const tree = (): ReactNode => (
     <QueryClientProvider client={queryClient}>
       <EpicSessionContext value={handle}>
         <ChatServingWitnessContext.Provider value={serving.witness}>
           <Route {...props} />
         </ChatServingWitnessContext.Provider>
       </EpicSessionContext>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(tree());
+  return {
+    rerender: () => {
+      view.rerender(tree());
+    },
+    unmount: () => {
+      view.unmount();
+    },
+  };
 }
 
 beforeEach(() => {
   latest = null;
+  requestClock.at = 1;
+  mocks.settleAttempt.mockReset();
+  // Unless a test says otherwise, the attempt reaches a peer at the line.
+  mocks.settleAttempt.mockImplementation((hostId) => {
+    recordNegotiatedStreamMethodVersions(
+      hostId,
+      new Map([
+        [
+          "chat.subscribe",
+          { major: 1, minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR },
+        ],
+      ]),
+    );
+    return Promise.resolve("settled");
+  });
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -811,25 +851,258 @@ describe("a route that names an agent whose chat is served by another peer", () 
     expect(latestRequest().agentTarget).toBeNull();
   });
 
-  it("opens with the expectation, unchecked and refusing the rule for a peer below the line, when the peer's line is unknown", async () => {
-    const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
-    resetNegotiatedStreamVersions();
-    answerWith(agentAnswer({ taskId: TASK_ID }));
-    mount(route);
-    await waitFor(() => {
-      expect(client.sessions).toHaveLength(1);
+  describe("with the peer's chat.subscribe line not known yet", () => {
+    /** What the attach attempt on the peer records, where a test says it records anything. */
+    function attemptRecords(minor: number | null): void {
+      mocks.settleAttempt.mockImplementation((hostId) => {
+        if (minor !== null) {
+          recordNegotiatedStreamMethodVersions(
+            hostId,
+            new Map([["chat.subscribe", { major: 1, minor }]]),
+          );
+        }
+        return Promise.resolve("settled");
+      });
+    }
+
+    async function mountAtRest(): Promise<void> {
+      const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+      resetNegotiatedStreamVersions();
+      answerWith(agentAnswer({ taskId: TASK_ID }));
+      mount(route);
+      await waitFor(() => {
+        expect(client.sessions).toHaveLength(1);
+      });
+      state(client, "at-rest");
+    }
+
+    it("runs one attempt on the serving peer, and opens with the expectation, unchecked, once it records the line", async () => {
+      attemptRecords(OWNER_AT_LINE);
+
+      await mountAtRest();
+
+      await waitFor(() => {
+        expect(latestRequest().agentTarget).not.toBeNull();
+      });
+      expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      expect(mocks.settleAttempt.mock.calls[0]?.[0]).toBe(POOL_HOST_ID);
+      expect(expectationOf()).toMatchObject({
+        expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
+        checked: false,
+      });
+      expect(toastError).not.toHaveBeenCalled();
     });
 
-    state(client, "at-rest");
+    it("keeps asking while the attempt runs, deciding nothing", async () => {
+      const gate = Promise.withResolvers<void>();
+      mocks.settleAttempt.mockImplementation(async (hostId) => {
+        await gate.promise;
+        recordNegotiatedStreamMethodVersions(
+          hostId,
+          new Map([["chat.subscribe", { major: 1, minor: OWNER_AT_LINE }]]),
+        );
+        return "settled";
+      });
 
-    await waitFor(() => {
-      expect(latestRequest().agentTarget).not.toBeNull();
+      await mountAtRest();
+      await waitFor(() => {
+        expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      });
+
+      expect(latestRequest()).toMatchObject({
+        asking: true,
+        agentTarget: null,
+      });
+      expect(toastError).not.toHaveBeenCalled();
+      await act(async () => {
+        gate.resolve();
+        await gate.promise;
+      });
+      await waitFor(() => {
+        expect(latestRequest().agentTarget).not.toBeNull();
+      });
     });
-    expect(expectationOf()).toMatchObject({
-      expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
-      checked: false,
+
+    it("refuses as not checked, once, when the attempt records a line below the expectation's", async () => {
+      attemptRecords(BELOW_LINE);
+
+      await mountAtRest();
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith(
+          "Couldn't check this agent",
+          expect.anything(),
+        );
+      });
+      expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      expect(latestRequest().agentTarget).toBeNull();
+      expect(expectationOf()).toBeNull();
     });
-    expect(expectationOf()?.belowLineOpens()).toBe(false);
+
+    it("refuses as not checked when the attempt ends with no line recorded", async () => {
+      attemptRecords(null);
+
+      await mountAtRest();
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith(
+          "Couldn't check this agent",
+          expect.anything(),
+        );
+      });
+      expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      expect(latestRequest().agentTarget).toBeNull();
+      expect(expectationOf()).toBeNull();
+    });
+
+    it("aborts the attempt when the request goes away while it runs, and decides nothing after", async () => {
+      const gate = Promise.withResolvers<void>();
+      let attemptSignal: AbortSignal | null = null;
+      mocks.settleAttempt.mockImplementation(async (hostId, signal) => {
+        attemptSignal = signal;
+        await gate.promise;
+        recordNegotiatedStreamMethodVersions(
+          hostId,
+          new Map([["chat.subscribe", { major: 1, minor: OWNER_AT_LINE }]]),
+        );
+        return "settled";
+      });
+      const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+      resetNegotiatedStreamVersions();
+      answerWith(agentAnswer({ taskId: TASK_ID }));
+      const view = mountWith(route, () => undefined);
+      await waitFor(() => {
+        expect(client.sessions).toHaveLength(1);
+      });
+      state(client, "at-rest");
+      await waitFor(() => {
+        expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      });
+
+      view.unmount();
+      await act(async () => {
+        gate.resolve();
+        await gate.promise;
+      });
+
+      expect((attemptSignal as AbortSignal | null)?.aborted).toBe(true);
+      expect(expectationOf()).toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it("does not run an attempt for a peer whose line is already known", async () => {
+      const client = serveFrom({ owner: OWNER_AT_LINE, pool: OWNER_AT_LINE });
+      answerWith(agentAnswer({ taskId: TASK_ID }));
+      mount(route);
+      await waitFor(() => {
+        expect(client.sessions).toHaveLength(1);
+      });
+
+      state(client, "at-rest");
+
+      await waitFor(() => {
+        expect(latestRequest().agentTarget).not.toBeNull();
+      });
+      expect(mocks.settleAttempt).not.toHaveBeenCalled();
+    });
+
+    it("does not run an attempt before the server has said which peer serves the chat", async () => {
+      const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+      resetNegotiatedStreamVersions();
+      answerWith(agentAnswer({ taskId: TASK_ID }));
+      mount(route);
+      await waitFor(() => {
+        expect(client.sessions).toHaveLength(1);
+      });
+      await waitFor(() => {
+        expect(mocks.request).toHaveBeenCalledTimes(1);
+      });
+
+      expect(mocks.settleAttempt).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["an answer for another task", agentAnswer({ taskId: OTHER_TASK_ID })],
+      [
+        "an answer that no longer states the public id",
+        { ...agentAnswer({ taskId: TASK_ID }), publicId: null },
+      ],
+    ])("refuses %s at once, running no attempt", async (_title, answer) => {
+      serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+      resetNegotiatedStreamVersions();
+      answerWith(answer);
+
+      mount(route);
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith(
+          "This agent could not be identified",
+          expect.anything(),
+        );
+      });
+      expect(mocks.settleAttempt).not.toHaveBeenCalled();
+    });
+
+    it("counts an attempt for its own request only: a later request holds asking until its own attempt has ended", async () => {
+      const second = Promise.withResolvers<void>();
+      let attempts = 0;
+      mocks.settleAttempt.mockImplementation(async () => {
+        attempts += 1;
+        if (attempts === 2) await second.promise;
+        return "settled";
+      });
+      const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+      resetNegotiatedStreamVersions();
+      answerWith(agentAnswer({ taskId: TASK_ID }));
+      const view = mountWith(route, () => undefined);
+      await waitFor(() => {
+        expect(client.sessions).toHaveLength(1);
+      });
+      state(client, "at-rest");
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledTimes(1);
+      });
+
+      act(() => {
+        requestClock.at = 2;
+        view.rerender();
+      });
+
+      // The answer of the later request retains the chat's state again.
+      await waitFor(() => {
+        expect(client.sessions).toHaveLength(2);
+      });
+      act(() => {
+        client.sessions[1]?.emit(
+          {
+            kind: "serving",
+            hasBinaryPayload: false,
+            serving: {
+              ownerHostId: HOST_ID,
+              state: "at-rest",
+              catchingUp: null,
+            },
+          },
+          null,
+        );
+      });
+      await waitFor(() => {
+        expect(mocks.settleAttempt).toHaveBeenCalledTimes(2);
+      });
+
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(latestRequest()).toMatchObject({
+        asking: true,
+        agentTarget: null,
+      });
+      await act(async () => {
+        second.resolve();
+        await second.promise;
+      });
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledTimes(2);
+      });
+    });
   });
 
   it("refuses at once, with the witness silent, an answer for another task", async () => {

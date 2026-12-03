@@ -40,6 +40,7 @@ import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/ag
 import {
   __resetChatOpenExpectationsForTests,
   readChatOpenExpectation,
+  reissueCheckedChatOpenExpectation,
   setChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
@@ -1447,10 +1448,11 @@ describe("the production chat stream client factory forwards every probe", () =>
  */
 class NegotiatingChatClient extends FakeStreamClient {
   private readonly hostId: string;
-  private readonly peerMinor: number;
+  private readonly peerMinor: () => number;
   private readonly opened: WireOpen[];
 
-  constructor(hostId: string, peerMinor: number, opened: WireOpen[]) {
+  /** `peerMinor` is read at each open: a peer can come back on another line. */
+  constructor(hostId: string, peerMinor: () => number, opened: WireOpen[]) {
     super(true);
     this.hostId = hostId;
     this.peerMinor = peerMinor;
@@ -1477,7 +1479,7 @@ class NegotiatingChatClient extends FakeStreamClient {
     pinnedTo: SchemaVersion | null,
     paramsProvider: (onWireVersion: SchemaVersion | null) => unknown,
   ): FakeStreamSession {
-    const peer: SchemaVersion = { major: 1, minor: this.peerMinor };
+    const peer: SchemaVersion = { major: 1, minor: this.peerMinor() };
     if (pinnedTo !== null && peer.minor < pinnedTo.minor) {
       const refused = this.subscribe(method, null);
       refused.emitFatalWithCode("INCOMPATIBLE", "the peer is below the pin");
@@ -1551,13 +1553,18 @@ describe("a tile holding an open expectation follows the line of the peer servin
   async function openExpectingTile() {
     const servingClient = new FakeStreamClient(true);
     const opened: WireOpen[] = [];
+    // The line each peer negotiates at its next open.
+    const peerMinors = new Map<string, number>([
+      [OWNER_HOST_ID, AT_THE_LINE],
+      [POOL_HOST_ID, BELOW_THE_LINE],
+    ]);
     servingWitness = new PoolChatServingWitness();
     servingWitness.setStreamClient(servingClient);
     signIn();
     openTransportRef.fn = (servingHostId) => {
       const client = new NegotiatingChatClient(
         servingHostId,
-        servingHostId === POOL_HOST_ID ? BELOW_THE_LINE : AT_THE_LINE,
+        () => peerMinors.get(servingHostId) ?? BELOW_THE_LINE,
         opened,
       );
       return { wsStreamClient: client, close: () => client.close() };
@@ -1566,7 +1573,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
     // A host this build may own a session on, with a session of its own.
     hostEntryRef.value = ownableTeamSandbox();
     readySessionHosts.value = new Set([OWNER_HOST_ID]);
-    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1", () => false);
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
 
     const { result } = renderHook(
       () => useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, true),
@@ -1585,7 +1592,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
         );
       });
     };
-    return { result, opened, serve };
+    return { result, opened, serve, peerMinors };
   }
 
   /** A server frame on `open`'s session: the peer accepting what it was opened with. */
@@ -1693,5 +1700,70 @@ describe("a tile holding an open expectation follows the line of the peer servin
     });
     expect(states(opened[1])).toBe("expected");
     expect(checked()).toBe(false);
+  });
+
+  describe("a checked expectation reissued because the peer's line is verified below 1.49", () => {
+    /** The owner host accepted the pinned first open: the expectation is checked. */
+    async function checkedTile() {
+      const tile = await openExpectingTile();
+      tile.serve("live");
+      await waitFor(() => expect(tile.opened).toHaveLength(1));
+      firstFrame(tile.opened[0]);
+      expect(checked()).toBe(true);
+      return tile;
+    }
+
+    function reissue(): string {
+      const entry = readChatOpenExpectation(ADDRESS);
+      if (entry === null) throw new Error("no expectation is held");
+      act(() => {
+        reissueCheckedChatOpenExpectation(ADDRESS, entry.token);
+      });
+      return entry.token;
+    }
+
+    it("rebuilds the session unpinned, without `expected`, when the same peer comes back at 1.48", async () => {
+      const { opened, peerMinors } = await checkedTile();
+      peerMinors.set(OWNER_HOST_ID, BELOW_THE_LINE);
+
+      const before = reissue();
+
+      await waitFor(() => expect(opened).toHaveLength(2));
+      expect(readChatOpenExpectation(ADDRESS)?.token).not.toBe(before);
+      expect(opened[1]).toMatchObject({
+        hostId: OWNER_HOST_ID,
+        pinned: false,
+        refused: false,
+      });
+      expect(opened[1]?.version?.minor).toBe(BELOW_THE_LINE);
+      expect(states(opened[1])).toBe("no-key");
+      expect(checked()).toBe(true);
+      expect(readChatOpenExpectation(ADDRESS)?.expected).toEqual(EXPECTED);
+    });
+
+    it("rebuilds the session unpinned, stating `expected`, when the peer comes back at 1.49", async () => {
+      const { opened } = await checkedTile();
+
+      reissue();
+
+      await waitFor(() => expect(opened).toHaveLength(2));
+      expect(opened[1]).toMatchObject({
+        hostId: OWNER_HOST_ID,
+        pinned: false,
+        refused: false,
+      });
+      expect(states(opened[1])).toBe("expected");
+    });
+
+    it("keeps the pinned session when no reissue is asked: the same token rebuilds nothing", async () => {
+      const { opened } = await checkedTile();
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(opened).toHaveLength(1);
+      expect(opened[0]?.session.closed).toBe(false);
+    });
   });
 });

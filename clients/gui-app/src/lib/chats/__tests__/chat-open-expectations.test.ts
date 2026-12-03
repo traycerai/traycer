@@ -12,6 +12,7 @@ import {
   hasOpenChatTileAt,
   markChatOpenExpectationChecked,
   readChatOpenExpectation,
+  reissueCheckedChatOpenExpectation,
   setChatOpenExpectation,
   useChatOpenExpectation,
   type ChatOpenAddress,
@@ -24,7 +25,6 @@ const ADDRESS: ChatOpenAddress = {
 };
 const EXPECTED = { ownerUserId: "owner-1", publicId: "agt-public-1" };
 const TAB = "tab-1";
-const neverOpens = (): boolean => false;
 const OTHER_TAB = "tab-2";
 
 beforeEach(() => {
@@ -67,15 +67,10 @@ function tokenOf(address: ChatOpenAddress): string {
 
 describe("filing an open expectation", () => {
   it("keeps an equal entry and its token, so opening the same agent again does not resubscribe an open tile", () => {
-    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1", neverOpens);
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
     const first = tokenOf(ADDRESS);
 
-    setChatOpenExpectation(
-      ADDRESS,
-      { ...EXPECTED },
-      "agt-public-1",
-      neverOpens,
-    );
+    setChatOpenExpectation(ADDRESS, { ...EXPECTED }, "agt-public-1");
 
     expect(tokenOf(ADDRESS)).toBe(first);
   });
@@ -85,10 +80,10 @@ describe("filing an open expectation", () => {
     ["the owner", { ...EXPECTED, ownerUserId: "owner-2" }, "agt-public-1"],
     ["the public id", { ...EXPECTED, publicId: null }, "agt-public-1"],
   ])("mints a new token when %s differs", (_name, expected, askedText) => {
-    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1", neverOpens);
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
     const first = tokenOf(ADDRESS);
 
-    setChatOpenExpectation(ADDRESS, expected, askedText, neverOpens);
+    setChatOpenExpectation(ADDRESS, expected, askedText);
 
     expect(tokenOf(ADDRESS)).not.toBe(first);
     expect(readChatOpenExpectation(ADDRESS)).toMatchObject({
@@ -97,48 +92,38 @@ describe("filing an open expectation", () => {
     });
   });
 
-  it("files an expectation unchecked, carrying the rule it was filed with", () => {
-    const opens = (): boolean => true;
-
-    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1", opens);
+  it("files an expectation unchecked", () => {
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
 
     expect(readChatOpenExpectation(ADDRESS)?.checked).toBe(false);
-    expect(readChatOpenExpectation(ADDRESS)?.belowLineOpens()).toBe(true);
   });
 
-  it("keeps the token and what was checked when an equal expectation is filed again, and takes the new rule", () => {
-    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1", neverOpens);
+  it("keeps the token and what was checked when an equal expectation is filed again", () => {
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
     const first = tokenOf(ADDRESS);
     markChatOpenExpectationChecked(ADDRESS, first);
 
-    setChatOpenExpectation(
-      ADDRESS,
-      { ...EXPECTED },
-      "agt-public-1",
-      () => true,
-    );
+    setChatOpenExpectation(ADDRESS, { ...EXPECTED }, "agt-public-1");
 
     expect(tokenOf(ADDRESS)).toBe(first);
     expect(readChatOpenExpectation(ADDRESS)?.checked).toBe(true);
-    expect(readChatOpenExpectation(ADDRESS)?.belowLineOpens()).toBe(true);
   });
 
   it("files a different expectation unchecked, whatever the one it replaces had checked", () => {
-    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1", neverOpens);
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
     markChatOpenExpectationChecked(ADDRESS, tokenOf(ADDRESS));
 
     setChatOpenExpectation(
       ADDRESS,
       { ...EXPECTED, ownerUserId: "owner-2" },
       "agt-public-1",
-      neverOpens,
     );
 
     expect(readChatOpenExpectation(ADDRESS)?.checked).toBe(false);
   });
 
   it("keys an expectation by task, chat and host, so another host's tile for the chat id holds none", () => {
-    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1", neverOpens);
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
 
     expect(
       readChatOpenExpectation({ ...ADDRESS, hostId: "host-sibling" }),
@@ -149,7 +134,7 @@ describe("filing an open expectation", () => {
   });
 
   it("forgets an expectation on request", () => {
-    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1", neverOpens);
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
 
     clearChatOpenExpectation(ADDRESS);
 
@@ -159,7 +144,7 @@ describe("filing an open expectation", () => {
 
 describe("marking an open expectation checked", () => {
   it("marks the expectation of that token, and tells its readers", () => {
-    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1", neverOpens);
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
     const { result } = renderHook(() => useChatOpenExpectation(ADDRESS));
     expect(result.current?.checked).toBe(false);
 
@@ -172,13 +157,12 @@ describe("marking an open expectation checked", () => {
   });
 
   it("marks nothing for another token: an earlier expectation's open does not check a later one", () => {
-    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1", neverOpens);
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
     const earlier = tokenOf(ADDRESS);
     setChatOpenExpectation(
       ADDRESS,
       { ...EXPECTED, ownerUserId: "owner-2" },
       "agt-public-1",
-      neverOpens,
     );
 
     markChatOpenExpectationChecked(ADDRESS, earlier);
@@ -196,8 +180,88 @@ describe("marking an open expectation checked", () => {
     useEpicCanvasStore
       .getState()
       .openTileInTab(TAB, chatTile("inst-1", "host-1"));
-    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1", neverOpens);
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
     markChatOpenExpectationChecked(ADDRESS, tokenOf(ADDRESS));
+    expect(readChatOpenExpectation(ADDRESS)?.checked).toBe(true);
+
+    closeTile(TAB, "inst-1");
+
+    expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+  });
+});
+
+describe("reissuing a checked open expectation", () => {
+  function fileChecked(): string {
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
+    const token = tokenOf(ADDRESS);
+    markChatOpenExpectationChecked(ADDRESS, token);
+    return token;
+  }
+
+  it("gives the entry a new token, keeping what it expects, what was asked and that it was checked, and tells its readers", () => {
+    const first = fileChecked();
+    const { result } = renderHook(() => useChatOpenExpectation(ADDRESS));
+    expect(result.current?.token).toBe(first);
+
+    act(() => {
+      reissueCheckedChatOpenExpectation(ADDRESS, first);
+    });
+
+    expect(result.current?.token).not.toBe(first);
+    expect(readChatOpenExpectation(ADDRESS)).toEqual({
+      expected: EXPECTED,
+      askedText: "agt-public-1",
+      token: result.current?.token,
+      checked: true,
+    });
+  });
+
+  it("reissues an entry once: the old token no longer names it", () => {
+    const first = fileChecked();
+    reissueCheckedChatOpenExpectation(ADDRESS, first);
+    const second = tokenOf(ADDRESS);
+
+    reissueCheckedChatOpenExpectation(ADDRESS, first);
+
+    expect(tokenOf(ADDRESS)).toBe(second);
+  });
+
+  it("does not reissue an unchecked expectation: a session pinned for its first check keeps the pin", () => {
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
+    const first = tokenOf(ADDRESS);
+
+    reissueCheckedChatOpenExpectation(ADDRESS, first);
+
+    expect(tokenOf(ADDRESS)).toBe(first);
+    expect(readChatOpenExpectation(ADDRESS)?.checked).toBe(false);
+  });
+
+  it("does not reissue for another token: a later expectation is not the one the closed session held", () => {
+    const earlier = fileChecked();
+    setChatOpenExpectation(
+      ADDRESS,
+      { ...EXPECTED, ownerUserId: "owner-2" },
+      "agt-public-1",
+    );
+    const later = tokenOf(ADDRESS);
+    markChatOpenExpectationChecked(ADDRESS, later);
+
+    reissueCheckedChatOpenExpectation(ADDRESS, earlier);
+
+    expect(tokenOf(ADDRESS)).toBe(later);
+  });
+
+  it("reissues nothing for an address that holds no expectation", () => {
+    reissueCheckedChatOpenExpectation(ADDRESS, "expectation-1");
+
+    expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+  });
+
+  it("keeps a reissued entry's tile bookkeeping: it is dropped when the last tile closes", () => {
+    useEpicCanvasStore
+      .getState()
+      .openTileInTab(TAB, chatTile("inst-1", "host-1"));
+    reissueCheckedChatOpenExpectation(ADDRESS, fileChecked());
     expect(readChatOpenExpectation(ADDRESS)?.checked).toBe(true);
 
     closeTile(TAB, "inst-1");
@@ -226,7 +290,7 @@ describe("an open expectation while its tile is open", () => {
     useEpicCanvasStore
       .getState()
       .openTileInTab(TAB, chatTile("inst-1", "host-1"));
-    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1", neverOpens);
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
 
     closeTile(TAB, "inst-1");
 
@@ -243,7 +307,7 @@ describe("an open expectation while its tile is open", () => {
     useEpicCanvasStore
       .getState()
       .openTileInTab(OTHER_TAB, chatTile("inst-2", "host-1"));
-    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1", neverOpens);
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
 
     closeTile(TAB, "inst-1");
 
@@ -260,7 +324,7 @@ describe("an open expectation while its tile is open", () => {
     useEpicCanvasStore
       .getState()
       .openTileInTab(TAB, chatTile("inst-1", "host-1"));
-    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1", neverOpens);
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
 
     useEpicCanvasStore.getState().setActiveTab(OTHER_TAB);
     useEpicCanvasStore.getState().setActiveTab(TAB);
@@ -269,7 +333,7 @@ describe("an open expectation while its tile is open", () => {
   });
 
   it("waits for a tile not opened yet, and survives an unrelated canvas change meanwhile", () => {
-    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1", neverOpens);
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
 
     useEpicCanvasStore.getState().openTileInTab(
       TAB,
@@ -293,7 +357,7 @@ describe("an open expectation while its tile is open", () => {
     useEpicCanvasStore
       .getState()
       .openTileInTab(TAB, chatTile("inst-sibling", "host-sibling"));
-    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1", neverOpens);
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
 
     closeTile(TAB, "inst-sibling");
 

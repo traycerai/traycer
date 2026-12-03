@@ -1,3 +1,4 @@
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { browserSessionTileId } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import { requestPaneOpenerFocus } from "@/lib/canvas/focus-pane-opener";
@@ -891,8 +892,8 @@ function usePublishedChatFallbackRef(args: {
   readonly cloudListAuthorizesChatAbsence: boolean;
   /** Why a team sandbox's chat is catching up, shown above a substituted copy. */
   readonly catchingUp: ChatCatchingUpReason | null;
-  /** The chat session's fatal close code, for a chat tab. */
-  readonly fatalCode: string | null;
+  /** The chat session's fatal close, for a chat tab. */
+  readonly fatalClose: FatalErrorDetails | null;
   /** What this chat tab's open by address expects, while it is held. */
   readonly addressOpen: ChatOpenExpectationEntry | null;
 } {
@@ -1018,7 +1019,7 @@ function usePublishedChatFallbackRef(args: {
       cloudChatsCloudAuthorized,
     ),
     catchingUp: tabServing.catchingUp,
-    fatalCode,
+    fatalClose: isChat ? fatalClose : null,
     addressOpen: addressOpen.entry,
   };
 }
@@ -1184,7 +1185,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     isCloudKnown,
     cloudListAuthorizesChatAbsence,
     catchingUp,
-    fatalCode,
+    fatalClose,
     addressOpen,
   } = usePublishedChatFallbackRef({
     activeTab,
@@ -1211,7 +1212,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   useCloseRefusedAddressOpen({
     address: { epicId, chatId: activeTab.id, hostId: activeTab.hostId },
     expectation: addressOpen,
-    fatalCode,
+    fatalClose,
     close: closeRefusedAddressOpen,
   });
   // Per-tab membership selectors: each tab only re-renders when its own

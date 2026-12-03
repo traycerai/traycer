@@ -2,7 +2,7 @@ import {
   useChatServingHostId,
   useChatServingSettled,
 } from "@/lib/chats/chat-serving-witness";
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { useStore } from "zustand";
 import {
@@ -19,6 +19,7 @@ import {
   type ListedAgentMatch,
 } from "@/components/chat/located-agent-open";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
+import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import {
@@ -27,6 +28,7 @@ import {
 } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useSharedSessionAttempt } from "@/lib/host/use-durable-stream-transport";
 import {
   useHostMethodSupport,
   useNegotiatedStreamMethodVersion,
@@ -224,6 +226,65 @@ type Verdict =
   | { readonly kind: "fault"; readonly error: HostRpcError };
 
 /**
+ * The serving peer of the answered chat and its `chat.subscribe` line: whether
+ * the peer is decided (the tile waits for the same answer before it
+ * subscribes), the line its handshake recorded, and whether an attach attempt
+ * meant to record it has ended. Nothing is read for no answer.
+ */
+function useAnsweredServingLine(input: {
+  readonly answered: ChatServingKey | null;
+  readonly requestKey: string;
+}): {
+  readonly servingSettled: boolean;
+  readonly servingVersion: SchemaVersion | null;
+  readonly lineAttemptSettled: boolean;
+} {
+  const servingKey = input.answered ?? { hostId: "", epicId: "", chatId: "" };
+  const servingSettled = useChatServingSettled(servingKey);
+  const servingHostId = useChatServingHostId(servingKey);
+  const servingVersion = useNegotiatedStreamMethodVersion(
+    input.answered === null ? null : servingHostId,
+    "chat.subscribe",
+  );
+  const lineAttemptSettled = useServingLineAttemptSettled({
+    awaiting:
+      input.answered !== null && servingSettled && servingVersion === null,
+    servingHostId,
+    requestKey: input.requestKey,
+  });
+  return { servingSettled, servingVersion, lineAttemptSettled };
+}
+
+/**
+ * Whether one attach attempt on the serving peer's shared session has ended
+ * since its line was found missing. That attempt's handshake records the
+ * peer's line, so a line still missing after it is one the peer does not
+ * state. Keyed by the request and the peer: an attempt for another request or
+ * another peer does not count for this one.
+ */
+function useServingLineAttemptSettled(input: {
+  readonly awaiting: boolean;
+  readonly servingHostId: string;
+  readonly requestKey: string;
+}): boolean {
+  const { awaiting, servingHostId } = input;
+  const settleSharedSessionAttempt = useSharedSessionAttempt();
+  const attemptKey = `${input.requestKey}\u0000${servingHostId}`;
+  const [settledKey, setSettledKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (!awaiting) return;
+    const attempt = new AbortController();
+    void settleSharedSessionAttempt(servingHostId, attempt.signal).then(() => {
+      if (!attempt.signal.aborted) setSettledKey(attemptKey);
+    });
+    return () => {
+      attempt.abort();
+    };
+  }, [awaiting, servingHostId, attemptKey, settleSharedSessionAttempt]);
+  return settledKey === attemptKey;
+}
+
+/**
  * The open a focus request's answer earns, once the answer names an agent of
  * this task by the requested public id. Only an open that files an
  * expectation depends on the serving peer's line, so only it waits for that
@@ -236,6 +297,8 @@ function decideFocusOpen(input: {
   readonly answeredTileOpen: boolean;
   readonly servingSettled: boolean;
   readonly servingVersion: SchemaVersion | null;
+  /** Whether an attach attempt on the serving peer has ended since it settled. */
+  readonly lineAttemptSettled: boolean;
 }): Verdict {
   const { agent } = input;
   const target = {
@@ -260,6 +323,12 @@ function decideFocusOpen(input: {
   const unlined = decideAt(null);
   const needsLine = unlined.kind === "open-here" && unlined.expected !== null;
   if (needsLine && !input.servingSettled) return ASKING;
+  if (needsLine && input.servingVersion === null) {
+    // A peer whose handshake names no `chat.subscribe` line is not checked.
+    return input.lineAttemptSettled
+      ? { kind: "refused", notice: AGENT_NOT_CHECKED_NOTICE }
+      : ASKING;
+  }
   const decided = needsLine ? decideAt(input.servingVersion) : unlined;
   switch (decided.kind) {
     case "open-here":
@@ -339,17 +408,14 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   // The line of the peer the tile will dial: the chat's host while it is
   // live, the pool at rest. Decided only once that peer is (the tile waits
   // for the same answer before it subscribes).
-  const servingKey = {
-    hostId: answeredHostId ?? "",
-    epicId,
-    chatId: answeredChatId ?? "",
-  };
-  const servingSettled = useChatServingSettled(servingKey);
-  const servingHostId = useChatServingHostId(servingKey);
-  const servingVersion = useNegotiatedStreamMethodVersion(
-    answeredHostId === null ? null : servingHostId,
-    "chat.subscribe",
-  );
+  const { servingSettled, servingVersion, lineAttemptSettled } =
+    useAnsweredServingLine({
+      answered:
+        answeredHostId === null || answeredChatId === null
+          ? null
+          : { hostId: answeredHostId, epicId, chatId: answeredChatId },
+      requestKey: String(focusedAt),
+    });
 
   const verdict = useMemo((): Verdict => {
     if (answer.error !== null) {
@@ -381,6 +447,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       answeredTileOpen,
       servingSettled,
       servingVersion,
+      lineAttemptSettled,
     });
   }, [
     answer.error,
@@ -393,6 +460,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     answeredTileOpen,
     servingSettled,
     servingVersion,
+    lineAttemptSettled,
   ]);
 
   const key = keyOf({ epicId, tabId, publicId, focusedAt });
@@ -403,8 +471,6 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
         { epicId, chatId: verdict.target.id, hostId: verdict.target.hostId },
         verdict.expected,
         publicId,
-        // A chip the host answered never takes the rule for a peer below 1.49.
-        () => false,
       );
     }
     if (verdict.kind === "fault") {

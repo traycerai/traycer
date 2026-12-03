@@ -37,17 +37,11 @@ export interface ChatOpenExpectationEntry {
   /**
    * Whether a serving peer at `chat.subscribe@1.49` or later has accepted an
    * open stating this expectation. Until then every open is pinned at 1.49;
-   * after it, a resubscribe on a peer below 1.49 (the server pool for a chat
-   * at rest) goes unpinned, without the expectation.
+   * after it, a session rebuilt for a peer whose line is verified below 1.49
+   * (the server pool for a chat at rest) goes unpinned, without the
+   * expectation, and states it again on a 1.49 line.
    */
   readonly checked: boolean;
-  /**
-   * The open decided again under the rule for a peer below 1.49, asked when
-   * the first, pinned open is refused for the peer's line: `true` opens the
-   * chat unpinned, `false` refuses it. Read at the refusal, from the task as
-   * it stands then.
-   */
-  readonly belowLineOpens: () => boolean;
 }
 
 export interface ChatOpenAddress {
@@ -77,7 +71,6 @@ export function setChatOpenExpectation(
   address: ChatOpenAddress,
   expected: ChatOpenExpectation,
   askedText: string,
-  belowLineOpens: () => boolean,
 ): void {
   const held = entries.get(keyOf(address));
   if (
@@ -86,8 +79,6 @@ export function setChatOpenExpectation(
     held.expected.ownerUserId === expected.ownerUserId &&
     held.expected.publicId === expected.publicId
   ) {
-    // The latest open decides a refusal; the token and what was checked stay.
-    entries.set(keyOf(address), { ...held, belowLineOpens });
     return;
   }
   nextToken += 1;
@@ -96,7 +87,6 @@ export function setChatOpenExpectation(
     askedText,
     token: `expectation-${nextToken}`,
     checked: false,
-    belowLineOpens,
   });
   watchTileClosesOnce();
   notify();
@@ -169,6 +159,24 @@ export function markChatOpenExpectationChecked(
   const held = entries.get(key);
   if (held === undefined || held.token !== token || held.checked) return;
   entries.set(key, { ...held, checked: true });
+  notify();
+}
+
+/**
+ * Gives a checked expectation `token` a new token, so its session is rebuilt:
+ * a session pinned at 1.49 keeps that pin across its own reconnects, and a
+ * checked expectation's rebuilt session is not pinned. Asked only when the
+ * serving peer's `chat.subscribe` line is verified below 1.49.
+ */
+export function reissueCheckedChatOpenExpectation(
+  address: ChatOpenAddress,
+  token: string,
+): void {
+  const key = keyOf(address);
+  const held = entries.get(key);
+  if (held === undefined || held.token !== token || !held.checked) return;
+  nextToken += 1;
+  entries.set(key, { ...held, token: `expectation-${nextToken}` });
   notify();
 }
 
