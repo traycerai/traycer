@@ -23,16 +23,8 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type {
-  EnvironmentDescriptor,
-  EnvironmentDescriptorV11,
-  EnvironmentHostBinding,
-} from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
-import type {
-  EnvironmentTransportAnswer,
-  EnvironmentTransportRequest,
-} from "@traycer-clients/shared/environment/environment-cloud";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { authQueryKeys } from "@/lib/query-keys";
 import { TEAM_TRANSFER_DISCLOSURE } from "@traycer/protocol/host/environment/team-transfer-disclosure";
@@ -53,19 +45,12 @@ import type {
   EnvironmentStatusResponseV11,
   EnvironmentStatusResponseV13,
 } from "@traycer/protocol/host/environment-schemas";
-import type {
-  EnvironmentMoveOutcomeAnswer,
-  EnvironmentMovePlanRequestV20,
-  EnvironmentMoveStageRequest,
-  EnvironmentMoveStartRequest,
-} from "@traycer/protocol/host/environment/move-contracts";
+import type { EnvironmentMoveOutcomeAnswer } from "@traycer/protocol/host/environment/move-contracts";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   mountTeamPage,
   poolSource,
   resetTeamPageHarness,
-  setTeamEnvironmentCloudOverride,
-  teamHostBoundary,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
   GIVE_ACCEPTANCE_ID,
@@ -75,36 +60,22 @@ import {
   GIVE_PLAN_HASH,
   GIVE_TEAM_ID,
   giveMoveStatus,
-  giveStageFixture,
 } from "@/components/settings/panels/__tests__/team-give-test-support";
-
-const PERSONAL: EnvironmentDescriptor = {
-  environmentId: "env-personal",
-  ownerKind: "user",
-  ownerId: "user-me",
-  roomId: "room-personal",
-  label: "Personal",
-};
-
-const TEAM: EnvironmentDescriptor = {
-  environmentId: "env-team",
-  ownerKind: "organization",
-  ownerId: GIVE_TEAM_ID,
-  roomId: "room-team",
-  label: "Acme",
-};
-
-function listedEnvironment(
-  environment: EnvironmentDescriptor,
-): EnvironmentDescriptorV11 {
-  return {
-    ...environment,
-    effectiveRole: "owner",
-    kind: environment.ownerKind === "user" ? "personal" : "team",
-    hostCount: 0,
-    providerHandle: null,
-  };
-}
+import {
+  GIVE_LINE,
+  GIVE_STAGE,
+  PERSONAL,
+  PERSON_OWNER,
+  TEAM,
+  TEAM_OWNER,
+  giveCalls,
+  giveHostHandlers,
+  giveNegotiatedHostMethods,
+  installGiveAcceptanceTransport,
+  listedEnvironment,
+  ownershipResult,
+  type GiveCalls,
+} from "@/components/settings/panels/__tests__/host-environment-section-test-support";
 
 const mocks = vi.hoisted(() => ({
   state: {
@@ -223,12 +194,6 @@ function makeClient(
   return spine.createRequester(localHost);
 }
 
-const PERSON_OWNER: HostOwnerPrincipal = { kind: "user", id: "user-me" };
-const TEAM_OWNER: HostOwnerPrincipal = {
-  kind: "team",
-  id: GIVE_TEAM_ID,
-  name: "Acme",
-};
 const NO_SECTION_OPTIONS = {
   owner: undefined,
   isLocalMachine: undefined,
@@ -358,114 +323,6 @@ function teamBinding(canUnbind: boolean): EnvironmentHostBinding {
     enrolledByUserId: "user-enroller",
     canUnbind,
   };
-}
-
-function ownershipResult(
-  owner: HostOwnerPrincipal | undefined,
-): HostOwnershipResult {
-  return owner === undefined
-    ? { kind: "network-error" }
-    : {
-        kind: "ok",
-        host: {
-          hostId: "host-a",
-          owner,
-          kind: "personal",
-          remoteAccess: false,
-        },
-      };
-}
-
-const GIVE_STAGE = giveStageFixture({
-  hostId: "host-a",
-  environmentId: TEAM.environmentId,
-  teamId: GIVE_TEAM_ID,
-});
-
-interface GiveCalls {
-  readonly plans: EnvironmentMovePlanRequestV20[];
-  readonly stages: EnvironmentMoveStageRequest[];
-  readonly starts: EnvironmentMoveStartRequest[];
-}
-
-function giveCalls(): GiveCalls {
-  return { plans: [], stages: [], starts: [] };
-}
-
-function giveHostHandlers(
-  calls: GiveCalls,
-  events: string[],
-): MockHandlerMap<HostRpcRegistry> {
-  return {
-    "environment.move.plan": (request) => {
-      events.push("plan");
-      calls.plans.push(request);
-      return GIVE_PLAN;
-    },
-    "environment.move.stage": (request) => {
-      events.push("stage");
-      calls.stages.push(request);
-      return GIVE_STAGE;
-    },
-    "environment.move.start": (request) => {
-      events.push("start");
-      calls.starts.push(request);
-      return {
-        state: "running",
-        attemptId: GIVE_ATTEMPT_ID,
-        acceptanceId: GIVE_ACCEPTANCE_ID,
-      };
-    },
-    "environment.status": () => {
-      events.push("status:done");
-      return giveMoveStatus("done", GIVE_ATTEMPT_ID);
-    },
-    "environment.previewLocalFacts": () => ({ activeTurns: 0, terminals: 0 }),
-  };
-}
-
-function giveNegotiatedHostMethods(): void {
-  recordNegotiatedHostManifest("host-a", {
-    "environment.list": { major: 1, minor: 1 },
-    "environment.status": { major: 1, minor: 3 },
-    "environment.host.read": { major: 1, minor: 1 },
-    "environment.move.plan": { major: 2, minor: 0 },
-    "environment.move.stage": { major: 1, minor: 0 },
-    "environment.move.start": { major: 1, minor: 0 },
-    "environment.previewLocalFacts": { major: 1, minor: 0 },
-    "environment.move.stopPreview": { major: 1, minor: 0 },
-    "environment.move.stop": { major: 1, minor: 0 },
-  });
-}
-
-function installGiveAcceptanceTransport(
-  isOriginSignIn: () => boolean,
-  events: string[],
-): EnvironmentTransportRequest[] {
-  const auth = teamHostBoundary.auth;
-  if (auth === null) throw new Error("The team auth fixture is unavailable");
-  const cloud = auth.environmentCloud();
-  const requests: EnvironmentTransportRequest[] = [];
-  setTeamEnvironmentCloudOverride({
-    ...cloud,
-    onOriginSignIn: isOriginSignIn,
-    transport: async (request): Promise<EnvironmentTransportAnswer> => {
-      requests.push(request);
-      if (
-        request.method === "POST" &&
-        new URL(request.url).pathname ===
-          "/api/v3/hosts/host-a/move-acceptances"
-      ) {
-        events.push("acceptance");
-        return {
-          status: 201,
-          text: JSON.stringify({ acceptanceId: GIVE_ACCEPTANCE_ID }),
-        };
-      }
-      return cloud.transport(request);
-    },
-  });
-  return requests;
 }
 
 async function openGiveDialog(
@@ -1099,8 +956,6 @@ describe("HostEnvironmentSection", () => {
   });
 });
 
-const GIVE_LINE =
-  "Mac mini now belongs to Acme. Any Admin or Editor of the team can claim it as their own.";
 const CLAIM_LINE =
   "This computer is now yours. The team can no longer run work on it.";
 
