@@ -27,6 +27,7 @@ import {
 } from "./browser-view-ipc-payload";
 import type { IpcManagedWindow } from "./runner-ipc-bridge";
 import { BrowserViewManager } from "../browser-view/browser-view-manager";
+import { watchPopupReloadKeys } from "../menu/menu-reload-target";
 import type {
   BrowserViewGuestAttachResult,
   BrowserViewPopupCreateWindowOptions,
@@ -1502,7 +1503,9 @@ function createBrowserPopupWindow(input: {
     adopted === undefined
       ? input.windowOptions
       : { ...input.windowOptions, webContents: adopted };
-  return new BrowserWindow(options);
+  const popup = new BrowserWindow(options);
+  watchPopupReloadKeys(popup.webContents, process.platform);
+  return popup;
 }
 
 function createBrowserDevToolsWindow(

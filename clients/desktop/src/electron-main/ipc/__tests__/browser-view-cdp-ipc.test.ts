@@ -7,7 +7,15 @@ import type {
 import type {
   BrowserViewElectronTabCdpDispatch,
   BrowserViewEnsureTab,
+  BrowserViewPopupCreateWindowOptions,
+  BrowserViewPopupWindow,
 } from "../../browser-view/browser-view-port";
+
+import {
+  debuggerKey,
+  personKey,
+} from "../../browser-view/manager/__tests__/input-event-fixtures";
+import { takeReloadKey } from "../../menu/menu-reload-target";
 
 type DispatchElectronTabCdpCall = BrowserViewElectronTabCdpDispatch;
 
@@ -47,6 +55,10 @@ const SIGNED_OUT: AuthSnapshot = {
 type BrowserViewManagerFactoryOptions = {
   readonly createDevToolsWindow: (windowId: string) => unknown;
   readonly createPopupWindowOptions: () => BrowserWindowConstructorOptions;
+  readonly createPopupWindow: (input: {
+    readonly windowOptions: BrowserWindowConstructorOptions;
+    readonly createWindowOptions: BrowserViewPopupCreateWindowOptions;
+  }) => BrowserViewPopupWindow;
 };
 
 const captured = vi.hoisted(() => ({
@@ -70,10 +82,22 @@ const captured = vi.hoisted(() => ({
   managerOptions: null as BrowserViewManagerFactoryOptions | null,
 }));
 
-vi.mock("electron", () => {
+const popupPages = vi.hoisted(
+  () =>
+    new Map<
+      number,
+      import("../../browser-view/debug/__tests__/browser-debug-session-test-support").FakeWebContents
+    >(),
+);
+
+vi.mock("electron", async () => {
+  const { FakeWebContents } =
+    await import("../../browser-view/debug/__tests__/browser-debug-session-test-support");
   class BrowserWindow {
+    readonly webContents = new FakeWebContents();
     constructor(options: BrowserWindowConstructorOptions) {
       captured.browserWindowOptions.push(options);
+      popupPages.set(this.webContents.id, this.webContents);
     }
   }
   return {
@@ -85,6 +109,7 @@ vi.mock("electron", () => {
       exit: (_code: number): void => undefined,
     },
     BrowserWindow,
+    webContents: { fromId: (id: number) => popupPages.get(id) },
     dialog: {
       // The destructive handlers ask asynchronously; nothing here raises one.
       showMessageBox: (): Promise<{ readonly response: number }> =>
@@ -369,6 +394,7 @@ describe("native browser tab IPC", () => {
     captured.browserWindowOptions = [];
     captured.webPreferencesRequests = [];
     captured.managerOptions = null;
+    popupPages.clear();
     vi.clearAllMocks();
   });
 
@@ -418,6 +444,51 @@ describe("native browser tab IPC", () => {
     expect(popupOptions).not.toHaveProperty("webPreferences");
     expect(captured.webPreferencesRequests).toEqual([]);
   });
+
+  it.each([
+    ["linux", "view.forceReload", { control: true, shift: true }, true],
+    ["linux", "view.reload", { control: true }, false],
+    ["darwin", "view.reload", { meta: true }, true],
+    ["darwin", "view.forceReload", { meta: true, shift: true }, true],
+  ] as const)(
+    "records %s %s for the popup when it has a native reload shortcut",
+    async (platform, command, modifiers, reloads) => {
+      const { registerBrowserViewIpc } = await import("../browser-view-ipc");
+
+      registerBrowserViewIpc(makeBridge() as never);
+      const managerOptions = captured.managerOptions;
+      if (managerOptions === null)
+        throw new Error("manager was not registered");
+      vi.stubGlobal(
+        "process",
+        Object.create(process, { platform: { value: platform } }),
+      );
+      try {
+        const popup = managerOptions.createPopupWindow({
+          windowOptions: managerOptions.createPopupWindowOptions(),
+          createWindowOptions: {},
+        });
+        const page = popupPages.get(popup.webContents.id);
+        if (page === undefined) throw new Error("popup page was not created");
+
+        const event = { preventDefault: vi.fn() };
+        page.emit("before-input-event", event, {
+          ...debuggerKey("r", "KeyR"),
+          ...modifiers,
+        });
+        expect(takeReloadKey(command)).toBeUndefined();
+        page.emit("before-input-event", event, {
+          ...personKey("r", "KeyR"),
+          ...modifiers,
+        });
+        expect(takeReloadKey(command)).toBe(reloads ? page : null);
+        expect(page.menuShortcutsIgnored).toEqual([true, false]);
+        expect(event.preventDefault).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   // The renderer-facing CDP dispatch and ensure-tab invoke channels
   // (`browserViewElectronTabCdpDispatch`, `browserViewEnsureTab`) were

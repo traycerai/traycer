@@ -3,6 +3,7 @@ import {
   hostPlatformFromProcessPlatform,
   keyTypesChord,
 } from "../browser-view/manager/browser-view-chords";
+import { isFromDebugger } from "../browser-view/manager/browser-view-agent-focus";
 import { viewReloadItems, type ViewReloadItem } from "./menu-builder";
 import { pageInUse } from "./reload-focused-page";
 
@@ -73,6 +74,24 @@ export function noteTabKey(
   noteKeySource(page);
   const item = viewReloadItemFor(input, platform);
   if (item !== undefined) noteReloadKey(item.command, page);
+}
+
+/** A native popup owns its reload keys even after another window takes focus. */
+export function watchPopupReloadKeys(
+  page: Pick<WebContents, "id" | "on" | "setIgnoreMenuShortcuts">,
+  platform: NodeJS.Platform,
+): void {
+  page.on("before-input-event", (_event, input) => {
+    if (input.type !== "keyDown") return;
+    const agent = isFromDebugger(input);
+    page.setIgnoreMenuShortcuts(agent);
+    if (agent) return;
+
+    const item = viewReloadItemFor(input, platform);
+    if (item === undefined) return;
+    noteKeySource(page);
+    noteReloadKey(item.command, item.runsForAppPage ? page : null);
+  });
 }
 
 /** The native shortcut's target. Null means an observed key had no live target. */
