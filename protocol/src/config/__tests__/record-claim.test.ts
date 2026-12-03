@@ -34,12 +34,21 @@ const listing = vi.hoisted(() => ({
   after: null as (() => Promise<void>) | null,
   beforeLink: null as (() => Promise<void>) | null,
   beforeRename: null as (() => Promise<void>) | null,
+  failRm: null as ((path: string) => boolean) | null,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    rm: async (...args: Parameters<typeof actual.rm>) => {
+      const failRm = listing.failRm;
+      if (failRm !== null && failRm(String(args[0]))) {
+        listing.failRm = null;
+        throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      }
+      return actual.rm(...args);
+    },
     rename: async (...args: Parameters<typeof actual.rename>) => {
       const beforeRename = listing.beforeRename;
       listing.beforeRename = null;
@@ -75,6 +84,7 @@ afterEach(() => {
   listing.after = null;
   listing.beforeLink = null;
   listing.beforeRename = null;
+  listing.failRm = null;
   rmSync(workDir, { recursive: true, force: true });
 });
 
@@ -403,7 +413,7 @@ describe("record claim absence proof", () => {
     ).toEqual(["supervisor-run.json"]);
   });
 
-  it("keeps both claims when every link into the vacant name fails", async () => {
+  it("keeps both claims when every link into the vacant name fails, and the next reclaim finishes once links work", async () => {
     const path = join(workDir, "supervisor-run.json");
     const own = recordClaimPath(path, "release", {
       pid: await exitedPid(),
@@ -435,6 +445,73 @@ describe("record claim absence proof", () => {
       kind: "unreadable",
       cause: "record-claimed-aside",
     });
+
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest", gone: "superseded" }),
+      "take-own",
+    );
+
+    expect(await readRecordProvingAbsence(path)).toEqual({
+      kind: "text",
+      text: "latest",
+    });
+    expect(readdirSync(workDir)).toEqual(["supervisor-run.json"]);
+  });
+
+  it("removes the superseded record it displaced on the next reclaim when its first removal fails, and never brings it back", async () => {
+    const path = join(workDir, "supervisor-run.json");
+    const own = recordClaimPath(path, "release", {
+      pid: await exitedPid(),
+      fingerprint: null,
+    });
+    writeFileSync(path, "gone");
+    writeFileSync(own, "latest");
+    const classify = classifyAs({ latest: "own-latest", gone: "superseded" });
+    listing.failRm = (target) => target !== own;
+
+    await reclaimOwnRecord(path, classify, "take-own");
+
+    expect(readFileSync(path, "utf8")).toBe("latest");
+    const displaced = readdirSync(workDir).filter(
+      (entry) => entry !== "supervisor-run.json",
+    );
+    expect(displaced).toHaveLength(1);
+    expect(readFileSync(join(workDir, displaced[0] ?? ""), "utf8")).toBe(
+      "gone",
+    );
+
+    rmSync(path);
+    await reclaimOwnRecord(path, classify, "take-own");
+
+    expect(readdirSync(workDir)).toEqual([]);
+  });
+
+  it("removes a claim it linked back on the next reclaim when its first removal fails", async () => {
+    const path = join(workDir, "supervisor-run.json");
+    const own = recordClaimPath(path, "release", {
+      pid: await exitedPid(),
+      fingerprint: null,
+    });
+    writeFileSync(path, "gone");
+    writeFileSync(own, "latest");
+    const classify = classifyAs({ latest: "own-latest", gone: "superseded" });
+    listing.beforeRename = async () => {
+      writeFileSync(path, "fresh");
+    };
+    listing.failRm = (target) => target !== own;
+
+    await reclaimOwnRecord(path, classify, "take-own");
+
+    expect(readFileSync(path, "utf8")).toBe("fresh");
+    expect(readdirSync(workDir)).toHaveLength(3);
+
+    await reclaimOwnRecord(path, classify, "take-own");
+
+    expect(readFileSync(path, "utf8")).toBe("fresh");
+    expect(readdirSync(workDir).sort()).toEqual(
+      [basename(own), "supervisor-run.json"].sort(),
+    );
   });
 
   it("leaves the name to a record published after the superseded one is claimed aside, and removes that one", async () => {

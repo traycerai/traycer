@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readdirSync } from "node:fs";
-import { link, readdir, rename, rm } from "node:fs/promises";
+import { link, lstat, readdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
   holderProvablyDead,
@@ -413,16 +413,22 @@ export async function removeStaleRecordClaims(
  * other record under its claim: nothing is lost, but the name holds the
  * owner's record rather than that one until its owner writes again. A 1.5.4
  * claimer's put-back removes its claim when the name is taken, so against
- * 1.5.4 that record is lost. A record this process claimed aside that turns
- * out not to be the superseded one, and that cannot go back because a third
- * record took the name, stays under this process's claim for its life
- * unless its owner is provably gone. Best-effort.
+ * 1.5.4 that record is lost. A claim of this process that cannot be
+ * settled - its record cannot go back (a third record took the name and it
+ * is not superseded, or the link fails), or the claim cannot be removed -
+ * stays, and each later call for that record finishes that step first
+ * (`keptClaims`). Best-effort.
  */
 export async function reclaimOwnRecord(
   recordPath: string,
   classify: ClassifyClaimedRecord,
   contested: ContestedReclaim,
 ): Promise<void> {
+  for (const [claimed, kept] of keptClaims) {
+    if (kept.recordPath !== recordPath) continue;
+    if (kept.step === "remove") await removeClaim(claimed, recordPath);
+    else await putBack(claimed, recordPath, classify);
+  }
   const current = await readRegularFileNoFollow(recordPath).catch(() => null);
   if (current === null || current.kind === "unreadable") return;
   const claims = await readClaims(recordPath);
@@ -474,16 +480,29 @@ export async function reclaimOwnRecord(
   // Not installed: a record written to the name meanwhile wins, and the
   // owner's stays claimed; any other failure leaves the name vacant, so the
   // superseded record goes back rather than leaving nothing to read.
-  if (installed) await rm(displaced, { force: true }).catch(() => undefined);
+  if (installed) await removeClaim(displaced, recordPath);
   else await putBack(displaced, recordPath, classify);
 }
 
 /**
- * Link a record this process claimed aside back to its vacant name. When a
- * record took the name meanwhile, the claimed one is removed only when its
- * owner would call it `superseded`; otherwise, and when the link fails for
- * any other reason, it stays under the claim, which reads as in motion
- * rather than absent.
+ * The claims this process holds that are still to be settled, by claim
+ * path: the record path each belongs to, and what is left to do - link it
+ * back (`put-back`), or remove it once its record is back or superseded
+ * (`remove`). This process holds them, so no reclaim takes them; the next
+ * `reclaimOwnRecord` of that record does that step first. A claim leaves
+ * only once it is gone.
+ */
+const keptClaims = new Map<
+  string,
+  { readonly recordPath: string; readonly step: "put-back" | "remove" }
+>();
+
+/**
+ * Link a record this process claimed aside back to its vacant name, then
+ * remove the claim. When a record took the name meanwhile, the claim is
+ * removed when that record is the same file or the claimed one is
+ * `superseded`; otherwise, and when the link fails for any other reason, it
+ * stays under the claim, which reads as in motion rather than absent.
  */
 async function putBack(
   claimed: string,
@@ -493,13 +512,55 @@ async function putBack(
   try {
     await link(claimed, recordPath);
   } catch (err) {
-    if (errorCode(err) !== "EEXIST") return;
-    const read = await readRegularFileNoFollow(claimed).catch(() => null);
-    if (read?.kind !== "text" || (await classify(read.text)) !== "superseded") {
+    if (
+      errorCode(err) !== "EEXIST" ||
+      !(await takenByItOrSuperseded(claimed, recordPath, classify))
+    ) {
+      await settle(claimed, recordPath, "put-back");
       return;
     }
   }
+  await removeClaim(claimed, recordPath);
+}
+
+async function takenByItOrSuperseded(
+  claimed: string,
+  recordPath: string,
+  classify: ClassifyClaimedRecord,
+): Promise<boolean> {
+  const [held, named] = await Promise.all([
+    lstat(claimed).catch(() => null),
+    lstat(recordPath).catch(() => null),
+  ]);
+  if (
+    held !== null &&
+    named !== null &&
+    held.ino === named.ino &&
+    held.dev === named.dev
+  ) {
+    return true;
+  }
+  const read = await readRegularFileNoFollow(claimed).catch(() => null);
+  return read?.kind === "text" && (await classify(read.text)) === "superseded";
+}
+
+async function removeClaim(claimed: string, recordPath: string): Promise<void> {
   await rm(claimed, { force: true }).catch(() => undefined);
+  await settle(claimed, recordPath, "remove");
+}
+
+/** Forget `claimed` once it is gone; otherwise keep it with `step` left to do. */
+async function settle(
+  claimed: string,
+  recordPath: string,
+  step: "put-back" | "remove",
+): Promise<void> {
+  const gone = await lstat(claimed).then(
+    () => false,
+    (err: unknown) => errorCode(err) === "ENOENT",
+  );
+  if (gone) keptClaims.delete(claimed);
+  else keptClaims.set(claimed, { recordPath, step });
 }
 
 function isMissingDirectory(cause: unknown): boolean {
