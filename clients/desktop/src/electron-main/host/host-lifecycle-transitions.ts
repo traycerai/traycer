@@ -435,6 +435,7 @@ export class HostLifecycleService {
   private async observe(): Promise<void> {
     const read = await this.store.readPolicy();
     if (this.lanesActive()) {
+      await this.store.reclaimOwnPresence();
       const onExit = this.quitVerdict ?? presenceVerdictForMode(read.mode);
       const landed = this.landed;
       const policyMoved =

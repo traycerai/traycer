@@ -1,4 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { spawn } from "node:child_process";
 import type { FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,6 +16,10 @@ import {
   readRecordProvingAbsence,
   recordClaimPath,
 } from "@traycer/protocol/config/record-claim";
+import {
+  formatDarwinProcessStartIdentity,
+  type ProcessStartIdentity,
+} from "@traycer/protocol/host/lifecycle/process-start-identity";
 import type { SupervisorRecords } from "../lifecycle-files";
 
 // `store/paths` binds its home root from `os.homedir()` at module load. Keep
@@ -74,6 +84,20 @@ async function exitedPid(): Promise<number> {
   if (child.pid === undefined) throw new Error("child process had no pid");
   return child.pid;
 }
+
+function requireIdentity(
+  value: ProcessStartIdentity | null,
+): ProcessStartIdentity {
+  if (value === null) throw new Error("test fixture: identity was null");
+  return value;
+}
+
+const OWNER_IDENTITY = requireIdentity(
+  formatDarwinProcessStartIdentity("Sun Jul 6 12:00:00 2026"),
+);
+const RECYCLED_IDENTITY = requireIdentity(
+  formatDarwinProcessStartIdentity("Mon Jul 7 09:00:00 2026"),
+);
 
 function buildRecords(supervisorPid: number): SupervisorRecords {
   return {
@@ -421,6 +445,73 @@ describe("writeSupervisorRecords / removeSupervisorRecords", () => {
       ).toEqual([]);
     },
   );
+});
+
+describe("reclaimSupervisorRecords ownership", () => {
+  async function writeClaimedRecords(
+    identity: ProcessStartIdentity,
+  ): Promise<{ runClaim: string; supervisorClaim: string }> {
+    const { supervisorRunStatePath, writeSupervisorRecords } =
+      await import("../lifecycle-files");
+    const { supervisorRecordPath } =
+      await import("@traycer/protocol/config/supervisor-record");
+    const { hostHomeDir } = await import("../../store/paths");
+    const records = buildRecords(process.pid);
+    await writeSupervisorRecords(ENVIRONMENT, {
+      record: records.record,
+      runState: { ...records.runState, supervisorStartIdentity: identity },
+    });
+    const deadPid = await exitedPid();
+    const runPath = supervisorRunStatePath(ENVIRONMENT);
+    const supervisorPath = supervisorRecordPath(hostHomeDir(ENVIRONMENT));
+    const runClaim = recordClaimPath(runPath, "release", {
+      pid: deadPid,
+      fingerprint: null,
+    });
+    const supervisorClaim = recordClaimPath(supervisorPath, "release", {
+      pid: deadPid,
+      fingerprint: null,
+    });
+    renameSync(runPath, runClaim);
+    renameSync(supervisorPath, supervisorClaim);
+    return { runClaim, supervisorClaim };
+  }
+
+  it("does not take records with the same pid and another start identity", async () => {
+    const { reclaimSupervisorRecords, supervisorRunStatePath } =
+      await import("../lifecycle-files");
+    const claims = await writeClaimedRecords(RECYCLED_IDENTITY);
+
+    await reclaimSupervisorRecords(ENVIRONMENT, {
+      pid: process.pid,
+      startIdentity: OWNER_IDENTITY,
+    });
+
+    const fs = await import("node:fs/promises");
+    await expect(fs.access(claims.runClaim)).resolves.toBeUndefined();
+    await expect(fs.access(claims.supervisorClaim)).resolves.toBeUndefined();
+    await expect(
+      fs.access(supervisorRunStatePath(ENVIRONMENT)),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("takes nothing when the owner's start identity is null", async () => {
+    const { reclaimSupervisorRecords, supervisorRunStatePath } =
+      await import("../lifecycle-files");
+    const claims = await writeClaimedRecords(OWNER_IDENTITY);
+
+    await reclaimSupervisorRecords(ENVIRONMENT, {
+      pid: process.pid,
+      startIdentity: null,
+    });
+
+    const fs = await import("node:fs/promises");
+    await expect(fs.access(claims.runClaim)).resolves.toBeUndefined();
+    await expect(fs.access(claims.supervisorClaim)).resolves.toBeUndefined();
+    await expect(
+      fs.access(supervisorRunStatePath(ENVIRONMENT)),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
 });
 
 describe("parseSupervisorRunStateText", () => {

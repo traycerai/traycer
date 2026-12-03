@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { access } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
 } from "../credentials-lock";
 import {
   readRecordProvingAbsence,
+  reclaimOwnRecord,
   recordClaimPath,
   removeStaleRecordClaims,
 } from "../record-claim";
@@ -17,12 +18,19 @@ import {
 const listing = vi.hoisted(() => ({
   before: null as (() => Promise<void>) | null,
   after: null as (() => Promise<void>) | null,
+  beforeLink: null as (() => Promise<void>) | null,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    link: async (...args: Parameters<typeof actual.link>) => {
+      const beforeLink = listing.beforeLink;
+      listing.beforeLink = null;
+      if (beforeLink !== null) await beforeLink();
+      return actual.link(...args);
+    },
     readdir: async (...args: Parameters<typeof actual.readdir>) => {
       const { before, after } = listing;
       listing.before = null;
@@ -44,6 +52,7 @@ beforeEach(() => {
 afterEach(() => {
   listing.before = null;
   listing.after = null;
+  listing.beforeLink = null;
   rmSync(workDir, { recursive: true, force: true });
 });
 
@@ -58,6 +67,103 @@ async function exitedPid(): Promise<number> {
 }
 
 describe("record claim absence proof", () => {
+  it("reclaims an owner's text from a stale claim when its name is vacant", async () => {
+    const path = join(workDir, "supervisor.json");
+    const deadPid = await exitedPid();
+    const claim = recordClaimPath(path, "release", {
+      pid: deadPid,
+      fingerprint: await queryPidStartFingerprintAsync(deadPid),
+    });
+    writeFileSync(claim, "owner");
+
+    await reclaimOwnRecord(path, (text) => text === "owner");
+
+    await expect(access(path)).resolves.toBeUndefined();
+    await expect(access(claim)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readRecordProvingAbsence(path)).toEqual({
+      kind: "text",
+      text: "owner",
+    });
+  });
+
+  it("leaves a stale claim whose text belongs to someone else", async () => {
+    const path = join(workDir, "supervisor.json");
+    const deadPid = await exitedPid();
+    const claim = recordClaimPath(path, "release", {
+      pid: deadPid,
+      fingerprint: null,
+    });
+    writeFileSync(claim, "someone else");
+
+    await reclaimOwnRecord(path, (text) => text === "owner");
+
+    await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(access(claim)).resolves.toBeUndefined();
+  });
+
+  it("leaves an owner's text under a held claim", async () => {
+    const path = join(workDir, "supervisor.json");
+    const claim = recordClaimPath(path, "owed", {
+      pid: process.pid,
+      fingerprint: await ownPidStartFingerprintAsync(),
+    });
+    writeFileSync(claim, "owner");
+
+    await reclaimOwnRecord(path, (text) => text === "owner");
+
+    await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(access(claim)).resolves.toBeUndefined();
+  });
+
+  it("removes the claim when a newer record takes the name before linking", async () => {
+    const path = join(workDir, "supervisor.json");
+    const deadPid = await exitedPid();
+    const claim = recordClaimPath(path, "release", {
+      pid: deadPid,
+      fingerprint: null,
+    });
+    writeFileSync(claim, "owner");
+    listing.beforeLink = async () => {
+      writeFileSync(path, "newer");
+    };
+
+    await reclaimOwnRecord(path, (text) => text === "owner");
+
+    expect(await readRecordProvingAbsence(path)).toEqual({
+      kind: "text",
+      text: "newer",
+    });
+    await expect(access(claim)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.each(["sweep-first", "reclaim-first"] as const)(
+    "keeps the newer owner write through the owner-side sweep and reclaim (%s)",
+    async (order) => {
+      const path = join(workDir, "supervisor.json");
+      const deadPid = await exitedPid();
+      const claim = recordClaimPath(path, "release", {
+        pid: deadPid,
+        fingerprint: null,
+      });
+      writeFileSync(claim, "claimed owner record");
+      writeFileSync(path, "newer owner record");
+
+      if (order === "sweep-first") {
+        await removeStaleRecordClaims(path);
+        await reclaimOwnRecord(path, (text) => text === "claimed owner record");
+      } else {
+        await reclaimOwnRecord(path, (text) => text === "claimed owner record");
+        await removeStaleRecordClaims(path);
+      }
+
+      expect(await readRecordProvingAbsence(path)).toEqual({
+        kind: "text",
+        text: "newer owner record",
+      });
+      await expect(access(claim)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
   it("treats a dead claimer as absent and removes only its stale claim on sweep", async () => {
     const path = join(workDir, "supervisor.json");
     const deadPid = await exitedPid();
@@ -73,6 +179,7 @@ describe("record claim absence proof", () => {
     writeFileSync(stale, "stale");
     expect(await readRecordProvingAbsence(path)).toEqual({ kind: "absent" });
     writeFileSync(held, "held");
+    writeFileSync(path, "owner");
     await removeStaleRecordClaims(path);
 
     await expect(access(stale)).rejects.toMatchObject({ code: "ENOENT" });
@@ -90,11 +197,34 @@ describe("record claim absence proof", () => {
       writeFileSync(claim, "stale");
 
       expect(await readRecordProvingAbsence(path)).toEqual({ kind: "absent" });
+      writeFileSync(path, "owner");
       await removeStaleRecordClaims(path);
 
       await expect(access(claim)).rejects.toMatchObject({ code: "ENOENT" });
     },
   );
+
+  it("keeps a claim that took the owner's new record before the sweep, for the owner to take back", async () => {
+    const path = join(workDir, "supervisor.json");
+    const deadPid = await exitedPid();
+    const claim = recordClaimPath(path, "release", {
+      pid: deadPid,
+      fingerprint: await queryPidStartFingerprintAsync(deadPid),
+    });
+    writeFileSync(path, "owner");
+    listing.before = async () => {
+      renameSync(path, claim);
+    };
+
+    await removeStaleRecordClaims(path);
+
+    await expect(access(claim)).resolves.toBeUndefined();
+    await reclaimOwnRecord(path, (text) => text === "owner");
+    expect(await readRecordProvingAbsence(path)).toEqual({
+      kind: "text",
+      text: "owner",
+    });
+  });
 
   it("holds a live matching claim and a live fingerprint-less legacy claim", async () => {
     const path = join(workDir, "desktop-presence.json");

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readdirSync } from "node:fs";
-import { readdir, rm } from "node:fs/promises";
+import { link, lstat, readdir, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
   holderProvablyDead,
@@ -8,6 +8,7 @@ import {
   queryPidStartFingerprint,
 } from "./credentials-lock";
 import {
+  readRegularFileNoFollow,
   readRegularFileNoFollowProvingAbsence,
   type RegularFileNoFollowRead,
 } from "./host-update-attempt-fs";
@@ -225,11 +226,19 @@ export function listRecordSync(
 /**
  * Remove the stale claims of `recordPath`: those whose claimer is provably
  * dead by the same rule {@link readRecordProvingAbsence} reads them by. The
- * one place a stale claim is removed, called by the record's owner right
- * after it has written the record. A held claim is left to its claimer: one
- * that renamed the owner's new record aside between that write and this
+ * one place a stale claim is removed in general, called by the record's owner
+ * right after it has written the record. A held claim is left to its claimer:
+ * one that renamed the owner's new record aside between that write and this
  * sweep holds the only copy, and links it back.
- * Best-effort.
+ *
+ * Nothing is removed unless the name holds an entry after the claims were
+ * judged stale. A claimer that renamed the new record aside and died before
+ * this sweep judged it leaves that record's only copy under its claim and
+ * the name vacant: that claim stays for its owner's {@link reclaimOwnRecord}.
+ * With the name filled, every claim listed before is superseded: its claimer
+ * is dead and cannot put it back, so the name was filled by a later write, by
+ * a put-back of a record claimed after it, or by a reclaim's link of that
+ * same file. Best-effort.
  */
 export async function removeStaleRecordClaims(
   recordPath: string,
@@ -237,13 +246,72 @@ export async function removeStaleRecordClaims(
   const entries = await readEntries(recordPath);
   if (entries === null) return;
   const claims = claimsAmong(basename(recordPath), entries);
+  const stale = (
+    await Promise.all(
+      claims.map(async ({ entry, holder }) =>
+        (await holderProvablyDead(holder.pid, holder.fingerprint))
+          ? entry
+          : null,
+      ),
+    )
+  ).filter((entry) => entry !== null);
+  if (stale.length === 0 || !(await nameIsFilled(recordPath))) return;
   const directory = dirname(recordPath);
   await Promise.all(
-    claims.map(async ({ entry, holder }) => {
-      if (!(await holderProvablyDead(holder.pid, holder.fingerprint))) return;
-      await rm(join(directory, entry), { force: true }).catch(() => undefined);
-    }),
+    stale.map((entry) =>
+      rm(join(directory, entry), { force: true }).catch(() => undefined),
+    ),
   );
+}
+
+async function nameIsFilled(recordPath: string): Promise<boolean> {
+  try {
+    await lstat(recordPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Take the owner's record back from a claim whose claimer died holding it.
+ *
+ * A claimer that renames a record aside to check whose it is links it back
+ * when it is not its own; one that dies in between leaves that record under
+ * its claim, the canonical name vacant, and every proving read answering
+ * `absent` once the claim is stale. The record's owner does not write it
+ * again on its own, so it calls this on its own schedule: while the name is
+ * vacant, a stale claim (`holderProvablyDead`) whose text `owned` accepts is
+ * linked back to the name, and that claim is removed. A record written to the
+ * name meanwhile wins (`link` refuses an existing name), and the claim is
+ * removed then too. Held claims are never touched. Best-effort.
+ */
+export async function reclaimOwnRecord(
+  recordPath: string,
+  owned: (text: string) => boolean,
+): Promise<void> {
+  const current = await readRegularFileNoFollow(recordPath).catch(() => null);
+  if (current === null || current.kind !== "absent") return;
+  const entries = await readEntries(recordPath);
+  if (entries === null) return;
+  const directory = dirname(recordPath);
+  for (const { entry, holder } of claimsAmong(basename(recordPath), entries)) {
+    if (!(await holderProvablyDead(holder.pid, holder.fingerprint))) continue;
+    const claim = join(directory, entry);
+    const read = await readRegularFileNoFollow(claim).catch(() => null);
+    if (read === null || read.kind !== "text" || !owned(read.text)) continue;
+    try {
+      await link(claim, recordPath);
+    } catch (cause) {
+      if (!isExistingFile(cause)) return;
+    }
+    await rm(claim, { force: true }).catch(() => undefined);
+    return;
+  }
+}
+
+function isExistingFile(cause: unknown): boolean {
+  return cause instanceof Error && "code" in cause && cause.code === "EEXIST";
 }
 
 function isMissingDirectory(cause: unknown): boolean {

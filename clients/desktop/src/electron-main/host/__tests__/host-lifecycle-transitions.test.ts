@@ -1,18 +1,25 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawn } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
-import type { DesktopPresenceOnExit } from "@traycer/protocol/config/desktop-presence";
 import {
   serializeHostLifecyclePolicy,
   type HostLifecycleMode,
 } from "@traycer/protocol/config/host-lifecycle-policy";
 import {
   formatDarwinProcessStartIdentity,
+  formatLinuxProcessStartIdentity,
   type ProcessStartIdentity,
 } from "@traycer/protocol/host/lifecycle/process-start-identity";
 import { SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1 } from "@traycer/protocol/config/supervisor-record";
+import {
+  serializeDesktopPresence,
+  type DesktopPresence,
+  type DesktopPresenceOnExit,
+} from "@traycer/protocol/config/desktop-presence";
+import { recordClaimPath } from "@traycer/protocol/config/record-claim";
 import {
   __setAsyncProcessLivenessReaderForTest,
   __setAsyncProcessStartIdentityReaderForTest,
@@ -61,6 +68,9 @@ function requireIdentity(
 
 const OWN_IDENTITY = requireIdentity(
   formatDarwinProcessStartIdentity("Sun Jul 6 12:00:00 2026"),
+);
+const OTHER_IDENTITY = requireIdentity(
+  formatLinuxProcessStartIdentity("boot-id-1", 9999),
 );
 
 interface ConvergeCall {
@@ -780,6 +790,71 @@ describe("CLI observation", () => {
     await settle();
     expect(await presenceVerdict(harness.store)).toBe("keep");
     expect(harness.views.length).toBe(viewsBefore);
+  });
+});
+
+describe("presence reclaim during observation", () => {
+  async function writePresenceClaim(
+    identity: ProcessStartIdentity,
+  ): Promise<string> {
+    await mkdir(hostHome, { recursive: true });
+    const deadClaimer = spawn(process.execPath, ["-e", "process.exit(0)"]);
+    await new Promise<void>((resolve, reject) => {
+      deadClaimer.once("error", reject);
+      deadClaimer.once("exit", () => resolve());
+    });
+    if (deadClaimer.pid === undefined) {
+      throw new Error("test fixture: child process had no pid");
+    }
+    const presence: DesktopPresence = {
+      v: 1,
+      pid: OWN_PID,
+      processStartIdentity: identity,
+      onExit: "keep",
+      policyRev: 0,
+      writtenAt: "2026-09-24T09:00:00.000Z",
+    };
+    const claim = recordClaimPath(harnessPresencePath(), "release", {
+      pid: deadClaimer.pid,
+      fingerprint: null,
+    });
+    await writeFile(claim, serializeDesktopPresence(presence), "utf8");
+    return claim;
+  }
+
+  function harnessPresencePath(): string {
+    return join(hostHome, "desktop-presence.json");
+  }
+
+  it("reclaims this process's presence on an active-lane observation", async () => {
+    const harness = makeHarness("managed", POLL_MS);
+    const claim = await writePresenceClaim(OWN_IDENTITY);
+    harness.service.startObserving();
+
+    await vi.waitFor(async () => {
+      expect(await harness.store.readPresence()).toEqual(
+        expect.objectContaining({
+          pid: OWN_PID,
+          processStartIdentity: OWN_IDENTITY,
+        }),
+      );
+    });
+
+    await expect(access(claim)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(access(harness.store.presencePath)).resolves.toBeUndefined();
+  });
+
+  it("leaves a same-pid presence with another start identity under its claim", async () => {
+    const harness = makeHarness("managed", POLL_MS);
+    const claim = await writePresenceClaim(OTHER_IDENTITY);
+    harness.service.startObserving();
+
+    await vi.waitFor(async () => {
+      await expect(access(claim)).resolves.toBeUndefined();
+      await expect(access(harness.store.presencePath)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    });
   });
 });
 
