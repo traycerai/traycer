@@ -8,6 +8,7 @@ declare global {
   interface Window {
     __mobileTaskListGroundProbe?: {
       readonly setTheme: (mode: "light" | "dark", preset: string) => void;
+      readonly closeDrawer: () => void;
     };
   }
 }
@@ -53,6 +54,8 @@ async function applyTheme(
     [mode, preset] as const,
   );
   await expect(page.locator("html")).toHaveClass(new RegExp(`\\b${mode}\\b`));
+  // The preset too: a switch that did not apply must not pass as the theme.
+  await expect(page.locator("html")).toHaveAttribute("data-theme", preset);
   await nextFrames(page, 2);
 }
 
@@ -115,6 +118,12 @@ async function groundsUnder(
   );
   await picture(page, testInfo, `${name}-phone`);
 
+  // Closed for the desktop capture, so the picture shows the column's ground
+  // rather than the drawer over it.
+  await page.evaluate(() => {
+    window.__mobileTaskListGroundProbe?.closeDrawer();
+  });
+  await expect(page.getByTestId("mobile-task-list")).toBeHidden();
   await page.setViewportSize(DESKTOP);
   await nextFrames(page, 2);
   const desktopList = await backgroundOf(page, "[data-layout-column]");

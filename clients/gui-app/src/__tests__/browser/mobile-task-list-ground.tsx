@@ -43,6 +43,7 @@ declare global {
   interface Window {
     __mobileTaskListGroundProbe?: {
       readonly setTheme: (mode: "light" | "dark", preset: ThemePreset) => void;
+      readonly closeDrawer: () => void;
     };
   }
 }
@@ -103,6 +104,9 @@ window.__mobileTaskListGroundProbe = {
     useSettingsStore.getState().setTheme(mode);
     useSettingsStore.getState().setThemePreset(preset);
   },
+  closeDrawer: () => {
+    useMobileNavStore.getState().setOpen(false);
+  },
 };
 
 useMobileNavStore.getState().setOpen(true);
@@ -118,10 +122,13 @@ export function Fixture(): ReactNode {
         strip={null}
         banners={null}
         surface={
-          <div
-            data-testid="fixture-task-area"
-            className="task-ground-scope canvas-token-scope size-full bg-canvas"
-          />
+          // Inset, so a picture shows the column's ground around the task.
+          <div className="size-full p-6">
+            <div
+              data-testid="fixture-task-area"
+              className="task-ground-scope canvas-token-scope size-full rounded-lg bg-canvas"
+            />
+          </div>
         }
         mainTail={null}
         tail={null}
