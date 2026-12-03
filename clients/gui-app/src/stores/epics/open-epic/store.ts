@@ -169,6 +169,7 @@ import {
   createNamedBodyObligations,
   type AcknowledgedBodyCarry,
   type BodyDelivery,
+  type GrantEndAnswer,
   type StagedBodySettlement,
 } from "./runtime/worker/named-body-obligations";
 import type { RuntimeProjectionHandlers } from "@traycer-clients/shared/replica-runtime/worker/runtime-projection-subscription";
@@ -1416,6 +1417,14 @@ function undeclaredBodyContentIn(
 
 function replaySourceUpdates(source: ArtifactBodyReplaySource): Uint8Array[] {
   return [source.baseUpdate, source.localUpdate];
+}
+
+/** A worker refusal to end a named grant. `not-held` means nothing is left. */
+function grantEndRefusal(
+  reason: "not-held" | "newer-generation" | "pinned" | null,
+): GrantEndAnswer {
+  if (reason === "not-held") return "ended";
+  return reason === "pinned" ? "pinned" : "refused";
 }
 
 interface ManagedHeldBodyCarry {
@@ -4536,7 +4545,7 @@ export function createOpenEpicStore(
           request,
           NO_TRANSFER,
         );
-        return result.released || result.reason === "not-held";
+        return result.released ? "ended" : grantEndRefusal(result.reason);
       }
       const request = {
         docKey,
@@ -4551,7 +4560,7 @@ export function createOpenEpicStore(
         request,
         NO_TRANSFER,
       );
-      return result.accepted || result.reason === "not-held";
+      return result.accepted ? "ended" : grantEndRefusal(result.reason);
     },
     send: ({ key: docKey, binding, target, edit, completion }) => {
       const request = {
