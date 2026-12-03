@@ -132,7 +132,7 @@ const HOSTS: readonly HostDirectoryEntry[] = [
     label: "Production build runner in the east datacenter",
     kind: "remote",
     websocketUrl: "ws://127.0.0.1:9/work",
-    version: "1.2.3",
+    version: "2.0.0",
     transportDialability: "dialable",
   },
   {
@@ -140,7 +140,7 @@ const HOSTS: readonly HostDirectoryEntry[] = [
     label: "Lab",
     kind: "remote",
     websocketUrl: "ws://127.0.0.1:9/lab",
-    version: "1.2.3",
+    version: "2.0.0",
     transportDialability: "dialable",
   },
 ];
@@ -162,7 +162,7 @@ function registryItem(
       viewerReachability: "unknown",
       clientCloud: "ok",
       updateState: "current",
-      appVersion: "1.2.3",
+      appVersion: "2.0.0",
       lastSeenAt: "2026-01-01T00:00:00.000Z",
     },
     updatePolicy: "manual",
@@ -348,7 +348,7 @@ const runnerHost = new MockRunnerHost({
   localHost: {
     hostId: LOCAL_HOST_ID,
     websocketUrl: "ws://127.0.0.1:9/rpc",
-    version: "1.2.3",
+    version: "2.0.0",
     pid: 4343,
     systemHostName: "This Mac",
     displayName: "This Mac",
@@ -368,7 +368,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     handlers: {
       "host.status": () => ({
         ready: true,
-        hostVersion: "1.2.3",
+        hostVersion: "2.0.0",
         protocolVersion: { major: 1, minor: 2 },
         busy: false,
         busySessionCount: 0,
