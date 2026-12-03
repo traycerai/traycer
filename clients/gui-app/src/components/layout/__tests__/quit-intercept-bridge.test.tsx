@@ -54,6 +54,8 @@ interface FakeSessionState {
   hostTransportStatus: "open";
   snapshotMeta: { epicLight: { title: string } | null } | null;
   discardUnsyncedEdits: () => void;
+  // `replaceMounted` carries the rows the outgoing session shows.
+  carryProvisionalRecords: () => void;
 }
 
 interface FakeHandle extends OpenEpicStoreHandle {
@@ -77,6 +79,7 @@ function buildHandle(epicId: string, title: string): FakeHandle {
       state.unsyncedQueueSize = 0;
       for (const s of subscribers) s();
     },
+    carryProvisionalRecords: () => undefined,
   };
   const storeCallable = (_selector: unknown): unknown => state;
   const storeBase: unknown = Object.assign(storeCallable, {
