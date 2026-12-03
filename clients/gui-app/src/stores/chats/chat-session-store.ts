@@ -3,6 +3,18 @@ import {
   captureAccountWriteLifetime,
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
+import {
+  desktopLandingSends,
+  desktopQueueEditProofTargets,
+  observeDesktopChatDraftSends,
+  observeDesktopQueueEditDrafts,
+  trackDesktopChatDraftSend,
+  trackDesktopQueueEditDraft,
+  settleDesktopQueueEditDraft,
+  settleDesktopChatDraftSend,
+  type DesktopDraftDelivery,
+} from "@/lib/persist/landing-sends-port";
+import type { QueueEditDraftProof } from "@traycer-clients/shared/landing-send-operations";
 import { profileBindingsEqual } from "@traycer/protocol/host/provider-profile-inheritance";
 import { SendTimings } from "@traycer/protocol/host/agent/gui/send-timing";
 import {
@@ -94,6 +106,8 @@ import {
   queueEditRecordForAction,
   queueEditRecordsInCustody,
   queueEditContentMatches,
+  queueEditDraftProof,
+  queueEditHostContentFingerprint,
   queueEditWorktreeIntent,
   answerQueueEditAwaitingConfirmation,
   withoutReturnedQueueEditsForRow,
@@ -179,7 +193,10 @@ import {
 } from "@/stores/auth/account-context-store";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
-import { useInterviewDraftStore } from "@/stores/composer/interview-draft-store";
+import {
+  settleInterviewDraft,
+  useInterviewDraftStore,
+} from "@/stores/composer/interview-draft-store";
 import {
   chatStreamErrorNotification,
   useAppLocalNotificationsStore,
@@ -627,6 +644,7 @@ type SendActionInput = {
 export interface ChatSendRestore {
   readonly content: JsonContent;
   readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
+  readonly draftDeliveries?: readonly DesktopDraftDelivery[];
 }
 
 /**
@@ -881,7 +899,7 @@ export interface PendingChatAction {
  */
 export type PendingChatActionSeed = Omit<PendingChatAction, "connectionEpoch">;
 
-export interface FailedSendRestorationState {
+export interface FailedSendRestorationState extends ChatSendRestore {
   readonly clientActionId: string;
   /**
    * The message this prompt was sent as, or `null` when the slot's author has
@@ -890,8 +908,6 @@ export interface FailedSendRestorationState {
    * message's one restorer - see {@link ChatSessionState.messageDelivery}.
    */
   readonly messageId: string | null;
-  readonly content: JsonContent;
-  readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
   readonly reason: string;
   /**
    * Whether the path that created this slot ALREADY said the reason on a
@@ -2143,6 +2159,7 @@ export interface ChatSessionState {
    */
   sendSeededUserMessage: (input: {
     readonly browserAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
+    readonly draftDeliveries?: readonly DesktopDraftDelivery[] | undefined;
     readonly deliveryPolicy?: ChatQueueDeliveryPolicy;
     readonly messageId: string;
     readonly clientActionId: string;
@@ -3048,8 +3065,7 @@ function rejectionRestoration(input: {
   return {
     clientActionId: frame.clientActionId,
     messageId: pending.messageId,
-    content: pending.restore.content,
-    browserAnnotations: pending.restore.browserAnnotations,
+    ...pending.restore,
     reason: withAppWordsAfterReason(
       reason,
       input.account === null ? "" : deadSendAccountClauses(input.account, true),
@@ -3722,6 +3738,15 @@ export function createChatSessionStoreWithNotificationDependencies(
     },
     sendTimingEnabled,
   );
+  const chatDraftScope =
+    options.userId === null
+      ? null
+      : {
+          accountId: options.userId,
+          hostId: options.hostId,
+          epicId: options.epicId,
+          chatId: options.chatId,
+        };
   const noteSendAck = (
     action: PendingChatAction | null,
     status: "accepted" | "rejected",
@@ -3729,6 +3754,8 @@ export function createChatSessionStoreWithNotificationDependencies(
     if (action?.action !== "send") return;
     const messageId = action.messageId;
     if (messageId === null) return;
+    if (status === "rejected" && action.restore?.draftDeliveries !== undefined)
+      settleDesktopChatDraftSend(chatDraftScope, messageId, false);
     sendTimings.mark(
       messageId,
       status === "accepted" ? "ack_accepted" : "ack_rejected",
@@ -3738,6 +3765,12 @@ export function createChatSessionStoreWithNotificationDependencies(
     messages: readonly { readonly messageId: string }[],
     queue: OpenChatQueueState,
   ): void => {
+    observeDesktopChatDraftSends(chatDraftScope, [
+      ...messages.map(({ messageId }) => messageId),
+      ...queue.items.flatMap((item) =>
+        item.kind === "prompt" ? [item.messageId] : [],
+      ),
+    ]);
     if (!sendTimings.enabled) return;
     for (const message of messages)
       sendTimings.mark(message.messageId, "transcript_received");
@@ -3745,6 +3778,30 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (item.kind === "prompt")
         sendTimings.mark(item.messageId, "queue_received");
     }
+  };
+  const noteQueueEditContent = (
+    messages: readonly OpenMessage[],
+    queue: OpenChatQueueState | null,
+  ): void => {
+    if (!desktopLandingSends() || chatDraftScope === null) return;
+    if (messages.length === 0 && (queue === null || queue.items.length === 0))
+      return;
+    const wanted = desktopQueueEditProofTargets(chatDraftScope);
+    if (wanted?.size === 0) return;
+    const proofs: QueueEditDraftProof[] = [];
+    const record = (messageId: string, content: JsonContent): void => {
+      if (wanted !== null && !wanted.has(messageId)) return;
+      const fingerprint = queueEditHostContentFingerprint(content);
+      if (fingerprint !== null) proofs.push({ messageId, fingerprint });
+    };
+    for (const message of messages) {
+      if (message.role === "user")
+        record(message.messageId, message.message.content);
+    }
+    for (const item of queue?.items ?? []) {
+      if (item.kind === "prompt") record(item.messageId, item.message.content);
+    }
+    observeDesktopQueueEditDrafts(chatDraftScope, proofs);
   };
   let unsubscribeSendTimings: (() => void) | null = null;
   const notificationUserId = options.userId;
@@ -4027,6 +4084,14 @@ export function createChatSessionStoreWithNotificationDependencies(
     const client = streamClient;
     if (client === null) return null;
     if (input.frame.kind === "send") {
+      if (
+        !trackDesktopChatDraftSend(
+          chatDraftScope,
+          input.frame.messageId,
+          input.pending.restore?.draftDeliveries,
+        )
+      )
+        return null;
       sendTimings.begin(
         input.frame.messageId,
         input.frame.clientActionId,
@@ -4083,7 +4148,19 @@ export function createChatSessionStoreWithNotificationDependencies(
     readonly content: JsonContent;
     /** Non-null only on a line that carries it; see `submitQueueEdit`. */
     readonly worktreeIntent: WorktreeIntent | null;
+    readonly queueEditProof?: QueueEditDraftProof | undefined;
+    readonly draftDeliveries?: readonly DesktopDraftDelivery[] | undefined;
   }): string | null => {
+    if (
+      !canSendAction(input.get) ||
+      !trackDesktopQueueEditDraft(
+        chatDraftScope,
+        input.clientActionId,
+        input.draftDeliveries,
+        input.queueEditProof,
+      )
+    )
+      return null;
     const frame: ChatOwnerActionFrame = {
       kind: "queueEdit",
       hasBinaryPayload: false,
@@ -4094,7 +4171,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       content: input.content,
       worktreeIntent: input.worktreeIntent,
     };
-    return sendAction({
+    const sent = sendAction({
       set: input.set,
       get: input.get,
       frame,
@@ -4104,6 +4181,9 @@ export function createChatSessionStoreWithNotificationDependencies(
       },
       pendingUserMessage: null,
     });
+    if (sent === null)
+      settleDesktopQueueEditDraft(chatDraftScope, input.clientActionId, false);
+    return sent;
   };
   /**
    * The folders a queue edit carries, from the edit session's own slot (never
@@ -5469,6 +5549,9 @@ export function createChatSessionStoreWithNotificationDependencies(
               (interview) => interview.blockId,
             ),
           ),
+          options.userId === null
+            ? null
+            : { hostId: options.hostId, accountId: options.userId },
         );
     };
 
@@ -6861,6 +6944,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       provenance: Pick<ChatSessionState, "transcriptHydrationSequence"> | null,
     ): void => {
       const records = hydratedRecords(window);
+      noteQueueEditContent(records.messages, null);
       set({
         transcriptWindow: window,
         messages: records.messages,
@@ -7133,6 +7217,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     ): void => {
       if (!isTailHydrated(window)) {
         const records = hydratedRecords(window);
+        noteQueueEditContent(records.messages, null);
         // D215: the OUTCOME is seated immediately, alone among the four
         // fallback DTOs, and the asymmetry is deliberate.
         //
@@ -7190,8 +7275,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       // The adapted snapshot's records ARE `hydratedRecords(window)`, so its
       // context has to ride the same apply. Left out, a snapshot would seat
       // rows against whatever context the previous hydration published.
+      const adapted = adaptWindowedSnapshot(frame, window, superseded);
+      noteQueueEditContent(adapted.snapshot.chat.messages, null);
       applyAuthoritativeSnapshot(
-        adaptWindowedSnapshot(frame, window, superseded),
+        adapted,
         {
           ...aux,
           transcriptRowContext: hydratedRowContext(window),
@@ -7213,6 +7300,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
         return;
       }
+      noteQueueEditContent(frame.snapshot.chat.messages, frame.snapshot.queue);
       if (!windowedLine) {
         // The legacy line's `messages` IS the transcript, so the scan is the
         // whole-transcript answer here and needs no host help.
@@ -7447,6 +7535,8 @@ export function createChatSessionStoreWithNotificationDependencies(
     ): void => {
       if (delivery === null) return;
       const phase = delivery.state.phase;
+      if (phase === "started")
+        settleDesktopChatDraftSend(chatDraftScope, delivery.messageId, true);
       if (phase === "pending" || phase === "preparing") {
         watchedMessageDeliveryIds.add(delivery.messageId);
         return;
@@ -8602,6 +8692,13 @@ export function createChatSessionStoreWithNotificationDependencies(
         // straggler), and every acceptance mints a new window - so identity IS
         // the acceptance fact, read before the evict below can obscure it.
         const snapshotAccepted = seated !== windowBeforeSnapshot;
+        // Queue evidence is complete on admission, even while the tail waits
+        // for hydration. A later snapshot can replace the deferred aux.
+        if (snapshotAccepted)
+          noteQueueEditContent(
+            frame.snapshot.tail.messages,
+            frame.snapshot.queue,
+          );
         const window = evictTranscriptWindowToBudget(
           seated,
           TRANSCRIPT_WINDOW_MAX_BYTES,
@@ -9206,6 +9303,12 @@ export function createChatSessionStoreWithNotificationDependencies(
           pendingActionForId(get().pendingActions, frame.clientActionId),
           frame.status,
         );
+        if (frame.action === "queueEdit")
+          settleDesktopQueueEditDraft(
+            chatDraftScope,
+            frame.clientActionId,
+            frame.status === "accepted",
+          );
         retireSweptEvidenceOnAck(frame);
         if (ackStatesItsRefusal(frame)) {
           suppressNoticeAfterDispatch(frame.clientActionId);
@@ -9526,7 +9629,13 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
+        noteQueueEditContent([frame.message], null);
         sendTimings.mark(frame.message.messageId, "acceptance_received");
+        settleDesktopChatDraftSend(
+          chatDraftScope,
+          frame.message.messageId,
+          true,
+        );
         flushBlockDeltas();
         set((state) => {
           const pendingUserMessages = state.pendingUserMessages.filter(
@@ -9613,12 +9722,8 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
-        if (sendTimings.enabled) {
-          for (const item of frame.queue.items) {
-            if (item.kind === "prompt")
-              sendTimings.mark(item.messageId, "queue_received");
-          }
-        }
+        noteSendSnapshot([], frame.queue);
+        noteQueueEditContent([], frame.queue);
         set((state) => {
           const now = Date.now();
           const patch = reconcileQueueChange({
@@ -10171,12 +10276,13 @@ export function createChatSessionStoreWithNotificationDependencies(
           ],
         }));
         if (resolvedPendingOwner) {
-          useInterviewDraftStore
-            .getState()
-            .clearDraft(
-              { epicId: options.epicId, chatId: options.chatId },
-              frame.blockId,
-            );
+          settleInterviewDraft(
+            { epicId: options.epicId, chatId: options.chatId },
+            frame.blockId,
+            options.userId === null
+              ? null
+              : { hostId: options.hostId, accountId: options.userId },
+          );
         }
       },
       onInterviewErrored: (frame) => {
@@ -10237,12 +10343,13 @@ export function createChatSessionStoreWithNotificationDependencies(
           ],
         }));
         if (resolvedPendingOwner) {
-          useInterviewDraftStore
-            .getState()
-            .clearDraft(
-              { epicId: options.epicId, chatId: options.chatId },
-              frame.blockId,
-            );
+          settleInterviewDraft(
+            { epicId: options.epicId, chatId: options.chatId },
+            frame.blockId,
+            options.userId === null
+              ? null
+              : { hostId: options.hostId, accountId: options.userId },
+          );
         }
       },
       onEventAppended: (frame) => {
@@ -11357,6 +11464,9 @@ export function createChatSessionStoreWithNotificationDependencies(
             restore: {
               content: input.content,
               browserAnnotations: input.browserAnnotations ?? [],
+              ...(input.draftDeliveries === undefined
+                ? {}
+                : { draftDeliveries: input.draftDeliveries }),
             },
             sender: input.sender,
             settings: input.settings,
@@ -11400,6 +11510,9 @@ export function createChatSessionStoreWithNotificationDependencies(
             restore: {
               content: input.content,
               browserAnnotations: input.browserAnnotations ?? [],
+              ...(input.draftDeliveries === undefined
+                ? {}
+                : { draftDeliveries: input.draftDeliveries }),
             },
             // DELIBERATELY null while the pending ACTION above carries it. This
             // copy outlives the ack (it is what the accepted record restores
@@ -11981,6 +12094,15 @@ export function createChatSessionStoreWithNotificationDependencies(
           queueItemId: input.queueItemId,
           content: input.content,
           worktreeIntent,
+          draftDeliveries: input.restore.draftDeliveries,
+          queueEditProof:
+            input.restore.draftDeliveries === undefined
+              ? undefined
+              : queueEditDraftProof(
+                  row.messageId,
+                  input.content,
+                  row.message.content,
+                ),
         });
         // Save-and-steer (decision 14): the steer carries the settings and the
         // host picks safe-point vs interrupt-restart. A plain save restamps
@@ -13111,8 +13233,7 @@ function awardHandBackSlot(
       // A cancelled queue row: its prompt goes back as the user's own gesture,
       // never as a message the host's delivery view could name.
       messageId: null,
-      content: restore.content,
-      browserAnnotations: restore.browserAnnotations,
+      ...restore,
       reason: copy.reason,
       displacedReason: copy.displacedReason,
       // No notice of its own - this path is a direct answer to the user's own

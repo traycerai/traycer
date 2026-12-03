@@ -22,12 +22,16 @@ import { testState } from "./new-conversation-modal-test-mocks";
  */
 export async function openModalWindow(
   clearing: DesktopStateTestMain,
-  mountAt: "preferences-open" | "before-preferences-attach",
+  mountAt:
+    | "preferences-open"
+    | "before-preferences-attach"
+    | { readonly install: () => Promise<void> },
   setCleanup: (cleanup: () => void) => void,
 ) {
   let attachLate: (key: string) => Promise<void> = async () => {};
-  if (mountAt === "preferences-open") {
+  if (mountAt !== "before-preferences-attach") {
     await launchDesktopDraftWindow(clearing, "w2", null);
+    if (typeof mountAt === "object") await mountAt.install();
   } else {
     ({ attach: attachLate } = await launchDesktopDraftWindowAttachingLate(
       clearing,
@@ -92,6 +96,7 @@ export async function openModalWindow(
   const input = () => box.editableIn(document.body);
   return {
     act: rtl.act,
+    submit: () => rtl.act(() => Promise.resolve(testState.bodySubmit?.())),
     type: (text: string) => box.typeInto(input(), text),
     /** Undo, as the keyboard does. */
     undo: () => {

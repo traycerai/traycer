@@ -1,4 +1,8 @@
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
+import {
+  settleDesktopChatDraftSend,
+  trackDesktopChatDraftSend,
+} from "@/lib/persist/landing-sends-port";
 import { SandboxRetryApplyingButton } from "@/components/sandboxes/sandbox-retry-applying-button";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { unnamedTeamCreditsRanOut } from "@/components/hosts/sandbox-card-model";
@@ -2010,6 +2014,7 @@ function sendPendingMessage(
   if (send.request.kind !== "message") return false;
   return (
     state.sendSeededUserMessage({
+      draftDeliveries: send.draftDeliveries,
       messageId: message.messageId,
       clientActionId: message.clientActionId,
       content: message.content,
@@ -2204,6 +2209,34 @@ function usePendingDispatchLifecycle(
   };
 }
 
+async function createSandboxChat(
+  send: PendingSandboxSend,
+  input: CreateChatMutationInput,
+  createChat: CreateChatAsync,
+): Promise<CreateChatResponseV12> {
+  const { initialMessage, hostId, epicId, chatId } = input;
+  const accountId = send.userId;
+  const drafts = send.draftDeliveries;
+  if (
+    drafts === undefined ||
+    initialMessage === undefined ||
+    initialMessage === null
+  )
+    return createChat(input);
+  const scope =
+    accountId === null ? null : { hostId, epicId, chatId, accountId };
+  const { messageId } = initialMessage;
+  if (!trackDesktopChatDraftSend(scope, messageId, drafts))
+    throw new Error("Draft send association was not saved");
+
+  const response = await createChat(input);
+  if (response.refusal !== undefined)
+    settleDesktopChatDraftSend(scope, messageId, false);
+  else if (response.initialTurnStarted === true)
+    settleDesktopChatDraftSend(scope, messageId, true);
+  return response;
+}
+
 /** A refusal is definite; every other failed response may have accepted the create. */
 async function runPendingDispatch(
   send: PendingSandboxSend,
@@ -2231,7 +2264,7 @@ async function runPendingDispatch(
     return;
   dispatchesInFlight.add(send.id);
   try {
-    const response = await createChat(dispatch.input);
+    const response = await createSandboxChat(send, dispatch.input, createChat);
     if (response.refusal !== undefined) {
       refusePendingDispatch(send, dispatch);
       return;
@@ -2304,6 +2337,9 @@ function registerDispatchHandoff(
     settings: dispatch.input.settings,
     worktreeIntent: null,
     placement: send.request.placement,
+    ...(send.draftDeliveries === undefined
+      ? {}
+      : { draftDeliveries: send.draftDeliveries }),
     messageId: initialMessage.messageId,
     clientActionId: initialMessage.clientActionId,
     createdAt: Date.now(),

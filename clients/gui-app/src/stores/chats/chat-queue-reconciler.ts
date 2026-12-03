@@ -1333,8 +1333,7 @@ export function reconcileSnapshotChange(
         failedSendRestoration: {
           clientActionId: pending.clientActionId,
           messageId: pending.messageId,
-          content: pending.restore.content,
-          browserAnnotations: pending.restore.browserAnnotations,
+          ...pending.restore,
           reason: `Message was not confirmed after reconnect.${deadSendAccountClauses(
             snapshotAccount,
             true,
@@ -1491,8 +1490,7 @@ function reconcileAcceptedSends(
         failedSendRestoration: {
           clientActionId: accepted.clientActionId,
           messageId: accepted.messageId,
-          content: accepted.restore.content,
-          browserAnnotations: accepted.restore.browserAnnotations,
+          ...accepted.restore,
           reason: `A queued message was not confirmed after reconnect.${deadSendAccountClauses(
             account,
             true,
@@ -1741,8 +1739,7 @@ export function reconcileTurnSettled(
         : {
             clientActionId: restorable.clientActionId,
             messageId: restorable.messageId,
-            content: restorable.restore.content,
-            browserAnnotations: restorable.restore.browserAnnotations,
+            ...restorable.restore,
             reason: `The message was not recorded before the turn stopped.${deadSendAccountClauses(
               settledAccount ?? EMPTY_DEAD_SEND_ACCOUNT,
               true,

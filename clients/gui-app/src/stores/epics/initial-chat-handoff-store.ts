@@ -1,4 +1,5 @@
 import { create, type StoreApi } from "zustand";
+import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -64,6 +65,7 @@ export interface InitialChatHandoff {
   readonly failureReason: string | null;
   readonly createdAt: number;
   readonly updatedAt: number;
+  readonly draftDeliveries?: readonly DesktopDraftDelivery[];
 }
 
 export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope {
@@ -83,6 +85,7 @@ export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope
   readonly messageId: string;
   readonly clientActionId: string;
   readonly createdAt: number;
+  readonly draftDeliveries?: readonly DesktopDraftDelivery[];
 }
 
 interface InitialChatHandoffStore {
@@ -270,6 +273,9 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
               failureReason: null,
               createdAt: input.createdAt,
               updatedAt: input.createdAt,
+              ...(input.draftDeliveries === undefined
+                ? {}
+                : { draftDeliveries: input.draftDeliveries }),
             },
           },
         }));

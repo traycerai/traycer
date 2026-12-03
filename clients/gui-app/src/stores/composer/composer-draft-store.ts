@@ -1,7 +1,22 @@
+import {
+  desktopDraftDeliverySchema,
+  serializeUnstampedMirroredDraft,
+  mirroredDraftFingerprint,
+} from "@traycer-clients/shared/landing-send-operations";
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
-import { persistRouted } from "@/lib/persist/routed-persist";
-import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  persistRouted,
+  projectRoutedStore,
+} from "@/lib/persist/routed-persist";
+import {
+  preferenceStorage,
+  subscribeDraftsClear,
+} from "@/lib/persist/preference-storage";
+import {
+  desktopLandingDraftAdmission,
+  type DesktopDraftDelivery,
+} from "@/lib/persist/landing-sends-port";
 import { deserializedEntries } from "@/lib/persist/serialized-entries";
 import {
   draftsServedByMainProcess,
@@ -16,7 +31,7 @@ import type { DraftDocument, DraftPublication } from "@traycer/protocol/host";
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import {
-  legacyComposerDraftId,
+  persistedComposerDraftId,
   migratedLegacyComposerDraftId,
   mintDraftId,
 } from "@/lib/drafts/draft-ids";
@@ -56,6 +71,11 @@ export interface DraftSelection {
 }
 
 export interface DraftState {
+  readonly admittedRevision?: number | undefined;
+  readonly admittedClearGeneration?: number | undefined;
+  readonly returnedDraftDeliveries?:
+    | readonly DesktopDraftDelivery[]
+    | undefined;
   readonly content: JsonContent;
   readonly selection: DraftSelection | null;
   readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
@@ -418,6 +438,15 @@ function isDraftSelection(value: unknown): value is DraftSelection {
   );
 }
 
+const detachedComposerDrafts = new Map<
+  string,
+  {
+    readonly draftId: string;
+    readonly fingerprint: string;
+  }
+>();
+subscribeDraftsClear(() => detachedComposerDrafts.clear());
+
 export const useComposerDraftStore = create<ComposerDraftStore>()(
   persistRouted(
     (set, get) => ({
@@ -580,6 +609,8 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
               [key]: {
                 ...current,
                 draftId,
+                admittedRevision: undefined,
+                admittedClearGeneration: undefined,
                 hostRevision: 0,
                 ownerHostId: null,
                 origin: null,
@@ -611,6 +642,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
               [key]: {
                 ...current,
                 draftId: null,
+                returnedDraftDeliveries: undefined,
                 hostRevision: 0,
                 ownerHostId: null,
                 origin: null,
@@ -770,6 +802,22 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           drafts,
           rowsServedAsHeld(persistedState, currentState.drafts),
         );
+        for (const [key, detached] of detachedComposerDrafts) {
+          const saved = drafts[key];
+          if (saved === undefined) {
+            if (desktopLandingDraftAdmission(detached.draftId) === "retired")
+              detachedComposerDrafts.delete(key);
+            continue;
+          }
+          if (
+            saved.draftId === detached.draftId &&
+            composerDraftFingerprint(saved) === detached.fingerprint
+          ) {
+            drafts[key] = currentState.drafts[key];
+          } else {
+            detachedComposerDrafts.delete(key);
+          }
+        }
         const { pendingSubmittedDraftDeletes, movedFences } =
           savedFences(persistedState);
         sendFenceMoves(movedFences);
@@ -784,6 +832,10 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
  * the window's own), and never a pasted image still pending, whose caret
  * goes with it.
  */
+export function composerDraftFingerprint(draft: DraftState): string {
+  return mirroredDraftFingerprint({ ...persistedDraftRow(draft) });
+}
+
 function persistedDraftRow(draft: DraftState): DraftState {
   return {
     ...draft,
@@ -813,7 +865,11 @@ function rowsServedAsHeld(
   for (const [key, draft] of Object.entries(held)) {
     if (draft === undefined) continue;
     const saved = persistedState.drafts[key];
-    if (saved === JSON.stringify(persistedDraftRow(draft))) kept[key] = draft;
+    if (
+      serializeUnstampedMirroredDraft(saved) ===
+      serializeUnstampedMirroredDraft(JSON.stringify(persistedDraftRow(draft)))
+    )
+      kept[key] = draft;
   }
   return kept;
 }
@@ -880,21 +936,17 @@ function parsePersistedComposerDrafts(
       ).filter((record) => record.source.kind === "browser"),
       resetEpoch: normalizedLegacyResetEpoch(value) + 1,
       revision: normalizedLegacyRevision(value),
-      // Deterministic, not minted: this merged state is not persisted
-      // back by the hydration itself, so a second window hydrating the
-      // same legacy draft must arrive at the same id or both would
-      // publish. Only an ABSENT field is legacy - an explicit null is
-      // `detachSubmittedDraft`'s "mint fresh on the next edit", and
-      // re-deriving the old id here would publish new content under a
-      // row being tombstoned. An explicit id in the retired prefixed
-      // form IS persisted (the next edit or ACK writes the whole row),
-      // so it is mapped forward here to the id the host re-keyed its
-      // row to; left as is, the row would reject that document as
-      // foreign and re-send the long id.
-      draftId:
-        "draftId" in value
-          ? migratedNullableId(normalizedDraftId(value))
-          : legacyComposerDraftId(address.chatId),
+      draftId: persistedComposerDraftId(value, address.chatId),
+      ...(typeof value.admittedClearGeneration === "number"
+        ? {
+            admittedClearGeneration: normalizedNonNegative(
+              value.admittedClearGeneration,
+            ),
+          }
+        : {}),
+      ...(typeof value.admittedRevision === "number"
+        ? { admittedRevision: normalizedNonNegative(value.admittedRevision) }
+        : {}),
       hostRevision: normalizedNonNegative(value.hostRevision),
       lastTouchedAt: normalizedNonNegative(value.lastTouchedAt),
       generation: 1,
@@ -905,6 +957,9 @@ function parsePersistedComposerDrafts(
       publication: null,
       chatTitle: normalizedTitle(value.chatTitle),
       epicTitle: normalizedTitle(value.epicTitle),
+      returnedDraftDeliveries: desktopDraftDeliverySchema
+        .array()
+        .safeParse(value.returnedDraftDeliveries).data,
     };
   }
   return drafts;
@@ -945,6 +1000,89 @@ export function readComposerDraftSnapshot(
     useComposerDraftStore.getState().drafts,
     chatDraftKey(address),
   );
+}
+
+/**
+ * The dispatch owns the editor projection. Main holds the shared draft
+ * until delivery, so closing this editor cannot overwrite a sibling's edit.
+ */
+export function detachComposerDraftAfterDispatch(
+  address: ChatDraftAddress,
+): void {
+  const key = writableChatDraftKey(address);
+  if (key === null) return;
+  projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
+    useComposerDraftStore.setState((state) => {
+      const current = ensureDraft(state.drafts, key);
+      if (current.draftId !== null) {
+        detachedComposerDrafts.set(key, {
+          draftId: current.draftId,
+          fingerprint: composerDraftFingerprint(current),
+        });
+      }
+      return {
+        drafts: {
+          ...state.drafts,
+          [key]: {
+            ...EMPTY_COMPOSER_DRAFT,
+            resetEpoch: current.resetEpoch + 1,
+            revision: current.revision + 1,
+          },
+        },
+      };
+    });
+  });
+  scheduleLandingImageReconcile();
+}
+
+/** A refused send returns the same draft so a later send can retire its host row. */
+export function restoreComposerDraftIdentity(
+  address: ChatDraftAddress,
+  restore: {
+    readonly draftDeliveries?: readonly DesktopDraftDelivery[];
+  } | null,
+  accountId: string | null,
+): void {
+  const deliveries = restore?.draftDeliveries?.filter(
+    ({ target }) => target.accountId === accountId,
+  );
+  if (deliveries === undefined || deliveries.length === 0) return;
+  const key = writableChatDraftKey(address);
+  if (key === null) return;
+  detachedComposerDrafts.delete(key);
+  const original = deliveries.find(
+    ({ sourceChatId, target }) =>
+      sourceChatId === address.chatId && target.retract !== true,
+  );
+  if (
+    original === undefined ||
+    desktopLandingDraftAdmission(original.draftId) !== "allowed"
+  ) {
+    useComposerDraftStore.setState((state) => ({
+      drafts: {
+        ...state.drafts,
+        [key]: {
+          ...ensureDraft(state.drafts, key),
+          returnedDraftDeliveries: deliveries,
+        },
+      },
+    }));
+    return;
+  }
+  useComposerDraftStore.setState((state) => ({
+    drafts: {
+      ...state.drafts,
+      [key]: {
+        ...ensureDraft(state.drafts, key),
+        draftId: original.draftId,
+        ownerHostId: original.target.hostId,
+        returnedDraftDeliveries: deliveries.filter(
+          ({ draftId }) => draftId !== original.draftId,
+        ),
+      },
+    },
+  }));
+  notifyDraftLocalEdit(original.draftId);
 }
 
 function touchLocalComposerDraft(
@@ -1093,6 +1231,8 @@ export function composerDraftRememberSynced(
  */
 export function applyComposerHostDocument(document: DraftDocument): boolean {
   if (document.kind !== "chat-composer") return false;
+  if (desktopLandingDraftAdmission(document.draftId) !== "allowed")
+    return false;
   const { epicId, chatId } = document.target;
   // A row is its chat in its task: a document that names no task, or an
   // empty one, has no row to land on. A row saved under an empty task or chat
@@ -1329,12 +1469,6 @@ export function findComposerDraftAddressByDraftId(
 ): ChatDraftAddress | null {
   const key = findComposerDraftKeyByDraftId(draftId);
   return key === null ? null : chatDraftAddressFromKey(key);
-}
-
-function normalizedDraftId(raw: Record<string, unknown>): string | null {
-  return typeof raw.draftId === "string" && raw.draftId.length > 0
-    ? raw.draftId
-    : null;
 }
 
 function normalizedNullableId(value: unknown): string | null {

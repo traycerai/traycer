@@ -1,7 +1,17 @@
+import { z } from "zod";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
+import {
+  chatDraftSendSchema,
+  desktopDraftDeliverySchema,
+  draftVersionAfter,
+} from "@traycer-clients/shared/landing-send-operations";
 import type {
+  ChatDraftSend,
+  ChatDraftSendScope,
+  MirroredDraftRetirement,
+  QueueEditDraftProof,
   LandingDraftDeleteTarget,
   LandingDraftRetirementSnapshot,
   LandingSendSettlement,
@@ -50,6 +60,8 @@ const RETRY_BASE_MS = 1_000;
 const RETRY_MAX_MS = 30_000;
 
 type LandingSendWrite =
+  | "track-chat-send"
+  | "save-successor-draft-owner"
   | "retire-account"
   | "stamp"
   | "settle"
@@ -81,6 +93,9 @@ interface PendingRetirement {
   readonly delivery: Omit<StoredDelivery, "revision"> | null;
   readonly confirmedAt: number | null;
   readonly windowId: string | null;
+  readonly fingerprint?: string | undefined;
+  readonly sentRevision?: number | undefined;
+  readonly sentClearGeneration?: number | undefined;
 }
 
 type SettleRequest = Extract<LandingSendsRequest, { kind: "settle" }>;
@@ -89,8 +104,20 @@ type RetireDraftRequest = Extract<
   { kind: "retire-draft" }
 >;
 
+// The original ID identifies the submitted source. Main owns its redirection.
+const trackedDraftSchema = desktopDraftDeliverySchema.extend({
+  settlementDraftId: z.string().min(1).max(256).optional(),
+  settlementHostId: z.string().min(1).max(256).optional(),
+});
+const trackedChatSendSchema = chatDraftSendSchema.extend({
+  drafts: z.array(trackedDraftSchema).min(1),
+});
+type TrackedDraft = z.infer<typeof trackedDraftSchema>;
+type TrackedChatSend = z.infer<typeof trackedChatSendSchema>;
+
 interface LandingSendsState {
   readonly stamps: ReadonlyMap<string, StoredStamp>;
+  readonly chatSends: readonly TrackedChatSend[];
   readonly sendSequence: number;
   readonly deliveries: readonly StoredDelivery[];
   readonly deliveryRevision: number;
@@ -108,6 +135,12 @@ type StoreStatus =
 export interface LandingSendsLedger {
   unreadIndexRevision?(): number | null;
   unreadIndexAllowsSends?(): boolean;
+  mirroredDraftRevision?(
+    draftId: string,
+    fingerprint: string,
+  ): { readonly revision: number | null; readonly clearGeneration: number };
+  mirroredDraftOwner?(draftId: string): string | null;
+  clearedMirroredDraftOwner?(draftId: string): string | null;
   clearFence(): {
     readonly revision: number;
     readonly generation: number;
@@ -131,6 +164,7 @@ export interface LandingSendsAnswer {
 }
 
 const EMPTY_STATE: LandingSendsState = {
+  chatSends: [],
   stamps: new Map(),
   sendSequence: 0,
   deliveries: [],
@@ -173,6 +207,21 @@ export class LandingSendStore {
   private indexHeld = false;
   private fileGeneration = 0;
   private readonly pendingRetirements = new Map<string, PendingRetirement>();
+  private readonly unverifiedChatDeliveries = new Map<
+    string,
+    {
+      readonly scope: ChatDraftSendScope;
+      readonly messageIds: Set<string>;
+      readonly queueEdit: true | undefined;
+    }
+  >();
+  private readonly unverifiedQueueEdits = new Map<
+    string,
+    {
+      readonly scope: ChatDraftSendScope;
+      readonly proofs: Map<string, QueueEditDraftProof>;
+    }
+  >();
   private readonly unverifiedLandings = new Map<
     string,
     Map<string, string | null>
@@ -227,8 +276,8 @@ export class LandingSendStore {
     if (parsed.kind !== "ok") return null;
     // A delivery's account route outlives sign-out, including an evicted receipt.
     return new Set(
-      [...parsed.state.stamps.values()].map(({ accountId }) =>
-        credentialAccountHash(accountId),
+      [...parsed.state.stamps.values(), ...parsed.state.chatSends].map(
+        ({ accountId }) => credentialAccountHash(accountId),
       ),
     );
   }
@@ -296,6 +345,7 @@ export class LandingSendStore {
       if (!this.removeRetiredSends(fence)) return;
       this.freshDraftIds.clear();
     }
+    this.replayChatDeliveries();
     if (publish) {
       this.prune();
       this.emitRetirementChange();
@@ -338,11 +388,18 @@ export class LandingSendStore {
       this.createWindows.delete(id);
     }
     const deliveries = withoutConfirmedDeleteTargets(state);
-    if (stamps.size === state.stamps.size && deliveries === state.deliveries)
+    const chatSends = state.chatSends.filter(
+      ({ accountId }) => !this.isRetiredAccount(accountId),
+    );
+    if (
+      stamps.size === state.stamps.size &&
+      deliveries === state.deliveries &&
+      chatSends.length === state.chatSends.length
+    )
       return true;
     if (
       this.commitAtGeneration(
-        { ...state, stamps, clearedStampIds, deliveries },
+        { ...state, stamps, clearedStampIds, deliveries, chatSends },
         "retire-account",
         fence.generation,
       )
@@ -404,6 +461,10 @@ export class LandingSendStore {
 
   retirementReady(): boolean {
     return this.status.kind === "ready" && !this.indexHeld;
+  }
+
+  mirroredRetirement(draftId: string): MirroredDraftRetirement | undefined {
+    return this.readyState().retirements.entries.get(draftId)?.mirrored;
   }
 
   /** The admission authority for persisted, mirrored and imported IDs. */
@@ -496,6 +557,11 @@ export class LandingSendStore {
     windowId: string | null,
     copies: LandingDraftCopies,
   ): LandingSendsAnswer {
+    if (request.kind === "mirrored-draft-revision")
+      return unchanged({
+        kind: "mirrored-draft-revision",
+        ...this.mirroredVersion(request.draftId, request.fingerprint),
+      });
     if (request.kind === "retirement-view")
       return unchanged({
         kind: "retirement-view",
@@ -518,8 +584,25 @@ export class LandingSendStore {
         ? unchanged({ kind: "unavailable", reason: "the ledger is unread" })
         : unchanged({ kind: "draft-checked", delivered: state === "retired" });
     }
+    if (request.kind === "confirm-chat-draft-sends")
+      return this.confirmChatDraftSends(
+        request.scope,
+        new Set(request.messageIds),
+        windowId,
+        request.queueEdit,
+      );
+    if (request.kind === "queue-edit-proof-targets")
+      return this.queueEditProofTargets(request.scope);
+    if (request.kind === "observe-queue-edit-drafts")
+      return this.observeQueueEditDrafts(
+        request.scope,
+        request.proofs,
+        windowId,
+      );
+    if (request.kind === "save-successor-draft-owner")
+      return this.saveSuccessorDraftOwner(request);
     if (request.kind === "retire-draft")
-      return this.retireDraft(request, windowId);
+      return this.retireDraft(request, windowId, request.draftId);
     if (
       request.kind === "settle" &&
       request.outcome === "landed" &&
@@ -577,11 +660,363 @@ export class LandingSendStore {
         return this.resolveDeleteTarget(request, state);
       case "confirm-delete":
         return this.confirmDelete(request, state);
+      case "track-chat-draft-send":
+        return this.trackChatDraftSend(state, request.send);
+      case "refuse-chat-draft-send":
+        return this.refuseChatDraftSend(state, request);
       case "stamp":
         return this.stamp(request, windowId, copies, state);
       case "settle":
         return this.settle(request, state, windowId);
     }
+  }
+
+  private mirroredVersion(draftId: string, fingerprint: string) {
+    return (
+      this.options.ledger.mirroredDraftRevision?.(draftId, fingerprint) ?? {
+        revision: null,
+        clearGeneration: this.options.ledger.clearFence()?.generation ?? 0,
+      }
+    );
+  }
+
+  private trackChatDraftSend(
+    state: LandingSendsState,
+    send: ChatDraftSend,
+  ): LandingSendsAnswer {
+    if (
+      this.isRetiredAccount(send.accountId) ||
+      send.drafts.some(({ target }) => target.accountId !== send.accountId)
+    )
+      return unchanged(ACCOUNT_EVIDENCE_UNAVAILABLE);
+    const current = state.chatSends.find(
+      (row) =>
+        row.messageId === send.messageId &&
+        row.queueEdit === send.queueEdit &&
+        sameChatDraftScope(row, send),
+    );
+    if (current !== undefined) {
+      return unchanged(
+        JSON.stringify(current.queueEditProof) ===
+          JSON.stringify(send.queueEditProof) &&
+          JSON.stringify(
+            current.drafts.map(
+              ({
+                sentRevision: _sent,
+                sentClearGeneration: _generation,
+                settlementDraftId: _settlement,
+                settlementHostId: _owner,
+                ...draft
+              }) => draft,
+            ),
+          ) ===
+            JSON.stringify(
+              send.drafts.map(
+                ({
+                  sentRevision: _sent,
+                  sentClearGeneration: _generation,
+                  ...draft
+                }) => draft,
+              ),
+            )
+          ? { kind: "chat-draft-send-tracked" }
+          : { kind: "unavailable", reason: "message already tracked" },
+      );
+    }
+    const captured = {
+      ...send,
+      drafts: send.drafts.map((draft) => {
+        if (draft.fingerprint === undefined) return draft;
+        const version = this.mirroredVersion(draft.draftId, draft.fingerprint);
+        return {
+          ...draft,
+          sentRevision: draft.sentRevision ?? version.revision ?? 0,
+          sentClearGeneration:
+            draft.sentClearGeneration ?? version.clearGeneration,
+        };
+      }),
+    };
+    return unchanged(
+      this.commit(
+        { ...state, chatSends: [...state.chatSends, captured] },
+        "track-chat-send",
+      )
+        ? { kind: "chat-draft-send-tracked" }
+        : { kind: "unavailable", reason: "send association not saved" },
+    );
+  }
+
+  private refuseChatDraftSend(
+    state: LandingSendsState,
+    request: Extract<LandingSendsRequest, { kind: "refuse-chat-draft-send" }>,
+  ): LandingSendsAnswer {
+    const chatSends = state.chatSends.filter(
+      (send) =>
+        send.messageId !== request.messageId ||
+        send.queueEdit !== request.queueEdit ||
+        !sameChatDraftScope(send, request.scope),
+    );
+    return unchanged(
+      chatSends.length === state.chatSends.length ||
+        this.commit({ ...state, chatSends }, "track-chat-send")
+        ? { kind: "chat-draft-send-settled" }
+        : { kind: "unavailable", reason: "send association not removed" },
+    );
+  }
+
+  private holdChatDelivery(
+    scope: ChatDraftSendScope,
+    messageIds: Iterable<string>,
+    queueEdit: true | undefined,
+  ): void {
+    const key = JSON.stringify([
+      scope.accountId,
+      scope.hostId,
+      scope.epicId,
+      scope.chatId,
+      queueEdit,
+    ]);
+    const pending = this.unverifiedChatDeliveries.get(key) ?? {
+      scope,
+      messageIds: new Set<string>(),
+      queueEdit,
+    };
+    for (const id of messageIds) pending.messageIds.add(id);
+    this.unverifiedChatDeliveries.set(key, pending);
+  }
+
+  private queueEditProofTargets(scope: ChatDraftSendScope): LandingSendsAnswer {
+    if (this.status.kind !== "ready" || this.indexHeld)
+      return unchanged({ kind: "unavailable", reason: "the ledger is unread" });
+    return unchanged({
+      kind: "queue-edit-proof-targets",
+      messageIds: this.status.state.chatSends.flatMap((send) =>
+        send.queueEdit === true &&
+        sameChatDraftScope(send, scope) &&
+        send.queueEditProof !== undefined
+          ? [send.queueEditProof.messageId]
+          : [],
+      ),
+    });
+  }
+
+  private observeQueueEditDrafts(
+    scope: ChatDraftSendScope,
+    proofs: Iterable<QueueEditDraftProof>,
+    windowId: string | null,
+  ): LandingSendsAnswer {
+    const key = JSON.stringify([
+      scope.accountId,
+      scope.hostId,
+      scope.epicId,
+      scope.chatId,
+    ]);
+    const known = this.status.kind === "ready" && !this.indexHeld;
+    const observed = known
+      ? new Map<string, QueueEditDraftProof>()
+      : (this.unverifiedQueueEdits.get(key)?.proofs ??
+        new Map<string, QueueEditDraftProof>());
+    for (const proof of proofs) observed.set(queueEditProofKey(proof), proof);
+    if (!known) {
+      this.unverifiedQueueEdits.set(key, { scope, proofs: observed });
+      return unchanged({ kind: "unavailable", reason: "the ledger is unread" });
+    }
+    const actions = this.readyState().chatSends.flatMap((send) =>
+      send.queueEdit === true &&
+      sameChatDraftScope(send, scope) &&
+      send.queueEditProof !== undefined &&
+      observed.has(queueEditProofKey(send.queueEditProof))
+        ? [send.messageId]
+        : [],
+    );
+    return this.confirmChatDraftSends(scope, new Set(actions), windowId, true);
+  }
+
+  private replayChatDeliveries(): boolean {
+    if (!this.retirementReady()) return false;
+    let changed = false;
+    for (const [key, evidence] of [...this.unverifiedQueueEdits]) {
+      this.unverifiedQueueEdits.delete(key);
+      changed =
+        this.observeQueueEditDrafts(
+          evidence.scope,
+          evidence.proofs.values(),
+          null,
+        ).changed || changed;
+    }
+    for (const [key, evidence] of [...this.unverifiedChatDeliveries]) {
+      this.unverifiedChatDeliveries.delete(key);
+      changed =
+        this.confirmChatDraftSends(
+          evidence.scope,
+          evidence.messageIds,
+          null,
+          evidence.queueEdit,
+        ).changed || changed;
+    }
+    return changed;
+  }
+
+  private confirmChatDraftSends(
+    scope: ChatDraftSendScope,
+    messageIds: ReadonlySet<string>,
+    windowId: string | null,
+    queueEdit: true | undefined,
+  ): LandingSendsAnswer {
+    if (this.status.kind !== "ready" || this.indexHeld) {
+      this.holdChatDelivery(scope, messageIds, queueEdit);
+      return unchanged({ kind: "unavailable", reason: "the ledger is unread" });
+    }
+    let changed = false;
+    const candidates = this.status.state.chatSends
+      .filter(
+        (send) =>
+          messageIds.has(send.messageId) &&
+          send.queueEdit === queueEdit &&
+          sameChatDraftScope(send, scope),
+      )
+      .map((send) => send.messageId);
+    for (const messageId of candidates) {
+      if (this.status.kind !== "ready") {
+        this.holdChatDelivery(scope, [messageId], queueEdit);
+        continue;
+      }
+      // A preceding confirmation can redirect another send in this batch.
+      const send = this.status.state.chatSends.find(
+        (row) =>
+          row.messageId === messageId &&
+          row.queueEdit === queueEdit &&
+          sameChatDraftScope(row, scope),
+      );
+      if (send === undefined) continue;
+      for (const {
+        draftId: sourceId,
+        settlementDraftId,
+        settlementHostId,
+        target,
+        fingerprint,
+        sentRevision,
+        sentClearGeneration,
+      } of send.drafts) {
+        const draftId = settlementDraftId ?? sourceId;
+        if (this.readyState().retirements.entries.has(draftId)) continue;
+        if (this.pendingRetirements.has(draftId)) {
+          this.holdChatDelivery(scope, [send.messageId], queueEdit);
+          continue;
+        }
+        const answer = this.retireDraft(
+          {
+            kind: "retire-draft",
+            draftId,
+            deleteTarget: {
+              ...target,
+              hostId: settlementHostId ?? target.hostId,
+            },
+            hostDeleted: false,
+            hostDelivered: true,
+            clearRevision: 0,
+            fingerprint,
+            sentRevision,
+            sentClearGeneration,
+          },
+          windowId,
+          sourceId,
+        );
+        changed ||= answer.changed;
+      }
+    }
+    return {
+      response: { kind: "chat-draft-send-settled" },
+      changed,
+      delivered: null,
+    };
+  }
+
+  private saveSuccessorDraftOwner(
+    request: Extract<
+      LandingSendsRequest,
+      { kind: "save-successor-draft-owner" }
+    >,
+  ): LandingSendsAnswer {
+    const { draftId, hostId, accountId, clearRevision } = request;
+    const saved = unchanged({ kind: "successor-draft-owner-saved" });
+    const unavailable = unchanged({
+      kind: "unavailable",
+      reason: "successor owner not saved",
+    });
+    if (this.retiredState(draftId) !== "live") return unavailable;
+    const state = this.readyState();
+    const tracked = state.chatSends
+      .filter((send) => send.accountId === accountId)
+      .flatMap((send) => send.drafts)
+      .filter((draft) => draft.settlementDraftId === draftId);
+    if (tracked.length === 0) return saved;
+    if (
+      this.options.ledger.clearFence()?.revision !== clearRevision ||
+      this.isRetiredAccount(accountId) ||
+      !this.accountEvidenceReady()
+    )
+      return unavailable;
+    if (
+      tracked.some(
+        (draft) =>
+          draft.settlementHostId !== undefined &&
+          draft.settlementHostId !== hostId,
+      )
+    )
+      return unavailable;
+    const chatSends = withSuccessorOwners(state.chatSends, (id, account) =>
+      id === draftId && account === accountId ? hostId : null,
+    );
+    return chatSends === state.chatSends ||
+      this.commit({ ...state, chatSends }, "save-successor-draft-owner")
+      ? saved
+      : unavailable;
+  }
+
+  /** Capture owners already recorded in preferences before their rows are cleared. */
+  preserveMirroredDraftOwnersForClear(
+    ownerSourcesReadable: boolean,
+  ): "saved" | "stage" | "owner-unread" {
+    if (!this.retirementReady())
+      return ownerSourcesReadable ? "stage" : "owner-unread";
+    const state = this.readyState();
+    const chatSends = withSuccessorOwners(state.chatSends, (draftId) =>
+      this.knownMirroredDraftOwner(draftId),
+    );
+    if (
+      !ownerSourcesReadable &&
+      chatSends.some((send) =>
+        send.drafts.some(
+          (draft) =>
+            draft.settlementDraftId !== undefined &&
+            draft.settlementHostId === undefined,
+        ),
+      )
+    )
+      return "owner-unread";
+    return chatSends === state.chatSends ||
+      this.commit({ ...state, chatSends }, "save-successor-draft-owner")
+      ? "saved"
+      : "stage";
+  }
+
+  private successorDeleteTarget(
+    draftId: string,
+    sourceId: string,
+    target: LandingDraftDeleteTarget,
+  ): LandingDraftDeleteTarget {
+    if (draftId === sourceId) return target;
+    const owner = this.knownMirroredDraftOwner(draftId);
+    return owner === null ? target : { ...target, hostId: owner };
+  }
+
+  private knownMirroredDraftOwner(draftId: string): string | null {
+    return (
+      this.options.ledger.mirroredDraftOwner?.(draftId) ??
+      this.options.ledger.clearedMirroredDraftOwner?.(draftId) ??
+      null
+    );
   }
 
   private canUseFreshIndexSend(request: LandingSendsRequest): boolean {
@@ -601,20 +1036,54 @@ export class LandingSendStore {
     }
   }
 
+  private deliveryDraftId(request: RetireDraftRequest): string {
+    let id = request.draftId;
+    const { sentRevision, sentClearGeneration, fingerprint } = request;
+    if (sentRevision === undefined || fingerprint === undefined) return id;
+    const version = {
+      revision: sentRevision,
+      clearGeneration: sentClearGeneration ?? 0,
+    };
+    const { entries } = this.readyState().retirements;
+    const visited = new Set([id]);
+    let earlier = entries.get(id)?.mirrored;
+    while (earlier !== undefined && draftVersionAfter(version, earlier)) {
+      if (visited.has(earlier.successorId)) break;
+      id = earlier.successorId;
+      visited.add(id);
+      earlier = entries.get(id)?.mirrored;
+    }
+    return id;
+  }
+
   private retireDraft(
     request: RetireDraftRequest,
     windowId: string | null,
+    sourceId: string,
   ): LandingSendsAnswer {
-    const { draftId, deleteTarget, hostDeleted, clearRevision, legacy } =
-      request;
-    if (legacy === undefined && !this.accountEvidenceReady())
+    const { hostDeleted, clearRevision, legacy } = request;
+    const confirmedDelivery =
+      request.hostDelivered === true && request.deleteTarget !== null;
+    const draftId = confirmedDelivery
+      ? this.deliveryDraftId(request)
+      : request.draftId;
+    const deleteTarget =
+      request.deleteTarget === null
+        ? null
+        : this.successorDeleteTarget(draftId, sourceId, request.deleteTarget);
+    if (
+      !confirmedDelivery &&
+      legacy === undefined &&
+      !this.accountEvidenceReady()
+    )
       return unchanged(ACCOUNT_EVIDENCE_UNAVAILABLE);
     const fence = this.options.ledger.clearFence();
     const retiredAccount =
       deleteTarget !== null && this.isRetiredAccount(deleteTarget.accountId);
     if (
       legacy === undefined &&
-      (fence === null || fence.revision !== clearRevision || retiredAccount)
+      (retiredAccount ||
+        (!confirmedDelivery && fence?.revision !== clearRevision))
     ) {
       return unchanged(
         fence === null
@@ -647,6 +1116,9 @@ export class LandingSendStore {
       {
         confirmedAt: confirmation,
         windowId,
+        fingerprint: request.fingerprint,
+        sentRevision: request.sentRevision,
+        sentClearGeneration: request.sentClearGeneration,
         delivery: hostDeleted
           ? null
           : {
@@ -678,6 +1150,10 @@ export class LandingSendStore {
                 ? pending.delivery
                 : (intent.delivery ?? pending.delivery),
             confirmedAt: pending.confirmedAt ?? intent.confirmedAt,
+            fingerprint: pending.fingerprint ?? intent.fingerprint,
+            sentRevision: pending.sentRevision ?? intent.sentRevision,
+            sentClearGeneration:
+              pending.sentClearGeneration ?? intent.sentClearGeneration,
           };
     const before = this.readyState();
     const wasRetired = before.retirements.entries.has(draftId);
@@ -726,7 +1202,18 @@ export class LandingSendStore {
     const { state } = this.status;
     const { delivery, confirmedAt } = intent;
     const retired = state.retirements.entries.has(draftId);
-    let retirements = retireLandingDraftId(state.retirements, draftId);
+    let retirements = retireLandingDraftId(
+      state.retirements,
+      draftId,
+      intent.fingerprint === undefined || intent.sentRevision === undefined
+        ? undefined
+        : {
+            fingerprint: intent.fingerprint,
+            sentRevision: intent.sentRevision,
+            sentClearGeneration: intent.sentClearGeneration ?? 0,
+            successorId: randomUUID(),
+          },
+    );
     if (confirmedAt !== null)
       retirements = confirmLandingDraftHostDelete(
         retirements,
@@ -745,7 +1232,13 @@ export class LandingSendStore {
       state.deliveries.some(
         (row) => row.draftId === draftId && row.deleteTarget === null,
       );
-    if (retirements !== state.retirements || settles || resolveTarget) {
+    const chatSends = redirectChatSends(state.chatSends, retirements, draftId);
+    if (
+      retirements !== state.retirements ||
+      settles ||
+      resolveTarget ||
+      chatSends !== state.chatSends
+    ) {
       const stamps = new Map(state.stamps);
       const clearedStampIds = new Set(state.clearedStampIds);
       const cleared = settles && clearedStampIds.delete(draftId);
@@ -756,6 +1249,7 @@ export class LandingSendStore {
         stamps,
         clearedStampIds,
         retirements,
+        chatSends,
         deliveryRevision: revision,
         deliveries: resolveTarget
           ? state.deliveries.map((row) =>
@@ -798,6 +1292,7 @@ export class LandingSendStore {
           this.retryCommitted?.(id, intent.windowId);
         if (this.readyState() !== before) this.emit();
       }
+      if (this.replayChatDeliveries()) this.emit();
       if (this.pendingRetirements.size > 0) this.scheduleRetirementRetry();
       else this.retirementRetryAttempt = 0;
     });
@@ -1002,6 +1497,7 @@ export class LandingSendStore {
     if (
       delivery?.deleteTarget?.hostId !== request.hostId ||
       delivery.deleteTarget.accountId !== request.accountId ||
+      delivery.deleteTarget.retract !== request.retract ||
       !this.final(delivery.revision)
     )
       return unchanged({ kind: "stale", view: this.viewOf(state) });
@@ -1342,6 +1838,7 @@ function fileText(state: LandingSendsState, generation: number): string {
     generation,
     body: {
       stamps: Object.fromEntries(state.stamps),
+      chatSends: state.chatSends,
       sendSequence: state.sendSequence,
       deliveries: state.deliveries,
       deliveryRevision: state.deliveryRevision,
@@ -1424,6 +1921,7 @@ function parseFile(
     generation,
     state: {
       stamps,
+      chatSends: readChatDraftSends(body.chatSends),
       sendSequence,
       deliveries,
       deliveryRevision,
@@ -1431,6 +1929,101 @@ function parseFile(
       retirements,
     },
   };
+}
+
+function redirectChatSends(
+  sends: readonly TrackedChatSend[],
+  retirements: LandingDraftRetirements,
+  retiredId: string,
+): readonly TrackedChatSend[] {
+  const retirement = retirements.entries.get(retiredId)?.mirrored;
+  const remaining = sends.flatMap((send) => {
+    const drafts = send.drafts.map((draft) =>
+      redirectSentVersion(draft, retiredId, retirement),
+    );
+    if (
+      drafts.every((draft) =>
+        retirements.entries.has(draft.settlementDraftId ?? draft.draftId),
+      )
+    )
+      return [];
+    return [
+      drafts.every((draft, index) => draft === send.drafts[index])
+        ? send
+        : { ...send, drafts },
+    ];
+  });
+  return remaining.length === sends.length &&
+    remaining.every((send, index) => send === sends[index])
+    ? sends
+    : remaining;
+}
+
+function redirectSentVersion(
+  draft: TrackedDraft,
+  retiredId: string,
+  retirement: MirroredDraftRetirement | undefined,
+): TrackedDraft {
+  if (
+    retirement === undefined ||
+    (draft.settlementDraftId ?? draft.draftId) !== retiredId ||
+    draft.fingerprint === undefined ||
+    draft.sentRevision === undefined ||
+    !draftVersionAfter(
+      {
+        revision: draft.sentRevision,
+        clearGeneration: draft.sentClearGeneration ?? 0,
+      },
+      retirement,
+    )
+  )
+    return draft;
+  const { settlementHostId: _owner, ...source } = draft;
+  return { ...source, settlementDraftId: retirement.successorId };
+}
+
+function withSuccessorOwners(
+  sends: readonly TrackedChatSend[],
+  ownerOf: (draftId: string, accountId: string) => string | null,
+): readonly TrackedChatSend[] {
+  let changed = false;
+  const updated = sends.map((send) => {
+    const drafts = send.drafts.map((draft) => {
+      if (draft.settlementDraftId === undefined) return draft;
+      const hostId = ownerOf(draft.settlementDraftId, send.accountId);
+      if (hostId === null || hostId === draft.settlementHostId) return draft;
+      return { ...draft, settlementHostId: hostId };
+    });
+    if (drafts.every((draft, index) => draft === send.drafts[index]))
+      return send;
+    changed = true;
+    return { ...send, drafts };
+  });
+  return changed ? updated : sends;
+}
+
+function queueEditProofKey(proof: QueueEditDraftProof): string {
+  return JSON.stringify([proof.messageId, proof.fingerprint]);
+}
+
+function sameChatDraftScope(
+  left: ChatDraftSendScope,
+  right: ChatDraftSendScope,
+): boolean {
+  return (
+    left.accountId === right.accountId &&
+    left.hostId === right.hostId &&
+    left.epicId === right.epicId &&
+    left.chatId === right.chatId
+  );
+}
+
+function readChatDraftSends(value: unknown): readonly TrackedChatSend[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry: unknown) => {
+    const parsed = trackedChatSendSchema.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  });
 }
 
 function readSentDrafts(
@@ -1526,6 +2119,10 @@ function parseDeleteTarget(value: unknown): LandingDraftDeleteTarget | null {
   return isRecord(value) &&
     typeof value.hostId === "string" &&
     typeof value.accountId === "string"
-    ? { hostId: value.hostId, accountId: value.accountId }
+    ? {
+        hostId: value.hostId,
+        accountId: value.accountId,
+        ...(value.retract === true ? { retract: true } : {}),
+      }
     : null;
 }

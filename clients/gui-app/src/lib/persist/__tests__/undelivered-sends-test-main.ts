@@ -127,6 +127,23 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
       logger: quietLogger,
     });
     await service.load();
+    return UndeliveredSendsTestMain.attach({
+      service,
+      folder,
+      clock,
+      fs,
+      staleTombstonesKept,
+    });
+  }
+
+  static async attach(input: {
+    readonly service: DesktopStateService;
+    readonly folder: string;
+    readonly clock: ManualSendsClock;
+    readonly fs: UndeliveredSendsFs;
+    readonly staleTombstonesKept: number;
+  }): Promise<UndeliveredSendsTestMain> {
+    const { service, folder, clock, fs, staleTombstonesKept } = input;
     const store = new UndeliveredSendsStore({
       directory: folder,
       fs,

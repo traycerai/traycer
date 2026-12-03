@@ -1,3 +1,4 @@
+import { guardHostDispatch } from "../../dispatch-lifetime";
 import {
   afterEach,
   beforeEach,
@@ -83,6 +84,7 @@ import {
   type ResumeGap,
 } from "@traycer/protocol/host-transport/resume-ledger";
 import {
+  HostRequestAbortedError,
   HostTransportFailureError,
   mayHaveReachedHost,
   RetryableTransportError,
@@ -1577,6 +1579,44 @@ describe("RemoteSession host-leg resume", () => {
             (frame) => frame.type === MuxFrameType.CLOSE,
           ),
         ).toEqual([]);
+      },
+    );
+
+    it.each(["signal abort", "dispatch authority change"])(
+      "drops a unary queued in the relay mask on %s",
+      async (when) => {
+        const fixture = await readyFixture(LIVE);
+        const { host, session } = fixture;
+        const controller = new AbortController();
+        let authorized = true;
+        guardHostDispatch(controller.signal, () => authorized);
+        host.detach();
+        const queued = track(
+          session.sendUnary(
+            STATUS_METHOD,
+            {},
+            null,
+            controller.signal,
+            null,
+            undefined,
+            false,
+            null,
+          ),
+        );
+        await step(0);
+        expect(queued.settled).toBe(false);
+        if (when === "signal abort") controller.abort();
+        else authorized = false;
+
+        host.attach();
+        await until(() => host.resumes.length === 1);
+        const fresh = track(callStatus(session));
+        await until(() => queued.settled && fresh.settled);
+
+        expect(queued.error).toBeInstanceOf(HostRequestAbortedError);
+        expect(mayHaveReachedHost(queued.error)).toBe(false);
+        expect(fresh.value).toEqual({ ready: true });
+        expect(host.requestMethods).toEqual([STATUS_METHOD]);
       },
     );
 

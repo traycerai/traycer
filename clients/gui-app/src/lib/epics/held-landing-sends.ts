@@ -18,7 +18,10 @@
  * second time.
  */
 import { toast } from "sonner";
-import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
+import type {
+  HostRequester,
+  VersionedHostRequester,
+} from "@traycer-clients/shared/host-client/host-client";
 import type {
   LandingSendSettlement,
   LandingSendStamp,
@@ -76,6 +79,9 @@ export interface HeldLandingSendClient {
 export interface HeldLandingSendsDeps {
   /** The host's client, or `null` while this window has none for it. */
   readonly clientFor: (hostId: string) => HeldLandingSendClient | null;
+  readonly deleteClientFor?: (
+    hostId: string,
+  ) => VersionedHostRequester<HostRpcRegistry> | null;
 }
 
 export type LandingSendOutcome = "landed" | "given-up";
@@ -317,6 +323,7 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
         const outcome = await deleteDeliveredLandingDraft(
           deleteTarget,
           draftId,
+          deps.deleteClientFor?.(deleteTarget.hostId) ?? null,
         );
         if (
           (outcome === "deleted" || outcome === "absent") &&

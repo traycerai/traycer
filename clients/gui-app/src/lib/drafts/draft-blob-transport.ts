@@ -1,3 +1,9 @@
+import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
+import {
+  draftMirrorRequestLifetime,
+  draftMirrorWriteIsCurrent,
+  draftMirrorWriteSignal,
+} from "./draft-mirror-write-lifetime";
 import type { ImageBlob, ImageBytes } from "@/lib/attachments/image-bytes";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { DraftWrite } from "@traycer/protocol/host";
@@ -104,7 +110,11 @@ const blobUnsupportedHosts = new Set<string>();
  * change's to move.
  */
 const confirmedBlobOwners = new Map<string, Map<string, string>>();
-const inFlightBlobUploads = new Map<string, Map<string, Promise<boolean>>>();
+interface BlobUploadFlight {
+  readonly lifetime: AbortSignal;
+  readonly result: Promise<boolean>;
+}
+const inFlightBlobUploads = new Map<string, Map<string, BlobUploadFlight>>();
 const unbridgeableBlobs = new Map<string, Set<string>>();
 const blobEpochs = new Map<string, number>();
 
@@ -390,13 +400,25 @@ export type DraftBlobClient = {
   readonly requestWithOptions: HostRequester<HostRpcRegistry>["requestWithOptions"];
 };
 
+interface BlobUploadScope {
+  readonly ownerUserId: string | null;
+  readonly lifetime: AbortSignal;
+}
+
 export async function putDraftBlobsForWrite(
   hostId: string,
   client: DraftBlobClient,
   write: DraftWrite,
-  ownerUserId: string | null,
+  scope: BlobUploadScope,
 ): Promise<ReadonlyArray<string>> {
-  return putDraftBlobs(hostId, client, blobHashesOfWrite(write), ownerUserId);
+  return putDraftBlobsWithProgress({
+    hostId,
+    client,
+    hashes: blobHashesOfWrite(write),
+    ownerUserId: scope.ownerUserId,
+    writeSignal: scope.lifetime,
+    onProgress: null,
+  });
 }
 
 export async function putDraftBlobs(
@@ -454,10 +476,13 @@ export async function putDraftBlobsWithProgress(input: {
   readonly client: DraftBlobClient;
   readonly hashes: readonly string[];
   readonly ownerUserId: string | null;
+  readonly writeSignal?: AbortSignal;
   readonly onProgress: DraftBlobUploadProgressListener | null;
 }): Promise<ReadonlyArray<string>> {
   const { hostId, client, hashes, ownerUserId, onProgress } = input;
-  if (hashes.length === 0) return [];
+  const lifetime = input.writeSignal ?? draftMirrorWriteSignal();
+  const scope = { ownerUserId, lifetime };
+  if (!draftMirrorWriteIsCurrent(lifetime) || hashes.length === 0) return [];
   if (blobUnsupportedHosts.has(hostId)) return [];
   const confirmed: string[] = [];
   const pending: string[] = [];
@@ -507,7 +532,7 @@ export async function putDraftBlobsWithProgress(input: {
       // holding a second one would charge the host's limit for a request it
       // never sends - three joiners of one flight would fill the gate and
       // park a fourth caller's genuinely new digest behind them.
-      const joined = joinBlobUploadInFlight(hostId, sha256, ownerUserId);
+      const joined = joinBlobUploadInFlight(hostId, sha256, scope);
       if (joined !== null) {
         acknowledged = await joined;
       } else {
@@ -529,20 +554,17 @@ export async function putDraftBlobsWithProgress(input: {
           // be the one that discovers that, and its joiner sees it only
           // through this flag. Every digest still waiting stops at the same
           // signal, so the remaining ones are never sent.
+          if (!draftMirrorWriteIsCurrent(lifetime)) return;
           if (isDraftBlobConfirmed(hostId, sha256, ownerUserId)) {
             acknowledged = true;
           } else if (!blobUnsupportedHosts.has(hostId)) {
-            joinedAfterWait = joinBlobUploadInFlight(
-              hostId,
-              sha256,
-              ownerUserId,
-            );
+            joinedAfterWait = joinBlobUploadInFlight(hostId, sha256, scope);
             if (joinedAfterWait === null) {
               acknowledged = await joinOrStartBlobUpload(
                 hostId,
                 client,
                 sha256,
-                ownerUserId,
+                scope,
               );
             }
           }
@@ -551,7 +573,8 @@ export async function putDraftBlobsWithProgress(input: {
         }
         if (joinedAfterWait !== null) acknowledged = await joinedAfterWait;
       }
-      if (acknowledged && !settled) confirmed.push(sha256);
+      if (acknowledged && !settled && draftMirrorWriteIsCurrent(lifetime))
+        confirmed.push(sha256);
       if (settled) return;
       completed += 1;
       onProgress?.({ completed, total });
@@ -610,9 +633,8 @@ function blobUploadKey(sha256: string, ownerUserId: string | null): string {
 }
 
 /**
- * One upload per (host, digest, owner) at a time. A second caller for a digest
- * already going up under the SAME owner awaits that promise instead of starting
- * its own.
+ * One upload per host, digest, owner and Clear lifetime. A new lifetime
+ * never joins an upload that Clear ended.
  *
  * The owner is in the key because the host partitions blobs by it. Keyed by
  * digest alone, owner B joining owner A's flight was told `true` while
@@ -630,21 +652,25 @@ function joinOrStartBlobUpload(
   hostId: string,
   client: DraftBlobClient,
   sha256: string,
-  ownerUserId: string | null,
+  scope: BlobUploadScope,
 ): Promise<boolean> {
-  const joined = joinBlobUploadInFlight(hostId, sha256, ownerUserId);
+  const { ownerUserId, lifetime } = scope;
+  const joined = joinBlobUploadInFlight(hostId, sha256, scope);
   if (joined !== null) return joined;
   const key = blobUploadKey(sha256, ownerUserId);
   // Never rejects - every failure is contained into `false` - so the cleanup
   // below and the joiners above need no rejection handling of their own.
-  const flight = uploadOneDraftBlob(hostId, client, sha256, ownerUserId);
+  const flight = {
+    lifetime,
+    result: uploadOneDraftBlob(hostId, client, sha256, scope),
+  };
   const perHost = inFlightBlobUploads.get(hostId);
   if (perHost === undefined) {
     inFlightBlobUploads.set(hostId, new Map([[key, flight]]));
   } else {
     perHost.set(key, flight);
   }
-  void flight.finally(() => {
+  void flight.result.finally(() => {
     const live = inFlightBlobUploads.get(hostId);
     // Identity-checked: `forgetConfirmedDraftBlobs` may have dropped this
     // host's map and a NEWER upload of the same digest may already own the
@@ -653,19 +679,20 @@ function joinOrStartBlobUpload(
     live.delete(key);
     if (live.size === 0) inFlightBlobUploads.delete(hostId);
   });
-  return flight;
+  return flight.result;
 }
 
 /** The flight already going up for `(host, digest, owner)`, or `null`. */
 function joinBlobUploadInFlight(
   hostId: string,
   sha256: string,
-  ownerUserId: string | null,
+  scope: BlobUploadScope,
 ): Promise<boolean> | null {
-  return (
-    inFlightBlobUploads.get(hostId)?.get(blobUploadKey(sha256, ownerUserId)) ??
-    null
-  );
+  const { ownerUserId, lifetime } = scope;
+  const flight = inFlightBlobUploads
+    .get(hostId)
+    ?.get(blobUploadKey(sha256, ownerUserId));
+  return flight?.lifetime === lifetime ? flight.result : null;
 }
 
 /** Resolves `true` when the host acknowledged holding the digest. Never rejects. */
@@ -673,8 +700,9 @@ async function uploadOneDraftBlob(
   hostId: string,
   client: DraftBlobClient,
   sha256: string,
-  ownerUserId: string | null,
+  scope: BlobUploadScope,
 ): Promise<boolean> {
+  const { ownerUserId, lifetime } = scope;
   // Captured at the START, per the module doc: what matters is whether the
   // conversation this upload belongs to is still the live one by the time it
   // is answered.
@@ -686,12 +714,15 @@ async function uploadOneDraftBlob(
     // became a SECOND, detached unhandled rejection even when the caller
     // handled the first. The "never rejects" claim above has to be true across
     // the whole operation for that discarded promise to be safe.
-    const bytes = await getImageBytes(sha256);
-    if (bytes === undefined) return false;
+    if (!draftMirrorWriteIsCurrent(lifetime)) return false;
+    const bytes = await untilAborted(getImageBytes(sha256), lifetime);
+    if (bytes === undefined || !draftMirrorWriteIsCurrent(lifetime))
+      return false;
     // Encoded off the main thread: this is a prepared image of up to 3.75 MiB,
     // and the synchronous helper spends ~70 ms of renderer time per image on
     // it - jank the composer shows as a stutter for every image in a burst.
-    const bytesBase64 = await bytesToBase64Async(bytes);
+    const bytesBase64 = await untilAborted(bytesToBase64Async(bytes), lifetime);
+    if (!draftMirrorWriteIsCurrent(lifetime)) return false;
     const response = await client.requestWithOptions(
       "drafts.putBlob",
       { sha256, bytesBase64 },
@@ -714,14 +745,11 @@ async function uploadOneDraftBlob(
         // No floor: the method has existed since `drafts@1.0`, and a host that
         // withholds it is already handled as an old host below.
         requiredHostMethodVersion: null,
-        // No caller cancellation. The upload is a background mirror of a draft
-        // the user has already pasted; abandoning it mid-body would leave the
-        // hash unconfirmed and force an inline send for bytes that were nearly
-        // there. With joiners sharing this one request, a caller-owned abort
-        // would also cancel somebody else's.
-        signal: undefined,
+        // Joiners share this Clear lifetime. A new lifetime owns its own flight.
+        ...draftMirrorRequestLifetime(lifetime),
       },
     );
+    if (!draftMirrorWriteIsCurrent(lifetime)) return false;
     if (!response.ok) {
       appLogger.warn("[draft-blobs] putBlob digest-mismatch", { sha256 });
       return false;
@@ -753,6 +781,7 @@ async function uploadOneDraftBlob(
     recordConfirmedBlob(hostId, sha256, ownerUserId);
     return true;
   } catch (error: unknown) {
+    if (!draftMirrorWriteIsCurrent(lifetime)) return false;
     if (isBlobUnsupported(error)) {
       // Fenced on the SAME epoch as a success, and for the mirror reason. A
       // refusal is a verdict about the host BUILD, and the re-bootstrap that

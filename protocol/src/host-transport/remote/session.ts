@@ -1,3 +1,4 @@
+import { hostDispatchIsCurrent } from "../dispatch-lifetime";
 import { HOST_RESTARTING_FATAL_CODE } from "../../framework/ws-protocol";
 import {
   CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
@@ -724,9 +725,9 @@ export interface IRemoteSession<
    * `abortSignal` is the CALLER's request authority (a cancelled TanStack
    * read, a disposed host binding). It matters because `sendUnary` can now
    * park waiting for the session to become ready: without it a cancelled read
-   * would still be dispatched at the ready boundary and would keep occupying
-   * the request coordinator's active slot for the whole dial. `null` for
-   * callers that own no authority.
+   * would still be dispatched at the ready boundary or after a relay mask
+   * lifted. Once the scheduler starts sealing the request, the host may
+   * receive it. `null` for callers that own no authority.
    */
   sendUnary<Method extends keyof RpcRegistry & string>(
     method: Method,
@@ -947,6 +948,8 @@ interface PendingUnary {
   readonly resolve: (result: unknown) => void;
   readonly reject: (error: HostRpcError) => void;
   timer: TimerHandle | null;
+  readonly detachAbort: () => void;
+  readonly abortSignal: AbortSignal | null;
   /**
    * Whether any frame of this request has been sealed. While false the request
    * is still in the queue, so whatever ends the wait can prove the host never
@@ -1985,6 +1988,7 @@ export class RemoteSession<
         responseTimeoutMs,
         idempotencyKey,
         replayMustBeKeyed,
+        abortSignal,
       );
     }
 
@@ -2000,6 +2004,7 @@ export class RemoteSession<
       responseTimeoutMs,
       idempotencyKey,
       replayMustBeKeyed,
+      abortSignal,
     );
     noteHostUpdateIdleCapability(
       method,
@@ -2192,7 +2197,10 @@ export class RemoteSession<
     responseTimeoutMs: number | undefined,
     idempotencyKey: string | null,
     replayMustBeKeyed: boolean,
+    abortSignal: AbortSignal | null,
   ): Promise<unknown> {
+    if (abortSignal?.aborted === true || !hostDispatchIsCurrent(abortSignal))
+      return Promise.reject(abortedRequestError(requestId, method));
     const refusal = connection.refusedMethods.get(method);
     if (refusal !== undefined) {
       return Promise.reject(
@@ -2278,7 +2286,13 @@ export class RemoteSession<
           // says so, and anything else that stranded it is a real candidate.
           this.raiseSilenceCandidate(connection.generation, `unary:${method}`);
         }, responseTimeoutMs ?? this.options.unaryResponseMs);
+        const abort = (): void => {
+          this.rejectUnary(streamId, abortedRequestError(requestId, method));
+        };
+        abortSignal?.addEventListener("abort", abort, { once: true });
         this.pendingUnary.set(streamId, {
+          detachAbort: () => abortSignal?.removeEventListener("abort", abort),
+          abortSignal,
           requestId,
           method,
           clientCanonical,
@@ -2631,6 +2645,7 @@ export class RemoteSession<
       // source overrides >1 MiB bodies to BULK).
       this.enqueueMessage(connection, {
         type: MuxFrameType.STREAM_FRAME,
+        dispatchIsCurrent: () => hostDispatchIsCurrent(envelope),
         streamId,
         qos: stream.qos,
         json: { ...envelope },
@@ -3827,6 +3842,7 @@ export class RemoteSession<
     responseTimeoutMs: number | undefined,
     idempotencyKey: string | null,
     replayMustBeKeyed: boolean,
+    abortSignal: AbortSignal | null,
   ): Promise<unknown> {
     return resolveUnavailableMethodDegrade({
       registry: this.options.rpcRegistry,
@@ -3862,6 +3878,7 @@ export class RemoteSession<
           // replay: a degrade must not become the unkeyed dispatch the
           // direct path just refused.
           replayMustBeKeyed,
+          abortSignal,
         ),
     });
   }
@@ -6997,13 +7014,25 @@ export class RemoteSession<
       if (frame.chunked)
         rememberChunkBearer(connection, frame.seq, write.bearer);
     }
+    const pending = this.pendingUnary.get(frame.streamId);
+    if (
+      pending !== undefined &&
+      !pending.sealed &&
+      !hostDispatchIsCurrent(pending.abortSignal)
+    ) {
+      this.rejectUnary(
+        frame.streamId,
+        abortedRequestError(pending.requestId, pending.method),
+      );
+      return;
+    }
     const plaintext = encodeMuxFrame(written);
     // The bytes about to be sealed are appended before the seal, in pull order:
     // the scheduler runs one write at a time, so ring order is wire order, and
     // a write that fails below leaves the frame in the gap rather than nowhere.
     connection.ledger.append(plaintext);
-    const pending = this.pendingUnary.get(frame.streamId);
-    if (pending !== undefined) {
+    if (pending !== undefined && !pending.sealed) {
+      pending.detachAbort();
       pending.sealed = true;
     }
     await this.sealAndSend(
@@ -7246,6 +7275,7 @@ export class RemoteSession<
     if (entry.timer !== null) {
       clearTimeout(entry.timer);
     }
+    entry.detachAbort();
     this.pendingUnary.delete(streamId);
     // The stream's `outboundSeq` entry is NOT cleared here: `rejectUnary`
     // still has a CLOSE to send on it. Each caller retires the counter itself.
@@ -7260,8 +7290,7 @@ export class RemoteSession<
    * An entry never sealed went nowhere: a hold can outlast its response budget
    * with the request still queued. Its caller passes the pre-send failure,
    * which goes unmarked, and no CLOSE follows, since the host never saw the
-   * id. Only the timer reaches one: the other callers answer an inbound frame
-   * on the stream, which the host cannot send for an id it never saw.
+   * id. A timeout or cancellation can end this wait before it is sealed.
    */
   private rejectUnary(streamId: number, error: HostRpcError): void {
     const entry = this.pendingUnary.get(streamId);
@@ -7335,10 +7364,7 @@ export class RemoteSession<
   private rejectAllPendingUnary(failure: () => HostRpcError): void {
     for (const [streamId, entry] of Array.from(this.pendingUnary)) {
       this.traffic?.end(streamId, true);
-      if (entry.timer !== null) {
-        clearTimeout(entry.timer);
-      }
-      this.pendingUnary.delete(streamId);
+      this.clearPendingUnary(streamId);
       this.outboundSeq.delete(streamId);
       const error = failure();
       if (entry.sealed) {
@@ -7355,10 +7381,7 @@ export class RemoteSession<
   private rejectPendingOnConnectionDrop(): void {
     for (const [streamId, entry] of Array.from(this.pendingUnary)) {
       this.traffic?.end(streamId, true);
-      if (entry.timer !== null) {
-        clearTimeout(entry.timer);
-      }
-      this.pendingUnary.delete(streamId);
+      this.clearPendingUnary(streamId);
       this.outboundSeq.delete(streamId);
       if (!entry.sealed) {
         entry.reject(

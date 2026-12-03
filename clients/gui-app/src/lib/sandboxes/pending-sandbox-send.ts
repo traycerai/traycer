@@ -208,6 +208,7 @@ export interface PendingSandboxSendInput {
   readonly epicId: string;
   readonly request: PendingSandboxSendRequest;
   readonly content: JsonContent;
+  readonly draftDeliveries?: PendingSandboxSend["draftDeliveries"];
   readonly sandboxSetupFixFile?: PendingSandboxSend["sandboxSetupFixFile"];
   readonly sandboxSetupOrigin?: PendingSandboxSend["sandboxSetupOrigin"];
   readonly sandboxSetupStage?: PendingSandboxSend["sandboxSetupStage"];
@@ -292,6 +293,9 @@ export function handPendingSandboxSend(
       epicId: input.epicId,
       request: input.request,
       content: input.content,
+      ...(input.draftDeliveries === undefined
+        ? {}
+        : { draftDeliveries: input.draftDeliveries }),
       ...(input.sandboxSetupFixFile === undefined
         ? {}
         : { sandboxSetupFixFile: input.sandboxSetupFixFile }),

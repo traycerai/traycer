@@ -1,3 +1,7 @@
+import {
+  queueEditDraftFingerprint,
+  type QueueEditDraftProof,
+} from "@traycer-clients/shared/landing-send-operations";
 import type {
   OpenChatQueuedItem,
   OpenChatQueueState,
@@ -614,11 +618,34 @@ export function queueEditContentMatches(
   sent: JsonContent,
   held: JsonContent,
 ): boolean {
-  if (!everyImageIsHashed(sent) || !everyImageIsHashed(held)) return false;
-  return (
-    canonicalJson(withImagesByHash(sent)) ===
-    canonicalJson(withImagesByHash(held))
-  );
+  const submitted = comparableQueueEditContent(sent);
+  return submitted !== null && submitted === comparableQueueEditContent(held);
+}
+
+function comparableQueueEditContent(content: JsonContent): string | null {
+  return everyImageIsHashed(content)
+    ? canonicalJson(withImagesByHash(content))
+    : null;
+}
+
+/** Only comparable changed content can prove a text edit without its action ACK. */
+export function queueEditDraftProof(
+  messageId: string,
+  sent: JsonContent,
+  original: JsonContent,
+): QueueEditDraftProof | undefined {
+  const before = comparableQueueEditContent(original);
+  const after = comparableQueueEditContent(sent);
+  return before === null || after === null || before === after
+    ? undefined
+    : { messageId, fingerprint: queueEditDraftFingerprint(after) };
+}
+
+export function queueEditHostContentFingerprint(
+  content: JsonContent,
+): string | null {
+  const comparable = comparableQueueEditContent(content);
+  return comparable === null ? null : queueEditDraftFingerprint(comparable);
 }
 
 /**

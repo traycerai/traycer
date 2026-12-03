@@ -1,0 +1,1597 @@
+import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import type { ChatTranscriptDerived } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ChatQueueState } from "@traycer/protocol/host/agent/gui/subscribe";
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  type DraftsUpsertResponse,
+  type DraftWrite,
+} from "@traycer/protocol/host/drafts/schemas";
+import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
+import { QueryClient } from "@tanstack/react-query";
+import { hostRpcRegistry } from "@traycer/protocol/host";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS } from "@/lib/drafts/draft-capability";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  DesktopStateTestAuthSession,
+  DesktopStateTestMain,
+} from "./desktop-state-test-bridge";
+import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import { launchDesktopDraftWindow } from "./desktop-draft-window";
+import { LandingSendsTestMain } from "./landing-sends-test-main";
+import { ManualSendsClock } from "./undelivered-sends-test-main";
+import {
+  MESSAGE_CONTENT,
+  PICKED_SETTINGS,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+
+const identity = {
+  epicId: "task",
+  chatId: "chat",
+  hostId: "host-a",
+  snapshotHostId: "host-a",
+  userId: "account-a",
+};
+const address = { epicId: identity.epicId, chatId: identity.chatId };
+const base = { hasBinaryPayload: false as const, ...address };
+const target = { hostId: identity.hostId, accountId: identity.userId };
+let preferences: DesktopStateTestMain | null = null;
+let retirements: LandingSendsTestMain | null = null;
+const cleanup: Array<() => void> = [];
+
+afterEach(async () => {
+  for (const dispose of cleanup.splice(0).reverse()) dispose();
+  await retirements?.close();
+  await preferences?.close();
+  retirements = null;
+  preferences = null;
+});
+
+interface Renderer {
+  readonly session: import("@/stores/chats/__tests__/chat-session-test-support").LegacyChatSessionHarness;
+  readonly chat: typeof import("@/stores/chats/__tests__/chat-session-test-support");
+  readonly port: typeof import("@/lib/persist/landing-sends-port");
+  readonly composer: typeof import("@/stores/composer/composer-draft-store");
+  readonly interview: typeof import("@/stores/composer/interview-draft-store");
+  readonly mirror: typeof import("@/lib/drafts/draft-mirror-coordinator");
+}
+
+async function openRenderer(
+  main: DesktopStateTestMain,
+  ledger: LandingSendsTestMain,
+  windowId: string,
+): Promise<Renderer> {
+  await launchDesktopDraftWindow(main, windowId, null);
+  const port = await import("@/lib/persist/landing-sends-port");
+  port.installDesktopLandingSends(ledger.openWindow(windowId).landingSends);
+  const { useAuthStore } = await import("@/stores/auth/auth-store");
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: target.accountId, username: "tester" },
+    profile: {
+      userId: target.accountId,
+      userName: "tester",
+      email: "tester@example.test",
+    },
+  });
+  const chat =
+    await import("@/stores/chats/__tests__/chat-session-test-support");
+  const session = chat.createLegacyChatSessionHarness(identity);
+  cleanup.push(() => session.handle.dispose());
+  chat.emitLegacySnapshot(session.callbacks(), identity, {
+    pendingFallback: undefined,
+    pendingReturn: undefined,
+  });
+  return {
+    session,
+    chat,
+    port,
+    composer: await import("@/stores/composer/composer-draft-store"),
+    interview: await import("@/stores/composer/interview-draft-store"),
+    mirror: await import("@/lib/drafts/draft-mirror-coordinator"),
+  };
+}
+
+async function start() {
+  window.localStorage.clear();
+  const main = await DesktopStateTestMain.create();
+  preferences = main;
+  const ledger = await LandingSendsTestMain.attach(
+    main.service,
+    main.directory,
+    new ManualSendsClock(),
+  );
+  retirements = ledger;
+  return { main, ledger, renderer: await openRenderer(main, ledger, "w1") };
+}
+
+it("holds a confirmed mirrored delivery through a failed ledger write and Clear", async () => {
+  const { main, ledger, renderer } = await start();
+  const draftId = "late-host-confirmation";
+  ledger.fs.failNext = "write";
+  renderer.port.recordDesktopDraftDelivery({ draftId, target });
+  expect(ledger.store.retiredState(draftId)).toBe("unknown");
+
+  await main.service.clear({ requestId: "clear" });
+  ledger.clock.advance(1_000);
+
+  expect(ledger.store.retiredState(draftId)).toBe("retired");
+  expect(ledger.view().deliveries).toMatchObject([
+    { draftId, deleteTarget: target },
+  ]);
+  expect(
+    await readFile(join(main.directory, "landing-sends.json"), "utf8"),
+  ).toContain(draftId);
+});
+
+it.each(["first press", "retry after host refusal", "restored window"])(
+  "removes a task composer draft on confirmation after %s",
+  async (path) => {
+    const { main, ledger, renderer: first } = await start();
+    first.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, MESSAGE_CONTENT, null);
+    const { draftId } = first.composer.readComposerDraftSnapshot(address);
+    if (draftId === null) throw new Error("expected a task composer draft ID");
+    await main.flush();
+    const renderer =
+      path === "restored window"
+        ? await openRenderer(main, ledger, "w2")
+        : first;
+    const { session, composer, mirror } = renderer;
+    expect(composer.readComposerDraftSnapshot(address).draftId).toBe(draftId);
+    const dispatch = () => {
+      const sent = session.handle.store.getState().sendMessage({
+        content: MESSAGE_CONTENT,
+        sender: { type: "user", userId: target.accountId },
+        settings: PICKED_SETTINGS,
+        attachments: [],
+        deliveryPolicy: "auto",
+        restore: {
+          content: MESSAGE_CONTENT,
+          browserAnnotations: [],
+          ...mirror.captureComposerDraftDeliveries(address, target.hostId),
+        },
+      });
+      if (sent === null) throw new Error("expected a chat send");
+      return sent;
+    };
+    const acknowledge = (
+      clientActionId: string,
+      status: "accepted" | "rejected",
+    ) => {
+      session.callbacks().onActionAck({
+        ...base,
+        kind: "actionAck",
+        clientActionId,
+        action: "send",
+        status,
+        reason: status === "rejected" ? "try again" : null,
+        code: status === "rejected" ? "SEND_REFUSED" : null,
+        backgroundStopTaskIds: [],
+        token: null,
+      });
+    };
+    if (path === "retry after host refusal") {
+      const firstSend = dispatch();
+      const drafts = composer.useComposerDraftStore.getState();
+      composer.detachComposerDraftAfterDispatch(address);
+      acknowledge(firstSend.clientActionId, "rejected");
+      expect(ledger.store.retiredState(draftId)).toBe("live");
+      const restored = session.handle.store.getState().failedSendRestoration;
+      if (restored === null)
+        throw new Error("expected the refused prompt back");
+      drafts.replaceDraft(address, restored.content, null);
+      composer.restoreComposerDraftIdentity(
+        address,
+        restored,
+        target.accountId,
+      );
+      expect(composer.readComposerDraftSnapshot(address).draftId).toBe(draftId);
+      await main.flush();
+    }
+    const delivered = dispatch();
+    acknowledge(delivered.clientActionId, "accepted");
+    expect(ledger.store.retiredState(draftId)).toBe("live");
+    session.callbacks().onMessageDeliveryChanged({
+      ...base,
+      kind: "messageDeliveryChanged",
+      delivery: {
+        messageId: delivered.messageId,
+        revision: 1,
+        state: {
+          phase: "started",
+          turnId: "turn",
+          assistantMessageId: "assistant-message",
+        },
+        worktreeIntent: null,
+      },
+    });
+
+    expect(ledger.view().deliveries).toMatchObject([
+      { draftId, deleteTarget: target },
+    ]);
+    await main.flush();
+    expect(
+      first.composer.readComposerDraftSnapshot(address).draftId,
+    ).toBeNull();
+    expect(composer.readComposerDraftSnapshot(address).draftId).toBeNull();
+    await main.flush();
+    expect(
+      await readFile(
+        join(main.directory, "composer-drafts-by-task.json"),
+        "utf8",
+      ),
+    ).not.toContain(draftId);
+  },
+);
+
+it.each(["answer", "skip", "reconnect snapshot"])(
+  "retires interview answers after %s settles the interview",
+  async (path) => {
+    const { main, ledger, renderer } = await start();
+    const { session, interview, chat } = renderer;
+    const blockId = "interview-a";
+    const callbacks = session.callbacks();
+    callbacks.onInterviewRequested({
+      ...base,
+      kind: "interviewRequested",
+      blockId,
+      requestedAt: 1,
+    });
+    interview.useInterviewDraftStore.getState().saveDraft(address, blockId, {
+      pageIndex: 0,
+      answers: [{ selected: ["A"], otherText: "", otherSelected: false }],
+    });
+    const row = interview.readInterviewDraftSnapshot(address, blockId);
+    if (row === null) throw new Error("expected an interview draft");
+    await main.flush();
+    const lifecycle = {
+      ...base,
+      blockId,
+      resolvedAt: 2,
+      settlementId: "answer-1",
+      settlementSource: "gui" as const,
+      delivery: null,
+    };
+    if (path === "answer") {
+      expect(
+        session.handle.store.getState().interviewAnswer(blockId, []),
+      ).not.toBeNull();
+      expect(ledger.store.retiredState(row.draftId)).toBe("live");
+      callbacks.onInterviewAnswered({
+        ...lifecycle,
+        kind: "interviewAnswered",
+        answers: [],
+      });
+    } else if (path === "skip") {
+      expect(
+        session.handle.store.getState().interviewSkip(blockId, "skipped", []),
+      ).not.toBeNull();
+      expect(ledger.store.retiredState(row.draftId)).toBe("live");
+      callbacks.onInterviewErrored({
+        ...lifecycle,
+        kind: "interviewErrored",
+        outcome: "skipped",
+        reason: "skipped",
+        draftAnswers: [],
+      });
+    } else {
+      chat.emitLegacySnapshot(callbacks, identity, {
+        pendingFallback: undefined,
+        pendingReturn: undefined,
+      });
+    }
+    expect(ledger.view().deliveries).toMatchObject([
+      { draftId: row.draftId, deleteTarget: target },
+    ]);
+    await main.flush();
+    expect(interview.readInterviewDraftSnapshot(address, blockId)).toBeNull();
+    expect(
+      await readFile(
+        join(main.directory, "interview-drafts-by-task.json"),
+        "utf8",
+      ),
+    ).not.toContain(row.draftId);
+  },
+);
+
+it("withholds a persisted composer draft while confirmed retirement is pending on open", async () => {
+  const { main, ledger, renderer: first } = await start();
+  first.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  const { draftId } = first.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected original draft");
+  await main.flush();
+
+  ledger.fs.failNext = "write";
+  first.port.recordDesktopDraftDelivery({ draftId, target });
+  expect(ledger.store.retiredState(draftId)).toBe("unknown");
+  const second = await openRenderer(main, ledger, "w2");
+  expect(second.composer.readComposerDraftSnapshot(address).draftId).toBeNull();
+});
+
+function dispatchCaptured(first: Renderer) {
+  const dispatched = first.session.handle.store.getState().sendMessage({
+    content: MESSAGE_CONTENT,
+    sender: { type: "user", userId: target.accountId },
+    settings: PICKED_SETTINGS,
+    attachments: [],
+    deliveryPolicy: "auto",
+    restore: {
+      content: MESSAGE_CONTENT,
+      browserAnnotations: [],
+      ...first.mirror.captureComposerDraftDeliveries(address, target.hostId),
+    },
+  });
+  if (dispatched === null) throw new Error("expected a chat send");
+  return dispatched.messageId;
+}
+
+const editedContent = {
+  type: "doc",
+  content: [
+    { type: "paragraph", content: [{ type: "text", text: "only in W2" }] },
+  ],
+};
+
+it("keeps a sibling's edit which never went in the confirmed send", async () => {
+  const { main, ledger, renderer: first } = await start();
+  first.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  const { draftId } = first.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected original draft");
+  await main.flush();
+  const messageId = dispatchCaptured(first);
+  const sibling = await openRenderer(main, ledger, "w2");
+  sibling.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, editedContent, null);
+  await main.flush();
+  expect(sibling.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    draftId,
+    content: editedContent,
+  });
+
+  first.session.callbacks().onMessageDeliveryChanged({
+    ...base,
+    kind: "messageDeliveryChanged",
+    delivery: {
+      messageId,
+      revision: 1,
+      state: {
+        phase: "started",
+        turnId: "turn",
+        assistantMessageId: "assistant-message",
+      },
+      worktreeIntent: null,
+    },
+  });
+  await main.flush();
+  expect(ledger.store.retiredState(draftId)).toBe("retired");
+  const after = await openRenderer(main, ledger, "w3");
+  expect(after.composer.readComposerDraftSnapshot(address).content).toEqual(
+    editedContent,
+  );
+  expect(after.composer.readComposerDraftSnapshot(address).draftId).not.toBe(
+    draftId,
+  );
+});
+
+it.each(["readable", "unread"])(
+  "retires a chat draft from replacement-window delivery evidence with the ledger %s",
+  async (ledgerStatus) => {
+    const { main, ledger, renderer: first } = await start();
+    first.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, MESSAGE_CONTENT, null);
+    const { draftId } = first.composer.readComposerDraftSnapshot(address);
+    if (draftId === null) throw new Error("expected original draft");
+    await main.flush();
+    const messageId = dispatchCaptured(first);
+    first.composer.detachComposerDraftAfterDispatch(address);
+    await main.flush();
+    first.session.handle.dispose();
+    ledger.closeWindow("w1");
+
+    await ledger.close();
+    const path = join(main.directory, "landing-sends.json");
+    const saved = await readFile(path, "utf8");
+    if (ledgerStatus === "unread") await writeFile(path, "{");
+    const clock = new ManualSendsClock();
+    const restarted = await LandingSendsTestMain.attach(
+      main.service,
+      main.directory,
+      clock,
+    );
+    retirements = restarted;
+    const after = await openRenderer(main, restarted, "w2");
+    after.session.callbacks().onMessageDeliveryChanged({
+      ...base,
+      kind: "messageDeliveryChanged",
+      delivery: {
+        messageId,
+        revision: 1,
+        state: {
+          phase: "started",
+          turnId: "turn",
+          assistantMessageId: "assistant-message",
+        },
+        worktreeIntent: null,
+      },
+    });
+    expect(
+      after.session.handle.store.getState().messageDelivery?.messageId,
+    ).toBe(messageId);
+    if (ledgerStatus === "unread") {
+      expect(restarted.store.retiredState(draftId)).toBe("unknown");
+      after.session.handle.dispose();
+      restarted.closeWindow("w2");
+      await writeFile(path, saved);
+      clock.advance(1_000);
+    }
+    expect(restarted.store.retiredState(draftId)).toBe("retired");
+    expect(restarted.view().deliveries).toMatchObject([
+      { draftId, deleteTarget: target },
+    ]);
+  },
+);
+
+it("publishes a live row again to a renderer opened while the retirement ledger was unread", async () => {
+  const { main, ledger, renderer: first } = await start();
+  first.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  const draftId = first.composer.readComposerDraftSnapshot(address).draftId;
+  expect(draftId).not.toBeNull();
+  await main.flush();
+
+  const read = vi.spyOn(ledger.fs, "readFile").mockImplementation(() => {
+    throw new Error("retirement ledger temporarily unreadable");
+  });
+  ledger.store.load();
+  const second = await openRenderer(main, ledger, "w2");
+  expect(second.composer.readComposerDraftSnapshot(address).draftId).toBeNull();
+  read.mockRestore();
+  ledger.store.load();
+  await main.flush();
+
+  expect(second.composer.readComposerDraftSnapshot(address).draftId).toBe(
+    draftId,
+  );
+  expect(second.composer.readComposerDraftSnapshot(address).content).toEqual(
+    MESSAGE_CONTENT,
+  );
+});
+
+it.each(["caret movement", "authored edit"])(
+  "requires authorship before a late %s creates a successor",
+  async (change) => {
+    const { main, ledger, renderer: stale } = await start();
+    stale.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, editedContent, null);
+    const { draftId } = stale.composer.readComposerDraftSnapshot(address);
+    if (draftId === null) throw new Error("expected original draft");
+    await main.flush();
+
+    const sending = await openRenderer(main, ledger, "w2");
+    sending.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, MESSAGE_CONTENT, null);
+    await main.flush();
+    expect(stale.composer.readComposerDraftSnapshot(address).content).toEqual(
+      editedContent,
+    );
+    expect(sending.composer.readComposerDraftSnapshot(address)).toMatchObject({
+      draftId,
+      content: MESSAGE_CONTENT,
+    });
+    const messageId = dispatchCaptured(sending);
+    sending.session.callbacks().onMessageDeliveryChanged({
+      ...base,
+      kind: "messageDeliveryChanged",
+      delivery: {
+        messageId,
+        revision: 1,
+        state: {
+          phase: "started",
+          turnId: "turn",
+          assistantMessageId: "assistant-message",
+        },
+        worktreeIntent: null,
+      },
+    });
+    expect(ledger.store.retiredState(draftId)).toBe("retired");
+    const lateContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "typed after confirmation" }],
+        },
+      ],
+    };
+    const store = stale.composer.useComposerDraftStore.getState();
+    if (change === "caret movement") {
+      store.setSelection(address, { from: 2, to: 2 }, target.hostId);
+    } else {
+      store.replaceDraft(address, lateContent, null);
+    }
+    await main.flush();
+    const reopened = await openRenderer(main, ledger, "w3");
+    const restored = reopened.composer.readComposerDraftSnapshot(address);
+    if (change === "caret movement") {
+      expect(restored.draftId).toBeNull();
+    } else {
+      expect(restored.draftId).not.toBe(draftId);
+      expect(restored.content).toEqual(lateContent);
+    }
+  },
+);
+
+it("keeps the sending window detached when main republishes the record for a different draft", async () => {
+  const { main, renderer, ledger } = await start();
+  const other = { ...address, chatId: "other-chat" };
+  const drafts = renderer.composer.useComposerDraftStore.getState();
+  drafts.replaceDraft(address, MESSAGE_CONTENT, null);
+  drafts.replaceDraft(other, editedContent, null);
+  const otherId = renderer.composer.readComposerDraftSnapshot(other).draftId;
+  if (otherId === null) throw new Error("expected other draft");
+  await main.flush();
+
+  dispatchCaptured(renderer);
+  renderer.composer.detachComposerDraftAfterDispatch(address);
+  expect(
+    renderer.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+  // A sibling finishes an unrelated draft while the first is still in flight.
+  ledger.openWindow("other").landingSends.call({
+    kind: "retire-draft",
+    draftId: otherId,
+    clearRevision: 0,
+    deleteTarget: target,
+    hostDeleted: false,
+    hostDelivered: true,
+  });
+  await main.flush();
+  expect(renderer.composer.readComposerDraftSnapshot(other).draftId).toBeNull();
+  expect(
+    renderer.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+});
+
+it.each([undefined, "legacy-composer-chat"])(
+  "retires a legacy composer row restored with persisted ID %s",
+  async (legacyId) => {
+    window.localStorage.clear();
+    const { chatDraftKey } = await import("@/lib/drafts/chat-draft-address");
+    window.localStorage.setItem(
+      "traycer-gui-app:composer-drafts-by-task",
+      JSON.stringify({
+        state: {
+          drafts: {
+            [chatDraftKey(address)]: {
+              content: MESSAGE_CONTENT,
+              selection: null,
+              ...(legacyId === undefined ? {} : { draftId: legacyId }),
+            },
+          },
+          pendingSubmittedDraftDeletes: {},
+        },
+        version: 1,
+      }),
+    );
+    const main = await DesktopStateTestMain.create();
+    preferences = main;
+    const ledger = await LandingSendsTestMain.attach(
+      main.service,
+      main.directory,
+      new ManualSendsClock(),
+    );
+    retirements = ledger;
+    const sending = await openRenderer(main, ledger, "w1");
+    const { draftId } = sending.composer.readComposerDraftSnapshot(address);
+    if (draftId === null) throw new Error("expected derived legacy draft ID");
+    await main.flush();
+
+    const messageId = dispatchCaptured(sending);
+    sending.composer.detachComposerDraftAfterDispatch(address);
+    sending.session.callbacks().onMessageDeliveryChanged({
+      ...base,
+      kind: "messageDeliveryChanged",
+      delivery: {
+        messageId,
+        revision: 1,
+        state: {
+          phase: "started",
+          turnId: "turn",
+          assistantMessageId: "assistant-message",
+        },
+        worktreeIntent: null,
+      },
+    });
+    expect(ledger.store.retiredState(draftId)).toBe("retired");
+    await main.flush();
+    const reopened = await openRenderer(main, ledger, "w2");
+    expect(
+      reopened.composer.readComposerDraftSnapshot(address).draftId,
+    ).toBeNull();
+  },
+);
+
+it("keeps an authored sibling edit when two windows increment the same starting revision", async () => {
+  const { main, ledger, renderer: sender } = await start();
+  const baseContent = {
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: "shared base" }] },
+    ],
+  };
+  sender.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, baseContent, null);
+  const { draftId } = sender.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected shared draft");
+  await main.flush();
+
+  const sibling = await openRenderer(main, ledger, "w2");
+  expect(sibling.composer.readComposerDraftSnapshot(address).content).toEqual(
+    baseContent,
+  );
+  sender.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  await main.flush();
+  const sentRevision =
+    sender.composer.readComposerDraftSnapshot(address).revision;
+  const messageId = dispatchCaptured(sender);
+  sibling.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, editedContent, null);
+  expect(sibling.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    draftId,
+    content: editedContent,
+    revision: sentRevision,
+  });
+  await main.flush();
+  const before = await openRenderer(main, ledger, "w3");
+  expect(before.composer.readComposerDraftSnapshot(address).content).toEqual(
+    editedContent,
+  );
+
+  sender.session.callbacks().onMessageDeliveryChanged({
+    ...base,
+    kind: "messageDeliveryChanged",
+    delivery: {
+      messageId,
+      revision: 1,
+      state: {
+        phase: "started",
+        turnId: "turn",
+        assistantMessageId: "assistant-message",
+      },
+      worktreeIntent: null,
+    },
+  });
+  await main.flush();
+  expect(ledger.store.retiredState(draftId)).toBe("retired");
+  const after = await openRenderer(main, ledger, "w4");
+  expect(after.composer.readComposerDraftSnapshot(address).content).toEqual(
+    editedContent,
+  );
+  expect(after.composer.readComposerDraftSnapshot(address).draftId).not.toBe(
+    draftId,
+  );
+});
+
+it("keeps another admitted payload when a window sends the older version it still shows", async () => {
+  const { main, ledger, renderer: first } = await start();
+  first.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  await main.flush();
+
+  const sending = await openRenderer(main, ledger, "w2");
+  const { draftId } = sending.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected the shared draft");
+  first.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, editedContent, null);
+  await main.flush();
+  expect(sending.composer.readComposerDraftSnapshot(address).content).toEqual(
+    MESSAGE_CONTENT,
+  );
+
+  const messageId = dispatchCaptured(sending);
+  sending.session.callbacks().onMessageDeliveryChanged({
+    ...base,
+    kind: "messageDeliveryChanged",
+    delivery: {
+      messageId,
+      revision: 1,
+      state: {
+        phase: "started",
+        turnId: "turn",
+        assistantMessageId: "assistant-message",
+      },
+      worktreeIntent: null,
+    },
+  });
+  await main.flush();
+  expect(ledger.store.retiredState(draftId)).toBe("retired");
+  const reopened = await openRenderer(main, ledger, "w3");
+  expect(reopened.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    content: editedContent,
+  });
+  expect(reopened.composer.readComposerDraftSnapshot(address).draftId).not.toBe(
+    draftId,
+  );
+});
+
+it("keeps a newer edit on a restored host draft when the old send confirms across Clear", async () => {
+  const { main, ledger, renderer } = await start();
+  // Start from a nonzero Clear generation so the proof must carry it.
+  await main.service.clear({ requestId: "earlier-clear" });
+  const drafts = renderer.composer.useComposerDraftStore.getState();
+  drafts.replaceDraft(address, editedContent, null);
+  drafts.replaceDraft(address, MESSAGE_CONTENT, null);
+  drafts.replaceDraft(address, editedContent, null);
+  drafts.replaceDraft(address, MESSAGE_CONTENT, null);
+  const { draftId } = renderer.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected a draft");
+  await main.flush();
+  const submission = renderer.mirror.captureComposerDraftDeliveries(
+    address,
+    target.hostId,
+  );
+  expect(submission.draftDeliveries?.[0]?.sentRevision).toBeGreaterThan(2);
+  expect(submission.draftDeliveries?.[0]?.sentClearGeneration).toBeGreaterThan(
+    0,
+  );
+  const messageId = dispatchCaptured(renderer);
+
+  await main.service.clear({ requestId: "sibling-clear" });
+  const sibling = await openRenderer(main, ledger, "w2");
+  expect(
+    sibling.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+  expect(
+    sibling.composer.applyComposerHostDocument({
+      draftId,
+      kind: "chat-composer",
+      target: { ...address, blockId: null },
+      revision: 2,
+      lastTouchedAt: 1,
+      workspace: null,
+      supersedes: null,
+      ownerHostId: target.hostId,
+      origin: "own",
+      adoption: { state: "adopted", hostId: target.hostId },
+      publication: {
+        status: "unpublished",
+        lastPublishedAt: null,
+        publishedRevision: null,
+        halted: null,
+      },
+      portable: {
+        content: MESSAGE_CONTENT,
+        selection: null,
+        runSettings: null,
+        composerMode: "chat",
+        blobHashes: [],
+        closed: false,
+      },
+    }),
+  ).toBe(true);
+  await main.flush();
+  sibling.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, editedContent, null);
+  await main.flush();
+  const before = await openRenderer(main, ledger, "w3");
+  expect(before.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    draftId,
+    content: editedContent,
+  });
+
+  renderer.session.callbacks().onMessageDeliveryChanged({
+    ...base,
+    kind: "messageDeliveryChanged",
+    delivery: {
+      messageId,
+      revision: 1,
+      state: {
+        phase: "started",
+        turnId: "turn",
+        assistantMessageId: "assistant-message",
+      },
+      worktreeIntent: null,
+    },
+  });
+  await main.flush();
+  expect(ledger.store.retiredState(draftId)).toBe("retired");
+  const after = await openRenderer(main, ledger, "w4");
+  expect(after.composer.readComposerDraftSnapshot(address).content).toEqual(
+    editedContent,
+  );
+  expect(after.composer.readComposerDraftSnapshot(address).draftId).not.toBe(
+    draftId,
+  );
+});
+
+function readSuccessor(renderer: Renderer, predecessorId: string) {
+  const row = renderer.composer.readComposerDraftSnapshot(address);
+  expect(row.content).toEqual(editedContent);
+  const { draftId } = row;
+  if (draftId === null) throw new Error("expected a saved successor");
+  expect(draftId).not.toBe(predecessorId);
+  return { ...row, draftId };
+}
+
+async function beginSuccessorUpsert(
+  renderer: Renderer,
+  draftId: string,
+  owner: string,
+): Promise<() => Promise<void>> {
+  const sent = Promise.withResolvers<DraftWrite>();
+  const acknowledged = Promise.withResolvers<DraftsUpsertResponse>();
+  const messenger = new MockHostMessenger({
+    registry: hostRpcRegistry,
+    requestId: () => crypto.randomUUID(),
+    handlers: {},
+  });
+  const { callerVersion } = RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS;
+  messenger.setHandlerAtVersion("drafts.list", callerVersion, () => ({
+    drafts: [],
+    tombstones: [],
+    snapshotSeq: 0,
+  }));
+  messenger.setHandlerAtVersion("drafts.upsert", callerVersion, ({ draft }) => {
+    sent.resolve(draft);
+    return acknowledged.promise;
+  });
+  const entry = { ...mockLocalHostEntry, hostId: owner };
+  const host = new HostClient({
+    registry: hostRpcRegistry,
+    invalidator: createHostQueryInvalidator(new QueryClient()),
+    findHostById: (id) => (id === owner ? entry : null),
+    messenger,
+  });
+  host.setRequestContext(
+    createRequestContextFixture({
+      identity: {
+        userId: target.accountId,
+        username: target.accountId,
+        providerHandle: null,
+      },
+      origin: "renderer",
+    }),
+  );
+  cleanup.push(() => host.dispose());
+  const session = renderer.mirror.acquireDraftMirrorSession({
+    hostId: owner,
+    streamClient: fakeDraftStreamClient(),
+    timing: undefined,
+    client: host.createRequester(entry),
+  });
+  cleanup.push(() => renderer.mirror.releaseDraftMirrorSession(owner));
+  renderer.mirror.bindComposerDraftHost(address, owner);
+  const upload = session.flush([draftId]);
+  const write = await Promise.race([
+    sent.promise,
+    upload.then(() => {
+      throw new Error("the successor flush finished without dispatching");
+    }),
+  ]);
+  expect(write.draftId).toBe(draftId);
+  if (write.kind !== "chat-composer")
+    throw new Error("expected a composer upsert");
+  return () => {
+    acknowledged.resolve({
+      draft: {
+        ...write,
+        revision: 1,
+        ownerHostId: owner,
+        supersedes: null,
+        origin: "own",
+        adoption: { state: "adopted", hostId: owner },
+        publication: {
+          status: "unpublished",
+          lastPublishedAt: null,
+          publishedRevision: null,
+          halted: null,
+        },
+      },
+    });
+    return upload;
+  };
+}
+
+async function clearWithUnreadSendLedger(
+  main: DesktopStateTestMain,
+  ledger: LandingSendsTestMain,
+  requestId: string,
+): Promise<void> {
+  const read = vi.spyOn(ledger.fs, "readFile").mockImplementation(() => {
+    throw new Error("temporarily unreadable landing sends");
+  });
+  try {
+    ledger.store.load();
+    expect(ledger.store.retirementReady()).toBe(false);
+    const before = main.service.publishedClearRevision();
+    const cleared = await main.service.clear({ requestId });
+    expect(cleared.revision).toBeGreaterThan(before);
+  } finally {
+    read.mockRestore();
+  }
+}
+
+async function reopenSuccessorObserver(
+  main: DesktopStateTestMain,
+  ledger: LandingSendsTestMain,
+  unreadLedger: boolean,
+) {
+  await ledger.close();
+  let activeMain = main;
+  if (unreadLedger) {
+    await main.quit();
+    activeMain = await DesktopStateTestMain.createIn(
+      main.directory,
+      new DesktopStateTestAuthSession(),
+      nodeDesktopStateFs,
+    );
+    preferences = activeMain;
+  }
+  const active = await LandingSendsTestMain.attach(
+    activeMain.service,
+    activeMain.directory,
+    new ManualSendsClock(),
+  );
+  retirements = active;
+  if (unreadLedger) {
+    await clearWithUnreadSendLedger(activeMain, active, "second-clear");
+    active.store.load();
+    await activeMain.service.clear({ requestId: "clear-after-recovery" });
+  }
+  return {
+    activeMain,
+    active,
+    observer: await openRenderer(activeMain, active, "after-restart"),
+  };
+}
+
+async function reopenWithUnreadOwner(
+  main: DesktopStateTestMain,
+  ledger: LandingSendsTestMain,
+) {
+  await ledger.close();
+  await main.quit();
+  const draftFile = join(main.directory, "composer-drafts-by-task.json");
+  expect(await readFile(draftFile, "utf8")).toContain("successor-owner");
+  let readable = false;
+  const activeMain = await DesktopStateTestMain.createIn(
+    main.directory,
+    new DesktopStateTestAuthSession(),
+    {
+      ...nodeDesktopStateFs,
+      readFile: (path) => {
+        if (path !== draftFile || readable)
+          return nodeDesktopStateFs.readFile(path);
+        return Promise.reject(
+          Object.assign(new Error("cannot read draft row"), { code: "EACCES" }),
+        );
+      },
+    },
+  );
+  preferences = activeMain;
+  const active = await LandingSendsTestMain.attach(
+    activeMain.service,
+    activeMain.directory,
+    new ManualSendsClock(),
+  );
+  retirements = active;
+  expect(active.store.retirementReady()).toBe(true);
+  const before = activeMain.service.publishedClearRevision();
+  await expect(
+    activeMain.service.clear({ requestId: "clear-while-unread" }),
+  ).rejects.toThrow("draft owner could not be read");
+  expect(activeMain.service.publishedClearRevision()).toBe(before);
+  readable = true;
+  const cleared = await activeMain.service.clear({
+    requestId: "clear-after-owner-read",
+  });
+  expect(cleared.revision).toBeGreaterThan(before);
+  return {
+    activeMain,
+    active,
+    observer: await openRenderer(activeMain, active, "after-owner-recovery"),
+  };
+}
+
+it.each([
+  "retires the successor after restart",
+  "replays delivery after a failed ledger write",
+  "keeps a third unsent edit",
+  "keeps a saved owner across Clear and restart",
+  "preserves the saved owner through an unread preferences file",
+  "keeps a saved owner across repeated Clears with an unread send ledger",
+  "keeps the dispatch route while the owner ACK is delayed across Clear",
+])(
+  "when a second send confirms after the original version, %s",
+  async (outcome) => {
+    const { main, ledger, renderer: first } = await start();
+    first.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, MESSAGE_CONTENT, null);
+    const { draftId } = first.composer.readComposerDraftSnapshot(address);
+    if (draftId === null) throw new Error("expected shared draft");
+    await main.flush();
+
+    const second = await openRenderer(main, ledger, "w2");
+    const firstId = dispatchCaptured(first);
+    second.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, editedContent, null);
+    await main.flush();
+    expect(second.composer.readComposerDraftSnapshot(address)).toMatchObject({
+      draftId,
+      content: editedContent,
+    });
+    const secondSend = second.session.handle.store.getState().sendMessage({
+      content: editedContent,
+      sender: { type: "user", userId: target.accountId },
+      settings: PICKED_SETTINGS,
+      attachments: [],
+      deliveryPolicy: "auto",
+      restore: {
+        content: editedContent,
+        browserAnnotations: [],
+        ...second.mirror.captureComposerDraftDeliveries(address, target.hostId),
+      },
+    });
+    if (secondSend === null) throw new Error("expected second send");
+    const confirm = (window: Renderer, messageId: string, revision: number) =>
+      window.session.callbacks().onMessageDeliveryChanged({
+        ...base,
+        kind: "messageDeliveryChanged",
+        delivery: {
+          messageId,
+          revision,
+          state: {
+            phase: "started",
+            turnId: "turn",
+            assistantMessageId: "assistant-message",
+          },
+          worktreeIntent: null,
+        },
+      });
+    if (outcome === "replays delivery after a failed ledger write") {
+      ledger.fs.failNext = "write";
+      confirm(first, firstId, 1);
+      expect(ledger.store.retiredState(draftId)).toBe("unknown");
+      confirm(second, secondSend.messageId, 2);
+      ledger.clock.advance(1_000);
+      await main.flush();
+      expect(
+        ledger.view().deliveries.map((receipt) => receipt.deleteTarget),
+      ).toEqual([target, target]);
+      const reopened = await openRenderer(main, ledger, "w3");
+      expect(
+        reopened.composer.readComposerDraftSnapshot(address).draftId,
+      ).toBeNull();
+      return;
+    }
+    confirm(first, firstId, 1);
+    await main.flush();
+    const before = await openRenderer(main, ledger, "w3");
+    const successor = readSuccessor(before, draftId);
+    const owner = "successor-owner";
+    const lateAck =
+      outcome ===
+      "keeps the dispatch route while the owner ACK is delayed across Clear";
+    const releaseAck = lateAck
+      ? await beginSuccessorUpsert(before, successor.draftId, owner)
+      : null;
+    if (!lateAck)
+      before.composer.composerDraftRememberSynced(
+        successor.draftId,
+        1,
+        successor.generation,
+        owner,
+      );
+    const unsent = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "third edit" }] },
+      ],
+    };
+    if (outcome === "keeps a third unsent edit")
+      before.composer.useComposerDraftStore
+        .getState()
+        .replaceDraft(address, unsent, null);
+    await main.flush();
+    let active = ledger;
+    let observer = second;
+    const unreadLedger =
+      outcome ===
+      "keeps a saved owner across repeated Clears with an unread send ledger";
+    const savedOwnerClears = [
+      "keeps a saved owner across Clear and restart",
+      "keeps a saved owner across repeated Clears with an unread send ledger",
+    ];
+    let activeMain = main;
+    if (savedOwnerClears.includes(outcome) || lateAck) {
+      expect(main.service.mirroredDraftOwner(successor.draftId)).toBe(
+        lateAck ? null : owner,
+      );
+      if (unreadLedger)
+        await clearWithUnreadSendLedger(main, ledger, "sibling-clear");
+      else await main.service.clear({ requestId: "sibling-clear" });
+      expect(main.service.mirroredDraftOwner(successor.draftId)).toBeNull();
+    }
+    if (
+      [...savedOwnerClears, "retires the successor after restart"].includes(
+        outcome,
+      )
+    ) {
+      ({ activeMain, active, observer } = await reopenSuccessorObserver(
+        main,
+        ledger,
+        unreadLedger,
+      ));
+    }
+    if (
+      outcome === "preserves the saved owner through an unread preferences file"
+    ) {
+      ({ activeMain, active, observer } = await reopenWithUnreadOwner(
+        main,
+        ledger,
+      ));
+    }
+    confirm(observer, secondSend.messageId, 2);
+    await releaseAck?.();
+    expect(
+      observer.session.handle.store.getState().messageDelivery?.messageId,
+    ).toBe(secondSend.messageId);
+    await activeMain.flush();
+    expect(active.view().deliveries).toMatchObject([
+      { draftId, deleteTarget: target },
+      {
+        draftId: successor.draftId,
+        deleteTarget: { ...target, hostId: owner },
+      },
+    ]);
+    const after = await openRenderer(activeMain, active, "w4");
+    const reopened = after.composer.readComposerDraftSnapshot(address);
+    if (outcome === "keeps a third unsent edit") {
+      expect(reopened.content).toEqual(unsent);
+      expect(reopened.draftId).not.toBe(successor.draftId);
+    } else {
+      expect(reopened.draftId).toBeNull();
+    }
+  },
+);
+
+function queueWithPrompt(content: JsonContent): ChatQueueState {
+  return {
+    status: "idle",
+    items: [
+      {
+        kind: "prompt",
+        queueItemId: "q1",
+        messageId: "queued-message",
+        message: {
+          kind: "user",
+          content,
+          browserAnnotations: [],
+        },
+        sender: { type: "user", userId: target.accountId },
+        settings: PICKED_SETTINGS,
+        accountContext: { type: "PERSONAL" },
+        sentFromHostId: null,
+        delivery: "next_turn",
+        status: "pending",
+        targetTurnId: null,
+        steerRequest: null,
+        fallbackReason: null,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ],
+  };
+}
+
+function submitTrackedQueueEdit(
+  renderer: Renderer,
+  queue: ChatQueueState,
+): string {
+  renderer.session
+    .callbacks()
+    .onQueueChanged({ ...base, kind: "queueChanged", queue });
+  const editId = renderer.session.handle.store.getState().submitQueueEdit({
+    queueItemId: "q1",
+    editSessionId: "edit-1",
+    content: editedContent,
+    restore: {
+      content: editedContent,
+      browserAnnotations: [],
+      ...renderer.mirror.captureComposerDraftDeliveries(address, target.hostId),
+    },
+    settings: PICKED_SETTINGS,
+    intent: "save",
+    steerRestartConfirmed: false,
+    steerInitiatorId: "tile-1",
+  });
+  if (editId === null)
+    throw new Error("expected the real queue edit to dispatch");
+  return editId;
+}
+
+it.each(["Clear with an unacknowledged upsert", "unread send ledger"])(
+  "routes a confirmed queue edit to its successor owner after %s",
+  async (fault) => {
+    const { main, ledger, renderer: first } = await start();
+    first.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, MESSAGE_CONTENT, null);
+    const { draftId } = first.composer.readComposerDraftSnapshot(address);
+    if (draftId === null) throw new Error("expected a draft");
+    await main.flush();
+    const second = await openRenderer(main, ledger, "w2");
+    const firstId = dispatchCaptured(first);
+    second.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, editedContent, null);
+    await main.flush();
+    const queue = queueWithPrompt(MESSAGE_CONTENT);
+    const editId = submitTrackedQueueEdit(second, queue);
+    second.session
+      .callbacks()
+      .onQueueChanged({ ...base, kind: "queueChanged", queue });
+    expect(ledger.store.retiredState(draftId)).toBe("live");
+
+    first.session.callbacks().onMessageDeliveryChanged({
+      ...base,
+      kind: "messageDeliveryChanged",
+      delivery: {
+        messageId: firstId,
+        revision: 1,
+        state: {
+          phase: "started",
+          turnId: "turn",
+          assistantMessageId: "assistant-message",
+        },
+        worktreeIntent: null,
+      },
+    });
+    await main.flush();
+    const third = await openRenderer(main, ledger, "w3");
+    const successor = readSuccessor(third, draftId);
+    const owner = "successor-owner";
+    const releaseAck = await beginSuccessorUpsert(
+      third,
+      successor.draftId,
+      owner,
+    );
+    expect(main.service.mirroredDraftOwner(successor.draftId)).toBeNull();
+    const acceptEdit = () =>
+      second.session.callbacks().onActionAck({
+        ...base,
+        kind: "actionAck",
+        clientActionId: editId,
+        action: "queueEdit",
+        status: "accepted",
+        reason: null,
+        code: null,
+        backgroundStopTaskIds: [],
+        token: null,
+      });
+    if (fault === "unread send ledger") {
+      await releaseAck();
+      await main.flush();
+      const read = vi.spyOn(ledger.fs, "readFile").mockImplementation(() => {
+        throw new Error("temporarily unreadable landing sends");
+      });
+      try {
+        ledger.store.load();
+        expect(ledger.store.retirementReady()).toBe(false);
+        acceptEdit();
+      } finally {
+        read.mockRestore();
+      }
+      ledger.store.load();
+      ledger.clock.advance(1_000);
+    } else {
+      await main.service.clear({ requestId: "clear-before-edit-ack" });
+      acceptEdit();
+      await releaseAck();
+    }
+    await main.flush();
+    expect(ledger.store.retiredState(successor.draftId)).toBe("retired");
+    expect(ledger.view().deliveries).toMatchObject([
+      { draftId, deleteTarget: target },
+      {
+        draftId: successor.draftId,
+        deleteTarget: { ...target, hostId: owner },
+      },
+    ]);
+  },
+);
+
+function reconnectWithQueue(renderer: Renderer, queue: ChatQueueState): void {
+  const callbacks = renderer.session.callbacks();
+  callbacks.onConnectionStatus("closed", null, null, null);
+  renderer.chat.emitLegacySnapshot(
+    {
+      ...callbacks,
+      onSnapshot(frame) {
+        callbacks.onSnapshot({
+          ...frame,
+          snapshot: { ...frame.snapshot, queue },
+        });
+      },
+    },
+    identity,
+    { pendingFallback: undefined, pendingReturn: undefined },
+  );
+}
+
+it.each([
+  "reconnect snapshot",
+  "replacement snapshot",
+  "accepted transcript message",
+  "late queue update with unread ledger",
+])(
+  "retires an accepted queue edit without its action acknowledgement using %s",
+  async (path) => {
+    const { main, ledger, renderer: sender } = await start();
+    sender.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, editedContent, null);
+    const { draftId } = sender.composer.readComposerDraftSnapshot(address);
+    if (draftId === null) throw new Error("expected a draft");
+    await main.flush();
+    const original = queueWithPrompt(MESSAGE_CONTENT);
+    submitTrackedQueueEdit(sender, original);
+    sender.session
+      .callbacks()
+      .onQueueChanged({ ...base, kind: "queueChanged", queue: original });
+    expect(ledger.store.retiredState(draftId)).toBe("live");
+    sender.composer.detachComposerDraftAfterDispatch(address);
+
+    let observer = sender;
+    let active = ledger;
+    const edited = queueWithPrompt(editedContent);
+    if (path !== "reconnect snapshot") {
+      // Losing the renderer can leave main with the only copy of this association.
+      ledger.closeWindow("w1");
+      main.closeWindow("w1");
+      ({ active, observer } = await reopenSuccessorObserver(
+        main,
+        ledger,
+        false,
+      ));
+      reconnectWithQueue(observer, original);
+      expect(active.store.retiredState(draftId)).toBe("live");
+    }
+
+    if (path === "late queue update with unread ledger") {
+      const read = vi.spyOn(active.fs, "readFile").mockImplementation(() => {
+        throw new Error("temporarily unreadable landing sends");
+      });
+      try {
+        active.store.load();
+        observer.session
+          .callbacks()
+          .onQueueChanged({ ...base, kind: "queueChanged", queue: edited });
+        expect(active.store.retiredState(draftId)).toBe("unknown");
+      } finally {
+        read.mockRestore();
+      }
+      active.store.load();
+    } else if (path === "accepted transcript message") {
+      observer.session.callbacks().onMessageAccepted({
+        ...base,
+        kind: "messageAccepted",
+        message: {
+          role: "user",
+          messageId: "queued-message",
+          sender: { type: "user", userId: target.accountId },
+          message: {
+            kind: "user",
+            content: editedContent,
+            browserAnnotations: [],
+          },
+          timestamp: 2,
+          sessionAnchor: null,
+        },
+      });
+    } else {
+      reconnectWithQueue(observer, edited);
+    }
+
+    const state = observer.session.handle.store.getState();
+    const observed =
+      path === "accepted transcript message"
+        ? state.messages[0]
+        : state.queue.items[0];
+    expect(observed).toMatchObject({ message: { content: editedContent } });
+    expect(observer.session.handle.store.getState().queueEditRecords).toEqual(
+      {},
+    );
+    expect(
+      observer.session.handle.store.getState().failedSendRestoration,
+    ).toBeNull();
+    expect(active.store.retiredState(draftId)).toBe("retired");
+    expect(active.view().deliveries).toMatchObject([
+      { draftId, deleteTarget: target },
+    ]);
+    await main.flush();
+    const reopened = await openRenderer(main, active, "w3");
+    expect(
+      reopened.composer.readComposerDraftSnapshot(address).draftId,
+    ).toBeNull();
+  },
+);
+
+function windowedProofSnapshot(input: {
+  readonly rowCount: number;
+  readonly tailFromOrdinal: number;
+  readonly queue: ChatQueueState;
+  readonly tailMessages: readonly Message[];
+}): Parameters<ChatStreamCallbacks["onWindowedSnapshot"]>[0] {
+  const derived: ChatTranscriptDerived = {
+    latestAssistantUsage: null,
+    pinnedTodo: null,
+    pinnedTaskTodoItems: [],
+    latestForkableAssistantMessageId: null,
+    restorableSetupInterruption: null,
+    interviewAnswerability: [],
+    latestAssistantAuthFailureTurnKey: null,
+    setupCardWindows: [],
+  };
+  return {
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    epicId: identity.epicId,
+    chatId: identity.chatId,
+    snapshot: {
+      chat: {
+        id: identity.chatId,
+        parentId: null,
+        userId: identity.userId,
+        hostId: identity.hostId,
+        title: "Viewport hydration",
+        createdAt: 1,
+        updatedAt: 1,
+        isTitleEditedByUser: false,
+        settings: null,
+        archivedAt: null,
+        lastDeliveredRolesDigest: null,
+        activeSessionChain: null,
+        claudePendingWakes: [],
+        pinnedUserProviderHandle: null,
+      },
+      access: { role: "owner", ownerUserId: identity.userId, canAct: true },
+      queue: input.queue,
+      runStatus: "idle",
+      activeTurn: null,
+      pendingApprovals: [],
+      pendingInterviews: [],
+      worktreeBinding: null,
+      missingWorktreePaths: [],
+      pendingFileEditApprovals: [],
+      accumulatedFileChangeCount: 0,
+      managedCommands: [],
+      heldUpdates: [],
+      portForwards: [],
+      transcriptEpoch: 1,
+      rowCount: input.rowCount,
+      indexRevision: null,
+      tail: {
+        fromOrdinal: input.tailFromOrdinal,
+        messages: [...input.tailMessages],
+        events: [],
+      },
+      derived,
+    },
+  };
+}
+
+async function startWindowedQueueEdit() {
+  const { main, ledger, renderer: sender } = await start();
+  sender.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, editedContent, null);
+  const { draftId } = sender.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected the edit draft");
+  await main.flush();
+  submitTrackedQueueEdit(sender, queueWithPrompt(MESSAGE_CONTENT));
+  sender.composer.detachComposerDraftAfterDispatch(address);
+
+  const callbacks = sender.session.callbacks();
+  callbacks.onConnectionStatus("closed", null, null, null);
+  callbacks.onConnectionStatus("open", null, null, null);
+  return { main, ledger, sender, draftId, callbacks };
+}
+
+const unrelatedTailMessage: Message = {
+  role: "user",
+  messageId: "unrelated-later-message",
+  sender: { type: "user", userId: target.accountId },
+  message: { kind: "user", content: MESSAGE_CONTENT, browserAnnotations: [] },
+  timestamp: 3,
+  sessionAnchor: null,
+};
+
+it("retires a queue edit proved by a windowed snapshot before its transcript tail arrives", async () => {
+  const { main, ledger, sender, draftId, callbacks } =
+    await startWindowedQueueEdit();
+  callbacks.onWindowedSnapshot(
+    windowedProofSnapshot({
+      rowCount: 40,
+      tailFromOrdinal: 40,
+      tailMessages: [],
+      queue: queueWithPrompt(editedContent),
+    }),
+  );
+  expect(sender.session.handle.store.getState().transcriptWindow.rowCount).toBe(
+    40,
+  );
+
+  callbacks.onWindowedSnapshot(
+    windowedProofSnapshot({
+      rowCount: 41,
+      tailFromOrdinal: 40,
+      queue: { status: "idle", items: [] },
+      tailMessages: [unrelatedTailMessage],
+    }),
+  );
+  expect(sender.session.handle.store.getState().transcriptWindow.rowCount).toBe(
+    41,
+  );
+  await main.flush();
+  const reopened = await openRenderer(main, ledger, "w2");
+  expect(ledger.store.retiredState(draftId)).toBe("retired");
+  expect(
+    reopened.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+});
+
+it("keeps a queue edit draft when only a rejected windowed snapshot shows the edit", async () => {
+  const { main, ledger, sender, draftId, callbacks } =
+    await startWindowedQueueEdit();
+  const original = windowedProofSnapshot({
+    rowCount: 1,
+    tailFromOrdinal: 0,
+    tailMessages: [unrelatedTailMessage],
+    queue: queueWithPrompt(MESSAGE_CONTENT),
+  });
+  callbacks.onWindowedSnapshot(original);
+  expect(sender.session.handle.store.getState().transcriptWindow.epoch).toBe(1);
+  callbacks.onWindowedSnapshot({
+    ...original,
+    snapshot: {
+      ...original.snapshot,
+      transcriptEpoch: 0,
+      indexRevision: 1,
+      queue: queueWithPrompt(editedContent),
+    },
+  });
+  expect(sender.session.handle.store.getState().transcriptWindow.epoch).toBe(1);
+  expect(ledger.store.retiredState(draftId)).toBe("live");
+  const reopened = await openRenderer(main, ledger, "w2");
+  expect(reopened.composer.readComposerDraftSnapshot(address).draftId).toBe(
+    draftId,
+  );
+});

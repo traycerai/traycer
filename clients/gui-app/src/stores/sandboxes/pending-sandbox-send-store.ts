@@ -1,4 +1,5 @@
 import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
+import { type DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import {
   decodePendingSandboxObservation,
   pendingSandboxOperationResultCurrent,
@@ -136,6 +137,7 @@ export interface PendingSandboxSend {
   readonly epicId: string;
   readonly request: PendingSandboxSendRequest;
   readonly content: JsonContent;
+  readonly draftDeliveries?: readonly DesktopDraftDelivery[];
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
   /**
    * The setup draft's offer and sandbox, carried to the draft a given-back

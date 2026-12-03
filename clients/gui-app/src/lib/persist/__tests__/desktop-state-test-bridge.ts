@@ -433,6 +433,10 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
    * when its document begins.
    */
   get noticeFrom(): number {
+    return this.currentClearRevision();
+  }
+
+  currentClearRevision(): number {
     return this.service.publishedClearRevision();
   }
 
@@ -891,6 +895,7 @@ function toPreferenceRecord(record: DesktopStateRecord): PreferenceRecord {
   return {
     value: record.value === null ? null : jsonToPreference(record.value),
     revision: record.revision,
+    ...(record.draftProjection === true ? { draftProjection: true } : {}),
   };
 }
 
