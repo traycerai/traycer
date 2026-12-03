@@ -1107,6 +1107,250 @@ describe("host-id-keyed stores of host and mint answers", () => {
       ).toEqual(["flights", "mints", "pinned"]);
     });
 
+    it("keeps an exact position through Array.from and a trailing spread, and widens only through a collection it cannot index", () => {
+      expect(
+        scan(`
+          const kept = new Set<string>();
+          const tags = new Set<string>();
+          const spreadIds = new Set<string>();
+          const spreadTags = new Set<string>();
+          const widened = new Set<string>();
+          function a(row: Row) {
+            const [id] = Array.from([row.hostId, "tag"]);
+            kept.add(id);
+            const [, tag] = Array.from([row.hostId, "tag"]);
+            tags.add(tag);
+            const [, spreadId, spreadTag] = ["first", ...[row.hostId, "tag"]];
+            spreadIds.add(spreadId);
+            spreadTags.add(spreadTag);
+            const [first] = Array.from(new Set([row.hostId]));
+            widened.add(first);
+          }
+        `).sort(),
+      ).toEqual(["kept", "spreadIds", "widened"]);
+    });
+
+    it("follows a mapper's parameter to the source's items, and the result's items to what the mapper returns", () => {
+      expect(
+        scan(`
+          const mapped = new Set<string>();
+          const fromMapper = new Set<string>();
+          const viaMap = new Set<string>();
+          const flat = new Set<string>();
+          const owned = new Map<string, Promise<HostTokenMintOutcome>>();
+          function m(row: Row, owner: HostInstance) {
+            const ids = [row.hostId];
+            Array.from(ids, (id) => mapped.add(id));
+            for (const k of Array.from([row], (r) => r.hostId)) fromMapper.add(k);
+            for (const k of [row].map((r) => r.hostId)) viaMap.add(k);
+            for (const k of [row].flatMap((r) => [r.hostId])) flat.add(k);
+            for (const k of [owner].map((o) => ownerKey(o))) owned.set(k, p);
+          }
+        `).sort(),
+      ).toEqual(["flat", "fromMapper", "mapped", "viaMap"]);
+    });
+
+    it("gives an array's keys() as indexes, and follows Object.keys, values and entries and a for-in to the keys or values written", () => {
+      expect(
+        scan(`
+          const byIndex = new Map<string, number>();
+          function k(hostIds: string[]) { for (const i of hostIds.keys()) byIndex.set(String(i), 1); }
+          const fromKeys = new Set<string>();
+          const fromValues = new Set<string>();
+          const literalKeys = new Set<string>();
+          const entryKeys = new Set<string>();
+          const entryValues = new Set<string>();
+          const inKeys = new Set<string>();
+          function o(row: Row) {
+            for (const key of Object.keys({ [row.hostId]: 1 })) fromKeys.add(key);
+            for (const value of Object.values({ a: row.hostId })) fromValues.add(value);
+            for (const key of Object.keys({ hostId: row.hostId })) literalKeys.add(key);
+            for (const [key, value] of Object.entries({ a: row.hostId })) {
+              entryKeys.add(key);
+              entryValues.add(value);
+            }
+            for (const key in { [row.hostId]: 1 }) inKeys.add(key);
+          }
+        `).sort(),
+      ).toEqual(["entryValues", "fromKeys", "fromValues", "inKeys"]);
+    });
+
+    it("follows the item a lookup returns, find, at or a Map's get, and each side of a fallback", () => {
+      expect(
+        scan(`
+          const found = new Set<string>();
+          const atFound = new Set<string>();
+          const got = new Set<string>();
+          const fallback = new Set<string>();
+          const owners = new Map<number, string>();
+          const pinnedFallback = new Map<string, Promise<HostTokenMintOutcome>>();
+          function f(row: Row, n: number, owner: HostInstance, other: HostInstance) {
+            const ids = [row.hostId];
+            found.add(ids.find((x) => x.length > 0));
+            atFound.add(ids.at(0));
+            owners.set(n, row.hostId);
+            got.add(owners.get(n));
+            fallback.add(ids[0] ?? "none");
+            pinnedFallback.set(ownerKey(owner) ?? ownerKey(other), p);
+          }
+        `).sort(),
+      ).toEqual(["atFound", "fallback", "found", "got"]);
+    });
+
+    it("follows what a construction is given, a rest element, Object.fromEntries and assign, Array.of, and items written by push or by index", () => {
+      expect(
+        scan(`
+          const fromSet = new Set<string>();
+          const fromEntriesMap = new Set<string>();
+          const restItems = new Set<string>();
+          const restAt = new Set<string>();
+          const moreTags = new Set<string>();
+          const fromObject = new Set<string>();
+          const assigned = new Set<string>();
+          const ofItems = new Set<string>();
+          const pushed = new Set<string>();
+          const indexed = new Set<string>();
+          const objectKeys = new Set<string>();
+          function c(row: Row) {
+            const ids = [row.hostId];
+            for (const id of new Set(ids)) fromSet.add(id);
+            for (const [key] of new Map(Object.entries({ [row.hostId]: 1 }))) fromEntriesMap.add(key);
+            const [, ...others] = ["first", row.hostId];
+            for (const id of others) restItems.add(id);
+            restAt.add(others[0]);
+            const [first, ...more] = [row.hostId, "tag"];
+            for (const tag of more) moreTags.add(tag);
+            for (const key of Object.keys(Object.fromEntries([[row.hostId, 1]]))) fromObject.add(key);
+            for (const value of Object.values(Object.assign({}, { a: row.hostId }))) assigned.add(value);
+            for (const id of Array.of(row.hostId)) ofItems.add(id);
+            const list: string[] = [];
+            list.push(row.hostId);
+            for (const id of list) pushed.add(id);
+            const slots: string[] = [];
+            slots[0] = row.hostId;
+            for (const id of slots) indexed.add(id);
+            const byHost: Record<string, number> = {};
+            byHost[row.hostId] = 1;
+            for (const key of Object.keys(byHost)) objectKeys.add(key);
+          }
+        `).sort(),
+      ).toEqual([
+        "assigned",
+        "fromEntriesMap",
+        "fromObject",
+        "fromSet",
+        "indexed",
+        "objectKeys",
+        "ofItems",
+        "pushed",
+        "restAt",
+        "restItems",
+      ]);
+    });
+
+    it("gives a comparator's parameters and a reduce's running value the items, widens keys() on a receiver it cannot type, and keeps a slice's literal start", () => {
+      expect(
+        scan(`
+          const compared = new Set<string>();
+          const reduced = new Set<string>();
+          const unknownKeys = new Set<string>();
+          const sliced = new Set<string>();
+          const slicedTag = new Set<string>();
+          const withAdded = new Set<string>();
+          function s(row: Row, hostIds: () => Map<string, number>) {
+            const ids = [row.hostId];
+            ids.sort((a, b) => { compared.add(a); return 0; });
+            const all = ids.reduce((acc, id) => acc + id, "");
+            reduced.add(all);
+            for (const id of hostIds().keys()) unknownKeys.add(id);
+            const [first] = ids.slice(0);
+            sliced.add(first);
+            const [, tag] = [row.hostId, "tag"].slice(0);
+            slicedTag.add(tag);
+            for (const id of ["x"].with(0, row.hostId)) withAdded.add(id);
+          }
+        `).sort(),
+      ).toEqual(["compared", "reduced", "sliced", "unknownKeys", "withAdded"]);
+    });
+
+    it("knows an array held by a name through an alias or a call, follows a mapper passed by name, an array-like's numbered properties and a reduce's first item", () => {
+      expect(
+        scan(`
+          const indexes = new Set<string>();
+          const aliasIndexes = new Set<string>();
+          const copied = new Set<string>();
+          const byName = new Set<string>();
+          const arrayLike = new Set<string>();
+          const lengthTag = new Set<string>();
+          const unseeded = new Set<string>();
+          function toId(row: Row) { return row.hostId; }
+          function keep(id: string) { byName.add(id); return 0; }
+          function s(row: Row, rows: Row[]) {
+            const ids = Array.from([row.hostId]);
+            for (const i of ids.keys()) indexes.add(String(i));
+            const listed = [row.hostId];
+            const items = listed;
+            for (const i of items.keys()) aliasIndexes.add(String(i));
+            for (const id of Array.from(rows, toId)) copied.add(id);
+            Array.from([row.hostId], keep);
+            const [id] = Array.from({ 0: row.hostId, length: 1 });
+            arrayLike.add(id);
+            const [tag] = Array.from({ 0: "tag", length: row.hostId.length });
+            lengthTag.add(tag);
+            unseeded.add(listed.reduce(() => "tag"));
+          }
+        `).sort(),
+      ).toEqual(["arrayLike", "byName", "copied", "unseeded"]);
+    });
+
+    it("settles keys() where it reaches an array, through a lookup and a fallback, and follows a method or a wrapped callback passed as one", () => {
+      expect(
+        scan(`
+          const fallbackIndexes = new Set<string>();
+          const methodReturns = new Set<string>();
+          const objectMethod = new Set<string>();
+          const wrapped = new Set<string>();
+          const helpers = { toId(row: Row) { return row.hostId; } };
+          class C {
+            private readonly lists = new Map<string, string[]>();
+            private toId(row: Row) { return row.hostId; }
+            s(row: Row, rows: Row[], id: string) {
+              this.lists.set(id, [row.hostId]);
+              const items = this.lists.get(id) ?? [];
+              for (const i of items.keys()) fallbackIndexes.add(String(i));
+              for (const v of rows.map(this.toId)) methodReturns.add(v);
+              for (const v of rows.map(helpers.toId)) objectMethod.add(v);
+              [row.hostId].forEach(((each) => { wrapped.add(each); }) as (each: string) => void);
+            }
+          }
+        `).sort(),
+      ).toEqual(["methodReturns", "objectMethod", "wrapped"]);
+    });
+
+    it("enters a callback's returns once per call and path", () => {
+      expect(
+        scan(`
+          const recursive = new Set<string>();
+          function reduceFn(acc: string, n: number): string {
+            return n <= 0 ? acc : [n - 1].reduce(reduceFn, acc);
+          }
+          recursive.add([3].reduce(reduceFn, "start"));
+        `),
+      ).toEqual([]);
+    });
+
+    it("spends no step of the path on an iteration", () => {
+      expect(
+        scan(`
+          const deep = new Set<string>();
+          function note(row: Row) {
+            const ids = [[[row.hostId]]];
+            for (const [, [[id]]] of ids.entries()) deep.add(id);
+          }
+        `),
+      ).toEqual(["deep"]);
+    });
+
     it("finds a store keyed by the items of a spread, an Array.from or a keys(), values() or entries() chain", () => {
       expect(
         scan(`
