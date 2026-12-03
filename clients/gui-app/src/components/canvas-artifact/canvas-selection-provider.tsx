@@ -149,6 +149,16 @@ export function CanvasSelectionProvider(
       }
     >(),
   );
+  // The document each board last filed, kept when the board is only taken off
+  // the registry: a card that shows an older version files its page nowhere,
+  // but the page is still there. One bridge serves every page of an html
+  // artifact, so the generation says which of them this path filed.
+  const filedDocuments = useRef(
+    new Map<
+      string,
+      { readonly bridge: SandboxBridgeHost; readonly generation: number | null }
+    >(),
+  );
   const adoptInsertedTid = useCallback(
     async (insertion: AnchoredDraftTidInsertion): Promise<void> => {
       const entry = registry.get(insertion.boardPath);
@@ -350,12 +360,21 @@ export function CanvasSelectionProvider(
             onClosed={() => undefined}
             onTidInserted={adoptInsertedTid}
             captureFrameDocument={(path) => {
-              const { bridge } = registry.get(path);
-              const generation = bridge?.servedDocumentGeneration() ?? null;
+              const filed = filedDocuments.current.get(path);
+              if (filed === undefined) return () => false;
+              const { bridge } = filed;
+              const listed = registry.get(path).bridge !== null;
+              const live = bridge.servedDocumentGeneration();
+              const generation = listed ? live : filed.generation;
+              // A listed board that reloaded since it was filed, or a page
+              // about to be taken off the list: only staying on the list tells
+              // them apart.
+              const mustStayListed = listed && live !== filed.generation;
               return () =>
                 generation !== null &&
-                registry.get(path).bridge === bridge &&
-                bridge?.servedDocumentGeneration() === generation;
+                filedDocuments.current.get(path)?.bridge === bridge &&
+                bridge.servedDocumentGeneration() === generation &&
+                (!mustStayListed || registry.get(path).bridge === bridge);
             }}
             sendToChat={{
               scope,
@@ -417,6 +436,11 @@ export function CanvasSelectionProvider(
         // the same bridge comes back, as it does for an html artifact's next
         // page load.
         if (bridge === null) adoptedRevisions.current.delete(path);
+        else
+          filedDocuments.current.set(path, {
+            bridge,
+            generation: bridge.servedDocumentGeneration(),
+          });
         registry.update(path, { bridge });
         parent?.onBridge(path, bridge);
         const current = useCanvasSelectionStore.getState().selection;
