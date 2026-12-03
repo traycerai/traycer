@@ -20,7 +20,11 @@ import { forwardWriteSubmission } from "@/stores/epics/open-epic/test-support/wr
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import { hostQueryKeys } from "@/lib/query-keys";
-import type { TreeNode, TreeSlice } from "@/stores/epics/open-epic/types";
+import {
+  EMPTY_RECORD_STAND_INS,
+  type TreeNode,
+  type TreeSlice,
+} from "@/stores/epics/open-epic/types";
 import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
@@ -172,6 +176,7 @@ vi.mock("@/lib/registries/epic-session-registry", () => ({
       store: {
         getState: () => ({
           tree: seam.tree,
+          recordStandIns: EMPTY_RECORD_STAND_INS,
           tuiAgentRecords: {
             byId: Object.fromEntries(
               seam.recordIds.map((id) => [id, { id }] as const),
