@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readdirSync } from "node:fs";
-import { link, lstat, readdir, rm } from "node:fs/promises";
+import { link, readdir, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
   holderProvablyDead,
@@ -224,53 +224,81 @@ export function listRecordSync(
 }
 
 /**
- * Remove the stale claims of `recordPath`: those whose claimer is provably
- * dead by the same rule {@link readRecordProvingAbsence} reads them by. The
- * one place a stale claim is removed in general, called by the record's owner
- * right after it has written the record. A held claim is left to its claimer:
- * one that renamed the owner's new record aside between that write and this
- * sweep holds the only copy, and links it back.
+ * What a record held under a claim is to the record's owner, which supplies
+ * the answer for its own format:
  *
- * Nothing is removed unless the name holds an entry after the claims were
- * judged stale. A claimer that renamed the new record aside and died before
- * this sweep judged it leaves that record's only copy under its claim and
- * the name vacant: that claim stays for its owner's {@link reclaimOwnRecord}.
- * With the name filled, every claim listed before is superseded: its claimer
- * is dead and cannot put it back, so the name was filled by a later write, by
- * a put-back of a record claimed after it, or by a reclaim's link of the
- * owner's latest write, which is either that same file or newer than it.
- * Best-effort.
+ * - `own-latest`: exactly the text of the owner's own latest write.
+ * - `superseded`: a record that cannot be anyone's current one, whatever the
+ *   order of the writes - one whose own process (the supervisor or desktop it
+ *   names) is provably gone, an older write of the owner's own, or text that
+ *   is no record at all.
+ * - `other`: anything else - a record of another process that may still run.
+ *   Nothing orders it against the owner's, so it is never removed and never
+ *   overwritten here.
+ */
+export type ClaimedRecordVerdict = "own-latest" | "superseded" | "other";
+
+export type ClassifyClaimedRecord = (
+  text: string,
+) => Promise<ClaimedRecordVerdict>;
+
+/**
+ * The claims of `recordPath`: whether any is held, and each stale one with
+ * its text (`null` when it cannot be read). `null` when the directory cannot
+ * be listed.
+ */
+async function readClaims(recordPath: string): Promise<{
+  readonly anyHeld: boolean;
+  readonly stale: ReadonlyArray<{
+    readonly path: string;
+    readonly text: string | null;
+  }>;
+} | null> {
+  const entries = await readEntries(recordPath);
+  if (entries === null) return null;
+  const directory = dirname(recordPath);
+  let anyHeld = false;
+  const stale: Array<{ readonly path: string; readonly text: string | null }> =
+    [];
+  for (const { entry, holder } of claimsAmong(basename(recordPath), entries)) {
+    if (!(await holderProvablyDead(holder.pid, holder.fingerprint))) {
+      anyHeld = true;
+      continue;
+    }
+    const path = join(directory, entry);
+    const read = await readRegularFileNoFollow(path).catch(() => null);
+    stale.push({ path, text: read?.kind === "text" ? read.text : null });
+  }
+  return { anyHeld, stale };
+}
+
+/**
+ * Remove the stale claims of `recordPath` that hold a `superseded` record.
+ * A claim is stale when its claimer is provably dead by the rule
+ * {@link readRecordProvingAbsence} reads it by. The one place a stale claim is
+ * removed, called by the record's owner right after it has written the
+ * record.
+ *
+ * A stale claim can hold the only copy of a record that is still current: a
+ * claimer that renamed a live process's record aside and died before linking
+ * it back. Nothing on disk orders two records of different processes, so a
+ * filled name does not prove that record superseded. Only what `classify`
+ * calls `superseded` is removed - a record whose process is provably gone
+ * describes nothing running, and an older write of the owner's own is behind
+ * its latest. Every other claim stays, for its owner's
+ * {@link reclaimOwnRecord}, or for this sweep once that owner is gone. A held
+ * claim is its claimer's. Best-effort.
  */
 export async function removeStaleRecordClaims(
   recordPath: string,
+  classify: ClassifyClaimedRecord,
 ): Promise<void> {
-  const entries = await readEntries(recordPath);
-  if (entries === null) return;
-  const claims = claimsAmong(basename(recordPath), entries);
-  const stale = (
-    await Promise.all(
-      claims.map(async ({ entry, holder }) =>
-        (await holderProvablyDead(holder.pid, holder.fingerprint))
-          ? entry
-          : null,
-      ),
-    )
-  ).filter((entry) => entry !== null);
-  if (stale.length === 0 || !(await nameIsFilled(recordPath))) return;
-  const directory = dirname(recordPath);
-  await Promise.all(
-    stale.map((entry) =>
-      rm(join(directory, entry), { force: true }).catch(() => undefined),
-    ),
-  );
-}
-
-async function nameIsFilled(recordPath: string): Promise<boolean> {
-  try {
-    await lstat(recordPath);
-    return true;
-  } catch {
-    return false;
+  const claims = await readClaims(recordPath);
+  if (claims === null) return;
+  for (const claim of claims.stale) {
+    if (claim.text === null) continue;
+    if ((await classify(claim.text)) !== "superseded") continue;
+    await rm(claim.path, { force: true }).catch(() => undefined);
   }
 }
 
@@ -283,46 +311,42 @@ async function nameIsFilled(recordPath: string): Promise<boolean> {
  * `absent` once the claim is stale. The record's owner does not write it
  * again on its own, so it calls this on its own schedule.
  *
- * While the name is vacant and no claim of it is held, a stale claim
- * (`holderProvablyDead`) whose text `owned` accepts is linked back to the
- * name, and that claim is removed. The owner accepts only the exact text of
- * its latest write, so an older record of its own that another dead claimer
- * stranded earlier is never published in its place, and a sweep that removes
- * the other claims once the name is filled removes nothing newer. A held
- * claim's claimer is still at work and will put its record back, so nothing
- * is taken while one is there. A record written to the name meanwhile wins
- * (`link` refuses an existing name), and the claim is removed then too.
- * Best-effort.
+ * The claim holding the owner's latest write (`own-latest`) is linked back to
+ * the name, and then that claim is removed, only while all of these hold:
+ *
+ * - the name is vacant;
+ * - no claim of the record is held - that claimer is at work and will put
+ *   its record back;
+ * - no stale claim holds an `other` record, or one that cannot be read. Such
+ *   a record may be newer than the owner's, and nothing orders the two, so
+ *   the owner takes nothing until that record's owner takes it back or is
+ *   gone.
+ *
+ * A record written to the name meanwhile wins: `link` refuses an existing
+ * name, and the claim is left where it is. Best-effort.
  */
 export async function reclaimOwnRecord(
   recordPath: string,
-  owned: (text: string) => boolean,
+  classify: ClassifyClaimedRecord,
 ): Promise<void> {
   const current = await readRegularFileNoFollow(recordPath).catch(() => null);
   if (current === null || current.kind !== "absent") return;
-  const entries = await readEntries(recordPath);
-  if (entries === null) return;
-  const claims = claimsAmong(basename(recordPath), entries);
-  for (const { holder } of claims) {
-    if (!(await holderProvablyDead(holder.pid, holder.fingerprint))) return;
+  const claims = await readClaims(recordPath);
+  if (claims === null || claims.anyHeld) return;
+  let own: string | null = null;
+  for (const claim of claims.stale) {
+    if (claim.text === null) return;
+    const verdict = await classify(claim.text);
+    if (verdict === "other") return;
+    if (verdict === "own-latest") own ??= claim.path;
   }
-  const directory = dirname(recordPath);
-  for (const { entry } of claims) {
-    const claim = join(directory, entry);
-    const read = await readRegularFileNoFollow(claim).catch(() => null);
-    if (read === null || read.kind !== "text" || !owned(read.text)) continue;
-    try {
-      await link(claim, recordPath);
-    } catch (cause) {
-      if (!isExistingFile(cause)) return;
-    }
-    await rm(claim, { force: true }).catch(() => undefined);
+  if (own === null) return;
+  try {
+    await link(own, recordPath);
+  } catch {
     return;
   }
-}
-
-function isExistingFile(cause: unknown): boolean {
-  return cause instanceof Error && "code" in cause && cause.code === "EEXIST";
+  await rm(own, { force: true }).catch(() => undefined);
 }
 
 function isMissingDirectory(cause: unknown): boolean {
