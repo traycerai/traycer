@@ -85,6 +85,7 @@ import {
   checkRootIdentity,
 } from "./root-identity";
 import { excludeCoordinator } from "./root-user-census";
+import { removeAbandonedSupervisorLocks } from "./service-port";
 
 /**
  * The data-root migration engine (design: issue 718 "migration transaction,
@@ -1146,6 +1147,7 @@ async function forwardQuiescing(
     sourceRoot: journal.source.path,
     platform: deps.platform,
   });
+  await removeAbandonedSupervisorLocks(journal.source.path);
   const inventory = await freezeContentInventory({
     sourceRoot: journal.source.path,
     migrationId: journal.id,

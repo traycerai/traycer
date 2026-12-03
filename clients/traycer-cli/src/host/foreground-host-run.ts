@@ -4,23 +4,26 @@ import { findLiveIncumbentHost } from "./incumbent-check";
 import type { HostStartOrigin } from "./lifecycle-origin";
 import { readLiveSupervisorRun } from "./live-supervisor-run";
 
-/** A live host whose supervisor is not the service's. */
+/** A live supervisor that is not the service's, and its host. */
 export interface ForegroundHostRun {
   readonly supervisorPid: number;
-  readonly hostPid: number;
+  /** `null` while no host answers: it is booting, or between relaunches. */
+  readonly hostPid: number | null;
 }
 
 /**
- * The running host, when it is a `foreground` run: `traycer host start` in a
- * terminal, which no service manager started and so none can stop.
+ * The `foreground` run, when there is one: `traycer host start` in a terminal,
+ * which no service manager started and so none can stop.
  *
- * Both halves are positive evidence, never a guess: a host answering its
- * recorded endpoint as the process `pid.json` names (`findLiveIncumbentHost`),
- * and a live supervisor admitted `foreground` (`readLiveSupervisorRun`: both
- * supervisor records naming one pid, and that pid the recorded process
- * instance). A record a killed supervisor left behind, a pid the OS reused,
- * or an identity that cannot be compared all read as "not a foreground run",
- * so a caller never refuses on a stale file.
+ * The supervisor alone decides, whether or not its host answers yet. It holds
+ * the host home (`supervisor-lock.ts`), so a start a command went on to ask
+ * for would be turned away, and no host would come up for it.
+ *
+ * Positive evidence, never a guess: a live supervisor admitted `foreground`
+ * (`readLiveSupervisorRun`: both supervisor records naming one pid, and that
+ * pid the recorded process instance). A record a killed supervisor left
+ * behind, a pid the OS reused, or an identity that cannot be compared all read
+ * as "not a foreground run", so a caller never refuses on a stale file.
  */
 export async function findForegroundHostRun(
   environment: Environment,
@@ -28,8 +31,7 @@ export async function findForegroundHostRun(
   const run = await readLiveSupervisorRun(environment);
   if (run === null || run.admission !== "foreground") return null;
   const host = await findLiveIncumbentHost(environment);
-  if (host === null) return null;
-  return { supervisorPid: run.supervisorPid, hostPid: host.pid };
+  return { supervisorPid: run.supervisorPid, hostPid: host?.pid ?? null };
 }
 
 /** The commands that refuse to act on a foreground run. */

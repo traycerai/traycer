@@ -365,6 +365,33 @@ describe("applyHost - foreground-run guard", () => {
     expect(stored?.version).toBe("1.0.0");
   });
 
+  it("desktop apply refuses a live foreground supervisor before its host answers", async () => {
+    await writeInstall("1.0.0", {});
+    await writeStaged("2.0.0", {});
+    await writeLiveForegroundRun();
+    mocks.findLiveIncumbentHostMock.mockResolvedValue(null);
+
+    const caught: unknown = await applyHost({
+      environment: ENV,
+      force: false,
+      noService: false,
+      expectedStageFingerprint: null,
+      onProgress: () => {},
+      lifecycleOrigin: "desktop",
+    } as Parameters<typeof applyHost>[0]).then(
+      () => null,
+      (err: unknown) => err,
+    );
+
+    expect(mocks.busyCalls).toEqual([]);
+    expect(mocks.lifecycleCalls).toEqual([]);
+    expect(caught).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+      details: { supervisorPid: process.pid, hostPid: null },
+    });
+    expect(existsSync(stagedDirFor())).toBe(true);
+  });
+
   // Control 2 (GREEN on head): `lifecycleOrigin: "terminal"` over the same
   // fixture proceeds exactly as today - a plain apply that reaches the busy
   // check and completes.

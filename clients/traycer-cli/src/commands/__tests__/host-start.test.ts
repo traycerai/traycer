@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { createInterface } from "node:readline";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -664,6 +665,15 @@ function makeRunStubs(
       readPresence: async () => ({ kind: "absent" }),
       probePresence: async () => "indeterminate",
       consumeAdoption: async () => ({ kind: "absent" }),
+      // Unset, a start takes the real host home's `supervisor.lock`.
+      claimHome: async () => ({
+        kind: "ours",
+        lock: {
+          guarded: () => true,
+          ensure: async () => undefined,
+          release: async () => undefined,
+        },
+      }),
       writeRecords: async (_environment, records) => {
         recorded.lifecycleRecordWrites.push(records);
       },
@@ -727,6 +737,72 @@ async function runUntilExit(
   expect(recorded.exited).not.toBeNull();
 }
 
+async function spawnAttemptLockHolder(home: string): Promise<{
+  readonly child: ChildProcess;
+  readonly release: () => Promise<void>;
+}> {
+  const source = `
+    import { createInterface } from "node:readline";
+    import { mkdir } from "node:fs/promises";
+    import { acquireLock } from "../shared/host-lock/cross-process-lock.ts";
+    import { updateAttemptLockPath } from "../shared/host-update/paths.ts";
+    import { hostHomeDir } from "./src/store/paths.ts";
+    const home = hostHomeDir("production");
+    await mkdir(home, { recursive: true });
+    const result = await acquireLock({
+      lockPath: updateAttemptLockPath(home),
+      reason: "host-start-test-attempt-holder",
+      waitMs: 0,
+      pollIntervalMs: 10,
+    });
+    if (result.kind !== "acquired") throw new Error("attempt lock was busy");
+    process.stdout.write("locked\\n");
+    const input = createInterface({ input: process.stdin });
+    await new Promise((resolve) => input.once("line", resolve));
+    input.close();
+    await result.handle.release();
+  `;
+  const child = spawn("bun", ["-e", source], {
+    cwd: process.cwd(),
+    env: { HOME: home, USERPROFILE: home, PATH: process.env.PATH },
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  attemptLockWorkers.push(child);
+  const stdout = child.stdout;
+  const stdin = child.stdin;
+  if (stdout === null || stdin === null) {
+    throw new Error("attempt-lock worker streams are unavailable");
+  }
+  const lines = createInterface({ input: stdout })[Symbol.asyncIterator]();
+  await new Promise<void>((resolve, reject) => {
+    child.once("spawn", () => resolve());
+    child.once("error", reject);
+  });
+  const first = await lines.next();
+  if (first.done || first.value !== "locked") {
+    throw new Error("attempt-lock worker did not acquire its lock");
+  }
+  const exited = new Promise<void>((resolve) =>
+    child.once("exit", () => resolve()),
+  );
+  const release = async (): Promise<void> => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    stdin.end("release\n");
+    await exited;
+  };
+  return { child, release };
+}
+
+const attemptLockWorkers: ChildProcess[] = [];
+afterEach(async () => {
+  for (const child of attemptLockWorkers.splice(0)) {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+      await new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    }
+  }
+});
+
 /**
  * Schedule the stub child's terminal event AFTER spawn returns so the
  * supervisor has already attached its `exit` / `error` listeners.
@@ -770,6 +846,38 @@ function withChildExit(
  * same pid.json and stores.
  */
 describe("runHostStart - incumbent host guard", () => {
+  it("exits cleanly without spawning or publishing, and abandons a taken grant", async () => {
+    const exec = "/opt/traycer/host/install/traycer-host";
+    const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+    const { grant, abandonCalls } = makeFakeGrant("terminal");
+    const withGrant = withLifecyclePolicy(
+      deps,
+      "linked",
+      async () => ({ kind: "grant", grant }),
+      async () => ({ kind: "absent" }),
+      async () => "indeterminate",
+    );
+    const lifecycle = withGrant.lifecycle;
+    if (lifecycle === undefined)
+      throw new Error("test lifecycle dependency missing");
+    const guarded: Partial<RunHostStartDeps> = {
+      ...withGrant,
+      lifecycle: {
+        ...lifecycle,
+        claimHome: async () => ({ kind: "taken", supervisorPid: 48123 }),
+      },
+    };
+
+    await runHostStart(LABELLED_START, guarded);
+
+    expect(recorded.exited).toBe(0);
+    expect(recorded.spawnCalls).toHaveLength(0);
+    expect(recorded.markers).toHaveLength(0);
+    expect(recorded.lifecycleRecordWrites).toHaveLength(0);
+    expect(recorded.lifecycleRecordRemovals).toHaveLength(0);
+    expect(abandonCalls).toHaveLength(1);
+  });
+
   it("declines with exit 0 and never spawns when a live host owns the data dir", async () => {
     const exec = "/opt/traycer/host/install/traycer-host";
     const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
@@ -843,6 +951,191 @@ describe("runHostStart - incumbent host guard", () => {
     expect(recorded.exited).toBe(69);
     expect(recorded.spawnCalls).toHaveLength(0);
     expect(recorded.markers.map((m) => m.phase)).toContain("failed-to-spawn");
+  });
+});
+
+describe("runHostStart - supervisor home lock lifecycle", () => {
+  const exec = "/opt/traycer/host/install/traycer-host";
+
+  it("claims after the park decision and before spawn or publication", async () => {
+    const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+    const originalSpawn = deps.spawn;
+    const lifecycle = deps.lifecycle;
+    if (originalSpawn === undefined || lifecycle === undefined) {
+      throw new Error("test start dependencies are incomplete");
+    }
+    const order: string[] = [];
+    const tracked: Partial<RunHostStartDeps> = {
+      ...deps,
+      spawn: (command, args, options) => {
+        order.push("spawn");
+        return originalSpawn(command, args, options);
+      },
+      lifecycle: {
+        ...lifecycle,
+        claimHome: async () => {
+          order.push("claim");
+          return {
+            kind: "ours",
+            lock: {
+              guarded: () => true,
+              ensure: async () => undefined,
+              release: async () => undefined,
+            },
+          };
+        },
+        writeRecords: async () => {
+          order.push("publish");
+        },
+      },
+    };
+
+    await runUntilExit(
+      () =>
+        runHostStart(
+          { environment: "production", cwd: null },
+          withChildExit(tracked, child, 0, null),
+        ),
+      recorded,
+    );
+
+    expect(order.indexOf("claim")).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf("claim")).toBeLessThan(order.indexOf("spawn"));
+    expect(order.indexOf("spawn")).toBeLessThan(order.indexOf("publish"));
+  });
+
+  it.each([
+    [0, "all"],
+    [77, "keep-run-state"],
+  ] as const)(
+    "removes %s records before releasing the home lock",
+    async (code, removal) => {
+      const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+      const lifecycle = deps.lifecycle;
+      if (lifecycle === undefined)
+        throw new Error("test lifecycle dependency missing");
+      const order: string[] = [];
+      const tracked: Partial<RunHostStartDeps> = {
+        ...deps,
+        lifecycle: {
+          ...lifecycle,
+          claimHome: async () => ({
+            kind: "ours",
+            lock: {
+              guarded: () => true,
+              ensure: async () => undefined,
+              release: async () => {
+                order.push("release");
+              },
+            },
+          }),
+          removeRecords: async (_environment, supervisorPid, scope) => {
+            order.push("remove");
+            recorded.lifecycleRecordRemovals.push(supervisorPid);
+            recorded.lifecycleRecordRemovalScopes.push(scope);
+          },
+        },
+      };
+
+      await runUntilExit(
+        () =>
+          runHostStart(
+            { environment: "production", cwd: null },
+            withChildExit(tracked, child, code, null),
+          ),
+        recorded,
+      );
+
+      expect(recorded.lifecycleRecordRemovalScopes).toContain(removal);
+      expect(order).toEqual(["remove", "release"]);
+    },
+  );
+
+  it("ensures an unguarded lock before every relaunch", async () => {
+    const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+    const lifecycle = deps.lifecycle;
+    if (lifecycle === undefined)
+      throw new Error("test lifecycle dependency missing");
+    const order: string[] = [];
+    let guarded = false;
+    const scripted = withScriptedAttempts(
+      {
+        ...deps,
+        maxRelaunches: 2,
+        lifecycle: {
+          ...lifecycle,
+          claimHome: async () => ({
+            kind: "ours",
+            lock: {
+              guarded: () => guarded,
+              ensure: async () => {
+                order.push("ensure");
+                guarded = true;
+              },
+              release: async () => undefined,
+            },
+          }),
+        },
+        sleep: async () => undefined,
+      },
+      [
+        { code: 7, signal: null },
+        { code: 7, signal: null },
+        { code: 0, signal: null },
+      ],
+    );
+    const originalSpawn = scripted.deps.spawn;
+    if (originalSpawn === undefined)
+      throw new Error("test spawn dependency missing");
+    const traced: Partial<RunHostStartDeps> = {
+      ...scripted.deps,
+      spawn: (command, args, options) => {
+        order.push("spawn");
+        return originalSpawn(command, args, options);
+      },
+    };
+
+    await runUntilExit(
+      () => runHostStart({ environment: "production", cwd: null }, traced),
+      recorded,
+    );
+
+    expect(order).toEqual(["spawn", "ensure", "spawn", "ensure", "spawn"]);
+  });
+
+  it("ensures an unguarded lock on an observer tick before republishing", async () => {
+    const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+    const lifecycle = deps.lifecycle;
+    if (lifecycle === undefined)
+      throw new Error("test lifecycle dependency missing");
+    const order: string[] = [];
+    const base: Partial<RunHostStartDeps> = {
+      ...deps,
+      lifecycle: {
+        ...lifecycle,
+        claimHome: async () => ({
+          kind: "ours",
+          lock: {
+            guarded: () => false,
+            ensure: async () => {
+              order.push("ensure");
+            },
+            release: async () => undefined,
+          },
+        }),
+        republishRecords: async () => {
+          order.push("republish");
+        },
+      },
+    };
+    const rig = makeLifecycleRig(base, child, "linked");
+    await startAndArm(rig);
+
+    await fireTick(rig);
+
+    expect(order).toEqual(["ensure", "republish"]);
+    child.emit("exit", 0, null);
+    await waitForExit(recorded);
   });
 });
 
@@ -5424,6 +5717,94 @@ describe("runHostStart - relaunch loop, guards re-checked across the backoff", (
     expect(recorded.spawnCalls).toHaveLength(1);
     expect(recorded.exited).toBe(0);
   });
+
+  it("ends the backoff when a stop intent lands, instead of sleeping it out", async () => {
+    const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+    const scripted = withScriptedAttempts(deps, [{ code: 1, signal: null }]);
+    let stopRequested = false;
+
+    await runUntilExit(
+      () =>
+        runHostStart(
+          { environment: "production", cwd: null },
+          {
+            ...scripted.deps,
+            maxRelaunches: 5,
+            hasStopIntent: async () =>
+              stopRequested ? ("restart" as const) : null,
+            // A backoff that never ends by itself.
+            sleep: () => {
+              stopRequested = true;
+              return new Promise<void>(() => undefined);
+            },
+          },
+        ),
+      recorded,
+    );
+
+    expect(recorded.spawnCalls).toHaveLength(1);
+    expect(recorded.exited).toBe(77);
+  });
+
+  it("ends the real default attempt-lock wait with the stop marker and owed exit", async () => {
+    rmSync(hostStopIntentPath("production"), { force: true });
+    const holder = await spawnAttemptLockHolder(osHome.current);
+    let intentWrittenDuringWait = false;
+    const { recorded, deps } = makeRunStubs(
+      sampleRecord("/opt/traycer/host/install/traycer-host"),
+      null,
+    );
+    try {
+      await runUntilExit(
+        () =>
+          runHostStart(
+            { environment: "production", cwd: null },
+            {
+              ...deps,
+              maxRelaunches: 5,
+              hasStopIntent: async (environment, nowMs, servedAtStartup) =>
+                actionableStopIntentReason(environment, nowMs, servedAtStartup),
+              admitHostStartSpawn: async (
+                options,
+                run,
+                onAdmittedBeside,
+                handoff,
+              ) =>
+                defaultRunHostStartDeps.admitHostStartSpawn(
+                  options,
+                  run,
+                  onAdmittedBeside,
+                  {
+                    ...handoff,
+                    stopRequested: async () => {
+                      if (!intentWrittenDuringWait) {
+                        await writeStopIntent("production", "restart");
+                        intentWrittenDuringWait = true;
+                      }
+                      return handoff.stopRequested();
+                    },
+                  },
+                ),
+            },
+          ),
+        recorded,
+      );
+
+      expect(intentWrittenDuringWait).toBe(true);
+      expect(recorded.spawnCalls).toHaveLength(0);
+      expect(recorded.exited).toBe(77);
+      expect(recorded.markers.map((marker) => marker.phase)).toEqual([
+        "starting",
+        "failed-to-spawn",
+      ]);
+      expect(recorded.markers[1]?.fields.error).toBe(
+        "stop requested during admission",
+      );
+    } finally {
+      await holder.release();
+      rmSync(hostStopIntentPath("production"), { force: true });
+    }
+  }, 15_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -7737,8 +8118,29 @@ describe("runHostStart - lifecycle admission park rule", () => {
       writeCalls,
       removeCalls,
     );
+    const lifecycle = tracking.lifecycle;
+    if (lifecycle === undefined)
+      throw new Error("test lifecycle dependency missing");
+    let claimCalls = 0;
+    const counted: Partial<RunHostStartDeps> = {
+      ...tracking,
+      lifecycle: {
+        ...lifecycle,
+        claimHome: async () => {
+          claimCalls += 1;
+          return {
+            kind: "ours",
+            lock: {
+              guarded: () => true,
+              ensure: async () => undefined,
+              release: async () => undefined,
+            },
+          };
+        },
+      },
+    };
 
-    await runUntilExit(() => runHostStart(LABELLED_START, tracking), recorded);
+    await runUntilExit(() => runHostStart(LABELLED_START, counted), recorded);
 
     expect(recorded.exited).toBe(0);
     expect(recorded.spawnCalls).toHaveLength(0);
@@ -7746,6 +8148,7 @@ describe("runHostStart - lifecycle admission park rule", () => {
     expect(writeCalls).toHaveLength(0);
     expect(removeCalls).toHaveLength(0);
     expect(published.size).toBe(0);
+    expect(claimCalls).toBe(0);
 
     const parkedLogs = recorded.loggerInfos.filter(
       (entry) => entry.message === "Host supervisor parked by lifecycle policy",
@@ -9468,6 +9871,7 @@ describe("defaultRunHostStartDeps.admitHostStartSpawn - a handed-off grant is ho
         attemptId: "fallback-spawn",
         consumed: { kind: "grant", grant },
         onGranted: (origin) => onGrantedCalls.push(origin),
+        stopRequested: async () => null,
       },
     );
 

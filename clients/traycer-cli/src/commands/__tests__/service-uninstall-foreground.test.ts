@@ -273,6 +273,22 @@ describe("serviceUninstallCommand - leaving a foreground run alone (not a refusa
     expect(result.human ?? "").toContain("it was left alone");
   });
 
+  it("leaves a live foreground supervisor alone when its host has not answered", async () => {
+    await writeLiveForegroundRun();
+    mocks.findLiveIncumbentHostMock.mockResolvedValue(null);
+
+    const { serviceUninstallCommand } = await import("../service-uninstall");
+    const result = await serviceUninstallCommand(fakeCtx());
+
+    expect(mocks.uninstallMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        leaveForegroundRun: { supervisorPid: process.pid, hostPid: null },
+      }),
+    );
+    expect(result.data).toMatchObject({ leftRunning: "foreground" });
+    expect(result.human ?? "").toContain("it was left alone");
+  });
+
   // Test 2 (control): no foreground run present at all. Positive premise
   // proven first, then `leaveForegroundRun: null` / `leftRunning: null`.
   it("(control) uninstall with no foreground run present passes leaveForegroundRun: null and reports leftRunning: null", async () => {

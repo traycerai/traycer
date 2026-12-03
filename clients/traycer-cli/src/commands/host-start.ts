@@ -133,6 +133,11 @@ import {
   type StopIntentReason,
 } from "../host/stop-intent";
 import {
+  claimSupervisorHome,
+  type SupervisorHomeClaim,
+  type SupervisorLock,
+} from "../host/supervisor-lock";
+import {
   attestLaunchdSupervisorPid,
   readLayer0Frame,
   readLiveProbeContext,
@@ -624,6 +629,15 @@ export interface HostStartAdoptionHandoff {
   readonly attemptId: string;
   readonly consumed: HostStartAdoptionConsumeResult | null;
   readonly onGranted: (origin: HostStartOrigin | null) => void;
+  /**
+   * The stop asked of this supervisor so far, `null` for none. Its `reason` is
+   * `null` for a forwarded signal. Ends the admission's wait: a supervisor that
+   * was told to stop must not stay for the whole of it, because it still holds
+   * the host home its successor is waiting for.
+   */
+  readonly stopRequested: () => Promise<{
+    readonly reason: StopIntentReason | null;
+  } | null>;
 }
 
 /**
@@ -643,6 +657,11 @@ export interface SupervisorLifecycleDeps extends Omit<
     environment: Environment,
     records: SupervisorRecords,
   ) => Promise<void>;
+  /** `claimSupervisorHome`: this supervisor's hold on the host home. */
+  readonly claimHome: (
+    environment: Environment,
+    servedStopIntent: StopIntentIdentity | null,
+  ) => Promise<SupervisorHomeClaim>;
   /** `republishSupervisorRecords`; never throws. */
   readonly republishRecords: (environment: Environment) => Promise<void>;
   readonly removeRecords: (
@@ -914,7 +933,10 @@ const defaultRunDeps: RunHostStartDeps = {
         await adoption.grant.abandon();
       }
     }
-    return withSupervisorRelaunchContender(
+    const stopped: {
+      value: { readonly reason: StopIntentReason | null } | null;
+    } = { value: null };
+    const outcome = await withSupervisorRelaunchContender(
       {
         hostHomeDir: home,
         reason: "host-supervisor-spawn",
@@ -936,6 +958,10 @@ const defaultRunDeps: RunHostStartDeps = {
         // install. (Cold review B, Q13-H3.)
         waitMs: SUPERVISOR_ADMISSION_WAIT_MS,
         pollIntervalMs: 50,
+        stopWaiting: async () => {
+          stopped.value = await handoff.stopRequested();
+          return stopped.value !== null;
+        },
         // Read UNDER the attempt lock, and only for a record whose phase could
         // admit this relaunch. `resolveHostStartTarget` read the same record
         // before we contended, and deliberately is not reused: an install
@@ -975,6 +1001,10 @@ const defaultRunDeps: RunHostStartDeps = {
         return child;
       },
     );
+    if (outcome.kind === "busy" && stopped.value !== null) {
+      throw new StopAnnouncedDuringAdmission(stopped.value.reason);
+    }
+    return outcome;
   },
   spawn: (cmd, args, options) => nodeSpawn(cmd, args.slice(), options),
   findIncumbentHost: findLiveIncumbentHost,
@@ -1060,6 +1090,7 @@ const defaultRunDeps: RunHostStartDeps = {
     // on import rather than never calling them.
     consumeAdoption: (environment, serviceLabel, adoptionNonce) =>
       consumeHostStartAdoption(environment, serviceLabel, adoptionNonce),
+    claimHome: claimSupervisorHome,
     writeRecords: writeSupervisorRecords,
     republishRecords: republishSupervisorRecords,
     // An exit that owes a successor marks the run state it keeps: that mark,
@@ -1394,6 +1425,17 @@ export async function runHostStart(
     );
     return shutdownReason;
   };
+  /** `HostStartAdoptionHandoff.stopRequested`, from the same two sources. */
+  const askedToStop = async (): Promise<{
+    readonly reason: StopIntentReason | null;
+  } | null> => {
+    const reason = await deps.hasStopIntent(
+      opts.environment,
+      Date.now(),
+      servedStopIntentAtStartup,
+    );
+    return shuttingDown || reason !== null ? { reason } : null;
+  };
   let currentChild: ChildProcess | null = null;
   // The current attempt's Layer 0 status pipe, destroyed at the top of the
   // next attempt. Nothing else closes it: `readLayer0Frame` only detaches its
@@ -1501,6 +1543,8 @@ export async function runHostStart(
   // can never erase the records of the one that is running.
   let pendingAdoption: HostStartAdoptionConsumeResult | null = null;
   let recordsPublished = false;
+  // This supervisor's hold on the host home, from before the first attempt.
+  let supervisorLock: SupervisorLock | null = null;
   // The policy observer, from the first admitted spawn to the exit. See
   // `host/lifecycle-observer.ts`.
   let observer: LifecycleObserverHandle | null = null;
@@ -1528,6 +1572,10 @@ export async function runHostStart(
         .removeRecords(opts.environment, supervisorPid, removal)
         .catch(() => undefined);
     }
+    // Last: whoever takes the home next must find these records gone, or
+    // marked for it.
+    await supervisorLock?.release();
+    supervisorLock = null;
   };
 
   // ---- Lifecycle teardown -------------------------------------------------
@@ -1747,6 +1795,33 @@ export async function runHostStart(
     return exitSupervisor(0);
   }
   pendingAdoption = lifecycleGate.consumed;
+  // One supervisor per host home. Asked after the park rule, so a parked start
+  // leaves the home alone, and before the first attempt spawns or publishes
+  // anything. The incumbent question above sees only a host that answers; this
+  // one also sees a supervisor whose host is booting or between relaunches.
+  const home = await deps.lifecycle.claimHome(
+    opts.environment,
+    servedStopIntentAtStartup,
+  );
+  if (home.kind === "taken") {
+    logger.warn(
+      "Host supervisor declined to start - another supervisor already owns this host home",
+      {
+        environment: opts.environment,
+        incumbentSupervisorPid: home.supervisorPid,
+        attemptId,
+        supervisorPid,
+      },
+    );
+    return exitSupervisor(0);
+  }
+  supervisorLock = home.lock;
+  if (!home.lock.guarded()) {
+    logger.warn("Host supervisor started without the supervisor lock", {
+      environment: opts.environment,
+      supervisorPid,
+    });
+  }
   // The presence the park rule last judged, for the run state.
   let lifecyclePresence = lifecycleGate.presence;
   // Whether the park rule still owes this run an answer. The gate asks it
@@ -1765,6 +1840,7 @@ export async function runHostStart(
     // it runs before the loop comes back here), so the pipe can go.
     attemptStatusPipe.current?.destroy();
     attemptStatusPipe.current = null;
+    if (!isFirstAttempt) await home.lock.ensure();
     // Only once the gate's own proof is spent: an unspent one is still this
     // attempt's to use, and consuming again would strand it.
     if (parkRuleOwed && !isFirstAttempt && pendingAdoption === null) {
@@ -2308,6 +2384,7 @@ export async function runHostStart(
       onGranted: (origin) => {
         granted.value = { origin };
       },
+      stopRequested: askedToStop,
     };
     // Spent by this admission whatever its outcome; later attempts consume
     // their own.
@@ -2368,13 +2445,9 @@ export async function runHostStart(
           // pre-spawn guard: a forwarded POSIX signal writes no file, so an
           // intent read alone would miss `launchctl bootout` and `systemctl
           // stop` entirely.
-          const announcedDuringAdmission = await deps.hasStopIntent(
-            opts.environment,
-            Date.now(),
-            servedStopIntentAtStartup,
-          );
-          if (shuttingDown || announcedDuringAdmission !== null) {
-            throw new StopAnnouncedDuringAdmission(announcedDuringAdmission);
+          const stopped = await askedToStop();
+          if (stopped !== null) {
+            throw new StopAnnouncedDuringAdmission(stopped.reason);
           }
           childSpawnedAtMs = Date.now();
           childSpawnedMonoMs = performance.now();
@@ -2916,8 +2989,10 @@ export async function runHostStart(
           adopted: published.runState.adopted,
           lastPresence: published.runState.lastPresence,
         },
-        republishOwnRecords: () =>
-          deps.lifecycle.republishRecords(opts.environment),
+        republishOwnRecords: async () => {
+          await home.lock.ensure();
+          await deps.lifecycle.republishRecords(opts.environment);
+        },
         publishRunState: (facts) =>
           writeSupervisorRunStateBestEffort({
             deps,
@@ -4136,11 +4211,27 @@ async function decideRelaunch(input: {
     maxAttempts: deps.maxRelaunches,
     backoffMs,
   });
-  // Whichever comes first. A shutdown signal ENDS the wait rather than being
-  // noticed after it - see the note on `shutdownRequested`. The Windows
-  // sentinel has no such edge to race against, so it is still caught by the
-  // re-read below; there the cost of waiting is latency, not a defeated stop.
-  await Promise.race([deps.sleep(backoffMs), input.shutdownRequested]);
+  // Whichever comes first. A stop ENDS the wait rather than being noticed
+  // after it, whether a signal announced it (see the note on
+  // `shutdownRequested`) or the stop intent did, the only channel there is on
+  // Windows. The start that follows a restart waits for this supervisor to
+  // leave the host home, and only for `SUPERVISOR_LEAVING_WAIT_MS`.
+  const stop = watchForStop(() =>
+    deps.hasStopIntent(
+      environment,
+      Date.now(),
+      input.servedStopIntentAtStartup,
+    ),
+  );
+  try {
+    await Promise.race([
+      deps.sleep(backoffMs),
+      input.shutdownRequested,
+      stop.announced,
+    ]);
+  } finally {
+    stop.cancel();
+  }
   // The load-bearing one: a stop that landed while we slept.
   const refusedAfter = await refused("after");
   if (refusedAfter !== null) return { kind: "stop", cause: refusedAfter };
@@ -4148,6 +4239,27 @@ async function decideRelaunch(input: {
     kind: "relaunch",
     consecutiveRelaunches: input.consecutiveRelaunches + 1,
   };
+}
+
+const STOP_WATCH_POLL_MS = 1_000;
+
+/** Resolves `announced` once `read` finds a stop, until cancelled. */
+function watchForStop(read: () => Promise<StopIntentReason | null>): {
+  readonly announced: Promise<void>;
+  readonly cancel: () => void;
+} {
+  let timer: NodeJS.Timeout | undefined;
+  const announced = new Promise<void>((resolve) => {
+    timer = setInterval(() => {
+      void read().then(
+        (reason) => {
+          if (reason !== null) resolve();
+        },
+        () => undefined,
+      );
+    }, STOP_WATCH_POLL_MS);
+  });
+  return { announced, cancel: () => clearInterval(timer) };
 }
 
 async function persistAsyncChildSpawnFailure(input: {
