@@ -21,9 +21,7 @@ const SEEDED_PROFILE_REFRESH_MS = 15 * 60 * 1000;
  * silently bind to a different host scope than the one its consumer
  * actually targets. `chat-fork-dialog.tsx` creates on the TAB host
  * (`useEpicCreateChatForHost` -> `useTabHostClient`), so it passes a tab-
- * scoped client; `terminal-agent-fork-dialog.tsx` creates on its explicit
- * `hostClient` prop, so it passes that directly. Active host and tab/fixed
- * host can genuinely diverge (a tab bound to a non-default host) - using the
+ * scoped client. Active host and tab host can genuinely diverge (a tab bound to a non-default host) - using the
  * wrong one would validate against profiles that don't even exist on the
  * host the fork is about to run on.
  */

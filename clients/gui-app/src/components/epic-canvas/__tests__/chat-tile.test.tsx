@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { stubImmediateImage } from "@/__tests__/immediate-avatar-image";
@@ -97,6 +97,11 @@ const forkCreateTestState = vi.hoisted(() => ({
 }));
 const cloudChatListTestState = vi.hoisted(() => ({
   knownChatIds: new Set<string>(),
+  /**
+   * The owner host of a COLLABORATOR's row listing every known id, or `null`
+   * for the viewer's own rows on this suite's host.
+   */
+  collaboratorRowHostId: null as string | null,
 }));
 // The tile's own next-step/compact/implement-plan sends read this catalog to
 // clamp a sticky `auto` permission to what the selected harness row actually
@@ -578,8 +583,15 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importActual) => ({
     data: {
       chats: [...cloudChatListTestState.knownChatIds].map(
         (chatId): CloudChatSummary => ({
-          identity: { taskId: EPIC_ID, chatId, ownerUserId: "owner-1" },
-          ownerHostId: HOST_ID,
+          identity: {
+            taskId: EPIC_ID,
+            chatId,
+            ownerUserId:
+              cloudChatListTestState.collaboratorRowHostId === null
+                ? "owner-1"
+                : "collaborator-1",
+          },
+          ownerHostId: cloudChatListTestState.collaboratorRowHostId ?? HOST_ID,
           createdAt: 1,
           visibility: "task",
           title: null,
@@ -591,7 +603,8 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importActual) => ({
           headSha256: null,
           publishedAt: null,
           throughRecordSeq: null,
-          isOwnedByViewer: true,
+          isOwnedByViewer:
+            cloudChatListTestState.collaboratorRowHostId === null,
         }),
       ),
     },
@@ -752,6 +765,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { TestEpicSessionWrapper } from "./test-epic-session";
 import { createEpicSessionTestHarness } from "./test-epic-session-harness";
+import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { ChatAccumulatedFileChange } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
@@ -779,10 +793,7 @@ import type {
 } from "@traycer/protocol/host/worktree-schemas";
 import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/senders";
-import type {
-  ChatRecordSummaryV12,
-  ChatRecordSummaryV15,
-} from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import {
   readStagedWorktreeIntent,
   useWorktreeIntentStagingStore,
@@ -820,6 +831,24 @@ const CHAT_ARTIFACT = {
   name: "Chat 1",
   hostId: HOST_ID,
 };
+let pendingTabShellMounts = 0;
+
+function PendingMoveTabShell() {
+  const [mountId] = useState(() => {
+    pendingTabShellMounts += 1;
+    return pendingTabShellMounts;
+  });
+  return (
+    <div data-testid="pending-move-tab-shell" data-mount-id={mountId}>
+      <ChatTile
+        node={CHAT_ARTIFACT}
+        viewTabId="tab-test"
+        tileId="pane-test"
+        isActive
+      />
+    </div>
+  );
+}
 const CHAT_ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id };
 const RESTING_COPY_SANDBOX = {
   kind: "resting" as const,
@@ -1194,9 +1223,7 @@ function userSenderMessage(
   };
 }
 
-function chatStarterRecord(
-  starterUserId: string | null,
-): ChatRecordSummaryV12 & Pick<ChatRecordSummaryV15, "starterUserId"> {
+function chatStarterRecord(starterUserId: string | null): ChatRecordSummaryV17 {
   return {
     chatId: CHAT_ARTIFACT.id,
     ownerUserId: "owner-1",
@@ -1213,6 +1240,8 @@ function chatStarterRecord(
     visibility: "private",
     origin: "own",
     docResident: false,
+    evicted: false,
+    pendingMove: false,
     head: null,
     ...(starterUserId === null ? {} : { starterUserId }),
   };
@@ -2318,6 +2347,7 @@ describe("<ChatTile />", () => {
     useWorktreeIntentStagingStore.getState().resetForTests();
     resetFocusedComposerControlsForTests();
     cloudChatListTestState.knownChatIds.clear();
+    cloudChatListTestState.collaboratorRowHostId = null;
     teamDirectoryPeople.clear();
     harnessCatalogTestState.harnesses = [];
     harnessCatalogTestState.toolbarModelsReady = false;
@@ -2387,6 +2417,144 @@ describe("<ChatTile />", () => {
     ).toBe("false");
   });
 
+  it("holds a pending tile without a session or fork surfaces, then becomes live in the same tab", async () => {
+    pendingTabShellMounts = 0;
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const epicSession = newEmptyEpicSessionForUser(EPIC_ID, HOST_ID, "owner-1");
+    epicSession.store
+      .getState()
+      .applyChatRecords(
+        [{ ...chatStarterRecord(null), pendingMove: true }],
+        null,
+      );
+    expect(
+      epicSession.store.getState().chats.byId[CHAT_ARTIFACT.id]?.pendingMove,
+    ).toBe(true);
+    render(chatTileProviders(queryClient, <PendingMoveTabShell />));
+    await advanceLegendListTime(0);
+
+    const shell = screen.getByTestId("pending-move-tab-shell");
+    const mountId = shell.getAttribute("data-mount-id");
+    expect(screen.getByTestId("chat-tile-pending-move-chat-1")).toBeTruthy();
+    expect(chatHarness.streamCreations()).toBe(0);
+    expect(
+      screen.queryByRole("button", { name: /fork|clone|continue/i }),
+    ).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    act(() => {
+      epicSession.store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: {
+          ...chatStarterRecord(null),
+          revision: 2,
+          pendingMove: false,
+        },
+      });
+    });
+    await advanceLegendListTime(0);
+    await waitForChatTileLoaded();
+
+    expect(screen.queryByTestId("chat-tile-pending-move-chat-1")).toBeNull();
+    expect(screen.getByText("Host chat content")).toBeTruthy();
+    expect(screen.getByTestId("pending-move-tab-shell")).toBe(shell);
+    expect(
+      screen
+        .getByTestId("pending-move-tab-shell")
+        .getAttribute("data-mount-id"),
+    ).toBe(mountId);
+    expect(pendingTabShellMounts).toBe(1);
+    expect(chatHarness.streamCreations()).toBe(1);
+  });
+
+  it("seeds settings-less composers from the initial permission mode before remembered settings", async () => {
+    useComposerRunSettingsStore.setState({
+      globalLastRunSettingsByHostId: { [HOST_ID]: QUEUED_SETTINGS },
+    });
+    const epicSession = newEmptyEpicSessionForUser(EPIC_ID, HOST_ID, "owner-1");
+    epicSession.store.getState().applyChatRecords(
+      [
+        {
+          ...chatStarterRecord(null),
+          initialPermissionMode: "full_access",
+        },
+      ],
+      null,
+    );
+    chatHarness.teardown();
+    chatHarness.installWithSettings("owner", [], null);
+
+    renderChatTile();
+    await waitForChatTileLoaded();
+
+    const handle = __getChatSessionRegistryForTests().peek(
+      EPIC_ID,
+      CHAT_ARTIFACT.id,
+      HOST_ID,
+    );
+    if (handle === null) throw new Error("expected chat session handle");
+    expect(handle.store.getState().currentComposerSettings).toEqual({
+      ...QUEUED_SETTINGS,
+      permissionMode: "full_access",
+    });
+  });
+
+  it("keeps the remembered composer settings when the row has no initial mode", async () => {
+    useComposerRunSettingsStore.setState({
+      globalLastRunSettingsByHostId: { [HOST_ID]: QUEUED_SETTINGS },
+    });
+    const epicSession = newEmptyEpicSessionForUser(EPIC_ID, HOST_ID, "owner-1");
+    epicSession.store
+      .getState()
+      .applyChatRecords([chatStarterRecord(null)], null);
+    chatHarness.teardown();
+    chatHarness.installWithSettings("owner", [], null);
+
+    renderChatTile();
+    await waitForChatTileLoaded();
+
+    const handle = __getChatSessionRegistryForTests().peek(
+      EPIC_ID,
+      CHAT_ARTIFACT.id,
+      HOST_ID,
+    );
+    if (handle === null) throw new Error("expected chat session handle");
+    expect(handle.store.getState().currentComposerSettings).toEqual(
+      QUEUED_SETTINGS,
+    );
+  });
+
+  it("uses persisted chat settings ahead of an initial permission mode", async () => {
+    const epicSession = newEmptyEpicSessionForUser(EPIC_ID, HOST_ID, "owner-1");
+    epicSession.store.getState().applyChatRecords(
+      [
+        {
+          ...chatStarterRecord(null),
+          initialPermissionMode: "full_access",
+        },
+      ],
+      null,
+    );
+    chatHarness.teardown();
+    chatHarness.installWithSettings("owner", [], SESSION_SETTINGS);
+
+    renderChatTile();
+    await waitForChatTileLoaded();
+
+    const handle = __getChatSessionRegistryForTests().peek(
+      EPIC_ID,
+      CHAT_ARTIFACT.id,
+      HOST_ID,
+    );
+    if (handle === null) throw new Error("expected chat session handle");
+    expect(handle.store.getState().currentComposerSettings).toEqual(
+      SESSION_SETTINGS,
+    );
+  });
+
   it("opens chat.subscribe for a record-less chat that is still cloud-known (ticket 49)", async () => {
     // The post-migration steady state of a HEALTHY chat: publication proven,
     // so `ChatDocEntrySweep` deleted the doc entry and creation
@@ -2435,20 +2603,35 @@ describe("<ChatTile />", () => {
     );
   });
 
-  it("stays gated for a record-less chat when the cloud row belongs to someone else", async () => {
-    // Identity is the taskId + ownerUserId + chatId TRIPLE. `chatId` is
-    // host-minted and the list carries every task-visible row, so an id-only
-    // match would open a collaborator's transcript under this tab.
+  it("opens chat.subscribe for a record-less chat whose only row is a collaborator's on the tab's host", async () => {
+    // The tab's host minted this chat id, so a collaborator's row owned by
+    // that host is this chat: a collaborator's chat a landing opened live on
+    // the host serving the task.
+    harness.teardown();
+    chatHarness.teardown();
+    harness.install(null, "editor");
+    chatHarness.install("owner", []);
+    cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
+    cloudChatListTestState.collaboratorRowHostId = HOST_ID;
+
+    renderChatTile();
+
+    await waitFor(() => {
+      expect(chatHarness.streamCreations()).toBe(1);
+    });
+  });
+
+  it("stays gated for a record-less chat when the only row is a collaborator's on another host", async () => {
+    // `chatId` is host-minted, so the same id on ANOTHER host is a different
+    // chat: opening it here would show a collaborator's transcript under
+    // this tab.
     harness.teardown();
     chatHarness.teardown();
     harness.install(null, "editor");
     cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
-    vi.spyOn(
-      await import("@/lib/chats/unified-chat-list"),
-      "cloudRowIsViewersOwn",
-    ).mockReturnValue(false);
+    cloudChatListTestState.collaboratorRowHostId = "host-elsewhere";
     const chatStreamSpy = vi.fn(() => {
-      throw new Error("chat.subscribe must not open for another owner's row");
+      throw new Error("chat.subscribe must not open for another host's row");
     });
     __setChatStreamClientFactoryForTests(chatStreamSpy);
 

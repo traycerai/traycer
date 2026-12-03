@@ -7,6 +7,7 @@ import {
   credentialsIdentityFromAuthenticatedUser,
   validateAuthTokenIdentityAccessOnly,
 } from "../../../shared/auth/auth-validation";
+import { processReleasedHosts } from "../../../shared/host-transport/released-sign-on";
 import { persistLoginCredentials, runDeviceAuthFlow } from "../auth/login-flow";
 import { config } from "../config";
 import {
@@ -65,6 +66,12 @@ async function mintHostTokenForNewSignIn(ctx: CommandContext): Promise<void> {
     if (auth === null) return;
     const endpoint = await resolveEndpoint().catch(() => null);
     if (endpoint === null) return;
+    if (
+      processReleasedHosts
+        .currentInstance(endpoint.hostId)
+        .registrationFor(auth.userId)?.pending === true
+    )
+      return;
     const opened = await openCliHostSession(auth, endpoint.hostId, true, null);
     if (opened.kind === "ok") opened.session.dispose();
     ctx.runtime.logger.info("Login host-only token mint completed", {

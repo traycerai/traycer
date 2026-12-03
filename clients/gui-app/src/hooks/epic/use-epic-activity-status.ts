@@ -276,12 +276,7 @@ function subscribeWaitingReasons(
       epicSubscriptions,
       (handle) =>
         handle.store.subscribe((state, previous) => {
-          if (
-            state.chats.allIds !== previous.chats.allIds ||
-            state.tuiAgents.allIds !== previous.tuiAgents.allIds
-          ) {
-            onChange();
-          }
+          if (state.chats.allIds !== previous.chats.allIds) onChange();
         }),
     );
     onChange();

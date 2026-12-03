@@ -13,6 +13,7 @@ import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
 import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
 import type { BotMember, BotMemberResolver } from "@/lib/bots/bot-member-names";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import { SYSTEM_ACTOR_ID } from "@/lib/identity/person-identity";
 import { authQueryKeys } from "@/lib/query-keys";
@@ -142,6 +143,7 @@ function useFormerMembers(
           userId,
         ),
         enabled: readable && auth !== null && environmentId !== null,
+        meta: signInReadMeta(viewerId, null),
         retry: false,
         staleTime: Infinity,
         gcTime: Infinity,

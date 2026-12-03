@@ -389,8 +389,7 @@ export type JudgedSignInRecovery = SignInRecovery & {
 };
 
 /**
- * The CLI's one mapping of the lease's two internal values for every caller
- * but the monitor: a recovery lost to a host process replacement answers as
+ * The CLI's one mapping of the lease's two internal values: a recovery lost to a host process replacement answers as
  * an unreachable authn does, and a sign-in verdict as any rejection does.
  */
 export const replacedAsNetworkError = (
@@ -507,8 +506,8 @@ export interface CliHostTokens {
    */
   localStreamCredential(hostId: string): LocalStreamCredential;
   /**
-   * For a stream that recovers a refused token itself (`traycer monitor`,
-   * credential provisioning; a source scan keeps it to those two): a usable
+   * For a stream that recovers a refused token itself (credential
+   * provisioning; a source scan keeps it to that one): a usable
    * token the host has not refused, or a held one of any age while authn has
    * not answered and the host has not refused it; else `null`, and the
    * transport probes. Every other ask starts a mint in the background.
@@ -704,7 +703,9 @@ function createPersonTokens(
   // started for: once another is observed, or a purchase for it on a later
   // request, it ends nothing and waits for nothing (an answer with no request
   // behind it has no order to be outlived). `not-admitted` ends nothing once an
-  // open of that process was admitted after its mint started; it ends only
+  // open of that process was admitted after its mint started. A registering
+  // probe defers the 404 until enrollment settles, then only a fresh 404 can
+  // end. Without either intervening answer, the 404 ends only
   // when no sign-in can follow (the host named a reason and no sign-in it
   // invited is on the wire unanswered, or it declined this person's probe),
   // and otherwise waits for the next mint. Every other failure ends.
@@ -718,6 +719,10 @@ function createPersonTokens(
       return "none";
     if (failure.kind !== "not-admitted") return "ends";
     if (admittedSince(owner, startedAt)) return "none";
+    const registration = owner.registrationFor?.(userId) ?? null;
+    if (registration?.pending === true) return "waits";
+    if (registration !== null && order !== null && order < registration.order)
+      return "none";
     return (hosts.namedReason(owner.hostId) &&
       !hosts.invitedSignInPending(owner.hostId)) ||
       hosts.probeDeclined(userId, owner.hostId)
@@ -1732,8 +1737,12 @@ function createPersonTokens(
           const owner = hosts.currentInstance(hostId);
           const waiting = deferred.get(owner);
           return waiting === undefined ||
-            admittedSince(owner, waiting.startedAt) ||
-            (waiting.order !== null && outlived(owner, waiting.order))
+            endingNow(
+              owner,
+              waiting.failure,
+              waiting.startedAt,
+              waiting.order,
+            ) === "none"
             ? null
             : waiting.failure;
         },

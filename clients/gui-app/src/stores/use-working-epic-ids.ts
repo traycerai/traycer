@@ -127,12 +127,7 @@ function subscribeWorkingEpicIdsForTier(
       handles.some((handle) => !epicSubscriptions.has(handle));
     reconcileStoreSubscriptions(handles, epicSubscriptions, (handle) =>
       handle.store.subscribe((state, previous) => {
-        if (
-          state.chats.allIds !== previous.chats.allIds ||
-          state.tuiAgents.allIds !== previous.tuiAgents.allIds
-        ) {
-          emitIfChanged();
-        }
+        if (state.chats.allIds !== previous.chats.allIds) emitIfChanged();
       }),
     );
     if (membershipChanged) emitIfChanged();

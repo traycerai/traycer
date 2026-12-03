@@ -268,11 +268,7 @@ const EMPTY_GUI_MODEL_REQUESTS: ReadonlyArray<{
  * host's composer store.
  *
  * "Default host" now means THE SURFACE'S host, which inside Settings is the
- * SCOPED one - and that is a fix, not a widening. `TerminalAgentArgsSection`
- * renders inside the Providers panel's re-provided binding and gates its whole
- * control on `harnesses.some(...)` from this query, while the write it guards
- * (`providers.setTerminalAgentArgs`) was already scoped. So the panel scoped to
- * host B asked host A whether to show the field, then wrote the answer to B.
+ * SCOPED one.
  */
 function useDefaultHostClient(): HostClient<HostRpcRegistry> | null {
   // MODULE-PRIVATE, and no longer exported. It used to be, and as an export it
@@ -512,7 +508,7 @@ export function useGuiHarnessModelsQueryForClient(
  * Callers gate `enabled` on the subject's AVAILABILITY as well as their own
  * activity (mirroring the picker's fetch gates and the fan-out, which only
  * ever fetched available harnesses): a subject persisted by a historical
- * chat/TUI agent can name a harness that is now disabled or unavailable, and
+ * chat can name a harness that is now disabled or unavailable, and
  * an availability-blind warmup would hit that provider's `listModels` - and
  * retry the failure on every later mount, since an errored query refetches on
  * the next enabled mount.

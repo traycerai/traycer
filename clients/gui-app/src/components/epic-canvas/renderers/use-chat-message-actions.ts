@@ -958,9 +958,7 @@ export function useChatMessageActions(
       // Seed the fork dialog's picker from the source chat's currently visible
       // workspace (its binding overlaid with any unsent staged choices) so it
       // opens exactly where the source chat's composer is. The dialog applies
-      // this through the shared seedIntent -> seedEntryForFolder path the
-      // terminal-agent launcher also uses; only the source owner differs (here,
-      // the chat being forked).
+      // this through the shared seedIntent -> seedEntryForFolder path.
       // Every host's slot, not just this tab's: the dialog can retarget while
       // it is open, so a previous fork that moved to another machine before
       // closing would otherwise leave that machine's folders staged for the

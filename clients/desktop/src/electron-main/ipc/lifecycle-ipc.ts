@@ -3,6 +3,7 @@ import { z } from "zod";
 import { log } from "../app/logger";
 import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
 import type {
+  CrossWindowUnsyncableReport,
   UnsyncedEditsSnapshot,
   UnsyncedEditsSnapshotEntry,
 } from "../../ipc-contracts/app-lifecycle-types";
@@ -46,10 +47,7 @@ export function registerLifecycleIpc(bridge: RunnerIpcBridge): void {
         return;
       }
       bridge.appLifecycleReadyWindowIds.add(windowId);
-      bridge.unsyncedEditsSnapshots.set(
-        windowId,
-        parseUnsyncedSnapshot(snapshot),
-      );
+      bridge.recordUnsyncedSnapshot(windowId, parseUnsyncedSnapshot(snapshot));
     },
   );
 
@@ -62,13 +60,19 @@ export function registerLifecycleIpc(bridge: RunnerIpcBridge): void {
         return;
       }
       const parsed = parseQuitDecisionResponse(response);
-      const waiter = bridge.quitDecisions.take(
-        windowId,
-        parsed.requestId,
-        parsed.legacy,
-      );
+      if (parsed === null) {
+        log.warn("[runner-ipc] quit decision missing request ID", { windowId });
+        return;
+      }
+      const waiter = bridge.quitDecisions.take(windowId, parsed.requestId);
       if (waiter !== null) {
+        const close =
+          parsed.decision === "userCancelled" &&
+          waiter.answerTimeoutMs !== undefined
+            ? bridge.windowCloseAttempts.get(windowId)
+            : undefined;
         waiter.resolve(parsed.decision);
+        return close;
       } else {
         log.warn("[runner-ipc] respondToQuitRequest received with no waiter", {
           decision: parsed.decision,
@@ -106,36 +110,7 @@ export function registerLifecycleIpc(bridge: RunnerIpcBridge): void {
   );
 
   bridge.handleInvoke(RunnerHostInvoke.unsyncableWorkAcrossWindows, () =>
-    // A FRESH fan-out, not the ambient per-window map.
-    //
-    // This used to read the ambient map, on the reasoning that retention
-    // changes on a re-point rather than on a keystroke, so a debounced push
-    // was current enough. That confuses how OFTEN the state changes with how
-    // CLOSELY a change can precede this question. A re-point that retains a
-    // buffer in window B is followed by a 100ms debounce and an IPC hop before
-    // main hears about it, and nothing stops window A's Update click from
-    // landing inside that window - at which point the aggregate says "no
-    // unsyncable work", the caller installs with no prompt, and the restart
-    // destroys the buffer this check exists to protect. Rare is not the same
-    // as safe when the loss is unrecoverable.
-    //
-    // The renderer's `getFreshUnsyncedSnapshot` handler cancels its own
-    // pending ambient push and reads the registry synchronously, so the round
-    // trip does not merely wait the debounce out - it bypasses it.
-    //
-    // The old objection to fanning out was that it makes the Update button
-    // wait on the slowest renderer "and time out into exactly the wrong
-    // answer". The wait is now bounded by `UPDATE_FRESH_UNSYNCED_SNAPSHOT_
-    // TIMEOUT_MS`, and a timeout no longer produces an answer at all: it is
-    // reported as `otherWindowsUnknown` and the caller must ask the user.
-    bridge
-      .requestFreshUnsyncedSnapshotWithFidelity(
-        UPDATE_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
-      )
-      .then((result) => ({
-        epics: result.snapshot.filter((entry) => entry.unsyncable),
-        otherWindowsUnknown: result.anyWindowStale,
-      })),
+    readCrossWindowUnsyncableReport(bridge),
   );
 
   bridge.handleInvoke(
@@ -172,10 +147,24 @@ export function registerLifecycleIpc(bridge: RunnerIpcBridge): void {
       }
       bridge.freshSnapshotWaiters.delete(parsed.requestId);
       bridge.appLifecycleReadyWindowIds.add(windowId);
-      bridge.unsyncedEditsSnapshots.set(windowId, parsed.snapshot);
-      waiter.resolve(parsed.snapshot);
+      bridge.recordUnsyncedSnapshot(windowId, parsed.snapshot);
+      if (parsed.supportsExitFence)
+        bridge.exitFenceCapableWindowIds.add(windowId);
+      waiter.resolve(parsed.snapshot, parsed.heldFenceId);
     },
   );
+}
+
+export async function readCrossWindowUnsyncableReport(
+  bridge: RunnerIpcBridge,
+): Promise<CrossWindowUnsyncableReport> {
+  const result = await bridge.requestFreshUnsyncedSnapshotWithFidelity(
+    UPDATE_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
+  );
+  return {
+    epics: result.snapshot.filter((entry) => entry.unsyncable),
+    otherWindowsUnknown: result.anyWindowStale,
+  };
 }
 
 export function aggregateUnsyncedSnapshots(

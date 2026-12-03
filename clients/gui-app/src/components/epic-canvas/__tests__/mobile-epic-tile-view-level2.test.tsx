@@ -31,15 +31,12 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicArtifact: (id: string) => ({ id }),
   useEpicChatRecordListAuthoritative: () => true,
   useEpicNodeHostId: () => null,
-  useEpicTuiAgentRecordListAuthoritative: () => true,
   useEpicChatRetraction: () => null,
-  useEpicTuiAgentRetraction: () => null,
   useEpicTabDisplayTitle: (node: { readonly name: string }) => node.name,
   useEpicLiveArtifactTitleGenerating: () => false,
   useEpicPermissionRole: () => "owner",
   useEpicSnapshotLoaded: () => true,
   useEpicHostTransportStatus: () => "open",
-  useMaybeEpicTuiAgentHarnessId: () => null,
   useEpicTitle: () => "Release train",
 }));
 

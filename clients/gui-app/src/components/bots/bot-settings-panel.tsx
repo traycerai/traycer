@@ -629,7 +629,6 @@ function BotRunSettingsForm(props: {
     {
       hostClient: client,
       hostId,
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       stagedSurfaceKey: null,
@@ -669,8 +668,6 @@ function BotRunSettingsForm(props: {
           store={toolbarStore}
           withServiceTier={false}
           withReasoning
-          tuiOnly={false}
-          lockedHarnessId={null}
           disabled={update.isPending}
           registerActivation={false}
           createProfileHostId={hostId}

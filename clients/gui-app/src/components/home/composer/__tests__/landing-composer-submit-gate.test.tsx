@@ -33,11 +33,7 @@ import type { ModelOption } from "@/components/home/data/landing-options";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
-import type {
-  LandingStagedSandboxTaskArgs,
-  LandingTerminalAgentArgs,
-  TerminalAgentLaunch,
-} from "@/components/home/hooks/use-landing-composer-actions";
+import type { LandingStagedSandboxTaskArgs } from "@/components/home/hooks/use-landing-composer-actions";
 import type { LandingOwnerTeam } from "@/components/home/composer/landing-owner-model";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
@@ -75,11 +71,6 @@ const testState = vi.hoisted(() => ({
       owner: LandingOwnerTeam | null,
     ) => LandingOwnerTeam | null | Promise<LandingOwnerTeam | null>
   >((owner) => owner),
-  // Dispatches, as the real action does with no refusal to give.
-  selectTerminalAgent: vi.fn((args: LandingTerminalAgentArgs): null => {
-    args.settled?.(true);
-    return null;
-  }),
   /**
    * The task a staged sandbox's send opens: hands the message to it, as the
    * real action does before it navigates, and refuses nothing.
@@ -143,7 +134,6 @@ const testState = vi.hoisted(() => ({
   /** Reads of the app-wide host's pack gate, which a composer must not make. */
   defaultHostPackGateReads: 0,
   bodySubmit: null as (() => void) | null,
-  startTerminal: null as ComposerBodyProps["onStartTerminal"] | null,
   installEditor: null as (() => void) | null,
   snapshot: null as (() => void) | null,
   ingesting: false,
@@ -206,7 +196,6 @@ vi.mock("@/components/home/composer/composer-body", async () => {
     ComposerBody: (props: ComposerBodyProps) => {
       testState.bodySubmit = props.onSubmit;
       testState.editContent = props.onDocumentChange;
-      testState.startTerminal = props.onStartTerminal;
       testState.installEditor = () => {
         props.editorRef.current = editorHandle();
       };
@@ -522,15 +511,12 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
   useLandingComposerActions: () => ({
     resolveOwnerForCreate: testState.resolveOwnerForCreate,
     submit: testState.submit,
-    selectTerminalAgent: testState.selectTerminalAgent,
     startTaskOnStagedSandbox: testState.startTask,
     placementAdmitsTask: () => testState.placementAdmits,
-    // `isSubmitting` now reads `actions.isPending` (the real hook's
-    // `createEpic.isPending || terminalAgentCreate.isPending`) rather than a
-    // permanently-false placeholder - mirror `testState.createPending` here
-    // too, the same flag the neighboring `useEpicCreateForClient` mock below
-    // already drives, so this gate suite's "a create is in flight" setup
-    // still reaches the composer now that it goes through this seam.
+    // `isSubmitting` reads `actions.isPending` (`createEpic.isPending`).
+    // Mirror `testState.createPending` here, the same flag the neighboring
+    // `useEpicCreateForClient` mock drives, so a create in flight still
+    // reaches the composer.
     isPending: testState.createPending,
     attachmentUpload: null,
   }),
@@ -659,18 +645,6 @@ vi.mock("@/hooks/composer/use-composer-dictation", () => ({
 vi.mock("@/hooks/composer/use-landing-image-fetcher", () => ({
   useLandingImageFetcher: () => vi.fn(),
 }));
-// `useEpicCreateForClient`/`useCreateTuiAgentForClient` mocks used to live
-// here, driven by `testState.createPending`. Before the isSubmitting change,
-// `landing-composer.tsx` called `useEpicCreateForClient` itself and these
-// mocks were reachable - that is what made "locks editor input... during a
-// submission" pass for a reason production could never produce: the
-// composer's own `isPending` observer was permanently false, so the mock was
-// supplying the very behaviour the real code was incapable of. Now that
-// `isSubmitting` reads `actions.isPending` through the (fully-stubbed)
-// `useLandingComposerActions` mock above instead, nothing in the mounted
-// tree reaches these two hooks - confirmed by removing them and finding the
-// suite stays green. Left removed rather than kept as a second, unreachable
-// copy of the same intent.
 // The composer resolves its placement (pin ?? effective) through this
 // one hook. These suites are about paste/gating/banner behaviour, not
 // selection derivation, so it is stubbed at that single boundary - the same
@@ -794,8 +768,6 @@ afterEach(() => {
   testState.submit.mockClear();
   testState.resolveOwnerForCreate.mockReset();
   testState.resolveOwnerForCreate.mockImplementation((owner) => owner);
-  testState.selectTerminalAgent.mockClear();
-  testState.startTerminal = null;
   testState.bodySubmit = null;
   testState.installEditor = null;
   testState.snapshot = null;
@@ -1083,119 +1055,6 @@ describe("LandingComposer direct submit gate", () => {
     },
   );
 
-  it("lets a staged sandbox take a terminal agent's Start instead of launching it here", () => {
-    useStagedSandboxStore.getState().stage("landing:window-test", {
-      kind: "new",
-      configuration: { kind: "personal" },
-      shape: {
-        os: "linux",
-        cpus: 2,
-        memoryMb: 4096,
-        diskMb: null,
-        region: "us-east",
-        idleMinutes: 30,
-        destroyAfterRestingMinutes: null,
-      },
-      name: "",
-      wakeString: null,
-    });
-    render(
-      <LandingComposer
-        draftId={null}
-        pendingCreateId={null}
-        initialSettings={null}
-        workspaceControls={() => null}
-      />,
-    );
-    const start = testState.startTerminal;
-    if (start === null) throw new Error("expected ComposerBody seam");
-
-    const started = start(
-      {
-        harnessId: "claude",
-        model: null,
-        reasoningEffort: null,
-        terminalAgentArgs: null,
-        profileId: null,
-      },
-      "host-test",
-    );
-
-    expect(started).toBe(false);
-    expect(testState.selectTerminalAgent).not.toHaveBeenCalled();
-  });
-
-  it("launches a staged Start on the new sandbox as the person put it together, with only the profile that host offers", () => {
-    useStagedSandboxStore.getState().stage("landing:window-test", {
-      kind: "new",
-      configuration: { kind: "personal" },
-      shape: {
-        os: "linux",
-        cpus: 2,
-        memoryMb: 4096,
-        diskMb: null,
-        region: "us-east",
-        idleMinutes: 30,
-        destroyAfterRestingMinutes: null,
-      },
-      name: "",
-      wakeString: null,
-    });
-    render(
-      <LandingComposer
-        draftId={null}
-        pendingCreateId={null}
-        initialSettings={null}
-        workspaceControls={() => null}
-      />,
-    );
-    const start = testState.startTerminal;
-    if (start === null) throw new Error("expected ComposerBody seam");
-    // Put together on the old host: a model and a managed profile of its own.
-    act(() => {
-      start(
-        {
-          harnessId: "claude",
-          model: "old-host-model",
-          reasoningEffort: "high",
-          terminalAgentArgs: "--resume",
-          profileId: "old-host-profile",
-        },
-        "host-test",
-      );
-    });
-
-    // The sandbox is up; its catalog and providers answer, without that profile.
-    act(() => {
-      testState.catalogHostId = "host-test";
-      testState.providers = [claudeCodeProvider(null)];
-      testState.toolbarStore?.setState({
-        catalog: {
-          hostId: "host-test",
-          harnesses: [{ id: "claude", available: true, modes: ["gui", "tui"] }],
-          modelsHarnessId: "claude",
-          modelsProfileId: null,
-          models: [],
-          modelsLoaded: true,
-          modelsFailed: false,
-        },
-      });
-      useStagedSandboxStore.getState().report("landing:window-test", {
-        phase: "handoff",
-        createdHostId: "host-test",
-      });
-    });
-
-    expect(testState.selectTerminalAgent).toHaveBeenCalledTimes(1);
-    expect(testState.selectTerminalAgent.mock.calls[0][0].launch).toEqual({
-      harnessId: "claude",
-      model: "old-host-model",
-      reasoningEffort: "high",
-      terminalAgentArgs: "--resume",
-      profileId: null,
-    });
-  });
-
   it("opens the terminal a resting row's Open terminal staged once its sandbox is awake, not before, and once", () => {
     useLandingPanelStore.getState().resetForTests();
     const store = useStagedSandboxStore.getState();
@@ -1216,20 +1075,6 @@ describe("LandingComposer direct submit gate", () => {
         workspaceControls={() => null}
       />,
     );
-    const start = testState.startTerminal;
-    if (start === null) throw new Error("expected ComposerBody seam");
-    act(() => {
-      start(
-        {
-          harnessId: "claude",
-          model: null,
-          reasoningEffort: null,
-          terminalAgentArgs: null,
-          profileId: null,
-        },
-        "host-test",
-      );
-    });
     expect(useLandingPanelStore.getState().terminalRequest).toBeNull();
 
     act(() => {
@@ -1370,159 +1215,6 @@ describe("LandingComposer direct submit gate", () => {
     expect(readStagedSandbox("landing:window-test")).toBeNull();
     expect(onlyPendingStage()).toMatchObject({ phase: "creating" });
   });
-
-  it("waits for the new sandbox's agent pack before launching a staged Start there", () => {
-    useStagedSandboxStore.getState().stage("landing:window-test", {
-      kind: "new",
-      configuration: { kind: "personal" },
-      shape: {
-        os: "linux",
-        cpus: 2,
-        memoryMb: 4096,
-        diskMb: null,
-        region: "us-east",
-        idleMinutes: 30,
-        destroyAfterRestingMinutes: null,
-      },
-      name: "",
-      wakeString: null,
-    });
-    render(
-      <LandingComposer
-        draftId={null}
-        pendingCreateId={null}
-        initialSettings={null}
-        workspaceControls={() => null}
-      />,
-    );
-    const start = testState.startTerminal;
-    if (start === null) throw new Error("expected ComposerBody seam");
-    act(() => {
-      start(
-        {
-          harnessId: "claude",
-          model: null,
-          reasoningEffort: null,
-          terminalAgentArgs: null,
-          profileId: null,
-        },
-        "host-test",
-      );
-    });
-
-    // The sandbox is up, but the agent it would run is still downloading.
-    act(() => {
-      testState.catalogHostId = "host-test";
-      testState.providers = [
-        claudeCodeProvider({ status: "downloading", percent: 40 }),
-      ];
-      testState.toolbarStore?.setState({
-        catalog: {
-          hostId: "host-test",
-          harnesses: [{ id: "claude", available: true, modes: ["gui", "tui"] }],
-          modelsHarnessId: "claude",
-          modelsProfileId: null,
-          models: [],
-          modelsLoaded: true,
-          modelsFailed: false,
-        },
-      });
-      useStagedSandboxStore.getState().report("landing:window-test", {
-        phase: "handoff",
-        createdHostId: "host-test",
-      });
-    });
-    expect(testState.selectTerminalAgent).not.toHaveBeenCalled();
-    expect(
-      useStagedSandboxStore.getState().bySurface["landing:window-test"]
-        ?.failure,
-    ).toBeNull();
-
-    // The pack lands.
-    act(() => {
-      answerProviders([claudeCodeProvider(null)]);
-    });
-
-    expect(testState.selectTerminalAgent).toHaveBeenCalledTimes(1);
-    expect(
-      useStagedSandboxStore.getState().bySurface["landing:window-test"],
-    ).toBeUndefined();
-  });
-
-  it.each([
-    ["is unavailable", { available: false, modes: ["gui", "tui"] }],
-    ["runs only in chat", { available: true, modes: ["gui"] }],
-  ] as const)(
-    "launches no staged Start on a sandbox whose only harness %s",
-    (_label, harness) => {
-      useStagedSandboxStore.getState().stage("landing:window-test", {
-        kind: "new",
-        configuration: { kind: "personal" },
-        shape: {
-          os: "linux",
-          cpus: 2,
-          memoryMb: 4096,
-          diskMb: null,
-          region: "us-east",
-          idleMinutes: 30,
-          destroyAfterRestingMinutes: null,
-        },
-        name: "",
-        wakeString: null,
-      });
-      render(
-        <LandingComposer
-          draftId={null}
-          pendingCreateId={null}
-          initialSettings={null}
-          workspaceControls={() => null}
-        />,
-      );
-      const start = testState.startTerminal;
-      if (start === null) throw new Error("expected ComposerBody seam");
-      act(() => {
-        start(
-          {
-            harnessId: "claude",
-            model: null,
-            reasoningEffort: null,
-            terminalAgentArgs: null,
-            profileId: null,
-          },
-          "host-test",
-        );
-      });
-
-      act(() => {
-        testState.catalogHostId = "host-test";
-        testState.providers = [claudeCodeProvider(null)];
-        // Set outright: an earlier `setState` copied the catalog getter's
-        // value into the store, so it no longer reads `testState`.
-        testState.toolbarStore?.setState({
-          catalog: {
-            hostId: "host-test",
-            harnesses: [{ id: "claude", ...harness }],
-            modelsHarnessId: "claude",
-            modelsProfileId: null,
-            models: [],
-            modelsLoaded: true,
-            modelsFailed: false,
-          },
-        });
-        useStagedSandboxStore.getState().report("landing:window-test", {
-          phase: "handoff",
-          createdHostId: "host-test",
-        });
-      });
-
-      // Nothing runs there: the line says the sandbox cannot run an agent.
-      expect(testState.selectTerminalAgent).not.toHaveBeenCalled();
-      expect(
-        useStagedSandboxStore.getState().bySurface["landing:window-test"]
-          ?.failure,
-      ).toEqual({ kind: "no-provider" });
-    },
-  );
 
   it.each([
     ["workspace folder is unresolved", "workspaceReady", false],
@@ -1811,7 +1503,6 @@ describe("LandingComposer direct submit gate", () => {
         ).toHaveProperty("disabled", false);
         expect(testState.startTask).not.toHaveBeenCalled();
         expect(testState.submit).not.toHaveBeenCalled();
-        expect(testState.selectTerminalAgent).not.toHaveBeenCalled();
         expect(usePendingSandboxSendStore.getState().sends).toEqual({});
         expect(screen.queryByTestId("reauth-banner")).toBeNull();
         expect(
@@ -1992,53 +1683,6 @@ describe("LandingComposer direct submit gate", () => {
     for (const call of testState.packGateCalls) {
       expect(call.client).toBe(PLACEMENT_CLIENT);
     }
-  });
-
-  it("lets a staged sandbox take a terminal agent's Start though this host's workspace folder is unresolved", () => {
-    testState.workspaceReady = false;
-    useStagedSandboxStore.getState().stage("landing:window-test", {
-      kind: "new",
-      configuration: { kind: "personal" },
-      shape: {
-        os: "linux",
-        cpus: 2,
-        memoryMb: 4096,
-        diskMb: null,
-        region: "us-east",
-        idleMinutes: 30,
-        destroyAfterRestingMinutes: null,
-      },
-      name: "",
-      wakeString: null,
-    });
-    render(
-      <LandingComposer
-        draftId={null}
-        pendingCreateId={null}
-        initialSettings={null}
-        workspaceControls={() => null}
-      />,
-    );
-    const start = testState.startTerminal;
-    if (start === null) throw new Error("expected ComposerBody seam");
-    const launch: TerminalAgentLaunch = {
-      harnessId: "claude",
-      model: null,
-      reasoningEffort: null,
-      terminalAgentArgs: null,
-      profileId: null,
-    };
-
-    act(() => {
-      start(launch, "host-test");
-    });
-
-    // The stage took the Start and keeps it for the new host.
-    expect(testState.selectTerminalAgent).not.toHaveBeenCalled();
-    expect(
-      useStagedSandboxStore.getState().bySurface["landing:window-test"]
-        ?.terminalLaunch,
-    ).toEqual(launch);
   });
 
   it("refuses a send while the provider's terminal login is signed out, says why on the send button, and shows the sign-in banner above it", () => {

@@ -66,7 +66,7 @@ describe("main resolves the browser.sessions host itself", () => {
     const directory = createBrowserSessionsHostDirectory({
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
-      localHost: () => ({ hostId: "host-1", websocketUrl, version: "1.0.0" }),
+      localHost: () => ({ hostId: "host-1", websocketUrl, version: "2.0.0" }),
       bearerToken: () => "bearer",
       listRegisteredHosts,
       now: () => now,
@@ -118,7 +118,7 @@ describe("main resolves the browser.sessions host itself", () => {
       localHost: () => ({
         hostId: "host-1",
         websocketUrl: "ws://127.0.0.1:1111",
-        version: "1.0.0",
+        version: "2.0.0",
       }),
       bearerToken: () => "bearer",
       listRegisteredHosts,
@@ -164,7 +164,7 @@ describe("main resolves the browser.sessions host itself", () => {
       localHost: () => ({
         hostId: "host-1",
         websocketUrl: "ws://127.0.0.1:1111",
-        version: "1.0.0",
+        version: "2.0.0",
       }),
       bearerToken: () => null,
       listRegisteredHosts,
@@ -189,7 +189,7 @@ describe("main resolves the browser.sessions host itself", () => {
       localHost: () => ({
         hostId: "host-1",
         websocketUrl: "ws://127.0.0.1:1111",
-        version: "1.0.0",
+        version: "2.0.0",
       }),
       bearerToken: () => "bearer",
       listRegisteredHosts: () => Promise.resolve(remoteResponse(registryId)),

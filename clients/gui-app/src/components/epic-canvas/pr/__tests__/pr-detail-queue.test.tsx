@@ -47,7 +47,6 @@ function renderQueue(
       queue={value}
       target={{
         id: "chat-1",
-        kind: "chat",
         title: "Technical Support",
         updatedAt: 1,
       }}

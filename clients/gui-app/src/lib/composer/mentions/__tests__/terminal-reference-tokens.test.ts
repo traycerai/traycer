@@ -26,10 +26,8 @@ const TERMINAL_ENTRY: EpicTerminalMentionEntry = {
 };
 
 /**
- * The `terminal:` reference names the shell itself, not an Agent reached
- * through one. It is deliberately a sibling of `terminal-agent:` rather than a
- * variant of it: a coding agent can READ a terminal and can never talk to one,
- * so the two must not collapse anywhere along this path.
+ * The `terminal:` reference names the shell itself. A coding agent can read a
+ * terminal and can never talk to one, so this path stays a terminal mention.
  */
 describe("terminal reference tokens", () => {
   it("builds a pointer-only mention from a picker row", () => {
@@ -97,14 +95,14 @@ describe("terminal reference tokens", () => {
     ]);
   });
 
-  it("keeps `terminal-agent:` parsing as an Agent, not a terminal", () => {
-    // The two tokens share a prefix; the longer one must win or every Terminal
-    // Agent reference would silently degrade into a read-only terminal pointer.
+  it("keeps `terminal-agent:` parsing as the chat, not a terminal", () => {
     expect(
       createLegacyMentionAttachment("terminal-agent:epic-1/tui-9"),
     ).toMatchObject({
-      contextType: "terminal-agent",
-      terminalAgentId: "tui-9",
+      contextType: "chat",
+      path: "chat:epic-1/tui-9",
+      chatId: "tui-9",
+      terminalAgentId: null,
       terminalId: null,
       botId: null,
       botTrunkChatId: null,

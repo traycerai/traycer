@@ -94,15 +94,13 @@ describe("readChatArtifactSource (via readEpicCanvasDragSourceData)", () => {
     ).toBeNull();
   });
 
-  it("rejects non-artifact openable kinds (chat, terminal-agent)", () => {
-    for (const type of ["chat", "terminal-agent"] as const) {
-      expect(
-        readEpicCanvasDragSourceData({
-          ...WELL_FORMED,
-          artifact: { ...WELL_FORMED.artifact, type },
-        }),
-      ).toBeNull();
-    }
+  it("rejects a chat drag", () => {
+    expect(
+      readEpicCanvasDragSourceData({
+        ...WELL_FORMED,
+        artifact: { ...WELL_FORMED.artifact, type: "chat" },
+      }),
+    ).toBeNull();
   });
 
   it("returns null when artifact is missing", () => {

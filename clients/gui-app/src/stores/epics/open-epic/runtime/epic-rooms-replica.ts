@@ -186,6 +186,7 @@ export function createEpicRoomsReplica(
    * state after each seed), every non-ready transition, and every reset.
    */
   const bodySyncingByRoom = new Set<string>();
+  const reconnectsByRoom = new Map<string, number>();
   let bindingBumpScheduled = false;
   let observedAtMs: number | null = null;
 
@@ -210,7 +211,15 @@ export function createEpicRoomsReplica(
         bodySyncingByArtifactId[artifactId] = true;
       }
     }
-    return { stateByArtifactId, bodySyncingByArtifactId };
+    const reconnectsByArtifactId: Record<string, number> = {};
+    for (const [artifactRoomId, reconnects] of reconnectsByRoom) {
+      for (const artifactId of artifactIdsForRoom(artifactRoomId)) {
+        reconnectsByArtifactId[artifactId] = reconnects;
+      }
+    }
+    return Object.keys(reconnectsByArtifactId).length === 0
+      ? { stateByArtifactId, bodySyncingByArtifactId }
+      : { stateByArtifactId, bodySyncingByArtifactId, reconnectsByArtifactId };
   }
 
   function sameRecord<V>(
@@ -226,7 +235,11 @@ export function createEpicRoomsReplica(
     const held = sink.read().artifactRooms;
     return (
       sameRecord(held.stateByArtifactId, next.stateByArtifactId) &&
-      sameRecord(held.bodySyncingByArtifactId, next.bodySyncingByArtifactId)
+      sameRecord(held.bodySyncingByArtifactId, next.bodySyncingByArtifactId) &&
+      sameRecord(
+        held.reconnectsByArtifactId ?? {},
+        next.reconnectsByArtifactId ?? {},
+      )
     );
   }
 
@@ -267,6 +280,7 @@ export function createEpicRoomsReplica(
     tier.destroyAll();
     availabilityByRoom.clear();
     bodySyncingByRoom.clear();
+    reconnectsByRoom.clear();
     observedAtMs = null;
     invalidateBindings();
     sink.publish({
@@ -401,6 +415,13 @@ export function createEpicRoomsReplica(
           break;
         case "room-body-sync":
           applyBodySync(event.artifactRoomId, event.state);
+          break;
+        case "room-reconnected":
+          reconnectsByRoom.set(
+            event.artifactRoomId,
+            (reconnectsByRoom.get(event.artifactRoomId) ?? 0) + 1,
+          );
+          publishAvailability();
           break;
       }
       // Doc-class frames on the `@1` line carry no lane cursor - see

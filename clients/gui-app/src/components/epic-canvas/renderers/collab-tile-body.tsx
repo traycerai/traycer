@@ -22,6 +22,7 @@ import {
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { ArtifactAttachmentScopeContext } from "@/lib/attachments/artifact-attachment-scope-context";
+import { ArtifactImageRetryProvider } from "@/lib/attachments/artifact-image-retry-provider";
 import { useArtifactAttachmentScopeValue } from "@/lib/attachments/use-artifact-attachment-scope-value";
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -786,7 +787,12 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
               <ArtifactAttachmentScopeContext.Provider
                 value={artifactAttachmentScope}
               >
-                <EditorContent editor={editor} />
+                <ArtifactImageRetryProvider
+                  artifactId={node.id}
+                  fragment={fragment}
+                >
+                  <EditorContent editor={editor} />
+                </ArtifactImageRetryProvider>
               </ArtifactAttachmentScopeContext.Provider>
             </div>
             {editor !== null ? (

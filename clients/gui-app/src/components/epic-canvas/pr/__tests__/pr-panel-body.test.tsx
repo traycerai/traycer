@@ -48,9 +48,9 @@ vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
     hostId === null ? null : (streamBindingsByHost[hostId] ?? null),
 }));
 
-// `PrRow` pulls in the per-Epic owner-label chain (`useChatById` /
-// `useEpicTerminalAgent`, which resolve titles off `OpenEpicState.chats` and so
-// need a live `OpenEpicStoreHandle`) that has nothing to do with the panel
+// `PrRow` pulls in the per-Epic owner-label chain (`useChatById`, which
+// resolves titles off `OpenEpicState.chats` and so
+// needs a live `OpenEpicStoreHandle`) that has nothing to do with the panel
 // wiring under test here. Stub it to a minimal clickable row that still exercises the
 // REAL row-click -> tile-open wiring in `pr-panel-body.tsx`, keeping the WS
 // transport as the only faked external boundary plus this one unrelated

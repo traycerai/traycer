@@ -1,7 +1,7 @@
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
 
 /**
- * The seam between the record-delta STREAM and the record-list POLLS.
+ * The seam between the record-delta STREAM and the record-list POLL.
  *
  * ## What it carries, and why it is not the deltas themselves
  *
@@ -9,8 +9,8 @@ import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list
  * revision the write that produced it left behind. The rows in that delta are
  * routed by `ChatRecordsStreamMount` straight into the epic session's record
  * tables and need nothing from here. The STAMP has a different destination:
- * the two record-list polls (`epic.listChatRecords`, `epic.listTuiAgents`),
- * each of which holds the last revision its own answers reported and sends it
+ * the record-list poll (`epic.listChatRecords`), which holds the last
+ * revision its own answers reported and sends it
  * back as `knownRevision` so the host can answer "nothing you hold has
  * changed" in a few hundred bytes. A client that applies a delta and does not
  * advance that held revision asks for - and is served - a full snapshot on the
@@ -18,10 +18,10 @@ import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list
  *
  * So this announces one fact per applied delta and nothing else.
  *
- * ## Why the mount announces and the hooks decide, rather than the reverse
+ * ## Why the mount announces and the hook decides, rather than the reverse
  *
  * The comparison needs three things the mount does not have and should not
- * grow: the held stamp (private to each list hook's `useRecordListStamp`, and
+ * grow: the held stamp (private to the list hook's `useRecordListStamp`, and
  * deliberately so - it is held only for an answer a store applied), the
  * viewer/store-generation identity that stamp is keyed on, and a way to make
  * the list re-read on a gap. That last one is decisive: the query key is
@@ -31,15 +31,6 @@ import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list
  * reachable invalidation is the method-scoped one, which would refetch EVERY
  * other open epic's list on every gap. From the hook it is `query.refetch()`,
  * with no key to reconstruct at all.
- *
- * ## Per epic, not per plane
- *
- * Both list methods answer with the SAME per-(viewer, epic) composite
- * revision, so a CHAT delta moves the terminal-agent list's revision too even
- * though no terminal-agent row changed. Both planes therefore subscribe to one
- * per-epic channel and each advances its own held stamp; a per-plane channel
- * would leave the other plane a revision behind after every write and put
- * stage 1's snapshot-per-change back for half the traffic.
  *
  * ## Not a store, and not reactive
  *

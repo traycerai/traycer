@@ -1410,20 +1410,6 @@ describe("traycer CLI entrypoint registration", () => {
     expect(targetOption?.description).not.toMatch(/^override/i);
   });
 
-  it("hides internal agent hook commands from agent help", () => {
-    const program = buildProgram();
-    const agent = expectCommand(program, ["agent"]);
-    const help = agent.helpInformation();
-    expect(help).not.toContain("title-from-hook");
-    expect(help).not.toContain("activity-from-hook");
-    expect(help).not.toContain("turn-ended-from-hook");
-    expect(help).not.toContain("session-observed-from-hook");
-    expectCommand(program, ["agent", "title-from-hook"]);
-    expectCommand(program, ["agent", "activity-from-hook"]);
-    expectCommand(program, ["agent", "turn-ended-from-hook"]);
-    expectCommand(program, ["agent", "session-observed-from-hook"]);
-  });
-
   it("agent create exposes --name for a child agent display name", () => {
     const program = buildProgram();
     const cmd = expectCommand(program, ["agent", "create"]);
@@ -1449,33 +1435,6 @@ describe("traycer CLI entrypoint registration", () => {
     expect(flags).toContain("--unarchive");
     const required = cmd.options.filter((o) => o.mandatory).map((o) => o.long);
     expect(required).toContain("--agent-id");
-  });
-
-  it("limits readonly agent CLI help to inspection commands", () => {
-    const originalSurface = process.env.TRAYCER_AGENT_CLI_SURFACE;
-    process.env.TRAYCER_AGENT_CLI_SURFACE = "readonly";
-    try {
-      const program = buildProgram();
-      const agent = expectCommand(program, ["agent"]);
-      const help = agent.helpInformation();
-      expect(help).toContain("list [options]");
-      expect(help).toContain("transcript [options]");
-      expect(help).not.toContain("create [options]");
-      expect(help).not.toContain("selection-guide [options]");
-      expect(help).not.toContain("list-harnesses [options]");
-      expect(help).not.toContain("list-harness-models [options]");
-      expect(help).not.toContain("send [options]");
-      expect(help).not.toContain("inbox [options]");
-      expect(help).not.toContain("stop [options]");
-      expect(help).not.toContain("archive [options]");
-      expect(program.helpInformation()).not.toContain("monitor [options]");
-    } finally {
-      if (originalSurface === undefined) {
-        delete process.env.TRAYCER_AGENT_CLI_SURFACE;
-      } else {
-        process.env.TRAYCER_AGENT_CLI_SURFACE = originalSurface;
-      }
-    }
   });
 
   it("registers agent harness catalog commands with current harness help", () => {

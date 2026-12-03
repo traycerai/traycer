@@ -23,6 +23,7 @@ import {
   hostQueryKeys,
 } from "@/lib/query-keys";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 
 /**
  * The signed-in person's pending invitations, read from authn: an identity
@@ -35,6 +36,7 @@ export function useEnvironmentInvitationsQuery(): UseQueryResult<EnvironmentInvi
   return useQuery(
     queryOptions({
       queryKey: authQueryKeys.environmentInvitations(auth, viewerUserId),
+      meta: signInReadMeta(viewerUserId, null),
       queryFn: ({ signal }) => {
         if (auth === null)
           throw new Error("Sign in to review team invitations.");

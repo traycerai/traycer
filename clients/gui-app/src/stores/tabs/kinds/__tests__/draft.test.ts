@@ -22,7 +22,6 @@ function draft(content: JsonContent): LandingDraftTab {
     selection: null,
     lastTouchedAt: 0,
     settings: null,
-    composerMode: "chat",
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     ...freshLandingMirrorState(),
   };
