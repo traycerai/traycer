@@ -55,6 +55,7 @@ export type EpicSessionPresentationState =
     }
   | {
       readonly kind: "failed";
+      readonly tooLarge?: true;
       readonly targetHostId: string | null;
       readonly originalHostId: string | null;
     };

@@ -1506,7 +1506,11 @@ export function createEpicReplicaRuntime(
                     });
                   if (poolTaskReady) return;
                 }
-                fencePoolTask("failed");
+                fencePoolTask(
+                  event.reason.details.code === "TASK_TOO_LARGE"
+                    ? "too-large"
+                    : "failed",
+                );
               }
             });
           },
@@ -1584,7 +1588,7 @@ export function createEpicReplicaRuntime(
     delivery.publish({ poolTaskStatus: "status-ready" });
   }
 
-  function fencePoolTask(outcome: "replace" | "failed"): void {
+  function fencePoolTask(outcome: "replace" | "failed" | "too-large"): void {
     if (poolTaskFenced) return;
     poolTaskFenced = true;
     if (outcome === "replace") {
@@ -1600,7 +1604,7 @@ export function createEpicReplicaRuntime(
     }
     delivery.batch(() => {
       records.overlay.interruptWriteSend();
-      if (outcome === "failed") abandonUnsentAdoptions();
+      if (outcome !== "replace") abandonUnsentAdoptions();
       // A lane may be reporting this from inside its own callback.
       environment.scheduler.scheduleMicrotask(detachTransport);
       delivery.publish({

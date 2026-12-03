@@ -552,7 +552,9 @@ function presentationEquals(
   return (
     left.kind === right.kind &&
     left.targetHostId === right.targetHostId &&
-    left.originalHostId === right.originalHostId
+    left.originalHostId === right.originalHostId &&
+    (left.kind === "failed" ? left.tooLarge : undefined) ===
+      (right.kind === "failed" ? right.tooLarge : undefined)
   );
 }
 
@@ -1647,15 +1649,18 @@ function createEpicSessionController(): EpicSessionController {
         if (state.poolTaskStatus === "replace") {
           requestReconcile(entry.epicId);
         } else if (
-          state.poolTaskStatus === "failed" &&
+          (state.poolTaskStatus === "failed" ||
+            state.poolTaskStatus === "too-large") &&
           // A session that lost the task is closed by the access coordinator.
           !state.accessLost &&
           state.epicDeleted === null &&
           entry.presentation.targetHostId === session.hostId &&
           entry.presentation.kind === "ready"
         ) {
+          if (state.poolTaskStatus === "too-large") entry.backoff.cancel();
           present(entry, {
             kind: "failed",
+            ...(state.poolTaskStatus === "too-large" ? { tooLarge: true } : {}),
             targetHostId: session.hostId,
             originalHostId: entry.originalHostId,
           });
@@ -1931,6 +1936,12 @@ function createEpicSessionController(): EpicSessionController {
     const env = environment;
     if (env === null) return;
     const { targetHostId } = inputs;
+    if (
+      targetHostId === POOL_HOST_ID &&
+      entry.presentation.kind === "failed" &&
+      entry.presentation.tooLarge
+    )
+      return;
     const run: ActiveRun = { cancelled: false, cleanup: () => undefined };
     entry.run = run;
     const createHandle = handleFactoryFor(entry, env, inputs);
@@ -2022,9 +2033,11 @@ function createEpicSessionController(): EpicSessionController {
    * A failed pool shows the deadline's failure card.
    */
   function poolSessionFailed(current: MountedSessionState): boolean {
+    const status = current.handle.store.getState().poolTaskStatus;
     return (
       isEpicSessionHandleDead(current.handle) ||
-      current.handle.store.getState().poolTaskStatus === "failed"
+      status === "failed" ||
+      status === "too-large"
     );
   }
 
@@ -2119,11 +2132,11 @@ function createEpicSessionController(): EpicSessionController {
       settled = true;
       disposeRepointCandidate();
     };
-    function failPending(refused: boolean): void {
+    function failPending(cause: "refused" | "too-large" | "other"): void {
       if (run.cancelled || settled) return;
       const streamClient = handleStreamClients.get(nextHandle);
       if (
-        refused &&
+        cause === "refused" &&
         poolRetry?.mayRedial === true &&
         streamClient !== undefined &&
         deadlineAt !== null &&
@@ -2139,9 +2152,11 @@ function createEpicSessionController(): EpicSessionController {
         return;
       }
       entry.poolRetry = null;
+      if (cause === "too-large") entry.backoff.cancel();
       run.cleanup();
       present(entry, {
         kind: "failed",
+        ...(cause === "too-large" ? { tooLarge: true } : {}),
         targetHostId,
         originalHostId: entry.originalHostId,
       });
@@ -2261,9 +2276,16 @@ function createEpicSessionController(): EpicSessionController {
       if (state.accessLost || state.epicDeleted !== null) return true;
       if (
         state.poolTaskStatus === "failed" ||
+        state.poolTaskStatus === "too-large" ||
         isEpicSessionHandleDead(nextHandle)
       ) {
-        failPending(state.poolTaskStatus === "failed");
+        failPending(
+          state.poolTaskStatus === "too-large"
+            ? "too-large"
+            : state.poolTaskStatus === "failed"
+              ? "refused"
+              : "other",
+        );
         return false;
       }
       return state.snapshotLoaded && state.poolTaskStatus === "status-ready";
@@ -2483,7 +2505,7 @@ function createEpicSessionController(): EpicSessionController {
       ? subscribeRemoteSessionReadiness(() => {
           if (run.cancelled || settled) return;
           if (returnHeld && isEpicSessionHandleDead(nextHandle)) {
-            failPending(false);
+            failPending("other");
             return;
           }
           const ready = hasReadyRemoteSession(targetHostId);
@@ -2532,7 +2554,7 @@ function createEpicSessionController(): EpicSessionController {
     const deadline = window.setTimeout(
       () => {
         if (automaticPoolReturn && holdPoolReturn()) return;
-        failPending(false);
+        failPending("other");
       },
       deadlineAt === null
         ? ESTABLISHING_DEADLINE_MS

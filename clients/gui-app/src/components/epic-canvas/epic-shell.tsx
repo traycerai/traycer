@@ -30,6 +30,7 @@ import {
   EpicSessionPresentationContext,
   type EpicSessionPresentation,
 } from "@/lib/registries/epic-session-registry";
+import { ConnectComputerButton } from "@/components/settings/connect-computer-button";
 import { Button } from "@/components/ui/button";
 import {
   POOL_HOST_ID,
@@ -348,9 +349,13 @@ function EpicRepointFailureCard(props: {
         Couldn&apos;t load this task from {hostLabel}.
       </p>
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" onClick={props.presentation.retry}>
-          Retry
-        </Button>
+        {props.presentation.kind === "failed" && props.presentation.tooLarge ? (
+          <ConnectComputerButton size="sm" releaseNamedHost={undefined} />
+        ) : (
+          <Button size="sm" onClick={props.presentation.retry}>
+            Retry
+          </Button>
+        )}
         {originalHostId !== null ? (
           <Button
             size="sm"
