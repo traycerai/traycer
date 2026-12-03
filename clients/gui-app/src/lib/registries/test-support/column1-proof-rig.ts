@@ -501,8 +501,21 @@ export interface ProofHost {
   readonly minor: number;
 }
 
+/** The copy a server serves in a session the app opens by itself. */
+export interface OpenedCopy {
+  readonly paragraphs: readonly string[];
+  readonly seedPosition: number | undefined;
+}
+
 export interface ProofScenarioOptions {
   readonly name: string;
+  /**
+   * Sessions the app opens without a move of the selection (a replaced pool
+   * makes it open a fresh one), by their index, and the copy each serves. The
+   * rig serves such a session while it settles; if the app never opens it,
+   * nothing happens.
+   */
+  readonly openedByApp: ReadonlyMap<number, OpenedCopy>;
   readonly hosts: readonly ProofHost[];
   /** Paragraphs of the first server's seed. */
   readonly seed: readonly string[];
@@ -547,6 +560,10 @@ export interface ProofScenario {
    * it: the app may or may not mount a handle or open a document stream on it.
    */
   moveToNext(options: MoveOptions): Promise<ProofServer>;
+  /** The servers served so far, in the order their sessions opened. */
+  servers(): readonly ProofServer[];
+  /** The pool is replaced: its task lane states a new authority epoch. */
+  replace(server: ProofServer): void;
   /** The server's connection drops: its task lanes and document streams. */
   lose(server: ProofServer): void;
   /**
@@ -719,10 +736,25 @@ export async function openProofScenario(
         record.server.received().length,
       ]),
     });
+  // A session the app opened by itself gets its snapshots and its copy.
+  const serveOpenedByApp = async (): Promise<void> => {
+    for (;;) {
+      const index = records.length;
+      const copy = options.openedByApp.get(index);
+      if (copy === undefined || spy.sessions.length <= index) return;
+      await openSession(index, {
+        seed: bodyDoc(artifactId, copy.paragraphs, 6700 + index),
+        seedPosition: copy.seedPosition,
+        sameAs: undefined,
+        receiptFrom: undefined,
+      });
+    }
+  };
   const settle = async (): Promise<void> => {
     let previous = "";
     for (let round = 0; round < 24; round += 1) {
       await flushAll();
+      await serveOpenedByApp();
       await serve();
       await flushAll();
       const now = fingerprint();
@@ -731,6 +763,13 @@ export async function openProofScenario(
     }
     throw new Error("the window and the servers never came to rest");
   };
+
+  const seedOf = (move: MoveOptions): SessionSeed => ({
+    seed: move.seed,
+    seedPosition: move.seedPosition,
+    sameAs: move.sameAs,
+    receiptFrom: move.receiptFrom,
+  });
 
   // The session for the next server is open and has had its snapshots.
   const openSession = async (
@@ -874,13 +913,21 @@ export async function openProofScenario(
         authority.connectComputer(target.hostId);
         authority.finishReturnDamping();
       }
-      const record = await openSession(index, {
-        seed: move.seed,
-        seedPosition: move.seedPosition,
-        sameAs: move.sameAs,
-        receiptFrom: move.receiptFrom,
+      return (await openSession(index, seedOf(move))).server;
+    },
+    servers: () => records.map((record) => record.server),
+    replace: (server) => {
+      const record = records.find((entry) => entry.server === server);
+      assertTestFixture(record, "expected a server of this scenario");
+      const session = spy.sessions.at(record.sessionIndex);
+      assertTestFixture(session?.status, "expected the status lane");
+      const { status } = session;
+      act(() => {
+        status.onSnapshot(
+          poolStatusLaneSnapshot(`${record.epoch}-replaced`),
+          true,
+        );
       });
-      return record.server;
     },
     restart: (server, restart) => {
       const record = records.find((entry) => entry.server === server);
