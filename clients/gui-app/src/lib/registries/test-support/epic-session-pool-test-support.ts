@@ -52,6 +52,7 @@ import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/e
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import type { ArtifactLaneStreamClient } from "@traycer-clients/shared/epic-lanes";
 import { act } from "@testing-library/react";
+import { nextPoolConnectionLineageId } from "@/lib/host/window-lineage";
 import type { EpicRuntimeStreamFactories } from "@/stores/epics/open-epic/runtime/worker/epic-runtime-composition";
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
 import {
@@ -458,6 +459,7 @@ export function sendPoolTaskSnapshots(
 }
 
 export interface PoolOpenObservation {
+  readonly windowLineageId: string | null;
   readonly bearer: string;
   readonly authzPresent: boolean;
   readonly authz: unknown;
@@ -482,6 +484,21 @@ export interface PoolEndpointSocket extends StreamWebSocketLike {
     binary: Uint8Array | null,
   ): void;
   sendFatal(streamId: number, details: Record<string, unknown>): void;
+}
+
+/** What a scripted pool server is told as frames reach it. */
+export interface PoolWireObserver {
+  onSubscribe(
+    socket: PoolEndpointSocket,
+    streamId: number,
+    json: Record<string, unknown>,
+  ): void;
+  onClientStreamFrame(
+    socket: PoolEndpointSocket,
+    streamId: number,
+    json: Record<string, unknown>,
+    binary: Uint8Array | null,
+  ): void;
 }
 
 export interface PoolTransportForTest {
@@ -520,6 +537,8 @@ export class FakePoolEndpoint {
     Partial<Record<string, Record<string, unknown>>>
   >;
   private acknowledgeOpen: boolean;
+  /** A scripted server's view of the frames; none for a rig that only reads sockets. */
+  observer: PoolWireObserver | null = null;
   private readonly backendForPhysicalDial: (dialIndex: number) => string;
 
   constructor(
@@ -577,6 +596,7 @@ export class FakePoolEndpoint {
         return () => `pool-test-${(sequence += 1)}`;
       })(),
       clientIdentity: TEST_CLIENT_IDENTITY,
+      windowLineageId: nextPoolConnectionLineageId,
       proactiveWakeEligible: true,
     });
     if (remoteTransport === null) {
@@ -601,6 +621,10 @@ export class FakePoolEndpoint {
     ) {
       const open = message.json;
       socket.opens.push({
+        windowLineageId:
+          typeof open?.windowLineageId === "string"
+            ? open.windowLineageId
+            : null,
         bearer: typeof open?.bearer === "string" ? open.bearer : "",
         authzPresent:
           open !== null && Object.prototype.hasOwnProperty.call(open, "authz"),
@@ -615,7 +639,19 @@ export class FakePoolEndpoint {
       socket.clientClosedStreamIds.push(message.streamId);
       return;
     }
+    if (message.type === MuxFrameType.STREAM_FRAME && message.json !== null) {
+      this.observer?.onClientStreamFrame(
+        socket,
+        message.streamId,
+        message.json,
+        message.binary,
+      );
+      return;
+    }
     if (message.type !== MuxFrameType.SUBSCRIBE) return;
+    if (message.json !== null) {
+      this.observer?.onSubscribe(socket, message.streamId, message.json);
+    }
     const method = message.json?.method;
     if (typeof method !== "string") return;
     const subscription: PoolTaskSubscription = {

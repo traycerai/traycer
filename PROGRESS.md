@@ -15,7 +15,8 @@ No pool change and no schema change.
 
 ## Where
 - App repository (`traycerai/traycer`), base f0d3c8257ab7760d68b8c55bd5257b67e771251a. Working tree `S/row14-round-trips/traycer`,
-  branch `fix/pool-lineage-per-connection`, **nothing committed on it**. Kept copy of the work: `refs/kept/column1/lineage-work`,
+  branch `fix/pool-lineage-per-connection`. The first commit (code and tests) is in the commit hook since about 10:00 UTC: log
+  `S/row14-lineage/commit-1.log`. Check `git log -1` there before you do anything in that tree, and change no file until the hook has ended. Kept copy of the work: `refs/kept/column1/lineage-work`,
   made without the commit hook. It is a backup, not a head to merge, and it holds this page as `PROGRESS.md`, which must not
   be in the PR.
 - Code: `clients/gui-app/src/lib/host/window-lineage.ts` (`nextPoolConnectionLineageId`), `host-messenger.ts` and
@@ -31,8 +32,11 @@ In the working tree and the kept copy, all green with the change: `window-lineag
 `S/row14-lineage-tests`. They are not linted or type-checked: the commit hook does that.
 Evidence on the pool's side (ran, internal 86d2fe66): host-2 `build-brief/row14-resend/late-old-update.test.ts` and `RESULTS.txt`.
 
-**Not done:** the scripted-server case (a server that refuses a lower number; asked for by the coordinator). What the writer
-had is in `tests-wip.patch`, if anything.
+Also green: `clients/gui-app/src/lib/registries/__tests__/pool-window-lineage-supersede.test.ts` 1. It goes through the real pool
+transport and session against a scripted server that refuses a lower number, as the coordinator asked. It changes the shared
+helper `registries/test-support/epic-session-pool-test-support.ts` (the fake pool now gets the counting number). **The other
+files that use that helper have not been run with it.** The main ones: `epic-session-body-carry`, `epic-session-held-body-late-key`,
+`epic-session-controller.successor-body`, `.pool-carry-read-race`, `.pool-first-open-deleted`, `epic-session-answer-after-blink`.
 
 Run: `export PATH="$HOME/.bun/bin:$HOME/.nvm/versions/node/v24.20.0/bin:$PATH"`, then `bun run vitest run <path>` from
 `clients/gui-app` or `clients/shared`, one file at a time, nothing while `free -g` shows under 6 GB available. Never `bun test`,
@@ -82,6 +86,6 @@ Read from `run-pool-lines.txt` and the code, nothing run.
 - **The number per connection changes nothing here:** B's save was registered and done before w1 asked A for its copy.
 
 ## Next step
-1. Settle "an edit that only the late save rescued" with 945f8ffd. 2. Write the overlap row and the scripted-server case. 3. Commit on the branch
+1. Settle "an edit that only the late save rescued" with 945f8ffd. 2. Write the overlap row. 3. Commit it on the branch
 through the hook (up to 25 min), `Signed-off-by: Traycer Ops <hardik@traycer.ai>`, no co-author or generated-with line. 4. e7a99d7e reads the
 committed head, `CLEAR on <sha>` in `REVIEW.md`. 5. Head to 945f8ffd.
