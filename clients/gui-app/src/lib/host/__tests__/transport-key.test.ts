@@ -44,7 +44,7 @@ function entry(overrides: Partial<HostDirectoryEntry>): HostDirectoryEntry {
     label: "Host A",
     kind: "local",
     websocketUrl: "ws://127.0.0.1:9/stream",
-    version: "1.2.3",
+    version: "2.0.0",
     transportDialability: "dialable",
     ...overrides,
   };
@@ -58,7 +58,7 @@ function remoteEntry(
     label: "Host A",
     kind: "remote",
     websocketUrl: "wss://relay.test/attach",
-    version: "1.2.3",
+    version: "2.0.0",
     transportDialability: "dialable",
     publicKey: "pubkey-a",
     relayFuseGrace: false,

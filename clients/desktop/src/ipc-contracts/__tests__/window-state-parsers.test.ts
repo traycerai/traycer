@@ -54,7 +54,6 @@ describe("parseLandingDraft", () => {
         id: "draft-a",
         prompt: "Continue the plan",
         settings: null,
-        composerMode: null,
         workspace: null,
       }),
     ).toBeNull();
@@ -72,7 +71,6 @@ describe("parseLandingDraft", () => {
         selection: { from: 1, to: 3 },
         lastTouchedAt: 1234,
         settings: { harnessId: "codex" },
-        composerMode: "chat",
         workspace: null,
       }),
     ).toEqual({
@@ -81,7 +79,6 @@ describe("parseLandingDraft", () => {
       selection: { from: 1, to: 3 },
       lastTouchedAt: 1234,
       settings: { harnessId: "codex" },
-      composerMode: "chat",
       workspace: null,
       closed: null,
     });
@@ -99,7 +96,6 @@ describe("parseLandingDraft", () => {
         selection: null,
         lastTouchedAt: 1,
         settings: null,
-        composerMode: null,
         workspace: null,
         returnedSandbox,
       })?.returnedSandbox,
@@ -115,7 +111,6 @@ describe("parseLandingDraft", () => {
         selection: null,
         lastTouchedAt: 1,
         settings: null,
-        composerMode: null,
         workspace: null,
         closed: true,
       })?.closed,
@@ -127,7 +122,6 @@ describe("parseLandingDraft", () => {
         selection: null,
         lastTouchedAt: 1,
         settings: null,
-        composerMode: null,
         workspace: null,
       })?.closed,
     ).toBeNull();
@@ -160,7 +154,6 @@ describe("parseLandingDraft", () => {
       selection: null,
       lastTouchedAt: 7,
       settings: null,
-      composerMode: null,
       workspace: null,
     });
     expect(parsed?.content).toEqual(content);
@@ -173,7 +166,6 @@ describe("parseLandingDraft", () => {
       selection: null,
       lastTouchedAt: 1,
       settings: null,
-      composerMode: null,
       workspace: null,
     };
     const kept = parseLandingDraft({
@@ -206,7 +198,11 @@ describe("parseLandingDraft", () => {
       followsTouchedAt: 10,
       chosenTouchedAt: 20,
     });
-    expect(parseLandingDrafts(entries)).toEqual(entries);
+    const withoutComposerMode = entries.map((entry) => {
+      const { composerMode: _composerMode, ...draft } = entry;
+      return draft;
+    });
+    expect(parseLandingDrafts(entries)).toEqual(withoutComposerMode);
   });
 
   it("keeps the host a draft was opened for, and reads a missing one as none", () => {
@@ -216,7 +212,6 @@ describe("parseLandingDraft", () => {
       selection: null,
       lastTouchedAt: 1,
       settings: null,
-      composerMode: null,
       workspace: null,
     };
     expect(
@@ -238,7 +233,6 @@ describe("parseLandingDraft", () => {
       selection: null,
       lastTouchedAt: 1,
       settings: null,
-      composerMode: null,
       workspace: null,
       closed: null,
       sandboxSetupFixFile,
@@ -252,7 +246,6 @@ describe("parseLandingDraft", () => {
         id: "draft-a",
         content: { type: "doc" },
         settings: null,
-        composerMode: null,
         workspace: null,
       }),
     ).toEqual({
@@ -261,7 +254,6 @@ describe("parseLandingDraft", () => {
       selection: null,
       lastTouchedAt: 0,
       settings: null,
-      composerMode: null,
       workspace: null,
       closed: null,
     });
@@ -296,7 +288,6 @@ describe("parseLandingDrafts", () => {
         selection: null,
         lastTouchedAt: 0,
         settings: null,
-        composerMode: null,
         workspace: null,
         closed: null,
       },

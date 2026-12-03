@@ -30,6 +30,7 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 
 const METHOD = "environment.configuration.items";
 
@@ -100,6 +101,7 @@ export function useSandboxDefaults(
           viewerId,
           [],
         ),
+        meta: signInReadMeta(viewerId, null),
         queryFn: async (): Promise<ConfigurationSandboxDefaults> =>
           sandboxDefaultsOf(
             (

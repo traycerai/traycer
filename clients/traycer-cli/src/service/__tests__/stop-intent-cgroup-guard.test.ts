@@ -135,6 +135,7 @@ function baseController(
     restart: unimplemented,
     stopForRestart: unimplemented,
     relaunchAfterRestart: unimplemented,
+    relaunchRegistration: unimplemented,
     hostStartAdoptionLabel: unimplemented,
     retireCompetingRegistration: unimplemented,
     takeoverDesktopRegistration: unimplemented,
@@ -152,6 +153,7 @@ beforeEach(() => {
 });
 
 const installOptions = {
+  windowsBootRunLevel: null,
   label,
   cli: { command: "/opt/traycer/traycer", args: [] },
   enableLinger: false,

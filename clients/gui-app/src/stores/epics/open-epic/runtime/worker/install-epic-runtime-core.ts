@@ -43,7 +43,6 @@ import type { EpicReplicaRuntime } from "../epic-replica-runtime";
  */
 const DOC_ARM_BEFORE_MANIFEST: EpicDocRecordArms = {
   chats: true,
-  tuiAgents: true,
 };
 
 /**
@@ -164,20 +163,10 @@ export function epicRuntimeCorePortSourceOf(
     applyChatRecordDelta: (delta) => runtime.applyChatRecordDelta(delta),
     applyConfirmedChatMutation: (mutation) =>
       runtime.applyConfirmedChatMutation(mutation),
-    applyTuiAgentRecords: (records, issuedAtSeq) =>
-      runtime.applyTuiAgentRecords(records, issuedAtSeq),
-    applyTuiAgentRecordTouches: (patches) =>
-      runtime.applyTuiAgentRecordTouches(patches),
-    applyTuiAgentRecordDelta: (delta) =>
-      runtime.applyTuiAgentRecordDelta(delta),
     markChatRecordListAuthoritative: () =>
       runtime.markChatRecordListAuthoritative(),
     markChatRecordListNotAuthoritative: () =>
       runtime.markChatRecordListNotAuthoritative(),
-    markTuiAgentRecordListAuthoritative: () =>
-      runtime.markTuiAgentRecordListAuthoritative(),
-    markTuiAgentRecordListNotAuthoritative: () =>
-      runtime.markTuiAgentRecordListNotAuthoritative(),
     beginPendingChatCreation: (pending) =>
       runtime.beginPendingChatCreation(pending),
     clearPendingChatCreation: (chatId) =>
@@ -325,7 +314,6 @@ function readDocArm(value: unknown): EpicDocRecordArms {
   }
   return {
     chats: readArm(value, "chats"),
-    tuiAgents: readArm(value, "tuiAgents"),
   };
 }
 

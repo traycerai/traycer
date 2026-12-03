@@ -17,6 +17,7 @@ function chat(id: string, hostId: string | null): ChatProjection {
     ownedByViewer: true,
     hostId,
     docResident: false,
+    pendingMove: false,
     isTitleEditedByUser: false,
     archivedAt: null,
     settings: null,

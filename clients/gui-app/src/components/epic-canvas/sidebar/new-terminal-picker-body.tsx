@@ -29,10 +29,15 @@ import { ReportIssueAction } from "@/components/report-issue/report-issue-action
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { WorktreeFolderListBody } from "@/components/worktree/worktree-folder-list-body";
 import { WorktreePickerHostSection } from "@/components/worktree/worktree-picker-host-section";
+import {
+  useStageTaskSandboxDefault,
+  useTaskSandboxHost,
+} from "@/hooks/sandboxes/use-task-sandbox-placement";
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
 import {
   useSurfaceHostClient,
-  useSurfaceHostPin,
+  useSurfaceHostPinWithDefault,
+  type SurfaceHostPinWithDefault,
 } from "@/hooks/host/use-surface-host-pin";
 import { useTerminalWorkspaceBindingsForClient } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
 import { worktreeRowKey } from "@/lib/worktree/worktree-row-key";
@@ -72,11 +77,30 @@ export interface NewTerminalPickerBodyProps {
   readonly onLaunch: (target: TerminalLaunchTarget) => void;
 }
 
+function useNewTerminalPlacement(
+  epicId: string,
+  surfaceKey: string,
+): {
+  readonly pin: SurfaceHostPinWithDefault;
+  readonly defaultHostId: string | null;
+} {
+  const sandboxHost = useTaskSandboxHost(epicId);
+  const defaultHostId = sandboxHost?.hostId ?? null;
+  const pin = useSurfaceHostPinWithDefault(surfaceKey, defaultHostId);
+  useStageTaskSandboxDefault(
+    surfaceKey,
+    pin.honoredSelection === null || pin.honoredSelection === defaultHostId
+      ? sandboxHost
+      : null,
+  );
+  return { pin, defaultHostId };
+}
+
 export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
   const { autoFocusSearch, epicId, onLaunch, surfaceKey } = props;
   const [explicitRow, setExplicitRow] =
     useState<WorktreeBindingSelectorRowV12 | null>(null);
-  const pin = useSurfaceHostPin(surfaceKey);
+  const { pin, defaultHostId } = useNewTerminalPlacement(epicId, surfaceKey);
   const client = useSurfaceHostClient(pin.resolvedHostId);
   const bindingsQuery = useTerminalWorkspaceBindingsForClient({
     client,
@@ -152,7 +176,7 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
       onLaunch: launchOnce,
     });
   const handleLaunch = useCallback(() => {
-    if (stagedSend.intercept("terminal", null)) return;
+    if (stagedSend.intercept(null)) return;
     if (launchTarget !== null) launchOnce(launchTarget);
   }, [launchOnce, launchTarget, stagedSend]);
   usePrimaryActionShortcut(true, handleLaunch);
@@ -202,6 +226,7 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
         */}
         <WorktreePickerHostSection
           surfaceKey={surfaceKey}
+          defaultHostId={defaultHostId}
           composer={staging === null ? null : staging.composer}
         />
         {consequences === null ? (

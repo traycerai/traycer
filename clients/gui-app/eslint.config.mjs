@@ -1267,14 +1267,6 @@ const restyleExemptions = [
     contracts: [{ pattern: "^Button$", allow: ["color"] }],
   },
   {
-    // `in-data-[slot=dialog-content]:bg-input/60`: secondary, but re-tinted
-    // when this panel is mounted inside a dialog, because the Traycer Green
-    // preset gives popovers and secondary buttons the same value. A variant
-    // cannot be conditional on the surface it lands on.
-    files: ["src/components/home/composer/terminal-launch-panel.tsx"],
-    contracts: [{ pattern: "^Button$", allow: ["color"] }],
-  },
-  {
     // Two `warning-ghost` buttons side by side, one of which is the confirm;
     // the border and fill are the only thing telling them apart. A bordered
     // status variant for one pair is the trade not to make.
@@ -2745,9 +2737,9 @@ export default tseslint.config(
     // Registers a server-created terminal as a saved background tab without
     // activating it - prepareOpenTileInBackgroundTabFocusTarget always
     // returns a null focus delta, so this call never needs a route write.
-    // Both the chat and terminal-agent tab-register drivers delegate their
-    // registration effect to this single shared hook, so the exemption lives
-    // here, at the one site that actually calls openTileInBackgroundTab.
+    // The chat tab-register driver delegates its registration effect to this
+    // shared hook, so the exemption lives here, at the one site that actually
+    // calls openTileInBackgroundTab.
     files: [
       "src/hooks/worktree/use-register-setup-terminal-tabs-from-binding.ts",
     ],

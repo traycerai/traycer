@@ -166,6 +166,8 @@ interface OpenBodyLane {
   readonly adapter: ArtifactLaneAdapter;
   /** The epoch this adapter was built under. Fixed for its life. */
   readonly authorityEpoch: string;
+  isOpen: boolean;
+  notifyOnOpen: boolean;
   /**
    * The guid the outbound path stamps on updates, learned from the snapshot
    * that seeded this body.
@@ -200,6 +202,9 @@ export function createEpicArtifactBodyLanes(
    * granular as the first.
    */
   const demand = new Map<string, number>();
+  // A replacement adapter can inherit an editor that still holds its body.
+  // Keep this history until the final reader releases demand.
+  const servedBodies = new Set<string>();
   const open = new Map<string, OpenBodyLane>();
   /**
    * Bodies the host refused TERMINALLY, in the world the refusal was issued in.
@@ -258,7 +263,13 @@ export function createEpicArtifactBodyLanes(
       readDocSeed: () => readDocSeed(artifactId),
       isDisposed,
     });
-    const lane: OpenBodyLane = { adapter, authorityEpoch, docGuid: null };
+    const lane: OpenBodyLane = {
+      adapter,
+      authorityEpoch,
+      docGuid: null,
+      isOpen: false,
+      notifyOnOpen: servedBodies.has(artifactId),
+    };
     open.set(artifactId, lane);
     adapter.attach({
       environment,
@@ -266,7 +277,10 @@ export function createEpicArtifactBodyLanes(
         // Learn the guid from the seed, before translating: the outbound path
         // needs it to name the document it is writing to, and the snapshot is
         // the only frame that carries it.
-        if (event.kind === "doc-snapshot") lane.docGuid = event.docGuid;
+        if (event.kind === "doc-snapshot") {
+          lane.docGuid = event.docGuid;
+          servedBodies.add(artifactId);
+        }
         const translated = laneBodyTranslationOf(event);
         if (translated.kind === "replace-replica") {
           // Not a per-body state: this client's whole epic view is void. The
@@ -339,6 +353,19 @@ export function createEpicArtifactBodyLanes(
       // this METHOD - a statement about the arm, not the tile - and on a
       // forever-unknown remote connection nothing else will ever say it.
       reportStatus: (status) => {
+        if (status.connection !== "open") {
+          lane.isOpen = false;
+          lane.notifyOnOpen = servedBodies.has(artifactId);
+        } else if (!lane.isOpen) {
+          lane.isOpen = true;
+          servedBodies.add(artifactId);
+          if (lane.notifyOnOpen) {
+            onRoomEvent({
+              kind: "room-reconnected",
+              artifactRoomId: artifactId,
+            });
+          }
+        }
         if (isMethodIncompatibleClose(status.closeReason)) {
           onLaneUnsupported();
         }
@@ -402,6 +429,7 @@ export function createEpicArtifactBodyLanes(
         return;
       }
       demand.delete(artifactId);
+      servedBodies.delete(artifactId);
       closeLane(artifactId, reason);
     },
 
@@ -527,7 +555,12 @@ export function createEpicArtifactBodyLanes(
     },
 
     closeTransport(): void {
-      for (const lane of open.values()) lane.adapter.closeTransport();
+      for (const [artifactId, lane] of open) {
+        // The adapter invalidates the old socket callbacks before closing it.
+        lane.isOpen = false;
+        lane.notifyOnOpen = servedBodies.has(artifactId);
+        lane.adapter.closeTransport();
+      }
     },
 
     openTransport(): void {

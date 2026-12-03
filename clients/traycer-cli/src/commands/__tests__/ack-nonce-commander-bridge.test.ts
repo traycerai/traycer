@@ -101,6 +101,7 @@ describe("--ack-nonce reaches the builder through the Commander bridge", () => {
         expectAttempt: null,
         expectGeneration: null,
         expectSequence: null,
+        originBindingArgs: { pid: null, startIdentity: null },
       },
     ]);
   });
@@ -121,6 +122,7 @@ describe("--ack-nonce reaches the builder through the Commander bridge", () => {
         expectAttempt: null,
         expectGeneration: null,
         expectSequence: null,
+        originBindingArgs: { pid: null, startIdentity: null },
       },
     ]);
   });
@@ -144,6 +146,7 @@ describe("--ack-nonce reaches the builder through the Commander bridge", () => {
         expectAttempt: null,
         expectGeneration: null,
         expectSequence: null,
+        originBindingArgs: { pid: null, startIdentity: null },
       },
     ]);
   });
@@ -172,6 +175,7 @@ describe("--ack-nonce reaches the builder through the Commander bridge", () => {
         expectAttempt: null,
         expectGeneration: null,
         expectSequence: null,
+        originBindingArgs: { pid: null, startIdentity: null },
       },
     ]);
   });

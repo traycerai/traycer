@@ -26,6 +26,7 @@ import type { ComposerPromptEditorHandle } from "@/components/chat/composer/comp
 import type { LandingStagedSandboxTaskArgs } from "@/components/home/hooks/use-landing-composer-actions";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import type { ComposerControls } from "@/lib/commands/composer-controls-registry";
 
 /** The record hook's binding, plus what the composer reads beside it. */
 interface RecordBinding extends SetupOriginBinding {
@@ -49,6 +50,7 @@ const host = vi.hoisted(() => ({
   /** Whether Claude's models have been answered by the host. */
   claudeModelsLoaded: true,
   toolbar: null as ComposerToolbarStore | null,
+  controls: null as ComposerControls | null,
   editContent: null as ComposerBodyProps["onDocumentChange"] | null,
   installEditor: null as (() => void) | null,
   snapshot: null as (() => void) | null,
@@ -178,7 +180,12 @@ vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
   },
 }));
 vi.mock("@/hooks/command-palette/use-register-composer-controls", () => ({
-  useRegisterFocusedComposerControls: () => undefined,
+  useRegisterFocusedComposerControls: (
+    _kind: unknown,
+    controls: ComposerControls,
+  ) => {
+    host.controls = controls;
+  },
 }));
 vi.mock("@/hooks/providers/use-resolved-seeded-profile-id", () => ({
   useResolvedSeededProfileId: (_harnessId: string, profileId: string | null) =>
@@ -218,8 +225,6 @@ vi.mock("@/components/home/composer/composer-body", async () => {
               maxModeContext={{ kind: "none" }}
               withServiceTier={false}
               withReasoning
-              tuiOnly={false}
-              lockedHarnessId={null}
               disabled={false}
               registerActivation={false}
               createProfileHostId={null}
@@ -269,7 +274,6 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
   useLandingComposerActions: () => ({
     resolveOwnerForCreate: (owner: LandingOwnerTeam | null) => owner,
     submit: host.submit,
-    selectTerminalAgent: vi.fn(),
     startTaskOnStagedSandbox: host.startTask,
     placementAdmitsTask: () => true,
     isPending: false,
@@ -1339,76 +1343,81 @@ describe("a signed-out Terminal login on the landing composer", () => {
     expect(toolbar().getState().selection.profileId).toBeNull();
   });
 
-  it("stays on Terminal when the provider read failed and kept its previous data", async () => {
-    host.providersStatus = "error";
-    publishSignedOutTerminal([WORK_PROFILE], false);
-    seedSignedOutTerminal();
-    mount(null, null);
+  it.each([
+    ["fetching", { status: "success", stale: false, fetchStatus: "fetching" }],
+    ["stale", { status: "success", stale: true, fetchStatus: "idle" }],
+    [
+      "error with cached data",
+      { status: "error", stale: false, fetchStatus: "idle" },
+    ],
+  ] as const)(
+    "keeps the cached signed-in profile as the default while provider data is %s",
+    async (_state, options) => {
+      host.providersStatus = options.status;
+      host.providersStale = options.stale;
+      host.providersFetchStatus = options.fetchStatus;
+      publishSignedOutTerminal([WORK_PROFILE], false);
+      seedSignedOutTerminal();
+      mount(null, null);
 
-    await waitFor(() =>
-      expect(toolbar().getState().selection.harnessId).toBe("claude"),
-    );
-    expect(toolbar().getState().selection.profileId).toBeNull();
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(toolbar().getState().selection.profileId).toBeNull();
-  });
+      await waitFor(() =>
+        expect(toolbar().getState().selection.profileId).toBe(WORK_PROFILE),
+      );
+      expect(toolbar().getState().values.selection.profileId).toBeNull();
+      expect(toolbar().getState().accountChosen).toBe(false);
+    },
+  );
 
-  it("stays on Terminal while a fresh provider list is still fetching, then shows the profile", async () => {
-    host.providersFetchStatus = "fetching";
-    publishSignedOutTerminal([WORK_PROFILE], false);
-    seedSignedOutTerminal();
-    const view = mount(null, null);
-
-    await waitFor(() =>
-      expect(toolbar().getState().selection.harnessId).toBe("claude"),
-    );
-    expect(toolbar().getState().selection.profileId).toBeNull();
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(toolbar().getState().selection.profileId).toBeNull();
-
-    host.providersFetchStatus = "idle";
-    view.rerender(composer(null, null));
-    await waitFor(() =>
-      expect(toolbar().getState().selection.profileId).toBe(WORK_PROFILE),
-    );
-    expect(toolbar().getState().values.selection.profileId).toBeNull();
-  });
-
-  it("stays on Terminal when the provider read is stale", async () => {
-    host.providersStale = true;
-    publishSignedOutTerminal([WORK_PROFILE], false);
-    seedSignedOutTerminal();
-    mount(null, null);
-
-    await waitFor(() =>
-      expect(toolbar().getState().selection.harnessId).toBe("claude"),
-    );
-    expect(toolbar().getState().selection.profileId).toBeNull();
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(toolbar().getState().selection.profileId).toBeNull();
-  });
-
-  it("mints Terminal when two profiles are signed in", async () => {
+  it("shows the remembered one of two signed-in profiles, and mints Terminal with the default bit", async () => {
     publishSignedOutTerminal([WORK_PROFILE, HOME_PROFILE], false);
     const stored = seedSignedOutTerminal();
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordExplicitProfilePick("claude", HOME_PROFILE);
     mount(null, null);
 
     await waitFor(() =>
-      expect(toolbar().getState().selection.harnessId).toBe("claude"),
+      expect(toolbar().getState().selection.profileId).toBe(HOME_PROFILE),
     );
-    expect(toolbar().getState().selection.profileId).toBeNull();
+    expect(toolbar().getState().values.selection.profileId).toBeNull();
 
     typeFirstKeystroke();
 
-    expect(mintedDraft().settings?.profileId).toBeNull();
+    const draft = mintedDraft();
+    expect(draft.settings?.profileId).toBeNull();
+    expect(draft.accountFollowsDefault).toBe(true);
     expect(lastRunSettings()).toBe(stored);
-    expect(toolbar().getState().selection.profileId).toBeNull();
+  });
+
+  it("keeps the default account across a palette provider switch", async () => {
+    host.harnesses = {
+      harnesses: [
+        { id: "claude", available: true },
+        { id: "codex", available: true },
+      ],
+    };
+    const claude = claudeListing({
+      terminalSignedIn: false,
+      signedInProfileIds: [WORK_PROFILE, HOME_PROFILE],
+    });
+    publishProviders([claude, { ...claude, providerId: "codex" }]);
+    seedSignedOutTerminal();
+    mount(null, null);
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBe(WORK_PROFILE),
+    );
+    const controls = host.controls;
+    if (controls === null) throw new Error("no composer controls registered");
+
+    act(() => controls.switchHarness("codex"));
+
+    await waitFor(() =>
+      expect(toolbar().getState().selection).toMatchObject({
+        harnessId: "codex",
+        profileId: WORK_PROFILE,
+      }),
+    );
+    expect(toolbar().getState().accountChosen).toBe(false);
   });
 
   it("mints Terminal when the Terminal login is signed in", async () => {

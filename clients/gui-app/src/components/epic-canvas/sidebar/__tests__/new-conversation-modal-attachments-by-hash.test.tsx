@@ -14,6 +14,12 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
+import {
+  readStagedSandbox,
+  useStagedSandboxStore,
+  type StagedChatLaunch,
+} from "@/stores/composer/staged-sandbox-store";
+import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
@@ -41,6 +47,11 @@ import {
   releaseEpicCreateSeed,
 } from "@/lib/worktree/pending-epic-create-seeds";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { newConversationSurfaceKey } from "@/stores/host/surface-host-selection-store";
+import {
+  pendingSendSurfaceKey,
+  usePendingSandboxSendStore,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { NewConversationModalBody } from "../new-conversation-modal";
 import { NewConversationTransientContext } from "../new-conversation-transient-context";
@@ -54,12 +65,25 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   return { useHostOptions: () => options };
 });
 vi.mock(
+  "@/hooks/sandboxes/use-task-sandbox-placement",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/sandboxes/use-task-sandbox-placement")
+    >()),
+    useTaskSandboxHost: () => null,
+  }),
+);
+
+vi.mock(
   "@/components/composer/use-sandbox-staging",
   async (importOriginal) => ({
     ...(await importOriginal<
       typeof import("@/components/composer/use-sandbox-staging")
     >()),
-    useInTaskSandboxStagingSurface: () => null,
+    useInTaskSandboxStagingSurface: (_epicId: string, surfaceKey: string) =>
+      testState.sandboxStagingEnabled
+        ? { surfaceKey, task: null, openTerminalInstead: null }
+        : null,
     useSandboxStagingTask: () => ({
       hosts: null,
       groups: [],
@@ -69,7 +93,10 @@ vi.mock(
   }),
 );
 vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
-  useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
+  useStagedSandboxSend: () => ({
+    intercept: (_chatLaunch: StagedChatLaunch | null) => false,
+    line: null,
+  }),
   useStagedSandboxHandoff: () => undefined,
 }));
 
@@ -221,6 +248,12 @@ interface RecordedCreateChatRequest {
   readonly initialMessage?: RecordedInitialMessage | null;
 }
 
+interface TestToolbarSelection {
+  readonly harnessId: string;
+  readonly modelSlug: string;
+  readonly profileId: string | null;
+}
+
 function sentInitialMessage(
   request: RecordedCreateChatRequest,
 ): RecordedInitialMessage {
@@ -236,6 +269,12 @@ const testState = vi.hoisted(() => ({
   createRequests: [] as RecordedCreateChatRequest[],
   bodySubmit: null as (() => void) | null,
   installEditor: null as ((content: JsonContent) => void) | null,
+  selectionAtSend: null as TestToolbarSelection | null,
+  readToolbarSelection: null as (() => TestToolbarSelection) | null,
+  resetToolbar: null as (() => void) | null,
+  setNamedSelection: null as ((profileId: string) => void) | null,
+  preparationSettled: null as (() => void) | null,
+  sandboxStagingEnabled: false as boolean,
   // Held open by `putBlobResponse` below so a test can drive exactly when the
   // upload settles relative to a mid-await edit.
   putBlobCalls: [] as Array<{
@@ -256,7 +295,12 @@ vi.mock("@/components/home/composer/composer-body", async () => {
   const React = await import("react");
   return {
     ComposerBody: (props: ComposerBodyProps) => {
-      testState.bodySubmit = props.onSubmit;
+      testState.bodySubmit = () => {
+        const selection = testState.readToolbarSelection?.();
+        testState.selectionAtSend =
+          selection === undefined ? null : { ...selection };
+        props.onSubmit();
+      };
       testState.installEditor = (content) => {
         props.editorRef.current = editorHandle(content);
       };
@@ -392,13 +436,6 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
       testState.createRequests.push(request);
       return testState.createChat(request);
     },
-  }),
-}));
-
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgentForClient: () => ({
-    isPending: false,
-    create: () => Promise.resolve(null),
   }),
 }));
 
@@ -543,8 +580,64 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", async () => {
     agentMode: "regular",
     catalog: { harnesses: [] },
   }));
+  testState.readToolbarSelection = () => store.getState().selection;
+  testState.resetToolbar = () => {
+    const state = store.getState();
+    const selection = {
+      harnessId: "claude",
+      modelSlug: "sonnet",
+      profileId: null,
+    };
+    store.setState({
+      accountChosen: false,
+      defaultAccount: null,
+      selection,
+      values: { ...state.values, selection },
+    });
+  };
+  testState.setNamedSelection = (profileId) => {
+    const state = store.getState();
+    const selection = {
+      harnessId: "codex",
+      modelSlug: "shared-model",
+      profileId,
+    };
+    store.setState({
+      accountChosen: true,
+      defaultAccount: null,
+      selection,
+      values: { ...state.values, selection },
+    });
+  };
   return { useComposerToolbarStore: () => store };
 });
+
+vi.mock(
+  "@/lib/composer/composer-content-image-roots",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/lib/composer/composer-content-image-roots")
+      >();
+    return {
+      ...actual,
+      withHeldComposerContentImageRoots: (
+        ...args: Parameters<typeof actual.withHeldComposerContentImageRoots>
+      ) => {
+        const [label, content, run, onSettled] = args;
+        return actual.withHeldComposerContentImageRoots(
+          label,
+          content,
+          run,
+          () => {
+            onSettled();
+            testState.preparationSettled?.();
+          },
+        );
+      },
+    };
+  },
+);
 
 // A full-replacement factory, so it has to carry every export the rendered
 // modal reaches - `useEpicTitle` arrived on `new-conversation-modal.tsx` from
@@ -555,7 +648,6 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicPermissionRole: () => "owner",
   useEpicConnectionStatus: () => "open",
   useEpicNodeOwnerKind: () => "chat",
-  useEpicNodeWorkspaceFolders: () => [],
   useEpicTitle: () => "Epic",
 }));
 
@@ -593,7 +685,6 @@ vi.mock("@/hooks/worktree/use-owner-workspace-inheritance-seed", () => ({
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: () => ({
     chats: { byId: {}, allIds: [] },
-    tuiAgents: { byId: {}, allIds: [] },
   }),
 }));
 vi.mock("@/providers/use-runner-host", () => ({
@@ -778,8 +869,11 @@ beforeEach(() => {
   });
   useNewConversationModalStore.getState().resetForTests();
   useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
-  useNewConversationModalStore.getState().setComposerMode(EPIC_ID, "chat");
+  testState.resetToolbar?.();
   useInitialChatHandoffStore.getState().resetForTests();
+  testState.sandboxStagingEnabled = false;
+  useStagedSandboxStore.setState({ bySurface: {} });
+  usePendingSandboxSendStore.setState({ sends: {} });
   testState.createRequests.length = 0;
   testState.createChat.mockReset();
   testState.createChat.mockResolvedValue({ initialTurnStarted: false });
@@ -800,8 +894,13 @@ afterEach(() => {
   useAuthStore.setState({ profile: null, contextMetadata: null });
   testState.bodySubmit = null;
   testState.installEditor = null;
+  testState.selectionAtSend = null;
+  testState.preparationSettled = null;
   useNewConversationModalStore.getState().resetForTests();
   useInitialChatHandoffStore.getState().resetForTests();
+  testState.sandboxStagingEnabled = false;
+  useStagedSandboxStore.setState({ bySurface: {} });
+  usePendingSandboxSendStore.setState({ sends: {} });
   resetNegotiatedManifests();
   resetDraftBlobTransportForTests();
   useWorktreeIntentStagingStore.getState().resetForTests();
@@ -938,6 +1037,90 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
     // Re-entered from scratch, and the re-derived plan finds the hash already
     // confirmed - it does not re-upload it.
     expect(testState.putBlobCalls).toHaveLength(1);
+  });
+
+  it("keeps the edited draft when its named account changes during staged by-hash preparation", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.createChat": { major: 1, minor: 2 },
+    });
+    const surfaceKey = newConversationSurfaceKey(EPIC_ID);
+    testState.setNamedSelection?.("profile-work");
+    imageStoreMocks.getImageBytes.mockResolvedValue(IMAGE_BYTES);
+    const view = renderModal(byHashImageDoc("send on work"));
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await waitFor(() => {
+      expect(testState.putBlobCalls).toHaveLength(1);
+    });
+    expect(testState.selectionAtSend).toEqual({
+      harnessId: "codex",
+      modelSlug: "shared-model",
+      profileId: "profile-work",
+    });
+    expect(testState.createRequests).toHaveLength(0);
+    expect(
+      Object.values(usePendingSandboxSendStore.getState().sends),
+    ).toHaveLength(0);
+
+    const updatedDraft = byHashImageDoc("keep this after the account changes");
+    act(() => {
+      testState.sandboxStagingEnabled = true;
+      useStagedSandboxStore.getState().stage(surfaceKey, STAGED_NEW_TARGET);
+      view.rerender(<Harness />);
+      testState.setNamedSelection?.("profile-home");
+      useNewConversationModalStore.getState().setContent(EPIC_ID, updatedDraft);
+      testState.installEditor?.(updatedDraft);
+    });
+
+    const preparationSettled = new Promise<void>((resolve) => {
+      testState.preparationSettled = () => resolve();
+    });
+    await act(async () => {
+      releaseOldestPutBlob(true);
+      await preparationSettled;
+    });
+
+    expect(testState.createRequests).toHaveLength(0);
+    expect(testState.putBlobCalls).toHaveLength(1);
+    expect(testState.onSubmitted).not.toHaveBeenCalled();
+    expect(
+      Object.values(usePendingSandboxSendStore.getState().sends),
+    ).toHaveLength(0);
+    expect(readStagedSandbox(surfaceKey)).toMatchObject({
+      phase: "staged",
+      target: STAGED_NEW_TARGET,
+      sendTaken: false,
+    });
+    expect(testState.readToolbarSelection?.().profileId).toBe("profile-home");
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
+        ?.content,
+    ).toEqual(updatedDraft);
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await waitFor(() => expect(testState.onSubmitted).toHaveBeenCalledTimes(1));
+
+    expect(testState.createRequests).toHaveLength(0);
+    const sends = Object.values(usePendingSandboxSendStore.getState().sends);
+    expect(sends).toHaveLength(1);
+    const handedSend = sends[0];
+    expect(handedSend.request.kind).toBe("chat");
+    expect(handedSend.settings).toMatchObject({
+      harnessId: "codex",
+      model: "shared-model",
+      profileId: "profile-home",
+    });
+    expect(readStagedSandbox(surfaceKey)).toBeNull();
+    expect(
+      readStagedSandbox(pendingSendSurfaceKey(handedSend.id)),
+    ).toMatchObject({
+      target: STAGED_NEW_TARGET,
+      sendTaken: true,
+    });
   });
 
   // G-new-2: a second submit while the upload is in flight is a no-op.
@@ -1269,9 +1452,8 @@ describe("new-conversation modal: the unheld seed mark", () => {
     expect(seed?.seedRows).toBe(false);
     expect(seed?.heldForDeferredCreate).toBe(false);
     expect(seed?.seededMessageId).not.toBeNull();
-    // Filed under the chat this create is FOR. `null` is the terminal-agent
-    // landing slot - the one other key this epic's map can hold, and one the
-    // modal must never file under.
+    // Filed under the chat this create is FOR. A create with no chat files
+    // under the null key, and this modal create must not.
     expect(readEpicCreateSeed(EPIC_ID, null)).toBeNull();
 
     // A closure that invalidates SOMETHING is half the claim; the key is the

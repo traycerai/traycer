@@ -35,9 +35,18 @@ import type { HostPlatformKey } from "../../registry/types";
 const mocks = vi.hoisted(() => ({
   failRenameOnceFor: null as { src: string; dest: string } | null,
   corruptCopyDestSuffix: null as string | null,
+  probeCopyUnavailable: false,
   corruptContent: "corrupted-bytes-not-matching-sha256",
   versionsManifest: null as CliVersionsManifest | null,
   downloadContent: "staged-cli-bytes-1.5.0",
+}));
+
+vi.mock("../../store/cli-binary-version", () => ({
+  readCliBinaryVersion: async (binaryPath: string) => {
+    if (!existsSync(binaryPath)) return null;
+    const contents = readFileSync(binaryPath, "utf8");
+    return /^staged-(?:new-)?bytes-(1\.5\.[01])$/.exec(contents)?.[1] ?? null;
+  },
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -61,6 +70,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       dest: PathLike,
       mode: number | undefined,
     ): Promise<void> => {
+      if (
+        mocks.probeCopyUnavailable &&
+        typeof dest === "string" &&
+        dest.includes(".traycer-cli-probe-")
+      ) {
+        throw new Error("ENOSPC: no space for the version probe");
+      }
       if (
         mocks.corruptCopyDestSuffix !== null &&
         typeof dest === "string" &&
@@ -206,6 +222,7 @@ describe("cross-filesystem CLI binary publication (CLI-014)", () => {
     vi.resetModules();
     mocks.failRenameOnceFor = null;
     mocks.corruptCopyDestSuffix = null;
+    mocks.probeCopyUnavailable = false;
     mocks.corruptContent = "corrupted-bytes-not-matching-sha256";
     mocks.versionsManifest = null;
     mocks.downloadContent = "staged-cli-bytes-1.5.0";
@@ -226,71 +243,60 @@ describe("cross-filesystem CLI binary publication (CLI-014)", () => {
     vi.restoreAllMocks();
   });
 
-  it("happy path: publishes the new bytes atomically across a simulated EXDEV and leaves no .tmp behind", async () => {
-    const liveBinaryPath = join(workHome, "bin", "traycer");
-    mkdirSync(join(workHome, "bin"), { recursive: true });
-    writeFileSync(liveBinaryPath, "old-live-bytes");
+  it.each([false, true])(
+    "publishes atomically across EXDEV and removes temporary copies (probe copy unavailable: %s)",
+    async (probeCopyUnavailable) => {
+      mocks.probeCopyUnavailable = probeCopyUnavailable;
+      const liveBinaryPath = join(workHome, "bin", "traycer");
+      mkdirSync(join(workHome, "bin"), { recursive: true });
+      writeFileSync(liveBinaryPath, "old-live-bytes");
 
-    const stagingDir = join(workHome, "staging");
-    mkdirSync(stagingDir, { recursive: true });
-    const stagedBinaryPath = join(stagingDir, "traycer-1.5.0");
-    writeFileSync(stagedBinaryPath, "staged-new-bytes-1.5.0");
+      const stagingDir = join(workHome, "staging");
+      mkdirSync(stagingDir, { recursive: true });
+      const stagedBinaryPath = join(stagingDir, "traycer-1.5.0");
+      writeFileSync(stagedBinaryPath, "staged-new-bytes-1.5.0");
 
-    writeManifest({
-      version: "1.4.0",
-      installedAt: "2026-04-01T00:00:00Z",
-      binaryPath: liveBinaryPath,
-      source: "manual",
-      pendingUpgrade: {
+      writeManifest({
+        version: "1.4.0",
+        installedAt: "2026-04-01T00:00:00Z",
+        binaryPath: liveBinaryPath,
+        source: "manual",
+        pendingUpgrade: {
+          version: "1.5.0",
+          stagedBinaryPath,
+          stagedAt: "2026-05-10T00:00:00Z",
+          reason: "binary-locked",
+        },
+      });
+
+      mocks.failRenameOnceFor = { src: stagedBinaryPath, dest: liveBinaryPath };
+
+      const { finalizePendingCliUpgrade } = await import("../cli-upgrade");
+      const outcome = await finalizePendingCliUpgrade({
+        environment: "production",
+      });
+
+      expect(outcome).toMatchObject({
+        status: "finalised",
+        previousVersion: "1.4.0",
         version: "1.5.0",
-        stagedBinaryPath,
-        stagedAt: "2026-05-10T00:00:00Z",
-        reason: "binary-locked",
-      },
-    });
+        binaryPath: liveBinaryPath,
+      });
+      expect(readFileSync(liveBinaryPath, "utf8")).toBe(
+        "staged-new-bytes-1.5.0",
+      );
+      expect(existsSync(stagedBinaryPath)).toBe(false);
+      expect(leftoverPublishTempFiles(join(workHome, "bin"))).toEqual([]);
 
-    mocks.failRenameOnceFor = { src: stagedBinaryPath, dest: liveBinaryPath };
+      const manifest = readManifest();
+      expect(manifest.version).toBe("1.5.0");
+      expect(manifest.pendingUpgrade).toBeNull();
+    },
+  );
 
-    const { finalizePendingCliUpgrade } = await import("../cli-upgrade");
-    const outcome = await finalizePendingCliUpgrade({
-      environment: "production",
-    });
-
-    expect(outcome).toMatchObject({
-      status: "finalised",
-      previousVersion: "1.4.0",
-      version: "1.5.0",
-      binaryPath: liveBinaryPath,
-    });
-    expect(readFileSync(liveBinaryPath, "utf8")).toBe("staged-new-bytes-1.5.0");
-    expect(existsSync(stagedBinaryPath)).toBe(false);
-    expect(leftoverPublishTempFiles(join(workHome, "bin"))).toEqual([]);
-
-    const manifest = readManifest();
-    expect(manifest.version).toBe("1.5.0");
-    expect(manifest.pendingUpgrade).toBeNull();
-  });
-
-  it("deferred finalize path (no release digest in scope) still verifies against the staged file's own digest: a corrupted cross-device copy leaves the live binary untouched, the pending upgrade retained, and returns publish-failed rather than throwing", async () => {
-    // `finalizePendingCliUpgrade` never has the release sha256 in scope
-    // (the persisted `pendingUpgrade` record doesn't carry one), so it
-    // calls `tryReplaceLiveBinary` with `expectedSha256: null`. Before
-    // the digest fix, `publishAcrossFilesystems` skipped verification
-    // entirely whenever `expectedSha256` was `null` - a corrupt
-    // cross-device copy on THIS path would have published silently and
-    // reported "finalised". The digest fix falls back to hashing the
-    // staged file itself immediately before the copy, so this path is
-    // verified too.
-    //
-    // Separately (Codex P1 #2, fixed after the above), the resulting
-    // failure must not ESCAPE as an exception: `finalizePendingCliUpgrade`
-    // is called by `restartWithPendingCliUpgradeFinalize` between
-    // `stopForRestart` and `relaunchAfterRestart`, and a throw here used
-    // to skip the relaunch entirely, leaving the host stopped because a
-    // bolt-on CLI swap failed. It now catches the publication failure and
-    // returns `{status:"publish-failed", ...}` instead - see
-    // `host-restart-publish-failed.test.ts` for the restart-level
-    // regression this enables fixing.
+  it("deferred finalize path verifies against the digest of the probed staged bytes: a corrupted cross-device copy leaves the live binary untouched, the pending upgrade retained, and returns publish-failed rather than throwing", async () => {
+    // Finalization checks the cross-volume copy against the snapshot it
+    // probed. Corrupting that copy must leave the current install intact.
     const liveBinaryPath = join(workHome, "bin", "traycer");
     mkdirSync(join(workHome, "bin"), { recursive: true });
     writeFileSync(liveBinaryPath, "original-live-bytes");

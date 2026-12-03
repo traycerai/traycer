@@ -264,15 +264,6 @@ describe("useTerminalSessionHandle owner identity (R-1)", () => {
           cols: 80,
           rows: 24,
           reattachMode: "fresh",
-          // `terminal-agent`, not `terminal`: `TerminalSessionRegistry` only
-          // keeps a lease-free entry WARM for a `terminal-agent` kind
-          // (`shouldKeepLeaseFree`) - a plain `terminal` is always torn down
-          // and rebuilt on the effect's own release/reacquire cleanup cycle
-          // regardless of `ownerIdentityKey`, which would make this test pass
-          // even with the fix reverted (confirmed: see negative control).
-          // Only the warm path actually exercises the `existingOwnerIdentityKey`
-          // comparison this discriminator depends on.
-          kind: "terminal-agent",
           enabled: true,
           viewer: "presentation",
         }),
@@ -323,7 +314,7 @@ describe("useTerminalSessionHandle acquire-time defunct guard", () => {
     resetHostConnectionRegistryForTest();
   });
 
-  it("replaces a warm terminal-agent handle a reacquire finds already 'lost'", async () => {
+  it("replaces a warm handle a reacquire finds already 'lost'", async () => {
     globalClientRef.value = buildGlobalClient();
     __setTerminalStreamClientFactoryForTests(() => ({
       supportsViewerFrames: () => false,
@@ -341,7 +332,6 @@ describe("useTerminalSessionHandle acquire-time defunct guard", () => {
           cols: 80,
           rows: 24,
           reattachMode: "fresh",
-          kind: "terminal-agent",
           enabled,
           viewer: "presentation",
         }),
@@ -355,9 +345,8 @@ describe("useTerminalSessionHandle acquire-time defunct guard", () => {
     if (firstHandle === null) throw new Error("expected initial handle");
 
     // A transient transport drop (not a definitive TERMINAL_NOT_FOUND) maps
-    // to the recoverable "lost" status; a terminal-agent's lease-free entry
-    // is deliberately kept warm through it (the host PTY may still be
-    // running) - see `TerminalSessionRegistry`'s own coverage of this.
+    // to the recoverable "lost" status. A live session's lease-free entry
+    // stays warm through it.
     act(() => {
       firstHandle.store.setState({ status: "lost" });
     });
@@ -444,7 +433,6 @@ describe("useTerminalSessionHandle acquire-time defunct guard", () => {
       cols: 80,
       rows: 24,
       reattachMode: "fresh" as const,
-      kind: "terminal-agent" as const,
       enabled: true,
       viewer: "presentation" as const,
     };
@@ -480,7 +468,7 @@ describe("useTerminalSessionHandle acquire-time defunct guard", () => {
     expect(second.result.current?.store.getState().status).not.toBe("reaped");
   });
 
-  it("reuses a healthy warm terminal-agent handle across a disable/re-enable cycle", async () => {
+  it("reuses a healthy warm handle across a disable/re-enable cycle", async () => {
     globalClientRef.value = buildGlobalClient();
     __setTerminalStreamClientFactoryForTests(() => ({
       supportsViewerFrames: () => false,
@@ -498,7 +486,6 @@ describe("useTerminalSessionHandle acquire-time defunct guard", () => {
           cols: 80,
           rows: 24,
           reattachMode: "fresh",
-          kind: "terminal-agent",
           enabled,
           viewer: "presentation",
         }),
@@ -569,7 +556,6 @@ describe("useTerminalSessionHandle transport-loss release", () => {
           cols: 80,
           rows: 24,
           reattachMode: "fresh",
-          kind: "terminal-agent",
           enabled: true,
           viewer: "presentation",
         }),
@@ -611,7 +597,6 @@ describe("useTerminalSessionHandle transport-loss release", () => {
           cols: 80,
           rows: 24,
           reattachMode: "fresh",
-          kind: "terminal-agent",
           enabled,
           viewer: "presentation",
         }),
@@ -675,7 +660,6 @@ describe("useTerminalSessionHandle viewer intent", () => {
           cols: 80,
           rows: 24,
           reattachMode: "fresh",
-          kind: "terminal",
           enabled: true,
           viewer,
         }),

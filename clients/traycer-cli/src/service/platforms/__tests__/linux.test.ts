@@ -14,6 +14,19 @@ import {
   vi,
 } from "vitest";
 import { extractExecStartTokens } from "@traycer-clients/shared/host-lifecycle";
+const cooperativeShutdown = vi.hoisted(() => vi.fn());
+const strictCooperativeShutdown = vi.hoisted(() => vi.fn());
+vi.mock("../desktop-agent-shutdown", () => ({
+  requestCooperativeShutdownReporting: cooperativeShutdown,
+  requestStrictCooperativeShutdown: strictCooperativeShutdown,
+}));
+beforeEach(() => {
+  cooperativeShutdown.mockReset().mockResolvedValue({ kind: "no-metadata" });
+  strictCooperativeShutdown
+    .mockReset()
+    .mockResolvedValue({ kind: "no-metadata" });
+});
+
 const pidMetadata = vi.hoisted(() => ({
   metadata: null as { pid: number } | null,
   gone: false,
@@ -114,10 +127,12 @@ afterAll(async () => {
 import {
   buildSystemdUnit,
   createLinuxController,
+  linuxServiceTeardownSettled,
   linuxUserManagerUnreachable,
   setRestartStopGracesForTests,
   type ProcessRunner,
 } from "../linux";
+
 import { SYSTEMD_UNIT_SERVICE_DIRECTIVES } from "../../systemd-unit-directives";
 import { CLI_ERROR_CODES } from "../../../runner/errors";
 import {
@@ -146,7 +161,7 @@ import {
   STDERR_FLUSH_TIMEOUT_MS,
   SYSTEMD_TIMEOUT_STOP_SECONDS,
 } from "../../spawn-edge-bounds";
-import type { ServiceLabel } from "../../label";
+import { serviceLabelFor, type ServiceLabel } from "../../label";
 import type { ServiceController } from "../../index";
 
 /**
@@ -167,6 +182,45 @@ import type { ServiceController } from "../../index";
  */
 
 const execFileAsync = promisify(execFile);
+
+it.each([
+  { job: "", exitCode: 0, settled: true },
+  { job: "503", exitCode: 0, settled: false },
+  { job: "", exitCode: -1, settled: false },
+])(
+  "requires an inactive unit with no queued job ($job, $exitCode)",
+  async ({ job, exitCode, settled }) => {
+    const run: ProcessRunner = async () => ({
+      exitCode,
+      stdout: `ActiveState=inactive\nSubState=dead\nMainPID=0\nControlPID=0\nJob=${job}\n`,
+      stderr: "",
+    });
+    await expect(
+      linuxServiceTeardownSettled(serviceLabelFor("production"), "stop", run),
+    ).resolves.toBe(settled);
+  },
+);
+
+it.each([
+  { loadState: "not-found", fileState: "", settled: true },
+  { loadState: "loaded", fileState: "enabled", settled: false },
+])(
+  "Disable verifies that the settled unit is unregistered ($loadState)",
+  async ({ loadState, fileState, settled }) => {
+    const run: ProcessRunner = async () => ({
+      exitCode: 0,
+      stdout: `ActiveState=inactive\nSubState=dead\nMainPID=0\nControlPID=0\nJob=\nLoadState=${loadState}\nUnitFileState=${fileState}\n`,
+      stderr: "",
+    });
+    await expect(
+      linuxServiceTeardownSettled(
+        labelFor("t21-missing-registration"),
+        "disable",
+        run,
+      ),
+    ).resolves.toBe(settled);
+  },
+);
 
 function labelFor(id: string): ServiceLabel {
   return {
@@ -492,7 +546,11 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     const controller = createLinuxController(async (command, args) => {
       commands.push([command, ...args]);
       if (args.includes("kill")) pidMetadata.signalled = true;
-      return { stdout: "", stderr: "", exitCode: 0 };
+      return {
+        stdout: args.includes("--property=LoadState") ? "loaded" : "",
+        stderr: "",
+        exitCode: 0,
+      };
     });
     return { controller, commands };
   }
@@ -514,6 +572,249 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
 
   afterEach(() => {
     setRestartStopGracesForTests(null);
+  });
+
+  it.each(["stop", "stopForRestart", "restart"] as const)(
+    "honors a final busy claim before dispatching a systemd %s",
+    async (operation) => {
+      cooperativeShutdown.mockResolvedValueOnce({ kind: "busy" });
+      const { controller, commands } = recordingController();
+      const label = labelFor("ai.traycer.host.dev");
+      const stopped =
+        operation === "restart"
+          ? controller.restart(label)
+          : controller[operation](label, { force: false });
+
+      await expect(stopped).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_BUSY,
+      });
+      expect(commands.flat()).not.toContain("stop");
+      expect(commands.flat()).not.toContain("kill");
+      expect(commands.flat()).not.toContain("restart");
+      expect(commands.flat()).not.toContain("start");
+    },
+  );
+
+  it.each([
+    {
+      label: "busy (commit-denied normalizes to busy)",
+      outcome: { kind: "busy" },
+    },
+    {
+      label: "unreachable",
+      outcome: { kind: "unreachable", cause: "dial timeout" },
+    },
+    { label: "no-metadata", outcome: { kind: "no-metadata" } },
+    { label: "hung", outcome: { kind: "hung", pid: 4242 } },
+  ] as const)(
+    "strict update stop defers on $label without signalling or recycling",
+    async ({ outcome }) => {
+      strictCooperativeShutdown.mockResolvedValueOnce(outcome);
+      const { controller, commands } = recordingController();
+
+      await expect(
+        controller.stopForRestart(labelFor("ai.traycer.host.dev"), {
+          force: false,
+          shutdownMode: "require-cooperative",
+        }),
+      ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+
+      expect(strictCooperativeShutdown).toHaveBeenCalledWith(
+        "dev",
+        "restart",
+        null,
+        undefined,
+        undefined,
+      );
+      expect(commands.flat()).not.toContain("kill");
+      expect(commands.flat()).not.toContain("stop");
+      expect(commands.flat()).not.toContain("restart");
+      expect(commands.flat()).not.toContain("start");
+    },
+  );
+
+  it("strict update holds at the final claim after manager preflight and defers a newly busy host", async () => {
+    const { promise: claim, resolve: releaseClaim } = Promise.withResolvers<{
+      readonly kind: "busy";
+    }>();
+    const { promise: started, resolve: signalStarted } =
+      Promise.withResolvers<void>();
+    strictCooperativeShutdown.mockImplementationOnce(async () => {
+      signalStarted();
+      return claim;
+    });
+    const { controller, commands } = recordingController();
+
+    const stopping = controller.stopForRestart(
+      labelFor("ai.traycer.host.dev"),
+      { force: false, shutdownMode: "require-cooperative" },
+    );
+    await started;
+    expect(commands.map((call) => call.join(" "))).toEqual([
+      "systemctl --user show --property=Version --value",
+      "systemctl --user show --property=LoadState --value ai.traycer.host.dev.service",
+    ]);
+    releaseClaim({ kind: "busy" });
+    await expect(stopping).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+    });
+    expect(commands.flat()).not.toContain("kill");
+    expect(commands.flat()).not.toContain("stop");
+    expect(commands.flat()).not.toContain("restart");
+    expect(commands.flat()).not.toContain("start");
+  });
+
+  it("strict update accepts a proven no-host and relaunches with systemd start only", async () => {
+    strictCooperativeShutdown.mockResolvedValueOnce({ kind: "no-host" });
+    const { controller, commands } = recordingController();
+    const label = labelFor("ai.traycer.host.dev");
+
+    const stopped = await controller.stopForRestart(label, {
+      force: false,
+      shutdownMode: "require-cooperative",
+    });
+    await controller.relaunchAfterRestart(label, stopped);
+
+    expect(stopped).toEqual({
+      forcedRecycle: false,
+      shutdownMode: "require-cooperative",
+    });
+    expect(commands.map((call) => call[2])).toEqual([
+      "show",
+      "show",
+      "show",
+      "start",
+    ]);
+    expect(commands.flat()).not.toContain("kill");
+    expect(commands.flat()).not.toContain("restart");
+    expect(commands.flat()).not.toContain("stop");
+  });
+
+  it("strict update starts directly when systemd already runs the successor", async () => {
+    strictCooperativeShutdown.mockResolvedValueOnce({ kind: "stopped" });
+    const commands: string[][] = [];
+    const controller = createLinuxController(async (command, args) => {
+      commands.push([command, ...args]);
+      if (args.includes("is-active")) {
+        throw new ServiceMutationAuthorityError(
+          new Error("the replacement supervisor already owns the active unit"),
+        );
+      }
+      return {
+        stdout: "",
+        stderr: "",
+        exitCode: 0,
+      };
+    });
+    const label = labelFor("ai.traycer.host.dev");
+
+    const stopped = await controller.stopForRestart(label, {
+      force: false,
+      shutdownMode: "require-cooperative",
+    });
+
+    expect(stopped).toEqual({
+      forcedRecycle: false,
+      shutdownMode: "require-cooperative",
+      cooperativeExit: true,
+    });
+    expect(commands.map((call) => call[2])).toEqual(["show", "show"]);
+
+    await controller.relaunchAfterRestart(label, stopped);
+
+    expect(commands).toEqual([
+      ["systemctl", "--user", "show", "--property=Version", "--value"],
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=LoadState",
+        "--value",
+        "ai.traycer.host.dev.service",
+      ],
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=LoadState",
+        "--value",
+        "ai.traycer.host.dev.service",
+      ],
+      ["systemctl", "--user", "start", "ai.traycer.host.dev.service"],
+    ]);
+    expect(commands.flat()).not.toContain("kill");
+    expect(commands.flat()).not.toContain("restart");
+  });
+
+  it("keeps a real systemd start failure as SERVICE_CONTROL_FAILED after strict stop", async () => {
+    strictCooperativeShutdown.mockResolvedValueOnce({ kind: "stopped" });
+    const commands: string[][] = [];
+    const controller = createLinuxController(async (command, args) => {
+      commands.push([command, ...args]);
+      if (args[1] === "start") {
+        throw new ProcessRunError(
+          "systemctl --user start failed: manager unavailable",
+          command,
+          args,
+          1,
+          "",
+          "manager unavailable",
+        );
+      }
+      return { stdout: "", stderr: "", exitCode: 0 };
+    });
+    const label = labelFor("ai.traycer.host.dev");
+
+    const stopped = await controller.stopForRestart(label, {
+      force: false,
+      shutdownMode: "require-cooperative",
+    });
+    await expect(
+      controller.relaunchAfterRestart(label, stopped),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+    });
+
+    expect(commands.map((call) => call[2])).toEqual([
+      "show",
+      "show",
+      "show",
+      "start",
+    ]);
+    expect(commands.flat()).not.toContain("restart");
+    expect(commands.flat()).not.toContain("kill");
+  });
+
+  it("waits for the supervisor after a cooperative stop, then starts without recycling", async () => {
+    cooperativeShutdown.mockResolvedValueOnce({ kind: "stopped" });
+    const unitStates = ["active", "inactive"];
+    const commands: string[][] = [];
+    const controller = createLinuxController(async (command, args) => {
+      commands.push([command, ...args]);
+      return {
+        stdout: args.includes("is-active")
+          ? (unitStates.shift() ?? "")
+          : args.includes("--property=LoadState")
+            ? "loaded"
+            : "",
+        stderr: "",
+        exitCode: 0,
+      };
+    });
+    const label = labelFor("ai.traycer.host.dev");
+
+    const stopped = await controller.stopForRestart(label, { force: false });
+    await controller.relaunchAfterRestart(label, stopped);
+
+    expect(stopped).toEqual({ forcedRecycle: false });
+    expect(commands.slice(-4).map((command) => command[2])).toEqual([
+      "is-active",
+      "is-active",
+      "show",
+      "start",
+    ]);
+    expect(commands.flat()).not.toContain("restart");
+    expect(commands.flat()).not.toContain("kill");
   });
 
   it("never issues the manager's stop verb, and never asks the unit whether it is down", async () => {
@@ -1521,6 +1822,7 @@ describe("systemd unit install — linger ordering (the mechanism)", () => {
     const controller = createLinuxController(runner);
     return runWithLeaseAtServiceSpawnEdge(publish, () =>
       controller.install({
+        windowsBootRunLevel: null,
         label,
         cli: { command: "/usr/local/bin/traycer", args: [] },
         enableLinger,

@@ -14,6 +14,7 @@ import {
 } from "@/hooks/providers/use-cloud-provider-api-key-query";
 import { useRereadConfigurationOnFocus } from "@/hooks/environment/use-reread-configuration-on-focus";
 import { useAuthService } from "@/lib/host";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import {
   isDocumentVisible,
   subscribeDocumentVisibility,
@@ -98,6 +99,7 @@ export function useTeamProviderRecordsRead(): TeamProviderRecords | null {
   const shared = cloudProviderRecordsQuery(auth, scope, authorized);
   const list = useQuery({
     ...shared,
+    meta: signInReadMeta(scope.viewerId, null),
     enabled: environmentId !== null && shared.enabled === true,
     refetchInterval: attended ? 5_000 : false,
     refetchIntervalInBackground: false,

@@ -1,55 +1,78 @@
 import { useLayoutEffect } from "react";
 import { useStore } from "zustand";
+import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { soleSignedInProfileForSignedOutTerminal } from "@traycer-clients/shared/providers/provider-ambient-auth";
+import {
+  defaultProfileForSignedOutTerminal,
+  isProviderAmbientAuthenticated,
+} from "@traycer-clients/shared/providers/provider-ambient-auth";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 
+export const ACCOUNTS_LOADING_HINT = "Loading accounts";
+
+export function useRememberedDefaultProfileId(
+  hostId: string | null,
+  harnessId: GuiHarnessId,
+): string | null {
+  return useComposerHarnessMemoryStore((state) =>
+    Object.hasOwn(state.lastExplicitProfileByHarness, harnessId)
+      ? (state.lastExplicitProfileByHarness[harnessId] ?? null)
+      : state.resolveLastProfile(hostId, harnessId),
+  );
+}
+
 /**
- * The list decides only while current: last fetch succeeded, not stale, nothing
- * fetching. TanStack keeps old data through a failed fetch, which may no longer fit the host.
+ * Use the target host's last provider list through refreshes and retry errors.
+ * The same cached rows supply the picker and the default account.
  */
 export function useSignedOutTerminalDefaultAccount(
   toolbarStore: ComposerToolbarStore,
   active: boolean,
   client: HostClient<HostRpcRegistry> | null,
-): void {
+  hostId: string | null,
+): boolean {
   const harnessId = useStore(
     toolbarStore,
-    (state) => state.values.selection.harnessId,
+    (state) => state.selection.harnessId,
   );
-  const unchosenTerminal = useStore(
+  const rememberedProfileId = useRememberedDefaultProfileId(hostId, harnessId);
+  const followsDefault = useStore(
     toolbarStore,
     (state) =>
-      !state.accountChosen && state.values.selection.profileId === null,
+      state.catalog.defaultsSignedOutAccount === true && !state.accountChosen,
   );
-  const enabled = active && unchosenTerminal && client !== null;
-  const providersQuery = useProvidersListForClient(client, {
+  const providerId = providerCliIdForHarness(harnessId);
+  const shouldResolve =
+    followsDefault && client !== null && providerId !== null;
+  const enabled = active && shouldResolve;
+  const { data } = useProvidersListForClient(client, {
     enabled,
     subscribed: enabled,
   });
-  const current =
-    providersQuery.status === "success" &&
-    !providersQuery.isStale &&
-    providersQuery.fetchStatus === "idle";
-  const providerId = providerCliIdForHarness(harnessId);
-  const provider =
-    current && providerId !== null
-      ? providersQuery.data.providers.find(
-          (entry) => entry.providerId === providerId,
-        )
-      : undefined;
+  const provider = shouldResolve
+    ? data?.providers.find((entry) => entry.providerId === providerId)
+    : undefined;
   const profileId =
     provider === undefined
       ? null
-      : soleSignedInProfileForSignedOutTerminal(provider);
-  // A layout effect, like the seed's: a Send right after the list lands must
-  // read the account the chip shows.
+      : defaultProfileForSignedOutTerminal(provider, rememberedProfileId);
+  const hasDefault =
+    profileId !== null ||
+    (provider !== undefined && isProviderAmbientAuthenticated(provider));
+
+  // Synchronize the imperative Send source before the picker paints.
   useLayoutEffect(() => {
     toolbarStore
       .getState()
-      .setDefaultAccount(profileId === null ? null : { harnessId, profileId });
-  }, [harnessId, profileId, toolbarStore]);
+      .setDefaultAccount(
+        hostId !== null && hasDefault ? { hostId, harnessId, profileId } : null,
+      );
+  }, [harnessId, hasDefault, hostId, profileId, toolbarStore]);
+  // The provider query already retries an initial failure. Keep waiting for
+  // that first result while the composer still needs an automatic account.
+  return !shouldResolve || data !== undefined;
 }

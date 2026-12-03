@@ -10,7 +10,11 @@
  * `dial` / `settle` helpers. Copied from `auth-service.test.ts`: the
  * identity-route response and the `ExternalSession` fixture.
  */
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { act, cleanup, render } from "@testing-library/react";
 import {
   afterEach,
@@ -37,8 +41,10 @@ import type { BotConversationSendResponse } from "@traycer/protocol/host/bot/con
 import { AuthService, type ExternalSession } from "@/lib/auth/auth-service";
 import type { VoiceEngineEvents } from "@/lib/voice/engine";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { voiceQueryKeys } from "@/lib/query-keys";
 import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import {
+  ownsLastCall,
   useVoiceSessionStore,
   type CallTarget,
 } from "@/stores/voice/voice-session-store";
@@ -132,6 +138,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostClient: () => null,
 }));
 vi.mock("@/hooks/bots/use-bot-mutations", () => ({
+  isCallSendSuspended: () => false,
   useBotConversationSendMutation: () => ({
     mutateAsync: () =>
       Promise.resolve({
@@ -420,6 +427,7 @@ function okMint(id: string): VoiceSessionMintFetchResult {
 
 let host: MockRunnerHost;
 let service: AuthService;
+let queryClient: QueryClient;
 let restoreFetch: () => void = () => undefined;
 let mint: Mock<
   (
@@ -538,6 +546,23 @@ async function renewalWithMintHeld(): Promise<
   return held;
 }
 
+/**
+ * Every refusal the controller writes to the voice store. A refusal is
+ * recorded when it is made, because a confirmed sign-out afterwards retires
+ * the idle line (the new sign-in draws no line of the last one).
+ */
+function recordRefusals(): () => ReadonlyArray<string> {
+  const original = useVoiceSessionStore.getState().sessionRefused;
+  const reasons: string[] = [];
+  useVoiceSessionStore.setState({
+    sessionRefused: (refusal, pausedCopy) => {
+      reasons.push(refusal);
+      original(refusal, pausedCopy);
+    },
+  });
+  return () => reasons;
+}
+
 /** `signOut` has bumped the identity generation and waits on storage. */
 function startSignOutWaitingOnStorage(): Deferred<void> {
   const storage = deferred<void>();
@@ -632,8 +657,11 @@ beforeEach(async () => {
     configurable: true,
     value: { getUserMedia: () => Promise.resolve(fake.stream) },
   });
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <CallController />
     </QueryClientProvider>,
   );
@@ -641,6 +669,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup();
+  queryClient.clear();
   service.dispose();
   useAuthStore.getState().setSignedOut();
   restoreFetch();
@@ -751,6 +780,7 @@ describe("a call's one authority", () => {
     "when $name between the mint going out and its answer",
     ({ revoke }) => {
       it("refuses the answer, keeps the id for cleanup unsent, and mints no second session", async () => {
+        const refusals = recordRefusals();
         const held = deferred<VoiceSessionMintFetchResult>();
         mint.mockImplementationOnce(() => held.promise);
         const phases = recordPhases();
@@ -772,7 +802,7 @@ describe("a call's one authority", () => {
         expect(engine().close).toHaveBeenCalled();
         expect(endCalls()).toEqual([]);
         expect(mint).toHaveBeenCalledTimes(1);
-        expect(useVoiceSessionStore.getState().refusal).toBe("session-changed");
+        expect(refusals()).toEqual(["session-changed"]);
       });
     },
   );
@@ -796,6 +826,7 @@ describe("a call's one authority", () => {
     "when $name after the answer and before the engine connects",
     ({ revoke }) => {
       it("never goes live, closes the engine, ends nothing and asks for no second session", async () => {
+        const refusals = recordRefusals();
         const gate = deferred<void>();
         fake.connectGate.current = gate.promise;
         const phases = recordPhases();
@@ -815,7 +846,7 @@ describe("a call's one authority", () => {
         expect(cleanup.mock.calls.map(([id]) => id)).toEqual(["vs1"]);
         expect(endCalls()).toEqual([]);
         expect(mint).toHaveBeenCalledTimes(1);
-        expect(useVoiceSessionStore.getState().refusal).toBe("session-changed");
+        expect(refusals()).toEqual(["session-changed"]);
       });
     },
   );
@@ -842,6 +873,7 @@ describe("a call's one authority", () => {
     });
 
     it("dispatches no mint when the principal changes while the read is out, and refuses the call as session-changed", async () => {
+      const refusals = recordRefusals();
       const held = deferred<VoiceAvailabilityFetchResult>();
       availability.mockImplementationOnce(() => held.promise);
       await dial();
@@ -852,7 +884,50 @@ describe("a call's one authority", () => {
 
       expect(mint).not.toHaveBeenCalled();
       expect(useVoiceSessionStore.getState().phase).toBe("idle");
-      expect(useVoiceSessionStore.getState().refusal).toBe("session-changed");
+      expect(refusals()).toEqual(["session-changed"]);
+    });
+
+    it("keeps the call's availability when an older cached read answers later", async () => {
+      const staleRead = deferred<{
+        readonly available: boolean;
+        readonly voiceSelection: null;
+      }>();
+      const staleReadFinished = Promise.withResolvers<void>();
+      const readStarted = Promise.withResolvers<void>();
+      const signal: { current: AbortSignal | null } = { current: null };
+      const queryKey = voiceQueryKeys.availability(null, "user-1");
+      const observer = new QueryObserver(queryClient, {
+        queryKey,
+        retry: false,
+        queryFn: ({ signal: readSignal }) => {
+          signal.current = readSignal;
+          readStarted.resolve();
+          return staleRead.promise.then((answer) => {
+            staleReadFinished.resolve();
+            return answer;
+          });
+        },
+      });
+      const unobserve = observer.subscribe(() => undefined);
+      await readStarted.promise;
+
+      await dial();
+      expect(queryClient.getQueryData(queryKey)).toEqual({
+        available: true,
+        voiceSelection: null,
+      });
+
+      await act(async () => {
+        staleRead.resolve({ available: false, voiceSelection: null });
+        await staleRead.promise;
+        await staleReadFinished.promise;
+      });
+      expect(queryClient.getQueryData(queryKey)).toEqual({
+        available: true,
+        voiceSelection: null,
+      });
+      expect(signal.current?.aborted).toBe(true);
+      unobserve();
     });
   });
 
@@ -866,29 +941,60 @@ describe("a call's one authority", () => {
       expect(fake.sentTexts).toEqual(["Hold the build"]);
     });
 
-    describe.each(REVOCATIONS.filter(({ name }) => !name.includes("disposed")))(
-      "when $name while the call is live",
-      ({ revoke }) => {
-        it("ends a refused renewal as session-changed and sends none of them", async () => {
-          await dial();
-          expect(useVoiceSessionStore.getState().phase).toBe("live");
-          speak("Hold the build");
-          await revoke();
-          expect(useVoiceSessionStore.getState().phase).toBe("live");
-
-          act(() => {
-            engine().events?.onClosed("connection");
-          });
-          await settle();
-
-          const state = useVoiceSessionStore.getState();
-          expect(state.phase).toBe("idle");
-          expect(state.endReason).toBe("session-changed");
-          expect(fake.sentTexts).toEqual([]);
-          expect(mint).toHaveBeenCalledTimes(1);
+    // A revocation with no identity transition: a sign-out waiting on its
+    // storage bumps the generation and writes nothing to the auth store. The
+    // call's standing notification ends it at once, with nothing waiting.
+    describe("when sign-out waits on its storage while the call is live", () => {
+      it("ends the call as session-changed at the revocation itself, admits none of the words for sending, and renews nothing", async () => {
+        await dial();
+        expect(useVoiceSessionStore.getState().phase).toBe("live");
+        speak("Hold the build");
+        // At the revocation itself, inside the notification: no await, and no
+        // renewal asked yet.
+        act(() => {
+          startSignOutWaitingOnStorage();
+          const atOnce = useVoiceSessionStore.getState();
+          expect(atOnce.phase).toBe("idle");
+          expect(atOnce.endReason).toBe("session-changed");
         });
-      },
-    );
+        await settle();
+
+        act(() => {
+          engine().events?.onClosed("connection");
+        });
+        await settle();
+
+        const state = useVoiceSessionStore.getState();
+        expect(state.phase).toBe("idle");
+        expect(state.endReason).toBe("session-changed");
+        expect(fake.sentTexts).toEqual([]);
+        expect(mint).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("ends the call once at a confirmed sign-out, as session-changed, before any renewal and with nothing admitted for sending, and leaves no line for the new sign-in", async () => {
+      await dial();
+      expect(useVoiceSessionStore.getState().phase).toBe("live");
+      speak("Hold the build");
+      const original = useVoiceSessionStore.getState().sessionEnded;
+      const ends: Array<string | null> = [];
+      useVoiceSessionStore.setState({
+        sessionEnded: (reason) => {
+          ends.push(reason);
+          original(reason);
+        },
+      });
+
+      await signOutAndBackIn("user-1-again");
+
+      const state = useVoiceSessionStore.getState();
+      expect(state.phase).toBe("idle");
+      expect(ends).toEqual(["session-changed"]);
+      expect(ownsLastCall(state)).toBe(false);
+      expect(fake.sentTexts).toEqual([]);
+      expect(mint).toHaveBeenCalledTimes(1);
+      expect(engine().close).toHaveBeenCalled();
+    });
 
     describe.each<{
       readonly name: string;

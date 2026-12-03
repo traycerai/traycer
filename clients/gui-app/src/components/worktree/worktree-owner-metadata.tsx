@@ -126,7 +126,6 @@ export function WorktreeOwnerMetadataTooltip(props: {
             ownerId={props.ownerId}
             hostId={props.hostId}
             epicId={props.epicId}
-            ownerKind={props.ownerKind}
           />
           {/* `w-0 min-w-full` so the folder block takes the width the header
               settled on WITHOUT voting on it. Its run path is `break-all`, but

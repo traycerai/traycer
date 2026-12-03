@@ -113,7 +113,6 @@ function createRig(negotiated: SchemaVersion | null): Rig {
     cols: 80,
     rows: 24,
     reattachMode: "fresh",
-    kind: "terminal",
     viewer: "presentation",
     // The exact shape the production factory returns around the real client.
     streamClientFactory: (streamArgs) => {

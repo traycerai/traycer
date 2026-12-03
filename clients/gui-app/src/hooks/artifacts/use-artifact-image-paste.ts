@@ -12,6 +12,11 @@ import type {
   UseComposerPasteResult,
 } from "@/hooks/composer/use-composer-paste";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import {
+  isUnsyncedExitFenceHeld,
+  rollbackAdmittedBodyWrite,
+  runEpicWrite,
+} from "@/lib/windows/unsynced-exit-fence";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { commitArtifactImageWithRetry } from "./commit-artifact-image-with-retry";
 import { useArtifactImageOperations } from "./use-artifact-image-operations";
@@ -168,7 +173,7 @@ export function useArtifactImagePaste(
       },
       onSettled: async (accepted, converted) => {
         const acceptedIds = new Set(accepted.map((image) => image.operationId));
-        await Promise.allSettled(
+        const abortUninserted = Promise.allSettled(
           converted
             .filter((image) => !acceptedIds.has(image.operationId))
             .map(async (image) => {
@@ -176,25 +181,34 @@ export function useArtifactImagePaste(
               image.abortPending = false;
             }),
         );
-        const results = await Promise.allSettled(
-          accepted.map((image) => commitOperation(image.operationId)),
-        );
-        let failure: Error | null = null;
-        for (const [index, result] of results.entries()) {
-          const image = accepted[index];
-          if (result.status === "fulfilled") {
-            image.abortPending = false;
-            continue;
-          }
-          void abortOperation(image.operationId).catch(() => {});
-          image.abortPending = false;
-          failure ??=
-            result.reason instanceof Error
-              ? result.reason
-              : new Error("The artifact image could not be committed.");
-          removeArtifactImage(editor, image);
+        if (accepted.length === 0) {
+          await abortUninserted;
+          return;
         }
-        if (failure !== null) throw failure;
+        // Insertion and settlement start in the same turn. Register the
+        // dependent commit and any rollback before a seal can be requested.
+        await runEpicWrite(async () => {
+          await abortUninserted;
+          const results = await Promise.allSettled(
+            accepted.map((image) => commitOperation(image.operationId)),
+          );
+          let failure: Error | null = null;
+          for (const [index, result] of results.entries()) {
+            const image = accepted[index];
+            if (result.status === "fulfilled") {
+              image.abortPending = false;
+              continue;
+            }
+            void abortOperation(image.operationId).catch(() => {});
+            image.abortPending = false;
+            failure ??=
+              result.reason instanceof Error
+                ? result.reason
+                : new Error("The artifact image could not be committed.");
+            rollbackAdmittedBodyWrite(() => removeArtifactImage(editor, image));
+          }
+          if (failure !== null) throw failure;
+        });
       },
       onRejected: (error, aborted) => {
         if (aborted) return;
@@ -218,7 +232,13 @@ export function useArtifactImagePaste(
 
   const insertAttrs = useCallback(
     (images: ReadonlyArray<PreparedArtifactImage>): number => {
-      if (editor === null || editor.isDestroyed || !editor.isEditable) return 0;
+      if (
+        isUnsyncedExitFenceHeld() ||
+        editor === null ||
+        editor.isDestroyed ||
+        !editor.isEditable
+      )
+        return 0;
       const fragment = collaborationFragment(editor);
       const existingImages =
         fragment === null
@@ -283,7 +303,11 @@ export function useArtifactImagePaste(
       };
       return {
         insert: (images) => {
-          if (editor.isDestroyed || !editor.isEditable) {
+          if (
+            isUnsyncedExitFenceHeld() ||
+            editor.isDestroyed ||
+            !editor.isEditable
+          ) {
             release();
             return 0;
           }

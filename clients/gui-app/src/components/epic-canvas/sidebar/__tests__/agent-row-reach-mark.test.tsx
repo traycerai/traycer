@@ -444,7 +444,6 @@ function seedDoc(): Uint8Array {
   }
   epic.set("title", "Agent reach mark");
   epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("tuiAgents", new Y.Map<unknown>());
   epic.set("chats", chats);
   return Y.encodeStateAsUpdate(donor);
 }

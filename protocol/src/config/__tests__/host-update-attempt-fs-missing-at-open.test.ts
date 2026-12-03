@@ -12,6 +12,7 @@ import {
   readRegularFileBytesNoFollowSync,
   readRegularFileNoFollowProvingAbsence,
   readUpdateAttemptRecordAtPath,
+  readUpdateAttemptRecordProvingAbsence,
 } from "../host-update-attempt-fs";
 
 const openGap = vi.hoisted(() => {
@@ -103,7 +104,7 @@ describe("record readers when the open sees ENOENT", () => {
         step: () => renameSync(staged, path),
       };
 
-      const read = readRegularFileBytesNoFollowSync(path);
+      const read = readRegularFileBytesNoFollowSync(path, undefined);
 
       expect(openGap.sync).toBeNull();
       expect(read).toEqual({ kind: "absent" });
@@ -122,7 +123,7 @@ describe("record readers when the open sees ENOENT", () => {
         step: () => symlinkSync(target, path),
       };
 
-      const read = readRegularFileBytesNoFollowSync(path);
+      const read = readRegularFileBytesNoFollowSync(path, undefined);
 
       expect(openGap.sync).toBeNull();
       expect(read).toEqual({ kind: "not-regular" });
@@ -179,6 +180,25 @@ describe("record readers when the open sees ENOENT", () => {
       openGap.async = { path, step: () => rename(staged, path) };
 
       const read = await readRegularFileNoFollowProvingAbsence(path);
+
+      expect(openGap.async).toBeNull();
+      expect(read).toEqual({
+        kind: "unreadable",
+        cause: "attempt-record-appeared-at-open",
+      });
+    },
+  );
+
+  it.skipIf(isWindows)(
+    "reads an attempt record appearing in the async open gap as unreadable for absence decisions",
+    async () => {
+      const dir = await freshDir();
+      const path = join(dir, "update-attempt.json");
+      const staged = join(dir, "staged.json");
+      await writeFile(staged, "record text");
+      openGap.async = { path, step: () => rename(staged, path) };
+
+      const read = await readUpdateAttemptRecordProvingAbsence(dir);
 
       expect(openGap.async).toBeNull();
       expect(read).toEqual({

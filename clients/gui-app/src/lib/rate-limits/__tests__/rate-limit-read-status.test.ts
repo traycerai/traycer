@@ -5,6 +5,7 @@ import {
   HostTransportFailureError,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markNeverSent } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { isRateLimitReadStillRunningOnHost } from "@/lib/rate-limits/rate-limit-read-status";
 
 const BASE = {
@@ -45,6 +46,16 @@ function terminalPreDispatch(reason: string): HostTransportFailureError {
 describe("isRateLimitReadStillRunningOnHost", () => {
   it("is true only for a dispatched read we stopped waiting for", () => {
     expect(isRateLimitReadStillRunningOnHost(stillRunning())).toBe(true);
+  });
+
+  it("is false when the session was closed before the read left", () => {
+    const error = new HostTransportFailureError({
+      ...BASE,
+      message: "Remote session is closed",
+      fatalDetails: null,
+    });
+    markNeverSent(error);
+    expect(isRateLimitReadStillRunningOnHost(error)).toBe(false);
   });
 
   it("is false for a request the transport never dispatched", () => {

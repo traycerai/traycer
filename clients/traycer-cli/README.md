@@ -82,6 +82,8 @@ traycer host status --json
 
 Most commands support `--json`, which emits structured NDJSON events suitable for automation. The CLI also supports `--quiet` and `--no-progress` for logs, and honors non-interactive environments such as CI.
 
+On Windows, the `traycer host restart --json` result includes `data.supervisorRelaunchingPid` when an existing supervisor is relaunching the host. This optional field is a Windows-only observation.
+
 ## Provider Profiles
 
 A profile is an account a provider can run under: the provider's own CLI login (`ambient`), or a managed profile Traycer keeps separately so you can use more than one account. These commands manage the same profiles as the app's provider settings, so a change made in either shows in the other.
@@ -104,7 +106,6 @@ Traycer-launched agent sessions receive environment variables such as `TRAYCER_A
 
 ```sh
 traycer agent list
-traycer agent inbox
 traycer agent send --to <agent-id> --message "Can you review this change?"
 traycer workspace list
 traycer worktree create --workspace /path/to/repo --branch my-feature
@@ -121,7 +122,7 @@ These commands are mainly intended for Traycer-managed automation, but they are 
 
 With `--json`, each agent carries an `archived` field: `true`, `false`, or `null` when the host is too old to report it.
 
-Each agent also carries `profile` and `permissionMode`, the account and permission mode it runs with, in the form `traycer agent configure` takes as `--profile` and `--permission-mode`. Both are `null` when the host cannot say: an agent on the Terminal interface, another person's agent, an unanswered host, or a host too old to report them. The text output shows them as `profile:` and `mode:`, with `unobservable` when it cannot say.
+Each agent also carries `profile` and `permissionMode`, the account and permission mode it runs with, in the form `traycer agent configure` takes as `--profile` and `--permission-mode`. Both are `null` when the host cannot say: another person's agent, an unanswered host, or a host too old to report them. The text output shows them as `profile:` and `mode:`, with `unobservable` when it cannot say.
 
 ## Host Security
 
@@ -134,6 +135,15 @@ On supported platforms, the CLI supervises the host through the operating system
 Sign-in uses OAuth with PKCE on a local loopback callback. Credentials and CLI state are stored under your Traycer home directory, including shared auth state used by Traycer Desktop.
 
 Provider API keys are not configured through this CLI. Configure providers in Traycer Desktop under Settings > Providers.
+
+For `traycer whoami --json`, a `valid` status includes the verified personal
+`user` and the validating authority in `authnBaseUrl`. A managed team account
+returns `valid-team` and an account `identity`, with no `user` field. The local
+read returns `stored` for a personal sign-in or `stored-managed` for an
+unverified managed account claim. Ordinary signed-out and rejected results
+use `no-credentials` and `rejected`. Managed live checks can return `stopped`
+or `unconfirmed`. Transient managed checks return `E_HOST_UNREACHABLE` and
+exit 1.
 
 ## Troubleshooting
 

@@ -1,6 +1,23 @@
-// The host-v1.0.0 /rpc method-name set that defines the legacy/floor channel.
-// Keep this production list element-for-element identical to the guarded
-// __tests__ fixture; released-floor.test.ts pins the two together.
+/**
+ * The client compatibility epoch from which {@link RELEASED_FLOOR_METHOD_NAMES}
+ * is the floor. A peer below it advertised a floor this list no longer
+ * matches, so the two cannot complete a full handshake: a host built from
+ * this tree admits such a client to `host.status` only
+ * (`status-only-floor.ts`), and the compat gate checks a released baseline
+ * below it against that surface alone.
+ *
+ * It moves only when this list breaks again. Epoch 4 dropped the
+ * terminal-agent methods, which every epoch-2 and epoch-3 build carries.
+ * The internal release preflight refuses a host whose `minimumEpoch` is below
+ * this value, so a host that serves this floor never fully admits a client
+ * whose floor differs.
+ */
+export const RELEASED_FLOOR_MINIMUM_EPOCH = 4;
+
+// The /rpc method-name set that defines the floor channel for clients at or
+// above RELEASED_FLOOR_MINIMUM_EPOCH. Keep this production list
+// element-for-element identical to the guarded __tests__ fixture;
+// released-floor.test.ts pins the two together.
 export const RELEASED_FLOOR_METHOD_NAMES: readonly string[] = [
   "agent.create",
   "agent.getTranscript",
@@ -18,11 +35,6 @@ export const RELEASED_FLOOR_METHOD_NAMES: readonly string[] = [
   "agent.selectionGuide.setGlobal",
   "agent.sendMessage",
   "agent.stop",
-  "agent.tui.generateTitle",
-  "agent.tui.listHarnesses",
-  "agent.tui.prepareLaunch",
-  "agent.tui.recordActivity",
-  "agent.tui.turnEnded",
   "comments.listThreads",
   "comments.setThreadStatus",
   "editor.openPaths",
@@ -32,12 +44,10 @@ export const RELEASED_FLOOR_METHOD_NAMES: readonly string[] = [
   "epic.createArtifact",
   "epic.createChat",
   "epic.createCommentThread",
-  "epic.createTuiAgent",
   "epic.deleteArtifact",
   "epic.deleteChat",
   "epic.deleteComment",
   "epic.deleteCommentThread",
-  "epic.deleteTuiAgent",
   "epic.editComment",
   "epic.grantAccess",
   "epic.listCollaborators",
@@ -51,7 +61,6 @@ export const RELEASED_FLOOR_METHOD_NAMES: readonly string[] = [
   "epic.removeRepo",
   "epic.renameArtifact",
   "epic.renameChat",
-  "epic.renameTuiAgent",
   "epic.reparentArtifact",
   "epic.reparentChat",
   "epic.replyToCommentThread",
@@ -80,7 +89,6 @@ export const RELEASED_FLOOR_METHOD_NAMES: readonly string[] = [
   "providers.setEnabled",
   "providers.setEnvOverride",
   "providers.setSelection",
-  "providers.setTerminalAgentArgs",
   "providers.startLogin",
   "snapshots.clearLocalSnapshots",
   "snapshots.getLocalStorageSize",

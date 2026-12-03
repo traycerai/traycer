@@ -86,10 +86,11 @@ export function useAuthClaimCreditOffer(): UseMutationResult<
         return;
       }
       const claimed = outcome.offer;
-      queryClient.setQueryData<ReadonlyArray<CreditOffer>>(
-        authQueryKeys.creditOffers(context.auth, context.userId),
-        (offers) =>
-          offers?.map((offer) => (offer.id === claimed.id ? claimed : offer)),
+      const queryKey = authQueryKeys.creditOffers(context.auth, context.userId);
+      // A read already out was sent before the claim: it replaces nothing.
+      void queryClient.cancelQueries({ queryKey, exact: true });
+      queryClient.setQueryData<ReadonlyArray<CreditOffer>>(queryKey, (offers) =>
+        offers?.map((offer) => (offer.id === claimed.id ? claimed : offer)),
       );
     },
     onError: (error) => toastFromAuthError(error, CREDITS_PAGE.claimFailed),

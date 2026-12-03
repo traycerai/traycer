@@ -1,5 +1,6 @@
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import { environmentCloudQueryKey } from "@/hooks/environment/use-environment-cloud";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { removalLabel } from "@/components/settings/details/details-copy";
 import { hostListEnvironmentId } from "@/hooks/environment/environment-host-list-key";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -229,6 +230,7 @@ async function readSecretsList(
       viewerId,
       [],
     ),
+    meta: signInReadMeta(viewerId, null),
     queryFn: () =>
       context.environmentCloud("environment.secrets.list", { environmentId }),
     staleTime: 0,
