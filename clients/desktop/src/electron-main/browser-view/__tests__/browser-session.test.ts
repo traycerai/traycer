@@ -575,7 +575,10 @@ describe("browser view session policy", () => {
         type,
         file: basename(filePath),
       })),
-    ).toEqual([{ type: "frame", file: "guest-prompt.js" }]);
+    ).toEqual([
+      { type: "frame", file: "guest-prompt.js" },
+      { type: "frame", file: "guest-frame-watch.js" },
+    ]);
     expect(electronState.defaultSession?.preloadScripts).toEqual([]);
     expect(electronState.defaultSession?.permissionRequestHandler).toBeNull();
     expect(electronState.defaultSession?.permissionCheckHandler).toBeNull();
