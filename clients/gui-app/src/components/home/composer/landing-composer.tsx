@@ -242,6 +242,7 @@ function capturedChatSendPending(
 interface StagedLandingModelReadiness {
   readonly settled: boolean;
   readonly model: string | null;
+  readonly canRetryModel: boolean;
   readonly retryHandoff: () => Promise<void> | null;
 }
 
@@ -275,18 +276,20 @@ function useStagedLandingChatReadiness(input: {
     profileId: launch === null ? null : launch.settings.profileId,
     enabled: needsModel,
   });
-  if (readiness !== "ready" || launch === null) {
-    return {
-      settled: readiness !== "waiting",
-      model: null,
-      retryHandoff: defaultModel.retryHandoff,
-    };
-  }
+  if (needsModel) return defaultModel;
   return {
-    settled: !needsModel || defaultModel.settled,
-    model: launch.settings.model || defaultModel.model,
+    settled: readiness !== "waiting",
+    model: readiness === "ready" ? (launch?.settings.model ?? null) : null,
+    canRetryModel: false,
     retryHandoff: defaultModel.retryHandoff,
   };
+}
+
+function modelCatalogSettled(query: {
+  readonly isPending: boolean;
+  readonly isFetching: boolean;
+}): boolean {
+  return !query.isPending && !query.isFetching;
 }
 
 /** Resolve a concrete model while keeping the captured account for the send. */
@@ -303,12 +306,11 @@ function useStagedLandingDefaultModel(input: {
     subscribed: enabled,
   });
   const preferredModel = preferred.data?.models.at(0)?.slug ?? null;
-  const preferredSettled = !preferred.isPending && !preferred.isFetching;
   const useHarnessDefault =
     enabled &&
     profileId !== null &&
     preferredModel === null &&
-    preferredSettled;
+    modelCatalogSettled(preferred);
   const harnessModels = useGuiHarnessModelsQueryForClient(
     useHarnessDefault ? client : null,
     harnessId,
@@ -319,11 +321,14 @@ function useStagedLandingDefaultModel(input: {
       subscribed: useHarnessDefault,
     },
   );
-  const { isError: preferredError, refetch: refetchPreferred } = preferred;
-  const { isError: harnessError, refetch: refetchHarness } = harnessModels;
+  const catalog = useHarnessDefault ? harnessModels : preferred;
+  const model = catalog.data?.models.at(0)?.slug ?? null;
+  const settled = preferredModel !== null || modelCatalogSettled(catalog);
+  const { refetch: refetchPreferred } = preferred;
+  const { refetch: refetchHarness } = harnessModels;
+  const canRetryModel = enabled && settled && model === null;
   const retryHandoff = useCallback((): Promise<void> | null => {
-    if (!enabled || preferredModel !== null) return null;
-    if (!preferredError && !harnessError) return null;
+    if (!canRetryModel) return null;
     const reload = async (): Promise<void> => {
       const answer = await refetchPreferred({ cancelRefetch: false }).catch(
         () => null,
@@ -333,26 +338,8 @@ function useStagedLandingDefaultModel(input: {
       }
     };
     return reload();
-  }, [
-    enabled,
-    harnessError,
-    preferredError,
-    preferredModel,
-    profileId,
-    refetchHarness,
-    refetchPreferred,
-  ]);
-  if (preferredModel !== null) {
-    return { settled: true, model: preferredModel, retryHandoff };
-  }
-  if (!useHarnessDefault) {
-    return { settled: preferredSettled, model: null, retryHandoff };
-  }
-  return {
-    settled: !harnessModels.isPending && !harnessModels.isFetching,
-    model: harnessModels.data?.models.at(0)?.slug ?? null,
-    retryHandoff,
-  };
+  }, [canRetryModel, profileId, refetchHarness, refetchPreferred]);
+  return { settled, model, canRetryModel, retryHandoff };
 }
 
 function useLandingStagedHandoffReadiness(input: {
@@ -367,6 +354,7 @@ function useLandingStagedHandoffReadiness(input: {
   readonly chatLaunch: StagedChatLaunch | null;
   readonly model: string | null;
   readonly canSubmit: boolean;
+  readonly canRetryModel: boolean;
   readonly retryHandoff: () => Promise<void> | null;
 } {
   const { surfaceKey, ownerId, hostId, client, toolbarStore } = input;
@@ -397,6 +385,7 @@ function useLandingStagedHandoffReadiness(input: {
   return {
     chatLaunch,
     model: chat.model,
+    canRetryModel: chat.canRetryModel,
     retryHandoff: chat.retryHandoff,
     canSubmit:
       chatLaunch === null
@@ -954,6 +943,7 @@ export function LandingComposer(props: LandingComposerProps) {
     chatLaunch: stagedChatLaunch,
     model: stagedModel,
     canSubmit: canSubmitOnSandbox,
+    canRetryModel: canRetryStagedModel,
     retryHandoff,
   } = useLandingStagedHandoffReadiness({
     surfaceKey: composerSurfaceKey,
@@ -1383,7 +1373,9 @@ export function LandingComposer(props: LandingComposerProps) {
         return false;
       }
       if (stagedChatLaunch === null) return handleSubmit();
-      if (stagedModel === null) return false;
+      if (stagedModel === null) {
+        return canRetryStagedModel ? "not-sent" : false;
+      }
       const settings = { ...stagedChatLaunch.settings, model: stagedModel };
       return submitDraft({
         selection: selectionFromChatRunSettings(settings),
@@ -1396,6 +1388,7 @@ export function LandingComposer(props: LandingComposerProps) {
       });
     };
   }, [
+    canRetryStagedModel,
     composerSurfaceKey,
     handleSubmit,
     stagedChatLaunch,

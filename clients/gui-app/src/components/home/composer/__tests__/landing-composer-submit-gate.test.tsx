@@ -170,6 +170,11 @@ const testState = vi.hoisted(() => ({
       }>
     | undefined,
   providerListeners: new Set<() => void>(),
+  modelCatalogEnabled: false,
+  namedModels: [] as Array<ModelOption>,
+  harnessModels: [] as Array<ModelOption>,
+  modelRefetchProfiles: [] as Array<string | null>,
+  modelListeners: new Set<() => void>(),
   toolbarStore: null as {
     readonly setState: (patch: object) => void;
     readonly setAccountChosen: (chosen: boolean) => void;
@@ -512,6 +517,114 @@ function answerProviders(
   for (const listener of testState.providerListeners) listener();
 }
 
+function modelOption(
+  harnessId: ModelOption["harnessId"],
+  slug: string,
+): ModelOption {
+  return {
+    harnessId,
+    slug,
+    label: slug,
+    description: null,
+    contextWindow: null,
+    maxOutputTokens: null,
+    defaultReasoningEffort: null,
+    supportedReasoningEfforts: [
+      { id: "low", label: "Low", description: null },
+      { id: "high", label: "High", description: null },
+    ],
+    defaultServiceTier: null,
+    supportedServiceTiers: [],
+    metadata: {},
+  };
+}
+
+vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async (importOriginal) => {
+  const React = await import("react");
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/harnesses/use-gui-harness-catalog")
+    >();
+  return {
+    ...actual,
+    useGuiHarnessModelsQueryForClient: (
+      client: Parameters<typeof actual.useGuiHarnessModelsQueryForClient>[0],
+      harnessId: Parameters<typeof actual.useGuiHarnessModelsQueryForClient>[1],
+      workingDirectory: Parameters<
+        typeof actual.useGuiHarnessModelsQueryForClient
+      >[2],
+      activity: Parameters<typeof actual.useGuiHarnessModelsQueryForClient>[3],
+    ) => {
+      const query = actual.useGuiHarnessModelsQueryForClient(
+        client,
+        harnessId,
+        workingDirectory,
+        { ...activity, enabled: false, subscribed: false },
+      );
+      const models = React.useSyncExternalStore(
+        (listener) => {
+          testState.modelListeners.add(listener);
+          return () => testState.modelListeners.delete(listener);
+        },
+        () => {
+          if (!testState.modelCatalogEnabled) return undefined;
+          return activity.profileId === null
+            ? testState.harnessModels
+            : testState.namedModels;
+        },
+      );
+      const refetch: typeof query.refetch = (..._args) => {
+        testState.modelRefetchProfiles.push(activity.profileId);
+        if (activity.profileId === null) {
+          testState.harnessModels = [modelOption("codex", "sandbox-default")];
+        }
+        for (const listener of testState.modelListeners) listener();
+        const data = {
+          harnessId,
+          models:
+            activity.profileId === null
+              ? testState.harnessModels
+              : testState.namedModels,
+        };
+        return Promise.resolve({
+          ...query,
+          data,
+          error: null,
+          isError: false,
+          isPending: false,
+          isSuccess: true,
+          isLoading: false,
+          isInitialLoading: false,
+          isLoadingError: false,
+          isRefetching: false,
+          isRefetchError: false,
+          isFetching: false,
+          status: "success",
+          fetchStatus: "idle",
+        });
+      };
+      const settled = testState.modelCatalogEnabled;
+      return {
+        ...query,
+        data: settled ? { harnessId, models: models ?? [] } : undefined,
+        error: null,
+        isError: false,
+        isPending: !settled,
+        isSuccess: settled,
+        isLoading: false,
+        isInitialLoading: false,
+        isLoadingError: false,
+        isRefetching: false,
+        isRefetchError: false,
+        isFetching: false,
+        status: settled ? "success" : "pending",
+        fetchStatus: "idle",
+        refetch,
+      };
+    },
+  };
+});
+
 // Legacy cases supply gate answers; the held-auth cases run the real staged
 // gate against the auth-query boundary to exercise the Send continuation.
 // The Terminal-account line reads the host picker's options for the run's
@@ -818,6 +931,10 @@ afterEach(() => {
   testState.displayedHarness = "claude";
   testState.catalogHostId = null;
   testState.providers = undefined;
+  testState.modelCatalogEnabled = false;
+  testState.namedModels = [];
+  testState.harnessModels = [];
+  testState.modelRefetchProfiles.length = 0;
   testState.workspaceReady = true;
   testState.profileDisabled = false;
   testState.packBlocked = false;
@@ -1523,6 +1640,100 @@ describe("LandingComposer direct submit gate", () => {
       expect(testState.submit).not.toHaveBeenCalled();
       expect(readStagedSandbox("landing:window-test")?.chatLaunch).toEqual(
         captured,
+      );
+    });
+
+    it("re-reads empty named and harness catalogs on Send Again and creates with the captured account", async () => {
+      landingDrafts.drafts = [{ id: "pending-test", closed: false }];
+      onTestFinished(() => {
+        landingDrafts.drafts = [];
+      });
+      testState.placementAdmits = false;
+      testState.submit.mockReturnValueOnce(null);
+      testState.pickHarness = "codex";
+      testState.pickModel = "";
+      testState.displayedHarness = "codex";
+      testState.modelSlug = "";
+      testState.modelCatalogEnabled = true;
+      useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
+
+      await sendFromComposerWithSetup(() => {
+        const sourceToolbar = testState.toolbarStore;
+        if (sourceToolbar === null) throw new Error("expected toolbar store");
+        sourceToolbar.setDefaultAccount({
+          harnessId: "codex",
+          profileId: "codex-named",
+        });
+        expect(sourceToolbar.rawSelection().modelSlug).toBe("");
+        expect(sourceToolbar.shownSelection().profileId).toBe("codex-named");
+      });
+
+      const captured = readStagedSandbox("landing:window-test")?.chatLaunch;
+      expect(captured?.settings).toMatchObject({
+        harnessId: "codex",
+        model: "",
+        profileId: "codex-named",
+      });
+      expect(testState.submit).not.toHaveBeenCalled();
+
+      testState.toolbarStore?.setDefaultAccount(null);
+      act(() => {
+        testState.catalogHostId = "host-test";
+        testState.displayedHarness = "codex";
+        testState.modelSlug = "";
+        testState.toolbarStore?.setState({
+          catalog: {
+            hostId: "host-test",
+            harnesses: [
+              {
+                id: "codex",
+                enabled: true,
+                available: true,
+                availabilityPending: false,
+                modes: ["gui", "tui"],
+              },
+              {
+                id: "traycer",
+                enabled: true,
+                available: true,
+                availabilityPending: false,
+                modes: ["gui", "tui"],
+              },
+            ],
+            modelsHarnessId: "codex",
+            modelsProfileId: "codex-named",
+            models: [],
+            modelsLoaded: true,
+            modelsFailed: false,
+          },
+        });
+        useStagedSandboxStore.getState().report("landing:window-test", {
+          phase: "handoff",
+          createdHostId: "host-test",
+        });
+      });
+
+      await waitFor(() =>
+        expect(readStagedSandbox("landing:window-test")?.failure).toEqual({
+          kind: "not-sent",
+        }),
+      );
+      expect(testState.modelRefetchProfiles).toEqual([]);
+      fireEvent.click(screen.getByTestId("sandbox-refusal-send-again"));
+
+      await waitFor(() => expect(testState.submit).toHaveBeenCalledTimes(1));
+      expect(testState.modelRefetchProfiles).toEqual(["codex-named", null]);
+      expect(testState.submit.mock.calls[0]?.[0]).toMatchObject({
+        toolbar: {
+          selection: {
+            harnessId: "codex",
+            modelSlug: "sandbox-default",
+            profileId: "codex-named",
+          },
+        },
+      });
+      await waitFor(() =>
+        expect(readStagedSandbox("landing:window-test")).toBeNull(),
       );
     });
   });

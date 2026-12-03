@@ -656,11 +656,11 @@ function useSandboxGetStagedReadinessLine(
 
 /**
  * What a staged resubmit did: `true` its create went out, `false` it was
- * refused because no agent runs on the new host, or, while the send is still
- * being prepared (its images read and inlined), a promise of whether it
- * reached its create.
+ * refused because no agent runs on the new host, `"not-sent"` it can be
+ * retried, or, while the send is still being prepared (its images read and
+ * inlined), a promise of whether it reached its create.
  */
-export type StagedResubmit = boolean | Promise<boolean>;
+export type StagedResubmit = boolean | "not-sent" | Promise<boolean>;
 
 /**
  * The handoff each surface's resubmit is still being prepared for, so the
@@ -788,6 +788,10 @@ export function useStagedSandboxHandoff(input: {
     const outcome = submit();
     if (outcome === true) {
       useStagedSandboxStore.getState().clear(surfaceKey);
+      return;
+    }
+    if (outcome === "not-sent") {
+      settleResubmit(surfaceKey, handoffId, false);
       return;
     }
     if (outcome === false) {
