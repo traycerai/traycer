@@ -378,11 +378,9 @@ export function landIntroDraft(input: {
     at: intro.openedAt,
     opensInTabId: null,
   });
-  const held = introDraftMarker(input.draftId);
   if (
     input.settlement.kind === "current" &&
-    held !== null &&
-    sameLandingDraftIntro(held, intro)
+    introDraftMarkedAs(input.draftId, intro)
   ) {
     useLandingDraftStore.getState().setDraftIntro(input.draftId, null);
   }
@@ -402,6 +400,19 @@ export function introDraftMarker(
   draftId: string | null,
 ): LandingDraftIntro | null {
   return markerOf(useLandingDraftStore.getState().drafts, draftId) ?? null;
+}
+
+/**
+ * Whether draft `draftId` is marked now as it was when its text was sent
+ * under `intro`: that very marker, or none as then.
+ */
+export function introDraftMarkedAs(
+  draftId: string,
+  intro: LandingDraftIntro | null,
+): boolean {
+  const held = introDraftMarker(draftId);
+  if (held === null || intro === null) return held === intro;
+  return sameLandingDraftIntro(held, intro);
 }
 
 /**

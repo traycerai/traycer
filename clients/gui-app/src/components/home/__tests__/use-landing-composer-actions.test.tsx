@@ -3787,7 +3787,7 @@ describe("useLandingComposerActions", () => {
       queryClient.clear();
     });
 
-    it("lands a create as the draft was marked when sent, though it is marked a factory before the reply", async () => {
+    it("lands a create as the draft was marked when sent, though it is marked a factory before the reply, and keeps the draft with that newer marker", async () => {
       const draftId = markedDraft("draft-remarked", TASK_INTRO, "Plan it");
       const createGate = deferred<unknown>();
       landingMocks.request.mockImplementation((method) =>
@@ -3815,6 +3815,29 @@ describe("useLandingComposerActions", () => {
         expect(readChatGreeting(chatId)?.script).toBe("task");
       });
       expect(persistedFactoryColor(epicId)).toBeNull();
+      // Its text is the one sent, but it is a new factory now: it stays.
+      expect(hasDraft(draftId)).toBe(true);
+      expect(introOf(draftId)).toEqual(FACTORY_INTRO);
+      queryClient.clear();
+    });
+
+    it("lands a create sent and still marked as sent, and the draft goes with its marker", async () => {
+      const draftId = markedDraft("draft-as-sent", TASK_INTRO, "Plan it");
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderActions(draftId, queryClient);
+      submitDraft(result.current, draftId, "Plan it");
+      await waitFor(() => {
+        expect(createPayload()).toBeDefined();
+      });
+      const chatId = foldedChatIdFromCreateEpicPayload(createPayload());
+      if (chatId === null) throw new Error("expected a chat id");
+
+      await waitFor(() => {
+        expect(readChatGreeting(chatId)?.script).toBe("task");
+      });
+      expect(hasDraft(draftId)).toBe(false);
       queryClient.clear();
     });
 

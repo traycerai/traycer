@@ -157,6 +157,7 @@ import {
   introDraftPinsOwner,
   isIntroDraft,
   introDraftMarker,
+  introDraftMarkedAs,
   landIntroDraft,
   landIntroDraftWithoutChat,
   type IntroAdmissionSandbox,
@@ -932,6 +933,13 @@ export function useLandingComposerActions(
       // which is the kind of divergence nothing would notice until someone
       // lost a tab.
       const placeLandedEpic = (settlement: DraftSubmissionSettlement): void => {
+        // The draft goes with the epic only while it holds what was sent,
+        // its text and its marker: one marked anew since is still a new task
+        // or factory, and stays a draft with its newer marker. Read before
+        // the landing clears the marker it was sent under.
+        const asSent =
+          settlement.kind === "current" &&
+          introDraftMarkedAs(attempt.draftId, introAtSend);
         landIntroDraft({
           intro: introAtSend,
           draftId: attempt.draftId,
@@ -941,7 +949,7 @@ export function useLandingComposerActions(
           settlement,
         });
         args.onCreated?.(epicId);
-        if (settlement.kind === "current") {
+        if (asSent) {
           placeCreatedDraftEpic({
             draftId: attempt.draftId,
             epicId,
@@ -967,9 +975,9 @@ export function useLandingComposerActions(
           });
           return;
         }
-        // Content changed after send: keep that later edit. A close during
-        // create used to be the same branch because close destroyed the row;
-        // now close retains, so `"closed"` must still delete, or
+        // Content or marker changed after send: keep that later edit. A close
+        // during create used to be the same branch because close destroyed
+        // the row; now close retains, so `"closed"` must still delete, or
         // the sent text stays as a draft alongside the new epic.
         placeCreatedEpicInBackground(epicId, epicTitle);
         if (settlement.kind === "closed") {
