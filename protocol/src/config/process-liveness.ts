@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { windowsProcessToolPath } from "./windows-process-tools";
 
 /**
  * Does a pid name a running process - asked WITHOUT blocking the event loop.
@@ -17,6 +18,8 @@ import { execFile } from "node:child_process";
  *   refused or timed out; an unexpected errno). Never break evidence.
  */
 export type ProcessLivenessVerdict = "alive" | "dead" | "indeterminate";
+
+export const WINDOWS_TASKLIST_LIVENESS_TIMEOUT_MS = 3_000;
 
 /**
  * POSIX: `process.kill(pid, 0)`, which spawns nothing - EPERM is alive (the
@@ -39,11 +42,17 @@ export async function probeProcessLivenessAsync(
       return code === "ESRCH" ? "dead" : "indeterminate";
     }
   }
+  const tasklist = windowsProcessToolPath("tasklist");
+  if (tasklist === null) return "indeterminate";
   const stdout = await new Promise<string | null>((resolve) => {
     execFile(
-      "tasklist",
+      tasklist,
       ["/FI", `PID eq ${pid}`, "/NH", "/FO", "CSV"],
-      { encoding: "utf8", windowsHide: true, timeout: 3_000 },
+      {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: WINDOWS_TASKLIST_LIVENESS_TIMEOUT_MS,
+      },
       (err, out) => resolve(err === null ? out : null),
     );
   });

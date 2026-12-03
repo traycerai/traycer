@@ -269,6 +269,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "The sign-in the token held for a person and host was minted with, matched by the token itself; it labels that token for every asker and no purchase is read from it",
   },
+  "shared/auth/host-token-source.ts::storedIn": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The local storage era of a token for a user and host id. Retiring the user clears the mark and advances the required era, so an old token is hidden before deletion lands.",
+  },
   "shared/auth/host-token-source.ts::tokens": { class: "RULING", ruling: "G3" },
   "shared/auth/host-token-store.ts::table": { class: "RULING", ruling: "G3" },
   "shared/auth/host-token-store.ts::forUser": { class: "RULING", ruling: "G3" },
