@@ -98,9 +98,8 @@ export interface ScreencastSessionRefs {
   readonly videoRef: RefObject<HTMLVideoElement | null>;
   readonly imeInputRef: RefObject<HTMLInputElement | null>;
   /**
-   * A second hidden input, wired the same as the first. A press during a
-   * composition moves focus to whichever of the two does not hold it, because
-   * a keyboard ends its composition only when a different field takes focus.
+   * A second hidden input lets the keyboard see a different focused field
+   * when a press ends a composition.
    */
   readonly imeSpareInputRef: RefObject<HTMLInputElement | null>;
 }
@@ -1358,7 +1357,8 @@ export function createScreencastController(options: {
       invalidateTextTarget("displaced");
     }
     const composition = openComposition;
-    if (composition === null) return;
+    // A lost tap must not reopen the keyboard after focus leaves the IME.
+    if (composition === null || !isKeyInput(document.activeElement)) return;
     const otherKeyInput =
       composition.input === refs.imeInputRef.current
         ? refs.imeSpareInputRef

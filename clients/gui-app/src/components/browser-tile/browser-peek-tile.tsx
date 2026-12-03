@@ -494,6 +494,7 @@ function ScreencastPeekSurface(props: {
       <input
         ref={imeSpareInputRef}
         aria-label="Browser IME input 2"
+        tabIndex={-1}
         {...keyInputProps}
       />
       {!props.showStartPage && session.composing ? (

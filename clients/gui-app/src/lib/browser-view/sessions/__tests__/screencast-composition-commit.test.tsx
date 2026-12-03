@@ -452,6 +452,19 @@ describe("a press ends the keyboard's composition", () => {
     },
   );
 
+  it("leaves focus outside the IME when a tap cannot land", () => {
+    const mounted = mountController(undefined);
+    const { overlay, imeInput } = mounted;
+    armViaGesture(mounted, 1);
+    imeInput.focus();
+    compose(imeInput, "abc");
+    imeInput.blur();
+
+    press(overlay, "touch");
+
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it("moves focus back at the next press that ends a composition", () => {
     const mounted = mountController(undefined);
     const { controller, overlay, imeInput, imeSpareInput, sent } = mounted;
