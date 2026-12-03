@@ -4,6 +4,7 @@ import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEffect } from "react";
 import {
+  CURRENT_SCREENCAST_LINE,
   FakeStreamClient,
   runnerOpenExternalLinkModule,
   type FakeStreamSession,
@@ -16,7 +17,11 @@ import {
   makeFreshPeekNode,
   streamAuthRevalidatorModule,
   tabHostIdModule,
+  ScreencastLineStreamClient,
+  pointerAim,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
+import { UNAIMED_CLICK } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
+import { UNAIMED_WHEEL } from "@/lib/browser-view/sessions/screencast-input-encoding";
 import {
   BrowserPeekTile,
   type BrowserPeekNode,
@@ -304,6 +309,17 @@ function clickTile(button: HTMLElement): void {
   fireEvent.pointerUp(button, { ...init, button: 0, buttons: 0 });
 }
 
+function wheelTile(button: HTMLElement): void {
+  fireEvent.wheel(button, { clientX: 400, clientY: 300, deltaY: 40 });
+}
+
+function swipeTile(button: HTMLElement): void {
+  const finger = { pointerId: 3, pointerType: "touch", clientX: 400 };
+  fireEvent.pointerDown(button, { ...finger, clientY: 300, buttons: 1 });
+  fireEvent.pointerMove(button, { ...finger, clientY: 200, buttons: 1 });
+  fireEvent.pointerUp(button, { ...finger, clientY: 200, buttons: 0 });
+}
+
 function openInputChannels(index: number): void {
   const { handlers } = peers[index];
   for (const label of ["input-reliable", "input-lossy"] as const) {
@@ -466,7 +482,10 @@ describe("BrowserPeekTile video plane", () => {
     peers.length = 0;
     peekNode = freshNode();
     hookState.visible = true;
-    hookState.streamClient = new FakeStreamClient(true);
+    hookState.streamClient = new ScreencastLineStreamClient(
+      true,
+      CURRENT_SCREENCAST_LINE,
+    );
   });
 
   afterEach(() => {
@@ -570,7 +589,7 @@ describe("BrowserPeekTile video plane", () => {
     expect(planeStates(stream)).toHaveLength(1);
   });
 
-  it("keeps the JPEG visible without sending video input before a frame decodes", async () => {
+  it("keeps the JPEG visible, aiming no input at it, before a video frame decodes", async () => {
     renderTile();
     paintJpeg(7, [1, 2, 3]);
 
@@ -584,7 +603,7 @@ describe("BrowserPeekTile video plane", () => {
     giveSurfaceABox(button);
     giveSurfaceABox(image);
     clickTile(button);
-    expect(pointerFrames()).toEqual([]);
+    expect(pointerFrames().map(pointerAim)).toEqual(UNAIMED_CLICK);
 
     const video = attachTrack(0);
     giveSurfaceABox(video);
@@ -596,11 +615,14 @@ describe("BrowserPeekTile video plane", () => {
     expect(image.hidden).toBe(true);
     expect(video.className).not.toContain("opacity-0");
     clickTile(button);
-    expect(pointerFrames().map((frame) => frame.type)).toEqual(["down", "up"]);
-    expect(pointerFrames()[0]?.viewportEpoch).toBe(9);
+    expect(pointerFrames().map(pointerAim)).toEqual([
+      ...UNAIMED_CLICK,
+      ["down", null, 9],
+      ["up", null, 9],
+    ]);
   });
 
-  it("drops a queued video tap when the painted plane's epoch changes", async () => {
+  it("sends a queued video tap on its press epoch when the painted plane's epoch changes", async () => {
     renderTile();
     await offer(1, "video");
     const video = attachTrack(0);
@@ -649,10 +671,15 @@ describe("BrowserPeekTile video plane", () => {
       );
     });
 
-    expect(pointerFrames()).toEqual([]);
+    // Epoch 9 is superseded, so the host refuses it, and the tap still takes
+    // control.
+    expect(pointerFrames()).toMatchObject([
+      { type: "down", viewportEpoch: 9, castSequence: null },
+      { type: "up", viewportEpoch: 9, castSequence: null },
+    ]);
   });
 
-  it("drops an armed video tap when the viewport epoch changes before release", async () => {
+  it("sends an armed video tap on its press epoch when the viewport epoch changes before release", async () => {
     renderTile();
     await offer(1, "video");
     const video = attachTrack(0);
@@ -691,7 +718,10 @@ describe("BrowserPeekTile video plane", () => {
     });
     fireEvent.pointerUp(button, { ...touch, buttons: 0 });
 
-    expect(pointerFrames()).toHaveLength(frameCount);
+    expect(pointerFrames().slice(frameCount)).toMatchObject([
+      { type: "down", viewportEpoch: 9 },
+      { type: "up", viewportEpoch: 9 },
+    ]);
   });
 
   it("falls back to the loader, then to JPEG once frames actually arrive", async () => {
@@ -1013,10 +1043,10 @@ describe("BrowserPeekTile video plane", () => {
     expect(loaderShown()).toBe(false);
   });
 
-  it("withholds pointer input until the video plane has decoded a frame", async () => {
+  it("aims no pointer input until the video plane has decoded a frame", async () => {
     renderTile();
     // Geometry without pixels: the frame size is known all the way through, so
-    // the ONLY thing withholding a pointer below is the missing paint surface.
+    // the ONLY thing leaving a pointer unaimed below is the missing paint surface.
     emitStarted();
     await offer(1, "video");
     const button = armTile();
@@ -1024,7 +1054,7 @@ describe("BrowserPeekTile video plane", () => {
 
     // (a) The connecting loader: no plane at all, nothing to aim at.
     clickTile(button);
-    expect(pointerFrames()).toEqual([]);
+    expect(pointerFrames().map(pointerAim)).toEqual(UNAIMED_CLICK);
 
     // (b) The track arrived and the element is mounted, but it has decoded
     // nothing - it is a blank box over the same loader, not a surface.
@@ -1035,13 +1065,21 @@ describe("BrowserPeekTile video plane", () => {
       fireEvent(video, new Event("resize"));
     });
     clickTile(button);
-    expect(pointerFrames()).toEqual([]);
+    expect(pointerFrames().map(pointerAim)).toEqual([
+      ...UNAIMED_CLICK,
+      ...UNAIMED_CLICK,
+    ]);
 
     // (c) The first decoded frame is the boundary: now there are pixels the
     // viewer can see, and a pointer means something.
     decodeFrame(video);
     clickTile(button);
-    expect(pointerFrames().map((frame) => frame.type)).toEqual(["down", "up"]);
+    expect(pointerFrames().map(pointerAim)).toEqual([
+      ...UNAIMED_CLICK,
+      ...UNAIMED_CLICK,
+      ["down", null, 9],
+      ["up", null, 9],
+    ]);
   });
 
   it("stamps a queued finger tap on the video plane with the epoch alone", async () => {
@@ -1664,7 +1702,7 @@ describe("BrowserPeekTile video plane", () => {
     },
   );
 
-  it("withholds identical fallback JPEG input until the image is showing", async () => {
+  it("aims no input at an identical fallback JPEG until the image is showing", async () => {
     renderTile();
     paintJpeg(1, [1, 2, 3]);
     const image = screencastImage();
@@ -1694,13 +1732,17 @@ describe("BrowserPeekTile video plane", () => {
       jpegFrame(2, [1, 2, 3]);
       expect(image.hidden).toBe(true);
       clickTile(button);
-      expect(pointerFrames()).toEqual([]);
+      expect(pointerFrames().map(pointerAim)).toEqual(UNAIMED_CLICK);
       await Promise.resolve();
     });
 
     expect(image.hidden).toBe(false);
     clickTile(button);
-    expect(pointerFrames().map((frame) => frame.castSequence)).toEqual([2, 2]);
+    expect(pointerFrames().map(pointerAim)).toEqual([
+      ...UNAIMED_CLICK,
+      ["down", 2, null],
+      ["up", 2, null],
+    ]);
   });
 
   it("clears a held reconnect marker when the next JPEG matches the decoded still", async () => {
@@ -1890,6 +1932,34 @@ describe("BrowserPeekTile video plane", () => {
     });
   });
 
+  it.each([
+    ["a wheel, queued for the grant", wheelTile, false],
+    ["a wheel, on an armed tile", wheelTile, true],
+    ["a swipe, queued for the grant", swipeTile, false],
+    ["a swipe, on an armed tile", swipeTile, true],
+  ] as const)(
+    "takes control with %s before the video paints, though the lossy channel loses it",
+    async (_name, scroll, armed) => {
+      vi.useFakeTimers();
+      renderTile();
+      await offer(1, "video");
+      openInputChannels(0);
+      const button = screen.getByRole("button", {
+        name: "Browser screencast controls",
+      });
+      if (armed) armTile();
+
+      scroll(button);
+      if (!armed) armTile();
+      act(() => {
+        vi.advanceTimersByTime(50);
+      });
+
+      // The stream carries a copy of what goes reliably, and nothing else does.
+      expect(pointerFrames()).toMatchObject([UNAIMED_WHEEL]);
+    },
+  );
+
   it("restores JPEG input after a fallback whose frame landed while hidden", async () => {
     vi.useFakeTimers();
     renderTile();
@@ -1914,10 +1984,10 @@ describe("BrowserPeekTile video plane", () => {
     giveSurfaceABox(image);
     markImageComplete(image);
 
-    // The field symptom: the host still holds the arm, and every click is
-    // dropped here with nothing to correlate it against.
+    // The field symptom: the host still holds the arm, and every click
+    // names nothing here, with nothing to correlate it against.
     clickTile(button);
-    expect(pointerFrames()).toEqual([]);
+    expect(pointerFrames().map(pointerAim)).toEqual(UNAIMED_CLICK);
 
     // A complete but broken image, or an element still showing the previous
     // source, cannot supply the new frame's coordinates.
@@ -1931,7 +2001,6 @@ describe("BrowserPeekTile video plane", () => {
       });
       setVisibility("visible");
       clickTile(button);
-      expect(pointerFrames()).toEqual([]);
       setVisibility("hidden");
     }
 
@@ -1944,8 +2013,13 @@ describe("BrowserPeekTile video plane", () => {
     setVisibility("visible");
     clickTile(button);
 
-    expect(pointerFrames().map((frame) => frame.type)).toEqual(["down", "up"]);
-    expect(pointerFrames()[0]?.castSequence).toBe(37);
+    expect(pointerFrames().map(pointerAim)).toEqual([
+      ...UNAIMED_CLICK,
+      ...UNAIMED_CLICK,
+      ...UNAIMED_CLICK,
+      ["down", 37, null],
+      ["up", 37, null],
+    ]);
   });
 });
 
@@ -2001,7 +2075,10 @@ describe("BrowserPeekTile input ack", () => {
     peers.length = 0;
     peekNode = freshNode();
     hookState.visible = true;
-    hookState.streamClient = new FakeStreamClient(true);
+    hookState.streamClient = new ScreencastLineStreamClient(
+      true,
+      CURRENT_SCREENCAST_LINE,
+    );
   });
 
   afterEach(() => {

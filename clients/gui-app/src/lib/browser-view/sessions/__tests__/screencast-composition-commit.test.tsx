@@ -1,0 +1,393 @@
+import { describe, expect, it } from "vitest";
+import { fireEvent } from "@testing-library/react";
+import type { ScreencastController } from "@/lib/browser-view/sessions/screencast-controller";
+import {
+  FRAME_METADATA,
+  armViaGesture,
+  mountController,
+  pageDialog,
+  pageInput,
+  presentedAt,
+} from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
+
+const PRESS_POINT = { clientX: 200, clientY: 300 } as const;
+
+const PRESS_TYPES = ["touch", "mouse", "pen"] as const;
+
+/** Pen takes the mouse path, so a case pinning the shared guards skips it. */
+const PRESS_PATHS = ["touch", "mouse"] as const;
+
+type PressType = (typeof PRESS_TYPES)[number];
+
+/** A press and its release at `PRESS_POINT`, as `pointerType` reports them. */
+function press(overlay: HTMLElement, pointerType: PressType): void {
+  const pointer = { pointerId: 2, pointerType, ...PRESS_POINT, button: 0 };
+  fireEvent.pointerDown(overlay, { ...pointer, buttons: 1, detail: 1 });
+  fireEvent.pointerUp(overlay, { ...pointer, buttons: 0, detail: 1 });
+}
+
+/**
+ * The keyboard's open composition now reads `text`, not yet committed: the
+ * input holds it, as a browser's does while a composition is open.
+ */
+function composeTo(imeInput: HTMLInputElement, text: string): void {
+  imeInput.value = text;
+  fireEvent(
+    imeInput,
+    new InputEvent("input", {
+      bubbles: true,
+      inputType: "insertCompositionText",
+      data: text,
+      isComposing: true,
+    }),
+  );
+}
+
+/** The keyboard starting a composition that reads `text`. */
+function compose(imeInput: HTMLInputElement, text: string): void {
+  fireEvent.compositionStart(imeInput);
+  composeTo(imeInput, text);
+}
+
+describe("a press while the keyboard composes", () => {
+  it.each(PRESS_TYPES)(
+    "commits the composed text ahead of a %s press, once",
+    (pointerType) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, sent } = mounted;
+      armViaGesture(mounted, 1);
+      controller.notePresentedFrame(presentedAt(7));
+
+      compose(imeInput, "t7user5");
+      press(overlay, pointerType);
+      fireEvent.compositionEnd(imeInput, { data: "t7user5" });
+      compose(imeInput, "next");
+      fireEvent.compositionEnd(imeInput, { data: "next" });
+
+      expect(pageInput(sent)).toEqual([
+        "insertText t7user5",
+        "down",
+        "up",
+        "insertText next",
+      ]);
+    },
+  );
+
+  // The press lands outside the keyboard's field, so its composition stays
+  // open: what it adds afterwards was typed for the field the press chose.
+  it.each(PRESS_PATHS)(
+    "sends what the keyboard composes after a %s press past what it committed",
+    (pointerType) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, sent } = mounted;
+      armViaGesture(mounted, 1);
+      controller.notePresentedFrame(presentedAt(7));
+
+      compose(imeInput, "t7us");
+      press(overlay, pointerType);
+      composeTo(imeInput, "t7user5");
+      fireEvent.compositionEnd(imeInput, { data: "t7user5" });
+
+      expect(pageInput(sent)).toEqual([
+        "insertText t7us",
+        "down",
+        "up",
+        "insertText er5",
+      ]);
+    },
+  );
+
+  // What the keyboard adds after a press the page never received was meant
+  // for the field that press would have chosen, so it reaches no field.
+  it.each(PRESS_PATHS)(
+    "drops what the keyboard composes between a lost %s press and the press that lands",
+    (pointerType) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, sent } = mounted;
+      armViaGesture(mounted, 1);
+
+      compose(imeInput, "ab");
+      press(overlay, pointerType);
+      composeTo(imeInput, "abcd");
+      controller.notePresentedFrame(presentedAt(7));
+      press(overlay, pointerType);
+      composeTo(imeInput, "abcdef");
+      fireEvent.compositionEnd(imeInput, { data: "abcdef" });
+
+      // The first press names no surface, so the host refuses it.
+      expect(pageInput(sent)).toEqual([
+        "insertText ab",
+        "down",
+        "up",
+        "down",
+        "up",
+        "insertText ef",
+      ]);
+    },
+  );
+
+  // A navigation leaves an open composition to take control when it ends, for
+  // the text it drops. Text a press already sent asks for nothing more.
+  it.each([
+    { typedAfter: "", taken: [] },
+    { typedAfter: "er5", taken: ["wheel"] },
+  ])(
+    "ends a committed composition on the page the press opened, with '$typedAfter' typed there",
+    ({ typedAfter, taken }) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, sent } = mounted;
+      armViaGesture(mounted, 1);
+      controller.noteNavState("https://first.test", false);
+      controller.notePresentedFrame(presentedAt(7));
+
+      compose(imeInput, "t7us");
+      press(overlay, "touch");
+      controller.noteNavState("https://second.test", false);
+      fireEvent.compositionEnd(imeInput, { data: `t7us${typedAfter}` });
+
+      expect(pageInput(sent)).toEqual([
+        "insertText t7us",
+        "down",
+        "up",
+        ...taken,
+      ]);
+    },
+  );
+
+  it("sends only the press when a navigation had already cancelled the composition", () => {
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    armViaGesture(mounted, 1);
+    controller.noteNavState("https://first.test", false);
+
+    compose(imeInput, "t7user5");
+    controller.noteNavState("https://second.test", false);
+    controller.notePresentedFrame(presentedAt(7));
+    press(overlay, "touch");
+    fireEvent.compositionEnd(imeInput, { data: "t7user5" });
+
+    expect(pageInput(sent)).toEqual(["down", "up"]);
+  });
+
+  it("commits a composition once across two presses", () => {
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    armViaGesture(mounted, 1);
+    controller.notePresentedFrame(presentedAt(7));
+
+    compose(imeInput, "abc");
+    press(overlay, "touch");
+    press(overlay, "touch");
+    fireEvent.compositionEnd(imeInput, { data: "abc" });
+
+    expect(pageInput(sent)).toEqual([
+      "insertText abc",
+      "down",
+      "up",
+      "down",
+      "up",
+    ]);
+  });
+
+  it.each([
+    ["a conversion", "とうきょう", "東京"],
+    ["an autocorrection", "helo", "hello"],
+  ])(
+    "sends nothing more when %s rewrites what a press committed",
+    (_rewrite, composed, committed) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, sent } = mounted;
+      armViaGesture(mounted, 1);
+      controller.notePresentedFrame(presentedAt(7));
+
+      compose(imeInput, composed);
+      press(overlay, "touch");
+      fireEvent.compositionEnd(imeInput, { data: committed });
+
+      expect(pageInput(sent)).toEqual([`insertText ${composed}`, "down", "up"]);
+    },
+  );
+
+  it.each([
+    [
+      "a page dialog",
+      (controller: ScreencastController) =>
+        controller.setActiveDialog(pageDialog(1)),
+    ],
+    [
+      "a navigation",
+      (controller: ScreencastController) =>
+        controller.noteNavState("https://second.test", false),
+    ],
+    [
+      "a lost arm",
+      (controller: ScreencastController) => controller.clearLocalArm(false),
+    ],
+  ] as const)(
+    "commits nothing at a press after %s took the composition's field",
+    (_cause, displace) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, sent } = mounted;
+      controller.noteNavState("https://first.test", false);
+      armViaGesture(mounted, 1);
+      controller.notePresentedFrame(presentedAt(7));
+
+      compose(imeInput, "abc");
+      displace(controller);
+      press(overlay, "touch");
+      controller.noteArmed(2);
+      fireEvent.compositionEnd(imeInput, { data: "abc" });
+
+      expect(sent.filter((frame) => frame.kind === "insertText")).toEqual([]);
+    },
+  );
+
+  it("leaves the composition open across a touch scroll", () => {
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    armViaGesture(mounted, 1);
+    controller.notePresentedFrame(presentedAt(7));
+    const finger = { pointerId: 2, pointerType: "touch", button: 0 };
+
+    compose(imeInput, "abc");
+    fireEvent.pointerDown(overlay, { ...finger, ...PRESS_POINT, buttons: 1 });
+    fireEvent.pointerMove(overlay, {
+      ...finger,
+      clientX: PRESS_POINT.clientX,
+      clientY: PRESS_POINT.clientY + 40,
+      buttons: 1,
+    });
+    fireEvent.pointerUp(overlay, {
+      ...finger,
+      clientX: PRESS_POINT.clientX,
+      clientY: PRESS_POINT.clientY + 60,
+      buttons: 0,
+    });
+    fireEvent.compositionEnd(imeInput, { data: "abc" });
+
+    expect(pageInput(sent)).toEqual(["wheel", "wheel", "insertText abc"]);
+  });
+
+  it("stamps the committed text for the plane it was composed on", () => {
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent, setVideoPainting } = mounted;
+    setVideoPainting(true);
+    controller.setCaptureMode("video");
+    controller.noteViewportEpoch(4);
+    armViaGesture(mounted, 1);
+
+    compose(imeInput, "video");
+    press(overlay, "touch");
+    fireEvent.compositionEnd(imeInput, { data: "video" });
+
+    setVideoPainting(false);
+    controller.setCaptureMode("jpeg");
+    const run = controller.noteFrameArrived(8, FRAME_METADATA);
+    controller.notePresentedFrame({ sequence: 8, run });
+    compose(imeInput, "jpeg");
+    press(overlay, "touch");
+    fireEvent.compositionEnd(imeInput, { data: "jpeg" });
+
+    expect(pageInput(sent)).toEqual([
+      "insertText video",
+      "down",
+      "up",
+      "insertText jpeg",
+      "down",
+      "up",
+    ]);
+    const texts = sent.filter((frame) => frame.kind === "insertText");
+    expect(texts[0]).not.toHaveProperty("castSequence");
+    expect(texts[1]).toMatchObject({ castSequence: 8 });
+  });
+
+  // The host reads an explicit `null` as a JPEG viewer with nothing painted
+  // and drops the input, so text composed on video stays unstamped.
+  it("sends text committed by a press on video unstamped after the plane turns JPEG", () => {
+    const { controller, overlay, imeInput, sent, setVideoPainting } =
+      mountController(undefined);
+    setVideoPainting(true);
+    controller.setCaptureMode("video");
+    controller.noteViewportEpoch(4);
+
+    compose(imeInput, "video");
+    press(overlay, "touch");
+    setVideoPainting(false);
+    controller.setCaptureMode("jpeg");
+    const run = controller.noteFrameArrived(8, FRAME_METADATA);
+    controller.notePresentedFrame({ sequence: 8, run });
+    controller.noteArmed(1);
+
+    const texts = sent.filter((frame) => frame.kind === "insertText");
+    expect(texts).toMatchObject([{ text: "video" }]);
+    expect(texts[0]).not.toHaveProperty("castSequence");
+  });
+
+  it.each(PRESS_TYPES)(
+    "holds the composed text ahead of an unarmed %s press until the grant",
+    (pointerType) => {
+      const { controller, overlay, imeInput, sent } =
+        mountController(undefined);
+      controller.notePresentedFrame(presentedAt(7));
+
+      compose(imeInput, "t7user5");
+      press(overlay, pointerType);
+      expect(pageInput(sent)).toEqual([]);
+
+      controller.noteArmed(1);
+      fireEvent.compositionEnd(imeInput, { data: "t7user5" });
+
+      expect(pageInput(sent)).toEqual(["insertText t7user5", "down", "up"]);
+      expect(sent.find((frame) => frame.kind === "insertText")).toMatchObject({
+        castSequence: 7,
+      });
+    },
+  );
+
+  it.each(PRESS_PATHS)(
+    "sends no text for a %s press over an empty composition",
+    (pointerType) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, sent } = mounted;
+      armViaGesture(mounted, 1);
+      controller.notePresentedFrame(presentedAt(7));
+
+      compose(imeInput, "");
+      press(overlay, pointerType);
+      fireEvent.compositionEnd(imeInput, { data: "" });
+
+      expect(pageInput(sent)).toEqual(["down", "up"]);
+    },
+  );
+
+  it.each(PRESS_PATHS)(
+    "sends a %s press with no composition open as the press alone",
+    (pointerType) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, sent } = mounted;
+      armViaGesture(mounted, 1);
+      controller.notePresentedFrame(presentedAt(7));
+
+      press(overlay, pointerType);
+
+      const pointer = {
+        kind: "pointer",
+        castSequence: 7,
+        viewportEpoch: null,
+        normalizedX: 0.25,
+        normalizedY: 0.5,
+        button: "left",
+        modifiers: 0,
+        clickCount: 1,
+        deltaX: 0,
+        deltaY: 0,
+        hasBinaryPayload: false,
+        armEpoch: 1,
+      } as const;
+      expect(sent).toEqual([
+        { ...pointer, type: "down", buttons: 1, seq: 0 },
+        { ...pointer, type: "up", buttons: 0, seq: 1 },
+      ]);
+    },
+  );
+});

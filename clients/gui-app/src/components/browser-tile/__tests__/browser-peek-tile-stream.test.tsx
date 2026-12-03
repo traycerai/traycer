@@ -11,6 +11,7 @@ import { useEffect, useState, type ReactElement } from "react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  emitDialogOpened,
   FakeStreamClient,
   runnerOpenExternalLinkModule,
   type FakeStreamSession,
@@ -469,23 +470,6 @@ function grantHoverPreArm(stream: FakeStreamSession): void {
   }
   act(() => {
     stream.emit({ kind: "armed", hasBinaryPayload: false, armEpoch }, null);
-  });
-}
-
-/** An accepted host `dialogOpened`. Alert, so the prompt field is absent. */
-function emitDialogOpened(stream: FakeStreamSession, generation: number): void {
-  act(() => {
-    stream.emit(
-      {
-        kind: "dialogOpened",
-        hasBinaryPayload: false,
-        generation,
-        type: "alert",
-        message: "Page dialog",
-        defaultValue: "",
-      },
-      null,
-    );
   });
 }
 
@@ -2267,7 +2251,7 @@ describe("BrowserPeekTile", () => {
     ]);
   });
 
-  it("holds printable text typed before the grant and drops Enter", () => {
+  it("holds printable text and Enter typed before the grant, and replays them in order", () => {
     const stream = renderStreamTile();
     armPeekTile(stream);
     const ime = imeInput();
@@ -2297,12 +2281,20 @@ describe("BrowserPeekTile", () => {
         text: "ab",
       }),
     ]);
-    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+    const enter: unknown = expect.objectContaining({
+      type: "rawKeyDown",
+      key: "Enter",
+      code: "Enter",
+      armEpoch: 2,
+      seq: 1,
+    });
+    expect(framesOfKind(stream, "keyboard")).toEqual([enter]);
 
     fireEvent.keyDown(ime, { key: "c", code: "KeyC" });
     fireEvent(ime, imeInsertEvent("insertText", "c"));
     fireEvent.keyUp(ime, { key: "c", code: "KeyC" });
     expect(framesOfKind(stream, "keyboard")).toEqual([
+      enter,
       expect.objectContaining({ type: "rawKeyDown", key: "c", code: "KeyC" }),
       expect.objectContaining({ type: "char", key: "c", code: "KeyC" }),
       expect.objectContaining({ type: "keyUp", key: "c", code: "KeyC" }),

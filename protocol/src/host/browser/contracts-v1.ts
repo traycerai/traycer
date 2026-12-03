@@ -1396,9 +1396,11 @@ export const browserScreencastClientFrameSchemaV10 = lazySchema(() =>
         // A speculative claim raised on hover, so the host has the
         // dispatcher live before the click that needs it. Its own kind rather
         // than a flag on `arm` because the AUTHORIZATION differs: this one is
-        // refused (`revoked`, cause `denied`) when another viewer holds control,
-        // where `arm` steals. Same epoch counter, same ordering, same
-        // registry - only the steal is withheld.
+        // refused (`revoked`, cause `denied`) when another viewer holds control.
+        // An `arm` claims a tab nobody has taken control of through input; from
+        // an owner that has, the claimant takes it with its first input - a
+        // scroll, press, key or text, anything but a hover. Same epoch
+        // counter, same ordering, same registry - only the taking is withheld.
         kind: z.literal("preArm"),
         ...textFrameFields,
         armEpoch: z.number().int().nonnegative(),

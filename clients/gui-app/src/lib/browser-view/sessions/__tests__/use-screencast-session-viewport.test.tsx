@@ -496,3 +496,33 @@ describe("useScreencastSession viewport bridge", () => {
     });
   });
 });
+
+describe("useScreencastSession wheel", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  // A wheel over a tile that holds no arm is input like any other: it reaches
+  // the controller, which asks the host for control.
+  it("hands a wheel over a tile without control to the controller, which arms", () => {
+    const harness = createScreencastClientHarness("unarmed-wheel");
+    const view = render(<Harness client={harness.client} />);
+    act(() => {
+      harness.setStatus("open");
+    });
+
+    act(() => {
+      fireEvent.wheel(view.getByTestId("overlay"), {
+        deltaY: 40,
+        clientX: 200,
+        clientY: 300,
+      });
+    });
+
+    expect(
+      harness.sentClientFrames.filter(
+        (frame) => frame.kind === "arm" || frame.kind === "preArm",
+      ),
+    ).toEqual([{ kind: "arm", hasBinaryPayload: false, armEpoch: 1 }]);
+  });
+});

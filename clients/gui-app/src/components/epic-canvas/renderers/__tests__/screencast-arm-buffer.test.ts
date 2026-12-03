@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createScreencastArmBuffer,
-  SCREENCAST_ARM_BUFFER_CLICK_SLOP_PX,
+  SCREENCAST_ARM_BUFFER_MAX_MOVES,
   type ScreencastArmBuffer,
   type ScreencastArmGestureDown,
   type ScreencastArmGestureUp,
@@ -16,24 +16,15 @@ const SCREENCAST_ARM_BUFFER_TIMEOUT_MS =
 function downAt(
   payload: string,
   surface: number,
-  clientX: number,
-  clientY: number,
 ): ScreencastArmGestureDown<string, number> {
-  return { payload, surface, clientX, clientY, isPrimary: true };
-}
-
-/** The caller's judgement: aimed while the surface is the one now on screen. */
-function onScreen(current: number | null): (surface: number) => boolean {
-  return (surface) => surface === current;
+  return { payload, surface, isPrimary: true };
 }
 
 function upAt(
   payload: string,
   isPrimary: boolean,
-  clientX: number,
-  clientY: number,
 ): ScreencastArmGestureUp<string> {
-  return { payload, isPrimary, clientX, clientY };
+  return { payload, isPrimary };
 }
 
 function createBuffer(): ScreencastArmBuffer<string, number> {
@@ -52,112 +43,110 @@ describe("createScreencastArmBuffer", () => {
     vi.useRealTimers();
   });
 
-  it("stores a down and matching primary nearby up and delivers both when current", () => {
+  it("stores a down and matching primary up and delivers both when current", () => {
     const setTimeoutSpy = vi.spyOn(window, "setTimeout");
     const buffer = createBuffer();
 
-    buffer.storeDown(downAt("down", 7, 10, 20));
+    buffer.storeDown(downAt("down", 7));
     expect(setTimeoutSpy).toHaveBeenCalledWith(
       expect.any(Function),
       SCREENCAST_ARM_BUFFER_TIMEOUT_MS,
     );
     expect(buffer.hasPending()).toBe(true);
 
-    buffer.storeMatchingUp(upAt("up", true, 12, 21));
-    expect(buffer.takeIfCurrent(onScreen(7))).toEqual({
+    buffer.storeMatchingUp(upAt("up", true));
+    expect(buffer.take()).toEqual({
       down: "down",
+      surface: 7,
+      moves: [],
       up: "up",
     });
     expect(buffer.hasPending()).toBe(false);
-    expect(buffer.takeIfCurrent(onScreen(7))).toBeNull();
+    expect(buffer.take()).toBeNull();
   });
 
-  it("drops when the current token does not match the buffered one", () => {
+  it("delivers a press still held, with no up, for the caller to send live", () => {
     const buffer = createBuffer();
 
-    buffer.storeDown(downAt("down", 7, 10, 20));
-    buffer.storeMatchingUp(upAt("up", true, 10, 20));
-    expect(buffer.takeIfCurrent(onScreen(8))).toBeNull();
-    expect(buffer.hasPending()).toBe(false);
-  });
-
-  it("drops when no surface is current", () => {
-    const buffer = createBuffer();
-
-    buffer.storeDown(downAt("down", 7, 10, 20));
-    buffer.storeMatchingUp(upAt("up", true, 12, 21));
-    expect(buffer.takeIfCurrent(onScreen(null))).toBeNull();
-    expect(buffer.hasPending()).toBe(false);
-  });
-
-  it("does not deliver a down without a matching nearby up", () => {
-    const buffer = createBuffer();
-
-    buffer.storeDown(downAt("down", 7, 10, 20));
-    expect(buffer.takeIfCurrent(onScreen(7))).toBeNull();
+    buffer.storeDown(downAt("down", 7));
+    buffer.noteMove("move-1");
+    expect(buffer.take()).toEqual({
+      down: "down",
+      surface: 7,
+      moves: ["move-1"],
+      up: null,
+    });
     expect(buffer.hasPending()).toBe(false);
   });
 
   it("ignores a non-primary storeDown", () => {
     const buffer = createBuffer();
-    const down = downAt("down", 7, 10, 20);
 
-    buffer.storeDown({ ...down, isPrimary: false });
+    buffer.storeDown({ ...downAt("down", 7), isPrimary: false });
     expect(buffer.hasPending()).toBe(false);
-    expect(buffer.takeIfCurrent(onScreen(7))).toBeNull();
+    expect(buffer.take()).toBeNull();
   });
 
-  it("drops on noteMove past the click slop", () => {
+  it("holds a drag that ended before the grant whole: its press, moves and release", () => {
     const buffer = createBuffer();
 
-    buffer.storeDown(downAt("down", 7, 10, 20));
-    buffer.noteMove(10 + SCREENCAST_ARM_BUFFER_CLICK_SLOP_PX + 1, 20);
-    expect(buffer.hasPending()).toBe(false);
-    expect(buffer.takeIfCurrent(onScreen(7))).toBeNull();
-  });
+    buffer.storeDown(downAt("down", 7));
+    buffer.noteMove("move-1");
+    buffer.noteMove("move-2");
+    buffer.storeMatchingUp(upAt("up", true));
+    // Nothing after the release belongs to the gesture.
+    buffer.noteMove("after-up");
 
-  it("keeps the pending gesture when noteMove stays within slop", () => {
-    const buffer = createBuffer();
-
-    buffer.storeDown(downAt("down", 7, 10, 20));
-    buffer.noteMove(10 + SCREENCAST_ARM_BUFFER_CLICK_SLOP_PX, 20);
-    buffer.noteMove(10, 20 + SCREENCAST_ARM_BUFFER_CLICK_SLOP_PX);
-    expect(buffer.hasPending()).toBe(true);
-    buffer.storeMatchingUp(upAt("up", true, 10, 20));
-    expect(buffer.takeIfCurrent(onScreen(7))).toEqual({
+    expect(buffer.take()).toEqual({
       down: "down",
+      surface: 7,
+      moves: ["move-1", "move-2"],
       up: "up",
     });
+  });
+
+  it("bounds the held moves, keeping the latest in the last slot", () => {
+    const buffer = createBuffer();
+
+    buffer.storeDown(downAt("down", 7));
+    for (
+      let index = 0;
+      index < SCREENCAST_ARM_BUFFER_MAX_MOVES + 10;
+      index += 1
+    ) {
+      buffer.noteMove(`move-${index}`);
+    }
+    buffer.storeMatchingUp(upAt("up", true));
+
+    const gesture = buffer.take();
+    expect(gesture?.moves).toHaveLength(SCREENCAST_ARM_BUFFER_MAX_MOVES);
+    expect(gesture?.moves.at(-2)).toBe(
+      `move-${SCREENCAST_ARM_BUFFER_MAX_MOVES - 2}`,
+    );
+    expect(gesture?.moves.at(-1)).toBe(
+      `move-${SCREENCAST_ARM_BUFFER_MAX_MOVES + 9}`,
+    );
   });
 
   it("drops a non-primary up as arm-only instead of delivering a partial gesture", () => {
     const buffer = createBuffer();
 
-    buffer.storeDown(downAt("down", 7, 10, 20));
-    buffer.storeMatchingUp(upAt("right-up", false, 10, 20));
+    buffer.storeDown(downAt("down", 7));
+    buffer.storeMatchingUp(upAt("right-up", false));
     expect(buffer.hasPending()).toBe(false);
-    expect(buffer.takeIfCurrent(onScreen(7))).toBeNull();
-  });
-
-  it("drops a far up as arm-only instead of delivering a partial gesture", () => {
-    const buffer = createBuffer();
-
-    buffer.storeDown(downAt("down", 7, 10, 20));
-    buffer.storeMatchingUp(
-      upAt("far-up", true, 10 + SCREENCAST_ARM_BUFFER_CLICK_SLOP_PX + 1, 20),
-    );
-    expect(buffer.hasPending()).toBe(false);
-    expect(buffer.takeIfCurrent(onScreen(7))).toBeNull();
+    expect(buffer.take()).toBeNull();
   });
 
   it("ignores a second storeDown so there is no queue", () => {
     const buffer = createBuffer();
 
-    buffer.storeDown(downAt("first", 7, 10, 20));
-    buffer.storeDown(downAt("second", 8, 40, 50));
-    buffer.storeMatchingUp(upAt("up", true, 10, 20));
-    expect(buffer.takeIfCurrent(onScreen(7))).toEqual({
+    buffer.storeDown(downAt("first", 7));
+    buffer.storeDown(downAt("second", 8));
+    buffer.storeMatchingUp(upAt("up", true));
+    expect(buffer.take()).toEqual({
       down: "first",
+      surface: 7,
+      moves: [],
       up: "up",
     });
   });
@@ -165,7 +154,7 @@ describe("createScreencastArmBuffer", () => {
   it("times out at SCREENCAST_ARM_BUFFER_TIMEOUT_MS", () => {
     const buffer = createBuffer();
 
-    buffer.storeDown(downAt("down", 7, 10, 20));
+    buffer.storeDown(downAt("down", 7));
     vi.advanceTimersByTime(SCREENCAST_ARM_BUFFER_TIMEOUT_MS - 1);
     expect(buffer.hasPending()).toBe(true);
     expect(vi.getTimerCount()).toBe(1);
@@ -173,23 +162,25 @@ describe("createScreencastArmBuffer", () => {
     vi.advanceTimersByTime(1);
     expect(buffer.hasPending()).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
-    expect(buffer.takeIfCurrent(onScreen(7))).toBeNull();
+    expect(buffer.take()).toBeNull();
   });
 
   it("drop clears the timeout and the pending gesture", () => {
     const buffer = createBuffer();
 
-    buffer.storeDown(downAt("first", 7, 10, 20));
+    buffer.storeDown(downAt("first", 7));
     buffer.drop();
     expect(buffer.hasPending()).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
-    expect(buffer.takeIfCurrent(onScreen(7))).toBeNull();
+    expect(buffer.take()).toBeNull();
 
-    buffer.storeDown(downAt("second", 9, 30, 40));
+    buffer.storeDown(downAt("second", 9));
     vi.advanceTimersByTime(SCREENCAST_ARM_BUFFER_TIMEOUT_MS - 1);
-    buffer.storeMatchingUp(upAt("up", true, 30, 40));
-    expect(buffer.takeIfCurrent(onScreen(9))).toEqual({
+    buffer.storeMatchingUp(upAt("up", true));
+    expect(buffer.take()).toEqual({
       down: "second",
+      surface: 9,
+      moves: [],
       up: "up",
     });
   });
@@ -206,7 +197,7 @@ describe("createScreencastArmBuffer", () => {
         ),
     );
 
-    buffer.storeDown(downAt("down", 7, 10, 20));
+    buffer.storeDown(downAt("down", 7));
 
     // roundTrips 2.5 * 800ms rtt = 2000ms, above the 1000ms floor.
     expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 2_000);
@@ -224,16 +215,39 @@ describe("createScreencastArmBuffer", () => {
         ),
     );
 
-    buffer.storeDown(downAt("first", 7, 10, 20));
+    buffer.storeDown(downAt("first", 7));
     expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 2_000);
-    buffer.storeMatchingUp(upAt("up", true, 10, 20));
-    buffer.takeIfCurrent(onScreen(7));
+    buffer.storeMatchingUp(upAt("up", true));
+    buffer.take();
 
     // A fresh probe landed between the two presses - the SECOND press must
     // read the new estimate, not the one captured when the buffer was built.
     measuredRttMs = 400;
-    buffer.storeDown(downAt("second", 9, 30, 40));
+    buffer.storeDown(downAt("second", 9));
     // roundTrips 2.5 * 400ms rtt = 1000ms, exactly the floor.
     expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 1_000);
+  });
+
+  it("holds a press without a limit until its claim can go out, then starts one", () => {
+    const onDropped = vi.fn();
+    let claimCanGoOut = false;
+    const buffer = createScreencastArmBuffer<string, number>(onDropped, () =>
+      claimCanGoOut ? SCREENCAST_ARM_BUFFER_TIMEOUT_MS : null,
+    );
+
+    buffer.storeDown(downAt("down", 7));
+    vi.advanceTimersByTime(10 * SCREENCAST_ARM_BUFFER_TIMEOUT_MS);
+    expect(buffer.hasPending()).toBe(true);
+
+    claimCanGoOut = true;
+    buffer.startDeadline();
+    vi.advanceTimersByTime(SCREENCAST_ARM_BUFFER_TIMEOUT_MS - 1);
+    // A limit already running is not extended.
+    buffer.startDeadline();
+    expect(onDropped).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    expect(onDropped).toHaveBeenCalledTimes(1);
+    expect(buffer.hasPending()).toBe(false);
   });
 });

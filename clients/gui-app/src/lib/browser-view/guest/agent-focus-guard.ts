@@ -583,15 +583,20 @@ function wrapFocusMethods(
     wrap(prototype, "blur");
   }
   // Electron's `<webview>` has a `focus()` of its own, which focuses its
-  // page's window and reaches neither of those. It is defined once the
-  // document has parsed.
-  let stopped = false;
-  void customElements.whenDefined("webview").then((webview) => {
-    const prototype: unknown = Reflect.get(webview, "prototype");
-    if (!stopped && prototype instanceof HTMLElement) wrap(prototype, "focus");
-  });
+  // page's window and reaches neither of those. Electron defines it as the
+  // document finishes parsing, under a name the registry refuses: only
+  // `customElements.get` finds it, and `whenDefined` rejects.
+  const wrapWebview = (): void => {
+    const prototype: unknown = customElements.get("webview")?.prototype;
+    if (prototype instanceof HTMLElement) wrap(prototype, "focus");
+  };
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", wrapWebview, { once: true });
+  } else {
+    wrapWebview();
+  }
   return () => {
-    stopped = true;
+    document.removeEventListener("DOMContentLoaded", wrapWebview);
     for (const restore of restores) restore();
   };
 }
