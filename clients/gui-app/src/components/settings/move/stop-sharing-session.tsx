@@ -43,7 +43,12 @@ import {
   STOP_SHARING_FAILED,
   useEnvironmentMoveStopMutation,
 } from "@/hooks/environment/use-environment-move-stop-mutation";
-import { isHostAnswerLost, toastFromHostError } from "@/lib/host-error-toast";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  isUnknownOutcomeTransportFailure,
+  toastFromHostError,
+} from "@/lib/host-error-toast";
+import { environmentStatusQueryOptions } from "@/hooks/environment/use-registered-host-environment-statuses";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -94,6 +99,7 @@ function OpenStopSharingSession(props: StopSharingSessionProps): ReactNode {
     },
   );
   const stop = useEnvironmentMoveStopMutation(props.client);
+  const queryClient = useQueryClient();
   const personalProfiles = offersLeave
     ? (preview.data?.personalProfiles ?? null)
     : null;
@@ -185,13 +191,11 @@ function OpenStopSharingSession(props: StopSharingSessionProps): ReactNode {
     void stopped.catch((error: unknown) => {
       if (
         !(error instanceof HostRpcError) ||
-        !isHostAnswerLost(error) ||
-        client === null ||
-        hostId === null
+        !isUnknownOutcomeTransportFailure(error)
       )
         return;
-      void showsStopped(client).then((stoppedNow) => {
-        if (!stoppedNow) {
+      void showsStopped(queryClient, client, hostId).then((stoppedNow) => {
+        if (hostId === null || !stoppedNow) {
           toastFromHostError(error, STOP_SHARING_FAILED);
           return;
         }
@@ -272,10 +276,20 @@ function PersonalLeaveGuidance(props: {
  * and the lost answer is then said as it is: it may have gone through.
  */
 async function showsStopped(
-  client: HostClient<HostRpcRegistry>,
+  queryClient: QueryClient,
+  client: HostClient<HostRpcRegistry> | null,
+  hostId: string | null,
 ): Promise<boolean> {
+  if (client === null || hostId === null) return false;
+  const read = environmentStatusQueryOptions(
+    { hostClient: client },
+    hostId,
+    true,
+  );
   try {
-    const status = await client.request("environment.status", {});
+    // A read already out may have been answered before the stop.
+    await queryClient.cancelQueries({ queryKey: read.queryKey, exact: true });
+    const status = await queryClient.fetchQuery({ ...read, staleTime: 0 });
     return status.stoppedAt !== null;
   } catch {
     return false;

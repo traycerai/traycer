@@ -21,6 +21,7 @@ import {
 import {
   HostRpcError,
   HostTransportFailureError,
+  RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   recordNegotiatedHostManifest,
@@ -1434,6 +1435,121 @@ describe("TeamGiveDialog while its give is running", () => {
     );
     expect(toasts.success).not.toHaveBeenCalled();
     expect(toasts.error).not.toHaveBeenCalled();
+  });
+
+  it.each(["continue", "cancel"] as const)(
+    "holds an unknown start with unreadable status, then %s",
+    async (action) => {
+      const calls = giveCalls();
+      const events: string[] = [];
+      let status: EnvironmentStatusResponseV13 | null = null;
+      mocks.auth.readHostOwnership
+        .mockResolvedValueOnce(ownershipResult(PERSON_OWNER))
+        .mockResolvedValue(ownershipResult(TEAM_OWNER));
+      const section = await openGive({
+        ...giveHostHandlers(calls, events),
+        "environment.move.start": (request) => {
+          calls.starts.push(request);
+          throw new HostTransportFailureError({
+            code: "RPC_ERROR",
+            message: "answer lost",
+            requestId: "give",
+            method: "environment.move.start",
+            fatalDetails: null,
+          });
+        },
+        "environment.status": () => {
+          if (status === null) throw new Error("unreadable status");
+          return status;
+        },
+      });
+      installGiveAcceptanceTransport(() => true, events);
+      fireEvent.click(
+        screen.getByRole("button", { name: "Confirm at this computer" }),
+      );
+      const notice =
+        "No reply came back from the Traycer host, so this may or may not have gone through.";
+      expect(await screen.findByText(notice)).toBeTruthy();
+      expect(
+        screen
+          .getByRole("button", { name: "Confirm at this computer" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      expect(
+        screen.getByRole("button", { name: "Cancel" }).hasAttribute("disabled"),
+      ).toBe(false);
+      expect(screen.queryByText(GIVE_LINE)).toBeNull();
+      expect(toasts.error).not.toHaveBeenCalled();
+      expect(toasts.success).not.toHaveBeenCalled();
+      if (action === "cancel") {
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        status = environmentStatusFixture({ move: null });
+      } else {
+        status = giveMoveStatus("running", GIVE_ATTEMPT_ID, GIVE_TARGET);
+      }
+      await act(async () => {
+        await section.queryClient.invalidateQueries({
+          predicate: (query) => query.queryKey.includes("environment.status"),
+        });
+      });
+      if (action === "continue") {
+        await waitFor(() => expect(screen.queryByText(notice)).toBeNull());
+        expect(
+          screen
+            .getByRole("button", { name: "Cancel" })
+            .hasAttribute("disabled"),
+        ).toBe(true);
+        status = giveMoveStatus("done", GIVE_ATTEMPT_ID, GIVE_TARGET);
+        await act(async () => {
+          await section.queryClient.invalidateQueries({
+            predicate: (query) => query.queryKey.includes("environment.status"),
+          });
+        });
+      }
+      expect(await screen.findByText(GIVE_LINE)).toBeTruthy();
+      expect(screen.getAllByText(GIVE_LINE)).toHaveLength(1);
+      expect(toasts.error).not.toHaveBeenCalled();
+    },
+  );
+
+  it("lets a never-ran start be retried with its failure inline", async () => {
+    const calls = giveCalls();
+    const events: string[] = [];
+    await openGive({
+      ...giveHostHandlers(calls, events),
+      "environment.move.start": (request) => {
+        calls.starts.push(request);
+        throw new RetryableTransportError({
+          replaySafetyFromKey: false,
+          code: "RPC_ERROR",
+          message: "start never ran",
+          requestId: "give",
+          method: "environment.move.start",
+          fatalDetails: null,
+        });
+      },
+    });
+    installGiveAcceptanceTransport(() => true, events);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm at this computer" }),
+    );
+    expect(await screen.findByText("start never ran")).toBeTruthy();
+    const confirm = screen.getByRole("button", {
+      name: "Confirm at this computer",
+    });
+    expect(confirm.hasAttribute("disabled")).toBe(false);
+    expect(
+      screen.getByRole("button", { name: "Cancel" }).hasAttribute("disabled"),
+    ).toBe(false);
+    expect(
+      screen.queryByText(
+        "No reply came back from the Traycer host, so this may or may not have gone through.",
+      ),
+    ).toBeNull();
+    expect(mocks.auth.readHostOwnership).toHaveBeenCalledTimes(1);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(calls.starts).toHaveLength(2));
   });
 
   it("follows a lost start answer through the matching attempt to its receipt", async () => {

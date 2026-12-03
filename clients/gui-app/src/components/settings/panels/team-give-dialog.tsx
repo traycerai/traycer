@@ -5,6 +5,7 @@ import {
   useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import {
@@ -45,7 +46,10 @@ import {
   useGiveAttempt,
   type FollowedGive,
 } from "@/components/settings/panels/use-give-attempt";
-import { isHostAnswerLost } from "@/lib/host-error-toast";
+import {
+  HOST_UNKNOWN_OUTCOME_NOTICE,
+  isUnknownOutcomeTransportFailure,
+} from "@/lib/host-error-toast";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 
 // Until `done`, the outcome is `environment.status@1.3`'s `move` on that read's own
@@ -94,10 +98,9 @@ export function TeamGiveDialog(props: {
     props.hostId,
     team.environmentId,
   );
-  const { given, ended, reread } = useGiveAttempt(
-    props.client,
-    followedGive(originAttempt),
-  );
+  const followed = useGiveAttempt(props.client, followedGive(originAttempt));
+  const { given, ended, reread } = followed;
+  const startUnknown = startOutcomeUnknown(originAttempt, followed);
   const ownership = useGiveOwnership(attempt, originAttempt, given);
   const releaseSent = useRef<(() => void) | null>(null);
   useEffect(() => () => releaseSent.current?.(), []);
@@ -184,11 +187,12 @@ export function TeamGiveDialog(props: {
     start.isPending ||
     elsewhere ||
     ownGiveUnderWay(originAttempt, given || ended, ownership.isFetching);
-  // Nothing of this dialog's own can be cancelled while it gives.
-  const cancelHeld = giving && !elsewhere;
+  // Nothing of this dialog's own can be cancelled while it gives, as far as
+  // it knows: one that may never have started does not hold the dialog open.
+  const cancelHeld = giving && !(elsewhere || startUnknown);
   const startError = giveStartError(
     originAttempt !== null && ownership.data === "not_confirmed",
-    startRefusal(start.error),
+    startRefusal(start.error, startUnknown),
   );
   // A refused read keeps the last plan in the cache; it is not confirmed again.
   // Nor is a plan or refusal cached before this opening's own read answered.
@@ -351,9 +355,38 @@ function followedGive(attempt: GiveAttempt | null): FollowedGive | null {
   };
 }
 
-/** The start's refusal; a lost answer is followed, not shown. */
-function startRefusal(error: Error | null): string | null {
-  return error === null || isHostAnswerLost(error) ? null : error.message;
+/** The start's answer was lost, and nothing has said yet what came of it. */
+function startOutcomeUnknown(
+  attempt: GiveAttempt | null,
+  followed: {
+    readonly attemptId: string | null;
+    readonly given: boolean;
+    readonly ended: boolean;
+  },
+): boolean {
+  return (
+    attempt !== null &&
+    followed.attemptId === null &&
+    !followed.given &&
+    !followed.ended
+  );
+}
+
+/**
+ * The start's refusal. A lost answer is followed instead, and says only that
+ * it was lost, for as long as nothing has said what came of it.
+ */
+function startRefusal(error: Error | null, unknown: boolean): string | null {
+  if (error === null) return null;
+  if (!startAnswerLost(error)) return error.message;
+  return unknown ? HOST_UNKNOWN_OUTCOME_NOTICE : null;
+}
+
+/** The computer may have started the give; one it attests it never ran is a failure. */
+function startAnswerLost(error: unknown): boolean {
+  return (
+    error instanceof HostRpcError && isUnknownOutcomeTransportFailure(error)
+  );
 }
 
 /** This opening's give runs until it is given or ended, and its owner is read. */
@@ -469,7 +502,7 @@ function giveFailure(
   teamLabel: string,
 ): GiveAnswer {
   if (!operation.onOriginSignIn()) return SIGN_IN_CHANGED;
-  if (isHostAnswerLost(error)) return { kind: "unknown" };
+  if (startAnswerLost(error)) return { kind: "unknown" };
   return {
     kind: "failed",
     failure:

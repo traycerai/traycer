@@ -1,3 +1,4 @@
+import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -29,9 +30,13 @@ import {
   buildEnvironmentClient,
   environmentStatusFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
+import { environmentStatusQueryOptions } from "@/hooks/environment/use-registered-host-environment-statuses";
 import { StopNotes } from "@/components/settings/move/stop-notes";
 import { useStopNotesStore } from "@/stores/settings/stop-notes-store";
-import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostTransportFailureError,
+  RetryableTransportError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { StopSharingSession } from "@/components/settings/move/stop-sharing-session";
 import { AddProviderProfileDialog } from "@/components/settings/panels/add-provider-profile-dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -1596,6 +1601,122 @@ describe("lost Stop answers", () => {
       },
     };
   }
+
+  it("reports a never-ran Stop without a recovery status read", async () => {
+    const say = vi.spyOn(sonner, "toast");
+    let statusReads = 0;
+    const { client } = buildEnvironmentClient({
+      hostId: HOST_ID,
+      handlers: {
+        "environment.move.stopPreview": () => preview([]),
+        "providers.list": () => providerList([]),
+        "environment.status": () => {
+          statusReads += 1;
+          return environmentStatusFixture({ stoppedAt: null });
+        },
+        "environment.move.stop": () => {
+          throw new RetryableTransportError({
+            replaySafetyFromKey: false,
+            code: "RPC_ERROR",
+            message: "never sent",
+            requestId: "stop",
+            method: "environment.move.stop",
+            fatalDetails: null,
+          });
+        },
+      },
+    });
+    noteClient.current = client;
+    recordNegotiatedHostManifest(
+      HOST_ID,
+      buildConnectionManifest(hostRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    extraQueryClients.push(queryClient);
+    mountSession(client, queryClient, options, null);
+    const confirm = await screen.findByTestId("stop-sharing-confirm");
+    await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+    const readsBefore = statusReads;
+    fireEvent.click(confirm);
+    await waitFor(() =>
+      expect(say).toHaveBeenCalledWith(
+        "That didn't go through — the Traycer host never received it.",
+        expect.anything(),
+      ),
+    );
+    expect(screen.queryByTestId("stop-complete")).toBeNull();
+    expect(useStopNotesStore.getState().notes).toHaveLength(0);
+    expect(statusReads).toBe(readsBefore);
+  });
+
+  it("ignores a status read in flight before the lost Stop answer", async () => {
+    const stale = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const fresh = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const started = Promise.withResolvers<void>();
+    let statusReads = 0;
+    const { client } = buildEnvironmentClient({
+      hostId: HOST_ID,
+      handlers: {
+        "environment.move.stopPreview": () => preview([]),
+        "providers.list": () => providerList([]),
+        "environment.status": () => {
+          statusReads += 1;
+          if (statusReads === 1) {
+            started.resolve();
+            return stale.promise;
+          }
+          return fresh.promise;
+        },
+        "environment.move.stop": () => {
+          throw new HostTransportFailureError({
+            code: "RPC_ERROR",
+            message: "answer lost",
+            requestId: "stop",
+            method: "environment.move.stop",
+            fatalDetails: null,
+          });
+        },
+      },
+    });
+    noteClient.current = client;
+    recordNegotiatedHostManifest(
+      HOST_ID,
+      buildConnectionManifest(hostRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    extraQueryClients.push(queryClient);
+    mountSession(client, queryClient, options, null);
+    const confirm = await screen.findByTestId("stop-sharing-confirm");
+    await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+    const oldRead = queryClient
+      .fetchQuery(
+        environmentStatusQueryOptions({ hostClient: client }, HOST_ID, true),
+      )
+      .catch(() => undefined);
+    await started.promise;
+    fireEvent.click(confirm);
+    await waitFor(() => expect(statusReads).toBe(2));
+    await act(async () => {
+      stale.resolve(environmentStatusFixture({ stoppedAt: null }));
+      await oldRead;
+    });
+    expect(screen.queryByTestId("stop-complete")).toBeNull();
+    await act(async () => {
+      fresh.resolve(environmentStatusFixture({ stoppedAt: 123 }));
+      await fresh.promise;
+    });
+    expect(await screen.findByTestId("stop-complete")).toBeTruthy();
+  });
 
   it("closes on stopped and waits for pending results, then says the line once", async () => {
     const say = vi.spyOn(sonner, "toast");

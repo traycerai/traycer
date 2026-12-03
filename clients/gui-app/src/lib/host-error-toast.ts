@@ -64,7 +64,7 @@ export function showPreSendTransportNotice(message: string): void {
  */
 const TRANSPORT_UNKNOWN_OUTCOME_TOAST_ID = "host-transport-notice-unknown";
 
-const HOST_UNKNOWN_OUTCOME_NOTICE =
+export const HOST_UNKNOWN_OUTCOME_NOTICE =
   "No reply came back from the Traycer host, so this may or may not have gone through.";
 
 const HOST_UNKNOWN_OUTCOME_MAY_STILL_APPEAR_NOTICE =
@@ -596,14 +596,6 @@ export function toastHostUnknownOutcome(toastId: string): void {
 /** Whether `toastFromHostError` would narrate this as a transport failure. */
 export function isHostTransportFailure(error: HostRpcError): boolean {
   return isTransportClassFailure(error);
-}
-
-/**
- * A call that brought no word from the computer, neither its answer nor a
- * refusal: whether it ran is for the computer's own records to say.
- */
-export function isHostAnswerLost(error: unknown): boolean {
-  return error instanceof HostRpcError && isTransportClassFailure(error);
 }
 
 /**
