@@ -215,6 +215,8 @@ export interface WaitRigDocument {
   /** Its body lane on the pool, once the window has opened the document. */
   poolLane: CapturedPoolBodyLane | null;
   poolTook: number;
+  /** How many of the updates it took the pool has answered. */
+  poolAnsweredTook: number;
 }
 
 export interface WaitRigComputer {
@@ -530,6 +532,7 @@ export async function openWaitRig(options: {
       poolFirstBatch: null,
       poolLane: null,
       poolTook: 0,
+      poolAnsweredTook: 0,
     };
   });
   const document = (artifactId: string): WaitRigDocument => {
@@ -705,6 +708,7 @@ export async function openWaitRig(options: {
     },
     poolAnswers: (artifactId) => {
       const d = document(artifactId);
+      d.poolAnsweredTook = d.poolTook;
       return laneAnswer(
         poolLaneOf(artifactId),
         poolEpoch,
@@ -890,7 +894,10 @@ export async function openWaitRig(options: {
     poolSettles: async (artifactId) => {
       for (let pass = 0; pass < 20; pass += 1) {
         await flush();
-        if (rig.poolTakes(artifactId) === 0) return;
+        const d = document(artifactId);
+        const taken = rig.poolTakes(artifactId);
+        // A batch taken earlier and never answered is answered too.
+        if (taken === 0 && d.poolAnsweredTook === d.poolTook) return;
         await rig.poolAnswers(artifactId);
       }
     },
