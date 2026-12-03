@@ -234,9 +234,13 @@ function responseFor(
   operation: string,
   request: Parameters<EnvironmentCloud["transport"]>[0],
 ): { readonly status: number; readonly body: unknown } {
-  const configured = state.accountResponses.get(operation);
+  const windowsSettings = operation === "settings" && isWindowsRequest(request);
+  const configured =
+    (windowsSettings
+      ? state.accountResponses.get("windows-settings")
+      : undefined) ?? state.accountResponses.get(operation);
   if (configured !== undefined) return configured;
-  if (operation === "settings" && isWindowsRequest(request)) {
+  if (windowsSettings) {
     return {
       status: 404,
       body: {
@@ -3333,6 +3337,168 @@ describe("sandbox setup Settings boundary", () => {
     );
   });
 
+  it.each(["reuses the image", "runs a build"])(
+    "keeps the image and its history row visible when a save %s",
+    async (buildMode) => {
+      const reuse = buildMode === "reuses the image";
+      const previousVersionId = "33333333-3333-4333-8333-333333333333";
+      const previousRepository = { owner: "org", repo: "previous" };
+      const addedRepository = { owner: "org", repo: "added" };
+      const previousApproval = {
+        ...approvedSettings.approved,
+        versionId: previousVersionId,
+        approvalNumber: 2,
+        repositories: [previousRepository],
+      };
+      const nextApproval = {
+        ...approvedSettings.approved,
+        repositories: [previousRepository, addedRepository],
+      };
+      const now = Date.now();
+      const previousBuild = {
+        ...setupBuild({
+          buildId: "previous",
+          versionId: previousVersionId,
+          os: "linux",
+          buildNumber: 4,
+          approvalNumber: 2,
+        }),
+        imageCreatedAt: now - 330_000,
+        endedAt: now - 330_000,
+      };
+      const completedBuild = {
+        ...setupBuild({
+          buildId: "next",
+          versionId,
+          os: "linux",
+          buildNumber: 5,
+          approvalNumber: 3,
+        }),
+        reason: "approved",
+        startedAt: reuse ? now - 10_000 : now - 240_000,
+        endedAt: now,
+        imageCreatedAt: reuse ? previousBuild.imageCreatedAt : now,
+      };
+      const queued: SandboxSetupBuild = {
+        ...completedBuild,
+        state: "queued",
+        buildNumber: null,
+        startedAt: null,
+        endedAt: null,
+        imageCreatedAt: null,
+      };
+      const running: SandboxSetupBuild = {
+        ...queued,
+        state: "running",
+        buildNumber: completedBuild.buildNumber,
+        startedAt: completedBuild.startedAt,
+      };
+      const beforeSave = {
+        ...approvedSettings,
+        approved: previousApproval,
+        history: [previousApproval],
+        running: {
+          versionId: previousVersionId,
+          approvalNumber: 2,
+          buildNumber: 4,
+          heldLock: null,
+          repositories: previousApproval.repositories,
+        },
+      };
+      const approved = {
+        ...beforeSave,
+        approved: nextApproval,
+        history: [nextApproval, previousApproval],
+      };
+      const accepted = {
+        ...approved,
+        running: {
+          versionId,
+          approvalNumber: 3,
+          buildNumber: 5,
+          heldLock: null,
+          repositories: nextApproval.repositories,
+        },
+      };
+      const expectImage = (age: string, row: string) => {
+        const platform = screen.getByText(`Linux · built ${age}`);
+        expect(platform.parentElement?.textContent).toContain("Image ready");
+        expect(screen.getByText("In use").closest("li")?.textContent).toContain(
+          row,
+        );
+      };
+
+      notifyInline();
+      state.accountResponses.set("windows-settings", {
+        status: 200,
+        body: { ...settings, setup: { enabled: false, turnOnCount: 4 } },
+      });
+      state.buildsReply = "wire";
+      for (const settingsFirst of [false, true]) {
+        const client = queryClient();
+        const settingsKey = sandboxSetupQueryKeys.settings(
+          state.auth,
+          state.userId,
+          { environmentId, os: "linux" },
+        );
+        const buildsKey = sandboxSetupQueryKeys.builds(
+          state.auth,
+          state.userId,
+          environmentId,
+        );
+        const readSettings = (body: typeof beforeSave) => {
+          state.accountResponses.set("settings", { status: 200, body });
+          return refetchAndRender(client, {
+            queryKey: settingsKey,
+            exact: true,
+          });
+        };
+        const readBuilds = (build: SandboxSetupBuild) => {
+          state.builds = [build, previousBuild];
+          return refetchAndRender(client, { queryKey: buildsKey, exact: true });
+        };
+        state.accountResponses.set("settings", {
+          status: 200,
+          body: beforeSave,
+        });
+        state.builds = [previousBuild];
+        const loaded = cacheReaches(
+          client,
+          () => client.getQueryState(buildsKey)?.status === "success",
+        );
+        const view = renderSettings(client);
+        await act(() => loaded);
+        expectImage("5m ago", "Added org/previous");
+
+        if (settingsFirst) {
+          await readSettings(approved);
+          expectImage("5m ago", "Added org/previous");
+          await readBuilds(queued);
+        } else {
+          await readBuilds(queued);
+          expectImage("5m ago", "Added org/previous");
+          await readSettings(approved);
+        }
+        expectImage("5m ago", "Added org/previous");
+        await readBuilds(running);
+        expectImage("5m ago", "Added org/previous");
+
+        if (settingsFirst) {
+          await readSettings(accepted);
+          expectImage("5m ago", "Added org/previous");
+          await readBuilds(completedBuild);
+        } else {
+          await readBuilds(completedBuild);
+          expectImage("5m ago", "Added org/previous");
+          await readSettings(accepted);
+        }
+        expectImage(reuse ? "5m ago" : "just now", "Added org/added");
+        view.unmount();
+        client.clear();
+      }
+    },
+  );
+
   it("marks one running build per OS and selects the exact older build id", async () => {
     const runningVersionId = "33333333-3333-4333-8333-333333333333";
     const oldVersionId = "44444444-4444-4444-8444-444444444444";
@@ -3418,7 +3584,7 @@ function setupBuild(input: {
   readonly os: SandboxSetupBuild["os"];
   readonly buildNumber: number;
   readonly approvalNumber: number;
-}): SandboxSetupBuild {
+}): Exclude<SandboxSetupBuild, { state: "failed" }> {
   return {
     buildId: input.buildId,
     versionId: input.versionId,

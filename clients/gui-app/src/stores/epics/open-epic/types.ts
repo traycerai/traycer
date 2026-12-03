@@ -397,6 +397,8 @@ export interface ArtifactRoomsSlice {
    * not report it - and must never be read as a claim that the body is synced.
    */
   readonly bodySyncingByArtifactId: Readonly<Record<string, true>>;
+  /** Reopen count for body streams that have reconnected. */
+  readonly reconnectsByArtifactId?: Readonly<Record<string, number>>;
 }
 
 /**

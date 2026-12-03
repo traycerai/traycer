@@ -221,6 +221,10 @@ export type EpicRoomEvent =
       readonly kind: "room-body-sync";
       readonly artifactRoomId: string;
       readonly state: "syncing" | "synced";
+    }
+  | {
+      readonly kind: "room-reconnected";
+      readonly artifactRoomId: string;
     };
 
 // ─── Control plane ────────────────────────────────────────────────────────
