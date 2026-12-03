@@ -131,7 +131,10 @@ export function CourierBotBubble(props: {
   );
 }
 
-/** A decided approval, under the bubble of the turn that asked for it. */
+/**
+ * A decided approval, under the bubble of the turn that asked for it, in the
+ * words the approval queue's settled row uses: Approved or Denied.
+ */
 export function CourierSettledApprovalCard(props: {
   readonly segment: ApprovalSegment;
 }) {
@@ -152,8 +155,8 @@ export function CourierSettledApprovalCard(props: {
             <X className="size-4 text-destructive" aria-hidden />
           )
         }
-        title={settledApprovalTitle(segment, command !== null, approved)}
-        detail={approved ? "Allowed once" : "Denied"}
+        title={settledApprovalTitle(segment)}
+        detail={approved ? "Approved" : "Denied"}
         action={null}
       />
       {command === null ? null : (
@@ -163,12 +166,7 @@ export function CourierSettledApprovalCard(props: {
   );
 }
 
-function settledApprovalTitle(
-  segment: ApprovalSegment,
-  isCommand: boolean,
-  approved: boolean,
-): string {
-  if (isCommand) return approved ? "Ran a command" : "Didn't run a command";
+function settledApprovalTitle(segment: ApprovalSegment): string {
   return segment.description ?? segment.toolName ?? "A tool call";
 }
 

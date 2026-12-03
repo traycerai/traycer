@@ -216,7 +216,6 @@ import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
 import {
-  approvalDecisionsInFlight,
   dispatchedWorktreeIntentForDisplay,
   failedWorktreePathsForDisplay,
   isWindowedTranscript,
@@ -4769,18 +4768,12 @@ function useChatTileSessionViewModel(
     },
     [openSettings, viewModelHostId],
   );
-  const decisionsInFlight = useMemo(
-    () =>
-      approvalDecisionsInFlight(state.pendingActions, state.acceptedActions),
-    [state.pendingActions, state.acceptedActions],
-  );
   const lowerApprovals = useMemo(
     () => ({
       pendingFileEditApprovals: state.pendingFileEditApprovals,
       pendingApprovals: state.pendingApprovals,
       onFileEditDecision: dispatchFileEditApprovalDecision,
       onApprovalDecision: dispatchApprovalDecision,
-      decisionsInFlight,
       highlightedApprovalId: composerHighlightBlockId,
       highlightedGeneration: composerHighlightGeneration,
       ruleDraftWorkspace,
@@ -4793,7 +4786,6 @@ function useChatTileSessionViewModel(
       state.pendingApprovals,
       dispatchFileEditApprovalDecision,
       dispatchApprovalDecision,
-      decisionsInFlight,
       ruleDraftWorkspace,
       openSettingsOnTabHost,
     ],

@@ -780,7 +780,7 @@ export interface PendingChatAction {
   /**
    * For `approvalDecision`, the approval it decides; absent for every other
    * action. While the decision is in flight or accepted, the approval takes no
-   * second one (`approvalDecisionsInFlight`).
+   * second one (`existingApprovalActionId`).
    */
   readonly approvalId?: string;
   readonly messageId: string | null;
@@ -14045,24 +14045,6 @@ function existingApprovalActionId(
     ...Object.values(state.acceptedActions),
   ].find((candidate) => candidate.approvalId === approvalId);
   return action?.clientActionId ?? null;
-}
-
-/**
- * The approvals this client sent a decision for that the host has not
- * refused: in flight, or accepted while the card that asked is still drawn.
- */
-export function approvalDecisionsInFlight(
-  pendingActions: ChatSessionState["pendingActions"],
-  acceptedActions: ChatSessionState["acceptedActions"],
-): ReadonlySet<string> {
-  const approvalIds = new Set<string>();
-  for (const action of [
-    ...Object.values(pendingActions),
-    ...Object.values(acceptedActions),
-  ]) {
-    if (action.approvalId !== undefined) approvalIds.add(action.approvalId);
-  }
-  return approvalIds;
 }
 
 // The client action id of an in-flight (pending) or accepted-but-unresolved

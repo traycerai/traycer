@@ -57,10 +57,7 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import type { ChatStopConfirmationTarget } from "@/stores/chats/chat-turn-lifecycle";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import { PendingInterviewCard } from "@/components/chat/segments/pending-interview/pending-interview-card";
-import {
-  CourierPendingApprovalCards,
-  CourierQuestionCard,
-} from "@/components/courier/courier-pending-cards";
+import { CourierQuestionCard } from "@/components/courier/courier-pending-cards";
 import { courierAsksSimply } from "@/components/courier/courier-question-shape";
 import {
   useCourierSkin,
@@ -272,12 +269,6 @@ export interface ChatLowerApprovalsState {
   readonly pendingApprovals: ReadonlyArray<ChatApprovalState>;
   readonly onFileEditDecision: (approvalId: string, approved: boolean) => void;
   readonly onApprovalDecision: (approvalId: string, approved: boolean) => void;
-  /**
-   * The approvals whose decision is on its way to the host or accepted
-   * (`approvalDecisionsInFlight`): a bot chat's card takes no second one.
-   * Absent: none.
-   */
-  readonly decisionsInFlight?: ReadonlySet<string>;
   /** External jump targeting a pending composer approval row, or null. */
   readonly highlightedApprovalId: string | null;
   /** Advances on each jump so a repeat to the same row restarts the pulse. */
@@ -852,16 +843,13 @@ function RuntimeGatedApprovalSurface(props: {
   readonly layout: ComposerSurfaceLayout;
 }): ReactNode {
   const { model, layout } = props;
-  const courierSkin = useCourierSkin();
+  // A bot's chat answers approvals in the same queue as any chat.
   if (
     !model.runtime.snapshotLoaded ||
     model.access.isViewer ||
     model.pendingApprovalCount === 0
   ) {
     return null;
-  }
-  if (courierSkin) {
-    return <CourierApprovalSurface model={model} layout={layout} />;
   }
   return (
     <ComposerSlotShell
@@ -879,53 +867,6 @@ function RuntimeGatedApprovalSurface(props: {
         ruleDraftWorkspace={model.approvals.ruleDraftWorkspace}
         onOpenSettings={model.approvals.onOpenSettings}
       />
-    </ComposerSlotShell>
-  );
-}
-
-const NO_DECISIONS_IN_FLIGHT: ReadonlySet<string> = new Set();
-
-/**
- * A bot chat's approvals: each one the person can answer as a card, and the
- * file edits as the composer slot draws them everywhere.
- */
-function CourierApprovalSurface(props: {
-  readonly model: ComposerSurfaceModel;
-  readonly layout: ComposerSurfaceLayout;
-}): ReactNode {
-  const { model, layout } = props;
-  if (
-    humanActionableApprovals(model.approvals.pendingApprovals).length === 0 &&
-    model.approvals.pendingFileEditApprovals.length === 0
-  ) {
-    return null;
-  }
-  return (
-    <ComposerSlotShell
-      topSpacing={layout.topSpacing}
-      bottomSpacing={layout.slotBottomSpacing}
-    >
-      <div className="flex flex-col gap-2">
-        <ComposerSlotFileEditApprovalQueue
-          approvals={model.approvals.pendingFileEditApprovals}
-          canAct={model.access.canAct}
-          onDecision={model.approvals.onFileEditDecision}
-          highlightedApprovalId={model.approvals.highlightedApprovalId}
-          highlightedGeneration={model.approvals.highlightedGeneration}
-        />
-        <CourierPendingApprovalCards
-          approvals={model.approvals.pendingApprovals}
-          canAct={model.access.canAct}
-          decisionsInFlight={
-            model.approvals.decisionsInFlight ?? NO_DECISIONS_IN_FLIGHT
-          }
-          onDecision={model.approvals.onApprovalDecision}
-          ruleDraftWorkspace={model.approvals.ruleDraftWorkspace}
-          onOpenSettings={model.approvals.onOpenSettings}
-          highlightedApprovalId={model.approvals.highlightedApprovalId}
-          highlightGeneration={model.approvals.highlightedGeneration ?? 0}
-        />
-      </div>
     </ComposerSlotShell>
   );
 }

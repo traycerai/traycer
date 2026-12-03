@@ -1032,6 +1032,8 @@ function emitChatSnapshotWithMessages(input: {
   readonly managedCommands?: ReadonlyArray<ManagedCommand>;
   readonly messageDelivery?: ChatMessageDeliveryV142 | null;
   readonly worktreeBinding?: WorktreeBinding | null;
+  /** Whether the person may act; by default, only an owner may. */
+  readonly canAct?: boolean;
 }): void {
   input.callbacks.onSnapshot({
     kind: "snapshot",
@@ -1060,7 +1062,7 @@ function emitChatSnapshotWithMessages(input: {
       access: {
         role: input.access,
         ownerUserId: "owner-1",
-        canAct: input.access === "owner",
+        canAct: input.canAct ?? input.access === "owner",
       },
       queue: { status: "idle", items: [...input.queueItems] },
       runStatus: runStatusForActiveTurn(input.activeTurn),
@@ -4490,7 +4492,7 @@ describe("<ChatTile />", () => {
       });
     });
 
-    expect(screen.getByTestId("courier-pending-approval")).not.toBeNull();
+    expect(screen.getByTestId("approval-prompt")).not.toBeNull();
 
     // Approval-pending is still turn-in-progress, but the toolbar stays editable.
     await waitFor(() => {
@@ -4578,7 +4580,7 @@ describe("<ChatTile />", () => {
       });
     });
 
-    expect(screen.getByTestId("courier-pending-approval")).not.toBeNull();
+    expect(screen.getByTestId("approval-prompt")).not.toBeNull();
     expect(
       getComposerToolbarLeftGroup().querySelector('output[aria-live="polite"]'),
     ).toBeNull();
@@ -4629,7 +4631,7 @@ describe("<ChatTile />", () => {
     });
 
     const fileQueue = screen.getByTestId("file-edit-approval-prompt");
-    const genericQueue = screen.getByTestId("courier-pending-approval");
+    const genericQueue = screen.getByTestId("approval-prompt");
     expect(
       fileQueue.compareDocumentPosition(genericQueue) &
         Node.DOCUMENT_POSITION_FOLLOWING,
@@ -4649,6 +4651,183 @@ describe("<ChatTile />", () => {
     }
     expect(frame.approvalId).toBe("file-approval-1");
     expect(frame.decision).toEqual({ approved: true });
+  });
+
+  describe("a bot's chat answers approvals in the classic queue", () => {
+    function request(approval: ChatApprovalState): void {
+      act(() => {
+        chatHarness.callbacks().onApprovalRequested({
+          kind: "approvalRequested",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          approval,
+        });
+      });
+    }
+
+    function decisionsSent(): ReadonlyArray<readonly [string, boolean]> {
+      return chatHarness.sent.flatMap((frame) =>
+        frame.kind === "approvalDecision"
+          ? [[frame.approvalId, frame.decision.approved] as const]
+          : [],
+      );
+    }
+
+    async function loadedAs(input: {
+      readonly access: "owner" | "viewer";
+      readonly canAct: boolean;
+    }): Promise<void> {
+      renderChatTile();
+      await waitForChatTileLoaded();
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: input.access,
+          canAct: input.canAct,
+          queueItems: [],
+          settings: null,
+          messages: [hostUserMessage()],
+          activeTurn: null,
+        });
+      });
+    }
+
+    /** Two the person can answer, one they must answer alone, one with the judge. */
+    function requestMixed(): void {
+      request(approvalState("answerable-a", "tool"));
+      request(approvalState("answerable-b", "tool"));
+      request({ ...approvalState("cautious", "tool"), cautious: true });
+      request({
+        ...approvalState("with-judge", "tool"),
+        reviewing: "reviewing",
+      });
+    }
+
+    it("draws the classic queue, not a card per approval", async () => {
+      await loadedAs({ access: "owner", canAct: true });
+      request(approvalState("approval-1", "tool"));
+
+      screen.getByTestId("approval-prompt");
+      within(screen.getByTestId("approval-row")).getByRole("button", {
+        name: "Approve",
+      });
+      expect(screen.queryByTestId("courier-pending-approval")).toBeNull();
+    });
+
+    it("leaves the request pending when the person drafts a rule from 'Allow from now on…'", async () => {
+      await loadedAs({ access: "owner", canAct: true });
+      request({
+        ...approvalState("approval-1", "tool"),
+        input: { command: "git push --force" },
+        reason: {
+          rule: "Force push",
+          text: "This rewrites history.",
+          tier: "soft",
+        },
+      });
+
+      fireEvent.click(screen.getByTestId("approval-allow-from-now-on"));
+
+      expect(decisionsSent()).toEqual([]);
+      screen.getByTestId("approval-row");
+    });
+
+    it("approves all but the cautious and the judge-held rows", async () => {
+      await loadedAs({ access: "owner", canAct: true });
+      requestMixed();
+
+      fireEvent.click(screen.getByRole("button", { name: /Approve all/ }));
+
+      expect(decisionsSent()).toEqual([
+        ["answerable-a", true],
+        ["answerable-b", true],
+      ]);
+    });
+
+    it("denies all but the judge-held row, the cautious one included", async () => {
+      await loadedAs({ access: "owner", canAct: true });
+      requestMixed();
+
+      fireEvent.click(screen.getByRole("button", { name: /Deny all/ }));
+
+      expect(decisionsSent()).toEqual([
+        ["answerable-a", false],
+        ["answerable-b", false],
+        ["cautious", false],
+      ]);
+    });
+
+    it("disables the buttons for someone who is not a viewer but cannot act, and a press sends nothing", async () => {
+      await loadedAs({ access: "owner", canAct: false });
+      request(approvalState("approval-a", "tool"));
+      request(approvalState("approval-b", "tool"));
+
+      const buttons = [
+        screen.getByRole("button", { name: /Approve all/ }),
+        screen.getByRole("button", { name: /Deny all/ }),
+        ...screen.getAllByRole("button", { name: "Approve" }),
+        ...screen.getAllByRole("button", { name: "Deny" }),
+      ];
+      expect(buttons).toHaveLength(6);
+      for (const button of buttons) {
+        expect(button).toHaveProperty("disabled", true);
+        fireEvent.click(button);
+      }
+      expect(decisionsSent()).toEqual([]);
+    });
+
+    it("draws no approval surface for a viewer", async () => {
+      await loadedAs({ access: "viewer", canAct: false });
+      request(approvalState("approval-1", "tool"));
+
+      expect(screen.queryByTestId("approval-prompt")).toBeNull();
+      expect(screen.queryByTestId("courier-pending-approval")).toBeNull();
+    });
+
+    it("sends one decision per request until the host refuses it, and then takes one again", async () => {
+      await loadedAs({ access: "owner", canAct: true });
+      request(approvalState("approval-1", "tool"));
+      const approve = (): void => {
+        fireEvent.click(
+          within(screen.getByTestId("approval-row")).getByRole("button", {
+            name: "Approve",
+          }),
+        );
+      };
+
+      approve();
+      approve();
+      expect(decisionsSent()).toEqual([["approval-1", true]]);
+
+      const frame = chatHarness.sent.find(
+        (candidate) => candidate.kind === "approvalDecision",
+      );
+      if (frame === undefined) {
+        throw new Error("expected a decision frame");
+      }
+      act(() => {
+        chatHarness.callbacks().onActionAck({
+          kind: "actionAck",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          clientActionId: frame.clientActionId,
+          action: frame.kind,
+          status: "rejected",
+          reason: "The approval request is no longer pending.",
+          code: "APPROVAL_NOT_FOUND",
+          backgroundStopTaskIds: [],
+          token: null,
+        });
+      });
+
+      approve();
+      expect(decisionsSent()).toEqual([
+        ["approval-1", true],
+        ["approval-1", true],
+      ]);
+    });
   });
 
   it("does not replace the composer for stale streaming interview blocks", async () => {
