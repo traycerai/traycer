@@ -2530,7 +2530,7 @@ describe("a unary call whose token is answered when the credentials file cannot 
   );
 
   it(
-    "known limit: an unreadable credentials file at the token's save saves nothing, sends no sign-in, and ends on the signed-out line",
+    "an unreadable credentials file at token save still lets the call present its fresh grant",
     async () => {
       const world = await useWorld("none");
       takeTheClock();
@@ -2548,9 +2548,13 @@ describe("a unary call whose token is answered when the credentials file cannot 
         });
       });
 
-      expect(await leftBehind(world, unary)).toEqual(NOTHING_STORED_OR_SENT);
-      expect(askedAuthn).toEqual(ONLY_THE_DROPPED_SAVES_MINT);
-      expect(ending).toEqual(SIGNED_OUT_ENDING);
+      expect(await leftBehind(world, unary)).toEqual({
+        row: null,
+        framesWithTheStoredSignIn: 0,
+        opens: ["minted token"],
+      });
+      expect(askedAuthn).toEqual(["session-grant"]);
+      expect(ending).toEqual({ answered: { bots: [], mainBotIds: null } });
     },
     TIMEOUT,
   );
