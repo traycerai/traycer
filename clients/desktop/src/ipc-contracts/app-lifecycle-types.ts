@@ -11,6 +11,7 @@ export interface UnsyncedEditsSnapshotEntry {
   readonly title: string;
   readonly queueSize: number;
   readonly isDirty: boolean;
+  readonly workRevision?: string;
   /**
    * Whether some part of this row can NEVER sync - a buffer retained across a
    * host re-point, whose transport was detached and for which no local
@@ -65,8 +66,16 @@ export interface QuitDecisionResponse {
  * `requestId` lets the in-flight `requestFreshUnsyncedSnapshot` promise ignore
  * concurrent ambient `setUnsyncedEditsSnapshot` pushes.
  */
+export interface FreshUnsyncedSnapshotRequest {
+  readonly requestId: string;
+  readonly fenceId?: string;
+  readonly reviewOnly?: boolean;
+}
+
 export interface FreshUnsyncedSnapshotResponse {
   readonly requestId: string;
+  readonly supportsExitFence?: boolean;
+  readonly heldFenceId?: string;
   readonly snapshot: UnsyncedEditsSnapshot;
 }
 
@@ -85,8 +94,9 @@ export interface AppLifecycleBridge {
   acknowledgeQuitRequest(requestId: string): Promise<void>;
   respondToQuitRequest(response: QuitDecisionResponse): Promise<void>;
   onGetFreshUnsyncedSnapshot(
-    handler: (request: { readonly requestId: string }) => void,
+    handler: (request: FreshUnsyncedSnapshotRequest) => void,
   ): Disposable;
+  onReleaseUnsyncedExitFence(handler: (fenceId: string) => void): Disposable;
   respondFreshUnsyncedSnapshot(
     reply: FreshUnsyncedSnapshotResponse,
   ): Promise<void>;

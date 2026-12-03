@@ -640,9 +640,13 @@ describe("window-creation count (real WindowRegistry)", () => {
         return { kind: "cancel" };
       },
       publishState: () => undefined,
-      createUnsyncedEditsGate: () => async () => true,
+      createUnsyncedEditsGate: () => ({
+        check: async () => true,
+        seal: async () => () => undefined,
+        restorePresentation: () => undefined,
+      }),
       runUpdateInstallSequence: async () => undefined,
-      authorizeQuitAfterFlush: async (_check, commit) => {
+      authorizeQuitAfterFlush: async (commit) => {
         if (!commit()) return false;
         quitting = true;
         return true;
@@ -844,7 +848,7 @@ describe("registryCloseToTrayWindows (real WindowRegistry)", () => {
     const hidden = new HiddenToTrayWindows();
     const adapter = registryCloseToTrayWindows(rig.registry, hidden);
     adapter.hide(ids[1]);
-    await rig.registry.forceCloseById(ids[1]);
+    await rig.registry.forceCloseById(ids[1], undefined);
     expect(adapter.otherOpenWindowCount(ids[0])).toBe(0);
     expect(adapter.otherHiddenWindowCount(ids[0])).toBe(0);
     expect(adapter.isLive(ids[1])).toBe(false);
@@ -905,7 +909,7 @@ describe("reopen after a native Cancel (composition, counted by window creation)
       beforeLoad: null,
     });
     // The window is gone before the quit, as with a `window-all-closed` quit.
-    await registry.forceCloseById(windowId);
+    await registry.forceCloseById(windowId, undefined);
     expect(createWindow).toHaveBeenCalledTimes(1);
     let stayedOpen = 0;
     const txs = new QuitTransactions({
@@ -936,9 +940,13 @@ describe("reopen after a native Cancel (composition, counted by window creation)
       withdrawDecision: () => undefined,
       askNatively: async () => ({ kind: "cancel" }),
       publishState: () => undefined,
-      createUnsyncedEditsGate: () => async () => true,
+      createUnsyncedEditsGate: () => ({
+        check: async () => true,
+        seal: async () => () => undefined,
+        restorePresentation: () => undefined,
+      }),
       runUpdateInstallSequence: async () => undefined,
-      authorizeQuitAfterFlush: async (_check, commit) => commit(),
+      authorizeQuitAfterFlush: async (commit) => commit(),
       authorizeQuitNow: () => undefined,
       stayOpen: () => {
         stayedOpen += 1;

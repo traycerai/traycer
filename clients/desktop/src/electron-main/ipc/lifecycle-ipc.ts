@@ -47,10 +47,7 @@ export function registerLifecycleIpc(bridge: RunnerIpcBridge): void {
         return;
       }
       bridge.appLifecycleReadyWindowIds.add(windowId);
-      bridge.unsyncedEditsSnapshots.set(
-        windowId,
-        parseUnsyncedSnapshot(snapshot),
-      );
+      bridge.recordUnsyncedSnapshot(windowId, parseUnsyncedSnapshot(snapshot));
     },
   );
 
@@ -69,7 +66,13 @@ export function registerLifecycleIpc(bridge: RunnerIpcBridge): void {
       }
       const waiter = bridge.quitDecisions.take(windowId, parsed.requestId);
       if (waiter !== null) {
+        const close =
+          parsed.decision === "userCancelled" &&
+          waiter.answerTimeoutMs !== undefined
+            ? bridge.windowCloseAttempts.get(windowId)
+            : undefined;
         waiter.resolve(parsed.decision);
+        return close;
       } else {
         log.warn("[runner-ipc] respondToQuitRequest received with no waiter", {
           decision: parsed.decision,
@@ -144,8 +147,10 @@ export function registerLifecycleIpc(bridge: RunnerIpcBridge): void {
       }
       bridge.freshSnapshotWaiters.delete(parsed.requestId);
       bridge.appLifecycleReadyWindowIds.add(windowId);
-      bridge.unsyncedEditsSnapshots.set(windowId, parsed.snapshot);
-      waiter.resolve(parsed.snapshot);
+      bridge.recordUnsyncedSnapshot(windowId, parsed.snapshot);
+      if (parsed.supportsExitFence)
+        bridge.exitFenceCapableWindowIds.add(windowId);
+      waiter.resolve(parsed.snapshot, parsed.heldFenceId);
     },
   );
 }

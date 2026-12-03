@@ -734,6 +734,7 @@ export function createEpicRecordsReplica(
     publish({
       isDirty: true,
       dirtyWatermarkStateVectorBase64: encodeDocStateVectorBase64(doc),
+      localRootEditRevision: sink.read().localRootEditRevision + 1,
     });
     applyLocalUpdate(updateBytes);
   };

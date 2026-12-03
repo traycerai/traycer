@@ -1,3 +1,8 @@
+import {
+  holdUnsyncedExitFence,
+  releaseUnsyncedExitFence,
+  settleAdmittedEpicWrites,
+} from "@/lib/windows/unsynced-exit-fence";
 import { flushTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -50,6 +55,8 @@ interface AppLifecycleUnsyncedEditsEntry {
 
 interface FreshUnsyncedSnapshotResponse {
   readonly requestId: string;
+  readonly supportsExitFence?: boolean;
+  readonly heldFenceId?: string;
   readonly snapshot: ReadonlyArray<UnsyncedEditsEntry>;
 }
 
@@ -83,8 +90,15 @@ interface AppLifecycleWindowBridge {
   acknowledgeQuitRequest?: (requestId: string) => Promise<void>;
   respondToQuitRequest(decision: QuitDecisionPayload): Promise<void>;
   onGetFreshUnsyncedSnapshot?: (
-    handler: (request: { readonly requestId: string }) => void,
+    handler: (request: {
+      readonly requestId: string;
+      readonly fenceId?: string;
+      readonly reviewOnly?: boolean;
+    }) => void,
   ) => { dispose: () => void };
+  onReleaseUnsyncedExitFence?: (handler: (fenceId: string) => void) => {
+    dispose: () => void;
+  };
   respondFreshUnsyncedSnapshot?: (
     reply: FreshUnsyncedSnapshotResponse,
   ) => Promise<void>;
@@ -134,6 +148,25 @@ export function QuitInterceptBridge(): null | React.ReactElement {
   const cancelAmbientPushRef = useRef<() => void>(() => undefined);
 
   useDebouncedPushSnapshot(appLifecycle, liveUnsynced, cancelAmbientPushRef);
+  useEffect(() => {
+    if (appLifecycle?.onReleaseUnsyncedExitFence === undefined) return;
+    let timer: number | undefined;
+    const cancel = () => window.clearTimeout(timer);
+    cancelAmbientPushRef.current = cancel;
+    const stop = registry.subscribe(() => {
+      clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void appLifecycle.setUnsyncedEditsSnapshot(
+          registry.getUnsyncedExitSnapshot(),
+        );
+      }, SNAPSHOT_DEBOUNCE_MS);
+    });
+    return () => {
+      stop();
+      cancel();
+      cancelAmbientPushRef.current = () => undefined;
+    };
+  }, [appLifecycle, registry]);
 
   // Respond to main's fresh-snapshot query from the live registry. This is the
   // authoritative source of truth during `before-quit` - cancel any in-flight
@@ -161,14 +194,48 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     const onGet = appLifecycle.onGetFreshUnsyncedSnapshot;
     const respond = appLifecycle.respondFreshUnsyncedSnapshot;
     if (onGet === undefined || respond === undefined) return;
+    const fences = new Set<string>();
+    const releaseSubscription = appLifecycle.onReleaseUnsyncedExitFence?.(
+      (id) => {
+        fences.delete(id);
+        releaseUnsyncedExitFence(id);
+      },
+    );
     const subscription = onGet((request) => {
+      if (request.fenceId !== undefined && releaseSubscription !== undefined) {
+        holdUnsyncedExitFence(request.fenceId);
+        fences.add(request.fenceId);
+      }
       cancelAmbientPushRef.current();
-      flushLiveReadingPositions(null);
       const reply = (): Promise<void> =>
         respond({
           requestId: request.requestId,
-          snapshot: registry.getUnsyncedEdits(),
+          ...(releaseSubscription === undefined
+            ? {}
+            : { supportsExitFence: true }),
+          ...(request.fenceId !== undefined && fences.has(request.fenceId)
+            ? { heldFenceId: request.fenceId }
+            : {}),
+          snapshot:
+            releaseSubscription === undefined
+              ? registry.getUnsyncedEdits()
+              : registry.getUnsyncedExitSnapshot(),
         });
+      if (request.reviewOnly === true) {
+        const settled =
+          request.fenceId === undefined
+            ? Promise.resolve()
+            : settleAdmittedEpicWrites();
+        void settled.then(reply).catch((error: unknown) => {
+          appLogger.error(
+            "[quit-intercept] exit review reply failed",
+            { requestId: request.requestId },
+            error,
+          );
+        });
+        return;
+      }
+      flushLiveReadingPositions(null);
       void Promise.allSettled([
         flushActiveDesktopPerWindowProjection(),
         drainDesktopTabsPersistence(),
@@ -189,6 +256,8 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     });
     return () => {
       subscription.dispose();
+      releaseSubscription?.dispose();
+      for (const id of fences) releaseUnsyncedExitFence(id);
     };
   }, [appLifecycle, registry]);
 
@@ -223,7 +292,11 @@ export function QuitInterceptBridge(): null | React.ReactElement {
       // Advertising readiness after the first debounce leaves a newly
       // mounted AppShell out of quit's fresh query.
       cancelAmbientPushRef.current();
-      void appLifecycle.setUnsyncedEditsSnapshot(registry.getUnsyncedEdits());
+      void appLifecycle.setUnsyncedEditsSnapshot(
+        appLifecycle.onReleaseUnsyncedExitFence === undefined
+          ? registry.getUnsyncedEdits()
+          : registry.getUnsyncedExitSnapshot(),
+      );
     }
     return () => {
       subscription.dispose();
@@ -523,6 +596,7 @@ function useDebouncedPushSnapshot(
   }, [snapshot]);
 
   useEffect(() => {
+    if (appLifecycle?.onReleaseUnsyncedExitFence !== undefined) return;
     if (appLifecycle === null) {
       cancelRef.current = () => undefined;
       return;

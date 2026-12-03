@@ -1,3 +1,4 @@
+import { runEpicWrite } from "@/lib/windows/unsynced-exit-fence";
 import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 /**
  * The zustand adapter over the epic replica runtime.
@@ -679,6 +680,8 @@ export interface OpenEpicState {
   // non-UNAUTHORIZED fatal closes (e.g. INCOMPATIBLE) land here.
   readonly snapshotFetchError: SnapshotFetchError | null;
   readonly isDirty: boolean;
+  readonly localRootEditRevision: number;
+  readonly localBodyEditRevision: number;
   readonly dirtyWatermarkStateVectorBase64: string | null;
   readonly latestHostStateVectorBase64: string | null;
   readonly unsyncedQueueSize: number;
@@ -1991,7 +1994,9 @@ export function createOpenEpicStore(
     mutation: EpicMutation,
   ): Promise<EpicMutationResult> => {
     try {
-      return await runtime.port.call("mutation/apply", mutation, NO_TRANSFER);
+      return await runEpicWrite(() =>
+        runtime.port.call("mutation/apply", mutation, NO_TRANSFER),
+      );
     } catch (cause: unknown) {
       // A DISPOSED session answers INERT, it does not reject.
       //
@@ -2056,7 +2061,10 @@ export function createOpenEpicStore(
       // time ownership has resolved one way or the other, through the paths
       // below.
       notePendingBodyUpdate(dispatchedGeneration);
-      storeApi?.setState({ isDirty: true });
+      storeApi?.setState((state) => ({
+        isDirty: true,
+        localBodyEditRevision: state.localBodyEditRevision + 1,
+      }));
       void runtime.port
         .call("body/update", { docKey, update }, NO_TRANSFER)
         .then((answer) => {
@@ -2139,6 +2147,7 @@ export function createOpenEpicStore(
           // does; every later value IS that epoch, translated on delivery.
           bindingVersion: EMPTY_ROOMS_PROJECTION.bindingEpoch,
           bodyResidencyVersion: 0,
+          localBodyEditRevision: 0,
           ...EMPTY_RECORDS_PROJECTION,
           acknowledgeCommentThreadDeletion: (artifactId, threadId, version) => {
             const { bindingVersion, commentThreads, installedArm } = get();
@@ -2253,8 +2262,10 @@ export function createOpenEpicStore(
            * on the way here.
            */
           enqueueWriteCommand: async (intent) => {
-            const answer = await callOrNullOnTeardown(() =>
-              runtime.port.call("command/enqueue", { intent }, NO_TRANSFER),
+            const answer = await runEpicWrite(() =>
+              callOrNullOnTeardown(() =>
+                runtime.port.call("command/enqueue", { intent }, NO_TRANSFER),
+              ),
             );
             // `null` is the queue's own REFUSAL, and a torn-down session is a
             // refusal too - it minted no id and recorded nothing. Pre-flip
@@ -2953,14 +2964,17 @@ export function createOpenEpicStore(
     },
     applyRootUpdate: async (update, asLocalEdit) => {
       // The bytes are TRANSFERRED, not cloned - this is a whole root replica.
-      const encoded = takeBytesForTransfer(update);
-      const answer = await callOrNullOnTeardown(() =>
-        runtime.port.call(
-          "root/apply",
-          { update: encoded.bytes, asLocalEdit },
-          encoded.transfer,
-        ),
-      );
+      const apply = () => {
+        const encoded = takeBytesForTransfer(update);
+        return callOrNullOnTeardown(() =>
+          runtime.port.call(
+            "root/apply",
+            { update: encoded.bytes, asLocalEdit },
+            encoded.transfer,
+          ),
+        );
+      };
+      const answer = await (asLocalEdit ? runEpicWrite(apply) : apply());
       // `applied` is a data-loss guard and never optimistic, so a torn-down
       // session answers `false`: nothing was applied, and the caller must not
       // retire its source on the strength of it.

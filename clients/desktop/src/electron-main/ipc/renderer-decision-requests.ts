@@ -11,7 +11,7 @@ export interface RendererDecisionWaiter<TDecision> {
   readonly resolve: (decision: TDecision) => void;
   readonly reject: (error: Error) => void;
   timer: NodeJS.Timeout | undefined;
-  acknowledged: boolean;
+  acknowledgedAtMs: number | undefined;
   readonly answerTimeoutMs: number | undefined;
 }
 
@@ -127,7 +127,7 @@ export class RendererDecisionRequests<TDecision> {
         resolve,
         reject,
         timer: serviceTimer,
-        acknowledged: false,
+        acknowledgedAtMs: undefined,
         answerTimeoutMs: options.answerTimeoutMs,
       });
       this.revealTarget(target.windowId);
@@ -152,8 +152,8 @@ export class RendererDecisionRequests<TDecision> {
     if (waiter === undefined) {
       return false;
     }
-    if (waiter.acknowledged) return true;
-    waiter.acknowledged = true;
+    if (waiter.acknowledgedAtMs !== undefined) return true;
+    waiter.acknowledgedAtMs = Date.now();
     clearTimeout(waiter.timer);
     waiter.timer =
       waiter.answerTimeoutMs === undefined
@@ -207,7 +207,10 @@ export class RendererDecisionRequests<TDecision> {
   retryTimedDecision(windowId: string): void {
     this.rejectWhere(
       (waiter) =>
-        waiter.windowId === windowId && waiter.answerTimeoutMs !== undefined,
+        waiter.windowId === windowId &&
+        waiter.answerTimeoutMs !== undefined &&
+        waiter.acknowledgedAtMs !== undefined &&
+        Date.now() - waiter.acknowledgedAtMs >= this.serviceAckTimeoutMs,
       new Error("Window close requested again"),
     );
   }

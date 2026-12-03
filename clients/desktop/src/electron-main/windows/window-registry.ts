@@ -209,11 +209,15 @@ export class WindowRegistry<
     return Promise.resolve();
   }
 
-  async forceCloseById(windowId: string): Promise<void> {
+  async forceCloseById(
+    windowId: string,
+    beforeDestroy: (() => void) | undefined,
+  ): Promise<void> {
     const record = this.recordsByWindowId.get(windowId);
     if (record === undefined) return;
     const destroy = (): void => {
       if (this.recordsByWindowId.get(windowId) !== record) return;
+      beforeDestroy?.();
       this.unregister(record);
       if (!record.window.isDestroyed()) record.window.destroy();
     };

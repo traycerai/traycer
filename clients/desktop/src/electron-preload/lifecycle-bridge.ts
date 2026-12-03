@@ -7,6 +7,7 @@ import type {
   AppLifecycleBridge,
   AppUpdateInstallRequest,
   CrossWindowUnsyncableReport,
+  FreshUnsyncedSnapshotRequest,
   FreshUnsyncedSnapshotResponse,
   QuitDecisionResponse,
   QuitRequest,
@@ -58,10 +59,12 @@ export function buildLifecycleBridge(): LifecycleBridgeSurface {
           response,
         ) as Promise<void>,
       onGetFreshUnsyncedSnapshot: (handler) =>
-        subscribe<{ readonly requestId: string }>(
+        subscribe<FreshUnsyncedSnapshotRequest>(
           RunnerHostEvent.getFreshUnsyncedSnapshot,
           handler,
         ),
+      onReleaseUnsyncedExitFence: (handler) =>
+        subscribe<string>(RunnerHostEvent.releaseUnsyncedExitFence, handler),
       respondFreshUnsyncedSnapshot: (reply: FreshUnsyncedSnapshotResponse) =>
         ipcRenderer.invoke(
           RunnerHostInvoke.freshUnsyncedSnapshotResponse,
