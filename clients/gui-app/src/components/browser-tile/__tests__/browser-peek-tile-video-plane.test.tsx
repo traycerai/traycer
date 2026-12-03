@@ -21,6 +21,7 @@ import {
   pointerAim,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { UNAIMED_CLICK } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
+import { UNAIMED_WHEEL } from "@/lib/browser-view/sessions/screencast-input-encoding";
 import {
   BrowserPeekTile,
   type BrowserPeekNode,
@@ -306,6 +307,17 @@ function clickTile(button: HTMLElement): void {
   const init = { pointerId: 1, clientX: 400, clientY: 300, detail: 0 };
   fireEvent.pointerDown(button, { ...init, button: 0, buttons: 1 });
   fireEvent.pointerUp(button, { ...init, button: 0, buttons: 0 });
+}
+
+function wheelTile(button: HTMLElement): void {
+  fireEvent.wheel(button, { clientX: 400, clientY: 300, deltaY: 40 });
+}
+
+function swipeTile(button: HTMLElement): void {
+  const finger = { pointerId: 3, pointerType: "touch", clientX: 400 };
+  fireEvent.pointerDown(button, { ...finger, clientY: 300, buttons: 1 });
+  fireEvent.pointerMove(button, { ...finger, clientY: 200, buttons: 1 });
+  fireEvent.pointerUp(button, { ...finger, clientY: 200, buttons: 0 });
 }
 
 function openInputChannels(index: number): void {
@@ -1919,6 +1931,34 @@ describe("BrowserPeekTile video plane", () => {
       detail: null,
     });
   });
+
+  it.each([
+    ["a wheel, queued for the grant", wheelTile, false],
+    ["a wheel, on an armed tile", wheelTile, true],
+    ["a swipe, queued for the grant", swipeTile, false],
+    ["a swipe, on an armed tile", swipeTile, true],
+  ] as const)(
+    "takes control with %s before the video paints, though the lossy channel loses it",
+    async (_name, scroll, armed) => {
+      vi.useFakeTimers();
+      renderTile();
+      await offer(1, "video");
+      openInputChannels(0);
+      const button = screen.getByRole("button", {
+        name: "Browser screencast controls",
+      });
+      if (armed) armTile();
+
+      scroll(button);
+      if (!armed) armTile();
+      act(() => {
+        vi.advanceTimersByTime(50);
+      });
+
+      // The stream carries a copy of what goes reliably, and nothing else does.
+      expect(pointerFrames()).toMatchObject([UNAIMED_WHEEL]);
+    },
+  );
 
   it("restores JPEG input after a fallback whose frame landed while hidden", async () => {
     vi.useFakeTimers();

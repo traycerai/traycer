@@ -11,6 +11,7 @@ import { useEffect, useState, type ReactElement } from "react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  emitDialogOpened,
   FakeStreamClient,
   runnerOpenExternalLinkModule,
   type FakeStreamSession,
@@ -469,23 +470,6 @@ function grantHoverPreArm(stream: FakeStreamSession): void {
   }
   act(() => {
     stream.emit({ kind: "armed", hasBinaryPayload: false, armEpoch }, null);
-  });
-}
-
-/** An accepted host `dialogOpened`. Alert, so the prompt field is absent. */
-function emitDialogOpened(stream: FakeStreamSession, generation: number): void {
-  act(() => {
-    stream.emit(
-      {
-        kind: "dialogOpened",
-        hasBinaryPayload: false,
-        generation,
-        type: "alert",
-        message: "Page dialog",
-        defaultValue: "",
-      },
-      null,
-    );
   });
 }
 

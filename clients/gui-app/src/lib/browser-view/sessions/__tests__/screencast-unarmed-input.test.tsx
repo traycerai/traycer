@@ -541,6 +541,42 @@ describe("input held for its grant while the page navigates", () => {
       },
     );
 
+    // The host refuses a hover's claim only while another viewer is driving.
+    // A bare arm takes nothing from that viewer, so input has to follow it.
+    it.each([
+      ["typing", (held: MountedController) => typeText(held, "held"), [CLAIM]],
+      [
+        "a scroll",
+        (held: MountedController) => wheel(held, 40),
+        [
+          {
+            type: "wheel",
+            deltaY: 40,
+            castSequence: frame,
+            viewportEpoch: epoch,
+          },
+        ],
+      ],
+    ] as const)(
+      "takes the tab from a driving viewer with %s made while the page loads",
+      (_name, make, taking) => {
+        const mounted = mountTile();
+        mounted.controller.noteNavState(PAGE, true);
+        fireEvent.pointerEnter(mounted.overlay);
+        mounted.controller.notePreArmDenied();
+        mounted.controller.clearLocalArm(false);
+
+        make(mounted);
+        mounted.controller.noteArmed(2);
+
+        expect(armRequests(mounted.sent)).toEqual([
+          { kind: "preArm", armEpoch: 1 },
+          { kind: "arm", armEpoch: 2 },
+        ]);
+        expect(inputFrames(mounted.sent)).toMatchObject(taking);
+      },
+    );
+
     it("sends one claim for all the typing, and keeps the click and the scroll in their places", () => {
       const mounted = mountTile();
       mounted.controller.noteNavState(PAGE, false);
@@ -675,6 +711,27 @@ describe("input held for its grant while the page navigates", () => {
     ).toEqual([
       [7, 60],
       [8, 8],
+    ]);
+  });
+
+  it("sends each scroll made on the video picture on the layout it was made on", () => {
+    const mounted = unarmedVideoTile();
+    mounted.controller.noteNavState(PAGE, false);
+    wheel(mounted, 40);
+    mounted.controller.noteViewportEpoch(5);
+    wheel(mounted, 20);
+
+    navigateTo(mounted, NEXT_PAGE);
+    mounted.controller.noteArmed(1);
+
+    expect(
+      pointerFrames(mounted.sent).map((sent) => [
+        sent.viewportEpoch,
+        sent.deltaY,
+      ]),
+    ).toEqual([
+      [4, 40],
+      [5, 20],
     ]);
   });
 
@@ -942,6 +999,34 @@ describe("a press in the letterbox beside a painted frame", () => {
 
       expect(aimedAt(mounted.sent)).toEqual(UNAIMED_CLICK);
       expect(inputKinds(mounted.sent)).not.toContain("insertText");
+    },
+  );
+
+  it.each([
+    ["queued for the grant", false],
+    ["on an armed tile", true],
+  ])(
+    "sends a tap there %s on the nearest edge of the frame",
+    (_when, armed) => {
+      const mounted = letterboxedTile();
+      if (armed) mounted.controller.noteArmed(1);
+
+      fireTap(mounted.overlay, { clientX: 200, clientY: 20 });
+      if (!armed) mounted.controller.noteArmed(1);
+
+      expect(
+        pointerFrames(mounted.sent).map(
+          ({ type, castSequence, normalizedX, normalizedY }) => [
+            type,
+            castSequence,
+            normalizedX,
+            normalizedY,
+          ],
+        ),
+      ).toEqual([
+        ["down", 7, 0.25, 0],
+        ["up", 7, 0.25, 0],
+      ]);
     },
   );
 

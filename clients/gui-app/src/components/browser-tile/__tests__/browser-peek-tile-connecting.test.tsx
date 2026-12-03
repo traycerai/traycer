@@ -9,6 +9,7 @@ import {
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  emitDialogOpened,
   CURRENT_SCREENCAST_LINE,
   FakeStreamClient,
   hostDirectoryEntryModule,
@@ -213,13 +214,13 @@ function mountConnecting(): MountedTile {
  * The stream opens on a host serving `line`, which reports the tab's page as
  * it subscribes the viewer: before it can read, let alone answer, an arm.
  */
-function openOn(line: HostLine): void {
+function openOn(line: HostLine, loading: boolean): void {
   const stream = liveStream();
   act(() => {
     stream.negotiatedSchemaVersion = line;
     stream.emitStatus("open");
   });
-  reportPage(PAGE, false);
+  reportPage(PAGE, loading);
 }
 
 const PAGE = "http://localhost:3000";
@@ -290,8 +291,8 @@ function inputReachedHost(): Array<Record<string, unknown>> {
   return reachedHost().filter((frame) => INPUT_KINDS.has(frame.kind));
 }
 
-/** Paints frame 7 of the page, so a later press has something to aim at. */
-function paintPage(): void {
+/** Paints a frame of the page, so a later press has something to aim at. */
+function paintPage(sequence: number): void {
   const stream = liveStream();
   act(() => {
     stream.emit(
@@ -308,7 +309,7 @@ function paintPage(): void {
       {
         kind: "frame",
         hasBinaryPayload: true,
-        sequence: 7,
+        sequence,
         metadata: {
           offsetTop: 0,
           pageScaleFactor: 1,
@@ -330,7 +331,7 @@ function paintPage(): void {
 /** `action` made once the stream is open and the page reported. */
 function actAfterOpen(action: Action, line: HostLine): void {
   mountConnecting();
-  openOn(line);
+  openOn(line, false);
   action.begin();
   grantNewestClaim();
   action.finish();
@@ -368,7 +369,7 @@ function actBeforeOpen(
   const mounted = mountConnecting();
   action.begin();
   connect(mounted);
-  openOn(line);
+  openOn(line, false);
   grantNewestClaim();
   action.finish();
   settleFrames();
@@ -438,7 +439,7 @@ describe.each(HOST_LINES)(
           hookState.streamClient = client;
           view.rerender(tile(node, true));
         }
-        openOn(line);
+        openOn(line, false);
         grantNewestClaim();
         action.finish();
         settleFrames();
@@ -453,13 +454,13 @@ describe.each(HOST_LINES)(
         const onceOpen = sentOnceOpen(action, line);
 
         mountConnecting();
-        openOn(line);
+        openOn(line, false);
         // Lost while the tab was still on its way to the page it is on later.
         reportPage(`${PAGE}/before`, true);
         dropConnection();
         action.begin();
         dropConnection();
-        openOn(line);
+        openOn(line, false);
         grantNewestClaim();
         action.finish();
         settleFrames();
@@ -478,14 +479,14 @@ describe.each(HOST_LINES)(
         return reachedHost();
       };
       mountConnecting();
-      openOn(line);
+      openOn(line, false);
       mouseClick();
       const onceOpen = grantLate();
       expect(onceOpen).toEqual([{ kind: "arm", hasBinaryPayload: false }]);
 
       mountConnecting();
       mouseClick();
-      openOn(line);
+      openOn(line, false);
 
       expect(grantLate()).toEqual(onceOpen);
     });
@@ -495,7 +496,7 @@ describe.each(HOST_LINES)(
       (first) => {
         const pressAfterPaint = (): Array<Record<string, unknown>> => {
           const before = reachedHost().length;
-          paintPage();
+          paintPage(7);
           mouseClick();
           grantNewestClaim();
           settleFrames();
@@ -516,11 +517,47 @@ describe.each(HOST_LINES)(
   },
 );
 
+/**
+ * The page is still loading when the stream opens, so the host's first report
+ * says so.
+ */
+describe.each(HOST_LINES)(
+  "input made while connecting to %s, whose page is loading",
+  (_host, line) => {
+    it.each(Object.entries(ACTIONS))(
+      "sends %s as it would once open",
+      (_name, action) => {
+        mountConnecting();
+        openOn(line, true);
+        action.begin();
+        grantNewestClaim();
+        action.finish();
+        settleFrames();
+        const onceOpen = reachedHost();
+        expect(onceOpen.length).toBeGreaterThan(0);
+
+        mountConnecting();
+        action.begin();
+        openOn(line, true);
+        grantNewestClaim();
+        action.finish();
+        settleFrames();
+
+        expect(reachedHost()).toEqual(onceOpen);
+      },
+    );
+  },
+);
+
 /** The tab goes to another page: what the host reports while it does. */
 function goToNextPage(): void {
   reportPage(PAGE, true);
   reportPage(`${PAGE}/next`, true);
   reportPage(`${PAGE}/next`, false);
+}
+
+function openDialog(): void {
+  emitDialogOpened(liveStream(), 1);
 }
 
 /** `action` on a painted page, with `beforeGrant` between it and the grant. */
@@ -530,8 +567,8 @@ function actOnPaintedPage(
   beforeGrant: () => void,
 ): void {
   mountConnecting();
-  openOn(line);
-  paintPage();
+  openOn(line, false);
+  paintPage(7);
   action.begin();
   beforeGrant();
   grantNewestClaim();
@@ -596,6 +633,59 @@ describe("input made before its grant, with a navigation between", () => {
     },
   );
 
+  it.each([
+    [
+      "each of them on its own frame across a navigation",
+      goToNextPage,
+      [
+        [7, 40],
+        [8, 20],
+      ],
+    ],
+    ["one scroll of both on a page that stayed", () => {}, [[8, 60]]],
+  ] as const)(
+    "sends two wheels made on two frames as %s",
+    (_name, beforeGrant, scrolls) => {
+      mountConnecting();
+      openOn(CURRENT_SCREENCAST_LINE, false);
+      paintPage(7);
+      fireEvent.wheel(overlay(), { ...POINT, deltaY: 40 });
+      paintPage(8);
+      fireEvent.wheel(overlay(), { ...POINT, deltaY: 20 });
+      beforeGrant();
+      grantNewestClaim();
+      settleFrames();
+
+      expect(
+        inputReachedHost().map(({ castSequence, deltaY }) => [
+          castSequence,
+          deltaY,
+        ]),
+      ).toEqual(scrolls);
+    },
+  );
+
+  it.each([
+    ["and then the page navigates", [openDialog, goToNextPage]],
+    ["after the page navigates", [goToNextPage, openDialog]],
+  ] as const)(
+    "sends nothing of a composition a page dialog cancels, %s",
+    (_name, events) => {
+      mountConnecting();
+      openOn(CURRENT_SCREENCAST_LINE, false);
+      paintPage(7);
+      focusKeyInput();
+      grantNewestClaim();
+      fireEvent.compositionStart(imeInput());
+      for (const happen of events) happen();
+
+      fireEvent.compositionEnd(imeInput(), { data: "composed" });
+      settleFrames();
+
+      expect(inputReachedHost()).toEqual([]);
+    },
+  );
+
   it.each([...AIMED_ACTIONS, ...TYPED_ACTIONS])(
     "sends a host serving @2.1 nothing of %s but a tap",
     (name) => {
@@ -618,7 +708,7 @@ describe("input made before its claim could reach the host is not kept", () => {
       action.begin();
 
       view.rerender(tile({ ...freshNode(), tabId: "another-tab" }, true));
-      openOn(CURRENT_SCREENCAST_LINE);
+      openOn(CURRENT_SCREENCAST_LINE, false);
       grantNewestClaim();
       settleFrames();
 
@@ -634,7 +724,7 @@ describe("input made before its claim could reach the host is not kept", () => {
 
       view.rerender(tile(node, false));
       view.rerender(tile(node, true));
-      openOn(CURRENT_SCREENCAST_LINE);
+      openOn(CURRENT_SCREENCAST_LINE, false);
       grantNewestClaim();
       settleFrames();
 
@@ -654,7 +744,7 @@ describe("input made before its claim could reach the host is not kept", () => {
       act(() => {
         recordHandoffToken(node, "handoff-token");
       });
-      openOn(CURRENT_SCREENCAST_LINE);
+      openOn(CURRENT_SCREENCAST_LINE, false);
       grantNewestClaim();
       settleFrames();
 
@@ -666,11 +756,11 @@ describe("input made before its claim could reach the host is not kept", () => {
     "drops %s still waiting for its grant when an open stream is lost",
     (_name, action) => {
       mountConnecting();
-      openOn(CURRENT_SCREENCAST_LINE);
+      openOn(CURRENT_SCREENCAST_LINE, false);
       action.begin();
 
       dropConnection();
-      openOn(CURRENT_SCREENCAST_LINE);
+      openOn(CURRENT_SCREENCAST_LINE, false);
       grantNewestClaim();
       settleFrames();
 

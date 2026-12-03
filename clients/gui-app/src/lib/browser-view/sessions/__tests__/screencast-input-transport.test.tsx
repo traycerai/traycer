@@ -721,20 +721,29 @@ describe("screencast input transport", () => {
       "insertText",
       "pointer:wheel",
     ]);
-    const copied = channels.sends.slice(0, 3).map((send) => send.frame);
-    expect(kinds(sent)).toEqual([
-      "arm",
-      "pointer:down",
-      "pointer:up",
-      "insertText",
-    ]);
+    const copied = channels.sends.map((send) => send.frame);
     expect(sent.slice(1)).toEqual(copied);
-    const wheel = channels.sends.at(-1)?.frame;
-    const text = copied.at(-1);
-    if (wheel === undefined || text === undefined) {
-      throw new Error("replay produced no wheel");
-    }
-    expect(frameSeq(wheel)).toBeGreaterThan(frameSeq(text));
+    expect(copied.map(frameSeq)).toEqual([0, 1, 2, 3]);
+  });
+
+  it("replays a held scroll reliably, and the rest of it on the lossy channel once acked", () => {
+    const { controller, sent, overlay, channels } = videoChannels();
+    touchScroll(overlay, 200, 300, 40);
+
+    controller.noteArmed(1);
+
+    expect(channels.sends.map((send) => send.label)).toEqual([
+      "input-reliable",
+    ]);
+    expect(kinds(sent)).toEqual(["arm", "pointer:wheel"]);
+
+    controller.noteInputAck(1, 0);
+    touchScroll(overlay, 200, 300, 40);
+
+    expect(channels.sends.map((send) => send.label)).toEqual([
+      "input-reliable",
+      "input-lossy",
+    ]);
   });
 
   it("dispatches a key once whichever copy the host sees first", () => {

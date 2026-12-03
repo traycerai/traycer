@@ -1,3 +1,4 @@
+import { act } from "@testing-library/react";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { BrowserPeekNode } from "@/components/browser-tile/browser-peek-tile";
 import type {
@@ -91,6 +92,26 @@ export function liveStream(hookState: {
     throw new Error("expected browser.sessions stream");
   }
   return stream;
+}
+
+/** An accepted host `dialogOpened`. Alert, so the prompt field is absent. */
+export function emitDialogOpened(
+  stream: FakeStreamSession,
+  generation: number,
+): void {
+  act(() => {
+    stream.emit(
+      {
+        kind: "dialogOpened",
+        hasBinaryPayload: false,
+        generation,
+        type: "alert",
+        message: "Page dialog",
+        defaultValue: "",
+      },
+      null,
+    );
+  });
 }
 
 export function tabHostIdModule(): { useTabHostId: () => string } {
