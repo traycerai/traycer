@@ -1370,8 +1370,8 @@ type StagedBodyCarries = StagedBodyCarryBatch<OpenEpicBodyCarryPlacement>;
 /** One pause of a session's document batches. Several can be in force. */
 export interface BodySendingPause {
   /**
-   * True once no batch can start: every batch that did start has been reported
-   * by then. False when the session cannot be paused any more.
+   * True once no batch can start: `readBodyDelivery` then states every batch
+   * that did. False when this pause ended first or the session cannot pause.
    */
   readonly settled: Promise<boolean>;
   /** Ends this pause. The last one to end sends what is queued. */
@@ -2534,6 +2534,7 @@ export function createOpenEpicStore(
   const viewedBodies = new Map<string, number>();
   const viewedBodyListeners = new Set<() => void>();
   const bodySendingPauses = new Set<object>();
+  let bodySendingStopped = false;
   const bodyWriters = new Map<string, Set<(suspended: boolean) => void>>();
   const sealedBodyWriters = new Map<string, number>();
   const bodyWriterDrains = new Set<() => void>();
@@ -2564,7 +2565,11 @@ export function createOpenEpicStore(
     const settled = callOrNullOnTeardown(() =>
       runtime.port.call("body/pause-sending", { paused: true }, NO_TRANSFER),
     ).then(
-      (answer) => answer !== null,
+      (answer) => {
+        if (answer === null || !bodySendingPauses.has(pause)) return false;
+        bodySendingStopped = true;
+        return true;
+      },
       (cause: unknown) => {
         appLogger.error(
           "[open-epic] could not pause document sending",
@@ -2579,6 +2584,7 @@ export function createOpenEpicStore(
       resume: () => {
         if (!bodySendingPauses.delete(pause) || bodySendingPauses.size > 0)
           return;
+        bodySendingStopped = false;
         if (sessionEndedReason !== null) return;
         void callOrNullOnTeardown(() =>
           runtime.port.call(
@@ -4492,6 +4498,7 @@ export function createOpenEpicStore(
       outgoingCarry: heldBodyCarryAttempts.has(key),
     }),
     retainsProgressDemand: (key) => bodyProgressDestinations.has(key),
+    isSendingStopped: () => bodySendingStopped,
     docs: bodyDocs,
     budget: bodyBudget,
     scheduler: bodyScheduler,
