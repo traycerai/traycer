@@ -14,6 +14,7 @@
  * the renewal itself, as that interval does: `setLocalState` with the state
  * the replica already holds.
  */
+import { Editor } from "@tiptap/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { Awareness, encodeAwarenessUpdate } from "y-protocols/awareness";
@@ -28,6 +29,7 @@ import {
   type ArtifactRoomTier,
 } from "../artifact-room-tier";
 import { encodeDocStateVectorBase64 } from "../dirty-watermark";
+import { buildArtifactExtensions } from "@/editor-core/extensions/build-artifact-extensions";
 
 const ROOM = "room-presence";
 /** y-protocols renews a live local state after `outdatedTimeout / 2`. */
@@ -163,6 +165,64 @@ function renewPresence(window: IdleWindow): void {
   if (state !== null) entry.awareness.setLocalState(state);
 }
 
+/**
+ * A window's main-thread body: the `Awareness` its editors bind to, relayed
+ * into its tier as the app relays it (`relayLocalAwareness`, under the
+ * body's own client id). It stays alive after its last editor closes.
+ */
+function residentBody(window: IdleWindow): {
+  readonly doc: Y.Doc;
+  readonly awareness: Awareness;
+} {
+  const doc = new Y.Doc();
+  const awareness = new Awareness(doc);
+  awareness.on(
+    "update",
+    (changes: { added: number[]; updated: number[]; removed: number[] }) => {
+      const touched = changes.added.concat(changes.updated, changes.removed);
+      window.tier.relayLocalAwareness(
+        ROOM,
+        encodeAwarenessUpdate(awareness, touched),
+        awareness.clientID,
+      );
+    },
+  );
+  disposers.push(() => {
+    awareness.destroy();
+    doc.destroy();
+  });
+  return { doc, awareness };
+}
+
+function openTextEditor(body: {
+  readonly doc: Y.Doc;
+  readonly awareness: Awareness;
+}): Editor {
+  return new Editor({
+    extensions: buildArtifactExtensions({
+      doc: body.doc,
+      fragment: body.doc.getXmlFragment("default"),
+      awareness: body.awareness,
+      user: { name: "Ada", color: "#3366ff" },
+      onCommentShortcut: null,
+      placeholderText: "Start writing…",
+      titlePlaceholderText: "Untitled",
+    }),
+  });
+}
+
+/** The computer fanning each window's presence out to the other. */
+function fanOut(
+  pairs: { from: IdleWindow; to: IdleWindow; delivered: number }[],
+): void {
+  for (const pair of pairs) {
+    for (const frame of pair.from.outbound.slice(pair.delivered)) {
+      pair.to.tier.applyAwareness(ROOM, frame);
+    }
+    pair.delivered = pair.from.outbound.length;
+  }
+}
+
 describe("artifact room presence pin", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -213,6 +273,34 @@ describe("artifact room presence pin", () => {
       second.tier.peek(ROOM),
       "the second window's room cools once nothing edits it",
     ).toBeNull();
+  });
+
+  it("two windows whose text editors closed, with both bodies still loaded, do not pin each other", () => {
+    const first = openIdleWindow();
+    const second = openIdleWindow();
+    const pairs = [
+      { from: first, to: second, delivered: 0 },
+      { from: second, to: first, delivered: 0 },
+    ];
+    const firstEditor = openTextEditor(residentBody(first));
+    const secondEditor = openTextEditor(residentBody(second));
+    fanOut(pairs);
+
+    expect(first.tier.isRoomPinnedByTierState(ROOM)).toBe(true);
+    expect(second.tier.isRoomPinnedByTierState(ROOM)).toBe(true);
+
+    firstEditor.destroy();
+    secondEditor.destroy();
+    fanOut(pairs);
+
+    expect(
+      first.tier.isRoomPinnedByTierState(ROOM),
+      "the other window's closed editor still pins the first window",
+    ).toBe(false);
+    expect(
+      second.tier.isRoomPinnedByTierState(ROOM),
+      "the other window's closed editor still pins the second window",
+    ).toBe(false);
   });
 
   it("a replica with no editor announces nothing", () => {

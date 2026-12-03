@@ -1,10 +1,11 @@
-import type { AnyExtension, Editor } from "@tiptap/core";
+import { Extension, type AnyExtension, type Editor } from "@tiptap/core";
 import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import { Placeholder } from "@tiptap/extensions";
 import * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
 import type { CollabUser } from "../awareness/derive-collab-user";
+import { holdEditorPresence } from "../awareness/editor-presence";
 import { FencePromotionExtension } from "../nodes/shared/fence-promotion-extension";
 import {
   artifactDocumentBundle,
@@ -97,6 +98,22 @@ export function buildArtifactExtensions(
     titlePlaceholderText,
   } = params;
   const provider: ArtifactAwarenessProvider = { awareness };
+  let releasePresence: (() => void) | null = null;
+  // The caret publishes `user` but never withdraws it; this editor's share of
+  // the body's presence ends when it is destroyed.
+  const EditorPresence = Extension.create({
+    name: "editorPresence",
+    onBeforeCreate() {
+      releasePresence = holdEditorPresence(awareness, {
+        name: user.name,
+        color: user.color,
+      });
+    },
+    onDestroy() {
+      releasePresence?.();
+      releasePresence = null;
+    },
+  });
 
   const editorOnlyExtensions: AnyExtension[] = [
     // Cmd+C / Cmd+X -> Markdown (via the `Markdown` manager above) instead of
@@ -109,6 +126,7 @@ export function buildArtifactExtensions(
       provider,
       user: { name: user.name, color: user.color },
     }),
+    EditorPresence,
     // Promotion plugin watches for `codeBlock(language=mermaid|wireframe)`
     // (from live typing, paste, or streamed content) and swaps each into
     // the corresponding rich atom after a ~400ms idle window.
