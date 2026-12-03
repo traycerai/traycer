@@ -80,33 +80,35 @@ function sha256(filename) {
     .digest("hex");
 }
 
-function toolRequest(url) {
+function isStagingToolsMirror(base) {
+  if (!base) return false;
+  return new URL(base).href === "https://releases.dev.traycer.ai/";
+}
+
+function mirrorTransport(base) {
   const header = process.env.CI_TOOLS_STAGING_HEADER_FILE;
-  const staging = "https://releases.dev.traycer.ai/tools/";
-  if (header && url.startsWith(staging)) {
-    // The OAuth header belongs on this single Google Storage request.
+  if (header && isStagingToolsMirror(base)) {
     return {
-      url: `https://storage.googleapis.com/traycer-releases-dev/tools/${url.slice(staging.length)}`,
+      base: "https://storage.googleapis.com/traycer-releases-dev",
       options: ["--max-redirs", "0", "--header", `@${header}`],
     };
   }
-  return { url, options: [] };
+  return { base: base?.replace(/\/$/, ""), options: [] };
 }
 
 function download(entry, destination, mirror) {
   if (mirror !== null && !secureOrigin(mirror))
     throw new Error("Unsafe CI mirror origin");
+  const transport = mirrorTransport(mirror);
   const stage = `${destination}.partial`;
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   for (const [origin, url, seconds] of [
     ...(mirror === null
       ? []
-      : [["mirror", `${mirror.replace(/\/$/, "")}/${objectKey(entry)}`, 30]]),
+      : [["mirror", `${transport.base}/${objectKey(entry)}`, 30]]),
     ["upstream", entry.upstreamUrl, 180],
   ]) {
     try {
-      const request =
-        origin === "mirror" ? toolRequest(url) : { url, options: [] };
       execFileSync(
         "curl",
         [
@@ -120,9 +122,9 @@ function download(entry, destination, mirror) {
           String(seconds),
           "--output",
           stage,
-          ...request.options,
+          ...(origin === "mirror" ? transport.options : []),
           "--url",
-          request.url,
+          url,
         ],
         { stdio: ["ignore", "ignore", "pipe"], timeout: (seconds + 5) * 1000 },
       );
@@ -173,7 +175,7 @@ function downloadHookArchive(hook, destination, mirror) {
     throw new Error("Hook mirror origin cannot contain a query or fragment");
   const stage = `${destination}.partial`;
   fs.mkdirSync(path.dirname(destination), { recursive: true });
-  const request = toolRequest(`${mirror.replace(/\/$/, "")}/${hook.objectKey}`);
+  const transport = mirrorTransport(mirror);
   try {
     execFileSync(
       "curl",
@@ -188,9 +190,9 @@ function downloadHookArchive(hook, destination, mirror) {
         "180",
         "--output",
         stage,
-        ...request.options,
+        ...transport.options,
         "--url",
-        request.url,
+        `${transport.base}/${hook.objectKey}`,
       ],
       { stdio: ["ignore", "ignore", "pipe"], timeout: 185000 },
     );
@@ -544,6 +546,7 @@ function main(args) {
 }
 
 module.exports = {
+  isStagingToolsMirror,
   readLock,
   objectKey,
   download,
