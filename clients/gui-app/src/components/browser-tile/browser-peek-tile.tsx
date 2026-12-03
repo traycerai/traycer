@@ -452,8 +452,17 @@ function ScreencastPeekSurface(props: {
 }) {
   const session = props.session;
   const inputOwnerId = props.inputOwnerId;
-  const { overlayButtonRef, imeInputRef } = session.refs;
+  const { overlayButtonRef, imeInputRef, imeSpareInputRef } = session.refs;
   const frameSize = session.frameSize;
+  const keyInputProps = {
+    ...(inputOwnerId === null
+      ? {}
+      : screencastArmedInputAttributes(inputOwnerId)),
+    autoComplete: "off",
+    disabled: props.showStartPage,
+    className: "pointer-events-none absolute left-0 top-0 size-px opacity-0",
+    ...session.imeHandlers,
+  };
   return (
     <>
       <button
@@ -480,13 +489,13 @@ function ScreencastPeekSurface(props: {
       <input
         ref={imeInputRef}
         aria-label="Browser IME input"
-        {...(inputOwnerId === null
-          ? {}
-          : screencastArmedInputAttributes(inputOwnerId))}
-        autoComplete="off"
-        disabled={props.showStartPage}
-        className="pointer-events-none absolute left-0 top-0 size-px opacity-0"
-        {...session.imeHandlers}
+        {...keyInputProps}
+      />
+      <input
+        ref={imeSpareInputRef}
+        aria-label="Browser IME input 2"
+        tabIndex={-1}
+        {...keyInputProps}
       />
       {!props.showStartPage && session.composing ? (
         <div
