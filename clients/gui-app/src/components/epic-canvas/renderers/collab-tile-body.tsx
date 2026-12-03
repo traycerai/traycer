@@ -108,6 +108,11 @@ import {
   resolveArtifactEditorBackgroundFocusPosition,
   shouldHandleArtifactEditorBackgroundFocus,
 } from "./artifact-editor-background-focus";
+import { EditorFocusBoundary } from "./editor-focus-boundary";
+import {
+  createEditorFocusHandover,
+  type EditorFocusHandover,
+} from "./editor-focus-handover";
 import { createArtifactEditorFindAdapter } from "../tile-find/artifact-editor-find-adapter";
 import { seedArtifactTitleHeading } from "./artifact-editor-seed";
 import { useArtifactDocTitleFollow } from "./use-artifact-doc-title-follow";
@@ -142,6 +147,7 @@ interface CollabTileBodyProps {
 
 interface CollabTileBodyEditorProps extends CollabTileBodyProps {
   readonly heldSource: OpenEpicStoreHandle | undefined;
+  readonly focusHandover: EditorFocusHandover;
   readonly fragment: Y.XmlFragment;
   readonly doc: Y.Doc;
   readonly awareness: Awareness;
@@ -208,6 +214,9 @@ export function CollabTileBody(props: CollabTileBodyProps) {
     }
   }, [bodyAvailability, bodySubscribeAnswered, epicId, node.id, tileId]);
   const fragmentDoc = fragment?.doc ?? null;
+  // Outlives the editor and the placeholder between two editors.
+  const [focusHandover] = useState(createEditorFocusHandover);
+  useEffect(() => () => focusHandover.drop(), [focusHandover, node.id]);
 
   /**
    * Latched, because the question this tile has is "has this body EVER been
@@ -313,6 +322,7 @@ export function CollabTileBody(props: CollabTileBodyProps) {
     <CollabTileBodyEditor
       {...props}
       heldSource={heldSource}
+      focusHandover={focusHandover}
       fragment={fragment}
       doc={fragmentDoc}
       awareness={artifactRoomAwareness}
@@ -624,6 +634,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     isActive,
     testId,
     heldSource,
+    focusHandover,
     fragment,
     doc,
     awareness,
@@ -782,9 +793,12 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   useLayoutEffect(() => {
     if (!editable || editor === null) return undefined;
     return bodyHandle.registerBodyWriter?.(node.id, (suspended) => {
+      // A browser takes the focus from an editor that cannot be written to.
+      if (suspended) focusHandover.capture(editor);
       editor.setEditable(!suspended, false);
+      if (!suspended) focusHandover.restore(editor);
     });
-  }, [bodyHandle, doc, editable, editor, node.id]);
+  }, [bodyHandle, doc, editable, editor, focusHandover, node.id]);
   const { ownedDraftRange, canShowDraft } = useOwnedDraftForBody({
     epicId,
     tileId,
@@ -1064,7 +1078,9 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
               <ArtifactAttachmentScopeContext.Provider
                 value={artifactAttachmentScope}
               >
-                <EditorContent editor={editor} />
+                <EditorFocusBoundary editor={editor} handover={focusHandover}>
+                  <EditorContent editor={editor} />
+                </EditorFocusBoundary>
               </ArtifactAttachmentScopeContext.Provider>
             </div>
             {editor !== null ? (
