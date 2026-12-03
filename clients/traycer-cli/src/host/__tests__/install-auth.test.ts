@@ -60,6 +60,7 @@ import {
 const mocks = vi.hoisted(() => ({
   resolveHostAuthMock: vi.fn(),
   provisionInstalledHostCredentialMock: vi.fn(),
+  openCliHostSessionMock: vi.fn(),
   callHostRpcMock: vi.fn(),
   callHostRpcAtResolvedEndpointMock: vi.fn(),
   resolveEndpointMock: vi.fn(),
@@ -97,6 +98,17 @@ vi.mock("../../internal/host-auth", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../internal/host-auth")>();
   return { ...actual, resolveHostAuth: mocks.resolveHostAuthMock };
+});
+
+vi.mock("../../internal/cli-host-tokens", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../internal/cli-host-tokens")>();
+  return {
+    ...actual,
+    openCliHostSession: (
+      ...callArgs: Parameters<typeof actual.openCliHostSession>
+    ) => mocks.openCliHostSessionMock(...callArgs),
+  };
 });
 
 vi.mock("../../../../shared/auth/auth-validation", async (importOriginal) => {
@@ -228,6 +240,7 @@ vi.mock(
 import {
   beginAttendedTeamInstall,
   completeTeamInstall,
+  confirmClaimedHostCredential,
   maybeProvisionCredential,
   provisionRunningHostCredential,
   warnIfTeamInstallSignInRemains,
@@ -2120,6 +2133,48 @@ describe("install auth helpers", () => {
       }),
     );
   });
+
+  it.each(["unavailable", "rejected"] as const)(
+    "keeps invited claim confirmation independent when the ordinary grant is %s",
+    async (grantFailure) => {
+      const auth = storedAuth();
+      const handoff = {
+        endpoint: {
+          hostId: TEST_HOST_ID,
+          websocketUrl: "ws://127.0.0.1:1/rpc",
+        },
+        beforeRelease: hostPidMetadata({ pid: 4100 }),
+        claimantUserId: auth.userId,
+      };
+      const outcome: HostCredentialProvisionOutcome = {
+        kind: "active",
+        minted: false,
+      };
+      mocks.resolveHostAuthMock.mockResolvedValue(auth);
+      mocks.provisionInstalledHostCredentialMock.mockResolvedValue(outcome);
+      if (grantFailure === "unavailable") {
+        mocks.openCliHostSessionMock.mockResolvedValue({
+          kind: "failed",
+          failure: { kind: "unavailable", detail: "authn unavailable" },
+        });
+      } else {
+        mocks.openCliHostSessionMock.mockRejectedValue(
+          new Error("session grant rejected"),
+        );
+      }
+
+      const result = await confirmClaimedHostCredential(fakeCtx(), handoff);
+
+      expect(result).toEqual(outcome);
+      expect(mocks.openCliHostSessionMock).toHaveBeenCalledTimes(1);
+      expect(mocks.provisionInstalledHostCredentialMock).toHaveBeenCalledTimes(
+        1,
+      );
+      expect(mocks.provisionInstalledHostCredentialMock).toHaveBeenCalledWith(
+        expect.objectContaining({ auth, afterClaim: handoff }),
+      );
+    },
+  );
 
   describe("a sign-in environment read that cannot reach authn", () => {
     const commands = [

@@ -55,6 +55,7 @@ import {
   readHostPidMetadata,
 } from "./pid-metadata";
 import { resolveHostAuth, type HostAuth } from "../internal/host-auth";
+import { openCliHostSession } from "../internal/cli-host-tokens";
 import { readRunningChatCount, runningChatsLine } from "./running-chat-count";
 import {
   adviceForRefusedSend,
@@ -401,6 +402,30 @@ async function provisionWithStoredAuth(
     });
   };
   progress(progressMessage);
+  if (afterClaim !== undefined) {
+    // The claim advanced ownership. Prime the ordinary CLI door with a
+    // current grant while Authn is reachable, including for the next offline
+    // command. The enrollment check still uses the owner's invitation.
+    try {
+      const grant = await openCliHostSession(
+        auth,
+        afterClaim.endpoint.hostId,
+        true,
+        AbortSignal.timeout(CREDENTIAL_PROVISION_DEADLINE_MS),
+      );
+      if (grant.kind === "ok") {
+        grant.session.dispose();
+      } else {
+        ctx.runtime.logger.debug("Claim host-only grant could not be cached", {
+          failure: grant.failure.kind,
+        });
+      }
+    } catch (error) {
+      ctx.runtime.logger.debug("Claim host-only grant could not be cached", {
+        errorName: errorFromUnknown(error).name,
+      });
+    }
+  }
   // Belt and braces on the advisory contract. The probe maps its own failures
   // to an outcome and should never throw - but it runs AFTER the command's
   // own work is done (bytes swapped and the service started, or the sign-in
