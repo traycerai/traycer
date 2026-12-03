@@ -47,7 +47,10 @@ import {
   readHostPidMetadata,
 } from "./pid-metadata";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
-import { hostFloorRefusal } from "./compat-recovery";
+import {
+  hostFloorRefusal,
+  isHostBelowCompatibilityFloor,
+} from "./compat-recovery";
 
 // Post-install host-credential provisioning: the short-lived stream
 // connection that leaves a freshly-installed host holding its own
@@ -228,6 +231,12 @@ export async function provisionInstalledHostCredential(
   // a momentarily-absent pid file keeps the last-known URL.
   let endpoint: HostTransportEndpoint | null = null;
   const hostVersions = new WeakMap<HostInstance, string>();
+  let acknowledgedHost: HostInstance | null = null;
+  const acknowledgedHostVersion = (): string | undefined =>
+    acknowledgedHost === null ||
+    !processReleasedHosts.isCurrent(acknowledgedHost)
+      ? undefined
+      : hostVersions.get(acknowledgedHost);
   let pollInFlight = false;
   const refreshEndpoint = async (): Promise<void> => {
     if (pollInFlight) return;
@@ -483,6 +492,7 @@ export async function provisionInstalledHostCredential(
           refusedBy.set(details, instance);
         },
         admitted: (instance) => {
+          acknowledgedHost = instance;
           doorRetried = false;
           return tokens.admitted(instance);
         },
@@ -666,6 +676,7 @@ export async function provisionInstalledHostCredential(
         if (ended !== null) return ended;
         continue;
       }
+      acknowledgedHost = null;
       const { observation, session } = await observeNextAck(
         activeClient,
         (resolver) => {
@@ -716,8 +727,11 @@ export async function provisionInstalledHostCredential(
           // `mintInvoked` is true and a quiet ack is the normal
           // re-verification path, not a withheld mint.)
           if (!mintInvoked) {
-            mintWithheld = true;
             session.close();
+            if (isHostBelowCompatibilityFloor(acknowledgedHostVersion())) {
+              return { kind: "host-update-required" };
+            }
+            mintWithheld = true;
             break;
           }
           // Non-active: the client is minting (first time) or re-delivering a
@@ -796,6 +810,12 @@ export async function provisionInstalledHostCredential(
           // determinism exit).
           sawSilentOpen = true;
           consecutiveSilentOpens += 1;
+          if (
+            consecutiveSilentOpens >= SILENT_OPEN_CONFIRMATIONS &&
+            isHostBelowCompatibilityFloor(acknowledgedHostVersion())
+          ) {
+            return { kind: "host-update-required" };
+          }
           break;
         case "fatal": {
           options.logger.warn(
@@ -821,9 +841,12 @@ export async function provisionInstalledHostCredential(
           if (reason !== null && reason.kind === "fatalError") {
             const owner = refusedBy.get(reason.details);
             if (
-              owner !== undefined &&
-              hostFloorRefusal(reason.details.code, hostVersions.get(owner)) !==
-                null
+              hostFloorRefusal(
+                reason.details.code,
+                owner === undefined
+                  ? acknowledgedHostVersion()
+                  : hostVersions.get(owner),
+              ) !== null
             ) {
               return { kind: "host-update-required" };
             }
