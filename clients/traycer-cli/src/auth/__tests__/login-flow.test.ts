@@ -64,7 +64,7 @@ vi.mock("../../store/credentials-store", () => ({
 }));
 
 vi.mock("../../internal/cli-host-tokens", () => ({
-  forgetOtherCliHostTokens: async () => undefined,
+  forgetCliHostTokens: vi.fn(async () => undefined),
 }));
 
 // The best-effort browser open must never spawn a real process in tests.
@@ -124,6 +124,7 @@ const authorizedDevice: DeviceAuthorizationResult = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  fakeStore.read.mockResolvedValue(null);
   // The poll loop sleeps the (RFC 8628-clamped, ~5s) interval before its first
   // poll; fake timers let each test advance past it instead of really waiting.
   vi.useFakeTimers();

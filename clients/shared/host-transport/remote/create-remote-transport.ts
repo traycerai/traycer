@@ -9,6 +9,7 @@ import {
   type BearerSourceProvider,
   type OpenFrameBearerSource,
 } from "@traycer-clients/shared/auth/bearer-source";
+import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
 import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
 import type { ServerClockSkewSignal } from "@traycer-clients/shared/clock/server-time-offset-tracker";
 import type { TransportEvidenceReporter } from "@traycer-clients/shared/host-selection/transport-evidence";
@@ -301,8 +302,15 @@ export function createRemoteHostTransport<
       // through an existing, tested path rather than inventing a failure
       // mode. See `cloudAuthorized` for why the check lives in here and not
       // at build time.
-      const signInNow = (): string | null =>
-        cloudAuthorized() ? deriveBearerToken(bearer) : null;
+      const original = deriveBearerToken(bearer);
+      const family =
+        original === null ? null : readAccessTokenFamilyId(original);
+      const signInNow = (): string | null => {
+        const live = cloudAuthorized() ? deriveBearerToken(bearer) : null;
+        return live !== null && readAccessTokenFamilyId(live) === family
+          ? live
+          : null;
+      };
       // A closed session's mints report nothing: its grant mint and its
       // fresh-mint recovery can answer after the last consumer has left.
       let sessionClosed = false;
@@ -319,7 +327,10 @@ export function createRemoteHostTransport<
           options.hostId,
           signInToken,
         );
-        return options.hostTokens.era(options.userId) === era ? outcome : null;
+        return options.hostTokens.era(options.userId) === era &&
+          signInNow() !== null
+          ? outcome
+          : null;
       };
       // authn refused the sign-in: refresh, unless the dial sequence this
       // attach belongs to has spent its one or the attach is past, and mint

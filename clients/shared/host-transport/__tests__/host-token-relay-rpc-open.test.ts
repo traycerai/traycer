@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   HostListItem,
@@ -40,6 +41,29 @@ const TEAM_MEMBERSHIP_FATAL: FatalErrorDetails = {
   incompatibleMethods: null,
   upgradeGuidance: null,
 };
+
+function familyBearer(tag: string, familyId: string): string {
+  const part = (value: unknown): string =>
+    Buffer.from(JSON.stringify(value)).toString("base64url");
+  const nowSec = Math.floor(Date.now() / 1000);
+  return `${part({ alg: "none" })}.${part({
+    exp: nowSec + 3_600,
+    iat: nowSec,
+    jti: tag,
+    familyId,
+  })}.`;
+}
+
+function deferred<T>(): {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+} {
+  let resolvePromise: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((resolve) => {
+    resolvePromise = resolve;
+  });
+  return { promise, resolve: (value) => resolvePromise(value) };
+}
 
 interface RelayHostCase {
   readonly name: string;
@@ -687,6 +711,204 @@ describe("remote RPC relay OPEN host-token frame", () => {
       }
     },
   );
+
+  it("rejects a stale family-bound attach before the returned family opens", async () => {
+    const peer = new RemoteMuxTestPeer();
+    const entry = directoryEntryFor(
+      {
+        name: "personal computer",
+        hostId: "relay-family-boundary-host",
+        kind: "personal",
+        owner: { kind: "user", id: USER_ID },
+      },
+      peer,
+    );
+    const formerBearer = familyBearer("former-sign-in", "family-former");
+    const returnedBearer = familyBearer("returned-sign-in", "family-returned");
+    const lease = new MutableBearerLease(formerBearer, USER_ID);
+    const hostTokens = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: (userId) => (userId === USER_ID ? lease.getBearerToken() : null),
+      now: () => Date.now(),
+    });
+    const firstMintStarted = deferred<void>();
+    const firstMintResponse = deferred<Response>();
+    const authorizations: string[] = [];
+    let returnedTransportStarted = false;
+    const attachResponse = (
+      relayGrant: string,
+      sessionGrant: string,
+    ): Response =>
+      new Response(
+        JSON.stringify({
+          grant: relayGrant,
+          role: "client",
+          expires_in: 300,
+          session_grant: sessionGrant,
+          session_grant_expires_in: 300,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    const fetchMock = vi.fn<typeof fetch>(async (_url, init) => {
+      authorizations.push(
+        new Headers(init?.headers).get("Authorization") ?? "",
+      );
+      if (authorizations.length === 1) {
+        firstMintStarted.resolve(undefined);
+        return firstMintResponse.promise;
+      }
+      if (authorizations.length === 2 && returnedTransportStarted)
+        return attachResponse(
+          "returned-family-relay-grant",
+          "returned-family-session-grant",
+        );
+      throw new Error("unexpected extra attach-grant mint");
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const socketStarted = deferred<void>();
+    const attachedGrants: string[] = [];
+    const webSocketFactory: IStreamWebSocketFactory = {
+      create: (url, priority) => {
+        attachedGrants.push(new URL(url).searchParams.get("grant") ?? "");
+        socketStarted.resolve(undefined);
+        return peer.factory.create(url, priority);
+      },
+    };
+    const states: Array<{ readonly hostId: string; readonly kind: string }> =
+      [];
+    const createTransport = (requestId: string) =>
+      createRemoteHostTransport({
+        opensReleasedWay: () => false,
+        confirmRowBeforeSignIn: null,
+        hostId: entry.hostId,
+        userId: USER_ID,
+        relayAttachUrl: entry.websocketUrl ?? "",
+        authnBaseUrl: "https://authn.test",
+        hostPublicKey: entry.publicKey,
+        bearer: () => lease,
+        hostTokens,
+        door: null,
+        showsNobodySignedIn: false,
+        onState: (hostId, kind) => states.push({ hostId, kind }),
+        cloudAuthorized: () => true,
+        auth: null,
+        clock: null,
+        rpcRegistry: hostRpcRegistry,
+        streamRegistry: hostStreamRpcRegistry,
+        webSocketFactory,
+        requestId: () => requestId,
+        evidence: NO_TRANSPORT_EVIDENCE,
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        proactiveWakeEligible: false,
+      });
+    const oldTransport = createTransport("request-relay-former-family");
+    if (oldTransport === null)
+      throw new Error("former-family transport did not build");
+
+    try {
+      oldTransport.session.start();
+      const oldRequest = oldTransport.messenger
+        .request(
+          "host.status",
+          {},
+          {
+            idempotencyKey: null,
+            replayMustBeKeyed: false,
+            requiredHostMethodVersion: null,
+            authority: {
+              endpoint: {
+                hostId: entry.hostId,
+                websocketUrl: entry.websocketUrl,
+              },
+              bearer: lease,
+              abortSignal: new AbortController().signal,
+            },
+          },
+        )
+        .then(
+          () => ({ kind: "resolved" as const }),
+          (cause: unknown) => ({ kind: "rejected" as const, cause }),
+        );
+      const entered = await Promise.race([
+        firstMintStarted.promise.then(() => "mint"),
+        oldRequest.then(({ kind }) => kind),
+      ]);
+      expect(entered).toBe("mint");
+      expect(authorizations).toEqual([`Bearer ${formerBearer}`]);
+
+      lease.rotate(returnedBearer);
+      firstMintResponse.resolve(
+        attachResponse(
+          "former-family-relay-grant",
+          "former-family-session-grant",
+        ),
+      );
+
+      // The real parked request settles when the old attach finishes without
+      // a grant. If its stale grant escaped, socket creation wins the race.
+      const disposition = await Promise.race([
+        oldRequest,
+        socketStarted.promise.then(() => ({
+          kind: "socket" as const,
+          grant: attachedGrants.at(-1) ?? "missing-grant",
+        })),
+      ]);
+      if (disposition.kind !== "rejected")
+        throw new Error("the former-family attach escaped to a relay socket");
+      expect(disposition.cause).toBeInstanceOf(Error);
+      expect(disposition.cause).toMatchObject({
+        message: "Remote session is not ready",
+      });
+      expect(authorizations).toEqual([`Bearer ${formerBearer}`]);
+      expect(attachedGrants).toEqual([]);
+      expect(peer.opens).toEqual([]);
+      expect(states).toEqual([]);
+      expect(hostTokens.current(USER_ID, entry.hostId)).toBeNull();
+
+      oldTransport.session.close();
+      retireAllRemoteSessions();
+
+      returnedTransportStarted = true;
+      const returnedTransport = createTransport(
+        "request-relay-returned-family",
+      );
+      if (returnedTransport === null)
+        throw new Error("returned-family transport did not build");
+      try {
+        returnedTransport.session.start();
+        await vi.waitFor(() => expect(peer.opens).toHaveLength(1), WAIT);
+        await vi.waitFor(
+          () => expect(returnedTransport.session.isReady()).toBe(true),
+          WAIT,
+        );
+
+        expect(authorizations).toEqual([
+          `Bearer ${formerBearer}`,
+          `Bearer ${returnedBearer}`,
+        ]);
+        expect(attachedGrants).toEqual(["returned-family-relay-grant"]);
+        expect(peer.opens[0]?.bearer).toBe("");
+        expect(peer.opens[0]?.authz).toEqual({
+          v: OPEN_AUTHZ_SESSION_GRANT_VERSION,
+          grant: "returned-family-session-grant",
+        });
+        expect(returnedTransport.session.terminalFatal()).toBeNull();
+        expect(peer.errors).toEqual([]);
+      } finally {
+        returnedTransport.session.close();
+      }
+    } finally {
+      firstMintResponse.resolve(
+        attachResponse(
+          "former-family-relay-grant",
+          "former-family-session-grant",
+        ),
+      );
+      oldTransport.session.close();
+      retireAllRemoteSessions();
+    }
+  });
 
   it("ends after a second contract-level not_admitted OPEN refusal before admission", async () => {
     const peer = new RemoteMuxTestPeer();
