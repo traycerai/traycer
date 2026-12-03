@@ -1,5 +1,5 @@
 /**
- * The story the column 1 release tests tell: a window shows a task on the
+ * The story the held-body release tests tell: a window shows a task on the
  * server pool, types words there, and the task returns to the person's
  * computer. Only the servers' frames are scripted (the pool's, then the
  * computer's); the registry, controller, stores and runtime workers are real.
@@ -299,7 +299,7 @@ export interface ReleaseRigOptions {
 }
 
 /** Reset what the registry, workers and stores keep between tests. */
-export function prepareColumn1ReleaseWorld(): () => void {
+export function prepareHeldBodyReleaseWorld(): () => void {
   window.localStorage.clear();
   __getOpenEpicRegistryForTests().disposeAll();
   __resetEpicParkingForTests();

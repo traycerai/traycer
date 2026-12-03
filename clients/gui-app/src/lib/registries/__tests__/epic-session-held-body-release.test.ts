@@ -1,10 +1,10 @@
 /**
- * Column 1, piece "release": a window that still owes work when the task
+ * A window that still owes work when the task
  * returns from the pool to the person's computer takes the computer's copy once
  * every word the pool answered is on it, and its never-sent typing goes in on
  * that copy once, where it was typed.
  *
- * Servers' frames are scripted (see `column1-release-rig.ts`); the registry,
+ * Servers' frames are scripted (see `epic-session-held-body-release-rig.ts`); the registry,
  * controller, stores and workers are real. Every test checks three things: what
  * the window shows, what each server was sent, and what the document is in the
  * end.
@@ -15,9 +15,9 @@ import {
   occurrences,
   type BodyEdit,
   openReleaseRig,
-  prepareColumn1ReleaseWorld,
+  prepareHeldBodyReleaseWorld,
   type ReleaseRig,
-} from "@/lib/registries/test-support/column1-release-rig";
+} from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 
 /** Every server agrees on the current minor of `artifact.subscribe`. */
 const CURRENT_MINORS = { pool: 5, computer: 5 };
@@ -30,7 +30,7 @@ let restoreWorld: (() => void) | null = null;
 let serial = 0;
 
 beforeEach(() => {
-  restoreWorld = prepareColumn1ReleaseWorld();
+  restoreWorld = prepareHeldBodyReleaseWorld();
 });
 
 afterEach(() => {
