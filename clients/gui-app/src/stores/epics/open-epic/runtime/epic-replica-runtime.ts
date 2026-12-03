@@ -1456,7 +1456,17 @@ export function createEpicReplicaRuntime(
                     }
                   },
                 })
-            : laneSelection.statusStreamClientFactory,
+            : (id, callbacks) =>
+                laneSelection.statusStreamClientFactory(id, {
+                  ...callbacks,
+                  // As on the pool: a deleted snapshot also clears permission,
+                  // and the window closes the task on the first it reads.
+                  onSnapshot: (frame, durability) => {
+                    delivery.batch(() => {
+                      callbacks.onSnapshot(frame, durability);
+                    });
+                  },
+                }),
           getCurrentUserId,
           isDisposed: () => isDisposed() || poolTaskFenced,
           onStateSlices: (slices) => {
