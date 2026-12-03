@@ -407,9 +407,9 @@ export type MainToWorkerEvent =
   | { readonly kind: "shutdown" };
 
 /**
- * The `docAck` that covered renderer edits: the document and attachment of
- * the lane that delivered it, and the chain position the acknowledged updates
- * landed in when the server stated one.
+ * The `docAck` or whole copy that covered renderer edits: the document and
+ * attachment of the lane that delivered it, and the chain position it stated,
+ * if any.
  */
 export interface BodyCutAcknowledgement {
   readonly docGuid: string | null;
@@ -427,7 +427,10 @@ export interface BodyCutCoverage {
    * and before any later one.
    */
   readonly sequences: readonly number[];
-  /** Present only when a `docAck` covered them; absent for a seed or replay. */
+  /**
+   * Present only when a `docAck` or a whole copy covered them; absent for a
+   * delta seed or a replay.
+   */
   readonly acknowledgement?: BodyCutAcknowledgement;
 }
 

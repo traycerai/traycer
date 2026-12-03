@@ -589,6 +589,9 @@ export function createEpicRoomsReplica(
       hostStateVectorBase64: event.hostStateVectorBase64,
       seed: event.seed,
       docGuid: event.docGuid,
+      ...(event.publishedSeq === undefined
+        ? {}
+        : { publishedSeq: event.publishedSeq }),
     });
     const generation = bodyGenerationByRoom.get(event.artifactRoomId);
     const attachment = tier.statedAttachment(event.artifactRoomId);

@@ -153,17 +153,20 @@ export interface BodyDelivery {
 }
 
 /**
- * The position an acknowledgement names for an edit: only one delivered on
- * the lane and attachment generation of the display the edit was typed in.
+ * The position an acknowledgement names for an edit of the same document: only
+ * one delivered on the lane and attachment generation of the display the edit
+ * was typed in, unless the server's positions cover its earlier
+ * acknowledgements (`positionsCoverEarlierAcks`).
  */
 function acknowledgedPosition(
   source: BodyProof,
   acknowledgement: BodyCutAcknowledgement | undefined,
+  coversEarlierAcks: boolean,
 ): number | null {
   if (
     acknowledgement?.publishedSeq === undefined ||
     acknowledgement.docGuid !== source.docGuid ||
-    acknowledgement.attachment !== source.attachment
+    (!coversEarlierAcks && acknowledgement.attachment !== source.attachment)
   )
     return null;
   return acknowledgement.publishedSeq;
@@ -665,7 +668,11 @@ export function createNamedBodyObligations(options: Options) {
   ): void {
     const { basis, cut, sequence, source, update } = edit;
     if (basis === undefined || cut === undefined) return;
-    const publishedSeq = acknowledgedPosition(source, acknowledgement);
+    const publishedSeq = acknowledgedPosition(
+      source,
+      acknowledgement,
+      options.positionsCoverEarlierAcks,
+    );
     const retained = acknowledgedEdits.get(room.key) ?? [];
     const last = retained.at(-1);
     if (

@@ -484,6 +484,8 @@ export interface ArtifactRoomSnapshotInput {
    * stability argument about the value chosen.
    */
   readonly docGuid: string | null;
+  /** The chain position these bytes state, if any. */
+  readonly publishedSeq?: number;
 }
 
 export interface ArtifactRoomTierSources {
@@ -2222,8 +2224,8 @@ export function createArtifactRoomTier(
 
   /**
    * `deltaSeedHostVector` is the host vector of a delta seed, null otherwise.
-   * `acknowledgement` is the `docAck` that delivered `authorityUpdate`'s
-   * coverage, null for coverage a seed proved.
+   * `acknowledgement` is the `docAck` or the whole copy that delivered
+   * `authorityUpdate`'s coverage, null for coverage a delta seed proved.
    */
   function coverRendererCuts(
     docKey: string,
@@ -2265,9 +2267,10 @@ export function createArtifactRoomTier(
   }
 
   /**
-   * `acknowledgement` is the `docAck` that covered the cuts, with the lane's
-   * document and attachment and the position it named; null for coverage a
-   * seed or a replay proved, which names no acknowledged revision.
+   * `acknowledgement` is the `docAck` or the whole copy that covered the cuts,
+   * with the lane's document and attachment and the position it named; null
+   * for coverage a delta seed or a replay proved, which names no acknowledged
+   * revision.
    */
   function publishCoveredRendererCuts(
     docKey: string,
@@ -2297,9 +2300,9 @@ export function createArtifactRoomTier(
   }
 
   /**
-   * The `docAck` as the lane that delivered it: its document, the room's
-   * current attachment, and the position it named, if any. Null when the
-   * room states no attachment.
+   * The `docAck` or whole copy as the lane that delivered it: its document,
+   * the room's current attachment, and the position it named, if any. Null
+   * when the room states no attachment.
    */
   function docAckOf(
     artifactRoomId: string,
@@ -3365,6 +3368,7 @@ export function createArtifactRoomTier(
         hostStateVectorBase64,
         seed,
         docGuid,
+        publishedSeq,
       } = input;
       // ── Doc identity, before anything is applied ──────────────────────────
       //
@@ -3426,7 +3430,12 @@ export function createArtifactRoomTier(
       coverAcknowledgedReplays(artifactRoomId, entry);
       coverRendererCuts(artifactRoomId, entry, snapshotBytes, {
         deltaSeedHostVector,
-        acknowledgement: null,
+        // One event for the cuts and their position: the window can act on
+        // settled cuts before a later event arrives.
+        acknowledgement:
+          seed === "delta-against-offer"
+            ? null
+            : docAckOf(artifactRoomId, docGuid, publishedSeq),
       });
       if (hostStateVectorBase64 !== null) {
         entry.latestHostStateVectorBase64 = hostStateVectorBase64;
