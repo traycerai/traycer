@@ -158,6 +158,8 @@ export function receiptOf(docGuid: string, doc: Y.Doc): ArtifactSeedCoverage {
 
 // ── Servers ─────────────────────────────────────────────────────────────────
 
+export type BodySyncState = "syncing" | "synced";
+
 export type ConnectionStatus = "open" | "reconnecting";
 
 /** What a scripted server sends on one document's stream. */
@@ -181,6 +183,10 @@ export interface HoldLane {
   ): void;
   /** The answer for everything `doc` holds. */
   docAck(docGuid: string, doc: Y.Doc): void;
+  /** What the server says of its copy against the cloud; a document in its room has it, one on the chain never. */
+  bodySync(state: BodySyncState): void;
+  /** The cloud's copy, or anything else the server learns, reaches its copy. */
+  docUpdate(docGuid: string, update: Uint8Array): void;
   setStatus(status: ConnectionStatus): void;
 }
 
@@ -338,6 +344,9 @@ function installHoldSpy(
               },
               Y.encodeStateAsUpdate(doc),
             ),
+          bodySync: (state) => send({ kind: "bodySync", ...base, state }, null),
+          docUpdate: (docGuid, update) =>
+            send({ kind: "docUpdate", ...base, docGuid }, update),
           docAck: (docGuid, doc) =>
             send(
               {
@@ -530,6 +539,15 @@ export interface HoldRig {
   reopenLane: (host: HoldHost) => void;
   /** How many servers the window has opened a task on. */
   sessionCount: () => number;
+  /** The server says its copy is `syncing` or `synced` with the cloud. */
+  says: (host: HoldHost, state: BodySyncState) => Promise<void>;
+  /** The cloud's copy reaches the server: `update` is applied to `doc` and sent on. */
+  learns: (
+    host: HoldHost,
+    docGuid: string,
+    doc: Y.Doc,
+    update: Uint8Array,
+  ) => Promise<void>;
   /** The server answers the batch it has taken, covering `doc`. */
   acknowledge: (host: HoldHost, docGuid: string, doc: Y.Doc) => Promise<void>;
   /**
@@ -544,6 +562,8 @@ export interface HoldRig {
       readonly receipt: ArtifactSeedCoverage | null;
       /** The position the copy states, when the server's minor has one. */
       readonly position?: number;
+      /** What the server says of the copy against the cloud, after the copy; none for a document on the chain. */
+      readonly bodySync?: BodySyncState;
     },
   ) => Promise<() => Promise<void>>;
 }
@@ -742,6 +762,7 @@ export async function openHoldRig(options: {
         receipt: frame.receipt,
         position: frame.position ?? null,
       });
+      if (frame.bodySync !== undefined) host.lane.bodySync(frame.bodySync);
       await Promise.resolve();
     });
     await turn();
@@ -794,6 +815,21 @@ export async function openHoldRig(options: {
     serve,
     reopenLane: (host) => act(() => host.lane.setStatus("open")),
     sessionCount: () => spy.sessions.length,
+    says: async (host, state) => {
+      await act(async () => {
+        host.lane.bodySync(state);
+        await Promise.resolve();
+      });
+      await flush();
+    },
+    learns: async (host, docGuid, doc, update) => {
+      Y.applyUpdate(doc, update);
+      await act(async () => {
+        host.lane.docUpdate(docGuid, update);
+        await Promise.resolve();
+      });
+      await flush();
+    },
     acknowledge: async (host, docGuid, doc) => {
       await act(async () => {
         host.lane.docAck(docGuid, doc);
