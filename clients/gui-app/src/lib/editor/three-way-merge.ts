@@ -135,17 +135,75 @@ export interface MergeRegion {
   readonly seed: readonly ProseMirrorNode[];
 }
 
-/** A run of blocks replaced by as many is read as each block changed in place. */
+/**
+ * Which of `blocks` is `block` with changes: the one that shares the most words
+ * with it. Null when none shares a word, or two share as many.
+ */
+function counterpartOf(
+  block: ProseMirrorNode,
+  blocks: readonly ProseMirrorNode[],
+): number | null {
+  const text = (each: ProseMirrorNode) => each.textContent.match(/\S+/g) ?? [];
+  const words = text(block);
+  const shared = blocks.map((each) => {
+    const other = text(each);
+    return words.length * other.length > CELL_BUDGET
+      ? 0
+      : commonUnits(words, other).length;
+  });
+  const most = Math.max(0, ...shared);
+  return most > 0 && shared.filter((count) => count === most).length === 1
+    ? shared.indexOf(most)
+    : null;
+}
+
+/**
+ * A run of blocks replaced by as many is read as each block changed in place.
+ * Where one block became several, or several became one, the one it is with
+ * changes is told by its words, and the others were added or deleted beside it.
+ */
 function blockByBlock(
+  base: readonly ProseMirrorNode[],
   hunk: Hunk<ProseMirrorNode>,
 ): readonly Hunk<ProseMirrorNode>[] {
-  if (hunk.units.length !== hunk.baseEnd - hunk.baseStart) return [hunk];
-  return hunk.units.map((block, index) => ({
-    baseStart: hunk.baseStart + index,
-    baseEnd: hunk.baseStart + index + 1,
-    units: [block],
-    keys: [hunk.keys[index]],
-  }));
+  const { baseStart, baseEnd, units, keys } = hunk;
+  const part = (
+    baseFrom: number,
+    baseTo: number,
+    from: number,
+    to: number,
+  ): Hunk<ProseMirrorNode>[] =>
+    baseFrom === baseTo && from === to
+      ? []
+      : [
+          {
+            baseStart: baseFrom,
+            baseEnd: baseTo,
+            units: units.slice(from, to),
+            keys: keys.slice(from, to),
+          },
+        ];
+  const replaced = base.slice(baseStart, baseEnd);
+  if (replaced.length === units.length)
+    return units.flatMap((_, at) =>
+      part(baseStart + at, baseStart + at + 1, at, at + 1),
+    );
+  const inUnits =
+    replaced.length === 1 ? counterpartOf(replaced[0], units) : null;
+  if (inUnits !== null)
+    return [
+      ...part(baseStart, baseStart, 0, inUnits),
+      ...part(baseStart, baseEnd, inUnits, inUnits + 1),
+      ...part(baseEnd, baseEnd, inUnits + 1, units.length),
+    ];
+  const inBase = units.length === 1 ? counterpartOf(units[0], replaced) : null;
+  if (inBase !== null)
+    return [
+      ...part(baseStart, baseStart + inBase, 0, 0),
+      ...part(baseStart + inBase, baseStart + inBase + 1, 0, 1),
+      ...part(baseStart + inBase + 1, baseEnd, 1, 1),
+    ];
+  return [hunk];
 }
 
 /**
@@ -159,8 +217,8 @@ export function splitMergeRegions(
 ): MergeRegion[] | null {
   const keys = run.base.map(key);
   const hunksOf = (blocks: readonly ProseMirrorNode[]) =>
-    diffHunks(keys, { units: blocks, keys: blocks.map(key) })?.flatMap(
-      blockByBlock,
+    diffHunks(keys, { units: blocks, keys: blocks.map(key) })?.flatMap((hunk) =>
+      blockByBlock(run.base, hunk),
     );
   const seed = hunksOf(run.seed);
   const local = hunksOf(run.local);
@@ -251,6 +309,64 @@ function wordsOf(block: ProseMirrorNode): Keyed<Word> | null {
   };
 }
 
+/** All that `side` changed, as the one span between the ends it left alone. */
+function changedSpan<T>(base: readonly string[], side: Keyed<T>): Hunk<T> {
+  const { units, keys } = side;
+  const shorter = Math.min(base.length, keys.length);
+  let start = 0;
+  while (start < shorter && base[start] === keys[start]) start++;
+  let end = 0;
+  while (end < shorter - start && base.at(-1 - end) === keys.at(-1 - end))
+    end++;
+  return {
+    baseStart: start,
+    baseEnd: base.length - end,
+    units: units.slice(start, units.length - end),
+    keys: keys.slice(start, keys.length - end),
+  };
+}
+
+function isPlainText(block: ProseMirrorNode): boolean {
+  return block.children.every(
+    ({ isText, marks }) => isText && marks.length === 0,
+  );
+}
+
+interface SidedChanges<T> {
+  readonly seed: readonly Hunk<T>[];
+  readonly local: readonly Hunk<T>[];
+}
+
+/** Both sides' changes to one block's words, or null where they overlap. */
+function composableChanges(
+  base: readonly string[],
+  local: Keyed<Word>,
+  seed: Keyed<Word>,
+  isPlain: boolean,
+): SidedChanges<Word> | null {
+  const localHunks = diffHunks(base, local);
+  // A change both sides made is made once, as the servers do.
+  const seedHunks = diffHunks(base, seed)?.filter(
+    (hunk) => localHunks?.some((ours) => isSameChange(ours, hunk)) !== true,
+  );
+  if (
+    localHunks !== null &&
+    seedHunks !== undefined &&
+    !localHunks.some((ours) => seedHunks.some((hunk) => overlaps(ours, hunk)))
+  )
+    return { seed: seedHunks, local: localHunks };
+  // Between repeated words an alignment can place a change where the other
+  // side's is. Each side's change as one span does not: where the two spans are
+  // apart, each lies in words the other left alone. As on the servers, for text
+  // without marks.
+  const ours = changedSpan(base, local);
+  const theirs = changedSpan(base, seed);
+  return isPlain &&
+    (ours.baseEnd <= theirs.baseStart || theirs.baseEnd <= ours.baseStart)
+    ? { seed: [theirs], local: [ours] }
+    : null;
+}
+
 /**
  * Our change and the seed's to one text block, in one block: null when they
  * are not of one kind, or both changed the same words.
@@ -267,18 +383,17 @@ function mergeWords(
   const seedWords = wordsOf(seed);
   if (baseWords === null || localWords === null || seedWords === null)
     return null;
-  const localHunks = diffHunks(baseWords.keys, localWords);
-  // A change both sides made is made once, as the servers do.
-  const seedHunks = diffHunks(baseWords.keys, seedWords)?.filter(
-    (hunk) => localHunks?.some((ours) => isSameChange(ours, hunk)) !== true,
+  const changes = composableChanges(
+    baseWords.keys,
+    localWords,
+    seedWords,
+    [base, local, seed].every(isPlainText),
   );
-  if (localHunks === null || seedHunks === undefined) return null;
-  if (localHunks.some((ours) => seedHunks.some((hunk) => overlaps(ours, hunk))))
-    return null;
+  if (changes === null) return null;
 
   const words: Word[] = [];
   let position = 0;
-  for (const hunk of inBaseOrder(seedHunks, localHunks)) {
+  for (const hunk of inBaseOrder(changes.seed, changes.local)) {
     words.push(
       ...baseWords.units.slice(position, hunk.baseStart),
       ...hunk.units,
@@ -291,51 +406,15 @@ function mergeWords(
 }
 
 /**
- * Which of `blocks` is `base` with changes: the one that shares the most words
- * with it. Null when none shares a word, or two share as many.
- */
-function counterpartOf(
-  base: ProseMirrorNode,
-  blocks: readonly ProseMirrorNode[],
-): number | null {
-  const text = (block: ProseMirrorNode) =>
-    block.textContent.match(/\S+/g) ?? [];
-  const words = text(base);
-  if (words.length === 0) return blocks.length === 1 ? 0 : null;
-  const shared = blocks.map((block) => {
-    const other = text(block);
-    return words.length * other.length > CELL_BUDGET
-      ? 0
-      : commonUnits(words, other).length;
-  });
-  const most = Math.max(0, ...shared);
-  return most > 0 && shared.filter((count) => count === most).length === 1
-    ? shared.indexOf(most)
-    : null;
-}
-
-/**
- * A region both sides changed, merged inside its one base block, or null when
- * that block's place or the words' is not clear. New blocks beside it stay
- * beside it, the seed's first.
+ * A region both sides changed, merged inside its one block, or null when that
+ * block's place or the words' is not clear.
  */
 export function mergeRegionWords({
   base,
   local,
   seed,
 }: MergeRegion): readonly ProseMirrorNode[] | null {
-  if (base.length !== 1) return null;
-  const inLocal = counterpartOf(base[0], local);
-  const inSeed = counterpartOf(base[0], seed);
-  if (inLocal === null || inSeed === null) return null;
-  const merged = mergeWords(base[0], local[inLocal], seed[inSeed]);
-  return merged === null
-    ? null
-    : [
-        ...seed.slice(0, inSeed),
-        ...local.slice(0, inLocal),
-        merged,
-        ...seed.slice(inSeed + 1),
-        ...local.slice(inLocal + 1),
-      ];
+  if (base.length !== 1 || local.length !== 1 || seed.length !== 1) return null;
+  const merged = mergeWords(base[0], local[0], seed[0]);
+  return merged === null ? null : [merged];
 }
