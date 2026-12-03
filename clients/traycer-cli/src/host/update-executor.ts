@@ -566,6 +566,20 @@ export interface RunAttemptExecutorClaimOptions {
    * pre-recovery request to a record whose generation recovery just bumped.
    */
   readonly afterRecovery: "reselect" | "report";
+  /**
+   * Which recovery decisions this caller may write.
+   *
+   * `"any"` writes whatever `decideAttemptRecovery` decides.
+   *
+   * `"delivered-only"` writes only `terminalize-complete` - the target
+   * installed and running for this home, judged on the same fenced evidence
+   * as the write - and leaves any other active record byte-identical. It is
+   * for a caller with no part in the attempt (`host download`): holding the
+   * lock does not prove the attempt's executor dead, since an executor
+   * releases it between spans, so only an attempt that is already delivered
+   * is this caller's to conclude.
+   */
+  readonly recoveryConclusions: "any" | "delivered-only";
   /** Called only after the executor owns the canonical lock. */
   readonly readRecoveryEvidence: () => Promise<AttemptRecoveryEvidenceObservation>;
   /** The executor owns its own timestamps; dispatch cannot pre-date a claim. */
@@ -1242,6 +1256,12 @@ async function recoverInterruptedAttempt(
         holder: { kind: "recovery-lock-held" },
       });
       if (recovery.kind === "refuse") return recovery;
+      if (
+        options.recoveryConclusions === "delivered-only" &&
+        recovery.kind !== "terminalize-complete"
+      ) {
+        return { kind: "not-delivered" as const };
+      }
       const recoveryRequest = {
         expected: attemptIdentityOf(current),
         action: request.action,
@@ -1278,6 +1298,13 @@ async function recoverInterruptedAttempt(
   }
   if (outcome.kind === "refuse") {
     return { kind: "rejected", reason: outcome.reason, observed: current };
+  }
+  if (outcome.kind === "not-delivered") {
+    return {
+      kind: "rejected",
+      reason: "recovery-not-delivered",
+      observed: current,
+    };
   }
   const { recovery, committed, final } = outcome;
   if (committed.kind !== "committed") {

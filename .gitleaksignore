@@ -28,3 +28,4 @@ b07f76ad2f448057054f6da186c1ba74ecbf0f92:clients/gui-app/src/components/settings
 3d0a01fd963551812db52234669f8e5c2e32838c:clients/shared/host-transport/__tests__/browser-stream-clients.test.ts:generic-api-key:1150
 3d0a01fd963551812db52234669f8e5c2e32838c:protocol/src/host/__tests__/native-loopback-contracts.test.ts:generic-api-key:38
 3d0a01fd963551812db52234669f8e5c2e32838c:protocol/src/host/browser/__tests__/browser-sessions-v23-contract.test.ts:generic-api-key:37
+ed38eff306a883ad45541cc7d4b593f8bee0f12c:clients/shared/auth/__tests__/host-token-file.test.ts:generic-api-key:1488
