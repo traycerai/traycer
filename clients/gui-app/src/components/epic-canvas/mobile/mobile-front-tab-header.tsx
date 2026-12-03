@@ -10,10 +10,15 @@ import {
 import { DetailedViewMenuItem } from "@/components/epic-canvas/canvas/tab-strip";
 import { MobileOpenTabsMenu } from "@/components/epic-canvas/mobile/mobile-open-tabs-menu";
 import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
-import { tileChatId } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import {
+  tileChatId,
+  tileChatIdentity,
+} from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useTabPresented } from "@/components/epic-canvas/mobile/use-tab-presented";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
+import { TaskChatTabIcon } from "@/components/task-bots/task-chat-tab-icon";
+import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-tab-mark";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -68,7 +73,7 @@ export function MobileFrontTabInHeader(props: {
             <FrontTabButton
               epicId={epicId}
               tabId={tabId}
-              chatId={chatId}
+              chat={tileChatIdentity(tile)}
               icon={props.icon}
               title={props.title}
             />,
@@ -101,7 +106,7 @@ export function MobileFrontTabInHeader(props: {
 function FrontTabButton(props: {
   readonly epicId: string;
   readonly tabId: string;
-  readonly chatId: string | null;
+  readonly chat: TaskChatTabIdentity | null;
   readonly icon: ReactNode;
   readonly title: string;
 }): ReactNode {
@@ -118,10 +123,15 @@ function FrontTabButton(props: {
           data-testid="mobile-front-tab"
           className="min-w-0 flex-1 shrink justify-start"
         >
-          {props.chatId === null ? (
+          {props.chat === null ? (
             props.icon
           ) : (
-            <FrontChatIcon chatId={props.chatId} icon={props.icon} />
+            <TaskChatTabIcon
+              tab={props.chat}
+              fallback={
+                <FrontChatIcon chatId={props.chat.chatId} icon={props.icon} />
+              }
+            />
           )}
           <span className="min-w-0 truncate font-semibold text-foreground">
             {title}
@@ -136,7 +146,10 @@ function FrontTabButton(props: {
   );
 }
 
-/** A bot's chat and its threads wear the bot's mascot; any other chat, its icon. */
+/**
+ * A chat whose record states no kind and names no bot it is a thread of: a
+ * bot's chat wears the bot's mascot, any other chat its icon.
+ */
 function FrontChatIcon(props: {
   readonly chatId: string;
   readonly icon: ReactNode;

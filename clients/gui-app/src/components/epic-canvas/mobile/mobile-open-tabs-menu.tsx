@@ -5,6 +5,7 @@ import { MobileNewTerminalDialog } from "@/components/epic-canvas/mobile/mobile-
 import { MobileTileLabel } from "@/components/epic-canvas/mobile/mobile-tile-label";
 import {
   tileChatId,
+  tileChatIdentity,
   type MobileEpicTile,
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useMobileEpicTiles } from "@/components/epic-canvas/mobile/use-mobile-epic-tiles";
@@ -14,6 +15,7 @@ import {
 } from "@/components/layout/tabs/side-strip/task-list-row";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { taskPanelChatList } from "@/components/task-bots/chat-rows";
+import { TaskChatTabIcon } from "@/components/task-bots/task-chat-tab-icon";
 import {
   agentCountWords,
   botStateParts,
@@ -166,7 +168,7 @@ function OpenTabsList(props: {
           >
             {(label) => (
               <DropdownMenuRadioItem value={tile.instanceId}>
-                {label.icon}
+                <BesideTileIcon tile={tile} icon={label.icon} />
                 <span className="min-w-0 flex-1 truncate">{label.title}</span>
                 {label.detail === null ? null : (
                   <span className="max-w-[46%] shrink-0 truncate text-ui-xs text-muted-foreground">
@@ -191,7 +193,23 @@ function OpenTabsList(props: {
   );
 }
 
-/** A bot's or a thread's tab: its mascot, its name, its state and its close. */
+/**
+ * A tab listed beside the task's: an archived or orphan thread's tab still
+ * wears the thread mark, and any other tile its own icon.
+ */
+function BesideTileIcon(props: {
+  readonly tile: MobileEpicTile;
+  readonly icon: ReactNode;
+}): ReactNode {
+  const chat = tileChatIdentity(props.tile.ref);
+  return chat === null ? (
+    props.icon
+  ) : (
+    <TaskChatTabIcon tab={chat} fallback={props.icon} />
+  );
+}
+
+/** A bot's or a thread's tab: its mark, its name, its state and its close. */
 function TaskTabRow(props: {
   readonly epicId: string;
   readonly tile: MobileEpicTile;
@@ -200,6 +218,7 @@ function TaskTabRow(props: {
   readonly onClose: (tile: MobileEpicTile) => void;
 }): ReactNode {
   const { tile, chatId } = props;
+  const chat = tileChatIdentity(tile.ref) ?? { chatId, ownerUserId: null };
   return (
     <MobileTileLabel epicId={props.epicId} tile={tile.ref}>
       {(label) => (
@@ -208,7 +227,10 @@ function TaskTabRow(props: {
             value={tile.instanceId}
             className="min-w-0 flex-1 gap-2"
           >
-            <TaskChatTabMascot chatId={chatId} />
+            <TaskChatTabIcon
+              tab={chat}
+              fallback={<TaskChatTabMascot chatId={chatId} />}
+            />
             <span className="min-w-0 flex-1 truncate">{label.title}</span>
             <TaskTabState chatId={chatId} bots={props.bots} />
           </DropdownMenuRadioItem>

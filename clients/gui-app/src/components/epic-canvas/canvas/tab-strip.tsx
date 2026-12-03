@@ -21,7 +21,6 @@ import {
   GitPullRequest,
   Lock,
   Maximize2,
-  MessagesSquare,
   MoreHorizontal,
   Plus,
   Smartphone,
@@ -44,10 +43,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
-import {
-  taskPanelChatList,
-  useOwningBotChatId,
-} from "@/components/task-bots/chat-rows";
+import { taskPanelChatList } from "@/components/task-bots/chat-rows";
+import { TaskChatTabIcon } from "@/components/task-bots/task-chat-tab-icon";
+import { tileChatIdentity } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
 import { useCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
@@ -102,7 +100,6 @@ import {
   isGitDiffTileRef,
   isManagedCommandOutputTileRef,
   isOpenableEpicNodeKind,
-  isPublishedChatTileRef,
   isRecordBackedEpicNodeKind,
 } from "@/stores/epics/canvas/types";
 import { isEpicNodeTileRef } from "@/stores/epics/canvas/tile-schema";
@@ -609,7 +606,8 @@ function TabItemIcon(props: {
 }): ReactNode {
   // A bot's or thread's published copy is still that chat: it carries its
   // read-only mark in the body, not in place of the bot's face.
-  const chatId = tabChatId(props.tab);
+  const chat = tileChatIdentity(props.tab);
+  const chatId = chat === null ? null : chat.chatId;
   // A bot or thread moved into a tile of its own keeps its face there; any
   // other chat in such a tile, a bot's agent, keeps its status.
   const botOrThread = useMaybeEpicStore(
@@ -619,37 +617,24 @@ function TabItemIcon(props: {
       taskPanelChatList(state, chatId) !== null,
     false,
   );
-  if (chatId !== null && (props.taskPane || botOrThread)) {
-    return <TaskChatTabIcon chatId={chatId} />;
-  }
-  return (
-    <TabIcon
-      epicId={props.epicId}
-      tab={props.tab}
-      titleGenerationPending={props.titleGenerationPending}
-      browserPresentation={props.browserPresentation}
-    />
-  );
-}
-
-/** The chat a tab shows, live or as its published copy, or `null`. */
-function tabChatId(tab: EpicCanvasTileRef): string | null {
-  if (isPublishedChatTileRef(tab)) return tab.chatId;
-  return tab.type === "chat" ? tab.id : null;
-}
-
-/** A bot's tab draws its mascot; a thread's, the thread mark. */
-function TaskChatTabIcon(props: { readonly chatId: string }): ReactNode {
-  const owningBotChatId = useOwningBotChatId(props.chatId);
-  if (owningBotChatId !== null && owningBotChatId !== props.chatId) {
-    return (
-      <MessagesSquare
-        className="size-3.5 shrink-0 text-muted-foreground"
-        aria-hidden
+  const existing =
+    chatId !== null && (props.taskPane || botOrThread) ? (
+      <TaskChatTabMascot chatId={chatId} />
+    ) : (
+      <TabIcon
+        epicId={props.epicId}
+        tab={props.tab}
+        titleGenerationPending={props.titleGenerationPending}
+        browserPresentation={props.browserPresentation}
       />
     );
-  }
-  return <TaskChatTabMascot chatId={props.chatId} />;
+  // Any chat tab whose record says thread or bot wears that, wherever the
+  // tab sits and whatever list its chat is in; the rest keep `existing`.
+  return chat === null ? (
+    existing
+  ) : (
+    <TaskChatTabIcon tab={chat} fallback={existing} />
+  );
 }
 
 function splitActionLabel(splitsDown: boolean, tiles: boolean): string {

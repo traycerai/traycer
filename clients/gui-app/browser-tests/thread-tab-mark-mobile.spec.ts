@@ -1,0 +1,139 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
+
+import { fixture, nextFrames } from "./support/fixtures.ts";
+
+// On a phone, a thread's tab wears the thread mark, never its bot's mascot:
+// in the open-tabs menu, whether the tab is listed with the task's own or
+// beside them, and in the header's front-tab name. It holds for a live
+// thread, an archived one, an orphan one, a legacy chat that states no kind
+// but names the bot it is a thread of, and the viewer's own thread open as
+// its published copy. The bot's own tab keeps its mascot.
+//
+// The fixture is the real front-tab header and open-tabs menu over a task
+// whose canvas holds one tile of each.
+//
+// Pictures: the menu and each front tab are attached.
+// THREAD_TAB_MARK_SHOTS_DIR=<dir> also writes them into <dir>.
+
+const PHONE = { width: 390, height: 844 };
+const SHOTS_DIR = process.env.THREAD_TAB_MARK_SHOTS_DIR;
+
+const TASK_ROW_THREADS = [
+  ["thread-live", "Live thread"],
+  ["thread-legacy", "Legacy thread"],
+  // The published copy's tile, which carries the thread's chat id.
+  ["thread-published-copy", "Published thread"],
+] as const;
+
+const BESIDE_THREADS = [
+  ["thread-archived", "Archived thread"],
+  ["thread-orphan", "Orphan thread"],
+] as const;
+
+declare global {
+  interface Window {
+    __threadMarkProbe?: {
+      readonly ready: true;
+      readonly showFront: (tileId: string) => void;
+    };
+  }
+}
+
+test.use({ viewport: PHONE, deviceScaleFactor: 1 });
+
+async function open(page: Page): Promise<void> {
+  await page.goto(fixture("thread-tab-mark-mobile"));
+  await page.waitForFunction(() => window.__threadMarkProbe?.ready === true);
+  await expect(page.getByTestId("mobile-front-tab")).toBeVisible();
+}
+
+async function picture(
+  page: Page,
+  testInfo: TestInfo,
+  name: string,
+): Promise<void> {
+  const shot = await page.screenshot();
+  await testInfo.attach(name, { body: shot, contentType: "image/png" });
+  if (SHOTS_DIR !== undefined) {
+    await mkdir(SHOTS_DIR, { recursive: true });
+    await writeFile(path.join(SHOTS_DIR, `${name}.png`), shot);
+  }
+}
+
+function menuRow(menu: Locator, title: string): Locator {
+  return menu.locator('[role="menuitemradio"]', { hasText: title });
+}
+
+async function topOf(locator: Locator): Promise<number> {
+  const box = await locator.boundingBox();
+  if (box === null) throw new Error("no layout box");
+  return box.y;
+}
+
+test("the open-tabs menu marks every thread tab, with the task's tabs and beside them", async ({
+  page,
+}, testInfo) => {
+  await open(page);
+  await page.getByTestId("mobile-front-tab").click();
+  const menu = page.getByTestId("mobile-open-tabs");
+  await expect(menu).toBeVisible();
+  const besideTop = await topOf(menu.getByText("Open beside", { exact: true }));
+
+  for (const [, title] of TASK_ROW_THREADS) {
+    const row = menuRow(menu, title);
+    await expect(row, title).toHaveCount(1);
+    await expect(row.getByTestId("thread-tab-mark"), title).toHaveCount(1);
+    expect(await topOf(row), `${title} is with the task's tabs`).toBeLessThan(
+      besideTop,
+    );
+  }
+  for (const [, title] of BESIDE_THREADS) {
+    const row = menuRow(menu, title);
+    await expect(row, title).toHaveCount(1);
+    await expect(row.getByTestId("thread-tab-mark"), title).toHaveCount(1);
+    expect(await topOf(row), `${title} is beside`).toBeGreaterThan(besideTop);
+  }
+  const bot = menuRow(menu, "Builder");
+  await expect(bot.getByTestId("bot-mascot-bot")).toHaveCount(1);
+  await expect(bot.getByTestId("thread-tab-mark")).toHaveCount(0);
+  // No thread row draws a bot's mascot.
+  await expect(menu.locator('[data-testid^="bot-mascot-"]')).toHaveCount(1);
+  await nextFrames(page, 2);
+  await picture(page, testInfo, "thread-mark-open-tabs-menu");
+});
+
+for (const [tileId, title] of [...TASK_ROW_THREADS, ...BESIDE_THREADS]) {
+  test(`the front tab's name wears the thread mark for ${title}`, async ({
+    page,
+  }, testInfo) => {
+    await open(page);
+    await page.evaluate(
+      (id) => window.__threadMarkProbe?.showFront(id),
+      tileId,
+    );
+    const front = page.getByTestId("mobile-front-tab");
+    await expect(front).toContainText(title);
+    await expect(front.getByTestId("thread-tab-mark")).toHaveCount(1);
+    await expect(front.locator('[data-testid^="bot-mascot-"]')).toHaveCount(0);
+    await nextFrames(page, 2);
+    await picture(page, testInfo, `thread-mark-front-${tileId}`);
+  });
+}
+
+test("the bot's own front tab keeps its mascot", async ({ page }, testInfo) => {
+  await open(page);
+  await page.evaluate(() => window.__threadMarkProbe?.showFront("bot"));
+  const front = page.getByTestId("mobile-front-tab");
+  await expect(front).toContainText("Builder");
+  await expect(front.getByTestId("bot-mascot-bot")).toHaveCount(1);
+  await expect(front.getByTestId("thread-tab-mark")).toHaveCount(0);
+  await picture(page, testInfo, "thread-mark-front-bot");
+});

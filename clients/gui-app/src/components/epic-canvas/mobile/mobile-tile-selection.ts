@@ -1,3 +1,4 @@
+import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-tab-mark";
 import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
 import {
   isPublishedChatTileRef,
@@ -25,6 +26,19 @@ const EMPTY_TILES: ReadonlyArray<MobileEpicTile> = [];
 export function tileChatId(tile: EpicCanvasTileRef): string | null {
   if (isPublishedChatTileRef(tile)) return tile.chatId;
   return tile.type === "chat" ? tile.id : null;
+}
+
+/**
+ * The chat a tile shows and whose it is, or `null`: a live chat tile is the
+ * viewer's own (`ownerUserId: null`), a published copy names its owner.
+ */
+export function tileChatIdentity(
+  tile: EpicCanvasTileRef,
+): TaskChatTabIdentity | null {
+  if (isPublishedChatTileRef(tile)) {
+    return { chatId: tile.chatId, ownerUserId: tile.ownerUserId };
+  }
+  return tile.type === "chat" ? { chatId: tile.id, ownerUserId: null } : null;
 }
 
 /**
