@@ -15,6 +15,7 @@ import { useAgentRolesEnabled } from "@/hooks/runner/use-runner-feature-settings
 import {
   legacyWinnerAt,
   listedChatAtClick,
+  ownerlessChipStillNamedAt,
   useListedChatRows,
 } from "@/components/chat/use-listed-chat-rows";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -87,6 +88,11 @@ function ResolvedAgentReferenceChip(props: AgentReferenceChipProps) {
     case "listed-chat":
       return (
         <ListedChatReferenceButton
+          // A different chat drawn under the same text is a different chip:
+          // the one it replaces unmounts, and its pending clicks abort. An
+          // owner landing on the same chat keeps the chip, so a click made
+          // just before is checked by that owner's row.
+          key={resolution.chat.record.id}
           drawn={resolution.chat}
           epicId={epicId}
           askedText={props.agentId}
@@ -221,6 +227,17 @@ function ListedChatReferenceButton(props: {
           toast.error(AGENT_NOT_IDENTIFIED_NOTICE);
           return;
         case "ownerless":
+          if (
+            !ownerlessChipStillNamedAt({
+              state: handle.store.getState(),
+              text: askedText,
+              chatId: record.id,
+              roleClaimsEnabled,
+            })
+          ) {
+            toast.error(AGENT_NOT_IDENTIFIED_NOTICE);
+            return;
+          }
           openDirectly(event);
           return;
         case "owned":

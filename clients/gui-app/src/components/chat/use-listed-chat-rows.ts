@@ -10,6 +10,7 @@ import type { ChatRecordRef } from "@/stores/epics/open-epic/chat-record-refs";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
+  resolveAgentReference,
   resolveLegacyAgentReference,
   type ListedChatRow,
 } from "./agent-reference-resolution";
@@ -173,21 +174,9 @@ export function legacyWinnerAt(input: {
   readonly roleClaimsEnabled: boolean;
 }): boolean {
   const { state } = input;
-  const records: EpicTreeRecord[] = [];
-  for (const id of state.chats.allIds) {
-    const chat = state.chats.byId[id];
-    records.push({
-      id,
-      parentId: chat.parentId,
-      name: chat.title,
-      type: "chat",
-      status: null,
-      hostId: chat.hostId ?? "",
-    });
-  }
   const legacy = resolveLegacyAgentReference({
     referenceId: input.text,
-    records,
+    records: chatTreeRecordsOf(state),
     roleClaimsByAgentId: input.roleClaimsEnabled
       ? state.agentRoles.byAgentId
       : {},
@@ -198,6 +187,52 @@ export function legacyWinnerAt(input: {
     legacy.agent.id === input.chatId &&
     !listedOwnersOf(state, input.chatId).some((row) => row.pendingMove)
   );
+}
+
+/**
+ * Whether the text still draws the chip of this chat with no owner, resolved
+ * against the store as it stands now: a chat that came to share the text
+ * since the draw makes it a tie, and a tie opens nothing.
+ */
+export function ownerlessChipStillNamedAt(input: {
+  readonly state: OpenEpicState;
+  readonly text: string;
+  readonly chatId: string;
+  readonly roleClaimsEnabled: boolean;
+}): boolean {
+  const { state } = input;
+  const records = chatTreeRecordsOf(state);
+  const resolution = resolveAgentReference({
+    referenceId: input.text,
+    records,
+    roleClaimsByAgentId: input.roleClaimsEnabled
+      ? state.agentRoles.byAgentId
+      : {},
+    chats: listedChatRows(
+      state.chatRecordRefs.byKey,
+      state.chats.byId,
+      records,
+    ),
+  });
+  return (
+    resolution.kind === "listed-chat" &&
+    resolution.chat.record.id === input.chatId &&
+    resolution.chat.ownerUserId === null
+  );
+}
+
+function chatTreeRecordsOf(state: OpenEpicState): EpicTreeRecord[] {
+  return state.chats.allIds.map((id) => {
+    const chat = state.chats.byId[id];
+    return {
+      id,
+      parentId: chat.parentId,
+      name: chat.title,
+      type: "chat",
+      status: null,
+      hostId: chat.hostId ?? "",
+    };
+  });
 }
 
 export interface ListedOwner {

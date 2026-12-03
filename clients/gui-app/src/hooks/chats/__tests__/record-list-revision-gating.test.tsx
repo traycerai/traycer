@@ -1944,6 +1944,83 @@ describe("publication targets follow the real chat-record revision", () => {
     }
   });
 
+  it("asks for a snapshot, and gets the chat refs back, when the viewer changes and changes back with no answer applied in between and the first viewer's cached answer is gone", async () => {
+    const stamp: RecordListStamp = {
+      epoch: "E",
+      revision: 7,
+      touchRevision: 3,
+    };
+    const store = fixture.handle.store;
+    // A host answers by what the request holds: a client holding the stamp is
+    // told `unchanged`, one holding nothing gets the rows.
+    const hostAnswer = (params: ChatListRequest): ChatListResponse =>
+      params.knownRevision === null
+        ? {
+            kind: "snapshot",
+            publicationRedirectRevision: null,
+            listStamp: stamp,
+            chats: [chatRow({ chatId: "chat-a" })],
+          }
+        : {
+            kind: "unchanged",
+            publicationRedirectRevision: null,
+            listStamp: stamp,
+            touched: [],
+          };
+    const switchViewer = (userId: string): void => {
+      act(() => {
+        useAuthStore.setState({
+          contextMetadata: { userId, username: userId },
+          profile: { userId, userName: userId, email: "viewer@example.com" },
+        });
+      });
+    };
+    fixture.chatHandler.impl = hostAnswer;
+    const view = renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
+      wrapper: fixture.Wrapper,
+    });
+    await waitFor(() => {
+      expect(store.getState().chats.allIds).toContain("chat-a");
+    });
+    expect(chatCalls(fixture.messenger)).toHaveLength(1);
+
+    // The other viewer's request is held: no answer is applied for them.
+    const heldForB = Promise.withResolvers<ChatListResponse>();
+    fixture.chatHandler.impl = () => heldForB.promise;
+    try {
+      switchViewer("viewer-b");
+      await waitFor(() => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(2);
+      });
+      expect(store.getState().chatRecordListAnswerSequence).toBe(0);
+      expect(store.getState().chats.allIds).not.toContain("chat-a");
+      // The first viewer's answer is no longer cached to be applied again.
+      fixture.queryClient.removeQueries({
+        queryKey: queryKeys.hostMethodScope(HOST_ID, "epic.listChatRecords"),
+        exact: false,
+        predicate: (entry: Query) => entry.queryKey[4] === VIEWER_ID,
+      });
+
+      fixture.chatHandler.impl = hostAnswer;
+      switchViewer(VIEWER_ID);
+      await waitFor(() => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(3);
+      });
+      expect(chatCalls(fixture.messenger)[2]?.knownRevision).toBeNull();
+      await waitFor(() => {
+        expect(store.getState().chats.allIds).toContain("chat-a");
+      });
+    } finally {
+      view.unmount();
+      heldForB.resolve({
+        kind: "snapshot",
+        publicationRedirectRevision: null,
+        listStamp: null,
+        chats: [],
+      });
+    }
+  });
+
   it("retries a same-revision partial map only after another record answer", async () => {
     vi.useFakeTimers();
     const store = fixture.handle.store;
@@ -3714,6 +3791,10 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
       first.reply("pub-1");
       await firstApplied;
 
+      // Still mounted through the quiet window a further request would arrive in.
+      const asked = await askedInTheWindowAfter(() => undefined, 0);
+
+      expect(asked).toBe(0);
       expect(listFetches()).toBe(0);
       expect(chatCalls(fixture.messenger)).toHaveLength(1);
       expect(publicIdHeld()).toBe("pub-1");
@@ -3872,12 +3953,17 @@ describe("two tabs of one task, which share the session and the list's cache ent
     await mountFirstTab();
     await reconnectAndAwaitAnswer();
     mountTab();
+    const before = chatCalls(fixture.messenger).length;
 
     const asked = await askedInTheWindowAfter(dropAndRestoreLink, 1);
 
     expect(asked).toBeGreaterThanOrEqual(1);
     expect(asked).toBeLessThanOrEqual(2);
     expect(fixture.queryClient.isFetching()).toBe(0);
-    expect(chatCalls(fixture.messenger).at(-1)?.knownRevision).toBeNull();
+    const after = chatCalls(fixture.messenger).slice(before);
+    expect(after).toHaveLength(asked);
+    expect(after.map((call) => call.knownRevision)).toEqual(
+      after.map(() => null),
+    );
   });
 });

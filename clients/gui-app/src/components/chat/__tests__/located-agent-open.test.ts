@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type {
   ReferencedAgent,
   ResolveAgentReferenceResponse,
@@ -24,6 +24,7 @@ import {
   noopStreamClientFactory,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
 import type { ChatRecordRefRow } from "@/stores/epics/open-epic/chat-record-refs";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
@@ -461,8 +462,14 @@ describe("decideOfflineAgentChipClick", () => {
 describe("listedAgentMatch", () => {
   const OTHER_HOST = "host-other";
 
-  function emptyStore() {
-    return openStoreForTest({
+  const opened: OpenEpicStoreHandle[] = [];
+
+  afterEach(() => {
+    for (const handle of opened.splice(0)) handle.dispose();
+  });
+
+  function emptyStore(): OpenEpicStoreHandle {
+    const handle = openStoreForTest({
       epicId: TASK,
       userId: null,
       factories: {
@@ -471,6 +478,8 @@ describe("listedAgentMatch", () => {
       },
       writeCommand: null,
     });
+    opened.push(handle);
+    return handle;
   }
 
   function listing(rows: ReadonlyArray<ChatRecordRefRow>) {

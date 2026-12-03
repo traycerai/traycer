@@ -332,6 +332,34 @@ describe("a route that names an agent by its public id", () => {
     });
   });
 
+  it.each([
+    ["the exact spelling", PUBLIC_ID],
+    ["the spelling in capitals", PUBLIC_ID.toUpperCase()],
+    ["a mixed spelling", "Agt-Public-1"],
+  ])(
+    "opens the answered agent's tile and files the expectation for the carried public id in %s",
+    async (_spelling, carried) => {
+      answerNow(agentAnswer(EPIC_ID));
+
+      mount({ ...INTENT, focusAgentPublicId: carried });
+
+      await waitFor(() => {
+        expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+      });
+      expect(activeArtifactId()).toBe(CHAT_ID);
+      expect(
+        readChatOpenExpectation({
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          hostId: HOST_ID,
+        }),
+      ).toMatchObject({
+        expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
+      });
+      expect(toastError).not.toHaveBeenCalled();
+    },
+  );
+
   it("saves the opened tab without the owner: what the canvas persists names the chat and never its owner", async () => {
     answerNow(agentAnswer(EPIC_ID));
 

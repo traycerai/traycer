@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { sessionKeyOf } from "@traycer-clients/shared/replica-runtime";
 import type { RecordListStamp } from "@traycer/protocol/host/epic/record-list-revision";
 import { subscribeRecordListDeltaStamps } from "@/lib/records/record-list-delta-stamps";
@@ -167,12 +173,22 @@ export function useRecordListStamp(
   // character and no pair of inputs can compose to the same key. `null` and
   // the number `0` are distinct strings under it, which is what matters here -
   // "no store" must not read as "generation 0".
-  const identity = sessionKeyOf([
+  const inputsKey = sessionKeyOf([
     epicId,
     viewerUserId,
     hostId ?? "no-host",
     storeGeneration === null ? "no-store" : String(storeGeneration),
   ]);
+  // Every change of those inputs starts a new span, even a change back to
+  // earlier values: the row set may have been replaced in between (a viewer
+  // change clears the store's chat refs in place), so a stamp held before it
+  // never counts again. Derived in the render that sees the change, so no read
+  // after it can match the old span.
+  const [span, setSpan] = useState({ inputsKey, count: 0 });
+  if (span.inputsKey !== inputsKey) {
+    setSpan({ inputsKey, count: span.count + 1 });
+  }
+  const identity = sessionKeyOf([inputsKey, String(span.count)]);
   const held = useRef<{
     readonly identity: string;
     readonly stamp: RecordListStamp | null;

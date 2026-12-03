@@ -221,6 +221,43 @@ describe("resolveAgentReference: a chat the host is still converting", () => {
     ).toEqual(PENDING);
   });
 
+  it.each([
+    ["the claim's complete id", "cafe0001-term"],
+    ["a unique prefix of the claim's id", "cafe0001"],
+  ])(
+    "is drawn as written for %s, when the claim is held by a chat that is converting and no listed row names the text",
+    (_case, text) => {
+      const holder = pendingRow("holder-chat", null, "owner-1");
+      const claim = roleClaim("cafe0001-term", holder.record.id);
+
+      expect(
+        resolveAgentReference({
+          referenceId: text,
+          records: [holder.record],
+          roleClaimsByAgentId: { [holder.record.id]: [claim] },
+          chats: [holder],
+        }),
+      ).toEqual(PENDING);
+    },
+  );
+
+  it("draws a role claim's chip for the same text once the holder's conversion ends", () => {
+    const holder = chatRow("holder-chat", null, "owner-1");
+    const claim = roleClaim("cafe0001-term", holder.record.id);
+
+    expect(
+      resolveAgentReference({
+        referenceId: "cafe0001-term",
+        records: [holder.record],
+        roleClaimsByAgentId: { [holder.record.id]: [claim] },
+        chats: [holder],
+      }),
+    ).toMatchObject({
+      kind: "legacy",
+      roleClaim: { claimId: "cafe0001-term" },
+    });
+  });
+
   it("is a listed chat again once the conversion ends", () => {
     const ready = chatRow("storage-1", "9f3a1c20-aaaa", "owner-1");
 

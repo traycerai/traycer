@@ -921,6 +921,49 @@ describe("a route that names an agent whose chat is served by another peer", () 
       expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
     });
 
+    it("opens nothing, focuses nothing and files no expectation when cloud authorization is lost while the attempt is held, even once it records the line", async () => {
+      const gate = Promise.withResolvers<void>();
+      mocks.settleAttempt.mockImplementation(async (hostId) => {
+        await gate.promise;
+        recordNegotiatedStreamMethodVersions(
+          hostId,
+          new Map([["chat.subscribe", { major: 1, minor: OWNER_AT_LINE }]]),
+        );
+        return "settled";
+      });
+      await mountAtRest();
+      await waitFor(() => {
+        expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      });
+      expect(latestRequest()).toMatchObject({
+        asking: true,
+        agentTarget: null,
+      });
+
+      // The identity stays, so the kept answer is still the one this request
+      // reads; only the cloud authorization to ask again is gone.
+      act(() => {
+        useAuthStore.setState({ status: "unverified" });
+      });
+      await act(async () => {
+        gate.resolve();
+        await gate.promise;
+      });
+      // The line is on record now, and the kept answer would decide on it.
+      await act(async () => {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 50);
+        });
+      });
+
+      expect(latestRequest()).toMatchObject({
+        asking: false,
+        agentTarget: null,
+      });
+      expect(expectationOf()).toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
     it("keeps asking while the attempt runs, deciding nothing", async () => {
       const gate = Promise.withResolvers<void>();
       mocks.settleAttempt.mockImplementation(async (hostId) => {

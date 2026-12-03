@@ -1718,7 +1718,7 @@ describe("a bare agent public id in a message", () => {
       setChatOpenExpectation(
         ADDRESS,
         { ownerUserId: OWNER_KEY, publicId: STORED_PUBLIC_ID },
-        AGENT_ID,
+        "seeded-text",
       );
       const held = readChatOpenExpectation(ADDRESS);
       answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});

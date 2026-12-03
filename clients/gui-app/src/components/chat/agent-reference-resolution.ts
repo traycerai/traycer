@@ -113,7 +113,7 @@ export function resolveAgentReference(args: {
       return listedChat(guiWhole.target);
     }
     if (guiWhole.kind === "none" && legacyWhole.kind === "one") {
-      return { kind: "legacy", ...legacyReference(legacyWhole.target) };
+      return legacyUnlessConverting(legacyWhole.target, args.chats);
     }
     return TIE;
   }
@@ -127,9 +127,25 @@ export function resolveAgentReference(args: {
   }
   if (guiPrefix.kind === "one") return listedChat(guiPrefix.target);
   if (legacyPrefix.kind === "one") {
-    return { kind: "legacy", ...legacyReference(legacyPrefix.target) };
+    return legacyUnlessConverting(legacyPrefix.target, args.chats);
   }
   return NO_RESOLUTION;
+}
+
+/**
+ * A legacy target whose chat (a role claim's holder among them) is listed as
+ * converting draws as written, the same as a listed chat converting does.
+ */
+function legacyUnlessConverting(
+  target: LegacyCandidate,
+  chats: ReadonlyArray<ListedChatRow>,
+): AgentReferenceResolution {
+  if (
+    chats.some((row) => row.record.id === target.agent.id && row.pendingMove)
+  ) {
+    return PENDING_MOVE;
+  }
+  return { kind: "legacy", ...legacyReference(target) };
 }
 
 /**

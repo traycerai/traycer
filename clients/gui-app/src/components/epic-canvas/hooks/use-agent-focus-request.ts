@@ -412,6 +412,9 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     });
 
   const decided = useMemo((): Verdict => {
+    // An answer or error kept from a query that can no longer run does not
+    // count.
+    if (!askable) return NOT_ASKING;
     if (answer.error !== null) {
       const error = answer.error;
       if (
@@ -422,7 +425,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       }
       return { kind: "fault", error };
     }
-    if (result === undefined) return askable ? ASKING : NOT_ASKING;
+    if (result === undefined) return ASKING;
     // The request names the public id the click proved. An answer for any
     // other agent - one this task's list knows the text as a storage id of, or
     // one whose public id changed - opens nothing, focuses nothing and files
@@ -430,7 +433,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     if (
       agent === null ||
       agent.identity.taskId !== epicId ||
-      agent.publicId !== publicId
+      agent.publicId?.toLowerCase() !== publicId.toLowerCase()
     ) {
       return { kind: "refused", notice: AGENT_NOT_IDENTIFIED_NOTICE };
     }

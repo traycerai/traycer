@@ -1548,6 +1548,25 @@ describe("a click when the serving host's chat.subscribe is below the open expec
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
   });
 
+  it("drops the click of a listed chip, opening nothing and saying nothing, when the text comes to name another chat while its re-check is pending", async () => {
+    const OTHER_CHAT_ID = "b1c2d3e4-aaaa-4bbb-8ccc-ddddeeeeffff";
+    const handle = openEpicListing({ chats: [CHAT_A] });
+    const held = await clickAndHold(handle, "b1c2d3e4", BELOW_EXPECTATION);
+    const other = chatProjection(OTHER_CHAT_ID, "Fix the build");
+    act(() => {
+      handle.store.setState({
+        chats: { allIds: [other.id], byId: { [other.id]: other } },
+      });
+    });
+
+    await held.releaseAndSettle();
+
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+    expect(readChatOpenExpectation(addressOf(OTHER_CHAT_ID))).toBeNull();
+  });
+
   it("opens nothing when agent roles were turned off while the re-check was pending", async () => {
     const handle = openEpicListing({ chats: [CHAT_A] });
     const held = await clickAndHold(handle, CHAT_A_ID, BELOW_EXPECTATION);
@@ -1842,6 +1861,62 @@ describe("a chat the host is still converting from a terminal agent", () => {
     expect(mocks.openTile).not.toHaveBeenCalled();
     expect(resolveCalls(mocks.request)).toBe(0);
   });
+
+  it.each([
+    [
+      "another chat's storage id",
+      (handle: OpenEpicStoreHandle) => {
+        const other = chatProjection(
+          "b1c2d3e4-aaaa-4bbb-8ccc-ddddeeeeffff",
+          "Other",
+        );
+        handle.store.setState({
+          chats: {
+            allIds: [CHAT_A_ID, other.id],
+            byId: {
+              [CHAT_A_ID]: { ...CHAT_A, userId: null },
+              [other.id]: other,
+            },
+          },
+        });
+      },
+    ],
+    [
+      "another chat's public id",
+      (handle: OpenEpicStoreHandle) => {
+        handle.store.getState().applyChatRecordRefDelta(
+          {
+            kind: "upsert",
+            epicId: OPEN_TASK_ID,
+            record: {
+              ...streamedChatRecord(CHAT_B_ID, OWNER_KEY, "Other"),
+              publicId: "b1c2d3e4-9999-4222-8333-444455556666",
+            },
+          },
+          signedInViewerId(),
+        );
+      },
+    ],
+  ])(
+    "opens nothing, and says it could not identify the agent, for a chip drawn from a row with no owner, when %s comes to share the text before the chip is drawn again",
+    async (_other, share) => {
+      const ownerless = { ...CHAT_A, userId: null };
+      const handle = openEpicListing({ chats: [ownerless] });
+      renderMarkdown(handle, "Ask b1c2d3e4 now.");
+      const chip = await chipOfChatA();
+
+      act(() => {
+        share(handle);
+        fireEvent.click(chip);
+      });
+
+      expect(toastError).toHaveBeenCalledWith(
+        "This agent could not be identified",
+      );
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(resolveCalls(mocks.request)).toBe(0);
+    },
+  );
 
   it("opens nothing for a chip the host answered when the task's chat turns converting while the re-check is pending", async () => {
     servingChatSubscribe(CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR, HOST_ID);
