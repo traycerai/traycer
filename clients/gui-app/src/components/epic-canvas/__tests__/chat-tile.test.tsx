@@ -1430,6 +1430,30 @@ function nextStepsAssistantMessage(): Message {
   };
 }
 
+const AGENT_PROSE = "Let me look at the repo before I answer.";
+
+/** A finished turn whose only output is the agent's own prose. */
+function proseAssistantMessage(): Message {
+  // `Message` is a union on `role`: narrow before overriding its fields.
+  const base = nextStepsAssistantMessage();
+  if (base.role !== "assistant") throw new Error("expected an assistant row");
+  return {
+    ...base,
+    messageId: "prose-msg",
+    blocks: [
+      {
+        type: "text",
+        blockId: "prose-block",
+        text: AGENT_PROSE,
+        status: "completed",
+        timestamp: 2,
+        providerNotice: null,
+      },
+    ],
+    turnId: "turn-prose",
+  };
+}
+
 /** One of several records one assistant turn folds together. */
 function foldedTurnRecord(messageId: string, timestamp: number): Message {
   return {
@@ -4727,6 +4751,42 @@ describe("<ChatTile />", () => {
       ]);
     });
 
+    async function loadedWithProse(): Promise<void> {
+      renderChatTile();
+      await waitForChatTileLoaded();
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [],
+          settings: null,
+          messages: [hostUserMessage(), proseAssistantMessage()],
+          activeTurn: null,
+        });
+      });
+      await waitForChatTileLoaded();
+    }
+
+    it("draws none of the agent's prose in a bot's chat, and its pending approval in the queue below", async () => {
+      await loadedWithProse();
+      request(approvalState("approval-1", "tool"));
+
+      // The bot layout: the person's message, with no Detailed-view menu.
+      screen.getByText("Host chat content");
+      expect(
+        screen.queryByRole("button", { name: "Message actions" }),
+      ).toBeNull();
+      expect(screen.queryByText(AGENT_PROSE)).toBeNull();
+      screen.getByTestId("approval-prompt");
+    });
+
+    it("draws the agent's prose in the Detailed view of the same chat", async () => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      await loadedWithProse();
+
+      await screen.findByText(AGENT_PROSE);
+    });
+
     it("draws the classic queue, not a card per approval", async () => {
       await loadedAs({ access: "owner", canAct: true });
       request(approvalState("approval-1", "tool"));
@@ -7126,6 +7186,8 @@ describe("<ChatTile />", () => {
   });
 
   it("resolves a durable assistant message id to its projected transcript row", async () => {
+    // The agent's own prose is drawn in the Detailed view alone.
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
     await waitForChatTileLoaded();
 
@@ -7170,6 +7232,8 @@ describe("<ChatTile />", () => {
    * record named no row, so the jump stayed parked until its TTL dropped it.
    */
   it("resolves an earlier record of a turn folded from several records", async () => {
+    // The agent's own prose is drawn in the Detailed view alone.
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
     await waitForChatTileLoaded();
     const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
@@ -7580,6 +7644,8 @@ describe("<ChatTile />", () => {
 
   it("gates a next-step click on a staged rebind with the teardown dialog", async () => {
     stageChatWorktreeDraft("/wt/a");
+    // The agent's own prose is drawn in the Detailed view alone.
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
     await waitForChatTileLoaded();
     act(() => {
@@ -7851,6 +7917,8 @@ describe("<ChatTile />", () => {
 
     it("puts a newer dispatched intent after the seed, which is what lets it win that folder", async () => {
       stageChatWorktreeDraft("/wt/a");
+      // The agent's own prose is drawn in the Detailed view alone.
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
       renderChatTile();
       await waitForChatTileLoaded();
       act(() => {
@@ -7890,6 +7958,8 @@ describe("<ChatTile />", () => {
 
     it("takes the folder a dispatched intent names off the failed list of a withdrawn seed", async () => {
       stageChatWorktreeDraft("/wt/a");
+      // The agent's own prose is drawn in the Detailed view alone.
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
       renderChatTile();
       await waitForChatTileLoaded();
       act(() => {
@@ -7966,6 +8036,8 @@ describe("<ChatTile />", () => {
 
   it("refuses a confirmed next-step send when a blocking approval arrived under the dialog", async () => {
     stageChatWorktreeDraft("/wt/a");
+    // The agent's own prose is drawn in the Detailed view alone.
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
     await waitForChatTileLoaded();
     act(() => {

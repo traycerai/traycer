@@ -1,9 +1,5 @@
-import { isReservedAgentId } from "@traycer/protocol/host/agent/roles";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
-import {
-  assistantRowTurnKey,
-  chatTranscriptEventRowId,
-} from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ToolCallQuotedPersonMessage } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
   ChatMessage,
@@ -22,33 +18,17 @@ export interface CourierTranscriptInput {
    * working, not waiting on them.
    */
   readonly judgingApprovalIds: ReadonlySet<string>;
-  /**
-   * Whether the bot is working now: a turn running, or a message waiting to
-   * start one. The last exchange keeps its last text back until it stops or
-   * waits on the person, so a text that a following turn sends to the person
-   * is never drawn first.
-   */
-  readonly working: boolean;
 }
 
 /**
  * What a chat's transcript draws in the bot layout: rendered rows in, rendered
- * rows out, in source order.
+ * rows out, in source order. The person sees what the bot sent them, never the
+ * agent's own prose.
  *
  * Kept:
  * - the person's own messages, as written;
  * - each send the agent or one of its subagents addressed to the person that
  *   finished cleanly, as a text segment under the send's own segment id;
- * - in an exchange (a person's message and everything up to their next one)
- *   with no such send, once the bot has stopped or waits on the person's
- *   answer, the last plain text of a turn the person or another agent
- *   started, so a chat
- *   whose agent never addressed the person still reads as a conversation. A
- *   turn Traycer's own message started answers Traycer, not the person;
- * - before each question or approval the person sees, waiting or settled,
- *   the last plain text since the one before it, when nothing in between was
- *   a send to them: the bot's reason stays with the card and the answer,
- *   until a send to them follows it in the exchange;
  * - artifact cards and tool calls stamped with an artifact, including the
  *   stamped calls a subagent made, lifted out of its dropped card in order
  *   under their own ids;
@@ -57,19 +37,19 @@ export interface CourierTranscriptInput {
  *   points at;
  * - a decided approval, as its own segment, for its settled card;
  * - a question the person answered or skipped, as its own segment, for its
- *   settled card;
- * - the running turn's row, even when nothing else on it is kept, because it
- *   carries the working indicator; a turn waiting on the person's answer to
- *   a question or an approval is drawn as not running, so it carries none.
+ *   settled card.
  *
- * Dropped: everything else, including reasoning, every other plain text,
- * subagent cards, every other tool call, a question or an approval still
- * open, an approval still with the judge, messages other agents sent this
- * chat, and an assistant row left with nothing. A dropped row is simply absent from the result, which the
- * list's withheld-row rule turns into an empty ordinal, so window and ordinal
- * hydration do not move. A kept row is the source row itself when nothing on
- * it changed, and otherwise a copy carrying the same id and segment ids, so
- * row keys hold.
+ * Dropped: everything else, including every plain text the agent wrote,
+ * reasoning, subagent cards, every other tool call, a question or an approval
+ * still open (the lower surface draws those), an approval still with the
+ * judge, and messages other agents sent this chat. An assistant row left with
+ * nothing is not drawn, running or not: the line above the message box says
+ * the bot is working. A turn waiting on the person's answer to a question or
+ * an approval is drawn as not running. A dropped row is simply absent from
+ * the result, which the list's withheld-row rule turns into an empty ordinal,
+ * so window and ordinal hydration do not move. A kept row is the source row
+ * itself when nothing on it changed, and otherwise a copy carrying the same id
+ * and segment ids, so row keys hold.
  */
 export type CourierTranscriptProjection = (
   input: CourierTranscriptInput,
@@ -79,17 +59,12 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
   input,
 ) => {
   const judging = input.judgingApprovalIds;
-  const keptByTurn = keptTextsByTurn(input.messages, judging, input.working);
   const projected: ChatMessage[] = [];
   for (const row of input.messages) {
-    const kept = keptByTurn.get(turnKeyOf(row)) ?? NO_KEPT_TEXTS;
-    const decisionKey = rowDecisionKey(row, kept, judging);
+    const decisionKey = rowDecisionKey(row, judging);
     let entry = projectedRows.get(row);
     if (entry === undefined || entry.decisionKey !== decisionKey) {
-      entry = {
-        row: projectRow(row, { keptTextIds: kept.ids, judging }),
-        decisionKey,
-      };
+      entry = { row: projectRow(row, { judging }), decisionKey };
       projectedRows.set(row, entry);
     }
     if (entry.row !== null) projected.push(entry.row);
@@ -97,25 +72,15 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
   return projected;
 };
 
-/** The plain texts a turn keeps, with a key that changes when they do. */
-interface KeptTexts {
-  readonly ids: ReadonlySet<string>;
-  readonly key: string;
-}
-
-const NO_KEPT_TEXTS: KeptTexts = { ids: new Set(), key: "" };
-
 /** What a row's projection reads beyond the row itself. */
 interface RowDecision {
-  readonly keptTextIds: ReadonlySet<string>;
   readonly judging: ReadonlySet<string>;
 }
 
 /**
  * Rendered rows are immutable and an unchanged row keeps its identity across
- * renders. A row's projection reads that row, the texts its turn keeps and
- * which of its approvals the judge holds, so it is decided once per row and
- * decision. A streamed token then re-projects only the row it changed, and
+ * renders. A row's projection reads that row and which of its approvals the
+ * judge holds, so it is decided once per row and decision. A streamed token then re-projects only the row it changed, and
  * every other kept row keeps the identity the list compares.
  */
 interface ProjectedRowEntry {
@@ -126,175 +91,13 @@ const projectedRows = new WeakMap<ChatMessage, ProjectedRowEntry>();
 
 function rowDecisionKey(
   row: ChatMessage,
-  kept: KeptTexts,
   judging: ReadonlySet<string>,
 ): string {
-  if (judging.size === 0 || row.role !== "assistant") return kept.key;
+  if (judging.size === 0 || row.role !== "assistant") return "";
   const held = row.segments
     .filter((segment) => segment.kind === "approval" && judging.has(segment.id))
     .map((segment) => segment.id);
-  return held.length === 0 ? kept.key : JSON.stringify([kept.key, held]);
-}
-
-/**
- * A steer splits one turn into several assistant rows, so the turn is what
- * has a send to the person or a last text. Its rows share a `turnId`, or,
- * where history recorded none, the turn key in their row ids.
- */
-function turnKeyOf(row: ChatMessage): string {
-  return row.turnId ?? assistantRowTurnKey(row.id) ?? row.id;
-}
-
-/**
- * The plain texts each assistant turn keeps, by {@link turnKeyOf}: its
- * reasons for the person's requests, and the last text of an exchange that
- * sent the person nothing, under the turn that wrote it.
- */
-function keptTextsByTurn(
-  messages: ReadonlyArray<ChatMessage>,
-  judging: ReadonlySet<string>,
-  working: boolean,
-): ReadonlyMap<string, KeptTexts> {
-  const turns = new Map<string, ChatMessage[]>();
-  for (const row of messages) {
-    if (row.role !== "assistant") continue;
-    const key = turnKeyOf(row);
-    const rows = turns.get(key);
-    if (rows === undefined) turns.set(key, [row]);
-    else rows.push(row);
-  }
-  const { exchanges, startedByTraycer } = exchangesOf(messages);
-  const answered = textsBeforeLastSend(exchanges);
-  const ids = new Map<string, string[]>();
-  for (const [key, rows] of turns) {
-    const reasons = reasonTextIdsOf(rows, judging).filter(
-      (id) => !answered.has(id),
-    );
-    if (reasons.length > 0) ids.set(key, reasons);
-  }
-  const lastTurns = new Set((exchanges.at(-1) ?? []).map(turnKeyOf));
-  exchanges.forEach((rows, index) => {
-    // The bot works on the last exchange, and on one a steer ended while its
-    // turn runs on into the last.
-    const workedOn =
-      index === exchanges.length - 1 ||
-      rows.some((row) => lastTurns.has(turnKeyOf(row)));
-    const last = lastTextOf(rows, {
-      judging,
-      startedByTraycer,
-      working: working && workedOn,
-    });
-    if (last === null) return;
-    const turnIds = ids.get(last.turnKey);
-    if (turnIds === undefined) ids.set(last.turnKey, [last.id]);
-    else if (!turnIds.includes(last.id)) turnIds.push(last.id);
-  });
-  const kept = new Map<string, KeptTexts>();
-  for (const [key, turnIds] of ids) {
-    kept.set(key, { ids: new Set(turnIds), key: turnIds.join("\n") });
-  }
-  return kept;
-}
-
-/**
- * The conversation's exchanges in order, each the assistant rows from one of
- * the person's messages up to their next, with the turns a message from
- * Traycer itself started (`isReservedAgentId`), such as its reminder at the
- * end of a turn that sent the person nothing. A message the person steered
- * into a running turn opens an exchange too: a send before it does not
- * answer it.
- */
-function exchangesOf(messages: ReadonlyArray<ChatMessage>): {
-  readonly exchanges: ReadonlyArray<ReadonlyArray<ChatMessage>>;
-  readonly startedByTraycer: ReadonlySet<string>;
-} {
-  const exchanges: ChatMessage[][] = [[]];
-  const seenTurns = new Set<string>();
-  const startedByTraycer = new Set<string>();
-  let lastUserRow: ChatMessage | null = null;
-  for (const row of messages) {
-    if (row.role === "user") {
-      lastUserRow = row;
-      if (row.agentSenderInfo === null) exchanges.push([]);
-      continue;
-    }
-    if (row.role !== "assistant") continue;
-    const key = turnKeyOf(row);
-    if (!seenTurns.has(key)) {
-      seenTurns.add(key);
-      const sender = lastUserRow?.agentSenderInfo ?? null;
-      if (sender !== null && isReservedAgentId(sender.agentId)) {
-        startedByTraycer.add(key);
-      }
-    }
-    exchanges[exchanges.length - 1].push(row);
-  }
-  return { exchanges, startedByTraycer };
-}
-
-/**
- * The plain texts a clean send to the person follows in their exchange. That
- * send is what the person reads, and it may repeat them, so a text kept as a
- * card's reason goes once one comes.
- */
-function textsBeforeLastSend(
-  exchanges: ReadonlyArray<ReadonlyArray<ChatMessage>>,
-): ReadonlySet<string> {
-  const before = new Set<string>();
-  for (const rows of exchanges) {
-    const segments = rows.flatMap((row) => row.segments);
-    const lastSend = segments.findLastIndex(isCleanPersonSend);
-    for (const segment of segments.slice(0, Math.max(lastSend, 0))) {
-      if (isPlainText(segment)) before.add(segment.id);
-    }
-  }
-  return before;
-}
-
-/**
- * An exchange's last plain text, once it has no clean send to the person and
- * the bot is not working on it, or waits on the person's answer to a question
- * or an approval in it: the text of a turn the person or another agent
- * started, under that turn's key. `null` while any of it still runs and waits
- * on nobody, so working notes never flash up as a reply that a later send
- * replaces.
- */
-function lastTextOf(
-  rows: ReadonlyArray<ChatMessage>,
-  input: {
-    readonly judging: ReadonlySet<string>;
-    readonly startedByTraycer: ReadonlySet<string>;
-    readonly working: boolean;
-  },
-): { readonly id: string; readonly turnKey: string } | null {
-  const paused = rows.some((row) =>
-    row.segments.some((segment) => waitsOnPerson(segment, input.judging)),
-  );
-  if (input.working && !paused) return null;
-  let last: { readonly id: string; readonly turnKey: string } | null = null;
-  for (const row of rows) {
-    if (row.runState !== null && !paused) return null;
-    const turnKey = turnKeyOf(row);
-    for (const segment of row.segments) {
-      if (isCleanPersonSend(segment)) return null;
-      if (isPlainText(segment) && !input.startedByTraycer.has(turnKey)) {
-        last = { id: segment.id, turnKey };
-      }
-    }
-  }
-  return last;
-}
-
-/** A send to the person that finished cleanly, or a subagent that made one at any depth. */
-function isCleanPersonSend(segment: MessageSegment): boolean {
-  if (segment.kind === "subagent") {
-    return segment.children.some(isCleanPersonSend);
-  }
-  return (
-    segment.kind === "tool" &&
-    segment.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT &&
-    finishedCleanly(segment)
-  );
+  return held.length === 0 ? "" : JSON.stringify(held);
 }
 
 /**
@@ -313,7 +116,7 @@ function projectRow(
   if (row.role === "user") return row.agentSenderInfo === null ? row : null;
   if (row.role !== "assistant") return null;
   const segments = row.segments.flatMap((segment) =>
-    projectSegment(segment, row, decision.keptTextIds),
+    projectSegment(segment, row),
   );
   // A turn with nothing to show is not drawn, running or not: the line above
   // the message box says the bot is working.
@@ -328,61 +131,6 @@ function projectRow(
     segments.length === row.segments.length &&
     segments.every((segment, index) => segment === row.segments[index]);
   return unchanged ? row : { ...row, segments, runState };
-}
-
-/**
- * A turn's reasons, in order: before each question or approval the person
- * sees, the last plain text since the request before it, unless the turn
- * sent the person a message in between, which already says why. It stays
- * once the person has answered, so the settled card and the answer keep
- * their context, until a send follows it (`textsBeforeLastSend`). An approval still with the judge is not a request to the
- * person and is passed over.
- */
-function reasonTextIdsOf(
-  rows: ReadonlyArray<ChatMessage>,
-  judging: ReadonlySet<string>,
-): string[] {
-  const segments = rows.flatMap((row) => row.segments);
-  const kept: string[] = [];
-  let since = 0;
-  for (let index = 0; index < segments.length; index += 1) {
-    if (!isPersonRequest(segments[index], judging)) continue;
-    const reason = reasonIn(segments.slice(since, index));
-    if (reason !== null) kept.push(reason);
-    since = index + 1;
-  }
-  return kept;
-}
-
-/** The last plain text of `between`, unless a send to the person is there. */
-function reasonIn(between: ReadonlyArray<MessageSegment>): string | null {
-  if (between.some(isCleanPersonSend)) return null;
-  const last = between.findLast(isPlainText);
-  return last === undefined ? null : last.id;
-}
-
-/**
- * A question or an approval the person sees: waiting on them, answered or
- * skipped, or decided. An approval the judge still holds is not, nor a
- * question that failed or was forked away without an answer.
- */
-function isPersonRequest(
-  segment: MessageSegment,
-  judging: ReadonlySet<string>,
-): boolean {
-  if (waitsOnPerson(segment, judging)) return true;
-  if (segment.kind === "interview") return isSettledQuestion(segment);
-  return segment.kind === "approval" && segment.decision !== null;
-}
-
-/** The main agent's own prose, not a subagent's and not a browser reference. */
-function isPlainText(segment: MessageSegment): boolean {
-  return (
-    segment.kind === "text" &&
-    segment.parentId === undefined &&
-    segment.browserSession === undefined &&
-    segment.markdown.trim().length > 0
-  );
 }
 
 /**
@@ -407,7 +155,6 @@ function waitsOnPerson(
 function projectSegment(
   segment: MessageSegment,
   row: ChatMessage,
-  keptTextIds: ReadonlySet<string>,
 ): ReadonlyArray<MessageSegment> {
   switch (segment.kind) {
     case "tool":
@@ -417,7 +164,8 @@ function projectSegment(
     case "subagent":
       return nestedKeptCalls(segment.children);
     case "text":
-      return keptTextIds.has(segment.id) ? [segment] : [];
+      // The agent's own prose: the person sees only what it sent them.
+      return [];
     case "interview":
       return isSettledQuestion(segment) ? [segment] : [];
     case "approval":

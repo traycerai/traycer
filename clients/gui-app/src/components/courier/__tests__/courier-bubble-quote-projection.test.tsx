@@ -124,7 +124,6 @@ function bubblesOf(
   return projectCourierTranscript({
     messages: rows,
     judgingApprovalIds: new Set(),
-    working: false,
   }).flatMap((row) => row.segments);
 }
 

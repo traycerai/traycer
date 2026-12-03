@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
-import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
+import {
+  courierSegmentTime,
+  projectCourierTranscript,
+} from "@/components/courier/courier-transcript-projection";
 import type {
+  ApprovalSegment,
   ChatMessage,
   MessageSegment,
   SubagentChildSegment,
@@ -99,7 +103,6 @@ function drawn(messages: ReadonlyArray<ChatMessage>): ReadonlyArray<string> {
   return projectCourierTranscript({
     messages,
     judgingApprovalIds: new Set(),
-    working: false,
   }).flatMap((row) =>
     row.role === "user"
       ? [`person: ${row.content}`]
@@ -163,5 +166,91 @@ describe("projectCourierTranscript: what an exchange draws", () => {
         ]),
       ),
     ).toEqual(["person: what changed?", "send-done: Done."]);
+  });
+});
+
+function approvalOf(approved: boolean | null): ApprovalSegment {
+  return {
+    id: "approval-1",
+    kind: "approval",
+    toolName: "bash",
+    description: "Run the tests",
+    inputSummary: "bun test",
+    inputDetail: null,
+    decision: approved === null ? null : { approved, reason: null },
+  };
+}
+
+const REASON: MessageSegment = {
+  id: "reason",
+  kind: "text",
+  markdown: "I need to run the tests first.",
+  isStreaming: false,
+};
+
+function projected(
+  messages: ReadonlyArray<ChatMessage>,
+): ReadonlyArray<ChatMessage> {
+  return projectCourierTranscript({ messages, judgingApprovalIds: new Set() });
+}
+
+describe("projectCourierTranscript: the agent's own prose", () => {
+  it("draws no text of a finished exchange that sent the person nothing, and drops the row", () => {
+    const messages = exchange([MAIN_TEXT]);
+    expect(drawn(messages)).toEqual(["person: what changed?"]);
+    expect(projected(messages).map((row) => row.role)).toEqual(["user"]);
+  });
+
+  it("draws no text before a settled approval, and keeps the approval", () => {
+    expect(drawn(exchange([REASON, approvalOf(true)]))).toEqual([
+      "person: what changed?",
+      "approval-1: approval",
+    ]);
+  });
+
+  it("draws no text before a waiting approval, which the lower surface draws instead", () => {
+    const messages = exchange([REASON, approvalOf(null)]);
+    expect(drawn(messages)).toEqual(["person: what changed?"]);
+    expect(projected(messages).map((row) => row.role)).toEqual(["user"]);
+  });
+
+  it.each([
+    ["running", "running"],
+    ["settled", null],
+  ] as const)(
+    "draws no assistant row left with nothing, %s",
+    (_state, runState) => {
+      const messages: ReadonlyArray<ChatMessage> = [
+        { ...makeMessage(0, "user"), content: "what changed?" },
+        {
+          ...makeMessage(1, "assistant"),
+          segments: [MAIN_TEXT],
+          runState,
+          completedAt: runState === null ? 2 : null,
+        },
+      ];
+      expect(projected(messages).map((row) => row.role)).toEqual(["user"]);
+    },
+  );
+
+  it("draws a send to the person exactly as before, as text under the send's own id at the send's time", () => {
+    const send = sendToPerson({
+      id: "send-1",
+      message: "The tests pass.",
+      status: "completed",
+      parentId: null,
+    });
+    const rows = projected(exchange([MAIN_TEXT, send, REASON]));
+    expect(rows).toHaveLength(2);
+    const segments = rows[1].segments;
+    expect(segments).toEqual([
+      {
+        id: "send-1",
+        kind: "text",
+        markdown: "The tests pass.",
+        isStreaming: false,
+      },
+    ]);
+    expect(courierSegmentTime(segments[0])).toBe(1);
   });
 });
