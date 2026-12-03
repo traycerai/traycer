@@ -1015,7 +1015,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     return arrived;
   }
 
-  /** A relay transport whose first grant mint is held at authn until the test answers it. */
   function holdFirstWriteThenFail(backing: HostTokenPersistence) {
     let firstWrite = true;
     const started = deferred<void>();
@@ -1039,6 +1038,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     };
   }
 
+  /** A relay transport whose first grant mint is held at authn until the test answers it. */
   async function startPendingRelayMint(
     hostId: string,
     persistence: HostTokenPersistence,
