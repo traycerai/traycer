@@ -1,5 +1,12 @@
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
-import { useRef, type ReactNode } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import {
   PanelLeftClose,
   PanelLeftOpen,
@@ -60,10 +67,13 @@ export interface SideStripTopBlockProps {
 /**
  * What leads the task list.
  *
- * Expanded: back and forward beside the collapse toggle, then the environment
- * switcher, the notifications bell and History. On macOS with the strip at
- * the left the first row is the title bar: a drag row that reserves the
- * traffic lights and puts the arrows right of them.
+ * Expanded: one row of the environment switcher, the notifications bell and
+ * History, a gap, then back, forward and the collapse toggle last. When the
+ * list is too narrow for both groups, the second wraps onto a row of its own,
+ * at the end. On macOS with the strip at the left the row is the title bar: a
+ * fixed-height drag row that reserves the traffic lights. It holds both
+ * groups while they fit with room left to drag, measured; otherwise it holds
+ * back, forward and the toggle, and the first group is the row below it.
  *
  * Collapsed, one centred column: the expand toggle, the bell and History.
  * Task titles are not drawn here. The arrows are not drawn either; their
@@ -74,6 +84,7 @@ export interface SideStripTopBlockProps {
  */
 export function SideStripTopBlock(props: SideStripTopBlockProps): ReactNode {
   const collapsed = props.variant === "collapsed";
+  const { fits, rowRef, setRow, setGap, setStart } = useTitleBandFit();
   const toggle =
     props.onToggleCollapsed === null ? null : (
       <SideStripCollapseToggle
@@ -102,7 +113,16 @@ export function SideStripTopBlock(props: SideStripTopBlockProps): ReactNode {
             props.dragClass,
           )}
         >
-          {collapsed ? null : <FirstRow toggle={toggle} />}
+          {titleBandContent({
+            collapsed,
+            openTabRows: props.openTabRows,
+            toggle,
+            fits,
+            rowRef,
+            setRow,
+            setGap,
+            setStart,
+          })}
         </div>
       ) : null}
       {props.openTabRows ? (
@@ -112,9 +132,36 @@ export function SideStripTopBlock(props: SideStripTopBlockProps): ReactNode {
           collapsed={collapsed}
           ownsTitleBar={props.ownsTitleBar}
           toggle={toggle}
+          bandHoldsBoth={fits}
+          setBandStart={setStart}
         />
       )}
     </div>
+  );
+}
+
+/** What the title band holds: nothing over the rail, the controls' first row otherwise. */
+function titleBandContent(input: {
+  readonly collapsed: boolean;
+  readonly openTabRows: boolean;
+  readonly toggle: ReactNode;
+  readonly fits: boolean;
+  readonly rowRef: RefObject<HTMLDivElement | null>;
+  readonly setRow: (element: HTMLDivElement | null) => void;
+  readonly setGap: (element: HTMLDivElement | null) => void;
+  readonly setStart: (element: HTMLDivElement | null) => void;
+}): ReactNode {
+  if (input.collapsed) return null;
+  if (input.openTabRows) return <FirstRow toggle={input.toggle} />;
+  return (
+    <TitleBandListControls
+      toggle={input.toggle}
+      fits={input.fits}
+      rowRef={input.rowRef}
+      setRow={input.setRow}
+      setGap={input.setGap}
+      setStart={input.setStart}
+    />
   );
 }
 
@@ -122,6 +169,9 @@ function TaskListControls(props: {
   readonly collapsed: boolean;
   readonly ownsTitleBar: boolean;
   readonly toggle: ReactNode;
+  /** In the title band's case: whether the band holds both groups. */
+  readonly bandHoldsBoth: boolean;
+  readonly setBandStart: (element: HTMLDivElement | null) => void;
 }): ReactNode {
   if (props.collapsed) {
     return (
@@ -138,16 +188,18 @@ function TaskListControls(props: {
       </div>
     );
   }
+  if (props.ownsTitleBar) {
+    // While the band holds both groups nothing is below it; otherwise the
+    // band keeps back, forward and the toggle and the first group is here.
+    return props.bandHoldsBoth ? null : (
+      <div className={SIDE_STRIP_INSET_CLASS}>
+        <BelowBandListControls groupRef={props.setBandStart} />
+      </div>
+    );
+  }
   return (
-    <div
-      className={cn(
-        "flex flex-col gap-1",
-        SIDE_STRIP_INSET_CLASS,
-        !props.ownsTitleBar && "pt-2",
-      )}
-    >
-      {props.ownsTitleBar ? null : <FirstRow toggle={props.toggle} />}
-      <ListControls />
+    <div className={cn(SIDE_STRIP_INSET_CLASS, "pt-2")}>
+      <ListControls toggle={props.toggle} />
     </div>
   );
 }
@@ -236,19 +288,193 @@ function sideFixedRows(props: SideStripTopBlockProps): ReactNode {
   );
 }
 
-/** The environment filter, the bell and History. One row, under the arrows. */
-function ListControls(): ReactNode {
+/**
+ * The list's controls in one row: the environment filter, the bell and
+ * History, then back, forward and the collapse toggle at the end. The second
+ * group wraps onto a row of its own, at the end, when the list is too narrow
+ * for both. The row is what the filter's menu spans.
+ */
+function ListControls(props: { readonly toggle: ReactNode }): ReactNode {
   const rowRef = useRef<HTMLDivElement | null>(null);
   return (
     <div
       ref={rowRef}
-      className="flex min-w-0 items-center gap-1 [-webkit-app-region:no-drag]"
+      data-testid="side-strip-list-controls"
+      className="flex flex-wrap items-center gap-1"
     >
-      <TaskListEnvironmentSwitcher rowRef={rowRef} />
-      <HeaderNotificationsBell />
-      <HistoryButton />
+      <ListStartControls rowRef={rowRef} groupRef={null} />
+      <ListEndControls toggle={props.toggle} />
     </div>
   );
+}
+
+/**
+ * The first group on the row below the title band, while the band has no
+ * room for both groups. The row is what the filter's menu spans.
+ */
+function BelowBandListControls(props: {
+  readonly groupRef: (element: HTMLDivElement | null) => void;
+}): ReactNode {
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  return (
+    <div
+      ref={rowRef}
+      data-testid="side-strip-list-controls-below-band"
+      className="flex min-w-0 items-center"
+    >
+      <ListStartControls rowRef={rowRef} groupRef={props.groupRef} />
+    </div>
+  );
+}
+
+/**
+ * The environment filter, then the bell and History side by side, as back
+ * and forward are. Alone on its row, the group gives way before it spills
+ * out of the list: the filter's label truncates.
+ */
+function ListStartControls(props: {
+  readonly rowRef: RefObject<HTMLDivElement | null>;
+  readonly groupRef: ((element: HTMLDivElement | null) => void) | null;
+}): ReactNode {
+  return (
+    <div
+      ref={props.groupRef ?? undefined}
+      data-testid="side-strip-list-controls-start"
+      className="flex min-w-0 items-center gap-1 [-webkit-app-region:no-drag]"
+    >
+      <TaskListEnvironmentSwitcher rowRef={props.rowRef} />
+      <div className="flex shrink-0 items-center">
+        <HeaderNotificationsBell />
+        <HistoryButton />
+      </div>
+    </div>
+  );
+}
+
+/** Back, forward and the collapse toggle, last, at the row's end. */
+function ListEndControls(props: { readonly toggle: ReactNode }): ReactNode {
+  return (
+    <div
+      data-testid="side-strip-list-controls-end"
+      className="ml-auto flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"
+    >
+      <HistoryNavButtons />
+      {props.toggle}
+    </div>
+  );
+}
+
+/**
+ * The list's controls in the title band, which keeps its height, so nothing
+ * wraps in it. While both groups fit with room left to drag it holds them,
+ * either side of the gap the window is dragged by; otherwise it holds back
+ * and forward, the gap and the toggle, and the first group is the row below.
+ * The gap is the same element either way: its width decides which.
+ */
+function TitleBandListControls({
+  toggle,
+  fits,
+  rowRef,
+  setRow,
+  setGap,
+  setStart,
+}: {
+  readonly toggle: ReactNode;
+  readonly fits: boolean;
+  readonly rowRef: RefObject<HTMLDivElement | null>;
+  readonly setRow: (element: HTMLDivElement | null) => void;
+  readonly setGap: (element: HTMLDivElement | null) => void;
+  readonly setStart: (element: HTMLDivElement | null) => void;
+}): ReactNode {
+  return (
+    <div
+      ref={setRow}
+      data-testid="side-strip-title-band-controls"
+      className="flex min-w-0 flex-1 items-center gap-1"
+    >
+      {fits ? (
+        <ListStartControls rowRef={rowRef} groupRef={setStart} />
+      ) : (
+        <HistoryNavButtons />
+      )}
+      <div
+        ref={setGap}
+        aria-hidden
+        data-testid="side-strip-title-band-gap"
+        className="min-w-0 flex-1"
+      />
+      {fits ? (
+        <ListEndControls toggle={toggle} />
+      ) : (
+        <div className="flex shrink-0 items-center [-webkit-app-region:no-drag]">
+          {toggle}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The room the band keeps free to drag the window by, beside its controls. */
+const TITLE_BAND_MIN_DRAG_PX = 24;
+
+interface TitleBandControls {
+  /** Whether the band holds both groups. */
+  readonly fits: boolean;
+  /** The band's row, which the filter's menu spans while the band holds it. */
+  readonly rowRef: RefObject<HTMLDivElement | null>;
+  readonly setRow: (element: HTMLDivElement | null) => void;
+  readonly setGap: (element: HTMLDivElement | null) => void;
+  readonly setStart: (element: HTMLDivElement | null) => void;
+}
+
+/**
+ * Decides, from the width of the band's gap as the band and the first group
+ * resize, whether the band holds both groups. Holding both, it keeps them
+ * while the gap is at least the room to drag by: a first group that had to
+ * give way leaves no gap, so a truncated label never counts as fitting.
+ * Holding back, forward and the toggle, it takes the first group once the gap
+ * has room for it, the flex gap beside it and the room to drag by.
+ *
+ * Both tests measure the same width (the band's, less both groups, its gaps
+ * and the room to drag by), so each width has one answer and the layout never
+ * flips between the two.
+ */
+function useTitleBandFit(): TitleBandControls {
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const [row, setRowElement] = useState<HTMLDivElement | null>(null);
+  const [gap, setGap] = useState<HTMLDivElement | null>(null);
+  const [start, setStart] = useState<HTMLDivElement | null>(null);
+  const [fits, setFits] = useState(true);
+  useLayoutEffect(() => {
+    if (row === null || gap === null || start === null) return;
+    const measure = (): void => {
+      // The group just moved between the band and the row below: the new one
+      // is measured once its ref lands.
+      if (!start.isConnected) return;
+      const free = gap.getBoundingClientRect().width;
+      const flexGap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
+      const needed = fits
+        ? TITLE_BAND_MIN_DRAG_PX
+        : start.getBoundingClientRect().width +
+          flexGap +
+          TITLE_BAND_MIN_DRAG_PX;
+      setFits(free >= needed);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(row);
+    observer.observe(gap);
+    observer.observe(start);
+    return () => {
+      observer.disconnect();
+    };
+  }, [row, gap, start, fits]);
+  // Stable, so React does not detach and reattach the row on every render.
+  const setRow = useCallback((element: HTMLDivElement | null) => {
+    rowRef.current = element;
+    setRowElement(element);
+  }, []);
+  return { fits, rowRef, setRow, setGap, setStart };
 }
 
 /** The expanded first row: the arrows at the start, the collapse toggle at the end. */

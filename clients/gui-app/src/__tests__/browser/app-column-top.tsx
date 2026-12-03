@@ -33,7 +33,9 @@ import {
 } from "@/lib/layout/layout-arrangement";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
+import { createPersistentMemoryHistory } from "@/lib/persistent-history";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabItemId, type StripItem } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -47,12 +49,16 @@ import "@/index.css";
  * picks the placement and `?wco=mac|win` stands in for the frameless desktop
  * preload, as `sheet-shell-guest-clip.tsx` does: the real `appColumnChrome()`
  * then decides the title band. `?account=1` signs in, which draws the bell and
- * the user menu. Until `__appColumnTopProbe.openTabs` the tab strip is empty.
+ * the user menu. `?history=1` gives the router the desktop shell's own
+ * history, which draws the back and forward arrows. Until
+ * `__appColumnTopProbe.openTabs` the tab strip is empty, and
+ * `__appColumnTopProbe.setStripWidth` sets the task list's width.
  */
 declare global {
   interface Window {
     __appColumnTopProbe?: {
       readonly openTabs: (count: number) => void;
+      readonly setStripWidth: (widthPx: number) => void;
     };
   }
 }
@@ -165,6 +171,9 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   });
 
 window.__appColumnTopProbe = {
+  setStripWidth: (widthPx) => {
+    useSideTabStripStore.getState().setWidthPx(widthPx);
+  },
   openTabs: (count) => {
     const refs: TabRef[] = [];
     for (let index = 0; index < count; index += 1) {
@@ -245,7 +254,10 @@ function buildRouter() {
   });
   return createRouter({
     routeTree: rootRoute.addChildren([indexRoute]),
-    history: createMemoryHistory({ initialEntries: ["/"] }),
+    history:
+      search.get("history") === "1"
+        ? createPersistentMemoryHistory("/", "app-column-top-fixture")
+        : createMemoryHistory({ initialEntries: ["/"] }),
   });
 }
 

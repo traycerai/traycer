@@ -1,4 +1,12 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 
 import { fixture } from "./support/fixtures.ts";
 
@@ -7,6 +15,7 @@ declare global {
     __appColumnTopErrors?: string[];
     __appColumnTopProbe?: {
       readonly openTabs: (count: number) => void;
+      readonly setStripWidth: (widthPx: number) => void;
     };
   }
 }
@@ -204,4 +213,235 @@ test("side tabs in a browser window start the content at the top, and nothing co
       ).length,
   );
   expect(drags).toBe(0);
+});
+
+// The task list's controls: the environment switcher, the bell and History,
+// then back, forward and "Hide the task list" last, in one row, the second
+// group wrapping onto a row of its own, at the end, when the list is too
+// narrow. Under a macOS title band the band keeps its height: it holds both
+// groups while they fit with room to drag; otherwise, as before, it holds
+// back, forward and the toggle, and the first group is the row below it.
+//
+// Pictures: each case attaches the task list's top.
+// TASK_LIST_TOP_SHOTS_DIR=<dir> also writes them into <dir>.
+
+const TOP_SHOTS_DIR = process.env.TASK_LIST_TOP_SHOTS_DIR;
+
+/** The room the title band keeps free to drag the window by. */
+const TITLE_BAND_MIN_DRAG_PX = 24;
+
+async function pictureTop(
+  page: Page,
+  testInfo: TestInfo,
+  name: string,
+): Promise<void> {
+  const block = await boxOf(page.getByTestId("side-strip-top-block"));
+  const shot = await page.screenshot({
+    clip: {
+      x: 0,
+      y: 0,
+      width: block.x + block.width + 8,
+      height: block.y + block.height + 8,
+    },
+  });
+  await testInfo.attach(name, { body: shot, contentType: "image/png" });
+  if (TOP_SHOTS_DIR !== undefined) {
+    await mkdir(TOP_SHOTS_DIR, { recursive: true });
+    await writeFile(path.join(TOP_SHOTS_DIR, `${name}.png`), shot);
+  }
+}
+
+async function setStripWidth(page: Page, widthPx: number): Promise<void> {
+  await page.evaluate(
+    (width) => window.__appColumnTopProbe?.setStripWidth(width),
+    widthPx,
+  );
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(resolve));
+      }),
+  );
+}
+
+/** The six controls in their order, as boxes. */
+async function listControlBoxes(page: Page): Promise<ReadonlyArray<Box>> {
+  const block = page.getByTestId("side-strip-top-block");
+  const controls = [
+    block.getByTestId("task-list-environment-switcher"),
+    block.getByTestId("notifications-bell"),
+    block.getByTestId("history-button"),
+    block.getByTestId("history-nav-back"),
+    block.getByTestId("history-nav-forward"),
+    block.getByRole("button", { name: "Hide the task list" }),
+  ];
+  const boxes: Box[] = [];
+  for (const control of controls) {
+    await expect(control).toBeVisible();
+    boxes.push(await boxOf(control));
+  }
+  return boxes;
+}
+
+function overlapVertically(a: Box, b: Box): boolean {
+  return a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+/**
+ * Where the title band put the first group, on each of the next `frames`
+ * frames: "band" when the band holds it, "below" when the row below does,
+ * anything else when neither or both do.
+ */
+function bandArrangements(page: Page, frames: number): Promise<string[]> {
+  return page.evaluate(async (count) => {
+    const seen: string[] = [];
+    for (let frame = 0; frame < count; frame += 1) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const inBand =
+        document.querySelector(
+          '[data-testid="side-strip-title-row"] [data-testid="task-list-environment-switcher"]',
+        ) !== null;
+      const below =
+        document.querySelector(
+          '[data-testid="side-strip-list-controls-below-band"] [data-testid="task-list-environment-switcher"]',
+        ) !== null;
+      if (inBand === below) seen.push("neither or both");
+      else seen.push(inBand ? "band" : "below");
+    }
+    return seen;
+  }, frames);
+}
+
+test("the task list's six controls share one row at the default width, Hide the task list last", async ({
+  page,
+}, testInfo) => {
+  await open(page, "placement=left&account=1&history=1");
+  const boxes = await listControlBoxes(page);
+  for (const box of boxes) {
+    expect(overlapVertically(box, boxes[0])).toBe(true);
+  }
+  const toggle = boxes[5];
+  for (const box of boxes.slice(0, 5)) {
+    expect(box.x + box.width).toBeLessThanOrEqual(toggle.x);
+  }
+  await pictureTop(page, testInfo, "task-list-top-one-row");
+});
+
+test("at a narrow width the second group wraps onto its own row at the end, Hide the task list still last", async ({
+  page,
+}, testInfo) => {
+  await open(page, "placement=left&account=1&history=1");
+  await setStripWidth(page, 192);
+  const boxes = await listControlBoxes(page);
+  const [switcher, bell, history, back, forward, toggle] = boxes;
+  for (const box of [bell, history]) {
+    expect(overlapVertically(box, switcher)).toBe(true);
+  }
+  for (const box of [back, forward]) {
+    expect(overlapVertically(box, toggle)).toBe(true);
+  }
+  expect(toggle.y).toBeGreaterThanOrEqual(switcher.y + switcher.height);
+  expect(back.x + back.width).toBeLessThanOrEqual(forward.x);
+  expect(forward.x + forward.width).toBeLessThanOrEqual(toggle.x);
+  // At the end: the toggle's right edge meets the row's.
+  const row = await boxOf(page.getByTestId("side-strip-list-controls"));
+  expect(Math.abs(row.x + row.width - (toggle.x + toggle.width))).toBeLessThan(
+    1,
+  );
+  await pictureTop(page, testInfo, "task-list-top-narrow");
+});
+
+test("the environment switcher's menu opens at the width of the controls' row", async ({
+  page,
+}) => {
+  await open(page, "placement=left&account=1&history=1");
+  const row = await boxOf(page.getByTestId("side-strip-list-controls"));
+  await page.getByTestId("task-list-environment-switcher").click();
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  // Measured once the menu has finished opening, which zooms it in.
+  await expect
+    .poll(async () => Math.abs((await boxOf(menu)).width - row.width))
+    .toBeLessThan(1);
+});
+
+test("under a narrow macOS title band the band keeps its height, a drag area and back, forward and the toggle, clear of the traffic lights, and the first group is the row below", async ({
+  page,
+}, testInfo) => {
+  await open(page, "placement=left&wco=mac&account=1&history=1");
+  await setStripWidth(page, 192);
+  const bandLocator = page.getByTestId("side-strip-title-row");
+  const band = await boxOf(bandLocator);
+  expect(band.height).toBe(40);
+  expect(await appRegionOf(bandLocator)).toBe("drag");
+  const leadingInset = await bandLocator.evaluate(
+    (node) => Number.parseFloat(getComputedStyle(node).paddingLeft) || 0,
+  );
+  const [switcher, bell, history, back, forward, toggle] =
+    await listControlBoxes(page);
+  for (const box of [back, forward, toggle]) {
+    expect(box.x).toBeGreaterThanOrEqual(band.x + leadingInset);
+    expect(box.x + box.width).toBeLessThanOrEqual(band.x + band.width);
+    expect(overlapVertically(box, band)).toBe(true);
+  }
+  expect(forward.x + forward.width).toBeLessThanOrEqual(toggle.x);
+  for (const box of [switcher, bell, history]) {
+    expect(box.y).toBeGreaterThanOrEqual(band.y + band.height);
+  }
+  // The gap between the arrows and the toggle is free to drag the window by.
+  expect(
+    (await boxOf(page.getByTestId("side-strip-title-band-gap"))).width,
+  ).toBeGreaterThan(0);
+  await pictureTop(page, testInfo, "task-list-top-title-band-narrow");
+});
+
+test("under a wide macOS title band both groups sit in the band with room to drag, Hide the task list last", async ({
+  page,
+}, testInfo) => {
+  await open(page, "placement=left&wco=mac&account=1&history=1");
+  await setStripWidth(page, 400);
+  const band = await boxOf(page.getByTestId("side-strip-title-row"));
+  const boxes = await listControlBoxes(page);
+  for (const box of boxes) {
+    expect(overlapVertically(box, band)).toBe(true);
+  }
+  const toggle = boxes[5];
+  for (const box of boxes.slice(0, 5)) {
+    expect(box.x + box.width).toBeLessThanOrEqual(toggle.x);
+  }
+  expect(
+    (await boxOf(page.getByTestId("side-strip-title-band-gap"))).width,
+  ).toBeGreaterThanOrEqual(TITLE_BAND_MIN_DRAG_PX);
+  await expect(
+    page.getByTestId("side-strip-list-controls-below-band"),
+  ).toHaveCount(0);
+  await pictureTop(page, testInfo, "task-list-top-title-band-wide");
+});
+
+test("at the width where the macOS title band stops holding both groups, a pixel either way gives one steady arrangement, resizing up or down", async ({
+  page,
+}) => {
+  await open(page, "placement=left&wco=mac&account=1&history=1");
+  await setStripWidth(page, 400);
+  expect(await bandArrangements(page, 2)).toEqual(["band", "band"]);
+  // The gap shrinks pixel for pixel with the list: the band holds both
+  // groups down to the width that leaves exactly the room to drag.
+  const gap = (await boxOf(page.getByTestId("side-strip-title-band-gap")))
+    .width;
+  const holdsBoth = Math.ceil(400 - (gap - TITLE_BAND_MIN_DRAG_PX));
+  const steps: ReadonlyArray<readonly [number, string]> = [
+    [holdsBoth, "band"],
+    [holdsBoth - 1, "below"],
+    [holdsBoth, "band"],
+    [holdsBoth - 1, "below"],
+    [holdsBoth - 2, "below"],
+    [holdsBoth + 1, "band"],
+  ];
+  for (const [width, expected] of steps) {
+    await setStripWidth(page, width);
+    expect({ width, seen: await bandArrangements(page, 8) }).toEqual({
+      width,
+      seen: Array.from({ length: 8 }, () => expected),
+    });
+  }
 });
