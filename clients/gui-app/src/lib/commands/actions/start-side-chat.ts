@@ -129,6 +129,7 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
       ...scope,
       chatId,
       content: args.content,
+      accountContext: args.accountContext,
       settings: args.settings,
       worktreeIntent: args.worktreeIntent,
       placement: args.placement,
@@ -144,6 +145,7 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
       !trackDesktopChatDraftSend(draftScope, messageId, args.draftDeliveries, {
         clientActionId,
         content: args.content,
+        accountContext: args.accountContext,
         settings: args.settings,
         worktreeIntent: args.worktreeIntent,
       })

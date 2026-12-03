@@ -5,6 +5,7 @@ import {
 } from "@/lib/persist/preference-storage";
 import {
   desktopLandingSends,
+  consumeMainDraftHandBack,
   desktopQueueEditProofTargets,
   observeDesktopChatDraftSends,
   observeDesktopQueueEditDrafts,
@@ -644,6 +645,7 @@ type SendActionInput = {
   readonly frame: ChatOwnerActionFrame;
   readonly pending: PendingChatActionSeed;
   readonly pendingUserMessage: PendingUserMessage | null;
+  readonly retriesActionId?: string;
 };
 
 /**
@@ -2171,6 +2173,7 @@ export interface ChatSessionState {
     readonly browserAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
     readonly draftDeliveries?: readonly DesktopDraftDelivery[] | undefined;
     readonly deliveryPolicy?: ChatQueueDeliveryPolicy;
+    readonly accountContext?: AccountContext | undefined;
     readonly messageId: string;
     readonly clientActionId: string;
     readonly content: JsonContent;
@@ -3764,8 +3767,6 @@ export function createChatSessionStoreWithNotificationDependencies(
     if (action?.action !== "send") return;
     const messageId = action.messageId;
     if (messageId === null) return;
-    if (status === "rejected" && action.restore?.draftDeliveries !== undefined)
-      settleDesktopChatDraftSend(chatDraftScope, messageId, false);
     sendTimings.mark(
       messageId,
       status === "accepted" ? "ack_accepted" : "ack_rejected",
@@ -4099,7 +4100,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           chatDraftScope,
           input.frame.messageId,
           input.pending.restore?.draftDeliveries,
-          input.frame,
+          { ...input.frame, retriesActionId: input.retriesActionId },
         )
       )
         return null;
@@ -7947,7 +7948,7 @@ export function createChatSessionStoreWithNotificationDependencies(
 
     const abandonAllHashOnlyRecoveries = (reason: string): void => {
       for (const recovery of Object.values(get().hashOnlyRecoveries)) {
-        abandonHashOnlyRecovery(recovery, reason);
+        abandonHashOnlyRecovery(recovery, reason, true);
       }
       // No return value any more. This used to hand the caller the prompts it
       // could not slot, so disposal could stash them - which covered only the
@@ -7971,7 +7972,20 @@ export function createChatSessionStoreWithNotificationDependencies(
     const abandonHashOnlyRecovery = (
       recovery: HashOnlyRecoveryState,
       reason: string,
+      closing: boolean,
     ): void => {
+      const state = get();
+      if (!Object.hasOwn(state.hashOnlyRecoveries, recovery.clientActionId))
+        return;
+      const alreadyRecorded = messageDeliveryNames(
+        state.messageDelivery,
+        recovery.messageId,
+      );
+      if (!alreadyRecorded && recovery.restore.draftDeliveries !== undefined)
+        settleDesktopChatDraftSend(chatDraftScope, recovery.messageId, false);
+      const mainKeptPrompt =
+        closing &&
+        consumeMainDraftHandBack(recovery.messageId, recovery.clientActionId);
       // ONE account for all three outcomes, computed BEFORE the updater so the
       // caller can have the same sentence the notice got. The notice path
       // already rendered an account; the restoration path stored the host's
@@ -8005,11 +8019,8 @@ export function createChatSessionStoreWithNotificationDependencies(
         account,
       };
       set((state): Partial<ChatSessionState> => {
-        // Idempotent: a second abandon for the same recovery (disposal racing
-        // a refused dispatch) must not speak twice.
-        if (!Object.hasOwn(state.hashOnlyRecoveries, recovery.clientActionId)) {
+        if (!Object.hasOwn(state.hashOnlyRecoveries, recovery.clientActionId))
           return {};
-        }
         const { [recovery.clientActionId]: _retired, ...remaining } =
           state.hashOnlyRecoveries;
         const retired = {
@@ -8025,7 +8036,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // The host's delivery view names this message, so the host has it and
         // the view is its one restorer: handing it back here or stating it
         // would be a second copy. Only the recovery's own presentation goes.
-        if (messageDeliveryNames(state.messageDelivery, recovery.messageId)) {
+        if (alreadyRecorded || mainKeptPrompt) {
           return retired;
         }
         // The restoration slot holds ONE prompt, and another refusal may
@@ -8151,7 +8162,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         hostId: options.hostId,
       });
       if (disposed) {
-        abandonHashOnlyRecovery(recovery, recovery.reason);
+        abandonHashOnlyRecovery(recovery, recovery.reason, false);
         return;
       }
       // Retired while the bytes were read - a withdrawn opening drops its
@@ -8194,6 +8205,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         set,
         get,
         frame,
+        retriesActionId: recovery.clientActionId,
         pending: {
           clientActionId,
           action: "send",
@@ -8245,7 +8257,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             : { ...recovery.pendingUserMessage, clientActionId },
       });
       if (sent === null) {
-        abandonHashOnlyRecovery(recovery, recovery.reason);
+        abandonHashOnlyRecovery(recovery, recovery.reason, false);
         return;
       }
       // The sticky sweep evidence follows the send, not the id. A retry mints
@@ -8480,6 +8492,21 @@ export function createChatSessionStoreWithNotificationDependencies(
       observeSweptForAction(frame.clientActionId, recovery.worktreeIntent);
       void runHashOnlyInlineRetry(recovery);
       return true;
+    };
+
+    const recoverOrRefuseTakenSend = (
+      frame: ChatActionAckFrame,
+      pending: PendingChatAction | null,
+    ): boolean => {
+      if (pending === null) return false;
+      if (beginHashOnlyRecovery(frame, pending)) return true;
+      if (
+        pending.action === "send" &&
+        pending.messageId !== null &&
+        pending.restore?.draftDeliveries !== undefined
+      )
+        settleDesktopChatDraftSend(chatDraftScope, pending.messageId, false);
+      return false;
     };
 
     /**
@@ -9410,12 +9437,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // pick this send was made under and a retry cannot go out without one.
         // Returning before the surfaces is what makes the first refusal
         // silent.
-        if (
-          rejectedPending !== null &&
-          beginHashOnlyRecovery(frame, rejectedPending)
-        ) {
-          return;
-        }
+        if (recoverOrRefuseTakenSend(frame, rejectedPending)) return;
         // Third surface, same rule. This path refuses the hand-back exactly as
         // the reconnect paths do, but it states things through its own
         // errorNotice rather than `failedSendRestoration.reason` - so without
@@ -11370,6 +11392,13 @@ export function createChatSessionStoreWithNotificationDependencies(
         // with the optimistic seed and the host's turn-overlap idempotency
         // gate), so the seed reconciles cleanly and the host never double-runs
         // the turn. Used by the driver's fallback `send` path.
+        const restore: ChatSendRestore = {
+          content: input.content,
+          browserAnnotations: input.browserAnnotations ?? [],
+          ...(input.draftDeliveries === undefined
+            ? {}
+            : { draftDeliveries: input.draftDeliveries }),
+        };
         const seededStagingKey: WorktreeStagingKey = {
           surface: "owner",
           hostId: options.hostId,
@@ -11462,9 +11491,9 @@ export function createChatSessionStoreWithNotificationDependencies(
           content: input.content,
           sender: input.sender,
           settings: input.settings,
-          // Account context is GLOBAL, not per-chat: read the live selection at
-          // dispatch as a sibling of the per-chat `settings`.
-          accountContext: useAccountContextStore.getState().accountContext,
+          accountContext:
+            input.accountContext ??
+            useAccountContextStore.getState().accountContext,
           sentFromHostId: sentFromHostIdSnapshot(),
           deliveryPolicy: input.deliveryPolicy ?? "auto",
           // The handoff's intent rides the frame as well as `epic.create`. On
@@ -11476,7 +11505,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // turn. Sending `null` there would run the turn in the source
           // checkout if the resend won.
           worktreeIntent: input.worktreeIntent,
-          browserAnnotations: [...(input.browserAnnotations ?? [])],
+          browserAnnotations: [...restore.browserAnnotations],
         };
         const sentClientActionId = sendAction({
           set,
@@ -11491,13 +11520,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             interviewBlockId: null,
             interviewDeliveryRetry: null,
             messageId: input.messageId,
-            restore: {
-              content: input.content,
-              browserAnnotations: input.browserAnnotations ?? [],
-              ...(input.draftDeliveries === undefined
-                ? {}
-                : { draftDeliveries: input.draftDeliveries }),
-            },
+            restore,
             sender: input.sender,
             settings: input.settings,
             // Both copies, so a `WORKTREE_CREATE_FAILED` rejection of this
@@ -11537,13 +11560,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             accountContext: frame.accountContext,
             deliveryPolicy: frame.deliveryPolicy,
             timestamp: Date.now(),
-            restore: {
-              content: input.content,
-              browserAnnotations: input.browserAnnotations ?? [],
-              ...(input.draftDeliveries === undefined
-                ? {}
-                : { draftDeliveries: input.draftDeliveries }),
-            },
+            restore,
             // DELIBERATELY null while the pending ACTION above carries it. This
             // copy outlives the ack (it is what the accepted record restores
             // from on a dropped connection), and by then the intent has either

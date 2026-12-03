@@ -5,6 +5,7 @@ import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
@@ -47,6 +48,7 @@ export interface InitialChatHandoff {
   readonly status: InitialChatHandoffStatus;
   readonly content: JsonContent;
   readonly browserAnnotations?: readonly BrowserAnnotationRecord[] | undefined;
+  readonly accountContext?: AccountContext;
   readonly settings: ChatRunSettings;
   /**
    * Resolved worktree intent captured at landing-composer Send time. The
@@ -82,6 +84,7 @@ export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope
   readonly chatId: string;
   readonly content: JsonContent;
   readonly browserAnnotations?: readonly BrowserAnnotationRecord[] | undefined;
+  readonly accountContext?: AccountContext;
   readonly settings: ChatRunSettings;
   readonly worktreeIntent: WorktreeIntent | null;
   readonly placement: ExplicitTilePlacement | null;
@@ -275,6 +278,9 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
               ...(input.browserAnnotations === undefined
                 ? {}
                 : { browserAnnotations: input.browserAnnotations }),
+              ...(input.accountContext === undefined
+                ? {}
+                : { accountContext: input.accountContext }),
               settings: input.settings,
               worktreeIntent: input.worktreeIntent,
               placement: input.placement,

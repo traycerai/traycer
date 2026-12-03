@@ -106,6 +106,7 @@ export const chatDraftSendSchema = z.strictObject({
   /** The edit action ID when queueEdit is set, otherwise the new message ID. */
   messageId: idSchema,
   clientActionId: idSchema.optional(),
+  retriesActionId: idSchema.optional(),
   submissionFingerprint: queueEditDraftProofSchema.shape.fingerprint.optional(),
   queueEdit: z.literal(true).optional(),
   queueEditProof: queueEditDraftProofSchema.optional(),

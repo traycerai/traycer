@@ -2347,6 +2347,7 @@ function registerDispatchHandoff(
     epicId: send.epicId,
     chatId: dispatch.input.chatId,
     content: initialMessage.content,
+    accountContext: initialMessage.accountContext,
     settings: dispatch.input.settings,
     worktreeIntent: null,
     placement: send.request.placement,

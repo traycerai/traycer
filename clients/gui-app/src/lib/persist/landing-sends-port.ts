@@ -425,11 +425,15 @@ export function trackDesktopChatDraftSend(
     readonly worktreeIntent: unknown;
     readonly deliveryPolicy?: string | undefined;
     readonly accountContext?: unknown;
+    readonly retriesActionId?: string | undefined;
   },
 ): boolean {
   if (bridge === null) return true;
   return trackChatDraft(scope, messageId, drafts, {
     clientActionId: submission.clientActionId,
+    ...(submission.retriesActionId === undefined
+      ? {}
+      : { retriesActionId: submission.retriesActionId }),
     submissionFingerprint: chatDraftSubmissionFingerprint({
       content: submission.content,
       browserAnnotations: submission.browserAnnotations ?? [],
@@ -501,6 +505,7 @@ function trackChatDraft(
   evidence: {
     readonly queueEdit?: true;
     readonly clientActionId?: string;
+    readonly retriesActionId?: string;
     readonly submissionFingerprint?: string;
     readonly queueEditProof?: QueueEditDraftProof | undefined;
   },

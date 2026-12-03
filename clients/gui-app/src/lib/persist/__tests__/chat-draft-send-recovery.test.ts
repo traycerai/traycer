@@ -1024,8 +1024,8 @@ it.each(["signed-in", "unverified", "signing-in", "signed-out"])(
   },
 );
 
-it("does not hand back a late refusal into the newly signed-in account's composer", async () => {
-  const { main, ledger, renderer } = await openChatWithMainAuth();
+it("holds a late refusal for its originating account across a restart", async () => {
+  const { main, ledger, renderer, session } = await openChatWithMainAuth();
   renderer.composer.useComposerDraftStore
     .getState()
     .replaceDraft(address, MESSAGE_CONTENT, null);
@@ -1069,6 +1069,21 @@ it("does not hand back a late refusal into the newly signed-in account's compose
   expect(
     replacement.composer.readComposerDraftSnapshot(address).draftId,
   ).toBeNull();
+  expect(ledger.view().deliveries).toEqual([]);
+  await ledger.close();
+  const reopened = await LandingSendsTestMain.attachWithDraftAccount(
+    main.service,
+    main.directory,
+    new ManualSendsClock(),
+    session,
+  );
+  harness.retirements = reopened;
+  main.setSignedIn("account-a", "a@example.test");
+  await main.flush();
+  const original = await harness.openRenderer(main, reopened, "w3");
+  expect(original.composer.readComposerDraftSnapshot(address).content).toEqual(
+    MESSAGE_CONTENT,
+  );
 });
 
 it("permits the same image bytes on an inline retry and refuses different bytes", async () => {
@@ -1126,6 +1141,126 @@ it("permits the same image bytes on an inline retry and refuses different bytes"
     renderer.session.sent.filter((frame) => frame.kind === "send"),
   ).toMatchObject([{ content: original }, { content: inline }]);
 });
+
+it.each(["delivered", "refused", "closed"] as const)(
+  "keeps the taken draft in custody until hash-only recovery is %s",
+  async (outcome) => {
+    const { main, ledger, renderer } = await start();
+    const bytes = Uint8Array.of(1, 2, 3);
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    const content: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "imageAttachment",
+              attrs: {
+                id: "retry-image",
+                hash,
+                fileName: "paste.png",
+                mimeType: "image/png",
+                size: bytes.length,
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const reading = Promise.withResolvers<void>();
+    const read = Promise.withResolvers<Uint8Array<ArrayBuffer>>();
+    const images = await import("@/lib/composer/landing-image-store");
+    const reader = vi.spyOn(images, "getImageBytes").mockImplementation(() => {
+      reading.resolve();
+      return read.promise;
+    });
+    harness.cleanup.push(() => {
+      read.resolve(bytes);
+      reader.mockRestore();
+    });
+    const composer = renderer.composer;
+    composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, content, null);
+    composer.recordComposerAuthoredEdit(address);
+    await main.flush();
+    const { draftId } = composer.readComposerDraftSnapshot(address);
+    if (draftId === null) throw new Error("expected an image draft");
+    const state = renderer.session.handle.store;
+    const sent = state.getState().sendMessage({
+      sender: { type: "user", userId: "account-a" },
+      settings: PICKED_SETTINGS,
+      attachments: [],
+      deliveryPolicy: "auto",
+      content,
+      restore: {
+        content,
+        browserAnnotations: [],
+        ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
+      },
+    });
+    if (sent === null) throw new Error("expected the hash-only send");
+    const rejectAttachment = (clientActionId: string): void => {
+      renderer.session.callbacks().onActionAck({
+        ...base,
+        kind: "actionAck",
+        action: "send",
+        status: "rejected",
+        clientActionId,
+        code: "MISSING_ATTACHMENT_BYTES",
+        cause: "not-on-host",
+        reason: "Host does not hold this digest.",
+        backgroundStopTaskIds: [],
+        token: null,
+      });
+    };
+    rejectAttachment(sent.clientActionId);
+    await reading.promise;
+    const emptied = { type: "doc", content: [{ type: "paragraph" }] };
+    expect(composer.readComposerDraftSnapshot(address).content).toEqual(
+      emptied,
+    );
+    const frames = () =>
+      renderer.session.sent.filter((frame) => frame.kind === "send");
+    expect(frames()).toHaveLength(1);
+    if (outcome === "closed") renderer.session.handle.dispose();
+    if (outcome === "refused") ledger.fs.failNext = "write";
+    read.resolve(bytes);
+    if (outcome !== "closed") {
+      await vi.waitFor(() => expect(frames()).toHaveLength(2));
+      const retried = frames().at(1);
+      if (retried === undefined) throw new Error("expected the inline frame");
+      expect(retried.clientActionId).not.toBe(sent.clientActionId);
+      expect(retried).toMatchObject({ messageId: sent.messageId });
+      expect(JSON.stringify(retried.content)).toContain('"b64content":"AQID"');
+      expect(composer.readComposerDraftSnapshot(address).content).toEqual(
+        emptied,
+      );
+      if (outcome === "delivered") confirmTaskMessage(renderer, sent.messageId);
+      else {
+        ledger.clock.advance(1_000);
+        expect(
+          await readFile(join(main.directory, "landing-sends.json"), "utf8"),
+        ).toContain(retried.clientActionId);
+        rejectAttachment(retried.clientActionId);
+      }
+    }
+    await main.flush();
+    const reopened = await openRenderer(main, ledger, "w2");
+    const after = reopened.composer.readComposerDraftSnapshot(address);
+    if (outcome === "delivered") {
+      expect(after.content).toEqual(emptied);
+      expect(ledger.view().deliveries.map((row) => row.draftId)).toEqual([
+        draftId,
+      ]);
+    } else {
+      expect(after.content).toEqual(content);
+      expect(after.draftId).not.toBe(draftId);
+    }
+    expect(frames()).toHaveLength(outcome === "closed" ? 1 : 2);
+  },
+);
 
 it("rejects a changed payload reused with the already taken action", async () => {
   const { main, renderer } = await harness.start();

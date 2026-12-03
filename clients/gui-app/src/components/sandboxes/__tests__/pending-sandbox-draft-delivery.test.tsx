@@ -21,6 +21,7 @@ import {
   usePendingSandboxSendStore,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   newChatDraftTakeSource,
   useNewConversationModalStore,
@@ -91,6 +92,14 @@ it("takes the modal draft at sandbox handoff and owes no delete until the fallba
   const request = createChatCalls().at(0)?.input;
   if (request === undefined) throw new Error("expected sandbox create");
   const { epicId, chatId } = request;
+  const accountContext = useAccountContextStore.getState().accountContext;
+  onTestFinished(() => {
+    useAccountContextStore.setState({ accountContext });
+  });
+  expect(request.initialMessage?.accountContext).toEqual(accountContext);
+  useAccountContextStore.setState({
+    accountContext: { type: "TEAM", teamId: "selected-after-create" },
+  });
   await act(async () => {
     create.resolve({ chatId, initialTurnStarted: false });
     await create.promise;
@@ -128,6 +137,7 @@ it("takes the modal draft at sandbox handoff and owes no delete until the fallba
   );
   const first = session.sent.find(({ kind }) => kind === "send");
   if (first?.kind !== "send") throw new Error("expected fallback send");
+  expect(first.accountContext).toEqual(accountContext);
   act(() => session.rejectSend(first.clientActionId, "Retry the message"));
   const address = { epicId, chatId };
   await waitFor(() =>

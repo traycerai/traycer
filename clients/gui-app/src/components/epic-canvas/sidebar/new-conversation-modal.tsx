@@ -408,7 +408,10 @@ function captureNewConversationDraft(epicId: string, hostId: string | null) {
   };
 }
 
-function registerModalFirstMessage(handoff: RegisterInitialChatHandoffInput) {
+type ModalFirstMessageHandoff = RegisterInitialChatHandoffInput &
+  Required<Pick<RegisterInitialChatHandoffInput, "accountContext">>;
+
+function registerModalFirstMessage(handoff: ModalFirstMessageHandoff) {
   const { hostId, userId, epicId, chatId, messageId, draftDeliveries } =
     handoff;
   const scope =
@@ -426,7 +429,7 @@ function registerModalFirstMessage(handoff: RegisterInitialChatHandoffInput) {
 
 /** `epic.createChat@1.5`: the first message carries the annotation sidecar. */
 function modalInitialMessage(
-  handoff: RegisterInitialChatHandoffInput,
+  handoff: ModalFirstMessageHandoff,
   attachmentsByHash: boolean,
   browserAnnotations: readonly BrowserAnnotationRecord[],
 ): CreateChatInitialMessageV15 | null {
@@ -437,7 +440,7 @@ function modalInitialMessage(
     content: handoff.content,
     sender: { type: "user", userId: handoff.userId },
     settings: handoff.settings,
-    accountContext: useAccountContextStore.getState().accountContext,
+    accountContext: handoff.accountContext,
     sentFromHostId: readLocalHostIdSnapshot(),
     ...(attachmentsByHash ? { attachmentsByHash: true } : {}),
     ...(browserAnnotations.length > 0
@@ -1888,13 +1891,14 @@ export function NewConversationModalBody(props: {
         epicId,
         activeHostId,
       );
-      const handoff: RegisterInitialChatHandoffInput = {
+      const handoff: ModalFirstMessageHandoff = {
         hostId: activeHostId,
         userId,
         epicId,
         chatId,
         content,
         browserAnnotations,
+        accountContext: useAccountContextStore.getState().accountContext,
         settings,
         worktreeIntent,
         placement,

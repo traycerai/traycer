@@ -400,6 +400,7 @@ function applyInitialChatHandoffStep(
         clientActionId: input.handoff.clientActionId,
         content: input.sendContent,
         browserAnnotations: input.handoff.browserAnnotations,
+        accountContext: input.handoff.accountContext,
         sender,
         settings: input.handoff.settings,
         worktreeIntent: input.handoff.worktreeIntent,
