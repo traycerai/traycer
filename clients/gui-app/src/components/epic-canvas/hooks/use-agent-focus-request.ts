@@ -87,6 +87,15 @@ type PendingFocusRequest = Extract<AgentFocusRequest, { kind: "pending" }>;
 
 const NONE: AgentFocusRequest = { kind: "none" };
 const ASKING: PendingFocusRequest = { kind: "pending", asking: true };
+/**
+ * Asking, for an open that files an expectation whose serving peer has stated
+ * no line yet: the one verdict that starts an attach attempt on that peer.
+ */
+const AWAITING_LINE: PendingFocusRequest = { kind: "pending", asking: true };
+const LINE_NOT_STATED: Verdict = {
+  kind: "refused",
+  notice: AGENT_NOT_CHECKED_NOTICE,
+};
 const NOT_ASKING: PendingFocusRequest = { kind: "pending", asking: false };
 const REFUSED: AgentFocusRequest = { kind: "refused" };
 
@@ -228,16 +237,15 @@ type Verdict =
 /**
  * The serving peer of the answered chat and its `chat.subscribe` line: whether
  * the peer is decided (the tile waits for the same answer before it
- * subscribes), the line its handshake recorded, and whether an attach attempt
- * meant to record it has ended. Nothing is read for no answer.
+ * subscribes), which peer it is, and the line its handshake recorded. Nothing
+ * is read for no answer.
  */
 function useAnsweredServingLine(input: {
   readonly answered: ChatServingKey | null;
-  readonly requestKey: string;
 }): {
   readonly servingSettled: boolean;
+  readonly servingHostId: string;
   readonly servingVersion: SchemaVersion | null;
-  readonly lineAttemptSettled: boolean;
 } {
   const servingKey = input.answered ?? { hostId: "", epicId: "", chatId: "" };
   const servingSettled = useChatServingSettled(servingKey);
@@ -246,13 +254,7 @@ function useAnsweredServingLine(input: {
     input.answered === null ? null : servingHostId,
     "chat.subscribe",
   );
-  const lineAttemptSettled = useServingLineAttemptSettled({
-    awaiting:
-      input.answered !== null && servingSettled && servingVersion === null,
-    servingHostId,
-    requestKey: input.requestKey,
-  });
-  return { servingSettled, servingVersion, lineAttemptSettled };
+  return { servingSettled, servingHostId, servingVersion };
 }
 
 /**
@@ -297,8 +299,6 @@ function decideFocusOpen(input: {
   readonly answeredTileOpen: boolean;
   readonly servingSettled: boolean;
   readonly servingVersion: SchemaVersion | null;
-  /** Whether an attach attempt on the serving peer has ended since it settled. */
-  readonly lineAttemptSettled: boolean;
 }): Verdict {
   const { agent } = input;
   const target = {
@@ -323,12 +323,7 @@ function decideFocusOpen(input: {
   const unlined = decideAt(null);
   const needsLine = unlined.kind === "open-here" && unlined.expected !== null;
   if (needsLine && !input.servingSettled) return ASKING;
-  if (needsLine && input.servingVersion === null) {
-    // A peer whose handshake names no `chat.subscribe` line is not checked.
-    return input.lineAttemptSettled
-      ? { kind: "refused", notice: AGENT_NOT_CHECKED_NOTICE }
-      : ASKING;
-  }
+  if (needsLine && input.servingVersion === null) return AWAITING_LINE;
   const decided = needsLine ? decideAt(input.servingVersion) : unlined;
   switch (decided.kind) {
     case "open-here":
@@ -408,16 +403,15 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   // The line of the peer the tile will dial: the chat's host while it is
   // live, the pool at rest. Decided only once that peer is (the tile waits
   // for the same answer before it subscribes).
-  const { servingSettled, servingVersion, lineAttemptSettled } =
+  const { servingSettled, servingHostId, servingVersion } =
     useAnsweredServingLine({
       answered:
         answeredHostId === null || answeredChatId === null
           ? null
           : { hostId: answeredHostId, epicId, chatId: answeredChatId },
-      requestKey: String(focusedAt),
     });
 
-  const verdict = useMemo((): Verdict => {
+  const decided = useMemo((): Verdict => {
     if (answer.error !== null) {
       const error = answer.error;
       if (
@@ -447,7 +441,6 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       answeredTileOpen,
       servingSettled,
       servingVersion,
-      lineAttemptSettled,
     });
   }, [
     answer.error,
@@ -460,8 +453,17 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     answeredTileOpen,
     servingSettled,
     servingVersion,
-    lineAttemptSettled,
   ]);
+  // Only a validated answer that files an expectation and whose peer states
+  // no line yet starts an attempt; a peer that still states none after it is
+  // not checked.
+  const lineAttemptSettled = useServingLineAttemptSettled({
+    awaiting: decided === AWAITING_LINE,
+    servingHostId,
+    requestKey: String(focusedAt),
+  });
+  const verdict =
+    decided === AWAITING_LINE && lineAttemptSettled ? LINE_NOT_STATED : decided;
 
   const key = keyOf({ epicId, tabId, publicId, focusedAt });
 

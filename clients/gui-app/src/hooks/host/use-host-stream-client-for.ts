@@ -561,9 +561,11 @@ export function buildHostStreamClient(
  * released, so once this settles the negotiated-stream-version registry says
  * what a subscribe on that host would negotiate, or still says nothing.
  *
- * The attempt's own ends settle it: ready, the attempt dropping, a terminal
- * fatal, a close, the host detaching, or `signal` aborting (the caller reads
- * its own signal to tell that end apart). A session already
+ * The attempt's own ends settle it: the session's ready boundary, the attempt
+ * dropping, a terminal fatal, a close, the host detaching, or `signal`
+ * aborting (the caller reads its own signal to tell that end apart). The
+ * parked request is cancelled once the attempt has ended: its answer is never
+ * waited for. A session already
  * terminal is not asked. `"not-shared"` for a local or mock target, whose
  * per-socket client handshakes only on a subscribe; nothing is opened for it.
  * The session is acquired as the tile would acquire it and released at once,
@@ -579,16 +581,52 @@ export async function settleSharedSessionAttempt(
   const shared = buildSharedSessionTransport({ ...params, autoStart: true });
   if (shared === "not-shared") return "not-shared";
   if (shared === null) return "settled";
+  const { session } = shared;
+  // Carries the parked request: aborted with the caller's signal, and once
+  // the attempt has ended, so a request still in flight is not waited on.
+  const request = new AbortController();
+  const abortRequest = (): void => {
+    request.abort();
+  };
+  signal.addEventListener("abort", abortRequest);
   try {
-    if (shared.session.isClosed() || shared.session.terminalFatal() !== null) {
+    if (
+      signal.aborted ||
+      session.isClosed() ||
+      session.terminalFatal() !== null ||
+      session.isReady()
+    ) {
       return "settled";
     }
-    // Its answer is not what is waited for: the attempt's end is.
-    await shared.session
-      .sendUnary("host.status", {}, null, signal, null, undefined, false, null)
-      .catch(() => undefined);
+    await new Promise<void>((resolve) => {
+      // The ready boundary is the attempt's success: `openAck` has recorded
+      // the stream versions by then. The parked request's settling is every
+      // other end (the attempt dropping, a terminal fatal, a close, the host
+      // detaching, the caller aborting); its answer is not waited for.
+      const stopWatchingReady = session.subscribeAvailabilityRecovered(() => {
+        resolve();
+      });
+      void session
+        .sendUnary(
+          "host.status",
+          {},
+          null,
+          request.signal,
+          null,
+          undefined,
+          false,
+          null,
+        )
+        .catch(() => undefined)
+        .finally(() => {
+          resolve();
+        });
+      request.signal.addEventListener("abort", stopWatchingReady);
+    });
     return "settled";
   } finally {
+    signal.removeEventListener("abort", abortRequest);
+    request.abort();
     shared.streamClient.close("shared-session-attempt-settled");
   }
 }

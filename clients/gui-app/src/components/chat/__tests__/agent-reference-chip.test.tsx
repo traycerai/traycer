@@ -2324,6 +2324,116 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       });
     });
 
+    it("says it could not check, and opens nothing, when the chat goes live on another peer while the attempt runs, whatever line the attempt records for the first peer", async () => {
+      const client = serveChat(AT_THE_LINE - 1);
+      resetNegotiatedStreamVersions();
+      const gate = Promise.withResolvers<void>();
+      mocks.settleAttempt.mockImplementation(async (hostId) => {
+        await gate.promise;
+        servingChatSubscribe(AT_THE_LINE - 1, hostId);
+        return "settled";
+      });
+      await clickWinner(client);
+      state(client, "at-rest");
+      await waitFor(() => {
+        expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      });
+      expect(mocks.settleAttempt.mock.calls[0]?.[0]).toBe(POOL_HOST_ID);
+
+      // The owner takes the chat back, at the line, while the pool's
+      // handshake is still being recorded.
+      state(client, "live");
+      await act(async () => {
+        gate.resolve();
+        await gate.promise;
+      });
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      });
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+      expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the chat's state retained while the attempt runs, and lets it go once the open is decided", async () => {
+      const client = serveChat(AT_THE_LINE - 1);
+      resetNegotiatedStreamVersions();
+      const gate = Promise.withResolvers<void>();
+      mocks.settleAttempt.mockImplementation(async (hostId) => {
+        await gate.promise;
+        servingChatSubscribe(AT_THE_LINE, hostId);
+        return "settled";
+      });
+      await clickWinner(client);
+      state(client, "at-rest");
+      await waitFor(() => {
+        expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      });
+      expect(client.sessions[0]?.closed).toBe(false);
+
+      await act(async () => {
+        gate.resolve();
+        await gate.promise;
+      });
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(client.sessions[0]?.closed).toBe(true);
+    });
+
+    it("lets the chat's state go when the chip is unmounted while the attempt runs", async () => {
+      const client = serveChat(AT_THE_LINE - 1);
+      resetNegotiatedStreamVersions();
+      const gate = Promise.withResolvers<void>();
+      // Like the real attempt, it settles when its caller aborts.
+      mocks.settleAttempt.mockImplementation(async (_hostId, signal) => {
+        await new Promise<void>((resolve) => {
+          signal.addEventListener("abort", () => {
+            resolve();
+          });
+          void gate.promise.then(() => {
+            resolve();
+          });
+        });
+        return "settled";
+      });
+      const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
+      resetNegotiatedStreamVersions();
+      await answered(client, held);
+      state(client, "at-rest");
+      await waitFor(() => {
+        expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      });
+      expect(client.sessions[0]?.closed).toBe(false);
+
+      held.view.unmount();
+
+      await waitFor(() => {
+        expect(client.sessions[0]?.closed).toBe(true);
+      });
+      await act(async () => {
+        gate.resolve();
+        await gate.promise;
+      });
+      expect(mocks.openTile).not.toHaveBeenCalled();
+    });
+
+    it("lets the chat's state go when the open is refused after the attempt", async () => {
+      const client = serveChat(AT_THE_LINE - 1);
+      resetNegotiatedStreamVersions();
+      attemptRecords(null);
+      await clickWinner(client);
+
+      state(client, "at-rest");
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      });
+      expect(client.sessions[0]?.closed).toBe(true);
+    });
+
     it("opens nothing and says nothing when the chip is unmounted while the attempt runs, even if the attempt then records the line", async () => {
       const client = serveChat(AT_THE_LINE - 1);
       resetNegotiatedStreamVersions();

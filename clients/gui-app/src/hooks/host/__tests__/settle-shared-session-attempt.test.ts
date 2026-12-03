@@ -56,9 +56,11 @@ import {
 interface FakeSession {
   readonly start: () => void;
   readonly isClosed: () => boolean;
+  readonly isReady: () => boolean;
   readonly terminalFatal: () => FatalErrorDetails | null;
   /** The parked request, which a test answers or fails when the attempt ends. */
   readonly sendUnary: (...args: readonly unknown[]) => Promise<unknown>;
+  readonly subscribeAvailabilityRecovered: (listener: () => void) => () => void;
   readonly close: () => void;
 }
 
@@ -68,11 +70,18 @@ interface FakeAttach {
   readonly released: () => number;
   /** What `sendUnary` was handed, one entry per call. */
   readonly unaryCalls: Array<readonly unknown[]>;
-  /** Ends the attempt as a handshake that went through. */
+  /** The signal the parked request of call `index` carries. */
+  requestSignal(index: number): AbortSignal;
+  /** How many ready-boundary listeners are attached right now. */
+  readonly readyListeners: () => number;
+  /** Ends the attempt as a handshake that went through, the response held back. */
+  readonly becomeReady: () => void;
+  /** Ends the attempt as the parked request answered. */
   readonly answer: () => void;
   /** Ends the attempt as a connection that was dropped. */
   readonly drop: () => void;
   setClosed(closed: boolean): void;
+  setReady(ready: boolean): void;
   setTerminalFatal(fatal: FatalErrorDetails | null): void;
 }
 
@@ -80,8 +89,10 @@ function fakeAttach(): FakeAttach {
   let started = 0;
   let released = 0;
   let closed = false;
+  let ready = false;
   let fatal: FatalErrorDetails | null = null;
   const unaryCalls: Array<readonly unknown[]> = [];
+  const readyListeners = new Set<() => void>();
   const pending: Array<{
     readonly resolve: (value: unknown) => void;
     readonly reject: (error: Error) => void;
@@ -92,6 +103,7 @@ function fakeAttach(): FakeAttach {
         started += 1;
       },
       isClosed: () => closed,
+      isReady: () => ready,
       terminalFatal: () => fatal,
       sendUnary: (...args) => {
         unaryCalls.push(args);
@@ -105,6 +117,12 @@ function fakeAttach(): FakeAttach {
           }
         });
       },
+      subscribeAvailabilityRecovered: (listener) => {
+        readyListeners.add(listener);
+        return () => {
+          readyListeners.delete(listener);
+        };
+      },
       close: () => {
         released += 1;
       },
@@ -112,6 +130,18 @@ function fakeAttach(): FakeAttach {
     started: () => started,
     released: () => released,
     unaryCalls,
+    requestSignal: (index) => {
+      const signal = unaryCalls[index]?.[3];
+      if (!(signal instanceof AbortSignal)) {
+        throw new Error("the request carried no signal");
+      }
+      return signal;
+    },
+    readyListeners: () => readyListeners.size,
+    becomeReady: () => {
+      ready = true;
+      for (const listener of [...readyListeners]) listener();
+    },
     answer: () => {
       for (const parked of pending) parked.resolve({});
     },
@@ -124,6 +154,9 @@ function fakeAttach(): FakeAttach {
     },
     setClosed: (value) => {
       closed = value;
+    },
+    setReady: (value) => {
+      ready = value;
     },
     setTerminalFatal: (value) => {
       fatal = value;
@@ -216,7 +249,9 @@ describe("settling the attach attempt of a shared session", () => {
       expect(attach.started()).toBe(1);
       expect(attach.unaryCalls).toHaveLength(1);
       expect(attach.unaryCalls[0]?.[0]).toBe("host.status");
-      expect(attach.unaryCalls[0]?.[3]).toBe(controller.signal);
+      // Its own signal, so it can be cancelled once the attempt has ended.
+      expect(attach.requestSignal(0)).not.toBe(controller.signal);
+      expect(attach.requestSignal(0).aborted).toBe(false);
       expect(attach.released()).toBe(0);
 
       attach.answer();
@@ -224,6 +259,86 @@ describe("settling the attach attempt of a shared session", () => {
 
       expect(outcome).toEqual({ done: true, value: "settled" });
       expect(attach.unaryCalls).toHaveLength(1);
+      expect(attach.released()).toBe(1);
+      expect(attach.readyListeners()).toBe(0);
+    });
+
+    it("settles at the ready boundary without waiting for the parked request, cancelling it and releasing the session once", async () => {
+      const attach = fakeAttach();
+      factory.mockReturnValue(transportOf(attach));
+      const controller = new AbortController();
+
+      const outcome = track(
+        settleSharedSessionAttempt(paramsFor(target()), controller.signal),
+      );
+      await flush();
+      expect(outcome.done).toBe(false);
+      expect(attach.readyListeners()).toBe(1);
+
+      attach.becomeReady();
+      await flush();
+
+      expect(outcome).toEqual({ done: true, value: "settled" });
+      expect(attach.unaryCalls).toHaveLength(1);
+      expect(attach.requestSignal(0).aborted).toBe(true);
+      expect(attach.readyListeners()).toBe(0);
+      expect(attach.released()).toBe(1);
+      // Aborting the caller afterwards touches nothing more.
+      controller.abort();
+      await flush();
+      expect(attach.released()).toBe(1);
+    });
+
+    it("settles at once, sending nothing, for a session that is already ready", async () => {
+      const attach = fakeAttach();
+      attach.setReady(true);
+      factory.mockReturnValue(transportOf(attach));
+
+      const outcome = await settleSharedSessionAttempt(
+        paramsFor(target()),
+        new AbortController().signal,
+      );
+
+      expect(outcome).toBe("settled");
+      expect(attach.unaryCalls).toHaveLength(0);
+      expect(attach.readyListeners()).toBe(0);
+      expect(attach.released()).toBe(1);
+    });
+
+    it("settles at once, sending nothing, for a caller already aborted", async () => {
+      const attach = fakeAttach();
+      factory.mockReturnValue(transportOf(attach));
+      const controller = new AbortController();
+      controller.abort();
+
+      const outcome = await settleSharedSessionAttempt(
+        paramsFor(target()),
+        controller.signal,
+      );
+
+      expect(outcome).toBe("settled");
+      expect(attach.unaryCalls).toHaveLength(0);
+      expect(attach.readyListeners()).toBe(0);
+      expect(attach.released()).toBe(1);
+    });
+
+    it("cancels a parked request, and settles, when the caller aborts after it was sent", async () => {
+      const attach = fakeAttach();
+      factory.mockReturnValue(transportOf(attach));
+      const controller = new AbortController();
+
+      const outcome = track(
+        settleSharedSessionAttempt(paramsFor(target()), controller.signal),
+      );
+      await flush();
+      expect(attach.requestSignal(0).aborted).toBe(false);
+
+      controller.abort();
+      await flush();
+
+      expect(outcome).toEqual({ done: true, value: "settled" });
+      expect(attach.requestSignal(0).aborted).toBe(true);
+      expect(attach.readyListeners()).toBe(0);
       expect(attach.released()).toBe(1);
     });
 
@@ -243,7 +358,59 @@ describe("settling the attach attempt of a shared session", () => {
 
       expect(outcome).toEqual({ done: true, value: "settled" });
       expect(attach.unaryCalls).toHaveLength(1);
+      expect(attach.readyListeners()).toBe(0);
       expect(attach.released()).toBe(1);
+    });
+
+    it("leaves no rejection unhandled when the parked request is dropped", async () => {
+      const attach = fakeAttach();
+      factory.mockReturnValue(transportOf(attach));
+      const unhandled: unknown[] = [];
+      const collect = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      process.on("unhandledRejection", collect);
+      try {
+        const outcome = track(
+          settleSharedSessionAttempt(
+            paramsFor(target()),
+            new AbortController().signal,
+          ),
+        );
+        await flush();
+        attach.drop();
+        await flush();
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 0);
+        });
+
+        expect(outcome).toEqual({ done: true, value: "settled" });
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off("unhandledRejection", collect);
+      }
+    });
+
+    it("stops listening to the caller's signal once it has settled", async () => {
+      const attach = fakeAttach();
+      factory.mockReturnValue(transportOf(attach));
+      const controller = new AbortController();
+      const added = vi.spyOn(controller.signal, "addEventListener");
+      const removed = vi.spyOn(controller.signal, "removeEventListener");
+
+      const outcome = track(
+        settleSharedSessionAttempt(paramsFor(target()), controller.signal),
+      );
+      await flush();
+      attach.answer();
+      await flush();
+
+      expect(outcome).toEqual({ done: true, value: "settled" });
+      const listened = added.mock.calls.filter(([type]) => type === "abort");
+      expect(listened).toHaveLength(1);
+      expect(removed.mock.calls.filter(([type]) => type === "abort")).toEqual(
+        listened,
+      );
     });
 
     it("settles and releases the session when the caller aborts, without waiting on the attempt", async () => {

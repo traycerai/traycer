@@ -27,6 +27,7 @@ import {
 import {
   ChatServingWitnessContext,
   readChatServingForOpen,
+  type ChatServingForOpen,
 } from "@/lib/chats/chat-serving-witness";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { useSharedSessionAttempt } from "@/lib/host/use-durable-stream-transport";
@@ -304,56 +305,77 @@ export function useAgentAddressOpen(args: {
             act(unlined);
             return;
           }
-          // The line that matters is the one of the peer the tile will dial:
-          // the chat's host while it is live, the pool at rest.
-          const serving = await readChatServingForOpen({
-            chat: {
-              hostId: shown.ownerHostId,
-              epicId: shown.identity.taskId,
-              chatId: shown.identity.chatId,
-            },
-            witness: servingWitness,
-            readFacts: () => ({
-              chatHost: directory?.findById(shown.ownerHostId) ?? null,
-              listedStore: handle?.store ?? null,
-              listHostId: taskHostNow(),
-            }),
-            subscribeFacts: (listener) => {
-              const offDirectory = directory?.onChange(listener) ?? null;
-              const offStore = handle?.store.subscribe(listener) ?? null;
-              return () => {
-                offDirectory?.dispose();
-                offStore?.();
-              };
-            },
-            signal: click.signal,
-          });
-          if (serving.kind === "aborted") return;
-          if (serving.kind === "unserved") {
-            act({ kind: "not-checked" });
-            return;
-          }
-          // The line a subscribe on that peer negotiates, from its stream
-          // handshake. Not known yet: bring the peer's shared session to the
-          // end of one attach attempt, which records it, and read it then.
-          // The open is decided once, on a known line; a peer whose handshake
-          // names no `chat.subscribe` line is not checked.
-          let line = getNegotiatedStreamMethodVersion(
-            serving.hostId,
-            "chat.subscribe",
-          );
-          if (line === null) {
-            await settleSharedSessionAttempt(serving.hostId, click.signal);
-            line = getNegotiatedStreamMethodVersion(
+          // The chat's serving state is kept on the witness until the open is
+          // decided, so the peer read again after the wait below is current.
+          const decided = new AbortController();
+          try {
+            const readServing = (): Promise<ChatServingForOpen> =>
+              readChatServingForOpen({
+                chat: {
+                  hostId: shown.ownerHostId,
+                  epicId: shown.identity.taskId,
+                  chatId: shown.identity.chatId,
+                },
+                witness: servingWitness,
+                readFacts: () => ({
+                  chatHost: directory?.findById(shown.ownerHostId) ?? null,
+                  listedStore: handle?.store ?? null,
+                  listHostId: taskHostNow(),
+                }),
+                subscribeFacts: (listener) => {
+                  const offDirectory = directory?.onChange(listener) ?? null;
+                  const offStore = handle?.store.subscribe(listener) ?? null;
+                  return () => {
+                    offDirectory?.dispose();
+                    offStore?.();
+                  };
+                },
+                signal: click.signal,
+                retainUntil: decided.signal,
+              });
+            // The line that matters is the one of the peer the tile will
+            // dial: the chat's host while it is live, the pool at rest.
+            const serving = await readServing();
+            if (serving.kind === "aborted") return;
+            if (serving.kind === "unserved") {
+              act({ kind: "not-checked" });
+              return;
+            }
+            // The line a subscribe on that peer negotiates, from its stream
+            // handshake. Not known yet: bring the peer's shared session to
+            // the end of one attach attempt, which records it, and read it
+            // then. A peer that stopped serving the chat meanwhile is not the
+            // one the tile will dial: not checked. The open is decided once,
+            // on a known line; a peer whose handshake names no
+            // `chat.subscribe` line is not checked.
+            let line = getNegotiatedStreamMethodVersion(
               serving.hostId,
               "chat.subscribe",
             );
+            if (line === null) {
+              await settleSharedSessionAttempt(serving.hostId, click.signal);
+              const servingNow = await readServing();
+              if (servingNow.kind === "aborted") return;
+              if (
+                servingNow.kind !== "served" ||
+                servingNow.hostId !== serving.hostId
+              ) {
+                act({ kind: "not-checked" });
+                return;
+              }
+              line = getNegotiatedStreamMethodVersion(
+                serving.hostId,
+                "chat.subscribe",
+              );
+            }
+            if (line === null) {
+              act({ kind: "not-checked" });
+              return;
+            }
+            act(decide(line) ?? { kind: "not-checked" });
+          } finally {
+            decided.abort();
           }
-          if (line === null) {
-            act({ kind: "not-checked" });
-            return;
-          }
-          act(decide(line) ?? { kind: "not-checked" });
         })
         .finally(() => {
           pendingClicks.current.delete(click);

@@ -23,6 +23,11 @@ import {
   sandboxFacts,
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  artifactProjection,
+  chatProjection,
+} from "@/components/chat/__tests__/agent-reference-chip-support";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
@@ -893,6 +898,29 @@ describe("a route that names an agent whose chat is served by another peer", () 
       expect(toastError).not.toHaveBeenCalled();
     });
 
+    it("starts no attempt while the serving peer has not answered which peer serves the chat, then one once it has", async () => {
+      attemptRecords(OWNER_AT_LINE);
+      const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+      resetNegotiatedStreamVersions();
+      answerWith(agentAnswer({ taskId: TASK_ID }));
+      mount(route);
+      await waitFor(() => {
+        expect(client.sessions).toHaveLength(1);
+      });
+
+      expect(latestRequest()).toMatchObject({
+        asking: true,
+        agentTarget: null,
+      });
+      expect(mocks.settleAttempt).not.toHaveBeenCalled();
+
+      state(client, "at-rest");
+      await waitFor(() => {
+        expect(latestRequest().agentTarget).not.toBeNull();
+      });
+      expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+    });
+
     it("keeps asking while the attempt runs, deciding nothing", async () => {
       const gate = Promise.withResolvers<void>();
       mocks.settleAttempt.mockImplementation(async (hostId) => {
@@ -988,6 +1016,127 @@ describe("a route that names an agent whose chat is served by another peer", () 
       expect((attemptSignal as AbortSignal | null)?.aborted).toBe(true);
       expect(expectationOf()).toBeNull();
       expect(toastError).not.toHaveBeenCalled();
+    });
+
+    /**
+     * The chat of the answer served at rest by a peer whose line is not known,
+     * its state heard: the one place an attempt could start. `prepare` sets the
+     * open task's store before the route mounts.
+     */
+    async function mountSettledUnlined(
+      answer: ReferencedAgent,
+      prepare: (handle: OpenEpicStoreHandle) => void,
+    ): Promise<void> {
+      const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+      resetNegotiatedStreamVersions();
+      answerWith(answer);
+      mountWith(route, prepare);
+      await waitFor(() => {
+        expect(client.sessions).toHaveLength(1);
+      });
+      state(client, "at-rest");
+    }
+
+    function projectedChat(chatId: string): ChatProjection {
+      return {
+        ...chatProjection(chatId, "Fix the build"),
+        userId: OWNER_KEY,
+        hostId: HOST_ID,
+      };
+    }
+
+    it("starts no attempt for an answer whose public id differs from the one carried, whatever the peer states", async () => {
+      const otherChatId = "chat-storage-2";
+      const base = agentAnswer({ taskId: TASK_ID });
+
+      await mountSettledUnlined(
+        {
+          ...base,
+          identity: { ...base.identity, chatId: otherChatId },
+          publicId: "agt-public-other",
+        },
+        (handle) => {
+          handle.store.setState({
+            chats: {
+              allIds: [otherChatId],
+              byId: { [otherChatId]: projectedChat(otherChatId) },
+            },
+          });
+        },
+      );
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith(
+          "This agent could not be identified",
+          expect.anything(),
+        );
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(mocks.settleAttempt).not.toHaveBeenCalled();
+      expect(latestRequest().agentTarget).toBeNull();
+    });
+
+    it("starts no attempt for an answer whose chat id collides with an artifact of the task", async () => {
+      await mountSettledUnlined(agentAnswer({ taskId: TASK_ID }), (handle) => {
+        handle.store.setState({
+          chats: {
+            allIds: [CHAT_ID],
+            byId: { [CHAT_ID]: projectedChat(CHAT_ID) },
+          },
+          artifacts: {
+            ...handle.store.getState().artifacts,
+            allIds: [CHAT_ID],
+            byId: { [CHAT_ID]: artifactProjection(CHAT_ID) },
+          },
+        });
+      });
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith(
+          "This agent could not be identified",
+          expect.anything(),
+        );
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(mocks.settleAttempt).not.toHaveBeenCalled();
+      expect(expectationOf()).toBeNull();
+    });
+
+    it("starts no attempt for an answer whose tile is already open, and focuses it as it is", async () => {
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      useEpicCanvasStore
+        .getState()
+        .openEpicTabWithId("tab-open", TASK_ID, "Task");
+      useEpicCanvasStore.getState().openTileInTab(
+        "tab-open",
+        makeOpenableNodeRef({
+          id: CHAT_ID,
+          instanceId: "inst-open",
+          type: "chat",
+          name: "Fix the build",
+          hostId: HOST_ID,
+        }),
+      );
+
+      await mountSettledUnlined(agentAnswer({ taskId: TASK_ID }), (handle) => {
+        handle.store.setState({
+          chats: {
+            allIds: [CHAT_ID],
+            byId: { [CHAT_ID]: projectedChat(CHAT_ID) },
+          },
+        });
+      });
+
+      await waitFor(() => {
+        expect(latestRequest().agentTarget).not.toBeNull();
+      });
+      expect(mocks.settleAttempt).not.toHaveBeenCalled();
+      expect(expectationOf()).toBeNull();
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     });
 
     it("does not run an attempt for a peer whose line is already known", async () => {

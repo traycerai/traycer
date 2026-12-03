@@ -631,10 +631,14 @@ describe("the peer a click's open decision reads", () => {
     return { outcome, done };
   }
 
-  function read(input: {
+  /** A decision already made: the chat is let go as soon as it is read. */
+  const DECIDED: AbortSignal = AbortSignal.abort();
+
+  function readRetaining(input: {
     readonly witness: PoolChatServingWitness | null;
     readonly facts: FactsFixture;
     readonly signal: AbortSignal;
+    readonly retainUntil: AbortSignal;
   }): Promise<ChatServingForOpen> {
     return readChatServingForOpen({
       chat: CHAT,
@@ -642,7 +646,16 @@ describe("the peer a click's open decision reads", () => {
       readFacts: input.facts.readFacts,
       subscribeFacts: input.facts.subscribeFacts,
       signal: input.signal,
+      retainUntil: input.retainUntil,
     });
+  }
+
+  function read(input: {
+    readonly witness: PoolChatServingWitness | null;
+    readonly facts: FactsFixture;
+    readonly signal: AbortSignal;
+  }): Promise<ChatServingForOpen> {
+    return readRetaining({ ...input, retainUntil: DECIDED });
   }
 
   const noList: ChatServingFacts = {
@@ -989,6 +1002,143 @@ describe("the peer a click's open decision reads", () => {
       frame(client, AT_REST);
       await done;
       expect(outcome.value).toEqual({ kind: "served", hostId: POOL_HOST_ID });
+      witness.dispose();
+    });
+  });
+
+  describe("while the chat is kept until the open is decided", () => {
+    it("keeps the chat retained after it answers, with no fact still listened to, and lets go when the decision is made", async () => {
+      const { client, witness } = setup();
+      const facts = factsOf(team());
+      const decided = new AbortController();
+      const { outcome, done } = track(
+        readRetaining({
+          witness,
+          facts,
+          signal: new AbortController().signal,
+          retainUntil: decided.signal,
+        }),
+      );
+      await Promise.resolve();
+
+      frame(client, AT_REST);
+      await done;
+
+      expect(outcome.value).toEqual({ kind: "served", hostId: POOL_HOST_ID });
+      expect(facts.listening()).toBe(0);
+      expect(client.drivable[0]?.closed).toBe(false);
+
+      decided.abort();
+
+      expect(client.drivable[0]?.closed).toBe(true);
+      witness.dispose();
+    });
+
+    it("reads the state as it is on a later read, not the state it was first answered with", async () => {
+      const { client, witness } = setup();
+      const decided = new AbortController();
+      const first = readRetaining({
+        witness,
+        facts: factsOf(team()),
+        signal: new AbortController().signal,
+        retainUntil: decided.signal,
+      });
+      frame(client, AT_REST);
+      await expect(first).resolves.toEqual({
+        kind: "served",
+        hostId: POOL_HOST_ID,
+      });
+
+      frame(client, LIVE);
+      const second = await readRetaining({
+        witness,
+        facts: factsOf(team()),
+        signal: new AbortController().signal,
+        retainUntil: decided.signal,
+      });
+
+      expect(second).toEqual({ kind: "served", hostId: CHAT.hostId });
+      expect(client.drivable).toHaveLength(1);
+      decided.abort();
+      expect(client.drivable[0]?.closed).toBe(true);
+      witness.dispose();
+    });
+
+    it("lets go of the chat only when the decision is made, also when the click is aborted while it waits", async () => {
+      const { client, witness } = setup();
+      const click = new AbortController();
+      const decided = new AbortController();
+      const { outcome, done } = track(
+        readRetaining({
+          witness,
+          facts: factsOf(team()),
+          signal: click.signal,
+          retainUntil: decided.signal,
+        }),
+      );
+      await Promise.resolve();
+
+      click.abort();
+      await done;
+
+      expect(outcome.value).toEqual({ kind: "aborted" });
+      expect(client.drivable[0]?.closed).toBe(false);
+      decided.abort();
+      expect(client.drivable[0]?.closed).toBe(true);
+      witness.dispose();
+    });
+
+    it("lets go of the chat when the decision is made, after the pool ended its stream before any state", async () => {
+      const { client, witness } = setup();
+      const decided = new AbortController();
+      const { outcome, done } = track(
+        readRetaining({
+          witness,
+          facts: factsOf(team()),
+          signal: new AbortController().signal,
+          retainUntil: decided.signal,
+        }),
+      );
+      await Promise.resolve();
+
+      act(() => {
+        client.drivable[0]?.closeWith(NOT_VISIBLE);
+      });
+      await done;
+
+      expect(outcome.value).toEqual({ kind: "unserved" });
+      expect(() => {
+        decided.abort();
+      }).not.toThrow();
+      expect(witness.endedUnservedFor(CHAT)).toBe(false);
+      witness.dispose();
+    });
+
+    it("retains nothing for a chat it is not asked about, or for a click already aborted", async () => {
+      const { client, witness } = setup();
+      const decided = new AbortController();
+      const aborted = new AbortController();
+      aborted.abort();
+
+      await expect(
+        readRetaining({
+          witness,
+          facts: factsOf({ ...noList, chatHost: PERSONAL }),
+          signal: new AbortController().signal,
+          retainUntil: decided.signal,
+        }),
+      ).resolves.toEqual({ kind: "served", hostId: CHAT.hostId });
+      await expect(
+        readRetaining({
+          witness,
+          facts: factsOf(team()),
+          signal: aborted.signal,
+          retainUntil: decided.signal,
+        }),
+      ).resolves.toEqual({ kind: "aborted" });
+
+      expect(client.subscribes).toHaveLength(0);
+      decided.abort();
       witness.dispose();
     });
   });

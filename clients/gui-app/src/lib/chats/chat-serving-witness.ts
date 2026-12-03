@@ -280,6 +280,12 @@ export async function readChatServingForOpen(input: {
   /** Calls `listener` whenever any of the facts may have changed. */
   readonly subscribeFacts: (listener: () => void) => () => void;
   readonly signal: AbortSignal;
+  /**
+   * The chat stays retained on the witness until this aborts, so a caller
+   * that acts later (after a further wait) reads the serving state as it is
+   * then, not a state the witness stopped keeping.
+   */
+  readonly retainUntil: AbortSignal;
 }): Promise<ChatServingForOpen> {
   const { chat, witness, signal } = input;
   const plan = readProcessHostRpcTierPlan();
@@ -324,6 +330,10 @@ export async function readChatServingForOpen(input: {
   };
   if (armNow() === null) return { kind: "served", hostId: chat.hostId };
   const release = witness.retain(chat);
+  const releaseWhenDone = (): void => {
+    if (input.retainUntil.aborted) release();
+    else input.retainUntil.addEventListener("abort", release, { once: true });
+  };
   try {
     return await new Promise<ChatServingForOpen>((resolve) => {
       const unsubscribes: Array<() => void> = [];
@@ -345,7 +355,7 @@ export async function readChatServingForOpen(input: {
       check();
     });
   } finally {
-    release();
+    releaseWhenDone();
   }
 }
 
