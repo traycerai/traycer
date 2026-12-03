@@ -1944,75 +1944,193 @@ describe("publication targets follow the real chat-record revision", () => {
     }
   });
 
-  it("asks for a snapshot, and gets the chat refs back, when the viewer changes and changes back with no answer applied in between and the first viewer's cached answer is gone", async () => {
-    const stamp: RecordListStamp = {
-      epoch: "E",
-      revision: 7,
-      touchRevision: 3,
-    };
+  const QUIET_STAMP: RecordListStamp = {
+    epoch: "E",
+    revision: 7,
+    touchRevision: 3,
+  };
+
+  /** A host answers by what the request holds: the stamp earns `unchanged`, nothing earns the rows. */
+  const hostAnswerByStamp = (params: ChatListRequest): ChatListResponse =>
+    params.knownRevision === null
+      ? {
+          kind: "snapshot",
+          publicationRedirectRevision: null,
+          listStamp: QUIET_STAMP,
+          chats: [chatRow({ chatId: "chat-a" })],
+        }
+      : {
+          kind: "unchanged",
+          publicationRedirectRevision: null,
+          listStamp: QUIET_STAMP,
+          touched: [],
+        };
+
+  function viewChangesTo(userId: string): void {
+    useAuthStore.setState({
+      contextMetadata: { userId, username: userId },
+      profile: { userId, userName: userId, email: "viewer@example.com" },
+    });
+  }
+
+  /**
+   * A first answer applied, then a quiet conditional poll the host answers
+   * `unchanged`: the viewer's latest cached answer carries no rows.
+   */
+  async function mountWithQuietPollCached(): Promise<{
+    readonly unmount: () => void;
+  }> {
     const store = fixture.handle.store;
-    // A host answers by what the request holds: a client holding the stamp is
-    // told `unchanged`, one holding nothing gets the rows.
-    const hostAnswer = (params: ChatListRequest): ChatListResponse =>
-      params.knownRevision === null
-        ? {
-            kind: "snapshot",
-            publicationRedirectRevision: null,
-            listStamp: stamp,
-            chats: [chatRow({ chatId: "chat-a" })],
-          }
-        : {
-            kind: "unchanged",
-            publicationRedirectRevision: null,
-            listStamp: stamp,
-            touched: [],
-          };
-    const switchViewer = (userId: string): void => {
-      act(() => {
-        useAuthStore.setState({
-          contextMetadata: { userId, username: userId },
-          profile: { userId, userName: userId, email: "viewer@example.com" },
-        });
-      });
-    };
-    fixture.chatHandler.impl = hostAnswer;
+    fixture.chatHandler.impl = hostAnswerByStamp;
     const view = renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
       wrapper: fixture.Wrapper,
     });
     await waitFor(() => {
       expect(store.getState().chats.allIds).toContain("chat-a");
     });
-    expect(chatCalls(fixture.messenger)).toHaveLength(1);
+    const answered = store.getState().chatRecordListAnswerSequence;
+    repollChatRecords(fixture.queryClient);
+    await waitFor(() => {
+      expect(chatCalls(fixture.messenger)).toHaveLength(2);
+      expect(store.getState().chatRecordListAnswerSequence).toBeGreaterThan(
+        answered,
+      );
+    });
+    expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(QUIET_STAMP);
+    return view;
+  }
 
-    // The other viewer's request is held: no answer is applied for them.
+  it("asks for a snapshot, and gets the chat refs back, when the viewer changes and changes back within the stale time with the first viewer's cached answer still held", async () => {
+    const store = fixture.handle.store;
+    const view = await mountWithQuietPollCached();
     const heldForB = Promise.withResolvers<ChatListResponse>();
     fixture.chatHandler.impl = () => heldForB.promise;
     try {
-      switchViewer("viewer-b");
-      await waitFor(() => {
-        expect(chatCalls(fixture.messenger)).toHaveLength(2);
+      act(() => {
+        viewChangesTo("viewer-b");
       });
-      expect(store.getState().chatRecordListAnswerSequence).toBe(0);
-      expect(store.getState().chats.allIds).not.toContain("chat-a");
-      // The first viewer's answer is no longer cached to be applied again.
-      fixture.queryClient.removeQueries({
-        queryKey: queryKeys.hostMethodScope(HOST_ID, "epic.listChatRecords"),
-        exact: false,
-        predicate: (entry: Query) => entry.queryKey[4] === VIEWER_ID,
-      });
-
-      fixture.chatHandler.impl = hostAnswer;
-      switchViewer(VIEWER_ID);
       await waitFor(() => {
         expect(chatCalls(fixture.messenger)).toHaveLength(3);
       });
-      expect(chatCalls(fixture.messenger)[2]?.knownRevision).toBeNull();
+      expect(store.getState().chats.allIds).not.toContain("chat-a");
+
+      fixture.chatHandler.impl = hostAnswerByStamp;
+      act(() => {
+        viewChangesTo(VIEWER_ID);
+      });
       await waitFor(() => {
-        expect(store.getState().chats.allIds).toContain("chat-a");
+        expect(chatCalls(fixture.messenger)).toHaveLength(4);
+      });
+      expect(chatCalls(fixture.messenger)[3]?.knownRevision).toBeNull();
+      await waitFor(() => {
+        expect(Object.keys(store.getState().chatRecordRefs.byKey)).not.toEqual(
+          [],
+        );
       });
     } finally {
       view.unmount();
       heldForB.resolve({
+        kind: "snapshot",
+        publicationRedirectRevision: null,
+        listStamp: null,
+        chats: [],
+      });
+    }
+  });
+
+  it("asks for a snapshot, and gets the chat refs back, when two viewer changes land in one render and the hook only ever sees the first viewer", async () => {
+    const store = fixture.handle.store;
+    const view = await mountWithQuietPollCached();
+
+    act(() => {
+      viewChangesTo("viewer-b");
+      viewChangesTo(VIEWER_ID);
+    });
+    // The references were emptied for each of the two viewers.
+    expect(store.getState().chatRecordRefs.viewerGeneration).toBe(2);
+    expect(store.getState().chatRecordRefs.byKey).toEqual({});
+
+    await waitFor(() => {
+      expect(chatCalls(fixture.messenger)).toHaveLength(3);
+    });
+    expect(chatCalls(fixture.messenger)[2]?.knownRevision).toBeNull();
+    await waitFor(() => {
+      expect(Object.keys(store.getState().chatRecordRefs.byKey)).not.toEqual(
+        [],
+      );
+    });
+    view.unmount();
+  });
+
+  it("applies nothing from an answer dispatched for the first viewer generation and delivered after the viewer changed and changed back: the rows that show are the second generation's own", async () => {
+    const store = fixture.handle.store;
+    const first = Promise.withResolvers<ChatListResponse>();
+    fixture.chatHandler.impl = () => first.promise;
+    const view = renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
+      wrapper: fixture.Wrapper,
+    });
+    try {
+      await waitFor(() => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(1);
+      });
+
+      const heldForB = Promise.withResolvers<ChatListResponse>();
+      fixture.chatHandler.impl = () => heldForB.promise;
+      act(() => {
+        viewChangesTo("viewer-b");
+      });
+      await waitFor(() => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(2);
+      });
+      heldForB.resolve({
+        kind: "snapshot",
+        publicationRedirectRevision: null,
+        listStamp: null,
+        chats: [],
+      });
+
+      fixture.chatHandler.impl = () => ({
+        kind: "snapshot",
+        publicationRedirectRevision: null,
+        listStamp: QUIET_STAMP,
+        chats: [chatRow({ chatId: "chat-new" })],
+      });
+      act(() => {
+        viewChangesTo(VIEWER_ID);
+      });
+      await waitFor(() => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(3);
+        expect(
+          Object.values(store.getState().chatRecordRefs.byKey).map(
+            (ref) => ref.chatId,
+          ),
+        ).toEqual(["chat-new"]);
+      });
+
+      // The first generation's answer is delivered now.
+      await act(async () => {
+        first.resolve({
+          kind: "snapshot",
+          publicationRedirectRevision: null,
+          listStamp: { epoch: "E", revision: 1, touchRevision: 1 },
+          chats: [chatRow({ chatId: "chat-old" })],
+        });
+        await first.promise;
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 50);
+        });
+      });
+
+      expect(
+        Object.values(store.getState().chatRecordRefs.byKey).map(
+          (ref) => ref.chatId,
+        ),
+      ).toEqual(["chat-new"]);
+      expect(store.getState().chats.allIds).not.toContain("chat-old");
+      expect(chatCalls(fixture.messenger)).toHaveLength(3);
+    } finally {
+      view.unmount();
+      first.resolve({
         kind: "snapshot",
         publicationRedirectRevision: null,
         listStamp: null,

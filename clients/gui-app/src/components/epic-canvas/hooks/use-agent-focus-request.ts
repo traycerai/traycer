@@ -413,8 +413,9 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
 
   const decided = useMemo((): Verdict => {
     // An answer or error kept from a query that can no longer run does not
-    // count.
-    if (!askable) return NOT_ASKING;
+    // count: the observer's own effective state, which also turns off when
+    // the host stops being ready or the client goes, not only the flag asked.
+    if (!answer.isEnabled) return NOT_ASKING;
     if (answer.error !== null) {
       const error = answer.error;
       if (
@@ -446,10 +447,10 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       servingVersion,
     });
   }, [
+    answer.isEnabled,
     answer.error,
     result,
     agent,
-    askable,
     epicId,
     publicId,
     listed,

@@ -193,6 +193,12 @@ interface ChatRecordListAnswer {
    */
   readonly snapshotIncompleteSeqAtDispatch: number | null;
   /**
+   * The chat references' viewer generation at dispatch: the stamp this answer
+   * carries is held for that row set only (`RecordListStampHold.hold`).
+   * `null` when no session existed.
+   */
+  readonly refsViewerGenerationAtDispatch: number | null;
+  /**
    * Where the store's chat-reference counter (`chatRecordRefs.seq`) stood at
    * dispatch: the fence that keeps this snapshot from undoing a stream delta
    * written while it was in flight. `null` when no session existed.
@@ -325,6 +331,18 @@ export function useEpicSyncChatRecords(epicId: string): void {
     (onChange: () => void) => store?.subscribe(onChange) ?? (() => undefined),
     [store],
   );
+  // The row set the chat stamp describes is replaced in place when the viewer
+  // changes: read live at dispatch, so a stamp is held for its own row set
+  // only, and reactively, so an answer dispatched before the replacement is
+  // never applied and a fresh snapshot is asked for at once.
+  const readRefsViewerGeneration = useCallback(
+    () => store?.getState().chatRecordRefs.viewerGeneration ?? null,
+    [store],
+  );
+  const refsViewerGeneration = useProjectedRecordCounter(
+    subscribeToStore,
+    readRefsViewerGeneration,
+  );
   const readChatDeltaIncompleteSeq = useCallback(
     () => store?.getState().chatDeltaIncompleteSeq ?? null,
     [store],
@@ -384,6 +402,7 @@ export function useEpicSyncChatRecords(epicId: string): void {
     hostId,
     storeGeneration: fenceIdentity,
     readSnapshotIncompleteSeq: readChatSnapshotIncompleteSeq,
+    readRowSetGeneration: readRefsViewerGeneration,
   });
   const query = useHostQueryWithResponseMap<
     HostRpcRegistry,
@@ -393,6 +412,7 @@ export function useEpicSyncChatRecords(epicId: string): void {
       readonly seq: number;
       readonly snapshotIncompleteSeq: number;
       readonly refsSeq: number;
+      readonly refsViewerGeneration: number;
       readonly snapshotFacts: string;
       readonly publicIdStated: boolean;
       readonly viewerUserId: string;
@@ -438,6 +458,7 @@ export function useEpicSyncChatRecords(epicId: string): void {
         // `ChatRecordListAnswer.snapshotIncompleteSeqAtDispatch`.
         snapshotIncompleteSeq: state.chatSnapshotIncompleteSeq,
         refsSeq: state.chatRecordRefs.seq,
+        refsViewerGeneration: state.chatRecordRefs.viewerGeneration,
         snapshotFacts,
         publicIdStated: listStatesPublicIds(hostId),
         viewerUserId,
@@ -465,6 +486,8 @@ export function useEpicSyncChatRecords(epicId: string): void {
         snapshotIncompleteSeqAtDispatch:
           context === null ? null : context.snapshotIncompleteSeq,
         refsIssuedAtSeq: context === null ? null : context.refsSeq,
+        refsViewerGenerationAtDispatch:
+          context === null ? null : context.refsViewerGeneration,
         publicIdStated: context !== null && context.publicIdStated,
         askedForViewer: context === null ? viewerUserId : context.viewerUserId,
         snapshotFacts: context === null ? null : context.snapshotFacts,
@@ -537,6 +560,19 @@ export function useEpicSyncChatRecords(epicId: string): void {
   ]);
   useEffect(() => {
     if (store === null || !recordListAuthoritative) return;
+    // An answer dispatched before the chat references were emptied for a
+    // viewer describes a row set this store no longer holds, even when the
+    // viewer is the same one again (a cached answer, or one delivered late):
+    // it applies nothing and authorizes nothing, and this viewer's snapshot is
+    // asked for now rather than at the next poll.
+    if (
+      answer !== null &&
+      answer.refsViewerGenerationAtDispatch !== null &&
+      answer.refsViewerGenerationAtDispatch !== refsViewerGeneration
+    ) {
+      void refetchOnEdge.current?.();
+      return;
+    }
     if (answer !== null) {
       store
         .getState()
@@ -598,7 +634,11 @@ export function useEpicSyncChatRecords(epicId: string): void {
       // can hold rows back at the far end. So the dispatch-time
       // incomplete-apply counter rides along, and the stamp seam drops the
       // stamp if that counter has moved by the next dispatch.
-      stamp.hold(answer.listStamp, answer.snapshotIncompleteSeqAtDispatch);
+      stamp.hold(
+        answer.listStamp,
+        answer.snapshotIncompleteSeqAtDispatch,
+        answer.refsViewerGenerationAtDispatch,
+      );
       heldSnapshotFacts.current = answer.snapshotFacts;
       // A reconnect or a version change while this request was out, before
       // a first answer existed, joined the pending request instead of asking
@@ -617,6 +657,7 @@ export function useEpicSyncChatRecords(epicId: string): void {
     readSnapshotFacts,
     recordListAuthoritative,
     recordListUnsupported,
+    refsViewerGeneration,
     stamp,
     store,
     viewerUserId,

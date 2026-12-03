@@ -241,6 +241,51 @@ describe("resolveAgentReference: a chat the host is still converting", () => {
     },
   );
 
+  it.each([
+    ["the claim's complete id", "cafe0001-term"],
+    ["a unique prefix of the claim's id", "cafe0001"],
+  ])(
+    "draws the role claim's chip for %s when a converting namesake of the holder is listed under another owner than the projection's",
+    (_case, text) => {
+      const holder = chatRow("holder-chat", null, "owner-s");
+      const namesake: ListedChatRow = {
+        ...pendingRow("holder-chat", null, "owner-t"),
+        projectionOwnerUserId: "owner-s",
+      };
+      const claim = roleClaim("cafe0001-term", holder.record.id);
+
+      expect(
+        resolveAgentReference({
+          referenceId: text,
+          records: [holder.record],
+          roleClaimsByAgentId: { [holder.record.id]: [claim] },
+          chats: [holder, namesake],
+        }),
+      ).toMatchObject({
+        kind: "legacy",
+        roleClaim: { claimId: "cafe0001-term" },
+      });
+    },
+  );
+
+  it("draws the role claim's chip when the only converting row of the holder comes from the list and the projection states no owner for it", () => {
+    const holder = chatRow("holder-chat", null, "owner-s");
+    const listOnly: ListedChatRow = {
+      ...pendingRow("holder-chat", null, "owner-t"),
+      projectionOwnerUserId: undefined,
+    };
+    const claim = roleClaim("cafe0001-term", holder.record.id);
+
+    expect(
+      resolveAgentReference({
+        referenceId: "cafe0001-term",
+        records: [holder.record],
+        roleClaimsByAgentId: { [holder.record.id]: [claim] },
+        chats: [holder, listOnly],
+      }),
+    ).toMatchObject({ kind: "legacy" });
+  });
+
   it("draws a role claim's chip for the same text once the holder's conversion ends", () => {
     const holder = chatRow("holder-chat", null, "owner-1");
     const claim = roleClaim("cafe0001-term", holder.record.id);

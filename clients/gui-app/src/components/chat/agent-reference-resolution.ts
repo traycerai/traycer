@@ -133,15 +133,24 @@ export function resolveAgentReference(args: {
 }
 
 /**
- * A legacy target whose chat (a role claim's holder among them) is listed as
- * converting draws as written, the same as a listed chat converting does.
+ * A legacy target whose own chat (a role claim's holder among them) is
+ * listed as converting draws as written, the same as a listed chat
+ * converting does. The holder is the task projection's chat, so only a row
+ * under the projection's owner counts: a converting namesake under another
+ * owner does not hide it (as in {@link roleClaimOnListedChat}).
  */
 function legacyUnlessConverting(
   target: LegacyCandidate,
   chats: ReadonlyArray<ListedChatRow>,
 ): AgentReferenceResolution {
   if (
-    chats.some((row) => row.record.id === target.agent.id && row.pendingMove)
+    chats.some(
+      (row) =>
+        row.record.id === target.agent.id &&
+        row.pendingMove &&
+        row.projectionOwnerUserId !== undefined &&
+        row.projectionOwnerUserId === row.ownerUserId,
+    )
   ) {
     return PENDING_MOVE;
   }

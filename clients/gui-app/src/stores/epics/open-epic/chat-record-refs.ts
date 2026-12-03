@@ -35,6 +35,11 @@ export interface ChatRecordRefs {
   readonly removedAt: Readonly<Record<string, number>>;
   /** Advanced by every delta write. */
   readonly seq: number;
+  /**
+   * Advanced only when the plane is emptied for a new viewer, once per
+   * emptying: what a list revision held for these rows is bound to.
+   */
+  readonly viewerGeneration: number;
 }
 
 export interface ChatRecordRefRow {
@@ -50,6 +55,7 @@ export const EMPTY_CHAT_RECORD_REFS: ChatRecordRefs = Object.freeze({
   byKey: Object.freeze({}),
   removedAt: Object.freeze({}),
   seq: 0,
+  viewerGeneration: 0,
 });
 
 function refOf(
@@ -111,7 +117,12 @@ export function chatRecordRefsFromSnapshot(
     }
     byKey[key] = refOf(row, publicIdStated, null);
   }
-  const next: ChatRecordRefs = { byKey, removedAt, seq: held.seq };
+  const next: ChatRecordRefs = {
+    byKey,
+    removedAt,
+    seq: held.seq,
+    viewerGeneration: held.viewerGeneration,
+  };
   return sameRefs(held, next) ? held : next;
 }
 
@@ -130,6 +141,7 @@ export function applyChatRecordRefUpsert(
     byKey: { ...held.byKey, [key]: refOf(row, publicIdStated, seq) },
     removedAt: held.removedAt,
     seq,
+    viewerGeneration: held.viewerGeneration,
   };
 }
 
@@ -141,7 +153,12 @@ export function applyChatRecordRefUpsert(
 export function chatRecordRefsForNewViewer(
   held: ChatRecordRefs,
 ): ChatRecordRefs {
-  return { byKey: {}, removedAt: {}, seq: held.seq + 1 };
+  return {
+    byKey: {},
+    removedAt: {},
+    seq: held.seq + 1,
+    viewerGeneration: held.viewerGeneration + 1,
+  };
 }
 
 /** A stream removal: every owner's entry under the chat id, as the record table drops it. */
@@ -154,11 +171,18 @@ export function applyChatRecordRefRemoval(
   for (const [key, ref] of Object.entries(held.byKey)) {
     if (ref.chatId !== chatId) byKey[key] = ref;
   }
-  return { byKey, removedAt: { ...held.removedAt, [chatId]: seq }, seq };
+  return {
+    byKey,
+    removedAt: { ...held.removedAt, [chatId]: seq },
+    seq,
+    viewerGeneration: held.viewerGeneration,
+  };
 }
 
 function sameRefs(a: ChatRecordRefs, b: ChatRecordRefs): boolean {
-  if (a.seq !== b.seq) return false;
+  if (a.seq !== b.seq || a.viewerGeneration !== b.viewerGeneration) {
+    return false;
+  }
   const aKeys = Object.keys(a.byKey);
   const bKeys = Object.keys(b.byKey);
   if (aKeys.length !== bKeys.length) return false;

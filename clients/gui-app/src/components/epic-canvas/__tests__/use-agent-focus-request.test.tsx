@@ -133,12 +133,16 @@ vi.mock(
   },
 );
 
+// Whether the host the request asks can run it: a test turns it off while the
+// request waits.
+const readiness = vi.hoisted(() => ({ canExecute: true }));
+
 vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
   useReactiveHostReadiness: () => ({
     hostId: "host-1",
     isReady: true,
     hasRpcEndpoint: true,
-    canExecute: true,
+    canExecute: readiness.canExecute,
     requestContextUserId: "user-test",
   }),
 }));
@@ -290,6 +294,7 @@ function mountWith(
 }
 
 beforeEach(() => {
+  readiness.canExecute = true;
   latest = null;
   requestClock.at = 1;
   mocks.settleAttempt.mockReset();
@@ -950,6 +955,56 @@ describe("a route that names an agent whose chat is served by another peer", () 
         await gate.promise;
       });
       // The line is on record now, and the kept answer would decide on it.
+      await act(async () => {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 50);
+        });
+      });
+
+      expect(latestRequest()).toMatchObject({
+        asking: false,
+        agentTarget: null,
+      });
+      expect(expectationOf()).toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it("opens nothing, focuses nothing and files no expectation when the host stops being ready to run the request while the attempt is held, even once it records the line", async () => {
+      const gate = Promise.withResolvers<void>();
+      mocks.settleAttempt.mockImplementation(async (hostId) => {
+        await gate.promise;
+        recordNegotiatedStreamMethodVersions(
+          hostId,
+          new Map([["chat.subscribe", { major: 1, minor: OWNER_AT_LINE }]]),
+        );
+        return "settled";
+      });
+      const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+      resetNegotiatedStreamVersions();
+      answerWith(agentAnswer({ taskId: TASK_ID }));
+      const view = mountWith(route, () => undefined);
+      await waitFor(() => {
+        expect(client.sessions).toHaveLength(1);
+      });
+      state(client, "at-rest");
+      await waitFor(() => {
+        expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      });
+      expect(latestRequest()).toMatchObject({
+        asking: true,
+        agentTarget: null,
+      });
+
+      // The viewer, the host, the method support and the cloud authorization
+      // all stay: only the host's readiness to run the request goes.
+      readiness.canExecute = false;
+      act(() => {
+        view.rerender();
+      });
+      await act(async () => {
+        gate.resolve();
+        await gate.promise;
+      });
       await act(async () => {
         await new Promise<void>((resolve) => {
           setTimeout(resolve, 50);
