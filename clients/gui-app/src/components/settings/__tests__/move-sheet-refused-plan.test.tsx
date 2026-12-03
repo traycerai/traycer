@@ -24,7 +24,11 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { RpcErrorCode } from "@traycer/protocol/framework/index";
 import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
-import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
+import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
+import type {
+  EnvironmentDescriptorV11,
+  EnvironmentHostBinding,
+} from "@traycer/protocol/host/environment/contracts";
 import type {
   EnvironmentMovePlanResponseV20,
   EnvironmentMoveStageResponse,
@@ -41,6 +45,8 @@ import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-h
 import { MoveSheet } from "@/components/settings/move-sheet";
 import { MOVE_DISCLOSURE_VERSION } from "@/components/settings/move-sheet-model";
 import { TeamGiveDialog } from "@/components/settings/panels/team-give-dialog";
+import { HostOverviewSettingsCard } from "@/components/settings/panels/host-overview-settings-card";
+import { WithReceipt } from "@/components/settings/panels/__tests__/ownership-receipt-test-support";
 import {
   GIVE_PLAN,
   GIVE_TEAM_ID,
@@ -77,12 +83,14 @@ const PERSONAL_DIRECTORY: EnvironmentDirectoryResult = {
 const fixtureMock = vi.hoisted(
   (): {
     client: HostClient<HostRpcRegistry> | null;
+    owner: HostOwnerPrincipal;
     binding: {
       auth: unknown;
       directory: { refresh: () => Promise<void> };
     } | null;
   } => ({
     client: null,
+    owner: { kind: "user", id: "user-me" },
     binding: null,
   }),
 );
@@ -253,6 +261,7 @@ interface Computer {
 interface Harness {
   readonly computer: Computer;
   readonly queryClient: QueryClient;
+  readonly firstPlanAnswer: Promise<void>;
   readonly planReads: () => number;
   readonly retries: () => number;
   readonly statusReads: () => number;
@@ -272,15 +281,24 @@ interface Harness {
 
 function mountComputer(computer: Computer, queryClient: QueryClient): Harness {
   const starts: EnvironmentMoveStartRequest[] = [];
+  const firstPlanAnswer = Promise.withResolvers<void>();
+  let answeredFirstPlan = false;
   let retries = 0;
   let heldStatusRead: Promise<void> | null = null;
   let statusReadFailures = 0;
   let heldPlanRead: Promise<void> | null = null;
   let answered: EnvironmentMovePlanResponseV20 | null = null;
   const answerPlan = (): EnvironmentMovePlanResponseV20 => {
-    if (computer.planFailure !== null) throw computer.planFailure;
-    answered = computer.plan;
-    return computer.plan;
+    try {
+      if (computer.planFailure !== null) throw computer.planFailure;
+      answered = computer.plan;
+      return computer.plan;
+    } finally {
+      if (!answeredFirstPlan) {
+        answeredFirstPlan = true;
+        firstPlanAnswer.resolve();
+      }
+    }
   };
   const { client, messenger } = buildEnvironmentClient({
     hostId: HOST_ID,
@@ -345,8 +363,23 @@ function mountComputer(computer: Computer, queryClient: QueryClient): Harness {
     );
   });
   fixtureMock.client = client;
+  fixtureMock.owner = { kind: "user", id: "user-me" };
   fixtureMock.binding = {
     auth: {
+      currentAuthEra: () => ({
+        identity: "user-me",
+        credentialGeneration: 1,
+      }),
+      readHostOwnership: (hostId: string) =>
+        Promise.resolve({
+          kind: "ok",
+          host: {
+            hostId,
+            owner: fixtureMock.owner,
+            kind: "personal",
+            remoteAccess: false,
+          },
+        }),
       environmentCloud: () => authn.cloud,
       listEnvironments: () => Promise.resolve(PERSONAL_DIRECTORY),
     },
@@ -370,6 +403,7 @@ function mountComputer(computer: Computer, queryClient: QueryClient): Harness {
     computer,
     client,
     queryClient,
+    firstPlanAnswer: firstPlanAnswer.promise,
     planReads: () =>
       messenger.calls.filter((call) => call.method === "environment.move.plan")
         .length,
@@ -422,6 +456,52 @@ function mountSheetOn(computer: Computer, queryClient: QueryClient): Harness {
     </QueryClientProvider>,
   );
   openMoveSheet();
+  return harness;
+}
+
+async function mountOverviewWithMoveSheet(computer: Computer): Promise<Harness> {
+  const harness = mountComputer(computer, shortLivedQueryClient());
+  const binding: EnvironmentHostBinding = {
+    hostId: HOST_ID,
+    environment: {
+      environmentId: ENVIRONMENT_ID,
+      ownerKind: "user",
+      ownerId: "user-me",
+      roomId: "room-personal",
+      label: "Personal",
+    },
+    explicit: false,
+    enrolledByUserId: null,
+    canUnbind: false,
+  };
+  const railFollowRef = { current: null };
+  render(
+    <QueryClientProvider client={harness.queryClient}>
+      <RunnerHostProvider runnerHost={createFakeRunnerHost({})}>
+        <WithReceipt>
+          {(receipt) => (
+            <HostOverviewSettingsCard
+              client={harness.client}
+              hostId={HOST_ID}
+              hostName="Old laptop"
+              status={computer.status}
+              binding={binding}
+              owner={{ kind: "user", id: "user-me" }}
+              isLocalMachine
+              receipt={receipt}
+              railFollowRef={railFollowRef}
+            />
+          )}
+        </WithReceipt>
+        <MoveSheet />
+        <MoveProgressDialog />
+      </RunnerHostProvider>
+    </QueryClientProvider>,
+  );
+  const selector = screen.getByRole("combobox", { name: "Environment" });
+  fireEvent.keyDown(selector, { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("option", { name: /^Personal/ }));
+  await settle();
   return harness;
 }
 
@@ -533,6 +613,7 @@ afterEach(() => {
   cleanup();
   resetNegotiatedManifests();
   fixtureMock.client = null;
+  fixtureMock.owner = { kind: "user", id: "user-me" };
   fixtureMock.binding = null;
   useAuthStore.getState().setSignedOut();
 });
@@ -560,7 +641,7 @@ describe("<MoveSheet /> after a refused plan read", () => {
     expect(acceptIsDisabled()).toBe(true);
   });
 
-  it("hands a refused plan with a retrying move still registering to progress", async () => {
+  it("keeps a refused plan loading while a retrying give is still registering", async () => {
     const harness = mountSheet({
       plan: STALE_PLAN,
       planFailure: NOT_AWAITING,
@@ -576,18 +657,115 @@ describe("<MoveSheet /> after a refused plan read", () => {
       servesRetry: true,
     });
 
-    await waitFor(() =>
-      expect(useMoveProgressDialogStore.getState().target).toEqual({
-        hostId: HOST_ID,
-        hostName: "Old laptop",
-      }),
-    );
-
-    expect(useMoveSheetStore.getState().target).toBeNull();
-    expect(screen.getByTestId("move-progress-dialog")).toBeTruthy();
+    await settle();
+    expect(await screen.findByTestId("move-sheet-loading")).toBeTruthy();
+    await harness.firstPlanAnswer;
+    await waitFor(() => expect(harness.statusReads()).toBeGreaterThan(0));
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.status"),
+      });
+    });
+    expect(useMoveSheetStore.getState().target).toEqual({
+      hostId: HOST_ID,
+      hostName: "Old laptop",
+    });
+    expect(useMoveProgressDialogStore.getState().target).toBeNull();
+    expect(screen.queryByTestId("move-progress-dialog")).toBeNull();
     expect(screen.queryByTestId("move-sheet-not-awaiting")).toBeNull();
     expect(screen.queryByText(NOT_AWAITING.message)).toBeNull();
     expect(harness.starts).toEqual([]);
+  });
+
+  it("opens Personal from the Overview during a give, waits, then draws the plan when consent is asked again", async () => {
+    const harness = await mountOverviewWithMoveSheet({
+      plan: STALE_PLAN,
+      planFailure: NOT_AWAITING,
+      status: environmentStatusFixture({
+        planes: { records: "local", broker: "local", room: "local" },
+        setup: { stage: "moving_settings", state: "awaiting_consent" },
+        move: {
+          state: "running",
+          attemptId: ATTEMPT_ID,
+          acceptanceId: ACCEPTANCE_ID,
+        },
+      }),
+      servesRetry: true,
+    });
+
+    await harness.firstPlanAnswer;
+    expect(useMoveSheetStore.getState().target).toEqual({
+      hostId: HOST_ID,
+      hostName: "Old laptop",
+    });
+    expect(await screen.findByTestId("move-sheet-loading")).toBeTruthy();
+    await waitFor(() => expect(harness.statusReads()).toBeGreaterThan(0));
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.status"),
+      });
+    });
+    expect(screen.queryByText("Moving Old laptop to Personal")).toBeNull();
+    expect(screen.queryByTestId("move-progress-dialog")).toBeNull();
+
+    const previousPlans = harness.planReads();
+    harness.computer.status = awaitingConsentStatus();
+    harness.computer.planFailure = null;
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.status"),
+      });
+    });
+
+    await waitFor(() =>
+      expect(harness.planReads()).toBeGreaterThan(previousPlans),
+    );
+    expect(await screen.findByTestId("move-sheet-moves-summary")).toBeTruthy();
+    expect(screen.queryByTestId("move-sheet-loading")).toBeNull();
+    expect(screen.queryByText(NOT_AWAITING.message)).toBeNull();
+    expect(useMoveSheetStore.getState().target).not.toBeNull();
+    expect(useMoveProgressDialogStore.getState().target).toBeNull();
+  });
+
+  it("closes the Overview-opened Move sheet when the give leaves the computer team-owned", async () => {
+    const harness = await mountOverviewWithMoveSheet({
+      plan: STALE_PLAN,
+      planFailure: NOT_AWAITING,
+      status: environmentStatusFixture({
+        planes: { records: "local", broker: "local", room: "local" },
+        setup: { stage: "moving_settings", state: "awaiting_consent" },
+        move: {
+          state: "running",
+          attemptId: ATTEMPT_ID,
+          acceptanceId: ACCEPTANCE_ID,
+        },
+      }),
+      servesRetry: true,
+    });
+    await harness.firstPlanAnswer;
+    expect(await screen.findByTestId("move-sheet-loading")).toBeTruthy();
+    await waitFor(() => expect(harness.statusReads()).toBeGreaterThan(0));
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.status"),
+      });
+    });
+
+    fixtureMock.owner = { kind: "team", id: GIVE_TEAM_ID, name: "Acme" };
+    harness.computer.status = environmentStatusFixture({
+      principal: { kind: "team", teamName: "Acme" },
+    });
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.status"),
+      });
+    });
+
+    await waitFor(() => expect(useMoveSheetStore.getState().target).toBeNull());
+    expect(useMoveProgressDialogStore.getState().target).toBeNull();
+    expect(screen.queryByTestId("move-sheet-not-awaiting")).toBeNull();
+    expect(screen.queryByTestId("move-progress-dialog")).toBeNull();
+    expect(screen.queryByText(NOT_AWAITING.message)).toBeNull();
   });
 
   it("hands a sheet opened before another computer's completed move to progress when its plan is refused", async () => {

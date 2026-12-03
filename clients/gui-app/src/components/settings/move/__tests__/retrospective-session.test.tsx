@@ -770,6 +770,36 @@ function leaveSignInHandlers(
   };
 }
 
+/** A Stop pressed with a sign-in kept, then its sheet closed by X while the Stop is out. */
+async function closeStopSheetWhilePending(): Promise<{
+  readonly answer: PromiseWithResolvers<EnvironmentMoveStopResponseV11>;
+}> {
+  const answer = Promise.withResolvers<EnvironmentMoveStopResponseV11>();
+  const requested = Promise.withResolvers<void>();
+  renderSessionWith(SHARED_UNRECORDED, [], [], {
+    onOpenChange: vi.fn(),
+    fullManifest: true,
+    toaster: true,
+    extraHandlers: leaveSignInHandlers(() => {
+      requested.resolve();
+      return answer.promise;
+    }),
+  });
+
+  fireEvent.click(await screen.findByTestId("retrospective-stop-sharing"));
+  const row = await screen.findByTestId("personal-leave-codex-folder-one");
+  fireEvent.click(within(row).getByRole("button", { name: "Sign in" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+  expect(await screen.findByText("Signed in")).toBeTruthy();
+  fireEvent.click(screen.getByTestId("stop-sharing-confirm"));
+  await requested.promise;
+
+  const sheet = screen.getByTestId("stop-sharing-sheet");
+  fireEvent.click(within(sheet).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByTestId("stop-sharing-sheet")).toBeNull());
+  return { answer };
+}
+
 describe("<RetrospectiveSession /> a Stop pressed on the retrospective", () => {
   it("still reports a sign-in it could not keep after the Stop turns the computer's planes to stopped", async () => {
     let answerStop: (answer: EnvironmentMoveStopResponseV11) => void = () =>
@@ -824,6 +854,42 @@ describe("<RetrospectiveSession /> a Stop pressed on the retrospective", () => {
         "The sign-in for Work wasn't kept. It works until Codex asks for a new sign-in.",
       ),
     ).toBeTruthy();
+  });
+
+  it("reports a sign-in it could not keep after its closed sheet's Stop succeeds", async () => {
+    const { answer } = await closeStopSheetWhilePending();
+
+    await act(async () => {
+      answer.resolve({
+        outcome: "stopped",
+        profileResults: [
+          {
+            providerId: "codex",
+            profileId: "folder-one",
+            signIn: "installation-failed",
+          },
+        ],
+      });
+      await answer.promise;
+    });
+
+    const line =
+      "The sign-in for Work wasn't kept. It works until Codex asks for a new sign-in.";
+    expect(await screen.findByText(line)).toBeTruthy();
+    expect(screen.getAllByText(line)).toHaveLength(1);
+  });
+
+  it("keeps the stop failure toast when its sheet closes while Stop is pending", async () => {
+    const { answer } = await closeStopSheetWhilePending();
+
+    await act(async () => {
+      answer.reject(new Error("The computer refused to stop sharing."));
+      await answer.promise.catch(() => undefined);
+    });
+
+    const failure = "Couldn't stop using Personal on this computer.";
+    expect(await screen.findByText(failure)).toBeTruthy();
+    expect(screen.getAllByText(failure)).toHaveLength(1);
   });
 });
 

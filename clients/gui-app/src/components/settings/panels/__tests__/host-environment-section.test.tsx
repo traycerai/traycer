@@ -49,7 +49,10 @@ import {
 } from "@/components/settings/host-scope/host-scope-fixture";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
-import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
+import type {
+  EnvironmentStatusResponseV11,
+  EnvironmentStatusResponseV13,
+} from "@traycer/protocol/host/environment-schemas";
 import type {
   EnvironmentMoveOutcomeAnswer,
   EnvironmentMovePlanRequestV20,
@@ -1155,7 +1158,11 @@ async function startGiveThenLoseHost(
 
 async function closeGiveWhileStartIsPending(
   start: Promise<EnvironmentMoveOutcomeAnswer>,
-): Promise<{ readonly section: MountedSection; readonly calls: GiveCalls }> {
+): Promise<{
+  readonly section: MountedSection;
+  readonly calls: GiveCalls;
+  readonly events: readonly string[];
+}> {
   const calls = giveCalls();
   const events: string[] = [];
   const section = await openGive({
@@ -1173,7 +1180,42 @@ async function closeGiveWhileStartIsPending(
   await waitFor(() => expect(calls.starts).toHaveLength(1));
   fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  return { section, calls };
+  return { section, calls, events };
+}
+
+async function startRunningGiveThenClose(): Promise<{
+  readonly section: MountedSection;
+  readonly calls: GiveCalls;
+  readonly setStatus: (status: EnvironmentStatusResponseV13) => void;
+}> {
+  const calls = giveCalls();
+  const events: string[] = [];
+  let status = giveMoveStatus("running", GIVE_ATTEMPT_ID);
+  const runningRead = Promise.withResolvers<void>();
+  const section = await openGive({
+    ...giveHostHandlers(calls, events),
+    "environment.status": () => {
+      if (calls.starts.length > 0 && status.move?.state === "running")
+        runningRead.resolve();
+      return status;
+    },
+  });
+  installGiveAcceptanceTransport(() => true, events);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Confirm at this computer" }),
+  );
+  await waitFor(() => expect(calls.starts).toHaveLength(1));
+  await runningRead.promise;
+  expect(await screen.findByTestId("team-computer-transfer-progress")).toBeTruthy();
+  fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  return {
+    section,
+    calls,
+    setStatus: (nextStatus) => {
+      status = nextStatus;
+    },
+  };
 }
 
 /** A claim whose confirm is pressed; `finish` lets the claim answer "ok". */
@@ -1256,7 +1298,7 @@ describe("HostEnvironmentSection's give and claim receipt across the computer's 
       return ownershipReadback.promise;
     });
     const start = Promise.withResolvers<EnvironmentMoveOutcomeAnswer>();
-    const { section } = await closeGiveWhileStartIsPending(start.promise);
+    const { section, events } = await closeGiveWhileStartIsPending(start.promise);
 
     await act(async () => {
       start.resolve({
@@ -1266,6 +1308,7 @@ describe("HostEnvironmentSection's give and claim receipt across the computer's 
       });
       await start.promise;
     });
+    await waitFor(() => expect(events).toContain("status:done"));
     const ownershipRead = section.queryClient.invalidateQueries({
       queryKey: authQueryKeys.hostOwnership(mocks.auth, "user-me", "host-a"),
     });
@@ -1309,6 +1352,24 @@ describe("HostEnvironmentSection's give and claim receipt across the computer's 
         acceptanceId: GIVE_ACCEPTANCE_ID,
       });
       await start.promise;
+    });
+
+    await waitFor(() =>
+      expect(toasts.error).toHaveBeenCalledWith(
+        "Giving this computer to Acme was not finished.",
+      ),
+    );
+    expect(toasts.error).toHaveBeenCalledOnce();
+  });
+
+  it("shows one unfinished-give toast when its closed running attempt later needs a person", async () => {
+    const { section, setStatus } = await startRunningGiveThenClose();
+    setStatus(giveMoveStatus("needs_person", GIVE_ATTEMPT_ID));
+
+    await act(async () => {
+      await section.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.status"),
+      });
     });
 
     await waitFor(() =>
