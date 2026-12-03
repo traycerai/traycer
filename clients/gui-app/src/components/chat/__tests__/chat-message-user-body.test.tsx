@@ -2891,6 +2891,31 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     screen.getByRole("button", { name: "Cancel delete" });
   });
 
+  it("shows no editor for an edit in progress while the bubble view is on, and the edit is there again in the Detailed view", () => {
+    const actions = editingUserActions(STRUCTURED_USER_CONTENT);
+    const message = plainUserMessage("Investigate this failure.");
+    const wrap = (bubbles: boolean): ReactNode => (
+      <ChatExpansionTestProviders tileInstanceId="user-body-test-tile">
+        <TabHostProvider hostId={TAB_HOST_ID}>
+          <Conversation bubbles={bubbles}>
+            <UserMessageBody actions={actions} message={message} />
+          </Conversation>
+        </TabHostProvider>
+      </ChatExpansionTestProviders>
+    );
+    const { rerender } = rtlRender(wrap(false));
+    screen.getByRole("button", { name: "Send edit" });
+
+    rerender(wrap(true));
+    expect(screen.queryByRole("button", { name: "Send edit" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Edit message" })).toBeNull();
+    openMore();
+    expect(menuItemNames()).toEqual(["Copy text"]);
+
+    rerender(wrap(false));
+    screen.getByRole("button", { name: "Send edit" });
+  });
+
   it("still offers Edit and Delete for the same message in the Detailed view", () => {
     const onEdit = vi.fn();
     render(

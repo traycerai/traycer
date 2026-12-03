@@ -1110,7 +1110,9 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
 /**
  * What a row of a bot's conversation ends on: a bubble's line showing nothing
  * at rest, which opens over the gap below it; a bubble's time; or anything
- * else. The person's line shows at rest while a delete waits for its confirm.
+ * else. The person's line never shows at rest: a delete waiting for its
+ * confirm and an edit in progress belong to the Detailed view and draw nothing
+ * here, while a row still being delivered has its footer under the line.
  */
 type CourierRowEnding = "closed-line" | "time" | "other";
 
@@ -1122,11 +1124,7 @@ function courierRowEnding(input: {
 }): CourierRowEnding {
   const { message, actions } = input;
   if (message.role === "user") {
-    const followed =
-      actions?.type === "user" &&
-      (actions.confirmingDelete ||
-        actions.deliveryPhase !== null ||
-        actions.editing !== null);
+    const followed = actions?.type === "user" && actions.deliveryPhase !== null;
     return followed ? "other" : "closed-line";
   }
   if (message.role !== "assistant" || message.runState !== null) {

@@ -1948,23 +1948,32 @@ async function waitForChatTileLoaded(): Promise<void> {
 }
 
 /**
- * Edits or deletes the person's own message where a bot's conversation offers
- * it: the More menu on the line under its bubble.
+ * Edits or deletes the person's own message where it is offered: the Detailed
+ * view's message menu. A bot's conversation offers neither, so a case that
+ * uses this renders the tile in its Detailed view.
  */
-function chooseOwnMessageAction(
+async function chooseOwnMessageAction(
   messageId: string,
   action: "Edit" | "Delete",
-): void {
-  const row = document.querySelector<HTMLElement>(
-    `[data-message-id="${messageId}"]`,
-  );
-  if (row === null) {
-    throw new Error(`Expected the row of ${messageId}`);
-  }
-  // Radix's DropdownMenuTrigger opens on pointerdown, not the click event.
-  fireEvent.pointerDown(within(row).getByRole("button", { name: "More" }), {
-    button: 0,
+): Promise<void> {
+  const trigger = await waitFor(() => {
+    // The minimap's tick for the message carries its id too.
+    const found = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        `[data-message-id="${messageId}"]`,
+      ),
+    )
+      .flatMap((element) =>
+        within(element).queryAllByRole("button", { name: "Message actions" }),
+      )
+      .at(0);
+    if (found === undefined) {
+      throw new Error(`Expected the message menu of ${messageId}`);
+    }
+    return found;
   });
+  // Radix's DropdownMenuTrigger opens on pointerdown, not the click event.
+  fireEvent.pointerDown(trigger, { button: 0 });
   fireEvent.keyDown(screen.getByRole("menuitem", { name: action }), {
     key: "Enter",
   });
@@ -4045,6 +4054,7 @@ describe("<ChatTile />", () => {
   // tile's own call, the reducer's begin and clear - and asserts the DELTA, so
   // it fails if the charge is wrong in either direction.
   it("charges an open inline edit's images and releases them on Cancel, without unmounting", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
     await waitForChatTileLoaded();
 
@@ -4064,7 +4074,7 @@ describe("<ChatTile />", () => {
     // a holder's: nothing in this renderer is keeping those bytes alive.
     const beforeEdit = measureFreeImageBytes();
 
-    chooseOwnMessageAction(hostUserMessageWithImage().messageId, "Edit");
+    await chooseOwnMessageAction(hostUserMessageWithImage().messageId, "Edit");
 
     // `beginInlineEdit` seeds `currentContent` from the saved message, so the
     // edit is now the holder and the image is charged.
@@ -4080,11 +4090,12 @@ describe("<ChatTile />", () => {
   });
 
   it("sends delete-message-suffix after inline confirmation", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 
     await waitForChatTileLoaded();
 
-    chooseOwnMessageAction(hostUserMessage().messageId, "Delete");
+    await chooseOwnMessageAction(hostUserMessage().messageId, "Delete");
     expect(chatHarness.sent).toHaveLength(0);
 
     fireEvent.click(getButtonByAriaLabel("Confirm delete"));
@@ -4101,6 +4112,7 @@ describe("<ChatTile />", () => {
     useComposerRunSettingsStore.setState({
       globalLastRunSettingsByHostId: { [HOST_ID]: QUEUED_SETTINGS },
     });
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 
     await waitForChatTileLoaded();
@@ -4123,7 +4135,7 @@ describe("<ChatTile />", () => {
 
     await waitForChatTileLoaded();
 
-    chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
+    await chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
     const sendEditButton = getButtonByAriaLabel("Send edit");
     if (!(sendEditButton instanceof HTMLButtonElement)) {
       throw new Error("expected send edit button");
@@ -4141,11 +4153,12 @@ describe("<ChatTile />", () => {
   });
 
   it("clears the inline editor after an edit action is accepted", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 
     await waitForChatTileLoaded();
 
-    chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
+    await chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
     pasteInlineEditText(" updated");
     expect(getButtonByAriaLabel("Send edit")).not.toBeNull();
 
@@ -4185,6 +4198,7 @@ describe("<ChatTile />", () => {
   });
 
   it("returns to end-follow when an inline edit is submitted from scrollback", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
     await waitForChatTileLoaded();
     const scrollNode = screen.getByTestId("chat-messages-scroll");
@@ -4198,7 +4212,7 @@ describe("<ChatTile />", () => {
       expect(scrollNode.dataset.scrollMode).toBe("free-scrolling");
     });
 
-    chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
+    await chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
     fireEvent.click(getButtonByAriaLabel("Send edit"));
 
     expect(chatHarness.sent[0]?.kind).toBe("editUserMessage");
@@ -4208,6 +4222,7 @@ describe("<ChatTile />", () => {
   });
 
   it("returns to the reopened editor when an edit from scrollback is rejected", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
     await waitForChatTileLoaded();
     const scrollNode = screen.getByTestId("chat-messages-scroll");
@@ -4222,7 +4237,7 @@ describe("<ChatTile />", () => {
     });
 
     const originalMessageId = hostUserMessage().messageId;
-    chooseOwnMessageAction(originalMessageId, "Edit");
+    await chooseOwnMessageAction(originalMessageId, "Edit");
     fireEvent.click(getButtonByAriaLabel("Send edit"));
     await waitFor(() => {
       expect(scrollNode.dataset.scrollMode).toBe("following-end");
@@ -4287,13 +4302,14 @@ describe("<ChatTile />", () => {
     chatHarness.teardown();
     chatHarness.installWithEvents("owner", [], null, [chatImportedEvent()]);
 
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 
     await waitForChatTileLoaded();
 
     // An inline edit runs on the tile's OWN settings chain rather than the
     // composer's picker store, so the frame it sends reads that chain directly.
-    chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
+    await chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
     fireEvent.click(getButtonByAriaLabel("Send edit"));
 
     const frame = chatHarness.sent[0];
@@ -8386,11 +8402,12 @@ describe("<ChatTile />", () => {
     });
 
     it("withholds the suggestion while an edit-and-resend is unacknowledged, then offers it again on a rejection", async () => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
       await renderWithHostSuggestion();
       emptyTheComposerDraft();
       expect(composerPlaceholders()).toContain(SUGGESTION);
 
-      chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
+      await chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
       pasteInlineEditText(" updated");
       fireEvent.click(getButtonByAriaLabel("Send edit"));
 

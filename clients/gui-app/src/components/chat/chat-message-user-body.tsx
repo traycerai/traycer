@@ -191,7 +191,11 @@ export function UserMessageBody({
   actions,
   message,
 }: UserBodyProps): ReactNode {
-  const editing = actions?.editing ?? null;
+  const courierSkin = useCourierSkin();
+  // Editing a message is the Detailed view's. An edit started there stays in
+  // the tile while the bubble view is on, with no editor here to show it or
+  // send it, and is there again when the person goes back.
+  const editing = courierSkin ? null : (actions?.editing ?? null);
 
   if (message.role !== "user") {
     return (

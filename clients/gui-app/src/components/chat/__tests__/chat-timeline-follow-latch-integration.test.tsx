@@ -40,6 +40,10 @@ import {
   type TranscriptListRow,
 } from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
+import type { ChatMessageUserActions } from "@/components/chat/chat-message";
+import { CourierThreadContext } from "@/components/courier/courier-thread-context";
+import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { makeMessage, makeMessages } from "./chat-message-fixtures";
 import {
   advanceLegendListFrames,
@@ -253,6 +257,10 @@ interface RenderTimelineOptions {
   readonly header: ReactNode | undefined;
   /** The bot chat or thread the conversation is, `null` outside one. */
   readonly courierScope: CourierChatScope | null | undefined;
+  /** What the person's own rows offer; the bot's rows offer nothing here. */
+  readonly userMessageActions: ChatMessageUserActions | null | undefined;
+  /** The conversation's runs and separators, which draw its rows as bubbles. */
+  readonly courierMarks: CourierThreadMarks | null | undefined;
   readonly onFollowIntentChange: ((isFollowing: boolean) => void) | undefined;
   readonly followLatchRef:
     | RefObject<ChatTimelineFollowLatch | null>
@@ -288,36 +296,42 @@ function renderTimeline(
   ): ReactNode => (
     <CourierSkinContext value={options.courierSkin ?? false}>
       <CourierChatScopeContext value={options.courierScope ?? null}>
-        <ChatTimelineHeaderContext value={options.header ?? null}>
-          <div
-            style={{
-              height: VIEWPORT_HEIGHT_PX,
-              width: VIEWPORT_WIDTH_PX,
-            }}
-          >
-            <ChatTimeline
-              rows={transcriptListRows({
-                window: null,
-                rendered: messages,
-                splitLongTurns: true,
-              })}
-              taskTitle="follow-latch integration"
-              backgroundToolBlockIds={new Set()}
-              getMessageActions={() => null}
-              nextStepActions={null}
-              listRef={listRef}
-              isTranscriptWindowInvalidated={false}
-              className="h-full"
-              initialScrollAtEnd={initialScrollAtEnd}
-              contentInsetEndAdjustment={contentInsetEndAdjustment}
-              onItemSizeChanged={options.onItemSizeChanged}
-              onListMetricsChange={options.onListMetricsChange}
-              onFollowIntentChange={options.onFollowIntentChange}
-              followLatchRef={options.followLatchRef}
-              isReattachSuppressed={options.isReattachSuppressed}
-            />
-          </div>
-        </ChatTimelineHeaderContext>
+        <CourierThreadContext value={options.courierMarks ?? null}>
+          <ChatTimelineHeaderContext value={options.header ?? null}>
+            <div
+              style={{
+                height: VIEWPORT_HEIGHT_PX,
+                width: VIEWPORT_WIDTH_PX,
+              }}
+            >
+              <ChatTimeline
+                rows={transcriptListRows({
+                  window: null,
+                  rendered: messages,
+                  splitLongTurns: true,
+                })}
+                taskTitle="follow-latch integration"
+                backgroundToolBlockIds={new Set()}
+                getMessageActions={(message) =>
+                  message.role === "user"
+                    ? (options.userMessageActions ?? null)
+                    : null
+                }
+                nextStepActions={null}
+                listRef={listRef}
+                isTranscriptWindowInvalidated={false}
+                className="h-full"
+                initialScrollAtEnd={initialScrollAtEnd}
+                contentInsetEndAdjustment={contentInsetEndAdjustment}
+                onItemSizeChanged={options.onItemSizeChanged}
+                onListMetricsChange={options.onListMetricsChange}
+                onFollowIntentChange={options.onFollowIntentChange}
+                followLatchRef={options.followLatchRef}
+                isReattachSuppressed={options.isReattachSuppressed}
+              />
+            </div>
+          </ChatTimelineHeaderContext>
+        </CourierThreadContext>
       </CourierChatScopeContext>
     </CourierSkinContext>
   );
@@ -771,6 +785,61 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
     expect(onListMetricsChange).toHaveBeenLastCalledWith({
       topOffsetAdjustment: LEGEND_LIST_HEADER_PX,
     });
+  });
+
+  it("keeps the room a person's line opens in, in a bot's conversation, while the Detailed view holds a delete and an edit for that message", async () => {
+    setLegendListScrollContainerScrollHeightOverride(VIEWPORT_HEIGHT_PX);
+    const content: JsonContent = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "Fix it." }] },
+      ],
+    };
+    const waiting: ChatMessageUserActions = {
+      type: "user",
+      deliveryPhase: null,
+      enabled: true,
+      confirmingDelete: true,
+      editing: {
+        initialContent: content,
+        currentContent: content,
+        pending: false,
+        canSubmit: true,
+        slashProviderId: "claude",
+        slashProfileId: null,
+        mentionRoots: [],
+        fallbackToGlobalMentionRoots: true,
+        currentEpicId: "epic-1",
+        onSnapshot: () => undefined,
+        onSubmit: () => undefined,
+        onCancel: () => undefined,
+      },
+      onEdit: () => undefined,
+      onDeleteRequest: () => undefined,
+      onDeleteConfirm: () => undefined,
+      onDeleteCancel: () => undefined,
+    };
+    const messages = [makeMessage(0, "user"), makeMessage(1, "assistant")];
+    renderTimeline({
+      messages,
+      courierSkin: true,
+      userMessageActions: waiting,
+      courierMarks: {
+        dayBefore: new Map(),
+        botBubbleTime: new Map(),
+        runEnd: new Set(),
+        cardRunTime: new Map(),
+        unreadFrom: null,
+      },
+    });
+    await settleLegendList();
+
+    const row = document.querySelector<HTMLElement>(
+      `[data-message-id="${messages[0].id}"][data-row-key]`,
+    );
+    expect(row?.className).toContain("pb-6.5");
+    expect(screen.queryByLabelText("Confirm delete")).toBeNull();
+    expect(screen.queryByLabelText("Send edit")).toBeNull();
   });
 
   it("draws a bot's short conversation's header directly above its first row, below the pad that holds it at the bottom", async () => {
