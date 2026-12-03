@@ -1,7 +1,9 @@
 import { useEffect, type ReactNode } from "react";
+import { subscribeRemoteSessionReadiness } from "@traycer-clients/shared/host-transport/remote/index";
 import { startHeldLandingSends } from "@/lib/epics/held-landing-sends";
 import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import {
   getHostBindingSnapshot,
   subscribeHostBindingSnapshot,
@@ -16,8 +18,10 @@ function subscribeClientChanges(listener: () => void): () => void {
       getHostBindingSnapshot()?.directory.onChange(listener);
     listener();
   });
+  const stopRemoteReadiness = subscribeRemoteSessionReadiness(listener);
   return () => {
     stop();
+    stopRemoteReadiness();
     directorySubscription?.dispose();
   };
 }
@@ -32,7 +36,9 @@ export function HeldLandingSendsDriver(): ReactNode {
     if (!desktopLandingSends()) return undefined;
     const clientFor = (hostId: string) => {
       const client = resolveNamedHostClient(getHostBindingSnapshot(), hostId);
-      return client?.getActiveHostId() === hostId ? client : null;
+      return dialableHostEndpoint(client?.getActiveHost() ?? null) === null
+        ? null
+        : client;
     };
     return startHeldLandingSends({
       windowStartedAt: performance.timeOrigin,

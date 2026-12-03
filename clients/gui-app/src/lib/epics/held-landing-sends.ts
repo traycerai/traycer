@@ -338,6 +338,7 @@ function attemptDeliveryDelete(
  */
 export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   const startedAt = deps.windowStartedAt ?? Date.now();
+  let awaitingFirstRead = useLandingSendStamps.getState().view === null;
   const waiting = new Map<
     string,
     { readonly stamp: LandingSendStamp; readonly controller: AbortController }
@@ -411,7 +412,11 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   const reconcile = (): void => {
     if (driver.signal.aborted) return;
     const state = useLandingSendStamps.getState();
-    if (state.view !== null) followDeliveries(state.view);
+    const recoveredFirstRead = awaitingFirstRead && state.view !== null;
+    if (state.view !== null) {
+      awaitingFirstRead = false;
+      followDeliveries(state.view);
+    }
     const stamps = { ...state.view?.clearedStamps, ...state.view?.stamps };
     for (const [draftId, entry] of waiting) {
       if (
@@ -428,8 +433,13 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
       if (waiting.has(draftId)) continue;
       const controller = new AbortController();
       waiting.set(draftId, { stamp, controller });
+      const deadline = deadlineOf(stamp);
+      const readyBy = deadlineReadinessUntil(deadline, startedAt);
       void settleAtDeadline(draftId, stamp, deps, {
-        readyBy: deadlineReadinessUntil(deadlineOf(stamp), startedAt),
+        readyBy:
+          recoveredFirstRead && deadline <= startedAt
+            ? lateReadinessUntil(readyBy)
+            : readyBy,
         waiting: controller.signal,
         driver: driver.signal,
       })
@@ -508,7 +518,9 @@ async function settleImportedHandoff(
   signal: AbortSignal,
 ): Promise<void> {
   const deadline = handoff.createdAt + HELD_LANDING_SEND_DEADLINE_MS;
-  const readyBy = deadlineReadinessUntil(deadline, startedAt);
+  const readyBy = lateReadinessUntil(
+    deadlineReadinessUntil(deadline, startedAt),
+  );
   const target =
     handoff.hostId === null ||
     handoff.userId === null ||
@@ -698,11 +710,13 @@ async function settleAtDeadline(
 }
 
 function deadlineReadinessUntil(deadline: number, startedAt: number): number {
-  const readyBy =
-    deadline <= startedAt
-      ? startedAt + OVERDUE_STARTUP_READINESS_MS
-      : deadline + RUNNING_DEADLINE_READINESS_MS;
-  // A late import or held read may first reveal the send after it was due.
+  return deadline <= startedAt
+    ? startedAt + OVERDUE_STARTUP_READINESS_MS
+    : deadline + RUNNING_DEADLINE_READINESS_MS;
+}
+
+/** A handoff arriving late or a cold read fault can hide an overdue send. */
+function lateReadinessUntil(readyBy: number): number {
   const seenAt = Date.now();
   return seenAt <= readyBy + DEADLINE_LOOKUP_MS
     ? readyBy

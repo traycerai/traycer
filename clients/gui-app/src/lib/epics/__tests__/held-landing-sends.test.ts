@@ -8,6 +8,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { hostRpcRegistry, type DraftDocument } from "@traycer/protocol/host";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { QueryClient } from "@tanstack/react-query";
@@ -837,6 +838,149 @@ describe("a landing Send on the desktop", () => {
     expect(shownDrafts(after)).toEqual([]);
   });
 
+  async function stopWithOverdueSend(host: FakeHost): Promise<string> {
+    const original = await startMain(null);
+    const sender = await openWindow(original, {
+      id: "w1",
+      userId: ALICE,
+      host,
+    });
+    await writeDraft(sender, DRAFT, "ship it");
+    await pressSend(sender, "epic-a", ALICE, DRAFT);
+    host.epics.add("epic-a");
+    await landed(original.disk.flush());
+    for (const stop of stops.splice(0)) stop();
+    original.stop();
+    mains.splice(mains.indexOf(original), 1);
+    await elapse(DEADLINE_MS + 1_000);
+    return original.directory;
+  }
+
+  it("waits for the named host's endpoint even after its directory row is published", async () => {
+    const host = new FakeHost();
+    const main = await startMain(await stopWithOverdueSend(host));
+    const launchedAt = Date.now();
+    const window = await openWindow(main, {
+      id: "w1",
+      userId: undefined,
+      host,
+    });
+    const runtime = await import("@/lib/host/runtime");
+    const messenger =
+      await import("@traycer-clients/shared/host-transport/host-messenger");
+    const { createElement } = await import("react");
+    const { render } = await import("@testing-library/react/pure");
+    const directoryListeners = new Set<() => void>();
+    const bindingListeners = new Set<() => void>();
+    const readyEntry = { ...mockLocalHostEntry, hostId: HOST };
+    let row: HostDirectoryEntry = {
+      ...readyEntry,
+      websocketUrl: null,
+      transportDialability: "not-dialable",
+    };
+    let bindingPublished = false;
+    const rpc = vi.fn<HostRequester<HostRpcRegistry>["request"]>();
+    rpc.mockImplementation((method, params) =>
+      row.websocketUrl === null
+        ? Promise.reject(new Error("host is still starting"))
+        : host.client(messenger).request(method, params),
+    );
+    const binding = {
+      hostClient: {
+        createRequesterForHostId: () => ({
+          getActiveHostId: () => HOST,
+          getActiveHost: () => row,
+          request: rpc,
+        }),
+      },
+      directory: {
+        onChange(listener: () => void) {
+          directoryListeners.add(listener);
+          return { dispose: () => directoryListeners.delete(listener) };
+        },
+      },
+    };
+    vi.doMock("@/lib/host/runtime", () => ({
+      ...runtime,
+      getHostBindingSnapshot: () => (bindingPublished ? binding : null),
+      subscribeHostBindingSnapshot(listener: () => void) {
+        bindingListeners.add(listener);
+        return () => bindingListeners.delete(listener);
+      },
+    }));
+    stops.push(() => {
+      vi.doUnmock("@/lib/host/runtime");
+    });
+    const timeOrigin = vi
+      .spyOn(performance, "timeOrigin", "get")
+      .mockReturnValue(launchedAt);
+    stops.push(() => timeOrigin.mockRestore());
+    const { HeldLandingSendsDriver } =
+      await import("@/providers/held-landing-sends-driver");
+    const mounted = render(createElement(HeldLandingSendsDriver));
+    stops.push(mounted.unmount);
+    await elapse(2_000);
+    signIn(window.auth, ALICE);
+    bindingPublished = true;
+    for (const listener of bindingListeners) listener();
+    await elapse(0);
+    expect(stampShown(window, DRAFT)).toBe(true);
+    expect(rpc).not.toHaveBeenCalled();
+
+    await elapse(2_000);
+    row = readyEntry;
+    for (const listener of directoryListeners) listener();
+    await elapse(0);
+    expect(host.asked).toEqual(["epic-a"]);
+    expect(main.store.retiredState(DRAFT)).toBe("retired");
+    expect(shownDrafts(window)).toEqual([]);
+  });
+
+  it("settles at once when the driver mounts after the readable stamp's launch budget", async () => {
+    const host = new FakeHost();
+    const main = await startMain(await stopWithOverdueSend(host));
+    const windowStartedAt = Date.now();
+    const hostClient = heldHostClient();
+    const window = await openWindow(main, {
+      id: "w1",
+      userId: undefined,
+      host,
+      hostClient,
+      windowStartedAt,
+    });
+    expect(stampShown(window, DRAFT)).toBe(true);
+
+    await elapse(11_000);
+    window.drive();
+    await elapse(1);
+    expect(stampShown(window, DRAFT)).toBe(false);
+    signIn(window.auth, ALICE);
+    hostClient.open();
+    await elapse(1_000);
+    expect(host.asked).toEqual([]);
+    expect(main.draftIds("w1")).toEqual([DRAFT]);
+  });
+
+  it("checks an overdue send when an unreadable ledger first reveals it after startup", async () => {
+    const host = new FakeHost();
+    const directory = await stopWithOverdueSend(host);
+    const ledger = join(directory, "landing-sends.json");
+    await rename(ledger, `${ledger}.saved`);
+    await mkdir(ledger);
+    const main = await startMain(directory);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    window.drive();
+    await elapse(11_000);
+    expect(host.asked).toEqual([]);
+
+    await rmdir(ledger);
+    await rename(`${ledger}.saved`, ledger);
+    main.clock.advance(1_000);
+    await elapse(1);
+    expect(host.asked).toEqual(["epic-a"]);
+    expect(main.store.retiredState(DRAFT)).toBe("retired");
+  });
+
   it.each([
     { name: "sign-in late", authAt: 4_000, clientAt: 0 },
     { name: "client late", authAt: 0, clientAt: 4_000 },
@@ -847,22 +991,7 @@ describe("a landing Send on the desktop", () => {
     "settles an overdue send after starting before startup readiness ($name)",
     async ({ authAt, clientAt, signedOut }) => {
       const host = new FakeHost();
-      const original = await startMain(null);
-      const sender = await openWindow(original, {
-        id: "w1",
-        userId: ALICE,
-        host,
-      });
-      await writeDraft(sender, DRAFT, "ship it");
-      await pressSend(sender, "epic-a", ALICE, DRAFT);
-      host.epics.add("epic-a");
-      await landed(original.disk.flush());
-      for (const stop of stops.splice(0)) stop();
-      original.stop();
-      mains.splice(mains.indexOf(original), 1);
-      await elapse(DEADLINE_MS + 1_000);
-
-      const main = await startMain(original.directory);
+      const main = await startMain(await stopWithOverdueSend(host));
       const launchedAt = Date.now();
       const hostClient = heldHostClient();
       if (clientAt === 0) hostClient.open();
