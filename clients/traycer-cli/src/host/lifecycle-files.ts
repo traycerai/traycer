@@ -4,6 +4,7 @@ import { z } from "zod";
 import { ownPidStartFingerprintAsync } from "@traycer/protocol/config/credentials-lock";
 import {
   readRecordProvingAbsence,
+  reclaimOwnRecord,
   recordClaimPath,
   removeStaleRecordClaims,
   type RecordClaimSuffix,
@@ -731,6 +732,43 @@ export async function writeSupervisorRecords(
   // The new owner's publish is where a claim its claimer died holding goes.
   await removeStaleRecordClaims(runStatePath);
   await removeStaleRecordClaims(recordPath);
+}
+
+/**
+ * Take this supervisor's records back from a claim a dead claimer left them
+ * under (`reclaimOwnRecord`). A record is this supervisor's when it names
+ * both its pid and its start identity, so a record a killed predecessor left
+ * under a recycled pid is never taken; a supervisor whose own identity could
+ * not be read takes nothing. The supervisor calls it on every lifecycle
+ * observer tick, so a stranded record is back within one tick. Never throws.
+ */
+export async function reclaimSupervisorRecords(
+  environment: Environment,
+  owner: {
+    readonly pid: number;
+    readonly startIdentity: ProcessStartIdentity | null;
+  },
+): Promise<void> {
+  if (owner.startIdentity === null) return;
+  await reclaimOwnRecord(supervisorRunStatePath(environment), (text) => {
+    const record = parseSupervisorRunStateText(text);
+    return (
+      record !== null &&
+      record.supervisorPid === owner.pid &&
+      record.supervisorStartIdentity === owner.startIdentity
+    );
+  }).catch(() => undefined);
+  await reclaimOwnRecord(
+    supervisorRecordPath(hostHomeDir(environment)),
+    (text) => {
+      const record = parseSupervisorRecordText(text);
+      return (
+        record !== null &&
+        record.pid === owner.pid &&
+        record.startIdentity === owner.startIdentity
+      );
+    },
+  ).catch(() => undefined);
 }
 
 /**

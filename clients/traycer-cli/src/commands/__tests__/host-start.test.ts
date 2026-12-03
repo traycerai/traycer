@@ -667,6 +667,7 @@ function makeRunStubs(
       writeRecords: async (_environment, records) => {
         recorded.lifecycleRecordWrites.push(records);
       },
+      reclaimRecords: async () => undefined,
       removeRecords: async (_environment, supervisorPid, removal) => {
         recorded.lifecycleRecordRemovals.push(supervisorPid);
         recorded.lifecycleRecordRemovalScopes.push(removal);

@@ -607,6 +607,7 @@ function rig(input: {
     // top-level `admission` field yet, so this is simply ignored.
     admission: input.admission,
     initial: { adopted: input.initialAdopted, lastPresence: null },
+    reclaimOwnRecords: async () => undefined,
     publishRunState: async (facts) => {
       published.push({
         adopted: facts.adopted,

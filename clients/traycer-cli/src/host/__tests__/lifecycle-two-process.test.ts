@@ -229,6 +229,7 @@ async function buildRig(input: {
     // A desktop-started service run: the kind a desktop can own and stop.
     admission: "granted",
     initial: { adopted: input.initialAdopted, lastPresence: null },
+    reclaimOwnRecords: async () => undefined,
     publishRunState: async (facts) => {
       adopted.value = facts.adopted;
     },

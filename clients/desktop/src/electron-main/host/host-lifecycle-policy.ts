@@ -26,6 +26,7 @@ import {
   type HostLifecyclePolicy,
 } from "@traycer/protocol/config/host-lifecycle-policy";
 import {
+  reclaimOwnRecord,
   recordClaimPath,
   removeStaleRecordClaims,
 } from "@traycer/protocol/config/record-claim";
@@ -373,6 +374,27 @@ export class HostLifecyclePolicyStore {
     await removeStaleRecordClaims(this.presencePath);
     log.info("[host-lifecycle] presence written", { onExit, rev: policyRev });
     return "written";
+  }
+
+  /**
+   * Take this process's presence back from a claim a dead claimer left it
+   * under (`reclaimOwnRecord`): another desktop that renamed it aside on its
+   * way out and was killed before it linked it back. A record is this
+   * process's when it names both its pid and its start identity. Called on
+   * every observation, so the supervisor's stop clock never runs out on a
+   * presence stranded that way. Never throws.
+   */
+  async reclaimOwnPresence(): Promise<void> {
+    const identity = await this.readOwnStartIdentity();
+    if (identity === null) return;
+    await reclaimOwnRecord(this.presencePath, (text) => {
+      const presence = parseDesktopPresenceText(text);
+      return (
+        presence !== null &&
+        presence.pid === this.ownPid &&
+        presence.processStartIdentity === identity
+      );
+    }).catch(() => undefined);
   }
 
   /**

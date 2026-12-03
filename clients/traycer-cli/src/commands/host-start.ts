@@ -86,6 +86,7 @@ import {
   readHostLifecyclePolicy,
   readInheritableRunOwnership,
   removeSupervisorRecords,
+  reclaimSupervisorRecords,
   writeSupervisorRecords,
   type InheritedRunOwnership,
   type ObservedDesktopPresence,
@@ -642,6 +643,14 @@ export interface SupervisorLifecycleDeps extends Omit<
     environment: Environment,
     records: SupervisorRecords,
   ) => Promise<void>;
+  /** `reclaimSupervisorRecords`; never throws. */
+  readonly reclaimRecords: (
+    environment: Environment,
+    owner: {
+      readonly pid: number;
+      readonly startIdentity: ProcessStartIdentity | null;
+    },
+  ) => Promise<void>;
   readonly removeRecords: (
     environment: Environment,
     supervisorPid: number,
@@ -1058,6 +1067,7 @@ const defaultRunDeps: RunHostStartDeps = {
     consumeAdoption: (environment, serviceLabel, adoptionNonce) =>
       consumeHostStartAdoption(environment, serviceLabel, adoptionNonce),
     writeRecords: writeSupervisorRecords,
+    reclaimRecords: reclaimSupervisorRecords,
     // An exit that owes a successor marks the run state it keeps: that mark,
     // not the file's mere survival, is what lets a successor inherit it. A
     // SIGKILL, power loss or session end leaves the file too, unmarked.
@@ -2912,6 +2922,11 @@ export async function runHostStart(
           adopted: published.runState.adopted,
           lastPresence: published.runState.lastPresence,
         },
+        reclaimOwnRecords: () =>
+          deps.lifecycle.reclaimRecords(opts.environment, {
+            pid: published.runState.supervisorPid,
+            startIdentity: published.runState.supervisorStartIdentity,
+          }),
         publishRunState: (facts) =>
           writeSupervisorRunStateBestEffort({
             deps,

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readdirSync } from "node:fs";
-import { readdir, rm } from "node:fs/promises";
+import { link, readdir, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
   holderProvablyDead,
@@ -8,6 +8,7 @@ import {
   queryPidStartFingerprint,
 } from "./credentials-lock";
 import {
+  readRegularFileNoFollow,
   readRegularFileNoFollowProvingAbsence,
   type RegularFileNoFollowRead,
 } from "./host-update-attempt-fs";
@@ -244,6 +245,47 @@ export async function removeStaleRecordClaims(
       await rm(join(directory, entry), { force: true }).catch(() => undefined);
     }),
   );
+}
+
+/**
+ * Take the owner's record back from a claim whose claimer died holding it.
+ *
+ * A claimer that renames a record aside to check whose it is links it back
+ * when it is not its own; one that dies in between leaves that record under
+ * its claim, the canonical name vacant, and every proving read answering
+ * `absent` once the claim is stale. The record's owner does not write it
+ * again on its own, so it calls this on its own schedule: while the name is
+ * vacant, a stale claim (`holderProvablyDead`) whose text `owned` accepts is
+ * linked back to the name, and that claim is removed. A record written to the
+ * name meanwhile wins (`link` refuses an existing name), and the claim is
+ * removed then too. Held claims are never touched. Best-effort.
+ */
+export async function reclaimOwnRecord(
+  recordPath: string,
+  owned: (text: string) => boolean,
+): Promise<void> {
+  const current = await readRegularFileNoFollow(recordPath).catch(() => null);
+  if (current === null || current.kind !== "absent") return;
+  const entries = await readEntries(recordPath);
+  if (entries === null) return;
+  const directory = dirname(recordPath);
+  for (const { entry, holder } of claimsAmong(basename(recordPath), entries)) {
+    if (!(await holderProvablyDead(holder.pid, holder.fingerprint))) continue;
+    const claim = join(directory, entry);
+    const read = await readRegularFileNoFollow(claim).catch(() => null);
+    if (read === null || read.kind !== "text" || !owned(read.text)) continue;
+    try {
+      await link(claim, recordPath);
+    } catch (cause) {
+      if (!isExistingFile(cause)) return;
+    }
+    await rm(claim, { force: true }).catch(() => undefined);
+    return;
+  }
+}
+
+function isExistingFile(cause: unknown): boolean {
+  return cause instanceof Error && "code" in cause && cause.code === "EEXIST";
 }
 
 function isMissingDirectory(cause: unknown): boolean {
