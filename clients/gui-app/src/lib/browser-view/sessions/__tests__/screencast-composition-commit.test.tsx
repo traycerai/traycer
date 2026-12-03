@@ -229,9 +229,11 @@ describe("a press while the keyboard composes", () => {
       const { controller, overlay, imeInput, sent } = mounted;
       armViaGesture(mounted, 1);
       controller.notePresentedFrame(presentedAt(7));
+      imeInput.focus();
 
       compose(imeInput, composed);
       press(overlay, "touch");
+      composeTo(imeInput, committed);
       fireEvent.compositionEnd(imeInput, { data: committed });
 
       expect(pageInput(sent)).toEqual([`insertText ${composed}`, "down", "up"]);
@@ -570,6 +572,32 @@ describe("a press ends the keyboard's composition", () => {
       "insertText x",
     ]);
   });
+
+  it.each([
+    { initial: "abc", shorter: ["ab"], final: "abd", added: "d" },
+    { initial: "abcd", shorter: ["abc", "ab", "a"], final: "axy", added: "xy" },
+  ])(
+    "sends only '$added' after shortening '$initial' across a tap",
+    ({ initial, shorter, final, added }) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, sent } = mounted;
+      armViaGesture(mounted, 1);
+      controller.notePresentedFrame(presentedAt(7));
+      imeInput.focus();
+
+      compose(imeInput, initial);
+      press(overlay, "touch");
+      for (const text of [...shorter, final]) composeTo(imeInput, text);
+      fireEvent.compositionEnd(imeInput, { data: final });
+
+      expect(pageInput(sent)).toEqual([
+        `insertText ${initial}`,
+        "down",
+        "up",
+        `insertText ${added}`,
+      ]);
+    },
+  );
 
   // Safari cancels the composition when the move changes the selection, and
   // fires its end, carrying the text left behind, on the input taking focus.

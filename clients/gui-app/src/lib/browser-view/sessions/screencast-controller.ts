@@ -622,10 +622,9 @@ export function createScreencastController(options: {
    */
   let compositionVoidedBy: CompositionVoid | null = null;
   /**
-   * What presses committed of the open composition, or `null` when none has;
-   * reset when a composition starts and read only while one is open. A
-   * keyboard that keeps composing across a press sends what it adds past this
-   * to the field the press chose.
+   * The prefix already committed by presses, or `null` until a press.
+   * If the keyboard shortens this prefix while composing, later additions
+   * go to the field the press chose.
    */
   let compositionCommitted: string | null = null;
   /**
@@ -1326,6 +1325,22 @@ export function createScreencastController(options: {
     return composed.startsWith(committed)
       ? composed.slice(committed.length)
       : "";
+  };
+
+  const updateCommittedCompositionPrefix = (
+    input: HTMLInputElement,
+    event: Event,
+  ): void => {
+    if (
+      compositionVoidedBy === null &&
+      input === openComposition?.input &&
+      event instanceof InputEvent &&
+      event.inputType === "insertCompositionText" &&
+      event.data !== null &&
+      compositionCommitted?.startsWith(event.data)
+    ) {
+      compositionCommitted = event.data;
+    }
   };
 
   const keyInput = (): HTMLInputElement | null =>
@@ -2610,7 +2625,13 @@ export function createScreencastController(options: {
         else if (compositionVoidedBy === "navigated") claimControl();
       },
       onInput: (event) => {
-        if (composing) return;
+        if (composing) {
+          updateCommittedCompositionPrefix(
+            event.currentTarget,
+            event.nativeEvent,
+          );
+          return;
+        }
         event.currentTarget.value = "";
         // Its keys go nowhere while a page dialog is open, so neither does
         // what they type.
