@@ -400,6 +400,12 @@ export interface ArtifactRoomsSlice {
    * not report it - and must never be read as a claim that the body is synced.
    */
   readonly bodySyncingByArtifactId: Readonly<Record<string, true>>;
+  /**
+   * Artifacts whose `ready` body the host says has completed its sync with the
+   * cloud. A claim, unlike an absent key above. A host states neither for a
+   * body on the revision chain.
+   */
+  readonly bodySyncedByArtifactId?: Readonly<Record<string, true>>;
   /** Identity of the body last established by an artifact lane. */
   readonly docGuidByArtifactId?: Readonly<Partial<Record<string, string>>>;
   /** Worker attachment that supplied the current named body. */

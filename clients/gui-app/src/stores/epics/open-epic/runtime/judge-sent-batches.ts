@@ -2,9 +2,8 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import * as Y from "yjs";
 import { decodeReceiptSnapshot } from "./artifact-seed-coverage";
-import { copyHoldsChange } from "./body-change-in-copy";
+import { copyHoldsBodyChange } from "./body-change-in-copy";
 import { snapshotContainsBodyUpdate } from "./body-update-coverage";
-import { readArtifactBodyReplayProof } from "./worker/stage-artifact-body-replay";
 
 export interface SentBatchesInput {
   readonly artifactId: string;
@@ -19,17 +18,25 @@ export interface SentBatchesInput {
     readonly docGuid: string;
     readonly update: Uint8Array;
     readonly receipt: ArtifactSeedCoverage | undefined;
+    /** Nothing that the cloud already has is missing from the copy. */
+    readonly reconciled: boolean;
   };
 }
 
 /**
  * - `hold`: the lost computer may have the batches, and this copy cannot say.
  * - `settled`: `baseUpdate` is the confirmed text with each batch this copy
- *   holds. What the window shows beyond it is placed on the copy, once.
+ *   holds. What the window shows beyond it is placed on the copy. `certain`
+ *   is false when a batch was not found and may still be there, changed by
+ *   somebody else since.
  */
 export type SentBatchesVerdict =
   | { readonly kind: "hold" }
-  | { readonly kind: "settled"; readonly baseUpdate: Uint8Array };
+  | {
+      readonly kind: "settled";
+      readonly baseUpdate: Uint8Array;
+      readonly certain: boolean;
+    };
 
 /**
  * What the copy says it took from the lost computer's document: by its
@@ -53,17 +60,6 @@ function takenFromSource({
     : null;
 }
 
-function readBody(artifactId: string, updates: readonly Uint8Array[]) {
-  const doc = new Y.Doc();
-  try {
-    for (const update of updates) Y.applyUpdate(doc, update);
-    const proof = readArtifactBodyReplayProof(doc, artifactId);
-    return proof?.canvas === null ? proof.body : null;
-  } finally {
-    doc.destroy();
-  }
-}
-
 /**
  * How many of `batches` the copy shows, counted from the oldest. A batch sent
  * after a reconnect repeats the one before it, so the longest run that the
@@ -74,12 +70,11 @@ function batchesShown(
   base: readonly Uint8Array[],
   batches: readonly Uint8Array[],
 ): number {
-  const before = readBody(artifactId, base);
-  const copy = readBody(artifactId, [successor.update]);
-  if (before === null || copy === null) return 0;
   for (let count = batches.length; count > 0; count -= 1) {
-    const after = readBody(artifactId, [...base, ...batches.slice(0, count)]);
-    if (after !== null && copyHoldsChange(before, after, copy)) return count;
+    const after = [...base, ...batches.slice(0, count)];
+    const copy = [successor.update];
+    if (copyHoldsBodyChange({ artifactId, before: base, after, copy }))
+      return count;
   }
   return 0;
 }
@@ -92,7 +87,9 @@ function batchesShown(
  * A receipt that covers a batch settles it from any server. One that does not
  * says "never taken" only in the lost computer's own copy: a pool can serve an
  * older copy of that computer. Without one, a computer's copy is compared with
- * the batch, and a pool's says nothing.
+ * the batch, and a pool's says nothing. Another computer's copy that does not
+ * show a batch says nothing either until it is reconciled: the lost computer
+ * may have saved the batch to the cloud.
  */
 export function judgeSentBatches(input: SentBatchesInput): SentBatchesVerdict {
   const { source, successor, confirmedUpdate, sentBatches } = input;
@@ -102,14 +99,21 @@ export function judgeSentBatches(input: SentBatchesInput): SentBatchesVerdict {
       ? []
       : sentBatches.filter((batch) => snapshotContainsBodyUpdate(taken, batch));
   const open = sentBatches.filter((batch) => !covered.includes(batch));
-  const settled = (batches: readonly Uint8Array[]): SentBatchesVerdict => ({
+  const settled = (
+    batches: readonly Uint8Array[],
+    certain: boolean,
+  ): SentBatchesVerdict => ({
     kind: "settled",
     baseUpdate: Y.mergeUpdates([confirmedUpdate, ...batches]),
+    certain,
   });
-  if (open.length === 0) return settled(covered);
+  if (open.length === 0) return settled(covered, true);
   if (successor.hostId === POOL_HOST_ID) return { kind: "hold" };
   if (taken !== null && successor.hostId === source.hostId)
-    return settled(covered);
+    return settled(covered, true);
   const shown = batchesShown(input, [confirmedUpdate, ...covered], open);
-  return settled([...covered, ...open.slice(0, shown)]);
+  if (shown === open.length) return settled([...covered, ...open], true);
+  if (successor.hostId !== source.hostId && !successor.reconciled)
+    return { kind: "hold" };
+  return settled([...covered, ...open.slice(0, shown)], false);
 }

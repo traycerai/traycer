@@ -75,26 +75,25 @@ export type ArtifactSeedRequirement = NonNullable<
 
 type SeedCoverageRequirement = Omit<
   ArtifactSeedRequirement,
-  "offered" | "publishedSeq"
+  "offered" | "publishedSeq" | "sentBatches"
 >;
 
 /**
- * `selected`, offered when its server was given an unanswered edit of the same
- * document in any copy: an archived one can stand beside the live one.
+ * `selected`, with every edit of the same document that its server was given and
+ * did not answer, in any copy: an archived one can stand beside the live one.
  */
 export function withUnansweredEdits(
   selected: ArtifactSeedRequirement,
   requirements: readonly ArtifactSeedRequirement[],
 ): ArtifactSeedRequirement {
-  return {
-    ...selected,
-    offered: requirements.some(
-      ({ artifactId, sourceDocGuid, offered }) =>
-        offered &&
+  const sentBatches = requirements
+    .filter(
+      ({ artifactId, sourceDocGuid }) =>
         artifactId === selected.artifactId &&
         sourceDocGuid === selected.sourceDocGuid,
-    ),
-  };
+    )
+    .flatMap((requirement) => requirement.sentBatches);
+  return { ...selected, offered: sentBatches.length > 0, sentBatches };
 }
 
 function decodeArchiveAuthority(

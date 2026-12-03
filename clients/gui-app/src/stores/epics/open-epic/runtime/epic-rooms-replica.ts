@@ -48,6 +48,7 @@ const BODY_PROOF_FIELDS = [
   "bodyPublishedSeqByArtifactId",
   "bodyServedMinorByArtifactId",
   "onChainByArtifactId",
+  "bodySyncedByArtifactId",
 ] as const satisfies readonly (keyof ArtifactRoomsSlice)[];
 
 export interface EpicRoomsReplicaSources {
@@ -200,14 +201,14 @@ export function createEpicRoomsReplica(
    */
   const availabilityByRoom = new Map<string, EpicArtifactRoomAvailability>();
   /**
-   * Rooms whose `ready` body the host is still reconciling with the cloud.
+   * What the host last said of each `ready` body and the cloud.
    * Room-keyed and fanned out at publish for the same reason availability is.
    *
    * Bounded by `availabilityByRoom`: an entry is only ever added for a room
    * that is `ready`, and dropped by every snapshot (the host re-states the
    * state after each seed), every non-ready transition, and every reset.
    */
-  const bodySyncingByRoom = new Set<string>();
+  const bodySyncByRoom = new Map<string, "syncing" | "synced">();
   const readOnlyByRoom = new Set<string>();
   const reconnectingByRoom = new Set<string>();
   const bodyGenerationByRoom = new Map<string, number>();
@@ -314,6 +315,24 @@ export function createEpicRoomsReplica(
     publishAvailability();
   }
 
+  function deriveBodySync(): Pick<
+    ArtifactRoomsSlice,
+    "bodySyncingByArtifactId" | "bodySyncedByArtifactId"
+  > {
+    const bodySyncingByArtifactId: Record<string, true> = {};
+    const bodySyncedByArtifactId: Record<string, true> = {};
+    for (const [artifactRoomId, state] of bodySyncByRoom) {
+      const byArtifactId =
+        state === "syncing" ? bodySyncingByArtifactId : bodySyncedByArtifactId;
+      for (const artifactId of artifactIdsForRoom(artifactRoomId)) {
+        byArtifactId[artifactId] = true;
+      }
+    }
+    return Object.keys(bodySyncedByArtifactId).length === 0
+      ? { bodySyncingByArtifactId }
+      : { bodySyncingByArtifactId, bodySyncedByArtifactId };
+  }
+
   function deriveArtifactRooms(): ArtifactRoomsSlice {
     const stateByArtifactId: Record<string, EpicArtifactRoomAvailability> = {};
     const docGuidByArtifactId: Record<string, string> = {};
@@ -334,12 +353,6 @@ export function createEpicRoomsReplica(
           bodyGenerationByArtifactId[artifactId] = generation;
       }
     }
-    const bodySyncingByArtifactId: Record<string, true> = {};
-    for (const artifactRoomId of bodySyncingByRoom) {
-      for (const artifactId of artifactIdsForRoom(artifactRoomId)) {
-        bodySyncingByArtifactId[artifactId] = true;
-      }
-    }
     const readOnlyByArtifactId: Record<string, true> = {};
     for (const roomId of readOnlyByRoom) {
       for (const artifactId of artifactIdsForRoom(roomId)) {
@@ -354,7 +367,7 @@ export function createEpicRoomsReplica(
     }
     return {
       stateByArtifactId,
-      bodySyncingByArtifactId,
+      ...deriveBodySync(),
       ...(Object.keys(readOnlyByArtifactId).length > 0
         ? { readOnlyByArtifactId }
         : {}),
@@ -488,7 +501,7 @@ export function createEpicRoomsReplica(
       tier.clearAllPending(securityEpochChanged ? "permission-loss" : "reset");
     tier.destroyAll(keepLocalCuts);
     availabilityByRoom.clear();
-    bodySyncingByRoom.clear();
+    bodySyncByRoom.clear();
     readOnlyByRoom.clear();
     reconnectingByRoom.clear();
     bodyGenerationByRoom.clear();
@@ -563,7 +576,7 @@ export function createEpicRoomsReplica(
     // A seed replaces the body the sync state described. The host re-states
     // it right after this frame, so forgetting it here cannot leave a stale
     // "syncing" over a body that has since synced.
-    bodySyncingByRoom.delete(event.artifactRoomId);
+    bodySyncByRoom.delete(event.artifactRoomId);
     if (event.readOnly === true) {
       // A read-only seed revokes this room's write authority. Fence prepared
       // commits before replacing the replica or publishing the projection.
@@ -671,7 +684,7 @@ export function createEpicRoomsReplica(
       // snapshot rebuilds it.
       tier.invalidate(artifactRoomId, retryingNamedBody);
       // The sync state describes a served body; there is none now.
-      bodySyncingByRoom.delete(artifactRoomId);
+      bodySyncByRoom.delete(artifactRoomId);
       readOnlyByRoom.delete(artifactRoomId);
       bodyGenerationByRoom.delete(artifactRoomId);
       authorityProofByRoom.delete(artifactRoomId);
@@ -721,11 +734,7 @@ export function createEpicRoomsReplica(
     // sends it after the `doc` it describes, so this is a reordering or a
     // late frame, and the next seed re-states it.
     if (availabilityByRoom.get(artifactRoomId) !== "ready") return;
-    if (state === "syncing") {
-      bodySyncingByRoom.add(artifactRoomId);
-    } else {
-      bodySyncingByRoom.delete(artifactRoomId);
-    }
+    bodySyncByRoom.set(artifactRoomId, state);
     // GATED: a repeat of the state already shown changes nothing, and the
     // binding epoch is untouched - the doc behind the editor is the same one.
     publishAvailability();
@@ -871,7 +880,7 @@ export function createEpicRoomsReplica(
       // back `ready` - artifacts reading as mounted while lease acquisition has
       // no body to hand them.
       availabilityByRoom.clear();
-      bodySyncingByRoom.clear();
+      bodySyncByRoom.clear();
       readOnlyByRoom.clear();
       reconnectingByRoom.clear();
       bodyGenerationByRoom.clear();

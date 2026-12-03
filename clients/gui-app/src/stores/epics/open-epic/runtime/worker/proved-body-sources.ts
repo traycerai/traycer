@@ -15,6 +15,22 @@ export interface BodySuccession extends BodySource {
   readonly successorDocGuid: string;
 }
 
+/**
+ * What the new session's document is taken to hold of the old one:
+ * - `confirmed`: what its server confirmed, which a capture names as its base;
+ * - `credited`: that, and the batches found there that it never answered;
+ * - `before-own-edits`: not even this window's edits that it confirmed, which
+ *   are placed again.
+ */
+export type ProvedBodyBase =
+  | { readonly kind: "confirmed" | "before-own-edits" }
+  | { readonly kind: "credited"; readonly update: Uint8Array };
+
+interface ProvedSource {
+  readonly placement: ProvedBodyPlacement;
+  readonly base: ProvedBodyBase;
+}
+
 interface PlacedEdits {
   /** The source's whole state, with every edit placed so far. */
   readonly localUpdate: Uint8Array;
@@ -24,7 +40,7 @@ interface PlacedEdits {
 
 interface SourceRecord {
   /** By successor document: how an edit of this source is placed on it. */
-  readonly proved: Map<string, ProvedBodyPlacement>;
+  readonly proved: Map<string, ProvedSource>;
   readonly placed: Map<string, PlacedEdits>;
   /** The source's state whose edits a later server has confirmed. */
   settledUpdate: Uint8Array | null;
@@ -58,17 +74,21 @@ function recordOf({
  */
 export function noteProvedBodySource(
   succession: BodySuccession,
-  placement: ProvedBodyPlacement,
+  source: ProvedSource,
 ): void {
   const { proved } = recordOf(succession);
+  const known = proved.get(succession.successorDocGuid);
   // "by-word" is the stronger proof, so it is never taken back.
-  if (proved.get(succession.successorDocGuid) !== "by-word")
-    proved.set(succession.successorDocGuid, placement);
+  if (
+    known === undefined ||
+    (known.placement === "by-block" && source.placement === "by-word")
+  )
+    proved.set(succession.successorDocGuid, source);
 }
 
-export function provedBodyPlacement(
+export function provedBodySource(
   succession: BodySuccession,
-): ProvedBodyPlacement | null {
+): ProvedSource | null {
   return recordOf(succession).proved.get(succession.successorDocGuid) ?? null;
 }
 
@@ -96,8 +116,8 @@ export function noteSettledBodyEdits(
  * The part of a capture that is still to be placed. Captures of one source
  * overlap: one taken after more typing states all of its unconfirmed work at
  * once, and an edit of its own can be captured after a whole that held it. What
- * was placed before goes into both sides, and `written` is what was written
- * for it, which the server may not have taken yet.
+ * was placed before, or found there, goes into both sides, and `written` is
+ * what was written for it, which the server may not have taken yet.
  */
 export function readUnplacedBodyEdits(
   succession: BodySuccession,
@@ -106,16 +126,26 @@ export function readUnplacedBodyEdits(
   readonly source: ArtifactBodyReplaySource;
   readonly written: Uint8Array | null;
 } {
-  const { placed, settledUpdate } = recordOf(succession);
+  const { placed, settledUpdate, proved } = recordOf(succession);
   const here = placed.get(succession.successorDocGuid);
-  const handled = here?.localUpdate ?? settledUpdate;
-  if (handled === null) return { source: capture, written: null };
+  const base = proved.get(succession.successorDocGuid)?.base;
+  const handled = [
+    here?.localUpdate ?? settledUpdate,
+    base?.kind === "credited" ? base.update : null,
+  ].filter((update) => update !== null);
   return {
     source: {
       ...capture,
-      baseUpdate: Y.mergeUpdates([capture.baseUpdate, handled]),
-      localUpdate: Y.mergeUpdates([capture.localUpdate, handled]),
+      baseUpdate: mergeInto(capture.baseUpdate, handled),
+      localUpdate: mergeInto(capture.localUpdate, handled),
     },
     written: here?.update ?? null,
   };
+}
+
+function mergeInto(
+  update: Uint8Array,
+  handled: readonly Uint8Array[],
+): Uint8Array {
+  return handled.length === 0 ? update : Y.mergeUpdates([update, ...handled]);
 }
