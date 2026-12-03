@@ -104,6 +104,17 @@ vi.mock("../platforms/linux", async (importOriginal) => {
   };
 });
 
+vi.mock("../platforms/macos", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../platforms/macos")>();
+  return {
+    ...actual,
+    createMacosController: () => {
+      if (mocks.backend === null) throw new Error("missing recorded backend");
+      return mocks.backend;
+    },
+  };
+});
+
 vi.mock("../platforms/windows", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../platforms/windows")>();
   return {

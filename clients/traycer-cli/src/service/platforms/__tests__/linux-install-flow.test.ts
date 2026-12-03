@@ -276,10 +276,8 @@ describe("linux service install flow", () => {
       expect(
         unit
           .split("\n")
-          .filter(
-            (line) => line === `Environment=\"HOME=${unitEscaped(home)}\"`,
-          ),
-      ).toHaveLength(1);
+          .filter((line) => line.startsWith('Environment="HOME=')),
+      ).toEqual([`Environment=\"HOME=${unitEscaped(home)}\"`]);
     } finally {
       vi.unstubAllEnvs();
       await rm(home, { recursive: true, force: true });
@@ -298,10 +296,8 @@ describe("linux service install flow", () => {
       expect(
         unit
           .split("\n")
-          .filter(
-            (line) => line === `Environment=\"HOME=${unitEscaped(home)}\"`,
-          ),
-      ).toHaveLength(1);
+          .filter((line) => line.startsWith('Environment="HOME=')),
+      ).toEqual([`Environment=\"HOME=${unitEscaped(home)}\"`]);
     } finally {
       vi.unstubAllEnvs();
     }
