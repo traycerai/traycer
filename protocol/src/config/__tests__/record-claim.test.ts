@@ -183,6 +183,69 @@ describe("record claim absence proof", () => {
     expect(readFileSync(theirs, "utf8")).toBe("theirs");
   });
 
+  it("replaces a superseded record at the name with the owner's latest from a stale claim", async () => {
+    const path = join(workDir, "desktop-presence.json");
+    const own = recordClaimPath(path, "release", {
+      pid: await exitedPid(),
+      fingerprint: null,
+    });
+    writeFileSync(path, "gone");
+    writeFileSync(own, "latest");
+
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest", gone: "superseded" }),
+      "take-own",
+    );
+
+    expect(readFileSync(path, "utf8")).toBe("latest");
+    await expect(access(own)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.each([
+    ["a record of a process that may still run", "theirs"],
+    ["its own latest record", "latest"],
+  ])("keeps %s at the name", async (_label, atName) => {
+    const path = join(workDir, "desktop-presence.json");
+    const own = recordClaimPath(path, "release", {
+      pid: await exitedPid(),
+      fingerprint: null,
+    });
+    writeFileSync(path, atName);
+    writeFileSync(own, "latest");
+
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest" }),
+      "take-own",
+    );
+
+    expect(readFileSync(path, "utf8")).toBe(atName);
+    expect(readFileSync(own, "utf8")).toBe("latest");
+  });
+
+  it("leaves the name to a record written after the superseded one was read", async () => {
+    const path = join(workDir, "desktop-presence.json");
+    const own = recordClaimPath(path, "release", {
+      pid: await exitedPid(),
+      fingerprint: null,
+    });
+    writeFileSync(path, "gone");
+    writeFileSync(own, "latest");
+    listing.after = async () => {
+      writeFileSync(path, "fresh");
+    };
+
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest", gone: "superseded" }),
+      "take-own",
+    );
+
+    expect(readFileSync(path, "utf8")).toBe("fresh");
+    expect(readFileSync(own, "utf8")).toBe("latest");
+  });
+
   it.each(["sweep-first", "reclaim-first"] as const)(
     "ends with the owner's latest record under its name and no claim, whichever of the sweep and the reclaim runs first (%s)",
     async (order) => {

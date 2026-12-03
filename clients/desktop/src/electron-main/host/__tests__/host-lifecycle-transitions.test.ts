@@ -966,6 +966,36 @@ describe("presence reclaim during observation", () => {
 
       expect(await readFile(othersClaim, "utf8")).toBe(othersLatest);
     });
+
+    it("takes its presence back over the one that desktop took back, once that desktop is gone", async () => {
+      const harness = makeHarness("managed", POLL_MS);
+      const other = new HostLifecyclePolicyStore({
+        hostHomeDir: hostHome,
+        pidMetadataFile: pidFile,
+        ownPid: OTHER_PID,
+        readOwnStartIdentity: () => Promise.resolve(OTHER_IDENTITY),
+        now: () => new Date("2026-09-24T10:00:05.000Z"),
+      });
+      await mkdir(hostHome, { recursive: true });
+      expect(await harness.store.writePresence("keep", 0)).toBe("written");
+      const ownLatest = await readFile(harness.store.presencePath, "utf8");
+      expect(await other.writePresence("stop", 0)).toBe("written");
+      const othersLatest = await readFile(harness.store.presencePath, "utf8");
+      const ownClaim = await deadClaim(ownLatest);
+      await rename(harness.store.presencePath, await deadClaim(""));
+      await other.reclaimOwnPresence();
+      expect(await readFile(harness.store.presencePath, "utf8")).toBe(
+        othersLatest,
+      );
+
+      __setAsyncProcessLivenessReaderForTest(() => Promise.resolve("dead"));
+      await harness.store.reclaimOwnPresence();
+
+      expect(await readFile(harness.store.presencePath, "utf8")).toBe(
+        ownLatest,
+      );
+      await expect(access(ownClaim)).rejects.toMatchObject({ code: "ENOENT" });
+    });
   });
 });
 

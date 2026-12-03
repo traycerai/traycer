@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readdirSync } from "node:fs";
-import { link, readdir, rm } from "node:fs/promises";
+import { link, readdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
   holderProvablyDead,
@@ -314,10 +314,11 @@ export async function removeStaleRecordClaims(
  * `absent` once the claim is stale. The record's owner does not write it
  * again on its own, so it calls this on its own schedule.
  *
- * The claim holding the owner's latest write (`own-latest`) is linked back to
- * the name, and then that claim is removed, only while all of these hold:
+ * The claim holding the owner's latest write (`own-latest`) is put back at
+ * the name, and then that claim is gone, only while all of these hold:
  *
- * - the name is vacant;
+ * - the name is vacant, or holds a record the owner calls `superseded` (an
+ *   older write of its own, or one of a process provably gone);
  * - no claim of the record is held - that claimer is at work and will put
  *   its record back;
  * - no stale claim holds a record that cannot be read;
@@ -329,9 +330,13 @@ export async function removeStaleRecordClaims(
  *   absent while it runs (a desktop's presence) passes it, since two owners
  *   that each decline for the other would leave the name vacant for both.
  *
- * The claims are listed again just before the link, and a claim that
- * appeared since stops it. A record written to the name meanwhile wins:
- * `link` refuses an existing name, and the claim is left where it is.
+ * The claims are listed again just before the put-back, and a claim that
+ * appeared since stops it. Into a vacant name the claim is linked: a record
+ * written to the name meanwhile wins, since `link` refuses an existing name,
+ * and the claim is left where it is. Over a superseded record the claim is
+ * renamed, once the name is read again and still holds that same record: a
+ * live owner that runs beside one that died behind it, holding the name, is
+ * not hidden for good.
  *
  * What remains is a writer that publishes and a claimer that claims its
  * record aside between that second listing and the link. The claimer's
@@ -339,7 +344,9 @@ export async function removeStaleRecordClaims(
  * other record under its claim: nothing is lost, but the name holds the
  * owner's record rather than that one until its owner writes again. A 1.5.4
  * claimer's put-back removes its claim when the name is taken, so against
- * 1.5.4 that record is lost. Best-effort.
+ * 1.5.4 that record is lost. A writer that publishes between the last read
+ * of a superseded record and the rename has its record replaced by the
+ * owner's, so the name still holds a running owner's record. Best-effort.
  */
 export async function reclaimOwnRecord(
   recordPath: string,
@@ -347,9 +354,13 @@ export async function reclaimOwnRecord(
   contested: ContestedReclaim,
 ): Promise<void> {
   const current = await readRegularFileNoFollow(recordPath).catch(() => null);
-  if (current === null || current.kind !== "absent") return;
+  if (current === null || current.kind === "unreadable") return;
   const claims = await readClaims(recordPath);
-  if (claims === null || claims.anyHeld) return;
+  if (claims === null || claims.anyHeld || claims.stale.length === 0) return;
+  const replacing = current.kind === "text" ? current.text : null;
+  if (replacing !== null && (await classify(replacing)) !== "superseded") {
+    return;
+  }
   let own: string | null = null;
   for (const claim of claims.stale) {
     if (claim.text === null) return;
@@ -365,6 +376,12 @@ export async function reclaimOwnRecord(
     again.anyHeld ||
     again.stale.some((claim) => !listed.has(claim.path))
   ) {
+    return;
+  }
+  if (replacing !== null) {
+    const still = await readRegularFileNoFollow(recordPath).catch(() => null);
+    if (still?.kind !== "text" || still.text !== replacing) return;
+    await rename(own, recordPath).catch(() => undefined);
     return;
   }
   try {
