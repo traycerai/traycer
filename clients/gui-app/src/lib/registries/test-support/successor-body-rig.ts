@@ -1,5 +1,5 @@
 /**
- * The rig for column 1's `proof` piece: one document that moves from server to
+ * The rig for a successor's body: one document that moves from server to
  * server while the window is open on it, each server's document stream at the
  * minor the test names.
  *

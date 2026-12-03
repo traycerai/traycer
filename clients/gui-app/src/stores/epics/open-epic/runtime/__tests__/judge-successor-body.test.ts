@@ -1,6 +1,7 @@
 /**
  * The answers of `judgeSuccessorBody`, one row each. The window-level cases are
- * in `registries/__tests__/column1-proof.test.tsx`; this table pins the rule.
+ * in `registries/__tests__/epic-session-controller.successor-body.test.tsx`;
+ * this table pins the rule.
  */
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";

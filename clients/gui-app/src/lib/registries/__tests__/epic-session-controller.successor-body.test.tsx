@@ -1,8 +1,8 @@
 /**
- * Column 1, piece `proof`: does the new server hold what the old one
- * confirmed? One document moves from server to server while the window is open
- * on it. The app is the real one; the servers' frames are scripted at the minor
- * each stream negotiated (`test-support/column1-proof-rig.ts`).
+ * Does the new server's copy hold what the old one confirmed? One document
+ * moves from server to server while the window is open on it. The app is the
+ * real one; the servers' frames are scripted at the minor each stream
+ * negotiated (`test-support/successor-body-rig.ts`).
  *
  * Each case says what the window shows, what each server was sent, and what
  * each server's copy is in the end. A case marked "guard" passes on the base
@@ -34,7 +34,7 @@ import {
   type ProofHost,
   type ProofScenario,
   type ProofServer,
-} from "@/lib/registries/test-support/column1-proof-rig";
+} from "@/lib/registries/test-support/successor-body-rig";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
@@ -93,7 +93,7 @@ function openWithAppSessions(
   });
 }
 
-describe("column 1, proof: the successor holds what the old server confirmed", () => {
+describe("the successor holds what the old server confirmed", () => {
   let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
 
   beforeEach(() => {
