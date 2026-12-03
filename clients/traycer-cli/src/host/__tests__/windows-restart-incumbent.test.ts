@@ -337,11 +337,21 @@ it("counts a dead claimer's live owner's records as presence until the owner exi
     const runPath = supervisorRunStatePath(ENVIRONMENT);
     const supervisorPath = supervisorRecordPath(home);
     const presencePath = join(home, "desktop-presence.json");
+    const runClaim = recordClaimPath(runPath, "release", {
+      pid: deadClaimer,
+      fingerprint: null,
+    });
+    const supervisorClaim = recordClaimPath(supervisorPath, "release", {
+      pid: deadClaimer,
+      fingerprint: null,
+    });
+    const slotIsEmpty = (): boolean =>
+      windowsRestartSlotIsEmpty(ENVIRONMENT, {
+        runtime: null,
+        supervisor: null,
+      });
     writeFileSync(
-      recordClaimPath(runPath, "release", {
-        pid: deadClaimer,
-        fingerprint: null,
-      }),
+      runClaim,
       `${JSON.stringify(
         {
           v: 1,
@@ -357,11 +367,13 @@ it("counts a dead claimer's live owner's records as presence until the owner exi
         2,
       )}\n`,
     );
+    // Each claim has to keep the slot closed on its own.
+    expect(slotIsEmpty()).toBe(false);
+    const runText = readFileSync(runClaim);
+    rmSync(runClaim);
+    expect(slotIsEmpty()).toBe(true);
     writeFileSync(
-      recordClaimPath(supervisorPath, "release", {
-        pid: deadClaimer,
-        fingerprint: null,
-      }),
+      supervisorClaim,
       serializeSupervisorRecord({
         v: 1,
         pid: ownerPid,
@@ -372,6 +384,8 @@ it("counts a dead claimer's live owner's records as presence until the owner exi
         admittedAs: "service",
       }),
     );
+    expect(slotIsEmpty()).toBe(false);
+    writeFileSync(runClaim, runText);
     writeFileSync(
       recordClaimPath(presencePath, "release", {
         pid: deadClaimer,
@@ -398,12 +412,6 @@ it("counts a dead claimer's live owner's records as presence until the owner exi
       kind: "unreadable",
       cause: "record-claimed-aside",
     });
-    expect(
-      windowsRestartSlotIsEmpty(ENVIRONMENT, {
-        runtime: null,
-        supervisor: null,
-      }),
-    ).toBe(false);
 
     await killOwner();
 
@@ -416,12 +424,7 @@ it("counts a dead claimer's live owner's records as presence until the owner exi
     expect(await readDesktopPresenceProvingAbsence(ENVIRONMENT)).toEqual({
       kind: "absent",
     });
-    expect(
-      windowsRestartSlotIsEmpty(ENVIRONMENT, {
-        runtime: null,
-        supervisor: null,
-      }),
-    ).toBe(true);
+    expect(slotIsEmpty()).toBe(true);
   } finally {
     await killOwner();
   }

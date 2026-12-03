@@ -321,27 +321,30 @@ describe("record absence proof", () => {
     ).toBe("neither");
   });
 
-  it("keeps a matching live claim and a fingerprint-less legacy claim", async () => {
+  it("counts a live claimer's fingerprint-less claim as presence", async () => {
     const path = join(workDir, "record.json");
-    const fingerprint = await ownPidStartFingerprintAsync();
-    const current = recordClaimPath(path, "release", {
-      pid: process.pid,
-      fingerprint,
-    });
-    const legacy = recordClaimPath(path, "release", {
-      pid: process.pid,
-      fingerprint: null,
-    });
-    writeFileSync(legacy, "legacy");
-    expect(
-      await readRecordProvingAbsence(path, async () => true),
-    ).toMatchObject({ kind: "unreadable", cause: "record-claimed-aside" });
-    rmSync(legacy);
-    writeFileSync(current, "current");
+    writeFileSync(claim(path, process.pid), "legacy");
     expect(
       await readRecordProvingAbsence(path, async () => true),
     ).toMatchObject({ kind: "unreadable", cause: "record-claimed-aside" });
   });
+
+  // Windows reads no fingerprint, so its claims are all the case above.
+  it.skipIf(process.platform === "win32")(
+    "counts a live claimer's claim with its own fingerprint as presence",
+    async () => {
+      const path = join(workDir, "record.json");
+      const fingerprint = await ownPidStartFingerprintAsync();
+      expect(fingerprint).not.toBeNull();
+      writeFileSync(
+        recordClaimPath(path, "release", { pid: process.pid, fingerprint }),
+        "current",
+      );
+      expect(
+        await readRecordProvingAbsence(path, async () => true),
+      ).toMatchObject({ kind: "unreadable", cause: "record-claimed-aside" });
+    },
+  );
 
   it("reads a record its claimer puts back between the first read and claim listing", async () => {
     const path = join(workDir, "record.json");
