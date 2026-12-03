@@ -60,9 +60,7 @@ import { subscribeTeamMemberRemovedClose } from "../../team-member-removed-close
 import { TEAM_MEMBER_REMOVED_FATAL_CODE } from "../../../host-client/host-connection-reconnect-engine";
 import { credentialUpdateOf, FakeRelayHost } from "./fake-relay-host";
 import { advanceFeedingHost } from "./reauth-test-support";
-import {
-  RECONNECT_MAX_BACKOFF_MS,
-} from "@traycer/protocol/host-transport/remote/config";
+import { RECONNECT_MAX_BACKOFF_MS } from "@traycer/protocol/host-transport/remote/config";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import {
   countWebCrypto,
@@ -1055,11 +1053,15 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     const requestAt = (index: number): MintRequest => {
       const existing = requests.get(index);
       if (existing !== undefined) return existing;
-      const created = { answer: deferred<Response>(), started: deferred<void>() };
+      const created = {
+        answer: deferred<Response>(),
+        started: deferred<void>(),
+      };
       requests.set(index, created);
       return created;
     };
-    const request = (index: number): Deferred<Response> => requestAt(index).answer;
+    const request = (index: number): Deferred<Response> =>
+      requestAt(index).answer;
     const requestStarted = (index: number): Promise<void> =>
       requestAt(index).started.promise;
     const warnings: string[] = [];
@@ -1083,7 +1085,8 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     const tokens =
       tokenSource.source ??
       createHostTokenSource({
-        persistence: tokenSource.persistence ?? createMemoryHostTokenPersistence(),
+        persistence:
+          tokenSource.persistence ?? createMemoryHostTokenPersistence(),
         mint: (): Promise<HostTokenMintOutcome> =>
           Promise.resolve({ kind: "no-sign-in" }),
         signIn: null,
@@ -1253,14 +1256,16 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       closeAndRetire(pending.built.session);
       const readsBeforeAnswer = eraReads.mock.calls.length;
 
-      pending.request(0).resolve(
-        relayGrantResponseForLifetime(
-          "late-relay-pass",
-          "late-host-token",
-          3_600,
-          300,
-        ),
-      );
+      pending
+        .request(0)
+        .resolve(
+          relayGrantResponseForLifetime(
+            "late-relay-pass",
+            "late-host-token",
+            3_600,
+            300,
+          ),
+        );
       // The mint re-reads the era once authn answers: the answer has been taken.
       await vi.waitFor(() => {
         expect(eraReads.mock.calls.length).toBeGreaterThan(readsBeforeAnswer);
@@ -1432,14 +1437,16 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       );
 
       try {
-        pending.request(0).resolve(
-          relayGrantResponseForLifetime(
-            "refused-write-pass",
-            mintedToken.token,
-            3_600,
-            300,
-          ),
-        );
+        pending
+          .request(0)
+          .resolve(
+            relayGrantResponseForLifetime(
+              "refused-write-pass",
+              mintedToken.token,
+              3_600,
+              300,
+            ),
+          );
         await openReceived;
         expect(relay.openGrants).toEqual([mintedToken.token]);
         expect(pending.tokens.current(userId, hostId)).toEqual(storedToken);
@@ -1507,14 +1514,16 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
 
       try {
         mintAnswered = true;
-        pending.request(0).resolve(
-          relayGrantResponseForLifetime(
-            "queued-announce-pass",
-            mintedToken.token,
-            3_600,
-            300,
-          ),
-        );
+        pending
+          .request(0)
+          .resolve(
+            relayGrantResponseForLifetime(
+              "queued-announce-pass",
+              mintedToken.token,
+              3_600,
+              300,
+            ),
+          );
         await openReceived;
 
         expect(relay.openGrants).toEqual([announcedToken.token]);
@@ -1563,14 +1572,16 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       );
 
       try {
-        pending.request(0).resolve(
-          relayGrantResponseForLifetime(
-            "failed-save-expired-pass",
-            mintedToken.token,
-            1,
-            300,
-          ),
-        );
+        pending
+          .request(0)
+          .resolve(
+            relayGrantResponseForLifetime(
+              "failed-save-expired-pass",
+              mintedToken.token,
+              1,
+              300,
+            ),
+          );
         await writeStarted.promise;
         const nextMintStarted = pending.requestStarted(1);
         now += 2_000;
@@ -1622,14 +1633,16 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       let renewal: Promise<unknown> | null = null;
 
       try {
-        pending.request(0).resolve(
-          relayGrantResponseForLifetime(
-            "initial-pass",
-            initialToken.token,
-            3_600,
-            3_600,
-          ),
-        );
+        pending
+          .request(0)
+          .resolve(
+            relayGrantResponseForLifetime(
+              "initial-pass",
+              initialToken.token,
+              3_600,
+              3_600,
+            ),
+          );
         await vi.waitFor(
           () => expect(pending.built.session.isReady()).toBe(true),
           WAIT,
@@ -1808,14 +1821,16 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         const firstOpen = relay.received.next(
           (message) => message.type === MuxFrameType.OPEN,
         );
-        pending.request(0).resolve(
-          relayGrantResponseForLifetime(
-            "released-initial-pass",
-            firstToken.token,
-            3_600,
-            3_600,
-          ),
-        );
+        pending
+          .request(0)
+          .resolve(
+            relayGrantResponseForLifetime(
+              "released-initial-pass",
+              firstToken.token,
+              3_600,
+              3_600,
+            ),
+          );
         await firstOpen;
         const releasedRedial = pending.request(1);
         let redialArrived = false;
@@ -1936,14 +1951,16 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       );
 
       try {
-        pending.request(0).resolve(
-          relayGrantResponseForLifetime(
-            "session-pass",
-            ownToken.token,
-            3_600,
-            300,
-          ),
-        );
+        pending
+          .request(0)
+          .resolve(
+            relayGrantResponseForLifetime(
+              "session-pass",
+              ownToken.token,
+              3_600,
+              300,
+            ),
+          );
         await firstWriteStarted.promise;
 
         await pending.tokens.adopt(
@@ -2019,22 +2036,25 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         source: tokens,
       });
       const ready = deferred<void>();
-      const unsubscribeReady = pending.built.session.subscribeAvailabilityRecovered(
-        () => ready.resolve(undefined),
-      );
+      const unsubscribeReady =
+        pending.built.session.subscribeAvailabilityRecovered(() =>
+          ready.resolve(undefined),
+        );
       const openReceived = relay.received.next(
         (message) => message.type === MuxFrameType.OPEN,
       );
 
       try {
-        pending.request(0).resolve(
-          relayGrantResponseForLifetime(
-            "ready-session-pass",
-            initialToken.token,
-            3_600,
-            300,
-          ),
-        );
+        pending
+          .request(0)
+          .resolve(
+            relayGrantResponseForLifetime(
+              "ready-session-pass",
+              initialToken.token,
+              3_600,
+              300,
+            ),
+          );
         await Promise.all([openReceived, ready.promise]);
 
         mergeLaterToken = true;
@@ -2096,14 +2116,16 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       );
 
       try {
-        pending.request(0).resolve(
-          relayGrantResponseForLifetime(
-            "old-era-pass",
-            ownToken.token,
-            3_600,
-            300,
-          ),
-        );
+        pending
+          .request(0)
+          .resolve(
+            relayGrantResponseForLifetime(
+              "old-era-pass",
+              ownToken.token,
+              3_600,
+              300,
+            ),
+          );
         await heldWrite.started;
         const firstOpen = relay.received.next(
           (message) => message.type === MuxFrameType.OPEN,
@@ -2125,9 +2147,9 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
           newEra,
           () => true,
         );
-        expect((await heldWrite.persistence.load()).get(userId)?.get(hostId)).toEqual(
-          silentToken,
-        );
+        expect(
+          (await heldWrite.persistence.load()).get(userId)?.get(hostId),
+        ).toEqual(silentToken);
 
         countWebCrypto();
         pending.built.session.notifyBearerRotated();
@@ -2176,9 +2198,16 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       );
 
       try {
-        pending.request(0).resolve(
-          relayGrantResponseForLifetime(initialPass, initialToken, 3_600, 3_600),
-        );
+        pending
+          .request(0)
+          .resolve(
+            relayGrantResponseForLifetime(
+              initialPass,
+              initialToken,
+              3_600,
+              3_600,
+            ),
+          );
         await vi.waitFor(
           () => expect(pending.built.session.isReady()).toBe(true),
           WAIT,
@@ -2192,7 +2221,12 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
           pending.requestStarted(1),
         );
         reauthRequest.resolve(
-          relayGrantResponseForLifetime(retiredPass, retiredToken, 3_600, 3_600),
+          relayGrantResponseForLifetime(
+            retiredPass,
+            retiredToken,
+            3_600,
+            3_600,
+          ),
         );
         await writeStarted.promise;
 

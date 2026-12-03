@@ -239,7 +239,10 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     const { session } = openTransport(PLAIN_TRANSPORT);
     session.start();
     await advanceUntil(() => session.isReady(), 10_000);
-    await advanceFeedingHost(() => authn.calls() === 2, () => relay.sendSignOfLife());
+    await advanceFeedingHost(
+      () => authn.calls() === 2,
+      () => relay.sendSignOfLife(),
+    );
     return { session, answerReauthMint };
   }
 
@@ -297,7 +300,10 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     const { session } = openTransport(PLAIN_TRANSPORT);
     session.start();
     await advanceUntil(() => session.isReady(), 10_000);
-    await advanceFeedingHost(() => authn.calls() === 3, () => relay.sendSignOfLife());
+    await advanceFeedingHost(
+      () => authn.calls() === 3,
+      () => relay.sendSignOfLife(),
+    );
     // The re-auth's own refresh, then its mint again.
     expect(revalidations).toBe(1);
 
@@ -411,7 +417,10 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     session.start();
     await advanceUntil(() => session.isReady(), 15_000);
     expect(relay.openBearers).toEqual(["", SIGN_IN]);
-    await advanceFeedingHost(() => reads === 2, () => relay.sendSignOfLife());
+    await advanceFeedingHost(
+      () => reads === 2,
+      () => relay.sendSignOfLife(),
+    );
 
     signIn = ROTATED_SIGN_IN;
     session.notifyBearerRotated();
@@ -441,7 +450,10 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     session.start();
     await advanceUntil(() => session.isReady(), 15_000);
     expect(relay.openBearers).toEqual(["", SIGN_IN]);
-    await advanceFeedingHost(() => reads === 2, () => relay.sendSignOfLife());
+    await advanceFeedingHost(
+      () => reads === 2,
+      () => relay.sendSignOfLife(),
+    );
     expect(session.isReady()).toBe(true);
 
     signIn = ROTATED_SIGN_IN;
@@ -476,7 +488,10 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     await advanceUntil(() => session.isReady(), 10_000);
 
     const retiredFirst = heldRefresh();
-    await advanceFeedingHost(() => revalidations === 1, () => relay.sendSignOfLife());
+    await advanceFeedingHost(
+      () => revalidations === 1,
+      () => relay.sendSignOfLife(),
+    );
     relay.dropCurrentConnection();
     await advanceUntil(() => authn.calls() === 3, 30_000);
     // The retired re-auth's answer spends nothing and asks for no mint.
@@ -491,7 +506,10 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     expect(revalidations).toBe(2);
 
     const retiredSecond = heldRefresh();
-    await advanceFeedingHost(() => revalidations === 3, () => relay.sendSignOfLife());
+    await advanceFeedingHost(
+      () => revalidations === 3,
+      () => relay.sendSignOfLife(),
+    );
     relay.dropCurrentConnection();
     await advanceUntil(() => authn.calls() === 6, 30_000);
     retiredSecond.answer("rotated");
