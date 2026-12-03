@@ -46,7 +46,13 @@ import type { HeaderTab } from "@/stores/tabs/types";
 import { StripNeedsYouContext } from "../strip-needs-you-context";
 import type { StripSectionEntry, StripSectionGroup } from "../strip-sections";
 import { useStripSections } from "../use-strip-sections";
-import { cloudRow, epicTab, refOf, tabItem } from "./strip-sections-fixture";
+import {
+  cloudRow,
+  draftTab,
+  epicTab,
+  refOf,
+  tabItem,
+} from "./strip-sections-fixture";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
 const NO_FLAGS: HostNotificationsIndicatorState = {
@@ -420,6 +426,40 @@ describe("useStripSections", () => {
       setChatApproval("epic-gated", "chat-gated", null);
     });
     expect(result.current.map(({ section }) => section)).toEqual(["idle"]);
+  });
+
+  it("keeps its waiting-reason subscriptions through a tab list rebuilt by a draft's change", () => {
+    const tab = epicTab("epic-gated");
+    const layoutItems = [tabItem(tab)];
+    warmEpic("epic-gated", [chatProjection("chat-gated", {})]);
+    act(() => {
+      setChatApproval("epic-gated", "chat-gated", null);
+    });
+    const chat = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((handle) => handle.epicId === "epic-gated");
+    if (chat === undefined) throw new Error("the chat session is not warm");
+    const subscribe = vi.spyOn(chat.store, "subscribe");
+
+    const view = renderHook(
+      (props: { readonly draftName: string }) =>
+        useStripSections({
+          headerItemIds: layoutItems.map((item) => item.id),
+          layoutItems,
+          groups: undefined,
+          customizations: undefined,
+          tabs: [tab, draftTab(props.draftName)],
+        }),
+      {
+        initialProps: { draftName: "Untitled" },
+        wrapper: wrapperOf({}, new Set(["epic-gated"])),
+      },
+    );
+    const subscribed = subscribe.mock.calls.length;
+    view.rerender({ draftName: "Fix the build" });
+
+    expect(subscribed).toBeGreaterThan(0);
+    expect(subscribe.mock.calls.length).toBe(subscribed);
   });
 
   describe("a task worked only on another machine", () => {
