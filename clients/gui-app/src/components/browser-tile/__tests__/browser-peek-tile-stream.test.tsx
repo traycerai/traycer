@@ -2866,6 +2866,43 @@ describe("BrowserPeekTile capture recovery", () => {
     },
   );
 
+  it.each([false, true])(
+    "retains the document guard while the retry has no client (pane resumes: %s)",
+    (resuming) => {
+      const visibility = vi.spyOn(document, "visibilityState", "get");
+      try {
+        const rendered = renderPeekTile(tile(true, 1));
+        const original = liveStream();
+        failCapture(nativeFailure);
+        if (resuming) rendered.rerender(tile(false, 1));
+
+        hookState.streamClient = null;
+        rendered.rerender(tile(true, 1));
+        if (!resuming) advance(2_000);
+        expect(original.closed).toBe(true);
+        expect(client.subscribes).toHaveLength(1);
+
+        visibility.mockReturnValue("hidden");
+        fireEvent(document, new Event("visibilitychange"));
+        hookState.streamClient = client;
+        rendered.rerender(tile(true, 1));
+        advance(30_000);
+        expect(client.subscribes).toHaveLength(1);
+
+        visibility.mockReturnValue("visible");
+        fireEvent(document, new Event("visibilitychange"));
+        advance(1_999);
+        expect(client.subscribes).toHaveLength(1);
+        advance(1);
+        expect(client.subscribes).toHaveLength(2);
+        advance(30_000);
+        expect(client.subscribes).toHaveLength(2);
+      } finally {
+        visibility.mockRestore();
+      }
+    },
+  );
+
   it("keeps the focused address input and unsent draft through capture recovery", () => {
     renderPeekTile(tile(true, 1));
     const original = liveStream();

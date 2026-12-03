@@ -598,16 +598,20 @@ export function useScreencastSession(
   const onStreamStopped = useEffectEvent((failure: string | null) =>
     options.onStreamStopped(failure),
   );
-  const deferRetryOpen = useEffectEvent(() =>
-    options.deferRetryOpen?.(tileRef.current?.ownerDocument ?? document),
-  );
+  const shouldDeferRetryOpen = useEffectEvent((clientAvailable: boolean) => {
+    const guard = options.deferRetryOpen;
+    return (
+      guard !== undefined &&
+      (!clientAvailable || guard(tileRef.current?.ownerDocument ?? document))
+    );
+  });
   useEffect(() => {
+    if (visible && shouldDeferRetryOpen(client !== null)) return;
     if (client === null || !visible) {
       streamRef.current = null;
       onStreamStopped(null);
       return;
     }
-    if (deferRetryOpen() === true) return;
     onStreamStarted();
 
     let stream: BrowserScreencastStreamClient | null = null;
