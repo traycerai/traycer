@@ -142,7 +142,7 @@ export function copyHoldsChange(
 }
 
 /** A body for {@link copyHoldsChange}, or null when it cannot be read whole. */
-function readBody(
+export function readBody(
   artifactId: string,
   updates: readonly Uint8Array[],
 ): ProseMirrorNode | null {
