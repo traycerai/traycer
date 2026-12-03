@@ -8,7 +8,10 @@ import {
 } from "@traycer-clients/shared/github-release-auth";
 import { config, configuredReleaseRepo } from "../config";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
-import { fetchStagingCdn, STAGING_CDN_ORIGIN } from "./staging-cdn";
+import {
+  fetchStagingCdn,
+  STAGING_CDN_ORIGIN,
+} from "@traycer-clients/shared/github-release-auth/staging-cdn";
 
 const policy = createStagingGitHubReleaseAuthPolicy(configuredReleaseRepo());
 const resolver = new GitHubReleaseCredentialResolver();

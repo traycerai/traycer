@@ -92,6 +92,26 @@ async function readGrant(
   return grant.data;
 }
 
+export function currentStagingCdnCookie(): string | null {
+  return cached && cached.expires * 1000 > Date.now() ? cached.cookie : null;
+}
+
+export function discardStagingCdnGrant(): void {
+  cached = null;
+}
+
+export async function stagingCdnCookie(
+  resolver: GitHubReleaseCredentialResolver,
+  policy: GitHubReleaseAuthPolicy,
+  signal: AbortSignal | null,
+): Promise<string> {
+  const current = currentStagingCdnCookie();
+  if (current !== null) return current;
+  const grant = await readGrant(resolver, policy, signal);
+  cached = grant;
+  return grant.cookie;
+}
+
 export async function fetchStagingCdn(
   url: URL,
   init: RequestInit,
@@ -103,8 +123,8 @@ export async function fetchStagingCdn(
   const headers = new Headers(init.headers);
   headers.delete("authorization");
   headers.delete("cookie");
-  if (cached && cached.expires * 1000 > Date.now())
-    headers.set("cookie", cached.cookie);
+  const current = currentStagingCdnCookie();
+  if (current !== null) headers.set("cookie", current);
   // Public staging keeps working before enforcement. Once the CDN asks for a
   // grant, retry the same request (including Range) with fresh authorization.
   const request = { ...init, headers, redirect: "error" } as const;
