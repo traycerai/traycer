@@ -4098,11 +4098,13 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
       const firstApplied = whenStore(
         (state) => state.chatRecordListAuthoritative,
       );
-      first.reply("pub-1");
+      // The fake clock starts before the reply, so a request the reply
+      // schedules on a timer is run by the window, with the hook still
+      // mounted.
+      const asked = await askedInTheWindowAfter(() => {
+        first.reply("pub-1");
+      }, 0);
       await firstApplied;
-
-      // Still mounted through the quiet window a further request would arrive in.
-      const asked = await askedInTheWindowAfter(() => undefined, 0);
 
       expect(asked).toBe(0);
       expect(listFetches()).toBe(0);
