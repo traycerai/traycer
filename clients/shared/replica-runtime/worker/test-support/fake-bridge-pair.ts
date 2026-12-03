@@ -59,6 +59,12 @@ export interface FakeBridgePair {
    * test rather than in the harness.
    */
   flush(): Promise<void>;
+  /**
+   * Delivers the oldest queued frame alone, and lets what it causes reach the
+   * queue, which stays queued. False when nothing was queued. It is how a test
+   * acts between two frames of one burst.
+   */
+  deliverNext(): Promise<boolean>;
   /** Stops delivery in both directions, as a terminated worker would. */
   sever(): void;
   /**
@@ -192,6 +198,15 @@ export function createFakeBridgePair(
       throw new Error(
         `fake bridge pair: still delivering after ${String(MAX_FLUSH_ROUNDS)} rounds`,
       );
+    },
+    async deliverNext(): Promise<boolean> {
+      const deliver = queue.shift();
+      if (deliver === undefined) return false;
+      deliver();
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
+      return true;
     },
     setDelivery(next): void {
       deliveryMode = next;
