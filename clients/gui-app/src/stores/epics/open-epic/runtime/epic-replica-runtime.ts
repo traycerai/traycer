@@ -1493,27 +1493,11 @@ export function createEpicReplicaRuntime(
                 event.status === "closed" &&
                 event.reason?.kind === "fatalError" &&
                 event.reason.details.retryable !== true
-              ) {
-                if (event.reason.details.code === "EPIC_ACCESS_DENIED") {
-                  if (!event.ownsControlCycle) return;
-                  // The control lane's denial proves the viewer lost the task
-                  // even before a status snapshot: a retry, or a session
-                  // replacing a mounted one, can be refused before its first.
-                  if (!control.sink.read().accessLost)
-                    applyControlEvent({
-                      kind: "permission-changed",
-                      role: null,
-                    });
-                  if (poolTaskReady) return;
-                }
-                fencePoolTask(
-                  event.reason.details.code === "TASK_TOO_LARGE"
-                    ? "too-large"
-                    : "failed",
-                  event.reason.details.code === "TASK_TOO_LARGE" ||
-                    event.reason.details.code === "TASK_REPLICA_FULL",
+              )
+                fencePoolTaskForVerdict(
+                  event.reason.details.code,
+                  event.ownsControlCycle,
                 );
-              }
             });
           },
           getWorkspaceContext: () =>
@@ -1588,6 +1572,24 @@ export function createEpicReplicaRuntime(
       return;
     poolTaskReady = true;
     delivery.publish({ poolTaskStatus: "status-ready" });
+  }
+
+  function fencePoolTaskForVerdict(
+    code: string,
+    ownsControlCycle: boolean,
+  ): void {
+    if (code === "EPIC_ACCESS_DENIED") {
+      if (!ownsControlCycle) return;
+      // The control lane can prove loss before its first snapshot.
+      if (!control.sink.read().accessLost)
+        applyControlEvent({ kind: "permission-changed", role: null });
+      if (poolTaskReady) return;
+    }
+    const tooLarge = code === "TASK_TOO_LARGE";
+    fencePoolTask(
+      tooLarge ? "too-large" : "failed",
+      tooLarge || code === "TASK_REPLICA_FULL",
+    );
   }
 
   function fencePoolTask(

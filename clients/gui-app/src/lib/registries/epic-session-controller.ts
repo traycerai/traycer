@@ -545,6 +545,12 @@ const NO_SESSION_SNAPSHOT: EpicSessionTabSnapshot = {
   presentation: NO_SESSION_PRESENTATION,
 };
 
+function isPoolTaskTooLarge(
+  presentation: EpicSessionPresentationState,
+): boolean {
+  return presentation.kind === "failed" && presentation.tooLarge === true;
+}
+
 function presentationEquals(
   left: EpicSessionPresentationState,
   right: EpicSessionPresentationState,
@@ -1018,7 +1024,7 @@ function createEpicSessionController(): EpicSessionController {
       entry.requestedHostId = null;
       entry.seededCreateHost = false;
       entry.poolRetry = null;
-      if (entry.presentation.kind === "failed" && entry.presentation.tooLarge)
+      if (isPoolTaskTooLarge(entry.presentation))
         present(entry, NO_SESSION_PRESENTATION);
       resetDesktopMemberships(entry, true);
       if (surfaceCount(entry.epicId) === 0) suspend(entry);
@@ -1189,9 +1195,7 @@ function createEpicSessionController(): EpicSessionController {
     return (
       entry.requestedHostId ??
       servingPeerHostIdOf(selection.servingPeer) ??
-      (entry.presentation.kind === "failed" && entry.presentation.tooLarge
-        ? POOL_HOST_ID
-        : null) ??
+      (isPoolTaskTooLarge(entry.presentation) ? POOL_HOST_ID : null) ??
       // T2 temporarily publishes no serving peer while the pool reconnects.
       // A task already establishing on it owns the remainder of its deadline.
       (selection.attached &&
@@ -1941,11 +1945,7 @@ function createEpicSessionController(): EpicSessionController {
     const env = environment;
     if (env === null) return;
     const { targetHostId } = inputs;
-    if (
-      targetHostId === POOL_HOST_ID &&
-      entry.presentation.kind === "failed" &&
-      entry.presentation.tooLarge
-    )
+    if (targetHostId === POOL_HOST_ID && isPoolTaskTooLarge(entry.presentation))
       return;
     const run: ActiveRun = { cancelled: false, cleanup: () => undefined };
     entry.run = run;
@@ -2279,18 +2279,15 @@ function createEpicSessionController(): EpicSessionController {
       // coordinator closes the tab. Presenting it "failed" offered a Retry
       // that meets the same verdict.
       if (state.accessLost || state.epicDeleted !== null) return true;
+      if (state.poolTaskStatus === "too-large") {
+        failPending("too-large");
+        return false;
+      }
       if (
         state.poolTaskStatus === "failed" ||
-        state.poolTaskStatus === "too-large" ||
         isEpicSessionHandleDead(nextHandle)
       ) {
-        failPending(
-          state.poolTaskStatus === "too-large"
-            ? "too-large"
-            : state.poolTaskStatus === "failed"
-              ? "refused"
-              : "other",
-        );
+        failPending(state.poolTaskStatus === "failed" ? "refused" : "other");
         return false;
       }
       return state.snapshotLoaded && state.poolTaskStatus === "status-ready";
@@ -2662,10 +2659,7 @@ function createEpicSessionController(): EpicSessionController {
       cancelRun(entry);
       forgetSession(entry);
       suspend(entry);
-      if (
-        entry.presentation.kind !== "failed" ||
-        !entry.presentation.tooLarge
-      ) {
+      if (!isPoolTaskTooLarge(entry.presentation)) {
         present(entry, {
           kind: "establishing",
           targetHostId: readTargetHostId(entry),
@@ -2705,10 +2699,7 @@ function createEpicSessionController(): EpicSessionController {
       cancelRun(entry);
       forgetSession(entry);
       suspend(entry);
-      if (
-        entry.presentation.kind !== "failed" ||
-        !entry.presentation.tooLarge
-      ) {
+      if (!isPoolTaskTooLarge(entry.presentation)) {
         present(entry, {
           kind: "establishing",
           targetHostId: readTargetHostId(entry),
