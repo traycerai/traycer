@@ -69,7 +69,7 @@ function importFields(
 /** Runs in main so the first admitted account owns old copies in all saved windows. */
 export class LegacyLandingPickMigration {
   private current: BoundLegacyLandingAccount | null = null;
-  private running = false;
+  private running: Promise<void> | null = null;
   private retry: NodeJS.Timeout | null = null;
   private disposed = false;
 
@@ -83,23 +83,30 @@ export class LegacyLandingPickMigration {
     this.start();
   }
 
-  dispose(): void {
+  /**
+   * Starts no further step, and resolves once the running copy has ended. A
+   * step under way finishes; the next launch repeats whatever is left.
+   */
+  dispose(): Promise<void> {
     this.disposed = true;
     if (this.retry !== null) clearTimeout(this.retry);
+    return this.running ?? Promise.resolve();
   }
 
   private start(): void {
-    if (this.disposed || this.running || this.current === null) return;
+    if (this.disposed || this.running !== null || this.current === null) return;
     const account = this.current;
-    this.running = true;
-    void this.copy(account).then(
+    this.running = this.copy({
+      accountId: account.accountId,
+      admitted: () => !this.disposed && account.admitted(),
+    }).then(
       (again) => this.finish(account, again),
       () => this.finish(account, true),
     );
   }
 
   private finish(account: BoundLegacyLandingAccount, again: boolean): void {
-    this.running = false;
+    this.running = null;
     if (this.disposed) return;
     if (this.current !== account) {
       this.start();

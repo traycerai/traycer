@@ -780,6 +780,11 @@ export class DesktopStateStore {
     await waiter.promise;
   }
 
+  /** No change waits to be written and no write is running. */
+  isDrained(): boolean {
+    return !this.dirty && this.inFlight === null;
+  }
+
   /**
    * Answer once a write that holds every change so far is on disk. While the
    * file cannot be read, the retry chain owns the write: a change is kept for

@@ -173,6 +173,7 @@ import {
 } from "../desktop-state/undelivered-sends-store";
 import { LandingSendStore } from "../desktop-state/landing-send-store";
 import { draftRecordImageRoots } from "../desktop-state/draft-record-image-roots";
+import { drainQuitState } from "../desktop-state/quit-state-drain";
 import { QUIT_STATE_FLUSH_TIMEOUT_MS, QuitGate } from "./quit-gate";
 import { DesktopStateAdmissions } from "../desktop-state/desktop-state-admissions";
 import {
@@ -1814,7 +1815,11 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
   const quitGate = new QuitGate({
     flushState: flushShellState,
     flushDesktopState: () =>
-      services.desktopStateService.flush().catch((err) => {
+      drainQuitState({
+        endPicksCopy: () => services.bridge.endLegacyLandingPicks(),
+        windows: services.desktopStateStore,
+        service: services.desktopStateService,
+      }).catch((err) => {
         log.error("[desktop] desktop state flush failed", {
           error: loggableError(err),
         });
