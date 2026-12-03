@@ -4,6 +4,7 @@ import {
   type ComposerHarnessMemoryHostBucket,
   harnessModelKey,
   ownRecordValue,
+  readProfileMemory,
   HARNESS_MEMORY_MIGRATION,
   COMPOSER_HARNESS_MEMORY_CAP,
 } from "./composer-harness-memory-persisted";
@@ -21,6 +22,7 @@ import {
   accountPreferenceStorage,
   withPreferenceOperation,
 } from "@/lib/persist/preference-storage";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import { migrateOnRead } from "@/lib/persist/migrate-on-read";
 import type { GuiHarnessId } from "@traycer/protocol/host";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -44,6 +46,9 @@ interface ComposerHarnessMemoryStore {
   // hostId -> that host's memory. Writes ALWAYS land here (never in
   // `legacy`), keyed by the composer's target host.
   byHost: Record<string, ComposerHarnessMemoryHostBucket>;
+  // Only explicit picks advance this cross-host default. Per-host settings
+  // records alone do not say when, or whether, someone picked their account.
+  lastExplicitProfileByHarness: Partial<Record<GuiHarnessId, string | null>>;
   // Frozen pre-host-scoping data (v2 and earlier), kept as a read-only
   // per-key fallback so the common single-host install keeps its remembered
   // selections across the migration. A migration cannot know which host the
@@ -55,9 +60,17 @@ interface ComposerHarnessMemoryStore {
   // WRITE — settings.model is always resolved (onSettingsChange guarantees
   // it). `hostId === null` (no resolved target host) drops the write.
   record: (hostId: string | null, settings: ChatRunSettings) => void;
+  recordModelSelection: (
+    hostId: string | null,
+    settings: ChatRunSettings,
+  ) => void;
   // WRITE — selection commits call this immediately, before model resolution.
   recordProfileSelection: (
     hostId: string | null,
+    harnessId: GuiHarnessId,
+    profileId: string | null,
+  ) => void;
+  recordExplicitProfilePick: (
     harnessId: GuiHarnessId,
     profileId: string | null,
   ) => void;
@@ -111,6 +124,7 @@ export const useComposerHarnessMemoryStore =
     persistRouted(
       (set, get) => ({
         byHost: {},
+        lastExplicitProfileByHarness: {},
         legacy: EMPTY_HOST_BUCKET,
         record: (hostId, settings) => {
           if (hostId === null) return;
@@ -121,6 +135,10 @@ export const useComposerHarnessMemoryStore =
           // profile switch is remembered even while its model catalog loads.
           const profileId = settings.profileId ?? null;
           get().recordProfileSelection(hostId, settings.harnessId, profileId);
+          get().recordModelSelection(hostId, settings);
+        },
+        recordModelSelection: (hostId, settings) => {
+          if (hostId === null) return;
           // Mirror the sibling run-settings store: an unresolved model is not a
           // real selection. Writing an empty model would make
           // `resolveHarnessSwitch` treat it as a record and suppress the lazy
@@ -190,6 +208,20 @@ export const useComposerHarnessMemoryStore =
                       [harnessId]: profileId,
                     },
                   },
+                },
+              }),
+          );
+        },
+        recordExplicitProfilePick: (harnessId, profileId) => {
+          const remembered = get().lastExplicitProfileByHarness;
+          if (remembered[harnessId] === profileId) return;
+          withPreferenceOperation(
+            { kind: "harness-explicit-profile", harnessId, profileId },
+            () =>
+              set({
+                lastExplicitProfileByHarness: {
+                  ...remembered,
+                  [harnessId]: profileId,
                 },
               }),
           );
@@ -276,6 +308,7 @@ export const useComposerHarnessMemoryStore =
         resetForTests: () => {
           set({
             byHost: {},
+            lastExplicitProfileByHarness: {},
             legacy: EMPTY_HOST_BUCKET,
           });
         },
@@ -289,7 +322,20 @@ export const useComposerHarnessMemoryStore =
         partialize: (state) => ({
           byHost: state.byHost,
           legacy: state.legacy,
+          lastExplicitProfileByHarness: state.lastExplicitProfileByHarness,
         }),
+        // An older user bucket lacks the new field. Rehydrating it must
+        // clear a previous signed-in user's explicit picks.
+        merge: (persisted, current) => {
+          const stored = isRecord(persisted) ? persisted : {};
+          return {
+            ...current,
+            ...stored,
+            lastExplicitProfileByHarness: readProfileMemory(
+              stored.lastExplicitProfileByHarness,
+            ),
+          };
+        },
       },
     ),
   );

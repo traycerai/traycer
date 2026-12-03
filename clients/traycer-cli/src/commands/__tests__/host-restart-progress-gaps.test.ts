@@ -466,6 +466,7 @@ vi.mock("../../service", async (importOriginal) => {
     | "status"
     | "stopForRestart"
     | "relaunchAfterRestart"
+    | "relaunchRegistration"
     | "hostStartAdoptionLabel"
   > = {
     status: async (): Promise<ServiceStatus> => {
@@ -473,6 +474,7 @@ vi.mock("../../service", async (importOriginal) => {
       await sleep(durations.statusReadMs);
       return { state: "stopped", version: null, listenUrl: null, pid: null };
     },
+    relaunchRegistration: async () => ({ kind: "registered" as const }),
     stopForRestart: async (): Promise<RestartStop> => {
       controllerCalls.stopForRestart += 1;
       if (stopForRestartMode.kind === "cooperative-shutdown") {

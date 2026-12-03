@@ -1643,9 +1643,12 @@ describe("linux restart without a reachable user manager", () => {
     // single `restart` job between them are untouched.
     expect(calls.map(verbOf)).toEqual([
       "show --property=Version --value",
+      "show",
       "kill",
       "kill",
+      "show",
       "show --property=Version --value",
+      "show",
       "restart",
     ]);
   });

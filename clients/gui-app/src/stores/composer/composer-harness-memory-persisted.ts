@@ -37,6 +37,19 @@ export function harnessModelKey(harnessId: string, modelSlug: string): string {
   return `${harnessId} ${modelSlug}`;
 }
 
+export function readProfileMemory(
+  persisted: unknown,
+): Record<string, string | null> {
+  if (!isRecord(persisted)) return {};
+  return Object.fromEntries(
+    Object.entries(persisted).flatMap(([harnessId, profileId]) =>
+      typeof profileId === "string" || profileId === null
+        ? [[harnessId, profileId]]
+        : [],
+    ),
+  );
+}
+
 function isUnknownArray(value: unknown): value is ReadonlyArray<unknown> {
   return Array.isArray(value);
 }
@@ -162,16 +175,9 @@ export function migrateComposerHarnessMemoryPersistedState(
       effortByHarnessModel: {},
     };
   }
-  const lastProfileByHarness = isRecord(persisted.lastProfileByHarness)
-    ? Object.entries(persisted.lastProfileByHarness).reduce<
-        Record<string, string | null>
-      >((profiles, [harnessId, profileId]) => {
-        if (typeof profileId === "string" || profileId === null) {
-          profiles[harnessId] = profileId;
-        }
-        return profiles;
-      }, {})
-    : {};
+  const lastProfileByHarness = readProfileMemory(
+    persisted.lastProfileByHarness,
+  );
   const legacyEffortEntries = isRecord(persisted.effortByHarnessModel)
     ? Object.entries(persisted.effortByHarnessModel).flatMap(([key, value]) => {
         const parsedKey = parseLegacyHarnessModelKey(key);
@@ -281,8 +287,10 @@ export function migrateComposerHarnessMemoryPersistedStateV3(
 
 export const HARNESS_MEMORY_MIGRATION = {
   version: 3,
-  migrate: (persisted: unknown) =>
-    migrateComposerHarnessMemoryPersistedStateV3(persisted),
+  migrate: (persisted: unknown) => ({
+    ...migrateComposerHarnessMemoryPersistedStateV3(persisted),
+    lastExplicitProfileByHarness: {},
+  }),
 } satisfies PersistMigration;
 
 // LRU cap on the per-(harness, model) effort/tier map. Matches the epic cap in

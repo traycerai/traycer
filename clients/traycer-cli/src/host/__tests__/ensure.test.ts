@@ -285,6 +285,11 @@ function makeController(
       listenUrl: null,
       pid: null,
     })),
+    relaunchRegistration: vi.fn(async () =>
+      current === "not-installed"
+        ? { kind: "none" as const }
+        : { kind: "registered" as const },
+    ),
     install: vi.fn(async () => {
       current = "running";
     }),

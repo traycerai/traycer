@@ -96,7 +96,7 @@ export interface ArtifactRoomReplicaEntry {
    * this client as a stranger.
    *
    * Two of them do, and both cost correctness rather than tidiness:
-   * {@link hasRemotePeers}, which is a materialisation PIN and would hold the
+   * {@link hasRemoteEditor}, which is a materialisation PIN and would hold the
    * room hot forever; and {@link encodePeerAwareness}, which would replay the
    * editor its own cursor as a peer.
    *
@@ -913,10 +913,27 @@ export function createArtifactRoomTier(
     );
   }
 
-  /** Any awareness client other than our own local ones. */
-  function hasRemotePeers(entry: ArtifactRoomReplicaEntry): boolean {
-    for (const clientId of entry.awareness.getStates().keys()) {
-      if (!isOwnAwarenessClient(entry, clientId)) return true;
+  /**
+   * Another client has this body open on screen: its presence carries a
+   * `user`, which a text editor's caret and an open canvas publish for as long
+   * as they are mounted, editable or view-only. A `canvasCursor` counts too,
+   * because an older canvas announces only its pointer. An empty state is a
+   * replica with no editor, which an older build announces for every body it
+   * has loaded; counting it would let two idle windows keep each other's copy
+   * loaded for as long as both stay open.
+   *
+   * Presence only reaches this room from a client whose role may write: a
+   * read-only window sends none (see the outbound awareness handler), so it
+   * never keeps another window's copy loaded.
+   */
+  function hasRemoteEditor(entry: ArtifactRoomReplicaEntry): boolean {
+    for (const [clientId, state] of entry.awareness.getStates()) {
+      if (isOwnAwarenessClient(entry, clientId)) continue;
+      const user: unknown = state["user"];
+      const canvasCursor: unknown = state["canvasCursor"];
+      if (typeof user === "object" && user !== null) return true;
+      if (typeof canvasCursor === "object" && canvasCursor !== null)
+        return true;
     }
     return false;
   }
@@ -933,7 +950,7 @@ export function createArtifactRoomTier(
    * caller's own bookkeeping; these two are the tier's.
    */
   function isPinnedByTierState(entry: ArtifactRoomReplicaEntry): boolean {
-    if (hasRemotePeers(entry)) return true;
+    if (hasRemoteEditor(entry)) return true;
     return (
       entry.dirtyWatermarkStateVectorBase64 !== null ||
       entry.pendingReconcileUpdate !== null ||
@@ -950,9 +967,9 @@ export function createArtifactRoomTier(
    *  - the replica carries local divergence the host has not acknowledged,
    *    where cooling would discard the dirty watermark, pending updates,
    *    and pending reconcile;
-   *  - a remote collaborator is present in the room. Cooling destroys the
+   *  - another client has an editor open on this body. Cooling destroys the
    *    room's `Awareness`. Presence is exactly what a shared room is for,
-   *    so a room someone else is in is not a room worth reclaiming.
+   *    so a room someone else is editing is not a room worth reclaiming.
    */
   function isPinned(artifactRoomId: string): boolean {
     if (leaseCountOf(artifactRoomId) > 0) return true;
@@ -968,6 +985,10 @@ export function createArtifactRoomTier(
     if (existing !== undefined) return existing;
     const replicaDoc = new Y.Doc();
     const replicaAwareness = new Awareness(replicaDoc);
+    // y-protocols starts every `Awareness` at `{}` and renews it every 15 s.
+    // This replica has no editor of its own (an editor's presence arrives
+    // relayed, under `relayedLocalClientId`), so it announces nothing.
+    replicaAwareness.setLocalState(null);
     const docUpdateHandler = (update: Uint8Array, origin: unknown): void => {
       // Host-originated applies must not be echoed; locally-originated
       // edits become outbound `artifactRoomApplyUpdate` frames.

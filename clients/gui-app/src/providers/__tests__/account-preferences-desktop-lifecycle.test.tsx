@@ -38,6 +38,7 @@ const BOB_EMAIL = "bob@example.com";
 const ALICE_ID = `user:${ALICE_EMAIL}`;
 const BOB_ID = `user:${BOB_EMAIL}`;
 const RUN_KEY = "traycer-gui-app:composer-run-settings";
+const HARNESS_KEY = "traycer-gui-app:composer-harness-memory";
 const GITHUB_KEY = "traycer-gui-app:github-mention-filters";
 const PINS_KEY = "traycer-gui-app:surface-host-selection";
 const MARKER = "account-app";
@@ -1138,7 +1139,7 @@ function persistName(
       null
     );
   }
-  if (key === "traycer-gui-app:composer-harness-memory") {
+  if (key === HARNESS_KEY) {
     return (
       stores.harness.useComposerHarnessMemoryStore.persist.getOptions().name ??
       null
@@ -1239,6 +1240,37 @@ async function reopenedAccount(main: DesktopStateTestMain, accountId: string) {
     admit: () => true,
     stillAdmitted: () => true,
   });
+}
+
+function pickAccount(
+  session: StoreSession,
+  harnessId: "claude" | "codex",
+  profileId: string | null,
+): void {
+  session.harness.useComposerHarnessMemoryStore
+    .getState()
+    .recordExplicitProfilePick(harnessId, profileId);
+}
+
+function shownPicks(session: StoreSession): unknown {
+  return session.harness.useComposerHarnessMemoryStore.getState()
+    .lastExplicitProfileByHarness;
+}
+
+/** The explicit picks a fresh main process reads, or `null` with no record. */
+async function savedPicks(
+  main: DesktopStateTestMain,
+  accountId: string,
+): Promise<unknown> {
+  const loaded = await reopenedAccount(main, accountId);
+  if (loaded === null) throw new Error("the fresh service refused the load");
+  const value = loaded.records[HARNESS_KEY]?.value ?? null;
+  if (value === null) return null;
+  if (!isRecordValue(value) || !isPreferenceJson(value.state))
+    throw new Error("the harness record has no state");
+  return isRecordValue(value.state)
+    ? value.state.lastExplicitProfileByHarness
+    : undefined;
 }
 
 function expectFiveRecordsAbsent(
@@ -1440,7 +1472,7 @@ function durableAccountRecords(): readonly (readonly [
   if (worktree === null) throw new Error("the worktree fixture is invalid");
   return [
     [RUN_KEY, runRecord("model-alice")],
-    ["traycer-gui-app:composer-harness-memory", harnessRecord("model-alice")],
+    [HARNESS_KEY, harnessRecord("model-alice")],
     ["traycer-gui-app:worktree-intent-memory", worktree],
     [PINS_KEY, pinRecord({ "surface-a": "host-a" })],
     [GITHUB_KEY, githubRecord()],
@@ -3214,6 +3246,131 @@ describe("account preferences on the desktop", () => {
         ),
       },
     });
+  });
+
+  it("keeps the explicit account picks two windows make over a harness record from before host scoping", async () => {
+    const main = await DesktopStateTestMain.create();
+    durableMains.push(main);
+    const legacy = {
+      lastProfileByHarness: { codex: "profile-before" },
+      lastModelByHarness: { codex: "model-before" },
+      effortByHarnessModel: {},
+    };
+    await main.writeRecord(ALICE_ID, HARNESS_KEY, {
+      version: 2,
+      state: legacy,
+    });
+    main.setSignedIn(ALICE_ID, ALICE_EMAIL);
+    const alice = { userId: ALICE_ID, email: ALICE_EMAIL };
+    const first = await bootReal(main, alice, false);
+    await waitForInstalled(first, ALICE_ID);
+    cleanup();
+    vi.resetModules();
+    const secondBridge = main.openWindow("window-2");
+    const second = await bootRealWithBridge(main, alice, false, secondBridge);
+    await waitForInstalled(second, ALICE_ID);
+
+    pickAccount(first, "claude", "profile-work");
+    const sent = vi.spyOn(secondBridge, "setItem");
+    pickAccount(second, "codex", null);
+    expect(sent.mock.calls.map(([request]) => request)).toMatchObject([
+      {
+        id: { key: HARNESS_KEY, accountId: ALICE_ID },
+        edit: {
+          fields: [],
+          operation: {
+            kind: "harness-explicit-profile",
+            harnessId: "codex",
+            profileId: null,
+          },
+        },
+      },
+    ]);
+    await flush();
+    await main.flush();
+
+    const reopened = await reopenedAccount(main, ALICE_ID);
+    expect(reopened?.records[HARNESS_KEY]?.value).toEqual({
+      version: 3,
+      state: {
+        byHost: {},
+        legacy,
+        lastExplicitProfileByHarness: { claude: "profile-work", codex: null },
+      },
+    });
+    expect(
+      window.localStorage.getItem(composerHarnessMemoryKey(ALICE_ID)),
+    ).toBeNull();
+  });
+
+  it.each(["sign-out", "Clear"] as const)(
+    "a %s removes the account's explicit picks, and the next pick brings none back",
+    async (edge) => {
+      const main = await DesktopStateTestMain.create();
+      durableMains.push(main);
+      main.setSignedIn(ALICE_ID, ALICE_EMAIL);
+      const alice = { userId: ALICE_ID, email: ALICE_EMAIL };
+      const session = await bootReal(main, alice, false);
+      await waitForInstalled(session, ALICE_ID);
+      pickAccount(session, "claude", "profile-work");
+      await flush();
+      await main.flush();
+      expect(await savedPicks(main, ALICE_ID)).toEqual({
+        claude: "profile-work",
+      });
+
+      if (edge === "sign-out") {
+        main.setSignedOut();
+        act(() => retireSignedOutAccount(session));
+      } else {
+        await act(() => main.bridge.clear({ requestId: "clear-picks" }));
+      }
+      await flush();
+      await main.flush();
+      expect(shownPicks(session)).toEqual({});
+      expect(await savedPicks(main, ALICE_ID)).toBeNull();
+
+      if (edge === "sign-out") {
+        main.setSignedIn(ALICE_ID, ALICE_EMAIL);
+        act(() => signIn(session, ALICE_ID, ALICE_EMAIL));
+      }
+      await waitForInstalled(session, ALICE_ID);
+      pickAccount(session, "codex", "profile-home");
+      await flush();
+      await main.flush();
+      expect(await savedPicks(main, ALICE_ID)).toEqual({
+        codex: "profile-home",
+      });
+    },
+  );
+
+  it("keeps each account's explicit picks to itself across a switch and back", async () => {
+    const main = await DesktopStateTestMain.create();
+    durableMains.push(main);
+    main.setSignedIn(ALICE_ID, ALICE_EMAIL);
+    const alice = { userId: ALICE_ID, email: ALICE_EMAIL };
+    const session = await bootReal(main, alice, false);
+    await waitForInstalled(session, ALICE_ID);
+    pickAccount(session, "claude", "profile-alice");
+    await flush();
+
+    main.setSignedIn(BOB_ID, BOB_EMAIL);
+    act(() => signIn(session, BOB_ID, BOB_EMAIL));
+    expect(shownPicks(session)).toEqual({});
+    await waitForInstalled(session, BOB_ID);
+    expect(shownPicks(session)).toEqual({});
+    pickAccount(session, "codex", "profile-bob");
+    await flush();
+    await main.flush();
+    expect(await savedPicks(main, ALICE_ID)).toEqual({
+      claude: "profile-alice",
+    });
+    expect(await savedPicks(main, BOB_ID)).toEqual({ codex: "profile-bob" });
+
+    main.setSignedIn(ALICE_ID, ALICE_EMAIL);
+    act(() => signIn(session, ALICE_ID, ALICE_EMAIL));
+    await waitForInstalled(session, ALICE_ID);
+    expect(shownPicks(session)).toEqual({ claude: "profile-alice" });
   });
 
   it("keeps the retired records absent while W2 still displays A", async () => {
