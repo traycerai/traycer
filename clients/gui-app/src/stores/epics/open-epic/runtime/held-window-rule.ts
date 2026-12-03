@@ -65,11 +65,37 @@ export type OutgoingBodyRuling =
   | { readonly kind: "withheld" }
   | { readonly kind: "unproved" };
 
-const PLACED_AGAIN: OutgoingBodyRuling = {
-  kind: "proved",
-  placement: "by-block",
-  base: { kind: "before-own-edits" },
-};
+/**
+ * What the copy was seen to have, or to lack, of `update`: this window's edits
+ * that the old server confirmed, and the batches credited with them.
+ */
+function seenInCopy(
+  kind: "credited" | "before-own-edits",
+  outgoing: OutgoingBody,
+  confirmedUpdate: Uint8Array,
+  update: Uint8Array,
+): ProvedBodyBase {
+  const before =
+    readOwnEdits(outgoing).at(0)?.source.baseUpdate ?? confirmedUpdate;
+  return { kind, before, update };
+}
+
+/** The ruling where this window's confirmed edits are placed again. */
+function placeAgain(
+  outgoing: OutgoingBody,
+  confirmedUpdate: Uint8Array,
+): OutgoingBodyRuling {
+  return {
+    kind: "proved",
+    placement: "by-block",
+    base: seenInCopy(
+      "before-own-edits",
+      outgoing,
+      confirmedUpdate,
+      confirmedUpdate,
+    ),
+  };
+}
 
 /** The minor of a copy's server. Only a chain copy states either field. */
 function servedMinor(copy: SuccessorCopy): DocumentStreamMinor {
@@ -246,7 +272,12 @@ function ruleOnPoolBatches(
     ? {
         kind: "proved",
         placement: "by-word",
-        base: { kind: "credited", update: credited },
+        base: seenInCopy(
+          "credited",
+          input.outgoing,
+          source.confirmedUpdate,
+          credited,
+        ),
       }
     : { kind: "unanswered", covered: receiptCovers(input) };
 }
@@ -266,7 +297,8 @@ function ruleOnSentBatches(
   const batches = judgeSentBatches(sentBatchesInput(input, source));
   if (batches.kind === "hold") return { kind: "withheld" };
   const verdict = ruleOnOwnEdits(input, batches.baseUpdate);
-  if (verdict === "placed-again") return PLACED_AGAIN;
+  if (verdict === "placed-again")
+    return placeAgain(input.outgoing, source.confirmedUpdate);
   if (verdict === "behind" || verdict === "never") return { kind: "withheld" };
   return {
     kind: "proved",
@@ -277,7 +309,12 @@ function ruleOnSentBatches(
       batches.certain && (verdict === "holds" || receiptCovers(input))
         ? "by-word"
         : "by-block",
-    base: { kind: "credited", update: batches.baseUpdate },
+    base: seenInCopy(
+      "credited",
+      input.outgoing,
+      source.confirmedUpdate,
+      batches.baseUpdate,
+    ),
   };
 }
 
@@ -293,10 +330,19 @@ function ruleOnUnshownEdits(
   if (readOwnEdits(input.outgoing).length === 0) return { kind: "unproved" };
   const verdict = ruleOnOwnEdits(input, confirmedUpdate);
   if (verdict === "holds")
-    return { kind: "proved", placement: "by-word", base: CONFIRMED_BASE };
+    return {
+      kind: "proved",
+      placement: "by-word",
+      base: seenInCopy(
+        "credited",
+        input.outgoing,
+        confirmedUpdate,
+        confirmedUpdate,
+      ),
+    };
   // A chain document's computer saves what it confirmed, so the copy gets it.
   return verdict === "placed-again" && !input.onChain
-    ? PLACED_AGAIN
+    ? placeAgain(input.outgoing, confirmedUpdate)
     : { kind: "unproved" };
 }
 

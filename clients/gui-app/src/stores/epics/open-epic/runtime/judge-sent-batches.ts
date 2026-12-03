@@ -38,26 +38,29 @@ export type SentBatchesVerdict =
       readonly certain: boolean;
     };
 
-/**
- * What the copy says it took from the lost computer's document: by its
- * receipt, or by itself when it is that document.
- */
-function takenFromSource({
+/** What the copy's receipt says it took from the old server's document. */
+function receiptSnapshot({
   source,
   successor,
 }: SentBatchesInput): Y.Snapshot | null {
-  if (successor.docGuid === source.docGuid) {
-    const doc = new Y.Doc();
-    try {
-      Y.applyUpdate(doc, successor.update);
-      return Y.snapshot(doc);
-    } finally {
-      doc.destroy();
-    }
-  }
   return successor.receipt?.docGuid === source.docGuid
     ? decodeReceiptSnapshot(successor.receipt.snapshotBase64)
     : null;
+}
+
+/** The copy itself, where it is the old server's document. */
+function sameDocumentSnapshot({
+  source,
+  successor,
+}: SentBatchesInput): Y.Snapshot | null {
+  if (successor.docGuid !== source.docGuid) return null;
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, successor.update);
+    return Y.snapshot(doc);
+  } finally {
+    doc.destroy();
+  }
 }
 
 /**
@@ -79,14 +82,18 @@ function batchesShown(
   return 0;
 }
 
-/** The batches that a receipt, or the same document, says the copy took. */
-function batchesTaken(
-  taken: Y.Snapshot | null,
-  sentBatches: readonly Uint8Array[],
-): readonly Uint8Array[] {
-  return taken === null
-    ? []
-    : sentBatches.filter((batch) => snapshotContainsBodyUpdate(taken, batch));
+/**
+ * The batches that a receipt, or the same document, says the copy took. The
+ * same document can have the others too: a server writes a window's words in a
+ * room under its own ids.
+ */
+function batchesTaken(input: SentBatchesInput): readonly Uint8Array[] {
+  const taken = [receiptSnapshot(input), sameDocumentSnapshot(input)].filter(
+    (snapshot) => snapshot !== null,
+  );
+  return input.sentBatches.filter((batch) =>
+    taken.some((snapshot) => snapshotContainsBodyUpdate(snapshot, batch)),
+  );
 }
 
 /**
@@ -95,7 +102,7 @@ function batchesTaken(
  */
 export function creditSentBatches(input: SentBatchesInput): Uint8Array | null {
   const { artifactId, confirmedUpdate, sentBatches, successor } = input;
-  const covered = batchesTaken(takenFromSource(input), sentBatches);
+  const covered = batchesTaken(input);
   const before = [confirmedUpdate, ...covered];
   const after = [confirmedUpdate, ...sentBatches];
   return covered.length === sentBatches.length ||
@@ -118,8 +125,7 @@ export function creditSentBatches(input: SentBatchesInput): Uint8Array | null {
  */
 export function judgeSentBatches(input: SentBatchesInput): SentBatchesVerdict {
   const { source, successor, confirmedUpdate, sentBatches } = input;
-  const taken = takenFromSource(input);
-  const covered = batchesTaken(taken, sentBatches);
+  const covered = batchesTaken(input);
   const open = sentBatches.filter((batch) => !covered.includes(batch));
   const settled = (
     batches: readonly Uint8Array[],
@@ -131,7 +137,7 @@ export function judgeSentBatches(input: SentBatchesInput): SentBatchesVerdict {
   });
   if (open.length === 0) return settled(covered, true);
   if (successor.hostId === POOL_HOST_ID) return { kind: "hold" };
-  if (taken !== null && successor.hostId === source.hostId)
+  if (successor.hostId === source.hostId && receiptSnapshot(input) !== null)
     return settled(covered, true);
   const shown = batchesShown(input, [confirmedUpdate, ...covered], open);
   if (shown === open.length) return settled([...covered, ...open], true);
