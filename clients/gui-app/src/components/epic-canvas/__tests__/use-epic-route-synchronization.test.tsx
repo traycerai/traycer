@@ -18,6 +18,7 @@ import {
   remoteEntry,
   sandboxFacts,
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import type { RetainingChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import {
@@ -113,6 +114,7 @@ interface TestState {
   /** Whether the `useCloudChatList` mock has answered (`isSuccess`) yet. */
   cloudChatListAnswered: boolean;
   cloudArmRows: readonly CloudChatSummary[];
+  cloudArmSettled: boolean;
   servingWitness: RetainingChatServingWitness | null;
   /** The host that owns every cloud row the mock lists. */
   cloudOwnerHostId: string;
@@ -159,6 +161,7 @@ const testState = vi.hoisted<TestState>(() => ({
   chatRecordListAuthoritative: true,
   cloudChatListAnswered: true,
   cloudArmRows: [],
+  cloudArmSettled: true,
   servingWitness: null,
   cloudOwnerHostId: "owner-host",
   cloudChatActivity: {},
@@ -354,6 +357,16 @@ vi.mock("@/lib/host", async (importOriginal) => {
   return { ...actual, useHostClient: () => null };
 });
 
+vi.mock("@/hooks/environment/use-environment-arms", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/environment/use-environment-arms")
+  >()),
+  useEnvironmentArmChatState: () => ({
+    chats: testState.cloudArmRows,
+    settled: testState.cloudArmSettled,
+  }),
+}));
+
 // A SETTLED, successful list - the sweep under test refuses to run until the
 // cloud list has produced an answer that can AUTHORIZE it (success,
 // `E_HOST_UNSUPPORTED`, or a disabled query), because an in-flight or
@@ -381,7 +394,6 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
       [...testState.cloudCollaboratorChatIds],
       testState.cloudOwnerHostId,
       testState.cloudChatActivity,
-      testState.cloudArmRows,
     ]);
     if (fakeCloudChats?.key !== key) {
       fakeCloudChats = {
@@ -394,7 +406,6 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
             ...[...testState.cloudCollaboratorChatIds].map((chatId) =>
               cloudRow(chatId, false),
             ),
-            ...testState.cloudArmRows,
           ],
         },
       };
@@ -505,6 +516,7 @@ function resetStores(): void {
   testState.chatRecordListAuthoritative = true;
   testState.cloudChatListAnswered = true;
   testState.cloudArmRows = [];
+  testState.cloudArmSettled = true;
   testState.servingWitness = null;
   testState.cloudOwnerHostId = "owner-host";
   testState.cloudChatActivity = {};
@@ -1925,7 +1937,7 @@ describe("useEpicRouteSynchronization", () => {
     });
   });
 
-  it("lands on an authorized private team chat in a sleeping sandbox while the pool serves the task", async () => {
+  it("waits for a private team chat in a sleeping sandbox after the pool answers empty", async () => {
     await withRealCanvas(
       "Pool-served task with a team sandbox",
       async ({ tabId, mount }) => {
@@ -1937,12 +1949,26 @@ describe("useEpicRouteSynchronization", () => {
         testState.sessionHostId = POOL_HOST_ID;
         testState.cloudChatListAnswered = false;
         testState.records = [landingRecord("spec-1", "spec")];
-        const sleepingOwner: ReturnType<typeof remoteEntry> = {
+        const sleepingOwner: RemoteHostDirectoryEntry = {
           ...owner,
           transportDialability: "not-dialable",
           remoteStatus: { ...owner.remoteStatus, connectivity: "offline" },
         };
         testState.hostDirectory = { [owner.hostId]: sleepingOwner };
+        testState.cloudArmSettled = false;
+        testState.servingWitness = {
+          verdictFor: () => "at-rest",
+          subscribe: () => () => undefined,
+          retain: () => () => undefined,
+          reopen: () => undefined,
+          servingFor: () => null,
+        };
+
+        const intent = routeIntent(tabId, undefined, undefined);
+        const hook = mount(intent);
+        hook.rerender({ ...intent, poolChats: [] });
+        expect(openedTileIds()).toEqual([]);
+
         testState.cloudArmRows = [
           {
             ...cloudRow("team-chat", false),
@@ -1955,15 +1981,8 @@ describe("useEpicRouteSynchronization", () => {
             visibility: "private",
           },
         ];
-        testState.servingWitness = {
-          verdictFor: () => "at-rest",
-          subscribe: () => () => undefined,
-          retain: () => () => undefined,
-          reopen: () => undefined,
-          servingFor: () => null,
-        };
-
-        mount({ ...routeIntent(tabId, undefined, undefined), poolChats: [] });
+        testState.cloudArmSettled = true;
+        hook.rerender({ ...intent, poolChats: [] });
 
         await waitFor(() => {
           expect(openedTileRefs()).toMatchObject([

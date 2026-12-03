@@ -31,6 +31,7 @@ function PoolEnvironmentArmScope(): null {
   const viewerId = useAuthStore(
     (state) => state.contextMetadata?.userId ?? null,
   );
+  const hasTeams = useAuthStore((state) => state.shareableTeams.length > 0);
   // The three arms share one route (`pool-only`), so one routed client
   // carries all of them.
   const client = useRoutedStreamClient(
@@ -101,9 +102,14 @@ function PoolEnvironmentArmScope(): null {
     terminals,
     viewerId,
   ]);
+  const chatsPending =
+    authorized &&
+    viewerId !== null &&
+    ((hasTeams && environmentData === undefined && environments.isFetching) ||
+      (scope !== null && chats === "unknown"));
   useEffect(() => {
-    publishEnvironmentArmScope(scope);
-    return () => publishEnvironmentArmScope(null);
-  }, [scope]);
+    publishEnvironmentArmScope(scope, chatsPending);
+  }, [scope, chatsPending]);
+  useEffect(() => () => publishEnvironmentArmScope(null), []);
   return null;
 }

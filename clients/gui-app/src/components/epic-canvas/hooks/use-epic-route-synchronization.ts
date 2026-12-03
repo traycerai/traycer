@@ -38,7 +38,7 @@ import {
   useCloudChatHasCloudAuthorization,
   useCloudChatList,
 } from "@/hooks/chats/use-cloud-chat-queries";
-import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
+import { useEnvironmentArmChatState } from "@/hooks/environment/use-environment-arms";
 import {
   armRowNamesHeldChat,
   uniteTaskChats,
@@ -167,30 +167,47 @@ export function useEpicRouteSynchronization(
   const cloudChatsCloudAuthorized = useCloudChatHasCloudAuthorization();
   // The arm rows alone, from the lanes `useCloudChatList` above already holds
   // for this task, so this read opens no stream of its own.
-  const armChats = useEnvironmentArmChats(epicId);
+  const { chats: armChats, settled: armChatsSettled } =
+    useEnvironmentArmChatState(epicId);
   const sessionHostId = useEpicSessionHostId();
   const poolServesTask = sessionHostId === POOL_HOST_ID;
-  const poolChats = intent.poolChats;
   const chatDeletions = useCloudChatDeletions();
-  const cloudLandingChat = useMemo(() => {
-    const cloudRows = cloudChats.data?.chats ?? [];
-    if (!poolServesTask) return landingCloudChat(cloudRows);
-    // The pool's listChatRecords supplies the viewer's rows. Team chats can
-    // still arrive only through the environment arm of the cloud query.
-    return landingCloudChat(
-      uniteTaskChats(
-        filterDeletedCloudChats(poolChats ?? [], chatDeletions),
-        cloudRows,
-      ),
+  const poolLanding = useMemo(() => {
+    if (!poolServesTask) return null;
+    const poolRows = filterDeletedCloudChats(
+      intent.poolChats ?? [],
+      chatDeletions,
     );
-  }, [poolServesTask, poolChats, cloudChats.data, chatDeletions]);
+    const armRows = filterDeletedCloudChats(armChats, chatDeletions);
+    return {
+      chat: landingCloudChat(uniteTaskChats(poolRows, armRows)),
+      answered:
+        intent.poolChats != null &&
+        (armChatsSettled ||
+          records.some((record) => record.type === "chat") ||
+          landingCloudChat(poolRows) !== null),
+    };
+  }, [
+    poolServesTask,
+    intent.poolChats,
+    armChats,
+    armChatsSettled,
+    chatDeletions,
+    records,
+  ]);
+  const cloudLandingChat = useMemo(
+    () =>
+      poolLanding === null
+        ? landingCloudChat(cloudChats.data?.chats ?? [])
+        : poolLanding.chat,
+    [poolLanding, cloudChats.data],
+  );
   const hasLandingCandidate = records.length > 0 || cloudLandingChat !== null;
   const landingChatsAnswered = areLandingChatsAnswered({
     chatRecordListAuthoritative,
     records,
     cloudChats,
-    poolServesTask,
-    poolChats,
+    poolLandingAnswered: poolLanding?.answered,
   });
   const servingWitnessPresent = use(ChatServingWitnessContext) !== null;
   // A chat a member creates on a team host is environment-owned, so its row
@@ -1030,18 +1047,16 @@ function areLandingChatsAnswered(args: {
     readonly isSuccess: boolean;
     readonly isError: boolean;
   };
-  readonly poolServesTask: boolean;
-  readonly poolChats: EpicRouteFocusIntent["poolChats"];
+  readonly poolLandingAnswered: boolean | undefined;
 }): boolean {
   const {
     chatRecordListAuthoritative,
     records,
     cloudChats,
-    poolServesTask,
-    poolChats,
+    poolLandingAnswered,
   } = args;
   if (!chatRecordListAuthoritative) return false;
-  if (poolServesTask) return poolChats !== null && poolChats !== undefined;
+  if (poolLandingAnswered !== undefined) return poolLandingAnswered;
   if (records.some((record) => record.type === "chat")) return true;
   return !cloudChats.isEnabled || cloudChats.isSuccess || cloudChats.isError;
 }

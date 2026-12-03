@@ -88,7 +88,7 @@ describe("pool-only stream subscriptions use the routed client", () => {
       ),
     );
     expect(chatProvider).toContain("witness.setStreamClient(poolStreamClient)");
-    expect(environmentProvider).toContain("publishEnvironmentArmScope(scope)");
+    expect(environmentProvider).toContain("publishEnvironmentArmScope(scope,");
     expect(environmentProvider).toContain("client,");
     expect(environmentWorkers).toContain("useEnvironmentArmScope(");
   });
