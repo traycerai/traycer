@@ -2,6 +2,7 @@ import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol"
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -241,6 +242,10 @@ export interface ScreencastSessionOptions {
     video: HTMLVideoElement,
     wasActivePlane: boolean,
   ) => void;
+  /** A new subscription or a fresh transport open. */
+  readonly onStreamStarted: () => void;
+  /** The current viewer has no stream that can resume. */
+  readonly onStreamStopped: () => void;
   /**
    * What `mod+t` means on the surface hosting this tile, or `null` where it
    * means nothing and the chord belongs to the remote page. See
@@ -555,11 +560,15 @@ export function useScreencastSession(
     [controller, hostId, sessionId, tabId],
   );
 
+  const onStreamStarted = useEffectEvent(() => options.onStreamStarted());
+  const onStreamStopped = useEffectEvent(() => options.onStreamStopped());
   useEffect(() => {
     if (client === null || !visible) {
       streamRef.current = null;
+      onStreamStopped();
       return;
     }
+    onStreamStarted();
 
     let stream: BrowserScreencastStreamClient | null = null;
     // A transport that replays its status synchronously from `subscribe`
@@ -684,7 +693,9 @@ export function useScreencastSession(
         controller.noteViewportEpoch(null);
         controller.setCaptureMode("jpeg");
         controller.noteStreamLost(status !== "closed");
+        if (status === "closed") onStreamStopped();
       } else if (status === "open" && continuity !== "continued") {
+        onStreamStarted();
         // Restate the measured geometry for THIS round - see `lastViewportRef`.
         // On `open`, because that is the first moment the transport stops
         // dropping what it is handed; every earlier attempt (the bridge's own
@@ -852,6 +863,9 @@ export function useScreencastSession(
       }
       videoPlane.handleServerFrame(frame);
       handleScreencastFrame(frame, patchStreamState, hostSilence.stop);
+      if (frame.kind === "failed" || frame.kind === "complete") {
+        onStreamStopped();
+      }
       if (frame.kind === "navState") {
         controller.noteNavState(frame.url, frame.loading);
         patchStreamState((base) => ({
