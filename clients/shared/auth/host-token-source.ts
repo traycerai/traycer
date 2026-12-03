@@ -188,6 +188,12 @@ export function hostTokenWrite(
   if (next === null || current === null) return "supersedes";
   const above = orderedAboveAt(next, current);
   if (above === "issuedAtSeconds") {
+    if (
+      next.accessRevision !== null &&
+      current.accessRevision !== null &&
+      next.accessRevision > current.accessRevision
+    )
+      return "supersedes";
     const writingEnd = readAccessTokenExpiryMs(writing.token);
     const heldEnd = readAccessTokenExpiryMs(held.token);
     if (writingEnd !== null && heldEnd !== null && writingEnd < heldEnd)

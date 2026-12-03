@@ -1335,8 +1335,9 @@ describe("a sign-in rotation's renewal, and a mint sent with the sign-in before 
   const AFTER = "sign-in-after";
   // Bought with the sign-in after the rotation, and with the one before it a
   // second later, capped at that sign-in's end.
-  const LONG = hostTokenWith({ tokenVersion: 1, iat: 1_000, exp: 4_600 });
-  const SHORT = hostTokenWith({ tokenVersion: 1, iat: 1_001, exp: 1_600 });
+  const claims = { tokenVersion: 1, team: { accessRevision: 4 } };
+  const LONG = hostTokenWith({ ...claims, iat: 1_000, exp: 4_600 });
+  const SHORT = hostTokenWith({ ...claims, iat: 1_001, exp: 1_600 });
 
   beforeEach(() => {
     vi.useFakeTimers();

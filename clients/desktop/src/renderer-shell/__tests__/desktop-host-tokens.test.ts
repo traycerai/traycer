@@ -927,36 +927,52 @@ describe("desktop host-token source ordering of two tokens for one pair", () => 
     }
   });
 
-  it("keeps a rotation's renewal over a token issued a second later that ends earlier, bought with the sign-in before it, though its event names the renewal as replaced, as main does", () => {
-    const renewal: HostToken = {
-      token: unsignedJwt({ iat: 1_000, exp: 4_600, jti: "renewal" }),
-      expiresAtMs: 10_000_000_000,
-    };
-    const outgoing: HostToken = {
-      token: unsignedJwt({ iat: 1_001, exp: 1_600, jti: "outgoing" }),
-      expiresAtMs: 10_000_000_000,
-    };
-    for (const replaced of [null, renewal.token]) {
-      const { bridge, emit } = bridgeFixture();
-      const tokens = createDesktopHostTokenSource(bridge);
-      emit({
-        userId: USER_ID,
-        hostId: HOST_ID,
-        token: renewal,
-        era: 0,
-        replaced: null,
-      });
-      emit({
-        userId: USER_ID,
-        hostId: HOST_ID,
-        token: outgoing,
-        era: 0,
-        replaced,
-      });
+  it.each([
+    { revision: 4, accepts: false },
+    { revision: 5, accepts: true },
+  ])(
+    "accepts a later-issued, shorter token with access revision $revision: $accepts",
+    ({ revision, accepts }) => {
+      const renewal: HostToken = {
+        token: unsignedJwt({
+          iat: 1_000,
+          exp: 4_600,
+          team: { accessRevision: 4 },
+        }),
+        expiresAtMs: 10_000_000_000,
+      };
+      const later: HostToken = {
+        token: unsignedJwt({
+          iat: 1_001,
+          exp: 1_600,
+          team: { accessRevision: revision },
+        }),
+        expiresAtMs: 10_000_000_000,
+      };
+      for (const replaced of [null, renewal.token]) {
+        const { bridge, emit } = bridgeFixture();
+        const tokens = createDesktopHostTokenSource(bridge);
+        emit({
+          userId: USER_ID,
+          hostId: HOST_ID,
+          token: renewal,
+          era: 0,
+          replaced: null,
+        });
+        emit({
+          userId: USER_ID,
+          hostId: HOST_ID,
+          token: later,
+          era: 0,
+          replaced,
+        });
 
-      expect(tokens.current(USER_ID, HOST_ID)).toEqual(renewal);
-    }
-  });
+        expect(tokens.current(USER_ID, HOST_ID)).toEqual(
+          accepts ? later : renewal,
+        );
+      }
+    },
+  );
 
   it("does not install a token main answered but did not hold", async () => {
     const { bridge } = bridgeFixture();
