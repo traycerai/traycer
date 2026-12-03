@@ -2194,7 +2194,7 @@ describe("Clear local app state", () => {
     const { PerWindowState } =
       await import("../../../../../desktop/src/electron-main/windows/per-window-state");
     const windows = new PerWindowState(null);
-    main.attachSavedLandingWindows(windows);
+    main.attachSavedLandingWindows(windows, null);
     landing.setLandingDraftDesktopProjectionBridge({
       update: async (patch) => {
         await windows.update("w2", patch);

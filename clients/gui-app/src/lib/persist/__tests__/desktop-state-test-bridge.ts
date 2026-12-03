@@ -1,5 +1,7 @@
 import { LegacyLandingPickMigration } from "../../../../../desktop/src/electron-main/windows/legacy-landing-picks";
 import type { PerWindowState } from "../../../../../desktop/src/electron-main/windows/per-window-state";
+import type { DesktopStateStore } from "../../../../../desktop/src/electron-main/windows/desktop-state-store";
+import { drainQuitState } from "../../../../../desktop/src/electron-main/desktop-state/quit-state-drain";
 import { reconcileLandingPlacement } from "../../../../../desktop/src/electron-main/windows/landing-staging-shown";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { z } from "zod";
@@ -153,6 +155,10 @@ export class DesktopStateTestMain {
   /** The windows main's registry holds; `closeWindow` takes one out. */
   private readonly openWindowIds = new Set<string>();
   private readonly retirementFanOut = new Set<(accountId: string) => void>();
+  /** Every window file and picks copy this main opened: a replaced one can still write. */
+  private readonly windowFiles = new Set<DesktopStateStore>();
+  private readonly picksCopies = new Set<LegacyLandingPickMigration>();
+  private readonly reopened: DesktopStateService[] = [];
 
   private constructor(args: {
     readonly directory: string;
@@ -176,12 +182,17 @@ export class DesktopStateTestMain {
     this.bridge = this.openWindow("window-1");
   }
 
-  attachSavedLandingWindows(windows: PerWindowState): void {
+  /** `file` is where `windows` is saved, or `null` when it is only in memory. */
+  attachSavedLandingWindows(
+    windows: PerWindowState,
+    file: DesktopStateStore | null,
+  ): void {
     this.landingWindows = windows;
+    if (file !== null) this.windowFiles.add(file);
     // As desktop startup registers it, over the same window state.
     this.service.registerLegacyFamily("stash", stashLegacyApplier(windows));
     for (const window of this.windows) window.landingWindows = windows;
-    this.bridge.landingMigration?.dispose();
+    void this.bridge.landingMigration?.dispose();
     this.stopLandingLineage?.();
     const staging = this.service.trackLandingStaging(
       {
@@ -212,6 +223,7 @@ export class DesktopStateTestMain {
       windows,
       this.service,
     );
+    this.picksCopies.add(this.bridge.landingMigration);
   }
 
   onAccountRetired(handler: (accountId: string) => void): () => void {
@@ -363,20 +375,33 @@ export class DesktopStateTestMain {
       logger: quietLogger,
     });
     await service.load();
+    this.reopened.push(service);
     return service;
   }
 
-  /** Quits: what it owes is written, and its folder is left for the next launch. */
+  /** Quits as the app does, and leaves its folder for the next launch. */
   async quit(): Promise<void> {
-    this.bridge.landingMigration?.dispose();
+    const files = [...this.windowFiles];
+    await drainQuitState({
+      endPicksCopy: async () => {
+        await Promise.all([...this.picksCopies].map((copy) => copy.dispose()));
+      },
+      windows: {
+        flush: async () => {
+          await Promise.all(files.map((file) => file.flush()));
+        },
+        isDrained: () => files.every((file) => file.isDrained()),
+      },
+      service: this.service,
+    });
     this.stopLandingLineage?.();
     this.stopChanges();
     this.admissions.dispose();
-    await this.service.flush();
   }
 
   async close(): Promise<void> {
     await this.quit();
+    for (const service of this.reopened) await service.flush();
     await rm(this.directory, { recursive: true, force: true });
   }
 }
