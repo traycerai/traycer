@@ -5306,9 +5306,11 @@ export class DesktopStateService {
           return !sent.some(
             (draft) =>
               draft.fingerprint === fingerprint &&
-              draft.sentClearGeneration === row.admittedClearGeneration &&
-              (draft.sentRevision === 0 ||
-                draft.sentRevision === row.admittedRevision),
+              (draft.sentRevision === 0
+                ? draft.sentAuthorship !== undefined &&
+                  draft.sentAuthorship === row.authoredVersion
+                : draft.sentClearGeneration === row.admittedClearGeneration &&
+                  draft.sentRevision === row.admittedRevision),
           );
         });
         if (kept.length === Object.keys(rows).length) continue;
@@ -5418,6 +5420,10 @@ export class DesktopStateService {
             ...field,
             value: JSON.stringify({
               ...admitted,
+              authoredVersion:
+                samePayload && prior?.draftId === row.draftId
+                  ? prior.authoredVersion
+                  : row.authoredVersion,
               admittedRevision,
               admittedClearGeneration: this.ledger.cutoffs.clearGeneration,
             }),

@@ -25,7 +25,10 @@ import {
   saveDesktopSuccessorDraftOwner,
   useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
-import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  pendingDraftAuthorship,
+  preferenceStorage,
+} from "@/lib/persist/preference-storage";
 import { appLogger, describeLogError } from "@/lib/logger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
@@ -1469,39 +1472,53 @@ export async function drainDeliveredDraftWrites(
   ]);
 }
 
+interface AdmittedDraftVersion {
+  readonly admittedRevision?: number | undefined;
+  readonly admittedClearGeneration?: number | undefined;
+}
+
+function captureMirroredDraftProof(
+  draftId: string,
+  fingerprint: string,
+  basedOn: AdmittedDraftVersion | undefined,
+): Pick<
+  DesktopDraftDelivery,
+  "fingerprint" | "sentRevision" | "sentClearGeneration" | "sentAuthorship"
+> {
+  const version = desktopMirroredDraftRevision(draftId, fingerprint);
+  if (version !== null && version.revision !== null) {
+    return {
+      fingerprint,
+      sentRevision: version.revision,
+      sentClearGeneration: version.clearGeneration,
+    };
+  }
+  return {
+    fingerprint,
+    sentRevision: basedOn?.admittedRevision ?? 0,
+    sentClearGeneration:
+      basedOn?.admittedClearGeneration ?? version?.clearGeneration,
+    sentAuthorship: pendingDraftAuthorship(draftId, fingerprint),
+  };
+}
+
 export function captureMirroredDraftDelivery(
   draftId: string | null,
   hostId: string | null,
   fingerprint: string | undefined,
-  basedOn:
-    | {
-        readonly admittedRevision?: number | undefined;
-        readonly admittedClearGeneration?: number | undefined;
-      }
-    | undefined,
+  basedOn: AdmittedDraftVersion | undefined,
 ): DesktopDraftDelivery | null {
   if (!desktopLandingSends() || draftId === null || hostId === null)
     return null;
   const accountId = currentDraftBlobOwnerId();
-  const version =
-    fingerprint === undefined
-      ? null
-      : desktopMirroredDraftRevision(draftId, fingerprint);
-  return accountId === null
-    ? null
-    : {
-        draftId,
-        target: { hostId, accountId },
-        fingerprint,
-        sentRevision:
-          fingerprint === undefined
-            ? undefined
-            : (version?.revision ?? basedOn?.admittedRevision ?? 0),
-        sentClearGeneration:
-          version === null || version.revision === null
-            ? (basedOn?.admittedClearGeneration ?? version?.clearGeneration)
-            : version.clearGeneration,
-      };
+  if (accountId === null) return null;
+  return {
+    draftId,
+    target: { hostId, accountId },
+    ...(fingerprint === undefined
+      ? {}
+      : captureMirroredDraftProof(draftId, fingerprint, basedOn)),
+  };
 }
 
 export function captureComposerDraftDeliveries(

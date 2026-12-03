@@ -44,6 +44,7 @@ export const desktopDraftDeliverySchema = z.strictObject({
   fingerprint: fingerprintSchema.optional(),
   sentRevision: z.number().int().nonnegative().optional(),
   sentClearGeneration: z.number().int().nonnegative().optional(),
+  sentAuthorship: idSchema.optional(),
   sourceChatId: idSchema.optional(),
 });
 
@@ -334,6 +335,7 @@ export function serializeUnstampedMirroredDraft(raw: unknown): string | null {
   const {
     admittedRevision: _revision,
     admittedClearGeneration: _clear,
+    authoredVersion: _authorship,
     ...draft
   } = row;
   return JSON.stringify(draft);

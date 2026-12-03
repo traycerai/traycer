@@ -474,7 +474,9 @@ export class LandingSendStore {
   async flushChatDraftsAtQuit(
     removeSubmitted: (drafts: readonly DesktopDraftDelivery[]) => Promise<void>,
   ): Promise<void> {
-    this.flushChatSendRecovery();
+    if (this.heldChatSends.size === 0) return;
+    if (!this.retirementReady()) this.load();
+    this.replayHeldChatSends();
     const { retirements } = this.readyState();
     const drafts = [...this.heldChatSends.values()].flatMap(
       ({ row, written }) => {
@@ -782,6 +784,7 @@ export class LandingSendStore {
               ({
                 sentRevision: _sent,
                 sentClearGeneration: _generation,
+                sentAuthorship: _authorship,
                 settlementDraftId: _settlement,
                 settlementHostId: _owner,
                 ...draft
@@ -793,6 +796,7 @@ export class LandingSendStore {
                 ({
                   sentRevision: _sent,
                   sentClearGeneration: _generation,
+                  sentAuthorship: _authorship,
                   ...draft
                 }) => draft,
               ),

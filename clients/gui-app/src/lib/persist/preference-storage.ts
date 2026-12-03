@@ -188,12 +188,11 @@ function policedFields(
 }
 
 function withDraftEditBases(
-  name: string,
   edit: PreferenceEdit,
   previous: unknown,
   served: unknown,
+  projected: unknown,
 ): PreferenceEdit {
-  if (!DRAFT_KEYS.has(name)) return edit;
   return {
     ...edit,
     fields: edit.fields.map((field) => {
@@ -212,6 +211,8 @@ function withDraftEditBases(
       };
       const before = member(previous);
       const actual = member(served);
+      const optimistic = member(projected);
+      const after = parseMirroredDraftRow(field.value);
       const fingerprint =
         before === null ? null : mirroredDraftFingerprint(before);
       let revision =
@@ -224,7 +225,18 @@ function withDraftEditBases(
         mirroredDraftFingerprint(actual) === fingerprint
       )
         revision = actual.admittedRevision;
-      return { ...field, draftBase: { revision, fingerprint } };
+      if (after === null)
+        return { ...field, draftBase: { revision, fingerprint } };
+      const authoredVersion =
+        after.draftId !== before?.draftId ||
+        mirroredDraftFingerprint(after) !== fingerprint
+          ? newRequestId()
+          : optimistic?.authoredVersion;
+      return {
+        ...field,
+        value: JSON.stringify({ ...after, authoredVersion }),
+        draftBase: { revision, fingerprint },
+      };
     }),
   };
 }
@@ -630,6 +642,29 @@ const DEVICE_KEYS: ReadonlySet<string> = new Set(DEVICE_PREFERENCE_KEYS);
  * sources (`importLegacyLocalStorage`), never through the open's scan.
  */
 const DRAFT_KEYS: ReadonlySet<string> = new Set(DRAFT_RECORD_KEYS);
+
+/** An optimistic draft write can identify the exact payload before admission. */
+export function pendingDraftAuthorship(
+  draftId: string,
+  fingerprint: string,
+): string | undefined {
+  for (const key of DRAFT_RECORD_KEYS) {
+    const state = parseRecordValue(backend.getItem(key) ?? "")?.state;
+    if (!isFieldRecord(state)) continue;
+    const rows = state.drafts ?? state.draftPatchesByEpicId;
+    if (!isFieldRecord(rows)) continue;
+    for (const raw of Object.values(rows)) {
+      const row = parseMirroredDraftRow(raw);
+      if (
+        row?.draftId === draftId &&
+        typeof row.authoredVersion === "string" &&
+        mirroredDraftFingerprint(row) === fingerprint
+      )
+        return row.authoredVersion;
+    }
+  }
+  return undefined;
+}
 
 export function isRoutedPreferenceKey(key: string): boolean {
   return DEVICE_KEYS.has(key);
@@ -1745,12 +1780,12 @@ class DesktopPreferences implements PreferenceBackend {
         return;
       edit = { ...edit, initialize: parsed.state };
     }
-    if (edit !== undefined)
+    if (edit !== undefined && DRAFT_KEYS.has(key))
       edit = withDraftEditBases(
-        key,
         edit,
         preferenceBaseline(key),
         parseRecordValue(this.copyOf(key).served ?? "")?.state,
+        parseRecordValue(this.copyOf(key).value ?? "")?.state,
       );
     this.writeDevice(
       key,

@@ -188,7 +188,12 @@ it.each([
   },
 );
 
-it.each(["submitted version", "newer sibling edit"] as const)(
+it.each([
+  "submitted version",
+  "submitted before admission",
+  "newer sibling edit",
+  "newer sibling edit with matching text",
+] as const)(
   "keeps only unsent content at Quit with both association writes refused ($0)",
   async (scenario) => {
     const { main, ledger, renderer } = await start();
@@ -196,7 +201,16 @@ it.each(["submitted version", "newer sibling edit"] as const)(
       .getState()
       .replaceDraft(address, MESSAGE_CONTENT, null);
     const { draftId } = renderer.composer.readComposerDraftSnapshot(address);
-    await main.flush();
+    const matchingEdit = scenario === "newer sibling edit with matching text";
+    const siblingEdit = matchingEdit || scenario === "newer sibling edit";
+    if (matchingEdit || scenario === "submitted before admission") {
+      expect(
+        renderer.mirror.captureComposerDraftDeliveries(address, "host-a")
+          .draftDeliveries?.[0],
+      ).toMatchObject({ sentRevision: 0 });
+    } else {
+      await main.flush();
+    }
     vi.spyOn(ledger.fs, "writeFile").mockImplementation(() => {
       throw new Error("both association files refuse writes");
     });
@@ -211,7 +225,8 @@ it.each(["submitted version", "newer sibling edit"] as const)(
         },
       ],
     };
-    if (scenario === "newer sibling edit") {
+    if (siblingEdit) {
+      await main.flush();
       const sibling = await openRenderer(main, ledger, "sibling");
       sibling.composer.useComposerDraftStore
         .getState()
@@ -219,6 +234,12 @@ it.each(["submitted version", "newer sibling edit"] as const)(
       expect(sibling.composer.readComposerDraftSnapshot(address).draftId).toBe(
         draftId,
       );
+      if (matchingEdit) {
+        await main.flush();
+        sibling.composer.useComposerDraftStore
+          .getState()
+          .replaceDraft(address, MESSAGE_CONTENT, null);
+      }
     }
     await main.flush();
     await ledger.store.flushChatDraftsAtQuit((drafts) =>
@@ -246,8 +267,14 @@ it.each(["submitted version", "newer sibling edit"] as const)(
     );
     confirmTaskMessage(replacement, messageId);
     const reopened = replacement.composer.readComposerDraftSnapshot(address);
-    if (scenario === "submitted version") expect(reopened.draftId).toBeNull();
-    else expect(reopened).toMatchObject({ draftId, content: newer });
+    if (siblingEdit) {
+      expect(reopened).toMatchObject({
+        draftId,
+        content: matchingEdit ? MESSAGE_CONTENT : newer,
+      });
+    } else {
+      expect(reopened.draftId).toBeNull();
+    }
   },
 );
 
@@ -305,4 +332,50 @@ it("replays one-time host delivery after an unread recovery file becomes readabl
   reopened.clock.advance(1_000);
   expect(reopened.store.retirementReady()).toBe(true);
   expect(reopened.store.retiredState(draftId)).toBe("retired");
+});
+
+it("writes the send association when only the primary ledger becomes writable at quit", async () => {
+  const { main, ledger, renderer } = await start();
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  const { draftId } = renderer.composer.readComposerDraftSnapshot(address);
+  await main.flush();
+  if (draftId === null) throw new Error("expected a draft");
+  let primaryWritable = false;
+  let primaryWritesAfterRecovery = 0;
+  const writeFile = ledger.fs.writeFile.bind(ledger.fs);
+  vi.spyOn(ledger.fs, "writeFile").mockImplementation((path, data) => {
+    if (primaryWritable && path.endsWith("/landing-sends.json.tmp")) {
+      primaryWritesAfterRecovery++;
+      return writeFile(path, data);
+    }
+    throw new Error("association write refused");
+  });
+  const messageId = dispatchCaptured(renderer);
+  renderer.composer.detachComposerDraftAfterDispatch(address);
+  await main.flush();
+  primaryWritable = true;
+  await ledger.store.flushChatDraftsAtQuit((drafts) =>
+    main.service.removeSubmittedDraftVersions(drafts),
+  );
+  await ledger.close();
+  await main.quit();
+
+  const restartedMain = await DesktopStateTestMain.createIn(
+    main.directory,
+    new DesktopStateTestAuthSession(),
+    nodeDesktopStateFs,
+  );
+  harness.preferences = restartedMain;
+  const restartedLedger = await LandingSendsTestMain.attach(
+    restartedMain.service,
+    main.directory,
+    new ManualSendsClock(),
+  );
+  harness.retirements = restartedLedger;
+  const replacement = await openRenderer(restartedMain, restartedLedger, "w2");
+  confirmTaskMessage(replacement, messageId);
+  expect(restartedLedger.store.retiredState(draftId)).toBe("retired");
+  expect(primaryWritesAfterRecovery).toBeGreaterThan(0);
 });
