@@ -1937,13 +1937,12 @@ describe("useEpicRouteSynchronization", () => {
         testState.sessionHostId = POOL_HOST_ID;
         testState.cloudChatListAnswered = false;
         testState.records = [landingRecord("spec-1", "spec")];
-        testState.hostDirectory = {
-          [owner.hostId]: {
-            ...owner,
-            transportDialability: "not-dialable",
-            remoteStatus: { ...owner.remoteStatus, connectivity: "offline" },
-          },
+        const sleepingOwner: ReturnType<typeof remoteEntry> = {
+          ...owner,
+          transportDialability: "not-dialable",
+          remoteStatus: { ...owner.remoteStatus, connectivity: "offline" },
         };
+        testState.hostDirectory = { [owner.hostId]: sleepingOwner };
         testState.cloudArmRows = [
           {
             ...cloudRow("team-chat", false),

@@ -292,9 +292,9 @@ describe("landing task placement from the pool", () => {
     );
 
     await waitFor(() =>
-      expect(useSurfaceHostSelectionStore.getState().selections[LANDING_SURFACE]).toBe(
-        "team-host",
-      ),
+      expect(
+        useSurfaceHostSelectionStore.getState().selections[LANDING_SURFACE],
+      ).toBe("team-host"),
     );
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Send" })).toBeTruthy(),
