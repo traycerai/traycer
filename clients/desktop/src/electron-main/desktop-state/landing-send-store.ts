@@ -1907,6 +1907,7 @@ export class LandingSendStore {
         ([id, { sendSequence: _sequence, ...stamp }]) => [id, stamp] as const,
       );
     return {
+      coverage: this.indexHeld ? "fresh-only" : "complete",
       stamps: Object.fromEntries(
         stamps.filter(([id]) => !state.clearedStampIds.has(id)),
       ),

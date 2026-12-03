@@ -231,6 +231,8 @@ export interface LandingDraftDeleteTarget {
 
 /** What every window hears after each change. */
 export interface LandingSendsView {
+  /** An unreadable import index holds older stamps and deliveries. */
+  readonly coverage: "complete" | "fresh-only";
   readonly stamps: LandingSendStamps;
   /** Creates still owed a settlement after a desktop Clear. */
   readonly clearedStamps: LandingSendStamps;

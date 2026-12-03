@@ -41,14 +41,22 @@ export interface LandingSendsBridge {
   };
 }
 
+type LandingSendsBootstrapRead =
+  | { readonly kind: "reading" | "readable" }
+  | { readonly kind: "held"; readonly visibleDraftIds: ReadonlySet<string> }
+  | { readonly kind: "recovered"; readonly recoveredStamps: LandingSendStamps };
+
 interface LandingSendsMirror {
   /** Main's view as this window last heard it; `null` until read. */
   readonly view: LandingSendsView | null;
+  /** The initial read can recover before the app mounts the Send driver. */
+  readonly bootstrapRead: LandingSendsBootstrapRead;
 }
 
 /** This window's mirror of main's view. Only main writes a stamp. */
 export const useLandingSendStamps = create<LandingSendsMirror>()(() => ({
   view: null,
+  bootstrapRead: { kind: "reading" },
 }));
 
 export interface LandingDraftRetirementMirror {
@@ -121,7 +129,10 @@ let appliedDraftClear = 0;
 export function installDesktopLandingSends(next: LandingSendsBridge): void {
   bridge = next;
   appliedDraftClear = 0;
-  useLandingSendStamps.setState({ view: null });
+  useLandingSendStamps.setState({
+    view: null,
+    bootstrapRead: { kind: "reading" },
+  });
   useLandingDraftRetirements.setState(UNREAD_RETIREMENTS);
   next.onRetirementsChange((snapshot) => {
     if (bridge === next) hearRetirements(snapshot);
@@ -138,6 +149,10 @@ export function installDesktopLandingSends(next: LandingSendsBridge): void {
     if (bridge === next) hearView(view);
   });
   readLandingSendStamps();
+  if (useLandingSendStamps.getState().bootstrapRead.kind === "reading")
+    useLandingSendStamps.setState({
+      bootstrapRead: { kind: "held", visibleDraftIds: new Set() },
+    });
 }
 
 /** Whether this window keeps its landing Sends in main (the desktop). */
@@ -155,10 +170,52 @@ function hearView(view: LandingSendsView | null): void {
     useLandingSendStamps.setState({ view });
     return;
   }
-  const current = useLandingSendStamps.getState().view;
-  if (current !== null && view.deliveryRevision < current.deliveryRevision)
+  const current = useLandingSendStamps.getState();
+  // A queued startup notice can arrive after a synchronous complete read.
+  if (
+    view.coverage === "fresh-only" &&
+    (current.bootstrapRead.kind === "readable" ||
+      current.bootstrapRead.kind === "recovered")
+  )
     return;
-  useLandingSendStamps.setState({ view });
+  if (
+    current.view !== null &&
+    view.deliveryRevision < current.view.deliveryRevision
+  )
+    return;
+  useLandingSendStamps.setState({
+    view,
+    bootstrapRead: bootstrapReadOf(current.bootstrapRead, view),
+  });
+}
+
+function bootstrapReadOf(
+  previous: LandingSendsBootstrapRead,
+  view: LandingSendsView,
+): LandingSendsBootstrapRead {
+  if (previous.kind === "readable" || previous.kind === "recovered")
+    return previous;
+  if (view.coverage === "fresh-only") {
+    return {
+      kind: "held",
+      visibleDraftIds: new Set([
+        ...Object.keys(view.clearedStamps),
+        ...Object.keys(view.stamps),
+      ]),
+    };
+  }
+  if (previous.kind === "held") {
+    const stamps = { ...view.clearedStamps, ...view.stamps };
+    return {
+      kind: "recovered",
+      recoveredStamps: Object.fromEntries(
+        Object.entries(stamps).filter(
+          ([id]) => !previous.visibleDraftIds.has(id),
+        ),
+      ),
+    };
+  }
+  return { kind: "readable" };
 }
 
 function callLandingRetirement(

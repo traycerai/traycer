@@ -1,13 +1,21 @@
 /// <reference types="node" />
 import "fake-indexeddb/auto";
 import { writeFileSync } from "node:fs";
-import { mkdir, readFile, rename, rmdir, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rmdir,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { hostRpcRegistry, type DraftDocument } from "@traycer/protocol/host";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { QueryClient } from "@tanstack/react-query";
@@ -256,13 +264,41 @@ interface SendWindow {
 const stops: (() => void)[] = [];
 const mains: LandingSendsTestMain[] = [];
 
+interface HeldHostClient {
+  readonly ready: boolean;
+  readonly subscribe: (listener: () => void) => () => void;
+  open(): void;
+}
+
+function heldHostClient(): HeldHostClient {
+  const listeners = new Set<() => void>();
+  let ready = false;
+  return {
+    get ready() {
+      return ready;
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    open() {
+      ready = true;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
 async function openWindow(
   main: LandingSendsTestMain,
   window: {
     readonly id: string;
-    readonly userId: string | null;
+    readonly userId: string | null | undefined;
     readonly host: FakeHost;
     readonly legacySends?: UndeliveredSendsTestMain;
+    readonly hostClient?: HeldHostClient;
+    readonly windowStartedAt?: number;
   },
 ): Promise<SendWindow> {
   vi.resetModules();
@@ -283,7 +319,7 @@ async function openWindow(
     );
   }
   const auth = await import("@/stores/auth/auth-store");
-  signIn(auth, window.userId);
+  if (window.userId !== undefined) signIn(auth, window.userId);
   const drafts = await import("@/stores/home/landing-draft-store");
   const projection =
     await import("@/lib/windows/per-window-projection-debounce");
@@ -308,6 +344,16 @@ async function openWindow(
   stops.push(() => {
     drafts.setLandingDraftDesktopProjectionBridge(null);
   });
+  const clientFor = () =>
+    window.hostClient?.ready === false ? null : window.host.client(messenger);
+  const subscriptions =
+    window.hostClient === undefined
+      ? {}
+      : { subscribeClientChanges: window.hostClient.subscribe };
+  const startup =
+    window.windowStartedAt === undefined
+      ? {}
+      : { windowStartedAt: window.windowStartedAt };
   return {
     id: window.id,
     held,
@@ -316,7 +362,7 @@ async function openWindow(
     auth,
     mirror,
     bindMirror: () => {
-      if (window.userId === null)
+      if (window.userId === null || window.userId === undefined)
         throw new Error("sign in before binding the mirror");
       const client = window.host.mirrorClient(window.userId, mirrorModules);
       mirror.acquireDraftMirrorSession({
@@ -332,21 +378,22 @@ async function openWindow(
     },
     drive: () => {
       stops.push(
-        held.startHeldLandingSends({
-          clientFor: () => window.host.client(messenger),
-        }),
+        held.startHeldLandingSends({ clientFor, ...subscriptions, ...startup }),
       );
     },
     driveWithoutMirror: () => {
-      if (window.userId === null)
+      if (window.userId === null || window.userId === undefined)
         throw new Error("sign in before routing deletes");
       const client = window.host.mirrorClient(window.userId, mirrorModules);
       stops.push(
         client.dispose,
         held.startHeldLandingSends({
-          clientFor: () => window.host.client(messenger),
+          clientFor,
+          ...subscriptions,
           deleteClientFor: (hostId) =>
-            hostId === HOST ? client.requester : null,
+            hostId === HOST && window.hostClient?.ready !== false
+              ? client.requester
+              : null,
         }),
       );
     },
@@ -480,6 +527,66 @@ async function startMain(directory: string | null) {
   const main = await LandingSendsTestMain.start(directory);
   mains.push(main);
   return main;
+}
+
+async function stageLegacyPendingHandoff(
+  main: LandingSendsTestMain,
+  createdAt: number,
+  versionEvidence: boolean,
+) {
+  const sends = await UndeliveredSendsTestMain.attach({
+    folder: main.directory,
+    service: main.service,
+    clock: main.clock,
+    fs: nodeUndeliveredSendsFs,
+    staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
+  });
+  stops.push(() => sends.store.dispose());
+  const epicId = "legacy-epic";
+  const key = `${ALICE}\x1f${epicId}`;
+  const sourceKey = "traycer-gui-app:initial-chat-handoffs";
+  localStorage.setItem(
+    sourceKey,
+    JSON.stringify({
+      version: 4,
+      state: {
+        handoffs: {
+          [key]: {
+            key,
+            epicId,
+            createdAt,
+            updatedAt: createdAt,
+            hostId: HOST,
+            userId: ALICE,
+            status: "pending",
+            chatId: "legacy-chat",
+            clientActionId: "legacy-action",
+            messageId: "legacy-message",
+            content: doc("still my words"),
+            settings: PICKED_SETTINGS,
+            placement: null,
+            worktreeIntent: null,
+            failureReason: null,
+            ...(versionEvidence
+              ? {
+                  draftDeliveries: [
+                    {
+                      draftId: "identified-mirrored-draft",
+                      target: { hostId: HOST, accountId: ALICE },
+                      fingerprint: "submitted-version",
+                      sentRevision: 2,
+                      sentClearGeneration: 0,
+                    },
+                  ],
+                }
+              : {}),
+          },
+        },
+      },
+    }),
+  );
+  const recordKey = `${sourceKey}:records:${encodeURIComponent(key)}`;
+  return { sends, epicId, key, recordKey };
 }
 
 beforeEach(() => {
@@ -737,6 +844,336 @@ describe("a landing Send on the desktop", () => {
     expect(relaunched.draftIds("w1")).toEqual([]);
     expect(shownDrafts(after)).toEqual([]);
   });
+
+  async function stopWithOverdueSend(host: FakeHost): Promise<string> {
+    const original = await startMain(null);
+    const sender = await openWindow(original, {
+      id: "w1",
+      userId: ALICE,
+      host,
+    });
+    await writeDraft(sender, DRAFT, "ship it");
+    await pressSend(sender, "epic-a", ALICE, DRAFT);
+    host.epics.add("epic-a");
+    await landed(original.disk.flush());
+    for (const stop of stops.splice(0)) stop();
+    original.stop();
+    mains.splice(mains.indexOf(original), 1);
+    await elapse(DEADLINE_MS + 1_000);
+    return original.directory;
+  }
+
+  async function holdImportIndex(
+    directory: string,
+  ): Promise<() => Promise<void>> {
+    const index = join(directory, "import.json");
+    const savedIndex = (await readdir(directory)).includes("import.json");
+    if (savedIndex) await rename(index, `${index}.saved`);
+    await mkdir(index);
+    return async () => {
+      await rmdir(index);
+      if (savedIndex) await rename(`${index}.saved`, index);
+    };
+  }
+
+  it("waits for the named host's endpoint even after its directory row is published", async () => {
+    const host = new FakeHost();
+    const main = await startMain(await stopWithOverdueSend(host));
+    const launchedAt = Date.now();
+    const window = await openWindow(main, {
+      id: "w1",
+      userId: undefined,
+      host,
+    });
+    const runtime = await import("@/lib/host/runtime");
+    const messenger =
+      await import("@traycer-clients/shared/host-transport/host-messenger");
+    const { createElement } = await import("react");
+    const { render } = await import("@testing-library/react/pure");
+    const directoryListeners = new Set<() => void>();
+    const bindingListeners = new Set<() => void>();
+    const readyEntry = { ...mockLocalHostEntry, hostId: HOST };
+    let row: HostDirectoryEntry = {
+      ...readyEntry,
+      websocketUrl: null,
+      transportDialability: "not-dialable",
+    };
+    let bindingPublished = false;
+    const rpc = vi.fn<HostRequester<HostRpcRegistry>["request"]>();
+    rpc.mockImplementation((method, params) =>
+      row.websocketUrl === null
+        ? Promise.reject(new Error("host is still starting"))
+        : host.client(messenger).request(method, params),
+    );
+    const binding = {
+      hostClient: {
+        createRequesterForHostId: () => ({
+          getActiveHostId: () => HOST,
+          getActiveHost: () => row,
+          request: rpc,
+        }),
+      },
+      directory: {
+        onChange(listener: () => void) {
+          directoryListeners.add(listener);
+          return { dispose: () => directoryListeners.delete(listener) };
+        },
+      },
+    };
+    vi.doMock("@/lib/host/runtime", () => ({
+      ...runtime,
+      getHostBindingSnapshot: () => (bindingPublished ? binding : null),
+      subscribeHostBindingSnapshot(listener: () => void) {
+        bindingListeners.add(listener);
+        return () => bindingListeners.delete(listener);
+      },
+    }));
+    stops.push(() => {
+      vi.doUnmock("@/lib/host/runtime");
+    });
+    const timeOrigin = vi
+      .spyOn(performance, "timeOrigin", "get")
+      .mockReturnValue(launchedAt);
+    stops.push(() => timeOrigin.mockRestore());
+    const { HeldLandingSendsDriver } =
+      await import("@/providers/held-landing-sends-driver");
+    const mounted = render(createElement(HeldLandingSendsDriver));
+    stops.push(mounted.unmount);
+    await elapse(2_000);
+    signIn(window.auth, ALICE);
+    bindingPublished = true;
+    for (const listener of bindingListeners) listener();
+    await elapse(0);
+    expect(stampShown(window, DRAFT)).toBe(true);
+    expect(rpc).not.toHaveBeenCalled();
+
+    await elapse(2_000);
+    row = readyEntry;
+    for (const listener of directoryListeners) listener();
+    await elapse(0);
+    expect(host.asked).toEqual(["epic-a"]);
+    expect(main.store.retiredState(DRAFT)).toBe("retired");
+    expect(shownDrafts(window)).toEqual([]);
+  });
+
+  it("settles at once when the driver mounts after the readable stamp's launch budget", async () => {
+    const host = new FakeHost();
+    const main = await startMain(await stopWithOverdueSend(host));
+    const windowStartedAt = Date.now();
+    const hostClient = heldHostClient();
+    const window = await openWindow(main, {
+      id: "w1",
+      userId: undefined,
+      host,
+      hostClient,
+      windowStartedAt,
+    });
+    expect(stampShown(window, DRAFT)).toBe(true);
+
+    await elapse(11_000);
+    window.drive();
+    await elapse(1);
+    expect(stampShown(window, DRAFT)).toBe(false);
+    signIn(window.auth, ALICE);
+    hostClient.open();
+    await elapse(1_000);
+    expect(host.asked).toEqual([]);
+    expect(main.draftIds("w1")).toEqual([DRAFT]);
+  });
+
+  it.each([
+    { recovery: "before", recoveredAfter: 11_000 },
+    { recovery: "after", recoveredAfter: 11_000 },
+    { recovery: "after", recoveredAfter: 9_500 },
+  ])(
+    "checks an overdue send when the unreadable startup ledger recovers $recovery driver mount at launch+$recoveredAfter ms",
+    async ({ recovery, recoveredAfter }) => {
+      const host = new FakeHost();
+      const directory = await stopWithOverdueSend(host);
+      const ledger = join(directory, "landing-sends.json");
+      await rename(ledger, `${ledger}.saved`);
+      await mkdir(ledger);
+      const main = await startMain(directory);
+      const windowStartedAt = Date.now();
+      const window = await openWindow(main, {
+        id: "w1",
+        userId: ALICE,
+        host,
+        windowStartedAt,
+      });
+      if (recovery === "after") window.drive();
+      await elapse(recoveredAfter);
+      expect(host.asked).toEqual([]);
+
+      await rmdir(ledger);
+      await rename(`${ledger}.saved`, ledger);
+      main.clock.advance(1_000);
+      if (recovery === "before") {
+        expect(stampShown(window, DRAFT)).toBe(true);
+        await elapse(1_500);
+        window.drive();
+      }
+      await elapse(1);
+      expect(host.asked).toEqual(["epic-a"]);
+      expect(main.store.retiredState(DRAFT)).toBe("retired");
+    },
+  );
+
+  it("checks an overdue stamp revealed by the index after servicing fresh sends during the hold", async () => {
+    const host = new FakeHost();
+    const directory = await stopWithOverdueSend(host);
+    const restoreIndex = await holdImportIndex(directory);
+    const main = await startMain(directory);
+    const windowStartedAt = Date.now();
+    const window = await openWindow(main, {
+      id: "w1",
+      userId: ALICE,
+      host,
+      windowStartedAt,
+    });
+    expect(main.service.unreadIndexAllowsSends()).toBe(true);
+    expect(window.port.useLandingSendStamps.getState().view?.stamps).toEqual(
+      {},
+    );
+    window.drive();
+
+    const fresh = window.drafts.useLandingDraftStore
+      .getState()
+      .createDraft(null);
+    await writeDraft(window, fresh, "written during startup");
+    const sent = await pressSend(window, "fresh-epic", ALICE, fresh);
+    expect(sent.kind).toBe("send");
+    expect(stampShown(window, fresh)).toBe(true);
+    host.epics.add("fresh-epic");
+    await elapse(DEADLINE_MS + 1);
+    expect(host.asked).toEqual(["fresh-epic"]);
+    expect(stampShown(window, fresh)).toBe(false);
+
+    await restoreIndex();
+    await landed(main.service.flush());
+    await elapse(1);
+    expect(host.asked).toEqual(["fresh-epic", "epic-a"]);
+    expect(main.store.retiredState(DRAFT)).toBe("retired");
+    expect(main.draftIds("w1")).toEqual([]);
+  });
+
+  it("gives only hidden stamps a new lookup budget when the index recovers before mount", async () => {
+    const host = new FakeHost();
+    const directory = await stopWithOverdueSend(host);
+    const restoreIndex = await holdImportIndex(directory);
+    const main = await startMain(directory);
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const fresh = sender.drafts.useLandingDraftStore
+      .getState()
+      .createDraft(null);
+    await writeDraft(sender, fresh, "written during startup");
+    expect((await pressSend(sender, "fresh-epic", ALICE, fresh)).kind).toBe(
+      "send",
+    );
+    host.epics.add("fresh-epic");
+    await elapse(DEADLINE_MS + 1);
+
+    const windowStartedAt = Date.now();
+    const window = await openWindow(main, {
+      id: "w2",
+      userId: ALICE,
+      host,
+      windowStartedAt,
+    });
+    expect(stampShown(window, fresh)).toBe(true);
+    expect(stampShown(window, DRAFT)).toBe(false);
+    main.hold("w2");
+    main.openWindow("w3");
+    main.closeWindow("w3");
+    await elapse(11_000);
+    await restoreIndex();
+    await landed(main.service.flush());
+    window.port.readLandingSendStamps();
+    expect(stampShown(window, DRAFT)).toBe(true);
+    const delayedViews: string[] = [];
+    const stop = window.port.useLandingSendStamps.subscribe(({ view }) => {
+      if (view !== null) delayedViews.push(view.coverage);
+    });
+    main.deliver("w2");
+    stop();
+    expect(delayedViews).not.toContain("fresh-only");
+    window.drive();
+    await elapse(1);
+    expect(host.asked).toEqual(["epic-a"]);
+    expect(main.stamps()).toEqual({});
+    expect(main.store.retiredState(DRAFT)).toBe("retired");
+    expect(main.draftIds("w1")).toEqual([fresh]);
+  });
+
+  it.each([
+    { name: "sign-in late", authAt: 4_000, clientAt: 0 },
+    { name: "client late", authAt: 0, clientAt: 4_000 },
+    { name: "both late", authAt: 4_000, clientAt: 8_750 },
+    { name: "neither ready", authAt: null, clientAt: null },
+    { name: "confirmed sign-out", authAt: null, clientAt: 0, signedOut: true },
+  ])(
+    "settles an overdue send after starting before startup readiness ($name)",
+    async ({ authAt, clientAt, signedOut }) => {
+      const host = new FakeHost();
+      const main = await startMain(await stopWithOverdueSend(host));
+      const launchedAt = Date.now();
+      const hostClient = heldHostClient();
+      if (clientAt === 0) hostClient.open();
+      const window = await openWindow(main, {
+        id: "w1",
+        userId: authAt === 0 ? ALICE : undefined,
+        host,
+        hostClient,
+        windowStartedAt: launchedAt,
+      });
+      const reply = Promise.withResolvers<void>();
+      host.beforeReply = reply.promise;
+      await elapse(1_500);
+      window.drive();
+      await elapse(1);
+      expect(stampShown(window, DRAFT)).toBe(true);
+      expect(host.asked).toEqual([]);
+      if (authAt !== null && authAt > 0) {
+        await elapse(launchedAt + authAt - Date.now());
+        signIn(window.auth, ALICE);
+      }
+      if (clientAt !== null && clientAt > 0) {
+        await elapse(launchedAt + clientAt - Date.now());
+        expect(host.asked).toEqual([]);
+        hostClient.open();
+      }
+      if (authAt !== null) {
+        await elapse(900);
+        expect(host.asked).toEqual(["epic-a"]);
+        expect(stampShown(window, DRAFT)).toBe(true);
+        reply.resolve();
+        await elapse(0);
+        expect(main.store.retiredState(DRAFT)).toBe("retired");
+        expect(main.draftIds("w1")).toEqual([]);
+        expect(shownDrafts(window)).toEqual([]);
+        expect(toasts.error).not.toHaveBeenCalled();
+      } else if (signedOut === true) {
+        window.auth.useAuthStore.getState().setSignedOut();
+        await elapse(1);
+        expect(host.asked).toEqual([]);
+        expect(main.draftIds("w1")).toEqual([DRAFT]);
+        expect(toasts.error).toHaveBeenCalledWith("Couldn't create epic.");
+      } else {
+        await elapse(launchedAt + 8_999 - Date.now());
+        expect(stampShown(window, DRAFT)).toBe(true);
+        await elapse(launchedAt + 10_000 - Date.now());
+        expect(main.draftIds("w1")).toEqual([DRAFT]);
+        expect(textOf(window, DRAFT)).toEqual(doc("ship it"));
+        expect(toasts.error).toHaveBeenCalledWith("Couldn't create epic.");
+        signIn(window.auth, ALICE);
+        hostClient.open();
+        await elapse(1_000);
+        expect(host.asked).toEqual([]);
+      }
+      expect(main.stamps()).toEqual({});
+      expect(stampShown(window, DRAFT)).toBe(false);
+    },
+  );
 
   it.each(["running", "kill and relaunch", "Clear"] as const)(
     "gives up a send even when the deadline lookup never answers (%s)",
@@ -1004,6 +1441,7 @@ describe("a landing Send on the desktop", () => {
     relaunched.clock.advance(1_000);
     expect(heard).toEqual([
       {
+        coverage: "complete",
         stamps: {},
         clearedStamps: {},
         retiredDraftIds: [],
@@ -1094,7 +1532,6 @@ describe("a landing Send on the desktop", () => {
         ["equal-content", "still my words"],
         ["unrelated", "separate work"],
       ] as const;
-      let createdAt = Date.now() - 30_000;
       if (hasSavedDrafts) {
         const sender = await openWindow(original, {
           id: "w1",
@@ -1103,7 +1540,6 @@ describe("a landing Send on the desktop", () => {
         });
         for (const [id, prompt] of savedDrafts)
           await writeDraft(sender, id, prompt);
-        createdAt = Date.now();
         await elapse(30_000);
         for (const stop of stops.splice(0)) stop();
         await landed(original.close());
@@ -1112,56 +1548,19 @@ describe("a landing Send on the desktop", () => {
       const main = hasSavedDrafts
         ? await startMain(original.directory)
         : original;
-      const sends = await UndeliveredSendsTestMain.attach({
-        folder: main.directory,
-        service: main.service,
-        clock: main.clock,
-        fs: nodeUndeliveredSendsFs,
-        staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
-      });
-      stops.push(() => sends.store.dispose());
-      const epicId = "legacy-epic";
-      const key = `${ALICE}\x1f${epicId}`;
-      const sourceKey = "traycer-gui-app:initial-chat-handoffs";
-      localStorage.setItem(
-        sourceKey,
-        JSON.stringify({
-          version: 4,
-          state: {
-            handoffs: {
-              [key]: {
-                key,
-                epicId,
-                createdAt,
-                updatedAt: createdAt,
-                hostId: HOST,
-                userId: ALICE,
-                status: "pending",
-                chatId: "legacy-chat",
-                clientActionId: "legacy-action",
-                messageId: "legacy-message",
-                content: doc("still my words"),
-                settings: PICKED_SETTINGS,
-                placement: null,
-                worktreeIntent: null,
-                failureReason: null,
-                ...(versionEvidence === true
-                  ? {
-                      draftDeliveries: [
-                        {
-                          draftId: "identified-mirrored-draft",
-                          target: { hostId: HOST, accountId: ALICE },
-                          fingerprint: "submitted-version",
-                          sentRevision: 2,
-                          sentClearGeneration: 0,
-                        },
-                      ],
-                    }
-                  : {}),
-              },
-            },
-          },
-        }),
+      if (drafts === "same window" || drafts === "different window") {
+        const draftWindow = await openWindow(main, {
+          id: drafts === "same window" ? "w1" : "w2",
+          userId: ALICE,
+          host,
+        });
+        await writeDraft(draftWindow, DRAFT, "still my words");
+      }
+      const createdAt = Date.now() - 30_000;
+      const { sends, epicId, key, recordKey } = await stageLegacyPendingHandoff(
+        main,
+        createdAt,
+        versionEvidence === true,
       );
       const renderer = await openWindow(main, {
         id: "w1",
@@ -1169,16 +1568,6 @@ describe("a landing Send on the desktop", () => {
         host,
         legacySends: sends,
       });
-      if (drafts === "different window") {
-        const sibling = await openWindow(main, {
-          id: "w2",
-          userId: ALICE,
-          host,
-        });
-        await writeDraft(sibling, DRAFT, "still my words");
-      }
-      if (drafts === "same window")
-        await writeDraft(renderer, DRAFT, "still my words");
       if (chat !== undefined) {
         host.epics.add(epicId);
         host.chats.set(epicId, [
@@ -1189,7 +1578,6 @@ describe("a landing Send on the desktop", () => {
           },
         ]);
       }
-      const recordKey = `${sourceKey}:records:${encodeURIComponent(key)}`;
       expect(sends.read(recordKey)).toContain("legacy-message");
       renderer.drive();
       await elapse(createdAt + DEADLINE_MS - Date.now() - 1);
@@ -1249,6 +1637,44 @@ describe("a landing Send on the desktop", () => {
     },
   );
 
+  it("looks up an overdue imported handoff once both its account and host are ready", async () => {
+    const main = await startMain(null);
+    const { sends, epicId, recordKey } = await stageLegacyPendingHandoff(
+      main,
+      Date.now() - DEADLINE_MS - 5_000,
+      false,
+    );
+    const host = new FakeHost();
+    host.chats.set(epicId, [
+      { chatId: "legacy-chat", ownerUserId: ALICE, originHostId: HOST },
+    ]);
+    const hostClient = heldHostClient();
+    const window = await openWindow(main, {
+      id: "w1",
+      userId: undefined,
+      host,
+      hostClient,
+      legacySends: sends,
+    });
+
+    window.drive();
+    await elapse(3_000);
+    signIn(window.auth, ALICE);
+    await elapse(3_000);
+    expect(host.asked).toEqual([]);
+    expect(sends.read(recordKey)).toContain("importedPending");
+    hostClient.open();
+
+    await vi.waitFor(() => {
+      const saved = sends.read(recordKey);
+      expect(saved).toContain("legacy-message");
+      expect(saved).not.toContain("importedPending");
+    });
+    expect(host.asked).toEqual([epicId]);
+    expect(main.draftIds("w1")).toEqual([]);
+    expect(shownDrafts(window)).toEqual([]);
+  });
+
   it.each(["same draft", "another draft"] as const)(
     "drains a released mirror's dispatched upsert for the delivered draft (%s)",
     async (overlap) => {
@@ -1300,7 +1726,12 @@ describe("a landing Send on the desktop", () => {
     },
   );
 
-  it.each(["with a mirror", "without a mirror"] as const)(
+  it.each([
+    "with a mirror",
+    "without a mirror",
+    "client late",
+    "index late",
+  ] as const)(
     "confirms three saved deliveries whose host rows are gone (%s)",
     async (routing) => {
       const ids = ["c64b05c8", "1db3501c", "790eab69"];
@@ -1319,17 +1750,39 @@ describe("a landing Send on the desktop", () => {
       await landed(main.close());
       mains.splice(mains.indexOf(main), 1);
 
+      const restoreIndex =
+        routing === "index late" ? await holdImportIndex(main.directory) : null;
       const relaunched = await startMain(main.directory);
+      const hostClient =
+        routing === "client late" ? heldHostClient() : undefined;
       const after = await openWindow(relaunched, {
         id: "w1",
         userId: BOB,
         host,
+        ...(hostClient === undefined ? {} : { hostClient }),
       });
       if (routing === "with a mirror") {
         after.bindMirror();
         after.drive();
       } else {
         after.driveWithoutMirror();
+      }
+      if (hostClient !== undefined) {
+        await vi.waitFor(() =>
+          expect(relaunched.view().deliveries.every(({ final }) => final)).toBe(
+            true,
+          ),
+        );
+        expect(relaunched.view().deliveries).toHaveLength(ids.length);
+        expect(host.deleteAttempts).toEqual([]);
+        hostClient.open();
+      }
+      if (restoreIndex !== null) {
+        expect(relaunched.view().deliveries).toEqual([]);
+        await elapse(1_000);
+        expect(host.deleteAttempts).toEqual([]);
+        await restoreIndex();
+        await landed(relaunched.service.flush());
       }
       await vi.waitFor(() => expect(relaunched.view().deliveries).toEqual([]));
       expect(host.deleteAttempts).toEqual(ids);
