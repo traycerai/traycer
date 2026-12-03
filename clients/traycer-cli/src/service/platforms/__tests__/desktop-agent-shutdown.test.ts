@@ -674,6 +674,22 @@ describe("requestCooperativeShutdown", () => {
     expect(MOCKS.callHostRpcAtEndpoint).not.toHaveBeenCalled();
   });
 
+  it("refuses to send a takeover claim to a live unstamped released host", async () => {
+    MOCKS.readHostPidMetadata.mockResolvedValue({
+      ...LIVE_METADATA,
+      version: "1.5.4",
+    });
+    await expect(
+      requestCooperativeShutdown("production", "takeover", "shutdown"),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      message: expect.stringContaining(
+        "process identity could not be verified",
+      ),
+    });
+    expect(MOCKS.callHostRpcAtEndpoint).not.toHaveBeenCalled();
+  });
+
   it("reports a commit denial as busy when an exact update stop requires cooperative shutdown", async () => {
     const exactHost = {
       ...LIVE_METADATA,

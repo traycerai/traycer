@@ -8,7 +8,7 @@ import {
 import type { Environment } from "../../runner/environment";
 import { CLI_ERROR_CODES, cliError, type CliError } from "../../runner/errors";
 import {
-  releasedHostShutdownIdentityError,
+  ReleasedHostShutdownIdentityError,
   requestStrictCooperativeShutdown,
 } from "./desktop-agent-shutdown";
 
@@ -25,7 +25,7 @@ export async function releasedHostUpdateShutdown(
     return undefined;
   }
   if (metadata.processStartIdentity === null) {
-    throw releasedHostShutdownIdentityError();
+    throw new ReleasedHostShutdownIdentityError();
   }
   return {
     shutdownMode: "require-cooperative",

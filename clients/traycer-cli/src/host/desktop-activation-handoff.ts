@@ -26,7 +26,7 @@ import {
 } from "./pid-metadata";
 import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
 import { isHostBelowCompatibilityFloor } from "./compat-recovery";
-import { releasedHostShutdownIdentityError } from "../service/platforms/desktop-agent-shutdown";
+import { ReleasedHostShutdownIdentityError } from "../service/platforms/desktop-agent-shutdown";
 import { withStopTargetGuard } from "../service/stop-target";
 import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, CliError, isErrnoException } from "../runner/errors";
@@ -44,7 +44,7 @@ async function readIdleActivationHost(
     isHostBelowCompatibilityFloor(initial.version) &&
     !(await publishedHostProcessGoneAsync(initial))
   ) {
-    throw releasedHostShutdownIdentityError();
+    throw new ReleasedHostShutdownIdentityError();
   }
   try {
     if (requireCooperativeStop) {

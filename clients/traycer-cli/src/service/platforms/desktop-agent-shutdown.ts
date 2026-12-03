@@ -200,14 +200,16 @@ type ShutdownCommitOutcome =
   | CooperativeShutdownOutcome
   | { readonly kind: "commit-denied" };
 
-export function releasedHostShutdownIdentityError(): CliError {
-  return cliError({
-    code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    message:
-      "The running host's process identity could not be verified. Let its work finish, stop it from its terminal or service manager, then retry the update.",
-    details: null,
-    exitCode: 1,
-  });
+export class ReleasedHostShutdownIdentityError extends CliError {
+  constructor() {
+    super({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      message:
+        "The running host's process identity could not be verified. Let its work finish, stop it from its terminal or service manager, then retry the update.",
+      details: null,
+      exitCode: 1,
+    });
+  }
 }
 
 export async function requestStrictCooperativeShutdown(
@@ -334,22 +336,21 @@ async function beginShutdownClaim(
     await verifyServiceStopTarget();
     return { kind: "no-metadata" };
   }
+  if (
+    metadata.processStartIdentity === null &&
+    (requireExact || operation === "takeover") &&
+    isHostBelowCompatibilityFloor(metadata.version)
+  ) {
+    if (!(await publishedHostProcessGoneAsync(metadata))) {
+      throw new ReleasedHostShutdownIdentityError();
+    }
+    return expectedHost === undefined
+      ? { kind: "no-host" }
+      : { kind: "unreachable", cause: "the update's host process exited" };
+  }
   if (requireExact) {
     const startIdentity = metadata.processStartIdentity;
-    if (startIdentity === null) {
-      if (isHostBelowCompatibilityFloor(metadata.version)) {
-        if (await publishedHostProcessGoneAsync(metadata)) {
-          return expectedHost === undefined
-            ? { kind: "no-host" }
-            : {
-                kind: "unreachable",
-                cause: "the update's host process exited",
-              };
-        }
-        throw releasedHostShutdownIdentityError();
-      }
-      return { kind: "no-metadata" };
-    }
+    if (startIdentity === null) return { kind: "no-metadata" };
     if (
       expectedHost !== undefined &&
       (metadata.pid !== expectedHost.pid ||
