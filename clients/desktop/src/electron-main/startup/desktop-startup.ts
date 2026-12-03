@@ -1821,7 +1821,9 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
           error: loggableError(err),
         });
       });
-      services.landingSends.flushChatSendRecovery();
+      await services.landingSends.flushChatDraftsAtQuit((drafts) =>
+        services.desktopStateService.removeSubmittedDraftVersions(drafts),
+      );
     },
     flushTimeoutMs: QUIT_STATE_FLUSH_TIMEOUT_MS,
     schedule: (delayMs, callback) => {

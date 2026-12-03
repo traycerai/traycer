@@ -8,6 +8,7 @@ import {
 import { hasLegacySendPayload } from "@traycer-clients/shared/undelivered-sends-operations";
 import {
   draftVersionAfter,
+  type DesktopDraftDelivery,
   mirroredDraftFingerprint,
   parseMirroredDraftRow,
   rekeyMirroredDraft,
@@ -102,6 +103,7 @@ export const DESKTOP_STATE_DIRECTORY_NAME = "desktop-state";
 const CONFIRMED_CLEARED = "cleared";
 
 const WORKTREE_INTENT_STAGING_FILE = "worktree-intent-staging";
+const WORKSPACE_FOLDERS_FILE = "workspace-folders";
 
 const IMPORT_FILE_NAME = "import.json";
 const ACCOUNT_RETIREMENT_CUTOFF_PREFIX = "staging-account.";
@@ -790,6 +792,7 @@ export class DesktopStateService {
   };
   /** A legacy source this launch could not be read whole: image collection holds. */
   private readonly unavailableLegacyScans = new Set<LegacyFamily>();
+  private reconcilingWorkspaceFolders = false;
 
   constructor(options: DesktopStateServiceOptions) {
     this.options = options;
@@ -4315,14 +4318,27 @@ export class DesktopStateService {
   /** Write the latest edit, or finish an accepted unlink. */
   private async writeRecord(unit: RecordUnit): Promise<void> {
     if (this.recordHeld(unit)) return;
-    if (unit.rereadOwed) {
-      if (!(await this.rereadRecord(unit)) || this.recordHeld(unit)) return;
+    const reconcilingFolders =
+      !this.reconcilingWorkspaceFolders &&
+      unit.route.file === WORKSPACE_FOLDERS_FILE &&
+      (unit.rereadOwed || unit.checkUnlink || unit.heldEdits.length > 0);
+    if (reconcilingFolders) this.reconcilingWorkspaceFolders = true;
+    try {
+      if (unit.rereadOwed) {
+        if (!(await this.rereadRecord(unit)) || this.recordHeld(unit)) return;
+      }
+      if (unit.checkUnlink) {
+        if (!(await this.checkScopedUnlink(unit)) || this.recordHeld(unit))
+          return;
+      }
+      this.applyHeldEdits(unit);
+    } finally {
+      if (reconcilingFolders) this.reconcilingWorkspaceFolders = false;
     }
-    if (unit.checkUnlink) {
-      if (!(await this.checkScopedUnlink(unit)) || this.recordHeld(unit))
-        return;
+    if (reconcilingFolders) {
+      unit.current = { ...unit.current, revision: this.nextRevision() };
+      this.emitRecord(null, unit);
     }
-    this.applyHeldEdits(unit);
     this.reconcileStagingRecord(unit);
     const current = unit.current.value;
     if (!unit.blocked && current !== null) {
@@ -5173,7 +5189,10 @@ export class DesktopStateService {
     const retiredKeys: string[] = [];
     for (const unit of this.deviceRecords()) {
       if (this.ledger.blocked) {
-        records[unit.route.key] = DEFAULT_RECORD;
+        records[unit.route.key] =
+          unit.route.file === WORKSPACE_FOLDERS_FILE
+            ? { ...DEFAULT_RECORD, reconciling: true }
+            : DEFAULT_RECORD;
         continue;
       }
       if (this.servedFromLocalStorage(unit)) {
@@ -5203,6 +5222,11 @@ export class DesktopStateService {
     unit: RecordUnit,
     record: DesktopStateRecord,
   ): DesktopStateRecord {
+    if (
+      unit.route.file === WORKSPACE_FOLDERS_FILE &&
+      (this.reconcilingWorkspaceFolders || this.holdsEdits(unit))
+    )
+      return { ...record, reconciling: true };
     if (unit.route.file !== WORKTREE_INTENT_STAGING_FILE) {
       if (record.value === null) return record;
       const visible = this.withoutUnadmittedMirroredDrafts(
@@ -5250,6 +5274,51 @@ export class DesktopStateService {
         return row.ownerHostId;
     }
     return null;
+  }
+
+  /** Last write at quit when neither copy of the send association can save. */
+  removeSubmittedDraftVersions(
+    drafts: readonly DesktopDraftDelivery[],
+  ): Promise<void> {
+    const byId = new Map<string, DesktopDraftDelivery[]>();
+    for (const draft of drafts) {
+      const versions = byId.get(draft.draftId) ?? [];
+      versions.push(draft);
+      byId.set(draft.draftId, versions);
+    }
+    return this.turn(async () => {
+      for (const unit of this.records.values()) {
+        const field = mirroredDraftField(unit);
+        if (field === null || unit.blocked || this.holdsEdits(unit)) continue;
+        const value = unit.current.value;
+        const state = asRecordValue(value?.state ?? null);
+        const rows = asRecordValue(state?.[field] ?? null);
+        if (rows === null) continue;
+        const kept = Object.entries(rows).filter(([key, raw]) => {
+          const row = serializedDraftRow(
+            raw,
+            mirroredComposerChatId(unit, key),
+          );
+          if (row === null) return true;
+          const sent = byId.get(row.draftId);
+          if (sent === undefined) return true;
+          const fingerprint = mirroredDraftFingerprint(row);
+          return !sent.some(
+            (draft) =>
+              draft.fingerprint === fingerprint &&
+              draft.sentClearGeneration === row.admittedClearGeneration &&
+              (draft.sentRevision === 0 ||
+                draft.sentRevision === row.admittedRevision),
+          );
+        });
+        if (kept.length === Object.keys(rows).length) continue;
+        this.applyOrdinary(unit, {
+          ...value,
+          state: { ...state, [field]: Object.fromEntries(kept) },
+        });
+        await this.writeRecord(unit);
+      }
+    });
   }
 
   clearedMirroredDraftOwner(draftId: string): string | null {

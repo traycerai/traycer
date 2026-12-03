@@ -411,7 +411,7 @@ describe("landing draft folders during an import index hold", () => {
     hostId,
   });
 
-  async function launchWithHeldFolders(): Promise<{
+  async function launchWithHeldFolders(holdFolderRead: boolean): Promise<{
     main: DesktopStateTestMain;
     recover: () => Promise<void>;
   }> {
@@ -419,19 +419,23 @@ describe("landing draft folders during an import index hold", () => {
     await launchDesktopDraftWindow(earlier, "w0", null);
     const { useWorkspaceFoldersStore } =
       await import("@/stores/workspace/workspace-folders-store");
-    useWorkspaceFoldersStore
-      .getState()
-      .addResolvedFolders(hostId, savedFolders.map(folder));
+    const savedHost = holdFolderRead ? "other-host" : hostId;
+    useWorkspaceFoldersStore.getState().addResolvedFolders(
+      savedHost,
+      savedFolders.map((path) => ({ ...folder(path), hostId: savedHost })),
+    );
     await earlier.quit();
 
     let readable = false;
+    let foldersReadable = !holdFolderRead;
     const main = await DesktopStateTestMain.createIn(
       directory,
       new DesktopStateTestAuthSession(),
       {
         ...nodeDesktopStateFs,
         readFile: (path) =>
-          !readable && path.endsWith("/import.json")
+          (!readable && path.endsWith("/import.json")) ||
+          (!foldersReadable && path.endsWith("/workspace-folders.json"))
             ? Promise.reject(
                 Object.assign(new Error("unreadable index"), {
                   code: "EACCES",
@@ -446,15 +450,21 @@ describe("landing draft folders during an import index hold", () => {
       recover: async () => {
         readable = true;
         await main.flush();
+        if (!foldersReadable) {
+          foldersReadable = true;
+          await main.flush();
+        }
       },
     };
   }
 
-  it.each(["sibling", "own"] as const)(
+  it.each(["sibling", "own", "sibling with late folder read"] as const)(
     "uses recovered folder memory only for an untouched draft ($0 pick)",
     async (picker) => {
       vi.useRealTimers();
-      const { main, recover } = await launchWithHeldFolders();
+      const { main, recover } = await launchWithHeldFolders(
+        picker === "sibling with late folder read",
+      );
       const { disk, windows } = await openWindowFile(main);
       await launchDesktopDraftWindow(main, "w2", null);
       const w2 = (await import("@/stores/workspace/workspace-folders-store"))
@@ -497,7 +507,7 @@ describe("landing draft folders during an import index hold", () => {
       let uneditedId = id;
       try {
         expect(preferenceLedgerHeld()).toBe(true);
-        if (picker === "sibling") {
+        if (picker !== "own") {
           w2.getState().addResolvedFolders(hostId, [pickedFolder]);
           w2.getState().removeFolder(hostId, pickedFolder.path);
         } else {
@@ -512,10 +522,10 @@ describe("landing draft folders during an import index hold", () => {
         await projection.flush();
         await disk.flush();
 
+        const defaults =
+          picker === "sibling with late folder read" ? [] : savedFolders;
         const remembered =
-          picker === "own"
-            ? [...savedFolders, pickedFolder.path]
-            : savedFolders;
+          picker === "own" ? [...defaults, pickedFolder.path] : defaults;
         expect(
           selectWorkspaceFoldersBucket(
             useWorkspaceFoldersStore.getState(),
@@ -531,7 +541,7 @@ describe("landing draft folders during an import index hold", () => {
         expect(reopened.find((row) => row.id === id)).toMatchObject({
           content: doc("typed during the hold"),
           workspace: {
-            folders: picker === "own" ? [pickedFolder.path] : savedFolders,
+            folders: picker === "own" ? [pickedFolder.path] : remembered,
           },
         });
       } finally {

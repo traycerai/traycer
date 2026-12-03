@@ -282,6 +282,7 @@ export interface PreferenceRecord {
   /** From one counter in the main process: larger is later, across records. */
   readonly revision: number;
   readonly draftProjection?: true;
+  readonly reconciling?: true;
 }
 
 export interface PreferenceRecordId {
@@ -1654,6 +1655,8 @@ class DesktopPreferences implements PreferenceBackend {
     advanceAppliedClear(this.knownClear, false);
   }
 
+  private readonly reconcilingRecords = new Set<string>();
+
   private installSnapshot(
     snapshot: PreferenceSnapshot,
     importReport: PreferenceImportReport,
@@ -1676,6 +1679,8 @@ class DesktopPreferences implements PreferenceBackend {
         ? snapshot.records[key]
         : undefined;
       if (record !== undefined && !this.localKeys.has(key)) {
+        if (!clearedSinceSnapshot && record.reconciling === true)
+          this.reconcilingRecords.add(key);
         this.copies.set(
           key,
           clearedSinceSnapshot && record.revision <= heardClear
@@ -1695,7 +1700,9 @@ class DesktopPreferences implements PreferenceBackend {
   }
 
   knows = (key: string): boolean =>
-    this.attached && (!this.heldLedger || this.localKeys.has(key));
+    this.attached &&
+    (this.localKeys.has(key) ||
+      (!this.heldLedger && !this.reconcilingRecords.has(key)));
 
   whenServed(key: string): Promise<void> {
     if (this.knows(key)) return Promise.resolve();
@@ -2158,6 +2165,7 @@ class DesktopPreferences implements PreferenceBackend {
       // main refuses it: none stays on what this window shows.
       copy.sentEdits.clear();
       if (revision > copy.revision) {
+        this.reconcilingRecords.delete(key);
         copy.revision = revision;
         copy.value = null;
         copy.served = null;
@@ -2879,11 +2887,16 @@ class DesktopPreferences implements PreferenceBackend {
     copy: PreferenceCopy,
     record: PreferenceRecord,
   ): void {
+    const wasReconciling = this.reconcilingRecords.has(key);
+    if (record.reconciling === true) this.reconcilingRecords.add(key);
+    else this.reconcilingRecords.delete(key);
     copy.revision = record.revision;
     copy.served = serialize(record.value);
     let value = copy.served;
     for (const write of copy.heldEdits.values()) value = write(value);
     this.show(key, copy, value);
+    if (wasReconciling && record.reconciling !== true)
+      this.releaseServedWaiters();
     if (record.draftProjection !== true || this.copies.get(key) !== copy)
       return;
     const previous = projectingDraftRecord;

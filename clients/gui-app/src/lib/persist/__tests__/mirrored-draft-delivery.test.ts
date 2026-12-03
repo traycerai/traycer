@@ -24,7 +24,10 @@ import {
   DesktopStateTestMain,
 } from "./desktop-state-test-bridge";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
-import { LandingSendsTestMain } from "./landing-sends-test-main";
+import {
+  FaultyLandingSendsFs,
+  LandingSendsTestMain,
+} from "./landing-sends-test-main";
 import { ManualSendsClock } from "./undelivered-sends-test-main";
 import {
   MESSAGE_CONTENT,
@@ -1267,6 +1270,7 @@ it.each([
   "accepted transcript message",
   "late queue update with unread ledger",
   "replacement snapshot after a failed association write",
+  "replacement snapshot with an unread recovery record",
 ])(
   "retires an accepted queue edit without its action acknowledgement using %s",
   async (path) => {
@@ -1278,7 +1282,12 @@ it.each([
     if (draftId === null) throw new Error("expected a draft");
     await main.flush();
     const original = queueWithPrompt(MESSAGE_CONTENT);
-    if (path === "replacement snapshot after a failed association write")
+    const unreadRecovery =
+      path === "replacement snapshot with an unread recovery record";
+    if (
+      path === "replacement snapshot after a failed association write" ||
+      unreadRecovery
+    )
       ledger.fs.failNext = "write";
     submitTrackedQueueEdit(sender, original);
     sender.session
@@ -1290,6 +1299,18 @@ it.each([
     let observer = sender;
     let active = ledger;
     const edited = queueWithPrompt(editedContent);
+    const readFile = ledger.fs.readFile.bind(ledger.fs);
+    const holdRecovery = unreadRecovery
+      ? vi
+          .spyOn(FaultyLandingSendsFs.prototype, "readFile")
+          .mockImplementation((path) => {
+            if (path.includes("/chat-draft-send-"))
+              throw Object.assign(new Error("unreadable recovery record"), {
+                code: "EACCES",
+              });
+            return readFile(path);
+          })
+      : null;
     if (path !== "reconnect snapshot") {
       // Losing the renderer can leave main with the only copy of this association.
       ledger.closeWindow("w1");
@@ -1300,7 +1321,9 @@ it.each([
         false,
       ));
       reconnectWithQueue(observer, original);
-      expect(active.store.retiredState(draftId)).toBe("live");
+      expect(active.store.retiredState(draftId)).toBe(
+        unreadRecovery ? "unknown" : "live",
+      );
     }
 
     if (path === "late queue update with unread ledger") {
@@ -1336,6 +1359,10 @@ it.each([
       });
     } else {
       reconnectWithQueue(observer, edited);
+    }
+    if (holdRecovery !== null) {
+      holdRecovery.mockRestore();
+      active.clock.advance(1_000);
     }
 
     const state = observer.session.handle.store.getState();

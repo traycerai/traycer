@@ -5,7 +5,10 @@ import {
   DesktopStateTestMain,
 } from "./desktop-state-test-bridge";
 import { launchDesktopDraftWindow } from "./desktop-draft-window";
-import { LandingSendsTestMain } from "./landing-sends-test-main";
+import {
+  FaultyLandingSendsFs,
+  LandingSendsTestMain,
+} from "./landing-sends-test-main";
 import { ManualSendsClock } from "./undelivered-sends-test-main";
 import { MESSAGE_CONTENT } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
@@ -184,3 +187,122 @@ it.each([
     ).toBeNull();
   },
 );
+
+it.each(["submitted version", "newer sibling edit"] as const)(
+  "keeps only unsent content at Quit with both association writes refused ($0)",
+  async (scenario) => {
+    const { main, ledger, renderer } = await start();
+    renderer.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, MESSAGE_CONTENT, null);
+    const { draftId } = renderer.composer.readComposerDraftSnapshot(address);
+    await main.flush();
+    vi.spyOn(ledger.fs, "writeFile").mockImplementation(() => {
+      throw new Error("both association files refuse writes");
+    });
+    const messageId = dispatchCaptured(renderer);
+    renderer.composer.detachComposerDraftAfterDispatch(address);
+    const newer = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "newer sibling edit" }],
+        },
+      ],
+    };
+    if (scenario === "newer sibling edit") {
+      const sibling = await openRenderer(main, ledger, "sibling");
+      sibling.composer.useComposerDraftStore
+        .getState()
+        .replaceDraft(address, newer, null);
+      expect(sibling.composer.readComposerDraftSnapshot(address).draftId).toBe(
+        draftId,
+      );
+    }
+    await main.flush();
+    await ledger.store.flushChatDraftsAtQuit((drafts) =>
+      main.service.removeSubmittedDraftVersions(drafts),
+    );
+    await ledger.close();
+    await main.quit();
+
+    const restartedMain = await DesktopStateTestMain.createIn(
+      main.directory,
+      new DesktopStateTestAuthSession(),
+      nodeDesktopStateFs,
+    );
+    harness.preferences = restartedMain;
+    const restartedLedger = await LandingSendsTestMain.attach(
+      restartedMain.service,
+      main.directory,
+      new ManualSendsClock(),
+    );
+    harness.retirements = restartedLedger;
+    const replacement = await openRenderer(
+      restartedMain,
+      restartedLedger,
+      "w2",
+    );
+    confirmTaskMessage(replacement, messageId);
+    const reopened = replacement.composer.readComposerDraftSnapshot(address);
+    if (scenario === "submitted version") expect(reopened.draftId).toBeNull();
+    else expect(reopened).toMatchObject({ draftId, content: newer });
+  },
+);
+
+it("replays one-time host delivery after an unread recovery file becomes readable", async () => {
+  const { main, ledger, renderer } = await start();
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  const { draftId } = renderer.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected the draft");
+  await main.flush();
+  ledger.fs.failNext = "write";
+  const messageId = dispatchCaptured(renderer);
+  renderer.composer.detachComposerDraftAfterDispatch(address);
+  expect(
+    ledger.fs
+      .readdir(main.directory)
+      .filter((name) => /^chat-draft-send-.*\.json$/u.test(name)),
+  ).toHaveLength(1);
+  renderer.session.handle.dispose();
+  ledger.closeWindow("w1");
+  await ledger.close();
+  await main.quit();
+
+  const restartedMain = await DesktopStateTestMain.createIn(
+    main.directory,
+    new DesktopStateTestAuthSession(),
+    nodeDesktopStateFs,
+  );
+  harness.preferences = restartedMain;
+  const readFile = ledger.fs.readFile.bind(ledger.fs);
+  const read = vi
+    .spyOn(FaultyLandingSendsFs.prototype, "readFile")
+    .mockImplementation((path) => {
+      if (path.includes("/chat-draft-send-")) {
+        throw Object.assign(new Error("unreadable recovery record"), {
+          code: "EACCES",
+        });
+      }
+      return readFile(path);
+    });
+  const reopened = await LandingSendsTestMain.attach(
+    restartedMain.service,
+    main.directory,
+    new ManualSendsClock(),
+  );
+  harness.retirements = reopened;
+  try {
+    const replacement = await openRenderer(restartedMain, reopened, "w2");
+    expect(reopened.store.retirementReady()).toBe(false);
+    confirmTaskMessage(replacement, messageId);
+  } finally {
+    read.mockRestore();
+  }
+  reopened.clock.advance(1_000);
+  expect(reopened.store.retirementReady()).toBe(true);
+  expect(reopened.store.retiredState(draftId)).toBe("retired");
+});

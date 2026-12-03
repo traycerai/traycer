@@ -10,6 +10,7 @@ import {
 import type {
   ChatDraftSend,
   ChatDraftSendScope,
+  DesktopDraftDelivery,
   MirroredDraftRetirement,
   QueueEditDraftProof,
   LandingDraftDeleteTarget,
@@ -467,6 +468,27 @@ export class LandingSendStore {
       if (!held.written && this.writeChatSendRecovery(name, held.row))
         this.heldChatSends.set(name, { ...held, written: true });
     }
+  }
+
+  /** Last chance at quit. A dispatched version can leave its own record. */
+  async flushChatDraftsAtQuit(
+    removeSubmitted: (drafts: readonly DesktopDraftDelivery[]) => Promise<void>,
+  ): Promise<void> {
+    this.flushChatSendRecovery();
+    const { retirements } = this.readyState();
+    const drafts = [...this.heldChatSends.values()].flatMap(
+      ({ row, written }) => {
+        if (written || row.outcome === "refused") return [];
+        const send = recoveredChatDraftSend(row.send, retirements);
+        return send === null
+          ? []
+          : send.drafts.map((draft) => ({
+              ...draft,
+              draftId: draft.settlementDraftId ?? draft.draftId,
+            }));
+      },
+    );
+    if (drafts.length > 0) await removeSubmitted(drafts);
   }
 
   /** A change not made by a window's call: a load or a clear. */
@@ -1008,12 +1030,12 @@ export class LandingSendStore {
   }
 
   private queueEditProofTargets(scope: ChatDraftSendScope): LandingSendsAnswer {
-    if (this.status.kind !== "ready" || this.indexHeld)
+    if (!this.retirementReady())
       return unchanged({ kind: "unavailable", reason: "the ledger is unread" });
     return unchanged({
       kind: "queue-edit-proof-targets",
       messageIds: [
-        ...this.status.state.chatSends,
+        ...this.readyState().chatSends,
         ...[...this.heldChatSends.values()].map(({ row }) => row.send),
       ].flatMap((send) =>
         send.queueEdit === true &&
@@ -1036,7 +1058,7 @@ export class LandingSendStore {
       scope.epicId,
       scope.chatId,
     ]);
-    const known = this.status.kind === "ready" && !this.indexHeld;
+    const known = this.retirementReady();
     const observed = known
       ? new Map<string, QueueEditDraftProof>()
       : (this.unverifiedQueueEdits.get(key)?.proofs ??
@@ -1131,13 +1153,13 @@ export class LandingSendStore {
     windowId: string | null,
     queueEdit: true | undefined,
   ): LandingSendsAnswer {
-    if (this.status.kind !== "ready" || this.indexHeld) {
+    if (!this.retirementReady()) {
       this.holdChatDelivery(scope, messageIds, queueEdit);
       return unchanged({ kind: "unavailable", reason: "the ledger is unread" });
     }
     let changed = false;
-    const candidates = this.status.state.chatSends
-      .filter(
+    const candidates = this.readyState()
+      .chatSends.filter(
         (send) =>
           messageIds.has(send.messageId) &&
           send.queueEdit === queueEdit &&

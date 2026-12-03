@@ -71,6 +71,7 @@ export interface DesktopStateRecord {
   readonly value: DesktopStateRecordValue | null;
   readonly revision: number;
   readonly draftProjection?: true;
+  readonly reconciling?: true;
 }
 
 /**
