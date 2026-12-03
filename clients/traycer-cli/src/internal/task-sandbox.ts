@@ -13,6 +13,7 @@ import {
   createAnswerNeedsFreshKey,
   createSandboxViaHttp,
   ensureSandboxAwake,
+  sandboxStartCapacityRefusalMessage,
   SANDBOX_WAKE_TIMEOUT_DETAIL,
   fetchSandboxCatalogueViaHttp,
   fetchTraycerModelsViaHttp,
@@ -332,7 +333,10 @@ export async function readyTaskSandbox(
           "the sandbox didn't become ready in time. Run the same command to check again.",
         );
       }
-      throw sandboxError("couldn't wake the sandbox.");
+      throw sandboxError(
+        sandboxStartCapacityRefusalMessage(answer.failureCode) ??
+          "couldn't wake the sandbox.",
+      );
     case "wake-not-available":
       throw sandboxError("couldn't wake the sandbox.");
   }

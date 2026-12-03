@@ -946,6 +946,40 @@ describe("wakeSandboxOnPick across accounts", () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: REGISTERED_HOSTS_KEY });
   });
 
+  it.each([
+    [
+      "start:firecracker-node-slot-unavailable",
+      "No room to start this sandbox right now. Try again in a few minutes.",
+    ],
+    ["start:provider-capacity", null],
+  ] as const)(
+    "reports a typed refusal when picking a stopped sandbox for %s",
+    async (failureCode, message) => {
+      const binding = createFakeSandboxBinding();
+      mocks.binding = binding;
+      binding.auth.listSandboxes.mockImplementation(
+        listOf({ state: "stopped" }),
+      );
+      binding.auth.runSandboxVerb.mockResolvedValue({
+        ...refusal(502, "provider_failed"),
+        failureCode,
+      });
+
+      wakeSandboxOnPick(sandboxOption("stopped", false), null);
+      await settleWake();
+
+      if (message === null) {
+        expect(mocks.toastError).toHaveBeenCalledWith(
+          "Couldn't wake this sandbox",
+          { description: "Try again in a moment." },
+        );
+      } else {
+        expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(message);
+      }
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("control: with the same account throughout, a wake that finds the sandbox awake refreshes and says nothing", async () => {
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;

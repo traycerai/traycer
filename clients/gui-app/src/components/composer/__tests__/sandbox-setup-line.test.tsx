@@ -80,6 +80,7 @@ function facts(smallerShapeAffordable: boolean): SandboxSetupLineFacts {
     sandboxAwake: null,
     sandboxStoppable: true,
     sandboxResting: false,
+    sandboxStartRefusalMessage: null,
   };
 }
 
@@ -506,6 +507,44 @@ describe("SandboxSetupLine's failed start", () => {
 
     expect(toggle.textContent).toContain("SBX-0412");
     expect(screen.queryByTestId("sandbox-setup-line-detail")).toBeNull();
+  });
+
+  it("shows the mapped start refusal for a failed wake", () => {
+    const message =
+      "No room to start this sandbox right now. Try again in a few minutes.";
+    renderWithQueryClient(
+      <SandboxSetupLine
+        stage={{
+          ...created(),
+          failure: { kind: "failed", code: "wake", step: "booting" },
+        }}
+        name="api-refactor"
+        facts={{ ...facts(false), sandboxStartRefusalMessage: message }}
+        actions={ACTIONS}
+      />,
+    );
+
+    expect(screen.getByTestId("sandbox-setup-line").textContent).toContain(
+      message,
+    );
+  });
+
+  it("keeps the generic resume heading when no matching stopped-row fact is present", () => {
+    renderWithQueryClient(
+      <SandboxSetupLine
+        stage={{
+          ...created(),
+          failure: { kind: "failed", code: "wake", step: "booting" },
+        }}
+        name="api-refactor"
+        facts={facts(false)}
+        actions={ACTIONS}
+      />,
+    );
+
+    expect(screen.getByTestId("sandbox-setup-line").textContent).toContain(
+      "Couldn't resume api-refactor",
+    );
   });
 
   it("shows and copies a pre-create failure's reference before a sandbox id exists", async () => {

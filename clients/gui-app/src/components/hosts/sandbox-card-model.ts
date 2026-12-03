@@ -11,6 +11,7 @@ import {
   type SandboxMember,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import { sandboxStartCapacityRefusalMessage } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import {
@@ -281,6 +282,8 @@ const CHAT_STORE_NEWER_CODE = "chat-store-newer";
 
 /** Why a stopped sandbox's last start did not complete, in the person's terms. */
 function stoppedFailureLine(failureCode: string): string {
+  const roomRefusal = sandboxStartCapacityRefusalMessage(failureCode);
+  if (roomRefusal !== null) return roomRefusal;
   if (failureCode === CHAT_STORE_NEWER_CODE) {
     return "This sandbox's data was saved by a newer version of Traycer, so it can't start yet. Start it again after the next Traycer update.";
   }

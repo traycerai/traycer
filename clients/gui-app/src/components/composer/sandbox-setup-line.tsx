@@ -190,6 +190,8 @@ export interface SandboxSetupLineFacts {
   readonly sandboxStoppable: boolean;
   /** The stage's sandbox is listed suspended or stopped. */
   readonly sandboxResting: boolean;
+  /** Copy from the stopped row if it refused Start during this send. */
+  readonly sandboxStartRefusalMessage?: string | null;
 }
 
 /**
@@ -587,6 +589,9 @@ function SandboxProgressLine(props: {
           name={name}
           elapsedSeconds={elapsedSeconds}
           now={now}
+          sandboxStartRefusalMessage={
+            props.facts.sandboxStartRefusalMessage ?? null
+          }
         />
       }
     >
@@ -659,6 +664,7 @@ function ProgressHead(props: {
   readonly name: string;
   readonly elapsedSeconds: number;
   readonly now: number;
+  readonly sandboxStartRefusalMessage: string | null;
 }): ReactNode {
   const { failure } = props.view;
   const waiting = stillWaiting(failure);
@@ -682,7 +688,9 @@ function ProgressHead(props: {
         />
       )}
       <span className="text-foreground/85">
-        {progressTitle(props.view, props.name)}
+        {(failure?.kind === "failed" && failure.code === "wake"
+          ? props.sandboxStartRefusalMessage
+          : null) ?? progressTitle(props.view, props.name)}
       </span>
       {namesSandbox ? <HeadPart text={props.name} /> : null}
       {reference === null ? null : <HeadPart text={reference} />}

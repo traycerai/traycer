@@ -1172,6 +1172,8 @@ export const SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED = "shape_not_offered";
 export const SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT = "insufficient_credit";
 export const SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE = "provider_unavailable";
 export const SANDBOX_REFUSAL_CODE_PROVIDER_FAILED = "provider_failed";
+export const SANDBOX_START_SLOT_UNAVAILABLE =
+  "start:firecracker-node-slot-unavailable";
 export const SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT =
   "sandbox_transition_conflict";
 export const SANDBOX_REFUSAL_CODE_BUSY = "sandbox_busy";

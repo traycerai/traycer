@@ -32,6 +32,7 @@ import {
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { sandboxStartCapacityRefusalMessage } from "@traycer-clients/shared/host-client/sandbox-control";
 import { v4 as uuidv4 } from "uuid";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxGetReadiness } from "@/hooks/sandboxes/use-sandbox-get-readiness-query";
@@ -526,6 +527,7 @@ export function useSetupLineFacts(
     stageRow === undefined ? null : stageRow.state === "awake";
   const sandboxResting =
     stageRow?.state === "suspended" || stageRow?.state === "stopped";
+  const sandboxStartRefusalMessage = stagedStartRefusalMessage(stage, stageRow);
   const operation = useSandboxOperation(stageSandboxId ?? "");
   const sandboxStoppable = stopOffered(
     stage,
@@ -568,6 +570,7 @@ export function useSetupLineFacts(
         sandboxAwake,
         sandboxStoppable,
         sandboxResting,
+        sandboxStartRefusalMessage,
       };
     }
     const { shape, configuration } = stage.target;
@@ -604,6 +607,7 @@ export function useSetupLineFacts(
       sandboxAwake,
       sandboxStoppable,
       sandboxResting,
+      sandboxStartRefusalMessage,
     };
   }, [
     catalogue,
@@ -612,10 +616,23 @@ export function useSetupLineFacts(
     sandboxAwake,
     sandboxResting,
     sandboxStoppable,
+    sandboxStartRefusalMessage,
     stage,
     teamBalanceMc,
     user,
   ]);
+}
+
+function stagedStartRefusalMessage(
+  stage: StagedSandbox | null,
+  row: SandboxSummary | undefined,
+): string | null {
+  const startedAt = stage?.startedAt ?? null;
+  return row?.state === "stopped" &&
+    startedAt !== null &&
+    row.lastTransitionAt >= startedAt
+    ? sandboxStartCapacityRefusalMessage(row.failureCode)
+    : null;
 }
 
 /** Readiness belongs only to a New target before it has a sandbox row. */
