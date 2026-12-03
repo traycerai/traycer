@@ -149,6 +149,8 @@ interface EpicParkingEntry {
    * {@link environment}.
    */
   hiddenSinceMs: number | null;
+  /** The same start on the monotonic clock, for the parked line's duration. */
+  hiddenSinceMonotonicMs: number | null;
   timer: RuntimeTimer | null;
   /**
    * Live subscription to the session registry while a park is WAITING on
@@ -211,6 +213,7 @@ function cancelParkWindow(entry: EpicParkingEntry): void {
   entry.timer?.cancel();
   entry.timer = null;
   entry.hiddenSinceMs = null;
+  entry.hiddenSinceMonotonicMs = null;
 }
 
 function stopWatchingEligibility(entry: EpicParkingEntry): void {
@@ -232,6 +235,7 @@ function scheduleParkCheck(
 function armParkWindow(epicId: string, entry: EpicParkingEntry): void {
   entry.timer?.cancel();
   entry.hiddenSinceMs = environment.clock.now();
+  entry.hiddenSinceMonotonicMs = environment.clock.monotonicNow();
   scheduleParkCheck(epicId, entry, PARK_HIDDEN_EPIC_AFTER_MS);
 }
 
@@ -283,14 +287,17 @@ function attemptPark(epicId: string, entry: EpicParkingEntry): void {
     waitForEligibility(epicId, entry);
     return;
   }
-  const hiddenSinceMs = entry.hiddenSinceMs;
+  const hiddenSinceMonotonicMs = entry.hiddenSinceMonotonicMs;
   entry.hiddenSinceMs = null;
+  entry.hiddenSinceMonotonicMs = null;
   if (entry.parked) return;
   entry.parked = true;
   appLogger.info("[epic-parking] parked a hidden epic", {
     epicId,
     hiddenForMs:
-      hiddenSinceMs === null ? null : environment.clock.now() - hiddenSinceMs,
+      hiddenSinceMonotonicMs === null
+        ? null
+        : environment.clock.monotonicNow() - hiddenSinceMonotonicMs,
   });
   notify(epicId);
 }
@@ -444,6 +451,7 @@ export function syncEpicParkingOpenTabs(open: ReadonlySet<string>): void {
     if (entries.has(epicId)) continue;
     const entry: EpicParkingEntry = {
       hiddenSinceMs: null,
+      hiddenSinceMonotonicMs: null,
       timer: null,
       unwatchEligibility: null,
       parked: false,

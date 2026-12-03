@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { BrowserWindowConstructorOptions } from "electron";
+import type { BrowserWindowConstructorOptions, InputEvent } from "electron";
 import type {
   BrowserCdpCommand,
   BrowserCdpResult,
@@ -109,8 +109,11 @@ import { BrowserViewPopups } from "./manager/browser-view-popups";
 import { BrowserViewProvisioning } from "./manager/browser-view-provisioning";
 import { BrowserViewWindowAttachment } from "./manager/browser-view-window-attachment";
 import { BrowserViewDebugSessions } from "./manager/debug-session-for";
+import type { FrameReads } from "./debug/browser-debug-session";
 import {
   frameRectInImage,
+  sameRegion,
+  type FrameWatch,
   type ViewportRegion,
 } from "./debug/browser-frame-geometry";
 import { BrowserViewViewport } from "./manager/browser-view-viewport";
@@ -118,6 +121,45 @@ import { BrowserViewViewport } from "./manager/browser-view-viewport";
 const DEVTOOLS_TITLE = "Traycer Browser DevTools";
 /** What `Page.captureScreenshot` encodes a JPEG at when no quality is given. */
 const CDP_DEFAULT_JPEG_QUALITY = 80;
+
+/**
+ * How long one read of a frame's place, or one wait for its documents to
+ * draw, may take. Each waits a frame or two; a document that has not drawn by
+ * then has stopped drawing, or its page is busy.
+ */
+export const FRAME_READ_DEADLINE_MS = 2_000;
+
+/** `read`, or a rejection with `late` once {@link FRAME_READ_DEADLINE_MS} passes. */
+function withinFrameDeadline<T>(read: Promise<T>, late: Error): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(late), FRAME_READ_DEADLINE_MS);
+  });
+  return Promise.race([read, expired]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Input the compositor can scroll a tab's content with, or begin to, without
+ * its documents drawing a frame: a wheel, a gesture, a touch, a key, a press
+ * and a drag (a scrollbar's is the compositor's own).
+ */
+function scrollsTab(input: InputEvent): boolean {
+  switch (input.type) {
+    case "mouseWheel":
+    case "mouseDown":
+    case "rawKeyDown":
+    case "keyDown":
+    case "touchStart":
+    case "touchMove":
+      return true;
+    case "mouseMove":
+      return (input.modifiers ?? []).some((modifier) =>
+        modifier.endsWith("buttondown"),
+      );
+    default:
+      return /^gesture(Scroll|Pinch|Fling)/.test(input.type);
+  }
+}
 const GUEST_INPUT_EXPIRED_MESSAGE =
   "The input was not sent: the tab did not draw in time.";
 
@@ -1044,8 +1086,8 @@ export class BrowserViewManager {
     ) {
       // A frame's screenshot is the tab's copy cropped to where that frame
       // shows, taken only while the frame is still where the caller found it.
-      return debugSession.answerForFrame(input.target, command, (measure) =>
-        this.captureElectronTabScreenshot(entry, command, measure),
+      return debugSession.answerForFrame(input.target, command, (frame) =>
+        this.captureElectronTabScreenshot(entry, command, frame),
       );
     }
     return debugSession.dispatch(input.target, command);
@@ -1056,35 +1098,93 @@ export class BrowserViewManager {
    * only once the tab's frame reaches the screen, which never happens for a
    * tab no tile shows, one under the app's own UI, or one in a covered,
    * minimised or locked window. The guest's own surface is copied instead,
-   * with the guest held drawing for the read. A `measureFrame` crops the copy
-   * to where a frame shows. It is read immediately before the copy, once the
-   * guest has drawn past the command, so the crop matches the copy; a frame
-   * that shows nowhere, or that no exact rectangle places, is refused without
-   * one. Like the whole tab's, a frame's screenshot is what the person sees
-   * in that frame's box, so anything painted over the frame is in it.
+   * with the guest held drawing for the read. A `frame` crops the copy to
+   * where that frame shows. It is measured once the guest has drawn past the
+   * command, and every document it is measured in has drawn that measure
+   * before the copy; once they have all drawn past the copy, it is measured
+   * again. From before the first measure until they have drawn past the copy,
+   * each of those documents is watched in every frame it draws (see
+   * `watchFrameOwners`), and the tab's input too: the compositor scrolls the
+   * tab on input before any document draws. A frame that moved in between,
+   * one that may have moved, and one copied while the tab got input that
+   * can scroll it are refused. A frame that shows
+   * nowhere, or that no exact rectangle places, is refused without a copy. A
+   * read or a draw that does not come within {@link FRAME_READ_DEADLINE_MS}
+   * is refused too, before the copy or after it: a document that is not
+   * drawing (a cross-origin frame out of the viewport, or a page busy with a
+   * long task) cannot be shown to match the copy.
+   * Like the whole tab's, a frame's screenshot is what the person sees in
+   * that frame's box, so anything painted over the frame is in it.
    */
   private async captureElectronTabScreenshot(
     entry: BrowserViewEntry,
     command: CaptureScreenshotCommand,
-    measureFrame: (() => Promise<ViewportRegion | null>) | null,
+    frame: FrameReads | null,
   ): Promise<BrowserCdpResult> {
     const notVisible = new Error("The frame is not visible in the tab.");
+    const moved = new Error("The frame moved while the tab was captured.");
+    const late = new Error("The frame did not draw in time to be captured.");
     const measured: { region: ViewportRegion | null } = { region: null };
+    const watched: { watch: FrameWatch | null; scrolled: boolean } = {
+      watch: null,
+      scrolled: false,
+    };
+    const onInput = (_event: unknown, input: InputEvent): void => {
+      if (scrollsTab(input)) watched.scrolled = true;
+    };
     let image: BrowserViewCapturedImage | null;
     try {
-      image = await this.guestDrawing.readFrame(entry, async () => {
-        if (measureFrame === null) return;
-        measured.region = await measureFrame();
-        if (measured.region === null) throw notVisible;
-      });
+      image = await this.guestDrawing.readFrame(
+        entry,
+        frame === null
+          ? null
+          : {
+              beforeCopy: async () => {
+                entry.webContents.on("input-event", onInput);
+                const watching = frame.watch();
+                watched.watch = await withinFrameDeadline(watching, late).catch(
+                  (error: unknown) => {
+                    void watching.then(({ end }) => end()).catch(() => false);
+                    throw error;
+                  },
+                );
+                measured.region = await withinFrameDeadline(
+                  frame.measure(),
+                  late,
+                );
+                if (measured.region === null) throw notVisible;
+                await withinFrameDeadline(frame.settle(), late);
+              },
+              afterCopy: async () => {
+                const before = measured.region;
+                await withinFrameDeadline(frame.settle(), late);
+                const { watch } = watched;
+                watched.watch = null;
+                if (
+                  watch === null ||
+                  !(await withinFrameDeadline(watch.end(), late)) ||
+                  watched.scrolled
+                ) {
+                  throw moved;
+                }
+                const after = await withinFrameDeadline(frame.measure(), late);
+                if (before === null || !sameRegion(before, after)) throw moved;
+              },
+            },
+      );
     } catch (error) {
       if (error === notVisible) {
         return screenshotFailure(command, notVisible.message);
       }
+      if (error === moved) return screenshotFailure(command, moved.message);
+      if (error === late) return screenshotFailure(command, late.message);
       return screenshotFailure(
         command,
         `The tab could not be captured: ${error instanceof Error ? error.message : "unknown error"}`,
       );
+    } finally {
+      entry.webContents.off("input-event", onInput);
+      void watched.watch?.end().catch(() => false);
     }
     if (image === null)
       return screenshotFailure(command, "The tab produced no frame.");

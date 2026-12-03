@@ -424,6 +424,11 @@ export interface PendingHostDelete {
   readonly retract: boolean;
 }
 
+/** A row handed to the sink, and the moment its install lands. */
+export interface QueuedDraftUpsert {
+  readonly installed: Promise<void>;
+}
+
 export interface DraftMirrorSink {
   isDirty(draftId: string): boolean;
   isDeletePending(draftId: string): boolean;
@@ -439,6 +444,13 @@ export interface DraftMirrorSink {
     outcome: Exclude<DraftDeleteOutcome, "failed">,
   ): void;
   applyUpsert(document: DraftDocument): Promise<void>;
+  /**
+   * `applyUpsert` for a caller applying rows one after another: resolves once
+   * the row has been read and is waiting to be installed with the rows around
+   * it, so the next row need not wait for this one's install. It never
+   * rejects: a failure arrives through `installed`.
+   */
+  queueUpsert(document: DraftDocument): Promise<QueuedDraftUpsert>;
   applyDelete(draftId: string): void;
   collectDirtyWrites(hostId: string): Promise<readonly DraftDirtyWrite[]>;
   /**
@@ -1226,14 +1238,21 @@ export class DraftMirrorSession {
    * fresh capture.
    *
    * ONE check, immediately after the await, covers both halves - and it is
-   * placed there rather than at the top of the iteration on purpose. That apply
-   * is the only await in this loop, so between the end of one iteration and the
-   * start of the next nothing else can run; a check at the top of the body
+   * placed there rather than at the top of the iteration on purpose. That
+   * await is the only one in this loop that resumes (a recorded failure only
+   * throws), so between the end of one iteration and
+   * the start of the next nothing else can run; a check at the top of the body
    * could never observe anything this one had not already observed, which makes
    * it an inert guard that reads as load-bearing. Stopping here also stops the
    * caller, which is the half that was missing: closing during the LAST row
    * reached `rememberIncomingSynced`, the tombstones and the absence sweep,
    * with the apply itself correctly abandoned.
+   *
+   * The loop waits for each row's reads, not its install, so the rows land
+   * together rather than one install after another. A row is acknowledged only
+   * once its install has landed - the install tells a newer revision from an
+   * echo of the one it holds, and an acknowledgement ahead of it would erase
+   * the difference - and only while this bootstrap still holds the window.
    */
   private async applyListedRows(
     drafts: ReadonlyArray<DraftDocument>,
@@ -1241,6 +1260,11 @@ export class DraftMirrorSession {
     bootOwner: string | null,
     listedIds: Set<string>,
   ): Promise<boolean> {
+    const acknowledged: Promise<void>[] = [];
+    // The first row whose install or acknowledgement failed after the loop
+    // moved past it. It fails the listing at the next row and after the last,
+    // as the row's own awaited apply did when each was awaited in turn.
+    const failure: { first: Promise<void> | null } = { first: null };
     for (const document of drafts) {
       listedIds.add(document.draftId);
       this.held.set(document.draftId, {
@@ -1248,10 +1272,22 @@ export class DraftMirrorSession {
         revision: document.revision,
       });
       if (this.sink.isDirty(document.draftId)) continue;
-      await this.sink.applyUpsert(document);
+      if (failure.first !== null) await failure.first;
+      const { installed } = await this.sink.queueUpsert(document);
+      const acknowledgement = installed.then(() => {
+        if (this.isSupersededBoot(generation, bootOwner)) return;
+        this.rememberIncomingSynced(document);
+      });
+      acknowledged.push(
+        acknowledgement.then(undefined, () => {
+          failure.first ??= acknowledgement;
+        }),
+      );
       if (this.isSupersededBoot(generation, bootOwner)) return false;
-      this.rememberIncomingSynced(document);
     }
+    if (acknowledged.length === 0) return true;
+    await Promise.all(acknowledged);
+    if (failure.first !== null) await failure.first;
     return true;
   }
 

@@ -48,6 +48,8 @@ const WIDTHS: Record<string, number> = { a: 180.8, b: 400.4, c: 180.8 };
 
 /** Slot of each item, keyed by id. jsdom performs no layout, so this IS layout. */
 let slots: Record<string, number> = {};
+/** Layout reads the strip's items have taken, through the `offsetLeft` below. */
+let layoutReads = 0;
 let report: HeaderStripHandoffReport = {
   rebased: [],
   moved: [],
@@ -77,7 +79,9 @@ beforeAll(() => {
     configurable: true,
     get(this: HTMLElement) {
       const id = this.getAttribute("data-strip-item-id");
-      return id === null ? 0 : (slots[id] ?? 0);
+      if (id === null) return 0;
+      layoutReads += 1;
+      return slots[id] ?? 0;
     },
   });
 });
@@ -194,6 +198,7 @@ afterEach(() => {
   disarmHeaderStripCommitHandoff();
   values.clear();
   report = { rebased: [], moved: [], uncorrected: [] };
+  layoutReads = 0;
 });
 
 /**
@@ -360,6 +365,35 @@ describe("header strip commit handoff", () => {
       );
     });
     expect(report.rebased).toEqual([]);
+  });
+
+  it("measures nothing for a commit it is not armed for, however long the strip is", () => {
+    // Any tab's change commits the strip - a draft saved, a title loaded - and
+    // a launch makes one such commit per draft it loads. Only an armed commit
+    // has a position to preserve.
+    function layoutReadsForOneMoreItem(count: number): number {
+      const ids = Array.from({ length: count + 1 }, (_, i) => `t${String(i)}`);
+      const at = (id: string): ItemState => ({
+        id,
+        offsetX: 0,
+        opacity: 1,
+        registered: true,
+        tag: "div",
+      });
+      slots = Object.fromEntries(ids.map((id, i) => [id, i * 100]));
+      const view = render(
+        <Strip nodeEpoch={0} items={ids.slice(0, count).map(at)} />,
+      );
+      layoutReads = 0;
+      act(() => {
+        view.rerender(<Strip nodeEpoch={0} items={ids.map(at)} />);
+      });
+      const reads = layoutReads;
+      cleanup();
+      return reads;
+    }
+
+    expect(layoutReadsForOneMoreItem(30)).toBe(layoutReadsForOneMoreItem(3));
   });
 
   it("reports a strip item that is on screen but never registers", () => {
