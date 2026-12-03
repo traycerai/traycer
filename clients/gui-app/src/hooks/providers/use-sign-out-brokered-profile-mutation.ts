@@ -145,9 +145,11 @@ function readOnSignIn<T>(
 const SIGN_OUT_METHOD = "providers.signOutProfile";
 
 /**
- * Ends the fenced authn connection using the entry's binding version.
- * The row's presence counter belongs to this computer. An absent entry means
- * the computer is already disconnected. Returns whether this call unlinked it.
+ * Ends the entry's connection at authn. Sends the entry's binding version, not the row's presence counter (this
+ * computer's); no entry means it is already disconnected. The unlink names this
+ * computer, so it lands only while the computer is still in the environment; a
+ * refusal runs the whole check once more only if the computer is still there.
+ * Answers whether this call ended the connection.
  */
 async function disconnect(
   client: HostClient<HostRpcRegistry>,
@@ -208,6 +210,7 @@ async function disconnect(
     disconnectIn,
     (answer) => answer === "host_not_bound",
   );
+  // A second refusal is the one any other 409 from this unlink gives.
   if (outcome === "host_not_bound") throw bindingChanged();
   return outcome === "unlinked";
 }
