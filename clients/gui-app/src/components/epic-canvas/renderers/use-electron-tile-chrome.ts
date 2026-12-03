@@ -217,9 +217,16 @@ export function useElectronTabChrome(
     // address keeps the caret, and so does a person who has clicked
     // elsewhere since Enter.
     const handedFrom = document.activeElement;
+    let keptFocus = true;
+    const onBlur = (): void => {
+      if (document.activeElement !== handedFrom) keptFocus = false;
+    };
+    handedFrom?.addEventListener("blur", onBlur);
     void navigateToUrl(url).then((accepted) => {
+      handedFrom?.removeEventListener("blur", onBlur);
       if (
         accepted &&
+        keptFocus &&
         handedFrom !== null &&
         document.activeElement === handedFrom
       ) {

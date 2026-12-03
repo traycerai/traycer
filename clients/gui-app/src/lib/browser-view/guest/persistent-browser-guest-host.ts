@@ -155,11 +155,12 @@ export function focusBrowserGuestOnceShown(
     return () => undefined;
   }
   const cancel = (): void => {
-    document.removeEventListener("focusin", leave, true);
+    from.removeEventListener("blur", leave);
     handOffs.delete(handOff);
   };
-  const leave = (event: FocusEvent): void => {
-    if (event.target !== from) cancel();
+  const leave = (): void => {
+    // Deactivating the window blurs the field but leaves its caret in place.
+    if (document.activeElement !== from) cancel();
   };
   const handOff: HandOff = {
     registrationId,
@@ -169,7 +170,7 @@ export function focusBrowserGuestOnceShown(
     },
   };
   handOffs.add(handOff);
-  document.addEventListener("focusin", leave, true);
+  from.addEventListener("blur", leave);
   return cancel;
 }
 

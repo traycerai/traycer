@@ -440,13 +440,12 @@ describe("focusBrowserGuestOnceShown", () => {
     }
   });
 
-  it("leaves the keyboard with a person who moved it before the page came on screen", () => {
+  it("drops the hand-off if the address blurs to the body and is then refocused", () => {
     const { address } = parkedGuestUnderAgent();
-    const search = focusNotesField();
     try {
-      address.focus();
       focusBrowserGuestOnceShown(REGISTRATION_A, address);
-      search.focus();
+      address.blur();
+      expect(document.activeElement).toBe(document.body);
       address.focus();
 
       setOwnedPlacement(Symbol("tile"), PRESENTED_A);
@@ -454,7 +453,25 @@ describe("focusBrowserGuestOnceShown", () => {
       expect(document.activeElement).toBe(address);
     } finally {
       address.remove();
-      search.remove();
+    }
+  });
+
+  it("keeps the hand-off when the window deactivates and the address keeps its caret", () => {
+    const { webview, address } = parkedGuestUnderAgent();
+    try {
+      focusBrowserGuestOnceShown(REGISTRATION_A, address);
+      const windowFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      address.dispatchEvent(new FocusEvent("blur"));
+      window.dispatchEvent(new FocusEvent("blur"));
+      expect(document.activeElement).toBe(address);
+      windowFocus.mockReturnValue(true);
+      window.dispatchEvent(new FocusEvent("focus"));
+
+      setOwnedPlacement(Symbol("tile"), PRESENTED_A);
+
+      expect(document.activeElement).toBe(webview);
+    } finally {
+      address.remove();
     }
   });
 
