@@ -505,6 +505,8 @@ export interface ProofHost {
 export interface OpenedCopy {
   readonly paragraphs: readonly string[];
   readonly seedPosition: number | undefined;
+  /** The position it states on its answers; none by default. */
+  readonly answerPosition?: number;
 }
 
 export interface ProofScenarioOptions {
@@ -544,6 +546,8 @@ export interface ProofScenario {
   unsynced(): boolean;
   /** The person types a word at the end of the window's first paragraph. */
   type(word: string): void;
+  /** The person makes another change in the document the window shows. */
+  edit(change: (fragment: Y.XmlFragment) => void): void;
   /**
    * The person types if the window shows the document and it takes a word, and
    * says whether it did. A document that is not shown, or is not writable, takes none.
@@ -689,6 +693,8 @@ export async function openProofScenario(
     taken: number;
   }
   const records: ServerRecord[] = [];
+  // A server sends its copy on every stream the app opens.
+  const seededLanes = new WeakSet<ProofBodyLane>();
   const flushAll = async (): Promise<void> => {
     for (let pass = 0; pass < 6; pass += 1)
       await act(async () => {
@@ -709,8 +715,9 @@ export async function openProofScenario(
       const { server } = record;
       const lane = streamOf(record);
       if (lane === null) continue;
-      if (!record.seeded) {
+      if (!record.seeded || !seededLanes.has(lane)) {
         record.seeded = true;
+        seededLanes.add(lane);
         await act(async () => {
           lane.doc(record.guid, record.doc, {
             publishedSeq: record.seedPosition,
@@ -750,12 +757,13 @@ export async function openProofScenario(
       const index = records.length;
       const copy = options.openedByApp.get(index);
       if (copy === undefined || spy.sessions.length <= index) return;
-      await openSession(index, {
+      const { server } = await openSession(index, {
         seed: bodyDoc(artifactId, copy.paragraphs, 6700 + index),
         seedPosition: copy.seedPosition,
         sameAs: undefined,
         receiptFrom: undefined,
       });
+      server.answerPosition = copy.answerPosition;
     }
   };
   const settle = async (): Promise<void> => {
@@ -895,6 +903,14 @@ export async function openProofScenario(
       expect(tryType(word), "the window takes the typed word").toBe(true);
     },
     tryType,
+    edit: (change) => {
+      followTile();
+      const fragment = tile.handle?.store
+        .getState()
+        .getArtifactFragment(artifactId);
+      assertTestFixture(fragment, "expected the document the window shows");
+      change(fragment);
+    },
     closeTile: () => {
       tile.release();
       tile.release = () => undefined;
@@ -931,6 +947,7 @@ export async function openProofScenario(
       assertTestFixture(session?.status, "expected the status lane");
       const { status } = session;
       act(() => {
+        status.onConnectionStatus("open", null, null, null);
         status.onSnapshot(
           poolStatusLaneSnapshot(`${record.epoch}-replaced`),
           true,
