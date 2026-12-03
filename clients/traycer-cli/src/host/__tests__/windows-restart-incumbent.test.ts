@@ -306,6 +306,14 @@ it("counts a dead claimer's live owner's records as presence until the owner exi
     owner.once("spawn", () => resolve());
     owner.once("error", reject);
   });
+  const killOwner = async (): Promise<void> => {
+    if (owner.exitCode !== null || owner.signalCode !== null) return;
+    const exited = new Promise<void>((resolve) =>
+      owner.once("exit", () => resolve()),
+    );
+    owner.kill("SIGKILL");
+    await exited;
+  };
   try {
     const ownerPid = owner.pid;
     if (ownerPid === undefined) throw new Error("live owner has no pid");
@@ -384,10 +392,7 @@ it("counts a dead claimer's live owner's records as presence until the owner exi
       }),
     ).toBe(false);
 
-    await new Promise<void>((resolve) => {
-      owner.once("exit", () => resolve());
-      owner.kill("SIGKILL");
-    });
+    await killOwner();
 
     expect(await readSupervisorRecordProvingAbsence(home)).toEqual({
       kind: "absent",
@@ -405,6 +410,6 @@ it("counts a dead claimer's live owner's records as presence until the owner exi
       }),
     ).toBe(true);
   } finally {
-    if (owner.exitCode === null) owner.kill("SIGKILL");
+    await killOwner();
   }
 });
