@@ -44,6 +44,7 @@ import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import {
   selectWorkspaceFoldersBucket,
   useWorkspaceFoldersStore,
+  WORKSPACE_FOLDERS_KEY,
 } from "@/stores/workspace/workspace-folders-store";
 import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
 import {
@@ -53,6 +54,7 @@ import {
 import {
   accountPreferencesServedByMainProcess,
   boundAccountPreferences,
+  isPreferenceServed,
   subscribeDraftsClear,
 } from "@/lib/persist/preference-storage";
 import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-store";
@@ -1213,7 +1215,9 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
             useComposerRunSettingsStore.getState().getGlobalRunSettings(hostId),
         );
         const desktop = accountPreferencesServedByMainProcess();
-        const workspace = readLandingDraftWorkspaceSnapshotForHost(hostId);
+        const workspace =
+          readLandingDraftWorkspaceSnapshotForHost(hostId) ??
+          emptyLandingDraftWorkspaceSnapshot();
         const next: LandingDraftTab = {
           id,
           content: EMPTY_LANDING_DRAFT_CONTENT,
@@ -1718,9 +1722,13 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       },
 
       restoreDraftWorkspaceForHost: (id, hostId) => {
+        const remembered = readLandingDraftWorkspaceSnapshotForHost(hostId);
         set((state) =>
-          updateDraftWorkspace(state, id, () =>
-            readLandingDraftWorkspaceSnapshotForHost(hostId),
+          updateDraftWorkspace(
+            state,
+            id,
+            () => remembered ?? emptyLandingDraftWorkspaceSnapshot(),
+            remembered === null,
           ),
         );
       },
@@ -1729,8 +1737,12 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         const before =
           get().drafts.find((d) => d.id === id)?.workspace.folders ?? [];
         set((state) =>
-          updateDraftWorkspace(state, id, (workspace) =>
-            mergeLandingDraftWorkspaceFolders(workspace, folders),
+          updateDraftWorkspace(
+            state,
+            id,
+            (workspace) =>
+              mergeLandingDraftWorkspaceFolders(workspace, folders),
+            false,
           ),
         );
         const afterSet = new Set(
@@ -1742,8 +1754,12 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
 
       removeDraftFolder: (id, folderPath) => {
         set((state) =>
-          updateDraftWorkspace(state, id, (workspace) =>
-            removeLandingDraftWorkspaceFolder(workspace, folderPath),
+          updateDraftWorkspace(
+            state,
+            id,
+            (workspace) =>
+              removeLandingDraftWorkspaceFolder(workspace, folderPath),
+            false,
           ),
         );
         notifyDraftLocalEdit(id);
@@ -1751,8 +1767,12 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
 
       setDraftWorkspacePrimary: (id, folderPath) => {
         set((state) =>
-          updateDraftWorkspace(state, id, (workspace) =>
-            setLandingDraftWorkspacePrimary(workspace, folderPath),
+          updateDraftWorkspace(
+            state,
+            id,
+            (workspace) =>
+              setLandingDraftWorkspacePrimary(workspace, folderPath),
+            false,
           ),
         );
         notifyDraftLocalEdit(id);
@@ -2328,12 +2348,17 @@ function seedWorkspaceFromMemory(
 ): LandingDraftWorkspaceSnapshot {
   if (!(draft.workspaceSeedPending ?? unseeded)) return draft.workspace;
   const remembered = readLandingDraftWorkspaceSnapshotForHost(hostId);
-  return remembered.folders.length === 0 ? draft.workspace : remembered;
+  return remembered === null || remembered.folders.length === 0
+    ? draft.workspace
+    : remembered;
 }
 
 function readLandingDraftWorkspaceSnapshotForHost(
   hostId: string | null,
-): LandingDraftWorkspaceSnapshot {
+): LandingDraftWorkspaceSnapshot | null {
+  // An index hold can publish individual replayed edits before it finishes.
+  // Taking one as a default would keep it in the draft after recovery.
+  if (!isPreferenceServed(WORKSPACE_FOLDERS_KEY)) return null;
   const bucket = selectWorkspaceFoldersBucket(
     useWorkspaceFoldersStore.getState(),
     hostId,
@@ -2359,6 +2384,7 @@ function updateDraftWorkspace(
   update: (
     workspace: LandingDraftWorkspaceSnapshot,
   ) => LandingDraftWorkspaceSnapshot,
+  seedPendingOnChange: boolean,
 ): LandingDraftStoreState | Pick<LandingDraftStoreState, "drafts"> {
   const draft = state.drafts.find((d) => d.id === id);
   if (draft === undefined) return state;
@@ -2370,7 +2396,7 @@ function updateDraftWorkspace(
         ? {
             ...d,
             workspace: nextWorkspace,
-            workspaceSeedPending: false,
+            workspaceSeedPending: seedPendingOnChange,
             generation: d.generation + 1,
           }
         : d,

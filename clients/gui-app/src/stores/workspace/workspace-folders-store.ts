@@ -59,7 +59,7 @@ export function selectWorkspaceFoldersBucket(
     : workspaceFoldersBucket(state.byHost, hostId);
 }
 
-const WORKSPACE_FOLDERS_KEY = persistKey(STORE_KEYS.workspaceFolders);
+export const WORKSPACE_FOLDERS_KEY = persistKey(STORE_KEYS.workspaceFolders);
 
 export const useWorkspaceFoldersStore = create<WorkspaceFoldersStore>()(
   persistRouted(

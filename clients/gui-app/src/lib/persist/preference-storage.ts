@@ -837,6 +837,12 @@ export function preferenceLedgerHeld(): boolean {
   return desktopPreferences?.ledgerHeld() ?? false;
 }
 
+/** Whether the record has attached and is outside an import index hold. */
+export function isPreferenceServed(key: string): boolean {
+  requireRouted(key);
+  return backend.knows(key);
+}
+
 export function onPreferenceLedgerReady(listener: () => void): () => void {
   ledgerReadyListeners.add(listener);
   return () => {
@@ -898,8 +904,7 @@ export const preferenceStorage: PreferenceStorage = {
   },
   editClearRevision: () => backend.editClearRevision(),
   servedItem: (key) => {
-    requireRouted(key);
-    if (!backend.knows(key)) {
+    if (!isPreferenceServed(key)) {
       throw new Error(`the preference record is not known yet: ${key}`);
     }
     return backend.getItem(key);

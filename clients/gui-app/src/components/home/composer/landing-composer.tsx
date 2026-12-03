@@ -5,6 +5,8 @@ import {
   captureAccountWriteLifetime,
   type AccountWriteLifetime,
   boundAccountPreferences,
+  isPreferenceServed,
+  preferenceStorage,
 } from "@/lib/persist/preference-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
@@ -96,6 +98,7 @@ import {
 import {
   selectWorkspaceFoldersBucket,
   useWorkspaceFoldersStore,
+  WORKSPACE_FOLDERS_KEY,
 } from "@/stores/workspace/workspace-folders-store";
 import {
   landingRowIsForeign,
@@ -478,6 +481,22 @@ export function LandingComposer(props: LandingComposerProps) {
     resolvedHostId,
     seedUnseededDraft,
   ]);
+  useEffect(() => {
+    if (
+      draftId === null ||
+      resolvedHostId === null ||
+      isPreferenceServed(WORKSPACE_FOLDERS_KEY)
+    ) {
+      return;
+    }
+    let active = true;
+    void preferenceStorage.whenServed(WORKSPACE_FOLDERS_KEY).then(() => {
+      if (active) seedUnseededDraft(draftId, resolvedHostId);
+    });
+    return () => {
+      active = false;
+    };
+  }, [draftId, resolvedHostId, seedUnseededDraft]);
   const setDraftRunSelection = useLandingDraftStore(
     (state) => state.setDraftRunSelection,
   );
