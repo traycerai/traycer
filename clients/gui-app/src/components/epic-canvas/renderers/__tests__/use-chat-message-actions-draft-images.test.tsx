@@ -269,6 +269,7 @@ function baseInput(
     setForkTarget: () => undefined,
     worktreeBinding: null,
     revertOnEditOpen: false,
+    revertOnEditRevertArtifacts: true,
     queuedCount: 0,
     // Bridge DOWN by default - see the file docblock. Every case below that
     // does not override this runs the pre-bridge behaviour unchanged.

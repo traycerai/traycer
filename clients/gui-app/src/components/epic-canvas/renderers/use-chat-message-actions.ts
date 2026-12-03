@@ -252,6 +252,8 @@ export interface ChatMessageActionsInput {
   // picker so a fork starts from the same folders / worktree modes.
   readonly worktreeBinding: WorktreeBinding | null;
   readonly revertOnEditOpen: boolean;
+  /** The revert question's "Also revert artifacts" choice. */
+  readonly revertOnEditRevertArtifacts: boolean;
   /**
    * Items currently parked in the message queue. They survive a history edit
    * untouched and send after the replacement turn; the revert-on-edit dialog
@@ -304,6 +306,9 @@ export interface ChatMessageActionsResult {
   readonly revertOnEdit: {
     readonly open: boolean;
     readonly onOpenChange: (open: boolean) => void;
+    /** "Also revert artifacts", as the tile's UI state holds it. */
+    readonly revertArtifacts: boolean;
+    readonly onRevertArtifactsChange: (revertArtifacts: boolean) => void;
     readonly onRevert: (revertArtifacts: boolean) => void;
     readonly onDontRevert: () => void;
     /**
@@ -1162,6 +1167,12 @@ export function useChatMessageActions(
     },
     [dispatchUi],
   );
+  const handleRevertArtifactsChange = useCallback(
+    (revertArtifacts: boolean): void => {
+      dispatchUi({ type: "setRevertOnEditRevertArtifacts", revertArtifacts });
+    },
+    [dispatchUi],
+  );
 
   const revertOnEditArtifactCount = revertPromptArtifactCount(revertScope);
 
@@ -1179,6 +1190,8 @@ export function useChatMessageActions(
     revertOnEdit: {
       open: input.revertOnEditOpen,
       onOpenChange: handleRevertOnEditOpenChange,
+      revertArtifacts: input.revertOnEditRevertArtifacts,
+      onRevertArtifactsChange: handleRevertArtifactsChange,
       onRevert: (revertArtifacts: boolean) =>
         performEditSubmit(true, revertArtifacts),
       onDontRevert: () => performEditSubmit(false, true),

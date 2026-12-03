@@ -118,6 +118,7 @@ function inputFor(
     setForkTarget,
     worktreeBinding: null,
     revertOnEditOpen: false,
+    revertOnEditRevertArtifacts: true,
     queuedCount: 0,
     getDraftBlobBridgeSupported: () => true,
   };

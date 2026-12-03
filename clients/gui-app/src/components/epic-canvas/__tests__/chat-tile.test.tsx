@@ -4704,6 +4704,29 @@ describe("<ChatTile />", () => {
       });
     }
 
+    it("still asks a simple question with the conversation's own question card, which answers at once", async () => {
+      await loadedAs({ access: "owner", canAct: true });
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [],
+          settings: null,
+          messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
+          activeTurn: null,
+          pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
+        });
+      });
+
+      const card = await screen.findByRole("region", { name: "Question" });
+      expect(within(card).getByText("Which path should we take?")).toBeTruthy();
+      expect(screen.queryByTestId("approval-prompt")).toBeNull();
+      fireEvent.click(within(card).getByRole("button", { name: "Option A" }));
+      expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([
+        "interviewAnswer",
+      ]);
+    });
+
     it("draws the classic queue, not a card per approval", async () => {
       await loadedAs({ access: "owner", canAct: true });
       request(approvalState("approval-1", "tool"));

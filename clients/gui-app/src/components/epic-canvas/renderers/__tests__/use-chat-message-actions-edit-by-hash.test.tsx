@@ -284,6 +284,7 @@ function inputFor(
     setForkTarget: vi.fn(),
     worktreeBinding: null,
     revertOnEditOpen: false,
+    revertOnEditRevertArtifacts: true,
     queuedCount: 0,
     getDraftBlobBridgeSupported: () => bridgeSupported,
   };

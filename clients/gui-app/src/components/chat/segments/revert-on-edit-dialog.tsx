@@ -1,4 +1,4 @@
-import { useState } from "react";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -13,12 +13,21 @@ import { RevertArtifactsCheckbox } from "./revert-artifacts-checkbox";
 interface RevertOnEditDialogProps {
   readonly open: boolean;
   /**
-   * Whether an open question shows now. Hidden, it stays open, with the
-   * person's choice in it, until it shows again: a bot's chat hides it while
-   * its bubble view is on, since editing a message is the Detailed view's.
+   * Whether an open question may be on screen. Not shown, nothing of the
+   * dialog is rendered: no element, focus trap, overlay or key handler, so
+   * nothing can confirm it. It stays open in its owner's state, with the
+   * person's choice, until it may show again: a bot's chat does not show it
+   * while its bubble view is on, since editing a message is the Detailed
+   * view's.
    */
   readonly shown: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  /**
+   * "Also revert artifacts", held by the owner beside `open`, which checks it
+   * again each time the question opens.
+   */
+  readonly revertArtifacts: boolean;
+  readonly onRevertArtifactsChange: (revertArtifacts: boolean) => void;
   readonly onRevert: (revertArtifacts: boolean) => void;
   readonly onDontRevert: () => void;
   /**
@@ -47,16 +56,7 @@ interface RevertOnEditDialogProps {
  * synchronously (the composer/message list reflects the result), so there is
  * no in-dialog pending state.
  */
-export function RevertOnEditDialog(props: RevertOnEditDialogProps) {
-  return (
-    <RevertOnEditDialogContent
-      key={props.open ? "open" : "closed"}
-      {...props}
-    />
-  );
-}
-
-function RevertOnEditDialogContent(props: RevertOnEditDialogProps) {
+export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
   const {
     artifactCount,
     onDontRevert,
@@ -64,10 +64,11 @@ function RevertOnEditDialogContent(props: RevertOnEditDialogProps) {
     onRevert,
     open,
     queuedCount,
+    revertArtifacts,
   } = props;
-  const [revertArtifacts, setRevertArtifacts] = useState(true);
+  if (!props.shown) return null;
   return (
-    <Dialog open={open ? props.shown : false} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         layout="banded"
         className="flex w-full min-w-0 flex-col overflow-hidden"
@@ -100,7 +101,7 @@ function RevertOnEditDialogContent(props: RevertOnEditDialogProps) {
             <RevertArtifactsCheckbox
               count={artifactCount}
               checked={revertArtifacts}
-              onCheckedChange={setRevertArtifacts}
+              onCheckedChange={props.onRevertArtifactsChange}
               disabled={false}
             />
           ) : null}

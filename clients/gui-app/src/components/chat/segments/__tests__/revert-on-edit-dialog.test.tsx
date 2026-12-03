@@ -1,25 +1,35 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useEffect, useReducer, type ReactNode } from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RevertOnEditDialog } from "@/components/chat/segments/revert-on-edit-dialog";
 import {
   expectFocusRingInset,
   expectScrollableDialogLayout,
 } from "@/components/ui/__tests__/dialog-scroll-layout-assertions";
+import {
+  chatTileUiReducer,
+  createInitialChatTileUiState,
+  type ChatTileUiAction,
+} from "@/components/epic-canvas/renderers/chat-tile-session-state";
 
 const onOpenChange = vi.fn();
 const onRevert = vi.fn();
 const onDontRevert = vi.fn();
 
 function renderDialog(open: boolean) {
-  return renderShownDialog(open, true);
-}
-
-function renderShownDialog(open: boolean, shown: boolean) {
   return (
     <RevertOnEditDialog
-      shown={shown}
+      shown
       open={open}
       onOpenChange={onOpenChange}
+      revertArtifacts
+      onRevertArtifactsChange={() => undefined}
       onRevert={onRevert}
       onDontRevert={onDontRevert}
       artifactCount={2}
@@ -28,48 +38,99 @@ function renderShownDialog(open: boolean, shown: boolean) {
   );
 }
 
-describe("<RevertOnEditDialog /> opt-out reset", () => {
+/** Dispatches to the mounted tile state, as the tile's own actions do. */
+let dispatchToTile: (action: ChatTileUiAction) => void = () => undefined;
+
+/**
+ * The question as the chat tile holds it: its open state and its choice in
+ * the tile's own UI state, shown only while `shown` (the Detailed view).
+ */
+function TileQuestion(props: { readonly shown: boolean }): ReactNode {
+  const [state, dispatch] = useReducer(
+    chatTileUiReducer,
+    undefined,
+    createInitialChatTileUiState,
+  );
+  useEffect(() => {
+    dispatchToTile = dispatch;
+  }, []);
+  return (
+    <RevertOnEditDialog
+      shown={props.shown}
+      open={state.revertOnEditOpen}
+      onOpenChange={(open) => {
+        dispatch({ type: "setRevertOnEditOpen", open });
+      }}
+      revertArtifacts={state.revertOnEditRevertArtifacts}
+      onRevertArtifactsChange={(revertArtifacts) => {
+        dispatch({ type: "setRevertOnEditRevertArtifacts", revertArtifacts });
+      }}
+      onRevert={onRevert}
+      onDontRevert={onDontRevert}
+      artifactCount={2}
+      queuedCount={0}
+    />
+  );
+}
+
+function openQuestion(): void {
+  act(() => {
+    dispatchToTile({ type: "setRevertOnEditOpen", open: true });
+  });
+}
+
+const checkbox = (): HTMLElement =>
+  screen.getByRole("checkbox", { name: /also revert/i });
+
+describe("<RevertOnEditDialog /> as the chat tile holds it", () => {
   afterEach(() => {
     cleanup();
+    onRevert.mockClear();
+    onOpenChange.mockClear();
   });
 
-  it("resets 'Also revert artifacts' to checked each time it reopens", () => {
-    const { rerender } = render(renderDialog(true));
-
-    const checkbox = () =>
-      screen.getByRole("checkbox", { name: /also revert/i });
+  it("checks 'Also revert artifacts' again each time the question opens", () => {
+    render(<TileQuestion shown />);
+    openQuestion();
     expect(checkbox().getAttribute("aria-checked")).toBe("true");
 
-    // User opts out for this edit.
+    // The person opts out for this edit, then cancels it.
     fireEvent.click(checkbox());
     expect(checkbox().getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: /Cancel/ }));
+    expect(screen.queryByRole("dialog")).toBeNull();
 
-    // Close, then reopen for a DIFFERENT edit: the always-mounted dialog must
-    // not carry the prior opt-out - it resets to checked.
-    rerender(renderDialog(false));
-    rerender(renderDialog(true));
+    // The next edit's question starts checked.
+    openQuestion();
     expect(checkbox().getAttribute("aria-checked")).toBe("true");
   });
-});
 
-describe("<RevertOnEditDialog /> hidden while open", () => {
-  afterEach(() => {
-    cleanup();
-  });
-
-  it("keeps the person's choice while it is hidden, and shows it again with that choice", () => {
-    const { rerender } = render(renderShownDialog(true, true));
-    const checkbox = () =>
-      screen.getByRole("checkbox", { name: /also revert/i });
+  it("is not in the document while not shown, so no key confirms or dismisses it, and comes back with the person's choice", () => {
+    const { rerender } = render(<TileQuestion shown />);
+    openQuestion();
     fireEvent.click(checkbox());
-    expect(checkbox().getAttribute("aria-checked")).toBe("false");
 
-    rerender(renderShownDialog(true, false));
-    expect(screen.queryByTestId("revert-on-edit-dialog")).toBeNull();
+    rerender(<TileQuestion shown={false} />);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.querySelector('[data-slot="dialog-overlay"]')).toBeNull();
+    expect(
+      document.querySelector('[data-testid="revert-on-edit-dialog"]'),
+    ).toBeNull();
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Enter",
+    });
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+    expect(onRevert).not.toHaveBeenCalled();
 
-    rerender(renderShownDialog(true, true));
+    rerender(<TileQuestion shown />);
+    expect(screen.getByRole("dialog")).toBeTruthy();
     expect(checkbox().getAttribute("aria-checked")).toBe("false");
-    expect(onOpenChange).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByTestId("revert-on-edit-dialog"), {
+      key: "Enter",
+    });
+    expect(onRevert).toHaveBeenCalledWith(false);
   });
 });
 
@@ -82,6 +143,8 @@ describe("<RevertOnEditDialog /> queued-messages note", () => {
     render(
       <RevertOnEditDialog
         shown
+        revertArtifacts
+        onRevertArtifactsChange={() => undefined}
         open
         onOpenChange={onOpenChange}
         onRevert={onRevert}
@@ -99,6 +162,8 @@ describe("<RevertOnEditDialog /> queued-messages note", () => {
     render(
       <RevertOnEditDialog
         shown
+        revertArtifacts
+        onRevertArtifactsChange={() => undefined}
         open
         onOpenChange={onOpenChange}
         onRevert={onRevert}
@@ -140,6 +205,8 @@ describe("<RevertOnEditDialog /> uncountable artifact scope", () => {
     render(
       <RevertOnEditDialog
         shown
+        revertArtifacts
+        onRevertArtifactsChange={() => undefined}
         open
         onOpenChange={onOpenChange}
         onRevert={onRevert}
@@ -156,6 +223,8 @@ describe("<RevertOnEditDialog /> uncountable artifact scope", () => {
     render(
       <RevertOnEditDialog
         shown
+        revertArtifacts
+        onRevertArtifactsChange={() => undefined}
         open
         onOpenChange={onOpenChange}
         onRevert={onRevert}

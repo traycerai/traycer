@@ -2267,6 +2267,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                 // keeps an edit's pending question unshown and unanswered.
                 shown={!courierSkin}
                 onOpenChange={view.revertOnEdit.onOpenChange}
+                revertArtifacts={view.revertOnEdit.revertArtifacts}
+                onRevertArtifactsChange={
+                  view.revertOnEdit.onRevertArtifactsChange
+                }
                 onRevert={view.revertOnEdit.onRevert}
                 onDontRevert={view.revertOnEdit.onDontRevert}
                 artifactCount={view.revertOnEdit.artifactCount}
@@ -3540,6 +3544,7 @@ function useChatTileSessionViewModel(
       setForkTarget,
       worktreeBinding: state.worktreeBinding,
       revertOnEditOpen: uiState.revertOnEditOpen,
+      revertOnEditRevertArtifacts: uiState.revertOnEditRevertArtifacts,
       queuedCount: state.queue.items.length,
       // The same getter the composer's submit and the handoff driver take, and
       // for the same reason: an edit's image preparation is asynchronous, so the

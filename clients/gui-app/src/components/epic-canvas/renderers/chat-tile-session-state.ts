@@ -90,6 +90,12 @@ export interface ChatTileUiState {
   readonly confirmingDeleteMessageId: string | null;
   readonly inlineEdit: InlineEditState | null;
   readonly revertOnEditOpen: boolean;
+  /**
+   * The revert question's "Also revert artifacts" choice. Held here beside
+   * its open state, so the question keeps it while a bot's bubble view hides
+   * it; checked again each time the question opens.
+   */
+  readonly revertOnEditRevertArtifacts: boolean;
 }
 
 export type ChatTileUiAction =
@@ -131,6 +137,10 @@ export type ChatTileUiAction =
   | {
       readonly type: "setRevertOnEditOpen";
       readonly open: boolean;
+    }
+  | {
+      readonly type: "setRevertOnEditRevertArtifacts";
+      readonly revertArtifacts: boolean;
     };
 
 export function createInitialChatTileUiState(): ChatTileUiState {
@@ -140,6 +150,7 @@ export function createInitialChatTileUiState(): ChatTileUiState {
     confirmingDeleteMessageId: null,
     inlineEdit: null,
     revertOnEditOpen: false,
+    revertOnEditRevertArtifacts: true,
   };
 }
 
@@ -235,6 +246,14 @@ export function chatTileUiReducer(
       return {
         ...state,
         revertOnEditOpen: action.open,
+        revertOnEditRevertArtifacts: action.open
+          ? true
+          : state.revertOnEditRevertArtifacts,
+      };
+    case "setRevertOnEditRevertArtifacts":
+      return {
+        ...state,
+        revertOnEditRevertArtifacts: action.revertArtifacts,
       };
   }
 }
