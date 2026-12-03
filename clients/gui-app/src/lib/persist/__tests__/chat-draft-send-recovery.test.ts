@@ -1,3 +1,4 @@
+import type { DraftRuntime } from "@/stores/home/draft-runtime-registry";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import { createHash } from "node:crypto";
@@ -1294,7 +1295,19 @@ async function checkRecoveryRestart({
   );
 }
 
+const appliedRecoveryMutations = [
+  "edit applied recovery",
+  "delete applied recovery",
+] as const;
+type AppliedRecoveryMutation = (typeof appliedRecoveryMutations)[number];
+function isAppliedRecoveryMutation(
+  value: string,
+): value is AppliedRecoveryMutation {
+  return appliedRecoveryMutations.some((mutation) => mutation === value);
+}
+
 const partialRecoveryScenarios = [
+  ...appliedRecoveryMutations,
   "sidecar",
   "recover image",
   "recover image after edit",
@@ -1350,6 +1363,17 @@ const heldOwnerEdit = {
   ],
 };
 
+interface MountedRecoveryOwner {
+  readonly window: { readonly firstSnapshot: () => DesktopPerWindowSnapshot };
+  readonly runtime: DraftRuntime;
+  readonly bridge: DesktopPerWindowProjectionBridge;
+  readonly deleteDraft: (id: string) => void;
+  readonly release: () => void;
+  readonly confirmationSent: Promise<void>;
+  readonly releaseConfirmation: () => void;
+  readonly mutationSaved: Promise<void>;
+}
+
 async function mountRecoveryOwner({
   restarted,
   reopened,
@@ -1362,7 +1386,7 @@ async function mountRecoveryOwner({
   readonly windowId: string;
   readonly cropHash: string;
   readonly scenario: PartialRecoveryScenario;
-}) {
+}): Promise<MountedRecoveryOwner> {
   await openRenderer(restarted, reopened, windowId);
   const landing = await import("@/stores/home/landing-draft-store");
   const { createDesktopPerWindowProjectionBridge } =
@@ -1372,14 +1396,34 @@ async function mountRecoveryOwner({
   const window = reopened.openWindow(windowId);
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  harness.cleanup.push(() => release.resolve());
+  const confirmationSent = Promise.withResolvers<void>();
+  const releaseConfirmation = Promise.withResolvers<void>();
+  const mutationSaved = Promise.withResolvers<void>();
+  harness.cleanup.push(() => {
+    release.resolve();
+    releaseConfirmation.resolve();
+  });
   const bridge = createDesktopPerWindowProjectionBridge({
     update: async (patch) => {
-      if (patch.landingDraftEdits?.some(({ kind }) => kind === "set")) {
+      const edits = patch.landingDraftEdits ?? [];
+      if (edits.some(({ kind }) => kind === "set")) {
         entered.resolve();
         await release.promise;
       }
-      return window.updateWindowState(patch);
+      const appliedMutation =
+        isAppliedRecoveryMutation(scenario) &&
+        edits.some(({ kind }) => kind === "set" || kind === "remove");
+      if (
+        isAppliedRecoveryMutation(scenario) &&
+        edits.length === 1 &&
+        edits.at(0)?.kind === "confirm-recovery"
+      ) {
+        confirmationSent.resolve();
+        await releaseConfirmation.promise;
+      }
+      const result = await window.updateWindowState(patch);
+      if (appliedMutation) mutationSaved.resolve();
+      return result;
     },
   });
   harness.cleanup.push(() => bridge.dispose());
@@ -1412,7 +1456,75 @@ async function mountRecoveryOwner({
       });
     harness.cleanup.push(() => observe.mockRestore());
   }
-  return { window, runtime, bridge, release: release.resolve };
+  return {
+    window,
+    runtime,
+    bridge,
+    deleteDraft: (id) =>
+      landing.useLandingDraftStore.getState().deleteDraft(id),
+    release: release.resolve,
+    confirmationSent: confirmationSent.promise,
+    releaseConfirmation: releaseConfirmation.resolve,
+    mutationSaved: mutationSaved.promise,
+  };
+}
+
+async function checkAppliedRecoveryMutation({
+  scenario,
+  owner,
+  main,
+  ledger,
+  windowId,
+  actionId,
+  cropHash,
+}: {
+  readonly scenario: AppliedRecoveryMutation;
+  readonly owner: MountedRecoveryOwner;
+  readonly main: DesktopStateTestMain;
+  readonly ledger: LandingSendsTestMain;
+  readonly windowId: string;
+  readonly actionId: string;
+  readonly cropHash: string;
+}): Promise<void> {
+  const upgraded = owner.window.firstSnapshot().landingDrafts.at(0);
+  if (upgraded === undefined) throw new Error("expected the upgraded draft");
+  expect(JSON.stringify(owner.runtime.store.getState().content)).toContain(
+    cropHash,
+  );
+  expect(ledger.view().deliveries).toEqual([]);
+  owner.runtime.confirmRecoveryUpgrade(
+    owner.runtime.store.getState().contentRevision,
+  );
+  await owner.confirmationSent;
+  Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
+  if (scenario === "delete applied recovery") {
+    owner.deleteDraft(upgraded.id);
+  } else {
+    owner.runtime.setSnapshot(heldOwnerEdit, null);
+    owner.runtime.flush();
+  }
+  await owner.mutationSaved;
+  expect(ledger.view().deliveries.filter(({ taken }) => taken)).toHaveLength(1);
+  owner.releaseConfirmation();
+  await owner.bridge.flush();
+
+  const next = await restartImageLedger(main, ledger);
+  const saved = next.reopened
+    .openWindow(windowId)
+    .firstSnapshot().landingDrafts;
+  if (scenario === "delete applied recovery") {
+    expect(saved).toEqual([]);
+    expect(next.reopened.store.retiredState(upgraded.id)).toBe("retired");
+  } else {
+    expect(saved.map(({ content }) => content)).toEqual([heldOwnerEdit]);
+  }
+  const original = await openRenderer(next.restarted, next.reopened, "w5");
+  expect(
+    original.session.handle.store.getState().lastCopyPrompts[actionId],
+  ).toBeUndefined();
+  expect(
+    next.reopened.view().deliveries.filter(({ taken }) => taken),
+  ).toHaveLength(1);
 }
 
 async function checkSiblingPartialRecovery({
@@ -1494,6 +1606,18 @@ async function checkSiblingPartialRecovery({
     expect(await readFile(disk, "utf8")).not.toContain(cropHash);
   owner.release();
   await owner.bridge.flush();
+  if (isAppliedRecoveryMutation(scenario)) {
+    await checkAppliedRecoveryMutation({
+      scenario,
+      owner,
+      main: restarted,
+      ledger: reopened,
+      windowId,
+      actionId,
+      cropHash,
+    });
+    return;
+  }
   const saved = owner.window.firstSnapshot().landingDrafts;
   if (scenario === "recover image") {
     expect(saved.map(({ id }) => id)).toEqual(rows.map(({ id }) => id));

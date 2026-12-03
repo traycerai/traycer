@@ -586,22 +586,20 @@ export class PerWindowState {
       this.publishWindowUpdate(windowId, restoredDraftIds);
       return Promise.resolve(acknowledgement);
     }
-    this.store.recordLandingRecoveryWrites([
-      ...[...recoveryWrites.values()].flatMap(
-        ({ token, windowId: owner, draft, upgrade }) =>
-          !upgrade
-            ? [
-                {
-                  token,
-                  windowId: owner,
-                  draftId: draft.id,
-                  fingerprint: landingDraftContentFingerprint(draft.content),
-                },
-              ]
-            : [],
+    this.store.recordLandingRecoveryWrites(
+      [...recoveryWrites.values()].map(
+        ({ token, windowId: owner, draft, upgrade }) => ({
+          token,
+          windowId: owner,
+          draftId: draft.id,
+          fingerprint: landingDraftContentFingerprint(draft.content),
+          ...(upgrade ? { upgrade: true } : {}),
+        }),
       ),
-      ...this.confirmedLandingRecoveries(windowId, patch, next),
-    ]);
+    );
+    this.store.acknowledgeLandingRecoveryWrites(
+      this.confirmedLandingRecoveries(windowId, patch),
+    );
     // Equal updates still inherit the record's pending durability.
     const durableWrite = this.store.setWindowSnapshots(
       entries,
@@ -650,7 +648,6 @@ export class PerWindowState {
   private confirmedLandingRecoveries(
     windowId: string,
     patch: PerWindowStatePatch,
-    next: PerWindowSnapshot,
   ): readonly LandingRecoveryReceiptCandidate[] {
     const claims = this.delivered?.landingRecoveryUpgrades?.(windowId);
     if (claims === undefined) return [];
@@ -661,10 +658,7 @@ export class PerWindowState {
       )
         return [];
       const claim = claims[edit.draftId];
-      const row = next.landingDrafts.find(({ id }) => id === edit.draftId);
-      return claim?.token === edit.token &&
-        row !== undefined &&
-        landingDraftContentFingerprint(row.content) === claim.fingerprint
+      return claim?.token === edit.token
         ? [
             {
               windowId,

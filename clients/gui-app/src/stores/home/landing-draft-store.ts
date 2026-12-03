@@ -505,6 +505,13 @@ let hasAppliedDesktopProjection = false;
  * through, as main's projections or a clear heard here name it.
  */
 let landingClearFence = 0;
+type LandingDraftEdit = NonNullable<
+  DesktopPerWindowStatePatch["landingDraftEdits"]
+>[number];
+const appliedLandingRecoveries = new Map<
+  string,
+  Extract<LandingDraftEdit, { kind: "confirm-recovery" }>
+>();
 /**
  * Draft ids whose image-handoff adoption has been attempted this session.
  * Deliberately NOT "first projection only": adoption must run for whichever
@@ -532,6 +539,7 @@ function setLandingDraftLocalPersistenceEnabled(enabled: boolean): void {
 export function setLandingDraftDesktopProjectionBridge(
   bridge: DesktopPerWindowProjectionBridge | null,
 ): void {
+  if (desktopProjectionBridge !== bridge) appliedLandingRecoveries.clear();
   desktopProjectionBridge = bridge;
   if (bridge === null) {
     projectedLandingLineage = {};
@@ -696,11 +704,16 @@ function confirmLandingRecovery(
   token: string,
   clearRevision: number,
 ): void {
-  void desktopProjectionBridge?.update({
-    landingDraftEdits: [
-      { kind: "confirm-recovery", draftId, token, clearRevision },
-    ],
-  });
+  if (desktopProjectionBridge === null || clearRevision !== landingClearFence)
+    return;
+  const confirmation = {
+    kind: "confirm-recovery",
+    draftId,
+    token,
+    clearRevision,
+  } as const;
+  appliedLandingRecoveries.set(draftId, confirmation);
+  void desktopProjectionBridge.update({ landingDraftEdits: [confirmation] });
 }
 
 function applyRestoredLandingDrafts(
@@ -2102,9 +2115,7 @@ function projectLandingDraftsToDesktop(
 ): void {
   if (desktopProjectionBridge === null) return;
   const old = new Map(previous?.drafts.map((draft) => [draft.id, draft]));
-  const edits: Array<
-    NonNullable<DesktopPerWindowStatePatch["landingDraftEdits"]>[number]
-  > = [];
+  const edits: LandingDraftEdit[] = [];
   for (const draft of state.drafts) {
     const before = old.get(draft.id);
     old.delete(draft.id);
@@ -2122,7 +2133,9 @@ function projectLandingDraftsToDesktop(
       projectLandingDraftForDesktop(before),
       projected,
     );
-    if (Object.keys(fields).length > 0)
+    if (Object.keys(fields).length > 0) {
+      const recovery = appliedLandingRecoveries.get(draft.id);
+      if (recovery !== undefined) edits.push(recovery);
       edits.push({
         kind: "set",
         draftId: draft.id,
@@ -2130,13 +2143,20 @@ function projectLandingDraftsToDesktop(
         fields,
         clearRevision: landingClearFence,
       });
+    }
   }
-  for (const draft of old.values())
+  for (const draft of old.values()) {
+    const recovery = appliedLandingRecoveries.get(draft.id);
+    if (recovery !== undefined) {
+      edits.push(recovery);
+      appliedLandingRecoveries.delete(draft.id);
+    }
     edits.push({
       kind: "remove",
       draftId: draft.id,
       ownershipEpoch: draft.ownershipEpoch ?? null,
     });
+  }
   if (edits.length === 0 && previous?.activeDraftId === state.activeDraftId)
     return;
   void desktopProjectionBridge.update({
@@ -2193,6 +2213,7 @@ export function resetLandingDraftsForTests(): void {
 /** Retire the runtimes before they can project content from before the Clear. */
 function emptyForClear(revision: number): void {
   landingClearFence = revision;
+  appliedLandingRecoveries.clear();
   // Their runtimes go first, so none writes back what it held.
   draftRuntimeRegistry.clearAll();
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
