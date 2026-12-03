@@ -566,6 +566,8 @@ export class WsRpcClient<
               admitted: (instance) => doorFor(instance.hostId).admitted(),
               refused: (details, instance) =>
                 doorFor(instance.hostId).refused(details),
+              probeAnswered: (instance) =>
+                doorFor(instance.hostId).probeAnswered?.(),
             },
             this.releasedHosts,
           );
@@ -1737,7 +1739,6 @@ export class WsRpcClient<
         // for the probe, which carried no credential of the person's.
         if (
           clearing ||
-          (probe && isLocalProvisioningAnswer(ackFrame.details)) ||
           (!releasedWay &&
             !signInRefused &&
             !probe &&
@@ -1746,6 +1747,8 @@ export class WsRpcClient<
             !heldRefused)
         )
           this.door?.refused(ackFrame.details, instance);
+        if (probe && isLocalProvisioningAnswer(ackFrame.details))
+          this.door?.probeAnswered(instance);
         if (
           live &&
           ackFrame.details.code === SESSION_GRANT_REQUIRED &&

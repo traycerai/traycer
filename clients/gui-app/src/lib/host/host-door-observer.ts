@@ -4,7 +4,6 @@ import {
   doorStateRefusesForGood,
   hostDoorStateOfRefusal,
   isClearingRestartRefusal,
-  isLocalProvisioningAnswer,
   type DoorAdmissionRelease,
   type HostDoorObserver,
   type HostDoorStateKind,
@@ -88,10 +87,7 @@ function admit(instance: HostInstance): DoorAdmissionRelease {
 
 function noteRefusal(hostId: string, details: FatalErrorDetails): void {
   if (hostAdmittedNow(hostId)) return;
-  if (
-    isLocalProvisioningAnswer(details) ||
-    (details.doorReason === undefined && isClearingRestartRefusal(details))
-  ) {
+  if (details.doorReason === undefined && isClearingRestartRefusal(details)) {
     clearHostDoorStateOfKind(hostId, "local-record-stalled");
     return;
   }
@@ -107,6 +103,10 @@ function noteRefusal(hostId: string, details: FatalErrorDetails): void {
   });
 }
 
+function noteProbeAnswer(hostId: string): void {
+  clearHostDoorStateOfKind(hostId, "local-record-stalled");
+}
+
 /**
  * The one place a host's refusal becomes this app's state of it. A relay's own
  * session kill never comes here. A one-host door (the relay's) names no
@@ -118,6 +118,7 @@ export function appHostDoorObserver(hostId: string): HostDoorObserver {
     refused: (details) => {
       noteRefusal(hostId, details);
     },
+    probeAnswered: () => noteProbeAnswer(hostId),
     admitted: () => admit(processReleasedHosts.currentInstance(hostId)),
   };
 }
@@ -127,6 +128,7 @@ export const appStreamDoorObserver: StreamDoorObserver = {
   refused: (details, instance) => {
     noteRefusal(instance.hostId, details);
   },
+  probeAnswered: (instance) => noteProbeAnswer(instance.hostId),
   admitted: admit,
 };
 

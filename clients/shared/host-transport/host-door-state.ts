@@ -54,12 +54,16 @@ export interface StreamDoorObserver {
     details: FatalErrorDetails,
     instance: HostInstance,
   ) => void;
+  /** An open that carried no credential was answered about provisioning: no refusal of a person, and proof that the host reads its records. */
+  readonly probeAnswered?: (instance: HostInstance) => void;
 }
 
 /** One host's door: a unary call's (`doorFor`), or a remote session's. */
 export interface HostDoorObserver {
   readonly admitted: () => DoorAdmissionRelease;
   readonly refused: (details: FatalErrorDetails) => void;
+  /** {@link StreamDoorObserver.probeAnswered} */
+  readonly probeAnswered?: () => void;
 }
 
 /**
@@ -75,13 +79,15 @@ export interface InstanceDoor {
     details: FatalErrorDetails,
     instance: HostInstance,
   ) => void;
+  /** A stale instance's answer is not reported. */
+  readonly probeAnswered: (instance: HostInstance) => void;
 }
 
 const NO_ADMISSION: DoorAdmissionRelease = () => {};
 
 /**
  * Fences `door` by `memory`'s instances. It is built once, when the transport
- * is constructed. Only `admitted` and `refused` are fenced. The release that
+ * is constructed. Every answer is fenced. The release that
  * `admitted` returned for a current instance is the door's own and runs
  * whatever has been observed since, so no credit outlives its connection.
  */
@@ -94,6 +100,9 @@ export function instanceDoor(
       memory.isCurrent(instance) ? door.admitted(instance) : NO_ADMISSION,
     refused: (details, instance) => {
       if (memory.isCurrent(instance)) door.refused(details, instance);
+    },
+    probeAnswered: (instance) => {
+      if (memory.isCurrent(instance)) door.probeAnswered?.(instance);
     },
   };
 }
@@ -244,7 +253,7 @@ const DOOR_REASON_STATES: Readonly<
   owner_sign_in: null,
   // Raised only from a computer's remote door: a host names this reason there
   // only to an open that declares CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1, which no
-  // local open does, and the probe reports to no door.
+  // local open does, and the probe reports no refusal.
   not_provisioned: "nobody-signed-in",
   local_record_stalled: "local-record-stalled",
 };

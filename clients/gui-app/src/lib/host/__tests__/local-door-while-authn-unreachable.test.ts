@@ -36,6 +36,7 @@ import {
 import {
   clearHostDoorState,
   hostDoorStateFor,
+  noteHostDoorState,
 } from "@/stores/host/host-door-state-store";
 
 const SIGN_IN_TOKEN = "sign-in-token";
@@ -954,10 +955,13 @@ describe("local stream while authn cannot mint", () => {
     await vi.waitFor(() => expect(mintCalls()).toBeGreaterThanOrEqual(1));
     const firstProbe = await socketAt(1);
     expect((await readOpen(firstProbe)).token).toBe(NO_HOST_TOKEN_PROBE);
+    noteHostDoorState({ hostId, kind: "local-record-stalled", detail: null });
     firstProbe.fireMessage(namedRefusal("not_provisioned"));
 
     const enrolledProbe = await socketAt(2);
     expect((await readOpen(enrolledProbe)).token).toBe(NO_HOST_TOKEN_PROBE);
+    // Answered about provisioning, the computer is past its unreadable record.
+    expect(hostDoorStateFor(hostId)?.kind).not.toBe("local-record-stalled");
     enrolledProbe.fireMessage(namedRefusal("owner_sign_in"));
     const invited = await socketOnThisTurn(3);
     expect((await readOpen(invited)).token).toBe(SIGN_IN_TOKEN);

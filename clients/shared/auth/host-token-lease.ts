@@ -654,6 +654,9 @@ export function hostTokenStreamAuth(
       refused: (details, instance) => {
         door?.refused(details, instance);
       },
+      probeAnswered: (instance) => {
+        door?.probeAnswered?.(instance);
+      },
       admitted: (instance) => {
         recovery.admittedBy(instance);
         return door?.admitted(instance) ?? NOTHING_TO_RELEASE;

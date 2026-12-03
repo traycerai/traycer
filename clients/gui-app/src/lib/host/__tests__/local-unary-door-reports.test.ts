@@ -37,6 +37,7 @@ import { buildRuntimeHostMessenger } from "@/lib/host/host-messenger";
 import {
   clearHostDoorState,
   hostDoorStateFor,
+  noteHostDoorState,
 } from "@/stores/host/host-door-state-store";
 
 const SIGN_IN_TOKEN = "sign-in-token";
@@ -344,6 +345,35 @@ describe("a unary call's reports to the app's door", () => {
     );
     expect(await driven.call).toMatchObject({ kind: "rejected" });
     expect(hostDoorStateFor(hostId)?.kind).toBe("local-record-stalled");
+  });
+
+  it("ends the stopped-record state, and says nothing about a person, when the probe is told nobody is signed in on this computer", async () => {
+    const hostId = "local-unary-probe-not-provisioned";
+    const mints = heldMints();
+    const driven = begin(team(hostId), mints.source, null);
+    noteHostDoorState({ hostId, kind: "local-record-stalled", detail: null });
+
+    expect(
+      await answerDial(
+        0,
+        JSON.stringify({
+          kind: "fatalError",
+          details: {
+            code: "UNAUTHORIZED",
+            reason: "Host is not provisioned",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+            retryable: false,
+            doorReason: "not_provisioned",
+          },
+        }),
+      ),
+    ).toBe(NO_HOST_TOKEN_PROBE);
+
+    await vi.waitFor(() => expect(hostDoorStateFor(hostId)).toBeNull());
+    mints.answer({ kind: "not-a-member" });
+    expect(await driven.call).toMatchObject({ kind: "rejected" });
+    expect(hostDoorStateFor(hostId)?.kind).not.toBe("nobody-signed-in");
   });
 
   describe("with a released personal host that refuses the sign-in too", () => {

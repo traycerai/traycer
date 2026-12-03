@@ -3617,8 +3617,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // meanwhile) the next dial presents the token. Any other answer goes on as
     // with no token, and that host is not probed again.
     if (this.probing && !releasedWay && namedReason) {
-      if (isLocalProvisioningAnswer(details))
-        this.reportRefusal(details, owner);
+      if (isLocalProvisioningAnswer(details) && owner !== null)
+        this.config.door?.probeAnswered(owner);
       if (
         reason === "owner_sign_in" &&
         released !== null &&
