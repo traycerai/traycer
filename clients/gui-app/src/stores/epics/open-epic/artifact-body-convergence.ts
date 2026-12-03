@@ -14,7 +14,21 @@ export type BodyProgressProducer =
 
 export type BodyProgressResult =
   | { readonly kind: "wait"; readonly for: BodyProgressProducer }
-  | { readonly kind: "blocked" };
+  | { readonly kind: "blocked" }
+  /**
+   * The body holds content this app version cannot read (`content` names it),
+   * so no attempt on this body can place or prove anything. The owed work
+   * stays owed and its source stays retained, and the owner reports the body
+   * as unreadable, never as saving.
+   *
+   * A capture, an admission or coverage does not read the body again. A new
+   * seed or any later host frame for the body (`"proof"`), a change of demand
+   * or a repoint does. The verdict ends when an attempt gets past the read,
+   * or when no work is left. A verdict found in the seed can end with a later
+   * seed. One found in the outgoing body, the archive or the captured edit
+   * sources does not change with a seed, so it lasts while that work is held.
+   */
+  | { readonly kind: "unreadable"; readonly content: string };
 
 export interface BodyProgressHeldContext {
   getHeldBody(): HeldArtifactBody | null;
@@ -27,6 +41,11 @@ export interface BodyProgressDestination<Cut, Proof, Origin = never> {
   subscribe(wake: (producer: BodyProgressProducer) => void): () => void;
   /** Values retain identity for the same demand incarnation and exact proof. */
   read(): { readonly demand: object | null; readonly proof: Proof | null };
+  /**
+   * What this app cannot read in the seed the destination was last offered,
+   * when that refusal is why it has no proof; null otherwise.
+   */
+  readUnreadable(): string | null;
   /** Starts acquisition; the release belongs to this acquisition alone. */
   acquire(): () => void;
   place(
@@ -46,19 +65,30 @@ interface BodyProgressScope<Cut, Proof, Origin> {
   proof: Proof | null;
   proofEpoch: number;
   attempt: AbortController | null;
-  awaiting: BodyProgressProducer | "blocked" | null;
+  awaiting: BodyProgressProducer | "blocked" | "unreadable" | null;
   observing: boolean;
   changed: boolean;
 }
 
 export interface ArtifactBodyConvergence<Cut, Proof, Origin> {
   add(cut: Cut): void;
+  setTakeoverPending(pending: boolean): void;
   repoint(
     destination: BodyProgressDestination<Cut, Proof, Origin> | null,
   ): void;
   cuts(): readonly Cut[];
   notify(producer: BodyProgressProducer): void;
   retire(cuts: readonly Cut[]): void;
+  progressForTests(): BodyProgressStatus | null;
+}
+
+export interface BodyProgressStatus {
+  readonly hasDemand: boolean;
+  readonly placing: boolean;
+  readonly awaiting: BodyProgressProducer | "blocked" | "unreadable" | null;
+  readonly observing: boolean;
+  /** What the body holds that this app cannot read, while that holds. */
+  readonly unreadable: string | null;
 }
 
 export function createArtifactBodyConvergence<
@@ -70,8 +100,22 @@ export function createArtifactBodyConvergence<
   readonly reportFailure: (cause: unknown) => void;
   readonly onDemandAcquired?: () => void;
   readonly getOrigin?: (cut: Cut) => Origin | undefined;
+  /**
+   * Called when the body becomes unreadable (`content` names what it holds)
+   * and with null when it stops being so: a later attempt read it, the work
+   * settled, or the scope ended.
+   */
+  readonly onUnreadableChanged?: (content: string | null) => void;
 }): ArtifactBodyConvergence<Cut, Proof, Origin> {
   const owed = new Set<Cut>();
+  let takeoverPending = false;
+  let unreadable: string | null = null;
+
+  function setUnreadable(content: string | null): void {
+    if (unreadable === content) return;
+    unreadable = content;
+    options.onUnreadableChanged?.(content);
+  }
   type Scope = BodyProgressScope<Cut, Proof, Origin>;
   type Destination = BodyProgressDestination<Cut, Proof, Origin>;
   let destination: Destination | null = null;
@@ -91,7 +135,16 @@ export function createArtifactBodyConvergence<
   ): void {
     if (current !== scope || scope.attempt !== attempt) return;
     scope.attempt = null;
-    scope.awaiting = result.kind === "wait" ? result.for : "blocked";
+    scope.awaiting = result.kind === "wait" ? result.for : result.kind;
+    if (result.kind === "unreadable") setUnreadable(result.content);
+    // A wait for proof or demand can be answered before the body is read,
+    // so it says nothing about whether the body became readable; any other
+    // answer got past the read.
+    else if (
+      result.kind !== "wait" ||
+      (result.for !== "proof" && result.for !== "demand")
+    )
+      setUnreadable(null);
     wake(scope);
   }
 
@@ -172,6 +225,27 @@ export function createArtifactBodyConvergence<
     return false;
   }
 
+  /**
+   * Waits for a proof. No proof can follow a seed this app cannot read until
+   * another seed arrives, so that wait is named for what it is.
+   */
+  function awaitProof(scope: Scope): void {
+    const refused = scope.destination.readUnreadable();
+    scope.awaiting = refused === null ? "proof" : "unreadable";
+    if (refused !== null) setUnreadable(refused);
+    scope.wakes.clear();
+  }
+
+  /** Whether the settled attempt has no wake that would place again. */
+  function staysSettled(scope: Scope): boolean {
+    const { awaiting } = scope;
+    if (awaiting === "blocked") return true;
+    if (awaiting === null || scope.wakes.has("proof")) return false;
+    // Of the named wakes, only "proof" reads an unreadable body again. A
+    // demand change or a repoint resets `awaiting` before this check.
+    return awaiting === "unreadable" || !scope.wakes.has(awaiting);
+  }
+
   function reconcile(scope: Scope): void {
     const facts = readWithDemand(scope);
     if (facts === null) return;
@@ -186,16 +260,10 @@ export function createArtifactBodyConvergence<
       return;
     }
     if (proof === null) {
-      scope.awaiting = "proof";
-      scope.wakes.clear();
+      awaitProof(scope);
       return;
     }
-    if (
-      scope.awaiting === "blocked" ||
-      (scope.awaiting !== null && !scope.wakes.has(scope.awaiting))
-    ) {
-      return;
-    }
+    if (staysSettled(scope)) return;
 
     scope.wakes.clear();
     scope.awaiting = null;
@@ -219,7 +287,9 @@ export function createArtifactBodyConvergence<
   }
 
   function updateScope(): void {
-    const next = owed.size > 0 ? destination : null;
+    const hasWork = () => takeoverPending || owed.size > 0;
+    if (!hasWork()) setUnreadable(null);
+    const next = hasWork() ? destination : null;
     if ((current?.destination ?? null) === next) return;
     const previous = current;
     const revision = ++scopeRevision;
@@ -232,7 +302,7 @@ export function createArtifactBodyConvergence<
       if (
         next === null ||
         next !== destination ||
-        owed.size === 0 ||
+        !hasWork() ||
         revision !== scopeRevision
       ) {
         return;
@@ -289,6 +359,12 @@ export function createArtifactBodyConvergence<
       updateScope();
       notify("capture");
     },
+    setTakeoverPending(pending: boolean): void {
+      if (takeoverPending === pending) return;
+      takeoverPending = pending;
+      updateScope();
+      if (pending) notify("capture");
+    },
     repoint(next: Destination | null): void {
       destination = next;
       updateScope();
@@ -296,5 +372,15 @@ export function createArtifactBodyConvergence<
     cuts: (): readonly Cut[] => Array.from(owed),
     notify,
     retire,
+    progressForTests: () =>
+      current === null
+        ? null
+        : {
+            hasDemand: current.demand !== null,
+            placing: current.attempt !== null,
+            awaiting: current.awaiting,
+            observing: current.unsubscribe !== null,
+            unreadable,
+          },
   };
 }

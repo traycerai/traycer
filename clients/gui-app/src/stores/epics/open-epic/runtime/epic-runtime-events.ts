@@ -124,6 +124,13 @@ export type EpicRoomEvent =
       readonly hostStateVectorBase64: string | null;
       readonly seed: DocSeedMode;
       readonly seedCoverage?: ArtifactSeedCoverage;
+      /**
+       * The chain position the seeded copy derives from. Absent on an arm or
+       * a server that states none; never invented.
+       */
+      readonly publishedSeq?: number;
+      /** The document stream's minor when it served this seed, when known. */
+      readonly servedMinor?: number;
       readonly docGuid: string | null;
     }
   | {
@@ -161,6 +168,11 @@ export type EpicRoomEvent =
        * be found to have changed.
        */
       readonly docGuid: string | null;
+      /**
+       * The chain position the server's copy derives from after this update.
+       * Absent on an arm or a server that states none.
+       */
+      readonly publishedSeq?: number;
     }
   /**
    * How much of what THIS client pushed the authority now holds.
@@ -185,6 +197,11 @@ export type EpicRoomEvent =
        * accounting while existing nowhere but this tab.
        */
       readonly docGuid: string | null;
+      /**
+       * The chain position of the revision the acknowledged updates landed
+       * in. Absent on an arm or a server that states none.
+       */
+      readonly publishedSeq?: number;
     }
   | {
       readonly kind: "room-awareness";

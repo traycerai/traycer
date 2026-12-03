@@ -1,7 +1,17 @@
-import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
-import { placeUncoveredBodyChanges } from "@/lib/editor/place-uncovered-body-changes";
-import { readArtifactDocument } from "@/editor-core/read-artifact-document";
-import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import {
+  placeProvedBodyChanges,
+  placeUncoveredBodyChanges,
+  type ProvedBodyPlacement,
+} from "@/lib/editor/place-uncovered-body-changes";
+import {
+  artifactProofSchema,
+  artifactReplaySchema,
+} from "./artifact-replay-schema";
+import {
+  readArtifactDocument,
+  undeclaredArtifactContent,
+} from "@/editor-core/read-artifact-document";
+import type { Node as ProseMirrorNode, Schema } from "@tiptap/pm/model";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import {
   applyCanvasJson,
@@ -32,6 +42,15 @@ type ArtifactBodyReplayPlacement =
   | { readonly kind: "placed"; readonly update: Uint8Array | null }
   | { readonly kind: "unplaced" };
 
+function canvasReplayRoots(artifactId: string): string[] {
+  return [
+    canvasLayoutRootKey(artifactId),
+    canvasLayoutPagesKey(artifactId),
+    canvasLayoutBoardsKey(artifactId),
+    canvasLayoutNotesKey(artifactId),
+  ];
+}
+
 /** Stage a new-lineage edit without rebroadcasting old-lineage update bytes. */
 export function stageArtifactBodyReplay(
   artifactId: string,
@@ -39,23 +58,40 @@ export function stageArtifactBodyReplay(
   source: ArtifactBodyReplaySource,
   tail: readonly Uint8Array[],
 ): ArtifactBodyReplayPlacement {
+  return stageBodyReplay(artifactId, fresh, { ...source, tail }, null);
+}
+
+/**
+ * Stages an edit whose base `fresh` is proved to hold, as
+ * `placeProvedBodyChanges` places it.
+ */
+export function stageProvedBodyReplay(
+  artifactId: string,
+  fresh: Y.Doc,
+  source: ArtifactBodyReplaySource,
+  placement: ProvedBodyPlacement,
+): ArtifactBodyReplayPlacement {
+  return stageBodyReplay(artifactId, fresh, { ...source, tail: [] }, placement);
+}
+
+function stageBodyReplay(
+  artifactId: string,
+  fresh: Y.Doc,
+  source: ArtifactBodyReplaySource & { readonly tail: readonly Uint8Array[] },
+  proved: ProvedBodyPlacement | null,
+): ArtifactBodyReplayPlacement {
   const base = new Y.Doc();
   const local = new Y.Doc();
   try {
     Y.applyUpdate(base, source.baseUpdate);
     Y.applyUpdate(local, source.localUpdate);
-    for (const update of tail) Y.applyUpdate(local, update);
+    for (const update of source.tail) Y.applyUpdate(local, update);
 
     if (![base, local, fresh].every(hasCompleteHistory)) {
       return { kind: "unplaced" };
     }
 
-    const layoutRoots = [
-      canvasLayoutRootKey(artifactId),
-      canvasLayoutPagesKey(artifactId),
-      canvasLayoutBoardsKey(artifactId),
-      canvasLayoutNotesKey(artifactId),
-    ];
+    const layoutRoots = canvasReplayRoots(artifactId);
     const bodyName = artifactBodyFragmentName(artifactId);
     const knownRoots = new Set([bodyName, ...layoutRoots]);
     if (
@@ -67,7 +103,7 @@ export function stageArtifactBodyReplay(
     }
     const applyMarkdown =
       base.share.has(bodyName) || local.share.has(bodyName)
-        ? prepareMarkdownPlacement(base, local, fresh, bodyName)
+        ? prepareMarkdownPlacement({ base, local, fresh, bodyName, proved })
         : undefined;
     if (applyMarkdown === null) return { kind: "unplaced" };
 
@@ -409,22 +445,65 @@ export function assertOwedBodyCandidateCanInstall(
   assertCompleteReplayHistory(doc);
   const bodyName = artifactBodyFragmentName(artifactId);
   if (!doc.share.has(bodyName)) return;
-  if (readReplayBody(doc, bodyName) === null) {
+  if (readReplayBody(doc, bodyName, artifactReplaySchema) === null) {
     throw new Error("Cannot decode the body seed without changing it");
   }
 }
 
 type ReplayBindingMetadata = Parameters<typeof updateYFragment>[3];
 
+/**
+ * The first node or mark in `update`'s body that the replay schema does not
+ * declare, named for a person to read, or null when every element is
+ * declared or the update is not a whole history.
+ *
+ * Content that is declared but still unreadable is not reported here. Only
+ * content this app version can never read is, and no later attempt reads it
+ * either, so the caller can stop reporting progress and say so.
+ */
+export function findUndeclaredBodyContent(
+  artifactId: string,
+  update: Uint8Array,
+): string | null {
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, update);
+    if (!hasCompleteHistory(doc)) return null;
+    const bodyName = artifactBodyFragmentName(artifactId);
+    if (!doc.share.has(bodyName)) return null;
+    return undeclaredArtifactContent(
+      doc.getXmlFragment(bodyName),
+      artifactReplaySchema,
+    );
+  } catch {
+    return null;
+  } finally {
+    doc.destroy();
+  }
+}
+
+/**
+ * Reads a persisted body with `schema`, or returns null. Placement and
+ * write-back read with `artifactReplaySchema`; a proof reads with
+ * `artifactProofSchema`, which has the same nodes and marks.
+ *
+ * A body holding a node or mark the replay schema does not declare is
+ * refused. It is never read without that element. Reading it without the
+ * element would let a write-back, a placement or a coverage proof remove the
+ * element from the body. So every proof is null, no placement is made, and a
+ * takeover holds the body until it can be read. Keeping the host contract
+ * complete is what keeps a host-written body readable. See
+ * `artifact-replay-schema.ts`.
+ */
 function readReplayBody(
   doc: Y.Doc,
   bodyName: string,
+  schema: Schema,
 ): {
   readonly doc: ProseMirrorNode;
   readonly fragment: Y.XmlFragment;
   readonly meta: ReplayBindingMetadata;
 } | null {
-  const { schema } = artifactDocumentBundle;
   const meta: ReplayBindingMetadata = {
     mapping: new Map(),
     isOMark: new Map(),
@@ -447,32 +526,73 @@ function readReplayBody(
 
 // This proof is deliberately limited to pure Markdown. Any canvas or other
 // root may carry work outside the body fragment and uses ordinary staging.
-export function readMarkdownBodyProof(doc: Y.Doc, bodyName: string) {
+// A proof's body is read with `artifactProofSchema`: it holds what the host
+// keeps of the body, and only that is compared.
+export interface MarkdownBodyProof {
+  readonly body: ProseMirrorNode;
+  readonly snapshot: Y.Snapshot;
+}
+
+export function readMarkdownBodyProof(
+  doc: Y.Doc,
+  bodyName: string,
+): MarkdownBodyProof | null {
   if (
     !hasCompleteHistory(doc) ||
     doc.share.size !== 1 ||
     !doc.share.has(bodyName)
   )
     return null;
-  const body = readReplayBody(doc, bodyName);
+  const body = readReplayBody(doc, bodyName, artifactProofSchema);
   return body === null ? null : { body: body.doc, snapshot: Y.snapshot(doc) };
 }
 
-function prepareMarkdownPlacement(
-  base: Y.Doc,
-  local: Y.Doc,
-  fresh: Y.Doc,
-  bodyName: string,
-): (() => void) | null {
-  const original = readReplayBody(base, bodyName);
-  const edited = readReplayBody(local, bodyName);
-  const seed = readReplayBody(fresh, bodyName);
+export interface ArtifactBodyReplayProof {
+  readonly body: ProseMirrorNode | null;
+  readonly canvas: CanvasJsonV1 | null;
+  readonly snapshot: Y.Snapshot;
+}
+
+export function readArtifactBodyReplayProof(
+  doc: Y.Doc,
+  artifactId: string,
+): ArtifactBodyReplayProof | null {
+  if (!hasCompleteHistory(doc)) return null;
+  const bodyName = artifactBodyFragmentName(artifactId);
+  const layoutRoots = canvasReplayRoots(artifactId);
+  const knownRoots = new Set([bodyName, ...layoutRoots]);
+  if ([...doc.share.keys()].some((key) => !knownRoots.has(key))) return null;
+  const body = doc.share.has(bodyName)
+    ? readReplayBody(doc, bodyName, artifactProofSchema)
+    : undefined;
+  if (body === null) return null;
+  const canvas = layoutRoots.some((key) => doc.share.has(key))
+    ? projectCanvasJson(readCanvasLayout(openCanvasLayout(doc, artifactId)))
+    : null;
+  return { body: body?.doc ?? null, canvas, snapshot: Y.snapshot(doc) };
+}
+
+function prepareMarkdownPlacement({
+  base,
+  local,
+  fresh,
+  bodyName,
+  proved,
+}: {
+  readonly base: Y.Doc;
+  readonly local: Y.Doc;
+  readonly fresh: Y.Doc;
+  readonly bodyName: string;
+  readonly proved: ProvedBodyPlacement | null;
+}): (() => void) | null {
+  const original = readReplayBody(base, bodyName, artifactReplaySchema);
+  const edited = readReplayBody(local, bodyName, artifactReplaySchema);
+  const seed = readReplayBody(fresh, bodyName, artifactReplaySchema);
   if (original === null || edited === null || seed === null) return null;
-  const placement = placeUncoveredBodyChanges(
-    original.doc,
-    edited.doc,
-    seed.doc,
-  );
+  const placement =
+    proved === null
+      ? placeUncoveredBodyChanges(original.doc, edited.doc, seed.doc)
+      : placeProvedBodyChanges(original.doc, edited.doc, seed.doc, proved);
   if (placement.unplaced.length > 0) return null;
   if (placement.steps.length === 0) return () => {};
   let merged = seed.doc;

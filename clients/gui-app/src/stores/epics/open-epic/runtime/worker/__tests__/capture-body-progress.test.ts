@@ -531,6 +531,7 @@ describe("staging two authored carry cuts", () => {
       artifactId,
       encodeDocStateVectorBase64(candidate),
       "superseded-guid",
+      undefined,
     );
     await Promise.resolve();
     expect(finished).not.toHaveBeenCalled();
@@ -538,6 +539,7 @@ describe("staging two authored carry cuts", () => {
       artifactId,
       encodeDocStateVectorBase64(unrelatedAuthority),
       target.docGuid,
+      undefined,
     );
     await Promise.resolve();
     expect(finished).not.toHaveBeenCalled();
@@ -549,6 +551,7 @@ describe("staging two authored carry cuts", () => {
       artifactId,
       encodeDocStateVectorBase64(authority),
       target.docGuid,
+      undefined,
     );
     await settlement;
     expect(finished).toHaveBeenCalledExactlyOnceWith(true);

@@ -11,11 +11,12 @@ import { snapshotContainsBodyUpdate } from "../body-update-coverage";
 
 /** One ordered chain of immutable Yjs frames, shared by successive cuts. */
 export interface RendererBodyBasis {
+  readonly authority?: object | undefined;
   readonly update: Uint8Array;
   readonly previous: RendererBodyBasis | null;
 }
 
-interface CapturedRendererBodyCut extends ArtifactBodyReplaySource {
+export interface CapturedRendererBodyCut extends ArtifactBodyReplaySource {
   readonly rawUpdate: Uint8Array;
 }
 
@@ -48,7 +49,18 @@ export type RendererBodyCutEvent =
       readonly artifactId: string;
       readonly binding: WriteBinding;
     }
-  | { readonly kind: "fenced"; readonly binding: WriteBinding };
+  | { readonly kind: "fenced"; readonly binding: WriteBinding }
+  /**
+   * A named room's install was refused for content this app cannot read
+   * (`content` names it) while the room owes body work, or, with a null
+   * `content`, a later install succeeded.
+   */
+  | {
+      readonly kind: "unreadable";
+      readonly artifactId: string;
+      readonly binding: WriteBinding;
+      readonly content: string | null;
+    };
 
 function encodeRendererBasis(basis: RendererBodyBasis): Uint8Array {
   const frames: Uint8Array[] = [];
@@ -72,7 +84,11 @@ export function compactRendererBodyBasis(
       scratch.store.pendingDs !== null
     )
       return basis;
-    return { update: Y.encodeStateAsUpdate(scratch), previous: null };
+    return {
+      authority: basis.authority,
+      update: Y.encodeStateAsUpdate(scratch),
+      previous: null,
+    };
   } finally {
     scratch.destroy();
   }
@@ -98,6 +114,7 @@ type WorkerCarryBody = ArtifactBodyCarryManifest["bodies"][number];
 type CapturedCarryBody = WorkerCarryBody & {
   readonly rendererCuts?: readonly RendererBodyCutRef[];
   readonly equivalentRendererCut?: RendererBodyCutRef;
+  readonly acknowledged?: true;
 };
 
 export interface AuthoredBodyCarry {

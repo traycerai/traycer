@@ -59,6 +59,10 @@ class FakeDestination implements BodyProgressDestination<
     return { demand: this.demand, proof: this.proof };
   }
 
+  readUnreadable(): null {
+    return null;
+  }
+
   acquire(): () => void {
     const lease = `lease-${++this.nextLease}`;
     this.events.push(`acquire:${lease}`);

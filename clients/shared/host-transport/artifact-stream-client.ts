@@ -40,9 +40,10 @@ import {
   artifactSubscribeServerFrameSchemaV12,
   artifactSubscribeServerFrameSchemaV13,
   artifactSubscribeServerFrameSchemaV14,
+  artifactSubscribeServerFrameSchemaV15,
   type ArtifactSubscribeClientFrameV10,
   type ArtifactSubscribeSeedOffer,
-  type ArtifactSubscribeServerFrameV14,
+  type ArtifactSubscribeServerFrameV15,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
@@ -60,12 +61,20 @@ const ARTIFACT_SERVER_FRAME_SCHEMAS = [
   artifactSubscribeServerFrameSchemaV12,
   artifactSubscribeServerFrameSchemaV13,
   artifactSubscribeServerFrameSchemaV14,
+  artifactSubscribeServerFrameSchemaV15,
 ];
 
-type ArtifactServerFrame<Kind extends ArtifactSubscribeServerFrameV14["kind"]> =
-  Extract<ArtifactSubscribeServerFrameV14, { readonly kind: Kind }>;
+type ArtifactServerFrame<Kind extends ArtifactSubscribeServerFrameV15["kind"]> =
+  Extract<ArtifactSubscribeServerFrameV15, { readonly kind: Kind }>;
 
-export type ArtifactDocFrame = ArtifactServerFrame<"doc">;
+export type ArtifactDocFrame = ArtifactServerFrame<"doc"> & {
+  /**
+   * The minor this stream had agreed on when the seed arrived. Not on the
+   * wire: below `@1.2` a server serves a document from its old room, whatever
+   * the document's body has become since, and the seed itself cannot say so.
+   */
+  readonly servedMinor?: number;
+};
 export type ArtifactDocUpdateFrame = ArtifactServerFrame<"docUpdate">;
 export type ArtifactDocAckFrame = ArtifactServerFrame<"docAck">;
 export type ArtifactAwarenessFrame = ArtifactServerFrame<"awareness">;
@@ -191,7 +200,7 @@ export class ArtifactStreamClient {
       (version === null
         ? undefined
         : ARTIFACT_SERVER_FRAME_SCHEMAS[version.minor]) ??
-      artifactSubscribeServerFrameSchemaV14;
+      artifactSubscribeServerFrameSchemaV15;
     const parsed = schema.safeParse(envelope);
     if (!parsed.success) return;
     const frame = parsed.data;
@@ -213,7 +222,10 @@ export class ArtifactStreamClient {
         // zero-byte "seed" over a live replica is unrecoverable, so the frame
         // is dropped and the host's next emission is what recovers it.
         if (binaryPayload === null) return;
-        this.callbacks.onDoc(frame, binaryPayload);
+        this.callbacks.onDoc(
+          version === null ? frame : { ...frame, servedMinor: version.minor },
+          binaryPayload,
+        );
         return;
       }
       case "docUpdate": {

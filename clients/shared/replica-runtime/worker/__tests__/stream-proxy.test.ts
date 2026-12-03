@@ -191,7 +191,9 @@ describe("the bridge vocabulary and its version", () => {
     // to its successor.
     // 21 carries the rows an outgoing session showed into its successor until
     // the successor's first list answer.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(21);
+    // 22 says when a body batch is unanswered.
+    // 23 pauses the sending of body batches.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(23);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
@@ -218,6 +220,7 @@ describe("the bridge vocabulary and its version", () => {
       "accounting/settle",
       "body/doc-in",
       "body/cuts-covered",
+      "body/offered",
       "body/awareness-in",
     ]);
     // CALLS too, which this pin did not cover until `mutation/apply` was added
@@ -240,6 +243,7 @@ describe("the bridge vocabulary and its version", () => {
       "body/accept-carry",
       "body/takeover-seed",
       "body/read-carry",
+      "body/pause-sending",
       "body/update",
       "mutation/apply",
       "command/enqueue",

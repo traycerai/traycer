@@ -21,7 +21,9 @@ import type {
   CutUse,
   OwedSource,
   ReplayCompletion,
+  BodyCutAcknowledgement,
   BodyCutCoverage,
+  BodyOffered,
   RuntimeWorkerCallRequest,
   WriteBinding,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -482,6 +484,8 @@ export interface ArtifactRoomSnapshotInput {
    * stability argument about the value chosen.
    */
   readonly docGuid: string | null;
+  /** The chain position these bytes state, if any. */
+  readonly publishedSeq?: number;
 }
 
 export interface ArtifactRoomTierSources {
@@ -507,6 +511,7 @@ export interface ArtifactRoomTierSources {
    */
   readonly onDivergenceChanged: () => void;
   readonly onBodyCutCoverage?: (coverage: BodyCutCoverage) => void;
+  readonly onBodyOffered?: (offered: BodyOffered) => void;
   readonly onSentBatchRevoked?: (artifactRoomId: string) => void;
   readonly isDisposed: () => boolean;
   /**
@@ -673,6 +678,18 @@ export interface ArtifactRoomTier {
     artifactRoomId: string,
     coverageStateVectorBase64: string,
     docGuid: string | null,
+    publishedSeq: number | undefined,
+  ): void;
+  /**
+   * The server stated a chain position for this document. Kept with the
+   * document, past the lane that stated it. Told to the window in order with
+   * the acknowledgements, and only when one before it named no position: the
+   * window decides what the later position proves about it.
+   */
+  notePublishedPosition(
+    artifactRoomId: string,
+    docGuid: string,
+    publishedSeq: number,
   ): void;
   /**
    * INBOUND presence, from the wire. Stamped `BIN_AWARENESS_REMOTE_ORIGIN`,
@@ -782,6 +799,12 @@ export interface ArtifactRoomTier {
   abandonPendingReceipt(artifactRoomId: string): void;
   flushAllPending(): void;
   /**
+   * While a room is paused it starts no new batch: local edits queue, as they
+   * do while a lane cannot send. Answers and other people's updates still
+   * apply. Null ends the pause and sends what is queued.
+   */
+  pauseSending(isPaused: ((artifactRoomId: string) => boolean) | null): void;
+  /**
    * Drop every room's unsent local state (discard-changes, access loss).
    */
   clearAllPending(
@@ -824,6 +847,7 @@ export function createArtifactRoomTier(
   const touchSeq = new Map<string, number>();
   const touchCounter: MonotonicSequence = createMonotonicSequence();
   let tierDisposed = false;
+  let isSendingPaused: ((artifactRoomId: string) => boolean) | null = null;
   /** Last encoded size settled as hot, for `"leased"` protection reporting. */
   const lastHotBytes = new Map<string, number>();
 
@@ -913,7 +937,21 @@ export function createArtifactRoomTier(
    */
   const docGuidByRoom = new Map<string, string>();
   const attachmentByRoom = new Map<string, AttachmentId>();
+  /**
+   * The last acknowledgement of a room's edits, while it has no position. One
+   * entry per room, kept until the tier is disposed: the edits are archived
+   * outside it and outlive a discarded or re-seeded room, so a position stated
+   * after that still counts for them.
+   */
+  const unpositionedAcks = new Map<
+    string,
+    { readonly docGuid: string; readonly binding: WriteBinding }
+  >();
+  /** The highest chain position this server stated on each document. */
+  const statedPositions = new Map<string, number>();
   const replacedBodies = new Map<string, Map<CutId, ArchivedBody>>();
+  /** The rooms {@link publishOffered} last stated as offered. */
+  const offeredRooms = new Set<string>();
   let writeEpoch = 0;
 
   /**
@@ -992,6 +1030,28 @@ export function createArtifactRoomTier(
     entry.carryWaiters.clear();
   }
 
+  function holdsUnansweredOffer(entry: ArtifactRoomReplicaEntry): boolean {
+    return entry.inFlightUpdate !== null || entry.offeredUpdate !== null;
+  }
+
+  /**
+   * States whether the room's server was given edits it has not answered, when
+   * that changed. An archived body counts: its server was given the batch, and
+   * a replay of it is not that server's answer.
+   */
+  function publishOffered(artifactRoomId: string): void {
+    const live = replicas.get(artifactRoomId);
+    const offered =
+      (live !== undefined && holdsUnansweredOffer(live)) ||
+      Array.from(replacedBodies.get(artifactRoomId)?.values() ?? []).some(
+        ({ entry }) => holdsUnansweredOffer(entry),
+      );
+    if (offered === offeredRooms.has(artifactRoomId)) return;
+    if (offered) offeredRooms.add(artifactRoomId);
+    else offeredRooms.delete(artifactRoomId);
+    sources.onBodyOffered?.({ docKey: artifactRoomId, offered });
+  }
+
   function retireCoveredOffer(
     entry: ArtifactRoomReplicaEntry,
     coveredDoc: Y.Doc,
@@ -1002,6 +1062,50 @@ export function createArtifactRoomTier(
     ) {
       entry.offeredUpdate = null;
     }
+  }
+
+  /**
+   * A delta seed leaves out what this client already shows, so a batch the host
+   * took in without answering reaches the covered copy from the kept batch. The
+   * host's own vector and delete set alone decide which of it the host has: a
+   * deletion moves no clock. The live replica cannot stand in for the batch, it
+   * no longer holds the content of text deleted here since.
+   */
+  function coverOfferedBatches(
+    entry: ArtifactRoomReplicaEntry,
+    seedUpdate: Uint8Array,
+    deltaSeedHostVector: string | null,
+  ): void {
+    const { coveredDoc, offeredUpdate } = entry;
+    if (coveredDoc === null || offeredUpdate === null) return;
+    if (deltaSeedHostVector !== null) {
+      const offered = new Y.Doc({ gc: false });
+      const onHost = new Y.Doc();
+      try {
+        Y.applyUpdate(offered, Y.encodeStateAsUpdate(coveredDoc));
+        Y.applyUpdate(offered, offeredUpdate);
+        const hostVector = new Map<number, number>();
+        for (const [client, clock] of Y.decodeStateVector(
+          decodeBase64(deltaSeedHostVector),
+        )) {
+          const held = Math.min(clock, Y.getState(offered.store, client));
+          if (held > 0) hostVector.set(client, held);
+        }
+        Y.createDocFromSnapshot(
+          offered,
+          Y.createSnapshot(Y.decodeUpdate(seedUpdate).ds, hostVector),
+          onHost,
+        );
+        const update = Y.encodeStateAsUpdate(onHost);
+        Y.applyUpdate(coveredDoc, update);
+        if (entry.carryBaseline !== null)
+          Y.applyUpdate(entry.carryBaseline, update);
+      } finally {
+        offered.destroy();
+        onHost.destroy();
+      }
+    }
+    retireCoveredOffer(entry, coveredDoc);
   }
 
   function coverAcknowledgedCarries(entry: ArtifactRoomReplicaEntry): void {
@@ -1107,6 +1211,26 @@ export function createArtifactRoomTier(
       (entry.coveredDoc !== null || !hasLocalWork(entry)) &&
       Y.equalSnapshots(Y.snapshot(covered), Y.decodeSnapshot(seedSnapshot))
     );
+  }
+
+  /**
+   * `coveredSeedMatches` for a credit that writes nothing: the replica that
+   * serves `docGuid` still holds exactly the proved seed. Neither the role
+   * nor a write admission is asked, so a read-only lane, or one whose role
+   * is not yet known, answers too. Nothing is reserved, placed or sent, and
+   * nothing waits: a copy that differs answers false, and the next seed or
+   * refresh is proved again.
+   */
+  function servedCoveredSeedMatches(
+    artifactRoomId: string,
+    docGuid: string,
+    seedSnapshot: Uint8Array,
+  ): boolean {
+    const entry =
+      docGuidByRoom.get(artifactRoomId) === docGuid
+        ? replicas.get(artifactRoomId)
+        : undefined;
+    return entry !== undefined && coveredSeedMatches(entry, seedSnapshot);
   }
 
   function reserveCarryAdmission(
@@ -1330,6 +1454,11 @@ export function createArtifactRoomTier(
       ...(entry.sourceAttachment === null
         ? {}
         : { sourceAttachment: entry.sourceAttachment }),
+      offered: holdsUnansweredOffer(entry),
+      publishedSeq:
+        sourceDocGuid === null
+          ? null
+          : (statedPositions.get(sourceDocGuid) ?? null),
     };
     const covered =
       entry.coveredDoc ?? (hasLocalWork(entry) ? null : entry.doc);
@@ -1391,6 +1520,8 @@ export function createArtifactRoomTier(
     artifactRoomId: string,
     update: Uint8Array,
   ): SendOutcome {
+    if (isSendingPaused?.(artifactRoomId) === true)
+      return { kind: "queued", reason: "sending-paused" };
     if (!docGuidByRoom.has(artifactRoomId)) {
       return send({ kind: "room-update", artifactRoomId, update });
     }
@@ -1405,6 +1536,7 @@ export function createArtifactRoomTier(
     if (outcome.kind !== "sent" && entry.inFlightUpdate === receipt) {
       entry.inFlightUpdate = null;
     }
+    publishOffered(artifactRoomId);
     return outcome;
   }
 
@@ -1657,6 +1789,7 @@ export function createArtifactRoomTier(
     entry.pendingReconcileUpdate = null;
     entry.inFlightUpdate = null;
     entry.dirtyWatermarkStateVectorBase64 = null;
+    publishOffered(artifactRoomId);
     scheduleCooldown(artifactRoomId);
   }
 
@@ -1713,6 +1846,7 @@ export function createArtifactRoomTier(
           replica.pendingReconcileUpdate = null;
           replica.inFlightUpdate = null;
           replica.dirtyWatermarkStateVectorBase64 = null;
+          publishOffered(artifactRoomId);
         }
         onDivergenceChanged();
         // The clear above removed this room's dirty pin - re-arm the linger so
@@ -1922,6 +2056,7 @@ export function createArtifactRoomTier(
     } else {
       disposeReplaySource(entry);
     }
+    publishOffered(artifactRoomId);
   }
 
   function readArchivedBody(
@@ -2040,6 +2175,7 @@ export function createArtifactRoomTier(
     if (cuts.size === 0) replacedBodies.delete(artifactRoomId);
     budget?.release(replayHolderKey(artifactRoomId, source.budgetId));
     disposeReplaySource(source.entry);
+    publishOffered(artifactRoomId);
   }
 
   function disposeReplaySourcesFor(artifactRoomId: string): void {
@@ -2063,7 +2199,12 @@ export function createArtifactRoomTier(
       const source = cuts?.get(cutId);
       if (source?.throughLocalSequence === throughLocalSequence) {
         removeReplaySource(artifactRoomId, cutId);
-        publishCoveredRendererCuts(artifactRoomId, source.entry, () => true);
+        publishCoveredRendererCuts(
+          artifactRoomId,
+          source.entry,
+          () => true,
+          null,
+        );
       }
     }
   }
@@ -2081,11 +2222,22 @@ export function createArtifactRoomTier(
     }
   }
 
+  /**
+   * `deltaSeedHostVector` is the host vector of a delta seed, null otherwise.
+   * `acknowledgement` is the `docAck` or the whole copy that delivered
+   * `authorityUpdate`'s coverage, null for coverage a delta seed proved.
+   */
   function coverRendererCuts(
     docKey: string,
     entry: ArtifactRoomReplicaEntry,
     authorityUpdate: Uint8Array,
-    deltaSeedHostVector: string | null,
+    {
+      deltaSeedHostVector,
+      acknowledgement,
+    }: {
+      readonly deltaSeedHostVector: string | null;
+      readonly acknowledgement: BodyCutAcknowledgement | null;
+    },
   ): void {
     if (entry.rendererCutCoverage.size === 0 || entry.coveredDoc === null)
       return;
@@ -2100,20 +2252,31 @@ export function createArtifactRoomTier(
             batch.deletes,
             Y.decodeStateVector(decodeBase64(deltaSeedHostVector)),
           );
-    publishCoveredRendererCuts(docKey, entry, ({ proof }) =>
-      proof.kind === "ordinary"
-        ? snapshotContainsBodyProof(covered, proof.offered) &&
-          (deltaSeed === null
-            ? bodyBatchContainsProof(batch, proof.offered)
-            : snapshotContainsBodyProof(deltaSeed, proof.offered))
-        : hasReplayCoverage(covered, proof.coverage),
+    publishCoveredRendererCuts(
+      docKey,
+      entry,
+      ({ proof }) =>
+        proof.kind === "ordinary"
+          ? snapshotContainsBodyProof(covered, proof.offered) &&
+            (deltaSeed === null
+              ? bodyBatchContainsProof(batch, proof.offered)
+              : snapshotContainsBodyProof(deltaSeed, proof.offered))
+          : hasReplayCoverage(covered, proof.coverage),
+      acknowledgement,
     );
   }
 
+  /**
+   * `acknowledgement` is the `docAck` or the whole copy that covered the cuts,
+   * with the lane's document and attachment and the position it named; null
+   * for coverage a delta seed or a replay proved, which names no acknowledged
+   * revision.
+   */
   function publishCoveredRendererCuts(
     docKey: string,
     entry: ArtifactRoomReplicaEntry,
     isCovered: (cut: RendererCutCoverage) => boolean,
+    acknowledgement: BodyCutAcknowledgement | null,
   ): void {
     const byBinding = new Map<WriteBinding, number[]>();
     for (const [sequence, cut] of entry.rendererCutCoverage) {
@@ -2124,8 +2287,35 @@ export function createArtifactRoomTier(
       byBinding.set(cut.binding, sequences);
     }
     for (const [binding, sequences] of byBinding) {
-      sources.onBodyCutCoverage?.({ docKey, binding, sequences });
+      const ackedDoc = acknowledgement?.docGuid ?? null;
+      if (ackedDoc !== null && acknowledgement?.publishedSeq === undefined)
+        unpositionedAcks.set(docKey, { docGuid: ackedDoc, binding });
+      sources.onBodyCutCoverage?.({
+        docKey,
+        binding,
+        sequences,
+        ...(acknowledgement === null ? {} : { acknowledgement }),
+      });
     }
+  }
+
+  /**
+   * The `docAck` or whole copy as the lane that delivered it: its document,
+   * the room's current attachment, and the position it named, if any. Null
+   * when the room states no attachment.
+   */
+  function docAckOf(
+    artifactRoomId: string,
+    docGuid: string | null,
+    publishedSeq: number | undefined,
+  ): BodyCutAcknowledgement | null {
+    const attachment = attachmentByRoom.get(artifactRoomId);
+    if (attachment === undefined) return null;
+    return {
+      docGuid,
+      attachment,
+      ...(publishedSeq === undefined ? {} : { publishedSeq }),
+    };
   }
 
   function trackRendererCuts(
@@ -2607,6 +2797,7 @@ export function createArtifactRoomTier(
       entry.pendingReconcileUpdate = null;
       entry.inFlightUpdate = null;
       entry.dirtyWatermarkStateVectorBase64 = null;
+      publishOffered(artifactRoomId);
       onDivergenceChanged();
       // Dropping the dirty state just removed this room's last non-lease pin.
       // Nothing else will re-arm the timer for it, so an unleased room would
@@ -2662,6 +2853,12 @@ export function createArtifactRoomTier(
     // Everything queued is now in flight; if no lease holds this room it is
     // free to cool again.
     scheduleCooldown(artifactRoomId);
+  }
+
+  function flushAllPending(): void {
+    for (const id of Array.from(replicas.keys())) {
+      flushPending(id);
+    }
   }
 
   return {
@@ -2984,6 +3181,11 @@ export function createArtifactRoomTier(
 
     acceptExternalCarry(input, isCurrentAttachment) {
       const { artifactId, docGuid, admission } = input;
+      if (admission === "read")
+        return Promise.resolve(
+          isCurrentAttachment() &&
+            servedCoveredSeedMatches(artifactId, docGuid, input.seedSnapshot),
+        );
       const target = isCurrentAttachment()
         ? writableReplayTarget(artifactId, docGuid)
         : undefined;
@@ -3166,6 +3368,7 @@ export function createArtifactRoomTier(
         hostStateVectorBase64,
         seed,
         docGuid,
+        publishedSeq,
       } = input;
       // ── Doc identity, before anything is applied ──────────────────────────
       //
@@ -3221,17 +3424,24 @@ export function createArtifactRoomTier(
       // local edits the host has not yet seen.
       const entry = getOrCreateReplica(artifactRoomId);
       applyAuthorityUpdate(artifactRoomId, entry, snapshotBytes);
+      const deltaSeedHostVector =
+        seed === "delta-against-offer" ? hostStateVectorBase64 : null;
+      coverOfferedBatches(entry, snapshotBytes, deltaSeedHostVector);
       coverAcknowledgedReplays(artifactRoomId, entry);
-      coverRendererCuts(
-        artifactRoomId,
-        entry,
-        snapshotBytes,
-        seed === "delta-against-offer" ? hostStateVectorBase64 : null,
-      );
+      coverRendererCuts(artifactRoomId, entry, snapshotBytes, {
+        deltaSeedHostVector,
+        // One event for the cuts and their position: the window can act on
+        // settled cuts before a later event arrives.
+        acknowledgement:
+          seed === "delta-against-offer"
+            ? null
+            : docAckOf(artifactRoomId, docGuid, publishedSeq),
+      });
       if (hostStateVectorBase64 !== null) {
         entry.latestHostStateVectorBase64 = hostStateVectorBase64;
       }
       reconcileAfterSnapshot(entry, artifactRoomId, hostStateVectorBase64);
+      publishOffered(artifactRoomId);
       // A snapshot with no watermark proves nothing about what the host has
       // durably seen, so it cannot clear the dirty mark: the room stays dirty
       // until one carrying a vector covers it. Clearing here would report a
@@ -3313,7 +3523,12 @@ export function createArtifactRoomTier(
       scheduleCooldown(artifactRoomId);
     },
 
-    applyCoverage(artifactRoomId, coverageStateVectorBase64, docGuid) {
+    applyCoverage(
+      artifactRoomId,
+      coverageStateVectorBase64,
+      docGuid,
+      publishedSeq,
+    ) {
       // Fenced like an update, for a loss that is quieter and just as
       // permanent: this retires the dirty watermark, so an ack from a
       // superseded generation marks the CURRENT document's unsent edits as
@@ -3345,7 +3560,10 @@ export function createArtifactRoomTier(
         entry.inFlightUpdate = null;
         coverAcknowledgedCarries(entry);
         coverAcknowledgedReplays(artifactRoomId, entry);
-        coverRendererCuts(artifactRoomId, entry, batch, null);
+        coverRendererCuts(artifactRoomId, entry, batch, {
+          deltaSeedHostVector: null,
+          acknowledgement: docAckOf(artifactRoomId, docGuid, publishedSeq),
+        });
       }
       entry.latestHostStateVectorBase64 = coverageStateVectorBase64;
       if (
@@ -3359,10 +3577,30 @@ export function createArtifactRoomTier(
         entry.dirtyWatermarkStateVectorBase64 = null;
       }
       flushPending(artifactRoomId);
+      // After the flush: a queued batch that went out keeps the room offered.
+      publishOffered(artifactRoomId);
       if (batch !== null) reconsiderPendingCarrySeed(entry, batch);
       if (!hasLocalWork(entry)) releaseCarryBaseline(entry);
       onDivergenceChanged();
       scheduleCooldown(artifactRoomId);
+    },
+
+    notePublishedPosition(artifactRoomId, docGuid, publishedSeq) {
+      statedPositions.set(
+        docGuid,
+        Math.max(statedPositions.get(docGuid) ?? 0, publishedSeq),
+      );
+      const unpositioned = unpositionedAcks.get(artifactRoomId);
+      if (unpositioned?.docGuid !== docGuid) return;
+      const acknowledgement = docAckOf(artifactRoomId, docGuid, publishedSeq);
+      if (acknowledgement === null) return;
+      unpositionedAcks.delete(artifactRoomId);
+      sources.onBodyCutCoverage?.({
+        docKey: artifactRoomId,
+        binding: unpositioned.binding,
+        sequences: [],
+        acknowledgement,
+      });
     },
 
     applyAwareness(artifactRoomId, awarenessBytes) {
@@ -3555,10 +3793,12 @@ export function createArtifactRoomTier(
       for (const update of pending) pushPendingRoomUpdate(entry, update);
     },
 
-    flushAllPending(): void {
-      for (const id of Array.from(replicas.keys())) {
-        flushPending(id);
-      }
+    flushAllPending,
+
+    pauseSending(isPaused): void {
+      const wasPaused = isSendingPaused !== null;
+      isSendingPaused = isPaused;
+      if (wasPaused && isPaused === null) flushAllPending();
     },
 
     /**
@@ -3659,6 +3899,7 @@ export function createArtifactRoomTier(
       lastHotBytes.clear();
       docGuidByRoom.clear();
       attachmentByRoom.clear();
+      unpositionedAcks.clear();
       for (const id of hotIds) {
         unchargeHot(id);
       }

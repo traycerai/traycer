@@ -37,6 +37,7 @@ import {
   type ArtifactBodyReplaySource,
   type AttachmentId,
   type BodyCutCoverage,
+  type BodyOffered,
   type HoldId,
   type OwedSource,
   type SettledBodyCompletion,
@@ -122,6 +123,7 @@ export interface EpicRuntimeWorkerCore {
   readBodyCarryManifest?(
     input: RuntimeWorkerCallRequest<"body/read-carry">,
   ): ArtifactBodyCarryManifest;
+  pauseBodySending?(paused: boolean): void;
   updateBody(
     input: RuntimeWorkerCallRequest<"body/update">,
   ): Promise<RuntimeWorkerCallResponse<"body/update">>;
@@ -293,6 +295,7 @@ export interface EpicRuntimeWorkerHost {
     attachment: AttachmentId | undefined,
   ): void;
   publishBodyCutCoverage?(coverage: BodyCutCoverage): void;
+  publishBodyOffered?(offered: BodyOffered): void;
   /** Push a remote presence frame for one body (`body/awareness-in`). */
   publishBodyAwareness(
     docKey: string,
@@ -484,6 +487,10 @@ export function startEpicRuntimeWorkerHost(
       value: { seed: (await core?.readBodyTakeoverSeed?.(request)) ?? null },
       transfer: NO_TRANSFER,
     }),
+    "body/pause-sending": (request) => {
+      core?.pauseBodySending?.(request.paused);
+      return Promise.resolve({ value: {}, transfer: NO_TRANSFER });
+    },
     "body/read-carry": (request) =>
       Promise.resolve({
         value: core?.readBodyCarryManifest?.(request) ?? {
@@ -805,6 +812,10 @@ export function startEpicRuntimeWorkerHost(
     publishBodyCutCoverage(coverage): void {
       if (stopped) return;
       bridge.emit({ kind: "body/cuts-covered", ...coverage }, NO_TRANSFER);
+    },
+    publishBodyOffered(offered): void {
+      if (stopped) return;
+      bridge.emit({ kind: "body/offered", ...offered }, NO_TRANSFER);
     },
     publishBodyAwareness(docKey, frame, docGuid, attachment): void {
       if (stopped) return;

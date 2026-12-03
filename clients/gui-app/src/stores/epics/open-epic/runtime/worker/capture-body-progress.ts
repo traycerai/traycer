@@ -2,7 +2,6 @@ import type {
   BodyTarget,
   WriteBinding,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
-import { appLogger } from "@/lib/logger";
 import type { BodyProgressResult } from "../../artifact-body-convergence";
 import type {
   OpenEpicBodyCarryPlacement,
@@ -30,6 +29,15 @@ interface CaptureBodyProgress<Origin extends CaptureSource> {
   readonly getOrigin: (cut: RendererBodyCutRef) => Origin | undefined;
   readonly retainedSources: readonly Origin[];
   readonly retireCoveredSource: (source: Origin) => void;
+  /**
+   * Pin a source that owes no cut at an empty set of cuts, so its pin does
+   * not wait for registered writers to leave. For a capture read with the
+   * writer still open, to decide a hand-off rather than to retire a source:
+   * a later keystroke or acknowledgement still makes the pin stale
+   * (`isCurrent`). Omitted, a source that owes nothing is pinned whole and
+   * waits for its writers, as a retirement needs.
+   */
+  readonly writerOpen?: true;
 }
 
 export interface ProgressCapture {
@@ -96,7 +104,6 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
   const placements: OpenEpicBodyCarryPlacement[] = [];
   const pins: (() => boolean)[] = [];
   const coveredRefs = new Set<RendererBodyCutRef>();
-  const coveredSources = new Set<Origin>();
   const isAborted = () => signal.aborted;
 
   async function captureGroup(
@@ -123,12 +130,15 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
       }
       placements.push({
         artifactId,
+        origin,
         source: capture.source,
         authored: authoredBodyCarry(capture, origin, pin, position),
+        ...(capture.acknowledged === true && capture.cutId !== undefined
+          ? { acknowledged: { origin, cutId: capture.cutId } }
+          : {}),
         covered: () => {
           if (!pin.isBindingCurrent()) return;
           markBodyCarryCovered(origin, pin.binding, capture);
-          coveredSources.add(origin);
           for (const cut of attributed ?? []) coveredRefs.add(cut);
         },
       });
@@ -137,7 +147,8 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
   }
 
   for (const [origin, byBinding] of selectedSources.sources) {
-    const groups = byBinding.size === 0 ? [undefined] : byBinding.values();
+    const whole = input.writerOpen === true ? [] : undefined;
+    const groups = byBinding.size === 0 ? [whole] : byBinding.values();
     for (const selected of groups) {
       const wait = await captureGroup(origin, selected);
       if (wait !== null) return wait;
@@ -146,30 +157,7 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
 
   const isCurrent = () => pins.every((read) => read());
   const covered = () => {
-    for (const source of retainedSources) {
-      if (!coveredSources.delete(source)) continue;
-      const pin = source.pinBodyCarry?.(signal, undefined);
-      void pin?.manifest
-        .then((manifest) => {
-          if (
-            !signal.aborted &&
-            manifest.complete &&
-            pin.isCurrent() &&
-            !manifest.bodies.some((item) =>
-              isUncoveredBodyCarry(source, pin.binding, item),
-            )
-          ) {
-            retireCoveredSource(source);
-          }
-        })
-        .catch((cause: unknown) => {
-          appLogger.error(
-            "[open-epic] could not retire the covered body",
-            { artifactId },
-            cause,
-          );
-        });
-    }
+    for (const source of retainedSources) retireCoveredSource(source);
     if (coveredRefs.size > 0) onCovered([...coveredRefs]);
   };
   return { kind: "captured", placements, isCurrent, covered };

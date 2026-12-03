@@ -1088,6 +1088,7 @@ describe("incremental frames naming a superseded doc identity", () => {
       "room-fence-coverage",
       coveringVector,
       "guid-superseded",
+      undefined,
     );
 
     // THE REDDENING ASSERTION.
@@ -1096,7 +1097,12 @@ describe("incremental frames naming a superseded doc identity", () => {
 
     // ...and the same vector under the CURRENT identity does retire it, which
     // is what makes the assertion above about the guid rather than the vector.
-    tier.applyCoverage("room-fence-coverage", coveringVector, "guid-current");
+    tier.applyCoverage(
+      "room-fence-coverage",
+      coveringVector,
+      "guid-current",
+      undefined,
+    );
     expect(entry.dirtyWatermarkStateVectorBase64).toBeNull();
     expect(tier.hasDivergence()).toBe(false);
 
@@ -1150,7 +1156,7 @@ describe("applyCoverage — the body lane's own retirement path for local diverg
     // running this after the covering half below would make it vacuous — a
     // tier that clears the watermark unconditionally on any `applyCoverage`
     // call would still pass.
-    tier.applyCoverage("room-coverage", preEditVector, null);
+    tier.applyCoverage("room-coverage", preEditVector, null, undefined);
     expect(tier.hasDivergence()).toBe(true);
     expect(entry.dirtyWatermarkStateVectorBase64).not.toBeNull();
 
@@ -1161,7 +1167,7 @@ describe("applyCoverage — the body lane's own retirement path for local diverg
     // trivially exact by construction, matching the covering-vector pattern
     // the null-vector pin above already uses for the `@1` `room-update` path.
     const coveringVector = encodeDocStateVectorBase64(entry.doc);
-    tier.applyCoverage("room-coverage", coveringVector, null);
+    tier.applyCoverage("room-coverage", coveringVector, null, undefined);
 
     expect(entry.dirtyWatermarkStateVectorBase64).toBeNull();
     expect(tier.hasDivergence()).toBe(false);
@@ -1234,6 +1240,7 @@ describe("zero-byte carry authority coverage", () => {
       request.artifactId,
       seed.hostStateVectorBase64,
       request.docGuid,
+      undefined,
     );
     await Promise.resolve();
     expect(finished).not.toHaveBeenCalled();
@@ -1243,6 +1250,7 @@ describe("zero-byte carry authority coverage", () => {
       request.artifactId,
       encodeDocStateVectorBase64(entry.doc),
       request.docGuid,
+      undefined,
     );
     expect(await preparing).toBe(true);
     expect(entry.carryAdmission).toMatchObject({
@@ -1272,6 +1280,7 @@ describe("zero-byte carry authority coverage", () => {
       request.artifactId,
       encodeDocStateVectorBase64(entry.doc),
       request.docGuid,
+      undefined,
     );
     expect(entry.carryAdmission).toBeNull();
     expect(
@@ -1302,11 +1311,17 @@ describe("zero-byte carry authority coverage", () => {
       request.artifactId,
       seed.hostStateVectorBase64,
       request.docGuid,
+      undefined,
     );
     await Promise.resolve();
     expect(finished).not.toHaveBeenCalled();
 
-    tier.applyCoverage(request.artifactId, firstVector, request.docGuid);
+    tier.applyCoverage(
+      request.artifactId,
+      firstVector,
+      request.docGuid,
+      undefined,
+    );
     await Promise.resolve();
     expect(entry.inFlightUpdate).not.toBeNull();
     expect(entry.pendingUpdates).toHaveLength(0);
@@ -1317,6 +1332,7 @@ describe("zero-byte carry authority coverage", () => {
       request.artifactId,
       encodeDocStateVectorBase64(entry.doc),
       request.docGuid,
+      undefined,
     );
     expect(await preparing).toBe(true);
     expect(entry.carryAdmission).toMatchObject({
@@ -1344,6 +1360,7 @@ describe("zero-byte carry authority coverage", () => {
       request.artifactId,
       seed.hostStateVectorBase64,
       request.docGuid,
+      undefined,
     );
     await Promise.resolve();
     expect(finished).not.toHaveBeenCalled();
@@ -1351,7 +1368,12 @@ describe("zero-byte carry authority coverage", () => {
     entry.doc.getText("body").insert(0, "later ");
     expect(entry.pendingUpdates).toHaveLength(2);
 
-    tier.applyCoverage(request.artifactId, firstVector, request.docGuid);
+    tier.applyCoverage(
+      request.artifactId,
+      firstVector,
+      request.docGuid,
+      undefined,
+    );
     await Promise.resolve();
     expect(entry.inFlightUpdate).not.toBeNull();
     expect(entry.pendingUpdates).toHaveLength(0);
@@ -1362,6 +1384,7 @@ describe("zero-byte carry authority coverage", () => {
       request.artifactId,
       encodeDocStateVectorBase64(entry.doc),
       request.docGuid,
+      undefined,
     );
     expect(await preparing).toBe(true);
     expect(entry.carryAdmission).toMatchObject({
@@ -1382,11 +1405,17 @@ describe("zero-byte carry authority coverage", () => {
       () => true,
     );
     entry.doc.getText("body").insert(0, "later ");
-    tier.applyCoverage(request.artifactId, firstVector, request.docGuid);
+    tier.applyCoverage(
+      request.artifactId,
+      firstVector,
+      request.docGuid,
+      undefined,
+    );
     tier.applyCoverage(
       request.artifactId,
       encodeDocStateVectorBase64(entry.doc),
       request.docGuid,
+      undefined,
     );
     expect(await preparing).toBe(true);
 
@@ -1399,6 +1428,106 @@ describe("zero-byte carry authority coverage", () => {
     ).toBe(false);
     expect(await tier.acceptExternalCarry(commit, () => true)).toBe(true);
     expect(await tier.acceptExternalCarry(commit, () => true)).toBe(false);
+  });
+});
+
+// The credit for acknowledged words proved against a seed (`admission:
+// "read"`): a read of the served copy, with no role, no write admission and
+// no wait, so a read-only successor settles them without a write.
+describe("read check of a served copy for acknowledged words", () => {
+  function withServedCopy() {
+    const harness = createHarness();
+    const { tier } = harness;
+    trackTierDisposal(tier);
+    const artifactId = "carry-read-check";
+    const docGuid = "served-guid";
+    const seed = makeSnapshotBytes("served words");
+    tier.acquireSync(artifactId);
+    tier.applySnapshot({
+      artifactRoomId: artifactId,
+      snapshotBytes: seed.bytes,
+      hostStateVectorBase64: seed.hostStateVectorBase64,
+      seed: "full",
+      docGuid,
+    });
+    const entry = requireHotEntry(tier, artifactId);
+    const request = {
+      artifactId,
+      docGuid,
+      binding: "binding",
+      target: { docGuid, attachment: "attachment", hold: "hold" },
+      generation: 1,
+      update: null,
+      seedSnapshot: Y.encodeSnapshot(Y.snapshot(entry.doc)),
+      admission: "read",
+    } as const;
+    return { ...harness, entry, request, docGuid };
+  }
+
+  it("answers for the proved seed with no writable role and sends nothing", async () => {
+    const { tier, session, sent, entry, request } = withServedCopy();
+    session.state.permissionRole = null;
+    session.state.canSendBodyWrites = false;
+    tier.revokeCarryAdmissions(request.artifactId);
+    expect(await tier.acceptExternalCarry(request, () => true)).toBe(true);
+    // The write-admitted path refuses the same request in the same state.
+    const unadmitted = { ...request, admission: undefined };
+    expect(await tier.acceptExternalCarry(unadmitted, () => true)).toBe(false);
+    expect(sent).toHaveLength(0);
+    expect(entry.carryAdmission).toBeNull();
+    expect(entry.carryWaiters.size).toBe(0);
+    expect(entry.pendingCarrySeed).toBeNull();
+  });
+
+  it("refuses at once a seed the served copy does not equal", async () => {
+    const { tier, sent, request } = withServedCopy();
+    const other = new Y.Doc();
+    other.getText("body").insert(0, "a word the copy lacks");
+    const seedSnapshot = Y.encodeSnapshot(Y.snapshot(other));
+    other.destroy();
+    expect(
+      await tier.acceptExternalCarry({ ...request, seedSnapshot }, () => true),
+    ).toBe(false);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("refuses once a refresh changed the copy after the proof, and answers for the refreshed seed", async () => {
+    const { tier, sent, entry, request, docGuid } = withServedCopy();
+    tier.applyUpdate(
+      request.artifactId,
+      makeSnapshotBytes("refreshed").bytes,
+      null,
+      docGuid,
+    );
+    expect(await tier.acceptExternalCarry(request, () => true)).toBe(false);
+    const refreshed = {
+      ...request,
+      seedSnapshot: Y.encodeSnapshot(Y.snapshot(entry.doc)),
+    };
+    expect(await tier.acceptExternalCarry(refreshed, () => true)).toBe(true);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("refuses another document, and an attachment that is no longer current", async () => {
+    const { tier, request } = withServedCopy();
+    expect(
+      await tier.acceptExternalCarry(
+        { ...request, docGuid: "superseded-guid" },
+        () => true,
+      ),
+    ).toBe(false);
+    expect(await tier.acceptExternalCarry(request, () => false)).toBe(false);
+  });
+
+  it("refuses while the copy holds a local edit no coverage has confirmed", async () => {
+    const { tier, entry, request } = withServedCopy();
+    entry.doc.getText("body").insert(0, "unconfirmed ");
+    const local = {
+      ...request,
+      seedSnapshot: Y.encodeSnapshot(Y.snapshot(entry.doc)),
+    };
+    expect(await tier.acceptExternalCarry(local, () => true)).toBe(false);
+    expect(entry.pendingCarrySeed).toBeNull();
   });
 });
 
@@ -1750,6 +1879,7 @@ describe("outbound body updates — the transport's ANSWER decides whether bytes
       artifactRoomId,
       encodeDocStateVectorBase64(authority),
       docGuid,
+      undefined,
     );
     const acceptedAfterFirstAck = shippedUpdates(harness);
     expect(acceptedAfterFirstAck).toHaveLength(2);
@@ -1774,6 +1904,7 @@ describe("outbound body updates — the transport's ANSWER decides whether bytes
       artifactRoomId,
       encodeDocStateVectorBase64(authority),
       docGuid,
+      undefined,
     );
     expect(shippedUpdates(harness)).toHaveLength(2);
     expect(entry.dirtyWatermarkStateVectorBase64).toBeNull();
@@ -1817,6 +1948,7 @@ describe("outbound body updates — the transport's ANSWER decides whether bytes
       artifactRoomId,
       encodeDocStateVectorBase64(authority),
       docGuid,
+      undefined,
     );
 
     expect(entry.inFlightUpdate).toBeNull();
@@ -1990,7 +2122,12 @@ describe("atomic named body admission", () => {
       expect(sent).toHaveLength(1);
       expect(tier.hasDivergence()).toBe(true);
 
-      tier.applyCoverage(room, encodeDocStateVectorBase64(editor), docGuid);
+      tier.applyCoverage(
+        room,
+        encodeDocStateVectorBase64(editor),
+        docGuid,
+        undefined,
+      );
       expect(tier.readOwedSources(room)).toEqual([]);
       expect(tier.hasDivergence()).toBe(false);
     } finally {

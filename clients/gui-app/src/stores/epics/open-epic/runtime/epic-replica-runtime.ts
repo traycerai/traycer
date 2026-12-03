@@ -1,6 +1,7 @@
 import type {
   ArtifactBodyCarryManifest,
   BodyCutCoverage,
+  BodyOffered,
   ArtifactBodyTakeoverSeed,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { RuntimeWorkerCallRequest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -61,6 +62,7 @@ import type {
   SendOutcome,
 } from "@traycer-clients/shared/replica-runtime";
 import {
+  commandOwesWork,
   createCommandQueue,
   createTransactionalProjectionSink,
 } from "@traycer-clients/shared/replica-runtime";
@@ -173,6 +175,7 @@ export interface EpicReplicaRuntimeOptions {
    */
   readonly delivery: EpicRuntimeDelivery;
   readonly onBodyCutCoverage?: (coverage: BodyCutCoverage) => void;
+  readonly onBodyOffered?: (offered: BodyOffered) => void;
   /**
    * Where this runtime's bytes are reported.
    *
@@ -549,6 +552,7 @@ export interface EpicReplicaRuntime {
   readArtifactBodyCarryManifest(
     input: RuntimeWorkerCallRequest<"body/read-carry">,
   ): ArtifactBodyCarryManifest;
+  pauseArtifactBodySending(paused: boolean): void;
   readArtifactBodyReplaySource(
     docKey: string,
     sourceDocGuid: string | null,
@@ -794,6 +798,7 @@ export function createEpicReplicaRuntime(
     // inbound room frame, and the closure gated them for that reason.
     onDivergenceChanged: () => records.refreshDivergence(),
     onBodyCutCoverage: (coverage) => options.onBodyCutCoverage?.(coverage),
+    onBodyOffered: (offered) => options.onBodyOffered?.(offered),
     onSentBatchRevoked: (artifactId) => {
       if (installedArm === "lanes")
         laneArm?.bodies.retireAfterPermissionLoss(artifactId);
@@ -1540,6 +1545,7 @@ export function createEpicReplicaRuntime(
           // against state this client threw away.
           readDocSeed: (artifactId) => tier.readDocSeedOffer(artifactId),
           onRoomEvent: (event, bodyMoved) => {
+            if (bodyMoved) rooms.noteBodyMoved(event.artifactRoomId);
             // The pool opens a successor lane on a move. Keep the pending
             // body until its seed tells us whether the editor changed.
             if (
@@ -2514,6 +2520,8 @@ export function createEpicReplicaRuntime(
     },
     settleArtifactBodyColdState: (docKey, update, expectedDocGuid) =>
       tier.settleColdState(docKey, update, expectedDocGuid),
+    pauseArtifactBodySending: (paused) =>
+      tier.pauseSending(paused ? (docKey) => rooms.isOnChain(docKey) : null),
     retryArtifactBody: (artifactId) => {
       if (installedArm === "lanes") laneArm?.bodies.retry(artifactId);
     },
@@ -2521,6 +2529,8 @@ export function createEpicReplicaRuntime(
       tier.cancelCarryAvailability(docKey),
     acceptArtifactBodyCarry: async (input, isCurrentTarget) => {
       const { artifactId, docGuid, generation } = input;
+      // A read check needs the lane served, not writable.
+      const readsOnly = input.admission === "read";
       function isCurrentAttachment(): boolean {
         const rooms = roomsSink.read().artifactRooms;
         return (
@@ -2530,7 +2540,7 @@ export function createEpicReplicaRuntime(
           rooms.docGuidByArtifactId?.[artifactId] === docGuid &&
           rooms.bodyGenerationByArtifactId?.[artifactId] === generation &&
           rooms.reconnectingByArtifactId?.[artifactId] !== true &&
-          rooms.readOnlyByArtifactId?.[artifactId] !== true &&
+          (readsOnly || rooms.readOnlyByArtifactId?.[artifactId] !== true) &&
           isCurrentTarget()
         );
       }
@@ -2561,7 +2571,7 @@ export function createEpicReplicaRuntime(
           manifest.complete &&
           root.dirtyWatermarkStateVectorBase64 === null &&
           root.unsyncedQueueSize === 0 &&
-          root.writeCommands.length === 0,
+          !root.writeCommands.some(commandOwesWork),
       };
     },
     readArtifactBodyReplaySource: (docKey, sourceDocGuid, targetDocGuid) =>
