@@ -364,6 +364,11 @@ interface CardRenderOptions {
   readonly isLocalMachine: boolean;
   readonly hostId?: string;
   readonly previewLocalFactsSupported?: boolean;
+  readonly statusController?: CardStatusController;
+}
+
+interface CardStatusController {
+  update: (status: EnvironmentStatusResponseV13) => void;
 }
 
 function setEnvironmentDirectory(
@@ -399,13 +404,17 @@ function renderCardWithRetry(
   handlers: MockHandlerMap<HostRpcRegistry>,
   retrySupported: boolean,
 ): QueryClient {
-  return renderCardWithBinding(status, handlers, {
-    binding: PERSONAL_BINDING,
-    retrySupported,
-    owner: null,
-    isLocalMachine: false,
-    previewLocalFactsSupported: true,
-  });
+  return renderCardWithBinding(
+    status,
+    handlers,
+    {
+      binding: PERSONAL_BINDING,
+      retrySupported,
+      owner: null,
+      isLocalMachine: false,
+      previewLocalFactsSupported: true,
+    },
+  );
 }
 
 function renderCardWithBinding(
@@ -441,7 +450,7 @@ function renderCardWithBinding(
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const railFollowRef: RefObject<RailFollowOwner | null> = { current: null };
-  render(
+  const cardTree = (cardStatus: EnvironmentStatusResponseV13) => (
     <QueryClientProvider client={queryClient}>
       <WithReceipt>
         {(receipt) => (
@@ -449,7 +458,7 @@ function renderCardWithBinding(
             client={client}
             hostId={hostId}
             hostName="Old laptop"
-            status={status}
+            status={cardStatus}
             binding={
               options.binding.hostId === hostId
                 ? options.binding
@@ -462,8 +471,13 @@ function renderCardWithBinding(
           />
         )}
       </WithReceipt>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(cardTree(status));
+  if (options.statusController !== undefined) {
+    options.statusController.update = (nextStatus) =>
+      view.rerender(cardTree(nextStatus));
+  }
   return queryClient;
 }
 
@@ -471,13 +485,17 @@ function renderCardOnThisComputer(
   status: EnvironmentStatusResponseV13,
   handlers: MockHandlerMap<HostRpcRegistry>,
 ): QueryClient {
-  return renderCardWithBinding(status, handlers, {
-    binding: PERSONAL_BINDING,
-    retrySupported: true,
-    owner: CURRENT_USER,
-    isLocalMachine: true,
-    previewLocalFactsSupported: true,
-  });
+  return renderCardWithBinding(
+    status,
+    handlers,
+    {
+      binding: PERSONAL_BINDING,
+      retrySupported: true,
+      owner: CURRENT_USER,
+      isLocalMachine: true,
+      previewLocalFactsSupported: true,
+    },
+  );
 }
 
 beforeEach(() => {
@@ -1031,6 +1049,48 @@ describe("<HostOverviewSettingsCard />", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(screen.getByTestId("overview-stop-sharing")).toBeTruthy();
+  });
+
+  it("holds the Environment source during a give and offers Personal again when it ends", async () => {
+    const statusController: CardStatusController = {
+      update: () => undefined,
+    };
+    const giveStatus = giveMoveStatus("running", GIVE_ATTEMPT_ID);
+    renderCardWithBinding(
+      {
+        ...giveStatus,
+        planes: { records: "local", broker: "local", room: "local" },
+      },
+      {},
+      {
+        binding: PERSONAL_BINDING,
+        retrySupported: true,
+        owner: null,
+        isLocalMachine: false,
+        statusController,
+      },
+    );
+
+    const heldSource = screen.getByRole("combobox", { name: "Environment" });
+    expect(heldSource.hasAttribute("disabled")).toBe(true);
+    expect(heldSource.textContent).toBe("Old laptop");
+    fireEvent.keyDown(heldSource, { key: "ArrowDown" });
+    expect(
+      screen.queryByRole("option", { name: /^Personal/ }),
+    ).toBeNull();
+
+    statusController.update({
+      ...giveStatus,
+      move: null,
+      planes: { records: "local", broker: "local", room: "local" },
+    });
+
+    const source = screen.getByRole("combobox", { name: "Environment" });
+    expect(source.hasAttribute("disabled")).toBe(false);
+    fireEvent.keyDown(source, { key: "ArrowDown" });
+    expect(
+      await screen.findByRole("option", { name: /^Personal/ }),
+    ).toBeTruthy();
   });
 
   it("shows no count while the move has registered no item", () => {
