@@ -42,15 +42,21 @@ const resolveDroppedFilePaths = vi.hoisted(() =>
   vi.fn((_files: ReadonlyArray<File>) => Promise.resolve([] as string[])),
 );
 
-vi.mock("@/hooks/artifacts/use-artifact-image-operations", () => ({
-  useArtifactImageOperations: () => ({
-    supported: true,
-    prepareBytes,
-    prepareRemote: vi.fn(),
-    commit,
-    abort,
+vi.mock(
+  "@/hooks/artifacts/use-artifact-image-operations",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/artifacts/use-artifact-image-operations")
+    >()),
+    useArtifactImageOperations: () => ({
+      supported: true,
+      prepareBytes,
+      prepareRemote: vi.fn(),
+      commit,
+      abort,
+    }),
   }),
-}));
+);
 
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({

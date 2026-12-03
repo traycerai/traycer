@@ -16,6 +16,15 @@ import { epicMutationKeys } from "@/lib/query-keys";
 export const PREPARE_ARTIFACT_IMAGE_METHOD = "epic.prepareArtifactImage";
 export const FINISH_ARTIFACT_IMAGE_METHOD = "epic.finishArtifactImage";
 
+const MAX_ARTIFACT_IMAGE_PASTE_BYTES = 3_348_000;
+
+export class ArtifactImageTooLargeError extends Error {
+  constructor() {
+    super("Couldn't add the image to this artifact.");
+    this.name = "ArtifactImageTooLargeError";
+  }
+}
+
 export type ArtifactImagePreparation = Extract<
   PrepareArtifactImageResponse,
   { readonly ok: true }
@@ -73,8 +82,12 @@ export function useArtifactImageOperations(
     [epicId, prepareMutation],
   );
   const prepareBytes = useCallback(
-    (bytes: Uint8Array) =>
-      prepare({ kind: "bytes", base64: bytesToBase64(bytes) }),
+    async (bytes: Uint8Array) => {
+      if (bytes.byteLength > MAX_ARTIFACT_IMAGE_PASTE_BYTES) {
+        throw new ArtifactImageTooLargeError();
+      }
+      return prepare({ kind: "bytes", base64: bytesToBase64(bytes) });
+    },
     [prepare],
   );
   const prepareRemote = useCallback(

@@ -2693,11 +2693,17 @@ export type ChatPublicationStateResponse = z.infer<
 export const MAX_ARTIFACT_IMAGE_BYTES = 30 * 1024 * 1024;
 const MAX_ARTIFACT_IMAGE_BASE64_LENGTH =
   4 * Math.ceil(MAX_ARTIFACT_IMAGE_BYTES / 3);
+// Published in v1.0. Running this pattern can exhaust the regex stack.
+const ARTIFACT_IMAGE_BASE64_PATTERN =
+  "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$";
 const artifactImageBase64Schema = lazySchema(() =>
   z
     .string()
     .max(MAX_ARTIFACT_IMAGE_BASE64_LENGTH)
-    .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/),
+    .refine(
+      (value) => value.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(value),
+    )
+    .check(z.meta({ pattern: ARTIFACT_IMAGE_BASE64_PATTERN })),
 );
 
 export const prepareArtifactImageRequestSchema = lazySchema(() =>

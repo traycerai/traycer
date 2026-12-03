@@ -14,7 +14,10 @@ import type {
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { commitArtifactImageWithRetry } from "./commit-artifact-image-with-retry";
-import { useArtifactImageOperations } from "./use-artifact-image-operations";
+import {
+  ArtifactImageTooLargeError,
+  useArtifactImageOperations,
+} from "./use-artifact-image-operations";
 
 export interface PreparedArtifactImage {
   readonly operationId: string;
@@ -198,15 +201,15 @@ export function useArtifactImagePaste(
       },
       onRejected: (error, aborted) => {
         if (aborted) return;
+        const detail = error instanceof Error ? error.message : null;
         reportableErrorToast(
           "Couldn't add the image to this artifact.",
-          {
-            description:
-              error instanceof Error ? error.message : "Please try again.",
-          },
+          error instanceof ArtifactImageTooLargeError
+            ? undefined
+            : { description: detail ?? "Please try again." },
           {
             title: "Could not add artifact image",
-            message: error instanceof Error ? error.message : null,
+            message: detail,
             code: null,
             source: "Artifact editor",
           },
