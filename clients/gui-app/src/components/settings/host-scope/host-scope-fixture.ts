@@ -172,6 +172,40 @@ export function hostOptionsFixture(
   };
 }
 
+/** A team's physical computer, connectable; `isLocalMachine` says whether this app runs on it. */
+export function teamComputerOptionFixture(
+  hostId: string,
+  isLocalMachine: boolean,
+): HostScopeOption {
+  return hostScopeOptionFixture({
+    hostId,
+    name: hostId,
+    kind: "machine",
+    isLocalMachine,
+    isActive: false,
+    connectable: true,
+    item: {
+      hostId,
+      displayName: hostId,
+      platform: "linux-x64",
+      kind: "machine",
+      publicKey: "pk",
+      createdAt: new Date(0).toISOString(),
+      updatePolicy: "manual",
+      status: {
+        connectivity: "connectable",
+        viewerReachability: "unknown",
+        clientCloud: "ok",
+        updateState: "current",
+        appVersion: "1.4.2",
+        lastSeenAt: new Date(0).toISOString(),
+      },
+      owner: { kind: "team", id: "team-a", name: "Alpha" },
+    },
+    sandbox: null,
+  });
+}
+
 export function noHostsScopeModule() {
   const scope = hostScopeFixture({ host: null });
   const useHostScope = () => scope;
