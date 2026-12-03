@@ -3292,19 +3292,9 @@ function deliverArtifactDocUpdate(
 }
 
 /**
- * The pool is lost before the window has left it. For a document on the
- * revision chain a window waits for a pool that serves, so an unanswered or
- * never-sent word reaches the computer by the carry only when the pool cannot
- * answer any more.
+ * The pool's session fails before the window has left it, so it can answer
+ * nothing more. A window that is not finished with the pool stays until then.
  */
-function breakPoolConnection(session: CapturedPoolTaskSession): void {
-  assertPoolTaskLanes(session, "expected the pool's task lanes");
-  act(() => {
-    session.status.onConnectionStatus("reconnecting", null, null, null);
-    session.state.onConnectionStatus("reconnecting", null, null, null);
-  });
-}
-
 async function failPoolTask(
   session: CapturedPoolTaskSession,
   handle: OpenEpicStoreHandle,
@@ -14421,7 +14411,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           computerSession,
           "expected the returning computer lanes",
         );
-        breakPoolConnection(pool.session);
+        await failPoolTask(pool.session, pool.handle);
         act(() => {
           computerSession.status.onConnectionStatus("open", null, null, null);
           computerSession.state.onConnectionStatus("open", null, null, null);

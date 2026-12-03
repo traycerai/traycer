@@ -1428,7 +1428,7 @@ function computerGuid(computer: WaitRigComputer, d: WaitRigDocument): string {
   return `${computer.epoch}-guid-${d.artifactId}`;
 }
 
-function deliverPositionedDoc(
+export function deliverPositionedDoc(
   lane: CapturedPoolBodyLane,
   authorityEpoch: string,
   {
@@ -1463,7 +1463,7 @@ function deliverPositionedDoc(
   );
 }
 
-function deliverPositionedDocAck(
+export function deliverPositionedDocAck(
   lane: CapturedPoolBodyLane,
   authorityEpoch: string,
   {
