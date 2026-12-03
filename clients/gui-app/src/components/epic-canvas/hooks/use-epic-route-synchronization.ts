@@ -163,7 +163,7 @@ export function useEpicRouteSynchronization(
   const armChats = useEnvironmentArmChats(epicId);
   const sessionHostId = useEpicSessionHostId();
   const poolServesTask = sessionHostId === POOL_HOST_ID;
-  const poolChats = intent.poolChats ?? null;
+  const poolChats = intent.poolChats;
   // The pool projects published chats through epic.listChatRecords and
   // does not serve epic.listCloudChats. That projection settles the landing.
   const cloudLandingChat = useMemo(
@@ -174,9 +174,13 @@ export function useEpicRouteSynchronization(
     [poolServesTask, poolChats, cloudChats.data],
   );
   const hasLandingCandidate = records.length > 0 || cloudLandingChat !== null;
-  const landingChatsAnswered = poolServesTask
-    ? chatRecordListAuthoritative && poolChats !== null
-    : areLandingChatsAnswered(chatRecordListAuthoritative, records, cloudChats);
+  const landingChatsAnswered = areLandingChatsAnswered(
+    chatRecordListAuthoritative,
+    records,
+    cloudChats,
+    poolServesTask,
+    poolChats,
+  );
   const servingWitnessPresent = use(ChatServingWitnessContext) !== null;
   // A chat a member creates on a team host is environment-owned, so its row
   // reaches this client only as the arm's published cloud row - never as a
@@ -1015,8 +1019,11 @@ function areLandingChatsAnswered(
     readonly isSuccess: boolean;
     readonly isError: boolean;
   },
+  poolServesTask: boolean,
+  poolChats: EpicRouteFocusIntent["poolChats"],
 ): boolean {
   if (!chatRecordListAuthoritative) return false;
+  if (poolServesTask) return poolChats !== null && poolChats !== undefined;
   if (records.some((record) => record.type === "chat")) return true;
   return !cloudChats.isEnabled || cloudChats.isSuccess || cloudChats.isError;
 }
@@ -1043,16 +1050,16 @@ function landingTileRef(
 ): EpicCanvasTileRef {
   if (landing.kind === "record") {
     const { record } = landing;
-    const poolChat =
+    const poolChatOwnerUserId =
       session.sessionHostId === POOL_HOST_ID && record.type === "chat"
-        ? session.chats.byId[record.id]
-        : undefined;
-    if (poolChat?.userId != null) {
+        ? (session.chats.byId[record.id]?.userId ?? null)
+        : null;
+    if (poolChatOwnerUserId !== null) {
       return makeChatOpenTileRef({
         taskId: session.epicId,
         chatId: record.id,
         ownerHostId: record.hostId,
-        ownerUserId: poolChat.userId,
+        ownerUserId: poolChatOwnerUserId,
         ownerIsUnreachable:
           record.hostId === POOL_HOST_ID ||
           !cloudChatOpensLive(readHostDirectoryEntry(record.hostId), false),

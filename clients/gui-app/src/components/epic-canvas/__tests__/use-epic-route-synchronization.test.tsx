@@ -1877,7 +1877,7 @@ describe("useEpicRouteSynchronization", () => {
         hostId: POOL_HOST_ID,
         ownerHostId: "owner-host",
       };
-      expect(openedTileRefs()).toMatchObject([copy]);
+      await waitFor(() => expect(openedTileRefs()).toMatchObject([copy]));
 
       testState.sessionHostId = "owner-host";
       testState.cloudChatListAnswered = true;
@@ -1898,7 +1898,7 @@ describe("useEpicRouteSynchronization", () => {
       expect(openedTileIds()).toEqual([]);
 
       hook.rerender({ ...intent, poolChats: [] });
-      expect(openedTileIds()).toEqual(["spec-1"]);
+      await waitFor(() => expect(openedTileIds()).toEqual(["spec-1"]));
     });
   });
 

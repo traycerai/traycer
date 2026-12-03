@@ -446,7 +446,7 @@ export function useEpicSyncChatRecords(
   return useMemo(() => {
     if (hostId !== POOL_HOST_ID) return null;
     if (recordListUnsupported) return [];
-    if (answer?.chats == null) return null;
+    if (answer === null || answer.chats === null) return null;
     return answer.chats.map((row): CloudChatSummary => ({
       identity: {
         taskId: epicId,
