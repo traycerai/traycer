@@ -28,10 +28,18 @@ import type {
 } from "@traycer-clients/shared/epic-lanes";
 import type { ArtifactStreamCallbacks } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import type {
+  EpicStateSnapshotFrame,
+  EpicStateStreamCallbacks,
+} from "@traycer-clients/shared/host-transport/epic-state-stream-client";
+import type {
   EpicStatusSnapshotFrame,
   EpicStatusStreamCallbacks,
 } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
-import { artifactSubscribeServerFrameSchemaV10 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
+import {
+  artifactSubscribeServerFrameSchemaV10,
+  artifactSubscribeServerFrameSchemaV12,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import {
@@ -43,10 +51,7 @@ import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dir
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
-import type {
-  ArtifactAttachmentReadClient,
-  ArtifactAttachmentScopeValue,
-} from "@/lib/attachments/artifact-attachment-scope-context";
+import type { ArtifactAttachmentReadClient } from "@/lib/attachments/artifact-attachment-scope-context";
 import { imageBlobCache } from "@/lib/attachments/image-blob-cache";
 import {
   resetArtifactAttachmentHostSupport,
@@ -56,15 +61,15 @@ import { IMAGE_UNAVAILABLE_GRACE_MS } from "@/lib/attachments/use-image-blob-url
 import {
   FOUND_ANSWER,
   MISSING_ANSWER,
-  scopeWith,
 } from "@/lib/attachments/__tests__/artifact-attachment-fixtures";
 import { CollabTileBody } from "../collab-tile-body";
 
-const { scopeRef } = vi.hoisted(() => ({
-  scopeRef: { current: null as ArtifactAttachmentScopeValue | null },
+const { hostClientRef } = vi.hoisted(() => ({
+  hostClientRef: { current: null as ArtifactAttachmentReadClient | null },
 }));
 
 const TEST_ID = "collab-tile";
+const EPIC_ID = "epic-collab-tile-reconnect";
 const EPOCH = "epoch-1";
 const IMAGE_HASH = "a".repeat(64);
 
@@ -112,14 +117,13 @@ vi.mock("@/hooks/comments/use-lane-comment-threads", () => ({
   useEpicLaneCommentThreads: () => null,
   useEpicLaneCommentThreadsDroppedAt: () => null,
 }));
+// The host client is the boundary: the tile builds its own attachment scope
+// from it, the epic and the node it shows.
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => null,
+  useTabHostClient: () => hostClientRef.current,
 }));
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
   useTabHostId: () => "host-1",
-}));
-vi.mock("@/lib/attachments/use-artifact-attachment-scope-value", () => ({
-  useArtifactAttachmentScopeValue: () => scopeRef.current,
 }));
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => false,
@@ -190,12 +194,15 @@ async function flushUnderFakeTimers(handle: OpenedStoreForTest): Promise<void> {
   await flushed;
 }
 
-function statusSnapshot(): EpicStatusSnapshotFrame {
+function statusSnapshot(
+  authorityEpoch: string,
+  securityEpoch: number,
+): EpicStatusSnapshotFrame {
   const parsed = epicStatusSubscribeServerFrameSchemaV11.parse({
     kind: "snapshot",
     hasBinaryPayload: false,
-    authorityEpoch: EPOCH,
-    securityEpoch: 1,
+    authorityEpoch,
+    securityEpoch,
     permissionRole: "editor",
     cloudSyncStatus: "connected",
     dirty: false,
@@ -208,14 +215,49 @@ function statusSnapshot(): EpicStatusSnapshotFrame {
   return parsed;
 }
 
+/** The records lane's report that the authority moved to `authorityEpoch`. */
+function stateEpochChangedSnapshot(
+  authorityEpoch: string,
+): EpicStateSnapshotFrame {
+  const parsed = epicStateSubscribeServerFrameSchemaV11.parse({
+    kind: "snapshot",
+    authorityEpoch,
+    position: 0,
+    basis: "authorityEpochChanged",
+    reconciledWithCloud: false,
+    epicMeta: { revision: 0, meta: { title: "Epic Title", updatedAt: 1000 } },
+    artifactRecords: [],
+    deletedArtifacts: [],
+    roleClaims: { revision: 0, claims: [] },
+    commentThreads: [],
+    hasBinaryPayload: false,
+  });
+  if (parsed.kind !== "snapshot") {
+    throw new Error(`expected a snapshot frame, got ${parsed.kind}`);
+  }
+  return parsed;
+}
+
 interface BodyRig {
   readonly handle: OpenedStoreForTest;
   /** The status lane names the epoch bodies attach under. */
   announceEpoch(): Promise<void>;
-  /** The host reports a non-terminal `unavailable` on the lane that is open. */
-  deliverUnavailable(artifactId: string, terminal: boolean): Promise<void>;
+  /** The status lane reports this epoch and security epoch. */
+  statusReports(authorityEpoch: string, securityEpoch: number): Promise<void>;
+  /** The records lane reports, first, that the authority moved to this epoch. */
+  recordsReportAuthorityMoved(authorityEpoch: string): Promise<void>;
+  /** The host reports `unavailable` with this wire code on the lane that is open. */
+  deliverUnavailable(
+    artifactId: string,
+    terminal: boolean,
+    code: "bodyUnavailable" | "bodyMoved",
+  ): Promise<void>;
   /** The host serves this body on the lane that is open. */
   seedDoc(artifactId: string, docGuid: string): Promise<void>;
+  /** How many adapters this body has opened, the replaced ones included. */
+  adaptersOpened(artifactId: string): number;
+  /** The host serves this body on the first adapter the body opened, which a later one replaced. */
+  seedDocOnFirstAdapter(artifactId: string, docGuid: string): Promise<void>;
   /** The host sends one more edit of the body, which leaves the image node alone. */
   changeBody(artifactId: string, docGuid: string): Promise<void>;
   /** The body's stream reports its first connection. */
@@ -226,19 +268,30 @@ interface BodyRig {
 
 function createBodyRig(): BodyRig {
   let statusCallbacks: EpicStatusStreamCallbacks | null = null;
-  // Captured PER ARTIFACT ID: a tile that switches artifacts opens a SECOND
-  // lane for the new id, and seeding/refusing has to reach the right one.
-  const bodyCallbacksByArtifactId = new Map<string, ArtifactStreamCallbacks>();
+  let stateCallbacks: EpicStateStreamCallbacks | null = null;
+  // Every adapter a body opened, in order: a tile that switches artifacts
+  // opens a SECOND lane for the new id, and a replaced adapter's callbacks
+  // stay reachable, as the host's still-open stream is until its close lands.
+  const adapters: Array<{
+    readonly artifactId: string;
+    readonly authorityEpoch: string;
+    readonly callbacks: ArtifactStreamCallbacks;
+  }> = [];
 
   const statusFactory: EpicStatusStreamClientFactory = (_epicId, callbacks) => {
     statusCallbacks = callbacks;
     return { close: () => undefined };
   };
-  const stateFactory: EpicStateStreamClientFactory = () => ({
-    close: () => undefined,
-  });
+  const stateFactory: EpicStateStreamClientFactory = (_epicId, callbacks) => {
+    stateCallbacks = callbacks;
+    return { close: () => undefined };
+  };
   const artifactFactory: ArtifactStreamClientFactory = (request) => {
-    bodyCallbacksByArtifactId.set(request.artifactId, request.callbacks);
+    adapters.push({
+      artifactId: request.artifactId,
+      authorityEpoch: request.authorityEpoch,
+      callbacks: request.callbacks,
+    });
     return {
       applyUpdate: () => undefined,
       awareness: () => undefined,
@@ -256,7 +309,7 @@ function createBodyRig(): BodyRig {
   };
 
   const handle = openStoreForTest({
-    epicId: "epic-collab-tile-reconnect",
+    epicId: EPIC_ID,
     userId: null,
     factories: {
       streamClientFactory: () => {
@@ -272,12 +325,43 @@ function createBodyRig(): BodyRig {
     return statusCallbacks;
   }
 
-  function liveBody(artifactId: string): ArtifactStreamCallbacks {
-    const callbacks = bodyCallbacksByArtifactId.get(artifactId);
-    if (callbacks === undefined) {
+  function adapterOf(artifactId: string, which: "first" | "latest") {
+    const opened = adapters.filter(
+      (adapter) => adapter.artifactId === artifactId,
+    );
+    const adapter = which === "first" ? opened.at(0) : opened.at(-1);
+    if (adapter === undefined) {
       throw new Error(`no body lane was opened for ${artifactId}`);
     }
-    return callbacks;
+    return adapter;
+  }
+
+  function liveBody(artifactId: string): ArtifactStreamCallbacks {
+    return adapterOf(artifactId, "latest").callbacks;
+  }
+
+  async function seedOn(
+    which: "first" | "latest",
+    artifactId: string,
+    docGuid: string,
+  ): Promise<void> {
+    const adapter = adapterOf(artifactId, which);
+    const donor = donorOf(artifactId);
+    const parsed = artifactSubscribeServerFrameSchemaV10.parse({
+      kind: "doc",
+      hasBinaryPayload: true,
+      authorityEpoch: adapter.authorityEpoch,
+      artifactId,
+      docGuid,
+      stateVectorBase64: encodeDocStateVectorBase64(donor),
+    });
+    if (parsed.kind !== "doc") {
+      throw new Error(`expected a doc frame, got ${parsed.kind}`);
+    }
+    await act(async () => {
+      adapter.callbacks.onDoc(parsed, Y.encodeStateAsUpdate(donor));
+      await settle();
+    });
   }
 
   // Two drains, for the same reason the lease-survival and refusal-recovery
@@ -293,20 +377,40 @@ function createBodyRig(): BodyRig {
     handle,
     async announceEpoch(): Promise<void> {
       await act(async () => {
-        liveStatus().onSnapshot(statusSnapshot(), true);
+        liveStatus().onSnapshot(statusSnapshot(EPOCH, 1), true);
+        await settle();
+      });
+    },
+    async statusReports(
+      authorityEpoch: string,
+      securityEpoch: number,
+    ): Promise<void> {
+      await act(async () => {
+        liveStatus().onSnapshot(
+          statusSnapshot(authorityEpoch, securityEpoch),
+          true,
+        );
+        await settle();
+      });
+    },
+    async recordsReportAuthorityMoved(authorityEpoch: string): Promise<void> {
+      await act(async () => {
+        if (stateCallbacks === null) throw new Error("no state client");
+        stateCallbacks.onSnapshot(stateEpochChangedSnapshot(authorityEpoch));
         await settle();
       });
     },
     async deliverUnavailable(
       artifactId: string,
       terminal: boolean,
+      code: "bodyUnavailable" | "bodyMoved",
     ): Promise<void> {
-      const parsed = artifactSubscribeServerFrameSchemaV10.parse({
+      const parsed = artifactSubscribeServerFrameSchemaV12.parse({
         kind: "unavailable",
         hasBinaryPayload: false,
-        authorityEpoch: EPOCH,
+        authorityEpoch: adapterOf(artifactId, "latest").authorityEpoch,
         artifactId,
-        code: "bodyUnavailable",
+        code,
         reason: "test",
         terminal,
       });
@@ -319,22 +423,15 @@ function createBodyRig(): BodyRig {
       });
     },
     async seedDoc(artifactId: string, docGuid: string): Promise<void> {
-      const donor = donorOf(artifactId);
-      const parsed = artifactSubscribeServerFrameSchemaV10.parse({
-        kind: "doc",
-        hasBinaryPayload: true,
-        authorityEpoch: EPOCH,
-        artifactId,
-        docGuid,
-        stateVectorBase64: encodeDocStateVectorBase64(donor),
-      });
-      if (parsed.kind !== "doc") {
-        throw new Error(`expected a doc frame, got ${parsed.kind}`);
-      }
-      await act(async () => {
-        liveBody(artifactId).onDoc(parsed, Y.encodeStateAsUpdate(donor));
-        await settle();
-      });
+      await seedOn("latest", artifactId, docGuid);
+    },
+    adaptersOpened: (artifactId: string): number =>
+      adapters.filter((adapter) => adapter.artifactId === artifactId).length,
+    async seedDocOnFirstAdapter(
+      artifactId: string,
+      docGuid: string,
+    ): Promise<void> {
+      await seedOn("first", artifactId, docGuid);
     },
     async bodyStreamOpened(artifactId: string): Promise<void> {
       await act(async () => {
@@ -366,7 +463,7 @@ function createBodyRig(): BodyRig {
       const parsed = artifactSubscribeServerFrameSchemaV10.parse({
         kind: "docUpdate",
         hasBinaryPayload: true,
-        authorityEpoch: EPOCH,
+        authorityEpoch: adapterOf(artifactId, "latest").authorityEpoch,
         artifactId,
         docGuid,
       });
@@ -482,6 +579,28 @@ function createHostHoldingTheFirstAsk(): HeldAskHost {
   };
 }
 
+/** Every ask for an epic or artifact the mounted tile does not own. */
+const foreignAsks: Array<{ epicId: string; artifactId: string }> = [];
+
+/**
+ * The host client the tile resolves, answering only for the epic and artifact
+ * the tile owns: any other id is answered `missing` and recorded.
+ */
+function clientFor(host: ImageHost): ArtifactAttachmentReadClient {
+  return {
+    requestWithSignal: (method, params, signal) => {
+      if (params.epicId !== EPIC_ID || params.artifactId !== NODE.id) {
+        foreignAsks.push({
+          epicId: params.epicId,
+          artifactId: params.artifactId,
+        });
+        return Promise.resolve(MISSING_ANSWER);
+      }
+      return host.requestWithSignal(method, params, signal);
+    },
+  };
+}
+
 async function advance(ms: number): Promise<void> {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
@@ -515,10 +634,12 @@ describe("a ticket image on its own computer, through the real tile", () => {
   });
 
   afterEach(() => {
+    // A tile that asked for another task or artifact reads nothing: it fails.
+    const asked = foreignAsks.splice(0);
     cleanup();
     for (const handle of opened.splice(0)) handle.dispose();
     donors.clear();
-    scopeRef.current = null;
+    hostClientRef.current = null;
     imageBlobCache.clear();
     resetEpicImageFetcherArmAbort();
     vi.useRealTimers();
@@ -532,6 +653,7 @@ describe("a ticket image on its own computer, through the real tile", () => {
     } else {
       Object.defineProperty(URL, "revokeObjectURL", originalRevoke);
     }
+    expect(asked).toEqual([]);
   });
 
   /** The tile mounted over a seeded body whose one image the host answers for. */
@@ -539,7 +661,7 @@ describe("a ticket image on its own computer, through the real tile", () => {
     readonly rig: BodyRig;
     readonly result: RenderResult;
   }> {
-    scopeRef.current = scopeWith(host.requestWithSignal);
+    hostClientRef.current = clientFor(host);
     const rig = createBodyRig();
     opened.push(rig.handle);
     await rig.announceEpoch();
@@ -631,7 +753,7 @@ describe("a ticket image on its own computer, through the real tile", () => {
     await untilAsked(host, 2 * 60_000);
     const before = host.asks.length;
 
-    await rig.deliverUnavailable(NODE.id, false);
+    await rig.deliverUnavailable(NODE.id, false, "bodyUnavailable");
     await rig.seedDoc(NODE.id, "guid-1");
     await advance(1_000);
 
@@ -642,7 +764,7 @@ describe("a ticket image on its own computer, through the real tile", () => {
     const host = createHost(false);
     const { rig } = await openTile(host);
     await advance(3 * 60_000);
-    await rig.deliverUnavailable(NODE.id, false);
+    await rig.deliverUnavailable(NODE.id, false, "bodyUnavailable");
     await rig.seedDoc(NODE.id, "guid-1");
 
     host.land();
@@ -693,6 +815,62 @@ describe("a ticket image on its own computer, through the real tile", () => {
     expect(host.asks.length).toBeGreaterThan(1);
     host.answerHeldAskMissing();
     await advance(100);
+    expect(imageState()).toBe("shown");
+  });
+
+  it("asks at once when the body's adapter is replaced under a mounted image and the replacement's first open changes nothing", async () => {
+    const host = createHost(false);
+    const { rig } = await openTile(host);
+    await advance(3 * 60_000);
+    expect(imageState()).toBe("unavailable");
+    // The records lane reports the new authority first: the bodies reset.
+    await rig.recordsReportAuthorityMoved("epoch-2");
+    // The first adapter, not yet replaced, reseeds the body: it binds again.
+    await rig.seedDocOnFirstAdapter(NODE.id, "guid-1");
+    // The image mounted again, and its asking has slowed once more.
+    await advance(3 * 60_000);
+    expect(imageState()).toBe("unavailable");
+    host.land();
+
+    // The status lane names the same epoch: its rebuild is already done, and
+    // the body's adapter is replaced by one opened under the new epoch.
+    await rig.statusReports("epoch-2", 1);
+    expect(rig.adaptersOpened(NODE.id)).toBe(2);
+    // The replacement's first open serves the same body: no edit, no new fragment.
+    await rig.seedDoc(NODE.id, "guid-1");
+    await rig.bodyStreamOpened(NODE.id);
+    await advance(1_000);
+
+    expect(imageState()).toBe("shown");
+  });
+
+  it("guard: a security-epoch reset rebinds the body, and the image asks at once", async () => {
+    const host = createHost(false);
+    const { rig } = await openTile(host);
+    await advance(3 * 60_000);
+    expect(imageState()).toBe("unavailable");
+    host.land();
+
+    await rig.statusReports(EPOCH, 2);
+    await rig.seedDoc(NODE.id, "guid-1");
+    await rig.bodyStreamOpened(NODE.id);
+    await advance(1_000);
+
+    expect(imageState()).toBe("shown");
+  });
+
+  it("guard: a body that moved is reattached and rebound, and the image asks at once", async () => {
+    const host = createHost(false);
+    const { rig } = await openTile(host);
+    await advance(3 * 60_000);
+    expect(imageState()).toBe("unavailable");
+    host.land();
+
+    await rig.deliverUnavailable(NODE.id, true, "bodyMoved");
+    await rig.seedDoc(NODE.id, "guid-1");
+    await rig.bodyStreamOpened(NODE.id);
+    await advance(1_000);
+
     expect(imageState()).toBe("shown");
   });
 
