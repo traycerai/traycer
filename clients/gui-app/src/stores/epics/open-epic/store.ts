@@ -3474,7 +3474,8 @@ export function createOpenEpicStore(
      * acknowledged, so one is settled when a seed holds it and never replayed
      * onto another seed: the body waits for that seed. `confirmedCopy` names a
      * document whose whole confirmed copy the seed is proved to hold, and so
-     * every cut acknowledged on it.
+     * every cut acknowledged on it. The same was recorded for a document that
+     * was proved in the step of the move, and no later seed need show it.
      */
     function proveArchivedSources(
       archived: readonly AcknowledgedSource[],
@@ -3491,7 +3492,16 @@ export function createOpenEpicStore(
           (confirmedCopy?.origin === origin &&
             archive.every(
               ({ source }) => source.sourceDocGuid === confirmedCopy.docGuid,
-            ));
+            )) ||
+          archive.every(
+            ({ source }) =>
+              provedBodyPlacement({
+                source: origin,
+                artifactId,
+                sourceDocGuid: source.sourceDocGuid,
+                successorDocGuid: seed.docGuid,
+              }) === "by-word",
+          );
         const proof = held
           ? proveArchiveServedAgain(artifactId, archive, seed)
           : proveAcknowledgedArchive(artifactId, archive, seed);
