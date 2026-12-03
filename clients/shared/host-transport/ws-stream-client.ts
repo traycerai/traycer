@@ -1071,6 +1071,7 @@ export class WsStreamClient<
     for (const session of Array.from(this.ownedSessions)) {
       session.redialIfWaiting();
     }
+    this.forgetMissingMethods();
   }
 
   private acceptsCredentialSocket(
@@ -1606,6 +1607,17 @@ export class WsStreamClient<
     this.forgetHostManifest(
       this.reconcileMethodSchemaVersion(reconnectingMethod),
     );
+  }
+
+  // Keep positive evidence for version-gated consumers: a ready sibling
+  // won't handshake again to restore the manifest's version predictions.
+  private forgetMissingMethods(): void {
+    const missing = Array.from(this.methodSupport).filter(
+      ([, support]) => support === "unsupported",
+    );
+    if (missing.length === 0) return;
+    for (const [method] of missing) this.methodSupport.delete(method);
+    this.notifyMethodSupportListeners();
   }
 
   /** `versionChanged`: the caller already moved a negotiated version, so listeners are owed a call either way. */

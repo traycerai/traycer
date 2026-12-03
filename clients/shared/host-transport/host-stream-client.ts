@@ -103,8 +103,9 @@ export interface IHostStreamClient<
   /**
    * For a caller that only suspects the host restarted, such as one that read
    * another version of it. Dials now every connection that is waiting out a
-   * backoff, and forgets what the host served if no connection is left to
-   * learn it again. One that is open or dialling is neither closed nor probed.
+   * backoff. One that is open or dialling is neither closed nor probed. On
+   * per-stream WebSockets it also forgets which methods the host lacked, so
+   * a consumer told `unsupported` can ask again.
    *
    * OPTIONAL for the reason {@link isSilentFor} gives; both production clients
    * implement it.

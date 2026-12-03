@@ -1715,7 +1715,7 @@ describe("WsStreamClient", () => {
     session.close();
   });
 
-  it("noteHostMayHaveRestarted forgets a missing stream method, unless an open sibling still shows what the host serves", async () => {
+  it("noteHostMayHaveRestarted forgets a method the host lacked, and leaves an open sibling as it was", async () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient({
       factory,
@@ -1737,21 +1737,48 @@ describe("WsStreamClient", () => {
     });
     client.subscribe("resources.subscribe", { epicId: "epic-1" });
     await flush();
-    for (const { socket } of sockets) {
-      socket.fireOpen();
-      socket.fireText({ kind: "openAck", manifest: olderHost });
-    }
+    // A later handshake changed the prediction for the terminal's method.
+    // The open terminal still speaks the version it originally negotiated.
+    const [terminal, refused] = sockets.map(({ socket }) => socket);
+    terminal.fireOpen();
+    terminal.fireText({
+      kind: "openAck",
+      manifest: { ...olderHost, "terminal.subscribe": { major: 1, minor: 2 } },
+    });
+    refused.fireOpen();
+    refused.fireText({ kind: "openAck", manifest: olderHost });
 
-    client.noteHostMayHaveRestarted("test");
     expect(client.getMethodSupport("resources.subscribe")).toBe("unsupported");
-
-    sibling.close();
+    const negotiated = client.getMethodSchemaVersion("terminal.subscribe");
+    expect(negotiated).toEqual({ major: 1, minor: 2 });
+    const predicted = client.getMethodSchemaVersion("epic.subscribe");
+    expect(predicted).not.toBeNull();
+    const dialed = sockets.length;
     const observed: string[] = [];
     client.subscribeMethodSupport(() => {
       observed.push(client.getMethodSupport("resources.subscribe"));
     });
+
+    client.noteHostMayHaveRestarted("test");
+
+    expect(observed).toEqual(["unknown"]);
+    expect(client.getMethodSupport("terminal.subscribe")).toBe("supported");
+    expect(client.getMethodSchemaVersion("terminal.subscribe")).toBe(
+      negotiated,
+    );
+    expect(client.getMethodSchemaVersion("epic.subscribe")).toBe(predicted);
+    expect(sockets).toHaveLength(dialed);
+
     client.noteHostMayHaveRestarted("test");
     expect(observed).toEqual(["unknown"]);
+
+    sibling.close();
+    expect(client.getMethodSchemaVersion("terminal.subscribe")).toEqual({
+      major: 1,
+      minor: 3,
+    });
+    client.noteHostMayHaveRestarted("test");
+    expect(client.getMethodSchemaVersion("epic.subscribe")).toBeNull();
     client.close("test");
   });
 

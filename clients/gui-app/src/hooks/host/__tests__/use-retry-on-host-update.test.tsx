@@ -71,6 +71,8 @@ import { StreamRuntimeContext } from "@/lib/host/stream-runtime-context";
 import { usePipOwnedFrame } from "@/lib/browser-view/pip/pip-frame-capture";
 import { HIDDEN_PIP_SNAPSHOT } from "@/lib/browser-view/pip/pip-store";
 import { useScreencastSession } from "@/lib/browser-view/sessions/use-screencast-session";
+import { GlobalResourcesStreamMount } from "@/providers/resources-stream-mount";
+import { resourcesRegistry } from "@/stores/resources/resources-registry";
 
 const SCOPE = { kind: "epic", epicId: "epic-1" } as const;
 const ignore = (): void => undefined;
@@ -198,6 +200,10 @@ function FilePreview(): ReactNode {
   return null;
 }
 
+function ResourceMonitor(): ReactNode {
+  return <GlobalResourcesStreamMount interactive={false} />;
+}
+
 interface MountedReader {
   readonly sessions: readonly FakeStreamSession[];
   /** The host closes the stream as one its version does not serve. */
@@ -270,6 +276,7 @@ describe("useRetryOnHostUpdate, through the streams that keep their client acros
     { name: "a sandbox's network events", Reader: SandboxEgress, readers: 1 },
     { name: "a session import scan", Reader: SessionImport, readers: 1 },
     { name: "a draft mirror", Reader: DraftMirror, readers: 2 },
+    { name: "the resource monitor", Reader: ResourceMonitor, readers: 1 },
   ] as const;
 
   it.each(READERS)(
@@ -309,4 +316,19 @@ describe("useRetryOnHostUpdate, through the streams that keep their client acros
       expect(reader.sessions[0].closed).toBe(false);
     },
   );
+
+  it("keeps the resource monitor's open stream when it negotiated an epic-only version", async () => {
+    const reader = await mount(ResourceMonitor, 1);
+    const session = reader.sessions[0];
+    session.negotiatedSchemaVersion = { major: 1, minor: 0 };
+    act(() => session.emitStatus("open"));
+    expect(resourcesRegistry.getGlobalScopeSupport(HOST_ID)).toBe(
+      "unsupported",
+    );
+
+    reader.hostReports("2.0.0");
+
+    expect(reader.sessions).toEqual([session]);
+    expect(session.closed).toBe(false);
+  });
 });
