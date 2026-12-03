@@ -99,14 +99,12 @@ describe("useQueryEntrySubscribe", () => {
       .mockImplementation(() => undefined);
     let showChild!: () => void;
     let parentRenders = 0;
-    let rendersDuringChild = 0;
     function Child() {
       const [show, setShow] = useState(false);
       showChild = () => setShow(true);
       return show ? <NewQuery /> : null;
     }
     function NewQuery() {
-      const before = parentRenders;
       useQuery(
         queryOptions({
           queryKey: ["new-child"],
@@ -114,7 +112,6 @@ describe("useQueryEntrySubscribe", () => {
           enabled: false,
         }),
       );
-      rendersDuringChild += parentRenders - before;
       return null;
     }
     function Parent() {
@@ -133,7 +130,6 @@ describe("useQueryEntrySubscribe", () => {
     query.setState({ fetchStatus: "fetching" });
     suppress = false;
     act(() => showChild());
-    expect(rendersDuringChild).toBe(0);
     expect(parentRenders).toBe(1);
     expect(errors.mock.calls.flat().join(" ")).not.toContain(
       "Cannot update a component",

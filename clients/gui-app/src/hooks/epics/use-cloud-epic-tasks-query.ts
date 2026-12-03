@@ -6,7 +6,6 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
-  hashKey,
   queryOptions,
   useMutation,
   useQuery,
@@ -874,14 +873,13 @@ function useFetchingPendingLocalFirstPage(
     leg.dispatchable && leg.hostId !== null && leg.userId !== null
       ? cloudEpicTasksQueryKey(leg.hostId, leg.userId, leg.request)
       : null;
-  const hash = queryKey === null ? null : hashKey(queryKey);
   const subscribe = useQueryEntrySubscribe(queryKey);
   const read = (): boolean => {
-    if (hash === null) return false;
-    const cached = queryClient.getQueryCache().get<ListTasksResponse>(hash);
+    if (queryKey === null) return false;
+    const cached = queryClient.getQueryState<ListTasksResponse>(queryKey);
     return (
-      cached?.state.fetchStatus === "fetching" &&
-      isPendingLocalFirstResponse(cached.state.data)
+      cached?.fetchStatus === "fetching" &&
+      isPendingLocalFirstResponse(cached.data)
     );
   };
   return useSyncExternalStore(subscribe, read, read);

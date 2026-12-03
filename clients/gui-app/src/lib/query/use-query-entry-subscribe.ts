@@ -1,5 +1,6 @@
 import { useCallback } from "react";
 import { useQueryClient, type QueryKey } from "@tanstack/react-query";
+import { movesQueryState } from "@/lib/query/subscribe-to-query-family";
 
 /**
  * A `useSyncExternalStore` subscribe that hears one cache entry's events
@@ -23,14 +24,7 @@ export function useQueryEntrySubscribe(
     (onChange: () => void) => {
       if (hash === null) return () => undefined;
       return queryClient.getQueryCache().subscribe((event) => {
-        // Query-level events only: observer events fire as components render
-        // and never move the entry's state.
-        if (
-          event.query.queryHash === hash &&
-          (event.type === "added" ||
-            event.type === "removed" ||
-            event.type === "updated")
-        )
+        if (event.query.queryHash === hash && movesQueryState(event))
           onChange();
       });
     },

@@ -143,6 +143,8 @@ import type {
   DesktopAppResourceUsage,
 } from "@/lib/resources/desktop-app-resource-usage";
 import { queryClient } from "@/lib/query-client";
+import { hostQueryKeys } from "@/lib/query-keys";
+import { subscribeToQueryFamily } from "@/lib/query/subscribe-to-query-family";
 import type { PlainTerminalCollection } from "@/lib/terminals/plain-terminal-authority";
 import {
   rejectClosedPlainTerminalRestore,
@@ -4314,7 +4316,9 @@ function filterOwnerProcessRowsForSearch(
   };
 }
 
-const PLAIN_TERMINAL_LIST_METHOD = "terminal.plain.list";
+function isPlainTerminalListKey(queryKey: readonly unknown[]): boolean {
+  return hostQueryKeys.matchesMethodOnAnyHost(queryKey, "terminal.plain.list");
+}
 
 /**
  * Retained-tombstone evidence that `buildCanvasResourceIndex` consults through
@@ -4331,7 +4335,7 @@ function plainTerminalTombstoneEvidence(): string {
   for (const [queryKey, collection] of queryClient.getQueriesData<
     PlainTerminalCollection | undefined
   >({
-    predicate: (query) => query.queryKey[2] === PLAIN_TERMINAL_LIST_METHOD,
+    predicate: (query) => isPlainTerminalListKey(query.queryKey),
   })) {
     if (collection === undefined) continue;
     for (const [identityKey, revision] of Object.entries(
@@ -4350,18 +4354,16 @@ function plainTerminalTombstoneEvidence(): string {
 function subscribeToPlainTerminalTombstones(
   onStoreChange: () => void,
 ): () => void {
-  // Only the lists the evidence reads: the cache tells every listener when
-  // any query is built, which happens while other components render.
-  return queryClient.getQueryCache().subscribe((event) => {
-    const queryKey: unknown = event.query.queryKey;
-    if (Array.isArray(queryKey) && queryKey[2] === PLAIN_TERMINAL_LIST_METHOD)
-      onStoreChange();
-  });
+  return subscribeToQueryFamily(
+    queryClient,
+    isPlainTerminalListKey,
+    onStoreChange,
+  );
 }
 
 function usePlainTerminalTombstoneEvidence(): string {
-  // A string snapshot, so an unrelated cache event re-derives it but does not
-  // re-render. This panel only mounts while the popover is open.
+  // A string snapshot, so a list event that moves no tombstone re-derives it
+  // but does not re-render. This panel only mounts while the popover is open.
   return useSyncExternalStore(
     subscribeToPlainTerminalTombstones,
     plainTerminalTombstoneEvidence,
