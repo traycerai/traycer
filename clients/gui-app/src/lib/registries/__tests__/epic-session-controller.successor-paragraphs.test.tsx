@@ -15,6 +15,8 @@ import * as Y from "yjs";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   bodyDoc,
+  listBodyDoc,
+  listItemElement,
   COMPUTER_HOST_ID,
   openProofScenario,
   removeParagraph,
@@ -41,7 +43,7 @@ const ROOM: readonly ProofHost[] = [
 let ordinal = 0;
 function open(
   label: string,
-  paragraphs: readonly string[],
+  paragraphs: readonly string[] | ((artifactId: string) => Y.Doc),
   hosts: readonly ProofHost[],
   seedPosition: number | undefined,
 ): Promise<ProofScenario> {
@@ -312,6 +314,87 @@ describe("the successor holds when every confirmed change of mine is in it", () 
       });
 
       await expectBehind(scenario, next);
+    });
+  });
+
+  describe("a deletion next to a paragraph somebody else rewrote", () => {
+    const FOUR = ["alpha", "beta", "gamma", "omega"] as const;
+    it.each([
+      {
+        name: "the copy lacks my deletion, where somebody else replaced the whole text of that paragraph and deleted the next: behind",
+        copy: ["alpha", "delta", "omega"],
+        holds: false,
+      },
+      {
+        name: "control: the copy has my deletion and somebody else deleted the next paragraph: holds",
+        copy: ["alpha", "omega"],
+        holds: true,
+      },
+      {
+        name: "guard: the copy has my deletion and somebody else added words to the next paragraph: holds",
+        copy: ["alpha", "gamma more", "omega"],
+        holds: true,
+      },
+    ])("$name", async ({ copy, holds }) => {
+      const scenario = await open("para-deleted-next", FOUR, ROOM, undefined);
+      await change(scenario, (f) => removeParagraph(f, 1), [
+        "alpha",
+        "gamma",
+        "omega",
+      ]);
+      const next = await scenario.moveToNext({
+        seed: copyOf(scenario, copy),
+        seedPosition: undefined,
+      });
+
+      if (holds) await expectHolds(scenario, next);
+      else await expectBehind(scenario, next);
+    });
+  });
+
+  describe("a list item that I split", () => {
+    /** One item of two paragraphs, `alpha` and `beta`, and then `gamma`. */
+    const oneItem = (artifactId: string) =>
+      listBodyDoc(artifactId, [["alpha", "beta"]], ["gamma"], 8500);
+    const split = (f: Y.XmlFragment) => {
+      const list = f.get(0);
+      if (!(list instanceof Y.XmlElement)) throw new Error("expected a list");
+      const item = list.get(0);
+      if (!(item instanceof Y.XmlElement)) throw new Error("expected an item");
+      // One change: the paragraph leaves the item and an item takes it.
+      const doc = f.doc;
+      if (doc === null) throw new Error("expected the body in a document");
+      doc.transact(() => {
+        item.delete(1, 1);
+        list.insert(1, [listItemElement(["beta"])]);
+      });
+    };
+
+    it.each([
+      {
+        name: "the copy still has one item, and somebody else changed gamma: behind",
+        items: [["alpha", "beta"]],
+        holds: false,
+      },
+      {
+        name: "control: the copy has two items and the changed gamma: holds",
+        items: [["alpha"], ["beta"]],
+        holds: true,
+      },
+    ])("$name", async ({ items, holds }) => {
+      const scenario = await open("list-split", oneItem, ROOM, undefined);
+      // No text changed: the pool confirms a change of structure.
+      await change(scenario, split, ["alpha", "beta", "gamma"]);
+      clientId += 1;
+      const copy = listBodyDoc(scenario.artifactId, items, ["gamma"], clientId);
+      typeAtEndOf(copy.getXmlFragment(scenario.fragmentName), 1, "vx");
+      const next = await scenario.moveToNext({
+        seed: copy,
+        seedPosition: undefined,
+      });
+
+      if (holds) await expectHolds(scenario, next);
+      else await expectBehind(scenario, next);
     });
   });
 
