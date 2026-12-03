@@ -27,6 +27,9 @@ import {
   sessionInfo,
   tabInfo,
 } from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { installHostRow } from "@/hooks/host/__tests__/installed-host-row";
 import { BrowserTabTile } from "../browser-tab-tile";
 import { renderPeekTile } from "./browser-peek-tile-render";
 
@@ -214,6 +217,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   hooks.client = null;
+  resetHostConnectionRegistryForTest();
   vi.useRealTimers();
 });
 
@@ -346,3 +350,36 @@ it("sends no WebSocket close during a wake", async () => {
   view.unmount();
   expect(close).toHaveBeenCalledWith(1000, "closed-by-caller");
 });
+
+it.each(["batched", "version first", "stop first"])(
+  "retries the same tile when the stream stops and the host version changes (%s)",
+  (order) => {
+    const row = {
+      ...mockLocalHostEntry,
+      hostId: "host-test",
+      version: "1.0.0",
+    };
+    const host = installHostRow(row);
+    const { streamClient, stream } = mountFake(AWAKE, true);
+    const reportVersion = (): void => host.report({ ...row, version: "2.0.0" });
+
+    if (order === "batched") {
+      act(() => {
+        stream.emit({ kind: "complete", hasBinaryPayload: false }, null);
+        reportVersion();
+      });
+    } else {
+      if (order === "version first") act(reportVersion);
+      else end(stream);
+      expect(streamClient.sessions).toEqual([stream]);
+      if (order === "version first") end(stream);
+      else act(reportVersion);
+    }
+
+    expect(streamClient.sessions).toHaveLength(2);
+    const next = liveStream({ streamClient });
+    end(next);
+    act(reportVersion);
+    expect(streamClient.sessions).toHaveLength(2);
+  },
+);

@@ -1715,6 +1715,73 @@ describe("WsStreamClient", () => {
     session.close();
   });
 
+  it("noteHostMayHaveRestarted forgets a method the host lacked, and leaves an open sibling as it was", async () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClient({
+      factory,
+      authToken: "t",
+      pingIntervalMs: 25_000,
+      pongTimeoutMs: 50_000,
+      initialBackoffMs: 10,
+      maxBackoffMs: 1_000,
+    });
+    const olderHost = {
+      "epic.subscribe": { major: 1, minor: 0 },
+      "chat.subscribe": { major: 1, minor: 2 },
+      "terminal.subscribe": { major: 1, minor: 3 },
+    };
+    const sibling = client.subscribe("terminal.subscribe", {
+      sessionId: "terminal-session-1",
+      cols: 80,
+      rows: 24,
+    });
+    client.subscribe("resources.subscribe", { epicId: "epic-1" });
+    await flush();
+    // A later handshake changed the prediction for the terminal's method.
+    // The open terminal still speaks the version it originally negotiated.
+    const [terminal, refused] = sockets.map(({ socket }) => socket);
+    terminal.fireOpen();
+    terminal.fireText({
+      kind: "openAck",
+      manifest: { ...olderHost, "terminal.subscribe": { major: 1, minor: 2 } },
+    });
+    refused.fireOpen();
+    refused.fireText({ kind: "openAck", manifest: olderHost });
+
+    expect(client.getMethodSupport("resources.subscribe")).toBe("unsupported");
+    const negotiated = client.getMethodSchemaVersion("terminal.subscribe");
+    expect(negotiated).toEqual({ major: 1, minor: 2 });
+    const predicted = client.getMethodSchemaVersion("epic.subscribe");
+    expect(predicted).not.toBeNull();
+    const dialed = sockets.length;
+    const observed: string[] = [];
+    client.subscribeMethodSupport(() => {
+      observed.push(client.getMethodSupport("resources.subscribe"));
+    });
+
+    client.noteHostMayHaveRestarted("test");
+
+    expect(observed).toEqual(["unknown"]);
+    expect(client.getMethodSupport("terminal.subscribe")).toBe("supported");
+    expect(client.getMethodSchemaVersion("terminal.subscribe")).toBe(
+      negotiated,
+    );
+    expect(client.getMethodSchemaVersion("epic.subscribe")).toBe(predicted);
+    expect(sockets).toHaveLength(dialed);
+
+    client.noteHostMayHaveRestarted("test");
+    expect(observed).toEqual(["unknown"]);
+
+    sibling.close();
+    expect(client.getMethodSchemaVersion("terminal.subscribe")).toEqual({
+      major: 1,
+      minor: 3,
+    });
+    client.noteHostMayHaveRestarted("test");
+    expect(client.getMethodSchemaVersion("epic.subscribe")).toBeNull();
+    client.close("test");
+  });
+
   it("marks missing browser streams unsupported without poisoning terminal.subscribe", async () => {
     const {
       "browser.sessions": browserSessionsRegistry,
@@ -2532,6 +2599,61 @@ describe("WsStreamClient", () => {
     // Same session object stays live; close only when the consumer tears down.
     session.close();
     expect(statuses.at(-1)).toBe("closed");
+    vi.useRealTimers();
+  });
+
+  it("noteHostMayHaveRestarted dials a session in backoff now, at the rung it earned, and leaves an open sibling alone", () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+
+    const { factory, sockets } = makeFactory();
+    const client = new WsStreamClient({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: hostStreamRpcRegistry,
+      endpoint: () => mockLocalHostEntry,
+      hostId: mockLocalHostEntry.hostId,
+      bearer: () => makeRequestContext("t")?.credentials ?? null,
+      userId: AUTHENTICATED_USER_FIXTURE_ID,
+      auth: null,
+      clock: null,
+      hostCredentialMint: null,
+      onHostCredentialState: null,
+      evidence: NO_TRANSPORT_EVIDENCE,
+      webSocketFactory: factory,
+      dialTimeoutMs: 10_000,
+      openAckTimeoutMs: 10_000,
+      pingIntervalMs: 60_000,
+      pongTimeoutMs: 120_000,
+      initialBackoffMs: 1_000,
+      maxBackoffMs: 10_000,
+    });
+    client.subscribe("epic.subscribe", { epicId: "epic-down" });
+    client.subscribe("epic.subscribe", { epicId: "epic-open" });
+    const [down, open] = sockets.map(({ socket }) => socket);
+    completeHandshake(down);
+    completeHandshake(open);
+    const sentOnOpen = open.textSent.length;
+
+    down.fireClose(1006, "abnormal", false);
+    client.noteHostMayHaveRestarted("test");
+    client.noteHostMayHaveRestarted("test");
+    vi.advanceTimersByTime(0);
+
+    expect(sockets).toHaveLength(3);
+    expect(open.closed).toBeNull();
+    expect(open.textSent).toHaveLength(sentOnOpen);
+
+    // A dial already in flight is not waiting, and the next failure waits the
+    // second rung rather than the first again.
+    client.noteHostMayHaveRestarted("test");
+    vi.advanceTimersByTime(0);
+    expect(sockets).toHaveLength(3);
+    sockets[2].socket.fireClose(1006, "abnormal", false);
+    vi.advanceTimersByTime(1_999);
+    expect(sockets).toHaveLength(3);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(4);
+
+    client.close("test");
     vi.useRealTimers();
   });
 

@@ -1,3 +1,4 @@
+import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { VersionedHostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -151,7 +152,8 @@ import {
 } from "./landing-draft-retirement";
 
 type SessionEntry = {
-  readonly session: DraftMirrorSession;
+  session: DraftMirrorSession;
+  attemptedVersion: string | null;
   refCount: number;
 };
 
@@ -180,6 +182,21 @@ export function subscribeDraftMirrorSessions(listener: () => void): () => void {
   return () => {
     sessionListeners.delete(listener);
   };
+}
+
+const stoppedSessionListeners = new Set<() => void>();
+
+export function subscribeDraftMirrorStopped(listener: () => void): () => void {
+  const unsubscribe = subscribeDraftMirrorSessions(listener);
+  stoppedSessionListeners.add(listener);
+  return () => {
+    unsubscribe();
+    stoppedSessionListeners.delete(listener);
+  };
+}
+
+function notifyStoppedSessionListeners(): void {
+  for (const listener of stoppedSessionListeners) listener();
 }
 
 function notifySessionListeners(): void {
@@ -1505,6 +1522,32 @@ export function acquireDraftMirrorSession(
     existing.refCount += 1;
     return existing.session;
   }
+  const version = readHostDirectoryEntry(args.hostId)?.version ?? null;
+  return openDraftMirrorSession(args, undefined, version);
+}
+
+export function readDraftMirrorRetryVersion(hostId: string): string | null {
+  const entry = sessions.get(hostId);
+  if (entry === undefined || !entry.session.hasStopped()) return null;
+  const version = readHostDirectoryEntry(hostId)?.version ?? null;
+  return version === entry.attemptedVersion ? null : version;
+}
+
+export function retryDraftMirrorSession(args: AcquireDraftMirrorArgs): void {
+  const version = readDraftMirrorRetryVersion(args.hostId);
+  const entry = sessions.get(args.hostId);
+  if (version === null || entry === undefined) return;
+
+  entry.attemptedVersion = version;
+  entry.session.close();
+  openDraftMirrorSession(args, entry, version);
+}
+
+function openDraftMirrorSession(
+  args: AcquireDraftMirrorArgs,
+  existing: SessionEntry | undefined,
+  version: string | null,
+): DraftMirrorSession {
   // New session = new host connection. Re-probe blob methods so a
   // host that upgraded while this renderer stayed up is not stuck
   // blob-less until restart.
@@ -1520,7 +1563,9 @@ export function acquireDraftMirrorSession(
           {},
           RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
         );
-        setCloudScopeId(args.hostId, listed.scopeId ?? null);
+        if (sessions.get(args.hostId)?.session === session) {
+          setCloudScopeId(args.hostId, listed.scopeId ?? null);
+        }
         return listed;
       },
       upsert: (draft) =>
@@ -1546,12 +1591,25 @@ export function acquireDraftMirrorSession(
     sink,
     timing: args.timing,
     now: undefined,
+    onStopped: () => {
+      if (sessions.get(args.hostId)?.session === session) {
+        notifyStoppedSessionListeners();
+      }
+    },
   });
-  sessions.set(args.hostId, { session, refCount: 1 });
   sessionClients.set(args.hostId, args.client);
-  // Only a NEW host entry moves the live-host set; a second ref for a host
-  // already mounted changes nothing an observer can see.
-  notifySessionListeners();
+  if (existing === undefined) {
+    sessions.set(args.hostId, {
+      session,
+      attemptedVersion: version,
+      refCount: 1,
+    });
+    notifySessionListeners();
+  } else {
+    // Keep existing leases on the host entry when its stopped session changes.
+    existing.session = session;
+    notifyStoppedSessionListeners();
+  }
   // Every cloud address remembered for this host names the requester of the
   // mirror that ingested it, and that mirror has just been replaced. The
   // ingest hook will not re-record them - an already-applied head stays in its

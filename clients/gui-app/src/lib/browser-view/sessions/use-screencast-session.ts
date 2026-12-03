@@ -32,6 +32,7 @@ import { bytesToBase64 } from "@/lib/composer/image-base64";
 import { isWindowFocusRestore } from "@/lib/browser-view/tiles/window-focus-restore";
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
 import {
   isDocumentVisible,
   subscribeDocumentVisibility,
@@ -504,6 +505,10 @@ export function useScreencastSession(
   // keep a dead `srcObject` painting and keep reporting video geometry until
   // the tile subscribes again. Derived rather than reset in the effect.
   const subscribed = client !== null && visible;
+  const hostUpdateRetries = useRetryOnHostUpdate(
+    hostId,
+    () => !canPresentPixels(streamState.lifecycle),
+  );
   const planeView = deriveScreencastPlaneView({
     client,
     subscribed,
@@ -965,6 +970,7 @@ export function useScreencastSession(
     scope,
     handoffTokenGeneration,
     hostId,
+    hostUpdateRetries,
     networkGeneration,
     patchStreamState,
     profile,

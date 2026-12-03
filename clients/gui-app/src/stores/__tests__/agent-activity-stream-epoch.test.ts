@@ -181,6 +181,7 @@ function createStubReconnectEngine(): HostReconnectEngine {
     claimWakeEpisode: vi.fn(() => true),
     isWithinWakeEpisode: vi.fn(() => false),
     reopenNow: () => undefined,
+    reopenRefused: () => undefined,
     dispose: vi.fn(),
   };
 }
@@ -205,6 +206,7 @@ function createReopenCapturingReconnectEngine(): {
     claimWakeEpisode: vi.fn(() => true),
     isWithinWakeEpisode: vi.fn(() => false),
     reopenNow: () => undefined,
+    reopenRefused: () => undefined,
     dispose: vi.fn(),
   };
   return {

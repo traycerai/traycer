@@ -271,6 +271,52 @@ describe("reopen lanes (R10)", () => {
     expect(reopenArmed).toHaveBeenCalledTimes(2);
   });
 
+  it("reopens on a host update only the lane whose stream was refused, and only once", () => {
+    const refused = vi.fn();
+    const backingOff = vi.fn();
+    const live = vi.fn();
+    const refusedLane = engine.openReopenLane(
+      refused,
+      isReopenableHostStreamClose,
+    );
+    const backingOffLane = engine.openReopenLane(
+      backingOff,
+      isReopenableHostStreamClose,
+    );
+    engine.openReopenLane(live, isReopenableHostStreamClose);
+    refusedLane.scheduleAfterClose(fatalClose("INCOMPATIBLE"));
+    backingOffLane.scheduleAfterClose(fatalClose("INTERNAL"));
+
+    engine.reopenRefused();
+    engine.reopenRefused();
+
+    expect(refused).toHaveBeenCalledTimes(1);
+    expect(backingOff).not.toHaveBeenCalled();
+    expect(live).not.toHaveBeenCalled();
+  });
+
+  it("does not reopen on a host update a stream that has delivered since its refusal", () => {
+    const reopen = vi.fn();
+    const lane = engine.openReopenLane(reopen, isReopenableHostStreamClose);
+    lane.scheduleAfterClose(fatalClose("INCOMPATIBLE"));
+    // The owner reopened it itself, and the stream's first frame arrived.
+    lane.resetBackoff();
+
+    engine.reopenRefused();
+
+    expect(reopen).not.toHaveBeenCalled();
+  });
+
+  it("drops a pending reopen when the stream that replaced the closed one ends for good", () => {
+    const reopen = vi.fn();
+    const lane = engine.openReopenLane(reopen, isReopenableHostStreamClose);
+    lane.scheduleAfterClose(fatalClose("INTERNAL"));
+    lane.scheduleAfterClose(fatalClose("TEAM_MEMBER_REMOVED"));
+
+    vi.advanceTimersByTime(HOST_STREAM_REOPEN_MAX_BACKOFF_MS * 4);
+    expect(reopen).not.toHaveBeenCalled();
+  });
+
   it("does not reopen an armed lane after the engine is disposed", () => {
     const reopen = vi.fn();
     const lane = engine.openReopenLane(reopen, isReopenableHostStreamClose);
