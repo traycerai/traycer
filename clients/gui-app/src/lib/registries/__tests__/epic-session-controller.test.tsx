@@ -44,6 +44,7 @@ import {
 } from "@/stores/epics/open-epic/test-support/host-copy-after-stop";
 import { QueryClient } from "@tanstack/react-query";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import { ArtifactStreamClient } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import type { EpicStatusStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import type {
   EpicStateSnapshotFrame,
@@ -193,6 +194,7 @@ import {
   COMPLETE_TEST_LANE_MANIFEST,
   FakePoolEndpoint,
   installPoolTaskTransportSpy,
+  poolOpenLineage,
   poolStateLaneSnapshot as stateLaneSnapshot,
   poolStatusLaneSnapshot as statusLaneSnapshot,
   PUBLICATION_REPLACEMENT_WIRE_INPUTS,
@@ -3488,10 +3490,13 @@ function installPoolStatusLaneFactory(
 interface RealPoolEndpointRig {
   readonly transports: PoolTransportForTest[];
   readonly workers: InProcessEpicRuntimeWorker[];
+  readonly openPoolTransport: (
+    endpoint: FakePoolEndpoint,
+  ) => PoolTransportForTest;
 }
 
 function installRealPoolEndpointEnvironment(
-  endpoint: FakePoolEndpoint,
+  endpoint: FakePoolEndpoint | (() => FakePoolEndpoint),
   resolveHostClient:
     | ((hostId: string) => HostClient<HostRpcRegistry> | null)
     | null,
@@ -3502,7 +3507,8 @@ function installRealPoolEndpointEnvironment(
     identity: { userId: "pool-t8-test-user" },
     getBearerToken: () => "pool-t8-test-bearer",
   };
-  const bearer = () => bearerSource;
+  const openPoolTransport = (target: FakePoolEndpoint) =>
+    target.openTransport("pool-t8-test-user", () => bearerSource);
   installTestEpicSessionEnvironment({
     ...defaultTestEpicSessionEnvironment(),
     resolveHostClient: resolveHostClient ?? (() => null),
@@ -3510,7 +3516,9 @@ function installRealPoolEndpointEnvironment(
       if (hostId !== POOL_HOST_ID) {
         return fakeDurableStreamTransports().opener(hostId);
       }
-      const transport = endpoint.openTransport("pool-t8-test-user", bearer);
+      const currentEndpoint =
+        typeof endpoint === "function" ? endpoint() : endpoint;
+      const transport = openPoolTransport(currentEndpoint);
       transports.push(transport);
       return transport.durableTransport;
     },
@@ -3520,7 +3528,7 @@ function installRealPoolEndpointEnvironment(
     workers.push(worker);
     return worker.createWorker();
   });
-  return { transports, workers };
+  return { transports, workers, openPoolTransport };
 }
 
 function taskSubscription(
@@ -4808,6 +4816,268 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     },
   );
 
+  it.each(["before", "after"] as const)(
+    "keeps the open document's unanswered typing when the old pool save is refused %s replacement",
+    async (refusalAt) => {
+      const epicId = "epic-overlapping-pools";
+      const tabId = "tab-overlapping-pools";
+      const artifactId = "spec-overlapping-pools";
+      const oldEpoch = "old-pool-epoch";
+      const nextEpoch = "next-pool-epoch";
+      const title = "Overlapping pools";
+      const base = "published words";
+      const word = "unanswered word";
+      resetAuth("signed-in", "pool-t8-test-user");
+      const options = { omittedStreamMethods: [], acknowledgeOpen: true };
+      const oldEndpoint = new FakePoolEndpoint(
+        "wss://pool-overlap.test/old",
+        options,
+      );
+      const nextEndpoint = new FakePoolEndpoint(
+        "wss://pool-overlap.test/next",
+        options,
+      );
+      let endpoint = oldEndpoint;
+      const rig = installRealPoolEndpointEnvironment(() => endpoint, null);
+      const registry = __getOpenEpicRegistryForTests();
+      const controller = getEpicSessionController();
+      const oldDoc = paragraphBodyDoc(artifactId, base, 3841);
+      const nextDoc = paragraphBodyDoc(artifactId, base, 3842);
+      onTestFinished(() => oldDoc.destroy());
+      onTestFinished(() => nextDoc.destroy());
+      const heldSave = Promise.withResolvers<{
+        readonly socket: PoolEndpointSocket;
+        readonly streamId: number;
+        readonly update: Uint8Array;
+      }>();
+
+      function serveBody(
+        socket: PoolEndpointSocket,
+        streamId: number,
+        authorityEpoch: string,
+        doc: Y.Doc,
+      ): void {
+        socket.sendStreamFrame(
+          streamId,
+          artifactSubscribeServerFrameSchemaV15.parse({
+            kind: "doc",
+            hasBinaryPayload: true,
+            authorityEpoch,
+            artifactId,
+            docGuid: `${authorityEpoch}-doc`,
+            stateVectorBase64: encodeDocStateVectorBase64(doc),
+          }),
+          Y.encodeStateAsUpdate(doc),
+        );
+      }
+
+      function seedTask(
+        socket: PoolEndpointSocket,
+        authorityEpoch: string,
+      ): void {
+        const status = taskSubscription(socket, "epic.status.subscribe", 0);
+        const state = taskSubscription(socket, "epic.state.subscribe", 0);
+        act(() => {
+          socket.sendStreamFrame(
+            status.streamId,
+            statusLaneSnapshot(authorityEpoch),
+            null,
+          );
+          socket.sendStreamFrame(
+            state.streamId,
+            poolStateSnapshotWithArtifact({
+              authorityEpoch,
+              title,
+              artifactId,
+              artifactKind: undefined,
+              includeParent: undefined,
+            }),
+            null,
+          );
+        });
+      }
+
+      oldEndpoint.observer = {
+        onSubscribe: (socket, streamId, json) => {
+          if (json.method === "artifact.subscribe")
+            serveBody(socket, streamId, oldEpoch, oldDoc);
+        },
+        onClientStreamFrame: (socket, streamId, json, binary) => {
+          if (json.kind === "applyUpdate" && binary !== null)
+            heldSave.resolve({ socket, streamId, update: binary });
+        },
+      };
+      nextEndpoint.observer = {
+        onSubscribe: (socket, streamId, json) => {
+          if (json.method === "artifact.subscribe")
+            serveBody(socket, streamId, nextEpoch, nextDoc);
+        },
+        onClientStreamFrame: (_socket, _streamId, json, binary) => {
+          if (json.kind === "applyUpdate" && binary !== null)
+            Y.applyUpdate(nextDoc, binary);
+        },
+      };
+
+      setTestEffectiveHost(POOL_HOST_ID, true);
+      openTestEpicTab(tabId, epicId, title);
+      controller.attachSurface(epicId, tabId);
+      await waitFor(() =>
+        expect(oldEndpoint.sockets.at(0)?.subscriptions).toHaveLength(2),
+      );
+      const oldSocket = oldEndpoint.sockets.at(0);
+      assertTestFixture(oldSocket, "expected the outgoing pool socket");
+      seedTask(oldSocket, oldEpoch);
+      await waitFor(() => expect(registry.peek(epicId)).not.toBeNull());
+      const outgoing = registry.peek(epicId);
+      assertTestFixture(outgoing, "expected the outgoing task handle");
+      onTestFinished(
+        outgoing.store.getState().acquireArtifactBodyLease(artifactId),
+      );
+      const outgoingEditor = observeArtifactBodyEditorMount(
+        artifactId,
+        outgoing,
+        undefined,
+      );
+      assertTestFixture(
+        outgoingEditor,
+        "expected the open editor's body observer",
+      );
+      onTestFinished(outgoingEditor);
+      const stopWriter = outgoing.registerBodyWriter?.(
+        artifactId,
+        () => undefined,
+      );
+      assertTestFixture(stopWriter, "expected the outgoing editor writer");
+      onTestFinished(stopWriter);
+      await waitFor(() =>
+        expect(
+          outgoing.store.getState().getArtifactBodyAvailability(artifactId),
+        ).toBe("ready"),
+      );
+      const fragment = outgoing.store
+        .getState()
+        .getArtifactFragment(artifactId);
+      assertTestFixture(fragment, "expected the open editor's fragment");
+      act(() => appendArtifactParagraph(fragment, word));
+      const stalled = await heldSave.promise;
+      await waitFor(() => expect(registry.hasUnsyncedEdits(epicId)).toBe(true));
+
+      // A second consumer keeps the old pool socket open even after the task swaps.
+      const oldLease = rig.openPoolTransport(oldEndpoint);
+      onTestFinished(() => oldLease.durableTransport.close());
+      expect(oldLease.remoteTransport.session.isReady()).toBe(true);
+      expect(oldEndpoint.sockets).toEqual([oldSocket]);
+      endpoint = nextEndpoint;
+      act(() => {
+        oldSocket.sendStreamFrame(
+          taskSubscription(oldSocket, "epic.status.subscribe", 0).streamId,
+          statusLaneSnapshot(nextEpoch),
+          null,
+        );
+      });
+      await waitFor(() =>
+        expect(nextEndpoint.sockets.at(0)?.subscriptions).toHaveLength(2),
+      );
+      const replacement = rig.transports.at(1);
+      assertTestFixture(replacement, "expected the replacement pool transport");
+      const nextSocket = nextEndpoint.sockets.at(0);
+      assertTestFixture(nextSocket, "expected the replacement pool socket");
+
+      // The new socket can obtain an editable seed while task presentation is
+      // still waiting for its status and state. The grant fences the stalled save.
+      const granted = Promise.withResolvers<void>();
+      const seedReader = new ArtifactStreamClient({
+        wsStreamClient: replacement.remoteTransport.streamClient,
+        epicId,
+        artifactId,
+        authorityEpoch: nextEpoch,
+        seedOfferProvider: () => null,
+        callbacks: {
+          onDoc: () => granted.resolve(),
+          onDocUpdate: () => undefined,
+          onDocAck: () => undefined,
+          onAwareness: () => undefined,
+          onUnavailable: () => undefined,
+          onBodySync: () => undefined,
+          onConnectionStatus: () => undefined,
+        },
+      });
+      onTestFinished(() => seedReader.close());
+      await granted.promise;
+      const oldLineage = poolOpenLineage(stalled.socket);
+      const newLineage = poolOpenLineage(nextSocket);
+
+      function releaseStalledSave(): void {
+        expect(stalled.socket.clientSocketClosed).toBe(false);
+        if (
+          oldLineage.id !== newLineage.id ||
+          oldLineage.number >= newLineage.number
+        ) {
+          Y.applyUpdate(oldDoc, stalled.update);
+          return;
+        }
+        act(() => {
+          stalled.socket.sendFatal(stalled.streamId, {
+            code: "TASK_READ_UNAVAILABLE",
+            reason: "Cloud task access could not be confirmed",
+            retryable: true,
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          });
+        });
+      }
+
+      expect(registry.peek(epicId)).toBe(outgoing);
+      if (refusalAt === "before") releaseStalledSave();
+      seedTask(nextSocket, nextEpoch);
+      await waitFor(() => {
+        const current = registry.peek(epicId);
+        expect(current).not.toBeNull();
+        expect(current).not.toBe(outgoing);
+      });
+      const current = registry.peek(epicId);
+      assertTestFixture(current, "expected the mounted replacement");
+      onTestFinished(
+        current.store.getState().acquireArtifactBodyLease(artifactId),
+      );
+      const held = registry.heldArtifactBody(epicId, artifactId);
+      const mountedEditor = observeArtifactBodyEditorMount(
+        artifactId,
+        current,
+        held?.source,
+      );
+      assertTestFixture(
+        mountedEditor,
+        "expected the replacement editor to mount",
+      );
+      onTestFinished(mountedEditor);
+      await waitFor(() =>
+        expect(
+          current.store.getState().getArtifactBodyAvailability(artifactId),
+        ).toBe("ready"),
+      );
+      if (refusalAt === "after") releaseStalledSave();
+      await waitFor(() => {
+        const displayed =
+          registry.heldArtifactBody(epicId, artifactId)?.source ?? current;
+        const body = displayed.store.getState().getArtifactFragment(artifactId);
+        assertTestFixture(body, "expected the open editor's body");
+        expect(artifactParagraphTexts(body)).toEqual([base, word]);
+        expect(
+          artifactParagraphTexts(
+            nextDoc.getXmlFragment(artifactBodyFragmentName(artifactId)),
+          ),
+        ).toEqual([base, word]);
+        expect(registry.hasUnsyncedEdits(epicId)).toBe(true);
+      });
+      expect(
+        artifactParagraphTexts(
+          oldDoc.getXmlFragment(artifactBodyFragmentName(artifactId)),
+        ),
+      ).toEqual([base]);
+    },
+  );
+
   it("retries a task on one endpoint, then redistributes after its second refusal", async () => {
     const EPIC_ID = "epic-pool-capacity-second-endpoint";
     const TAB_ID = "tab-pool-capacity-second-endpoint";
@@ -4912,7 +5182,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       );
     });
     expect(retrySocket.backendId).toBe("replica-b");
-    expect(retrySocket.opens).toEqual([
+    expect(retrySocket.opens).toMatchObject([
       {
         bearer: "pool-t8-test-bearer",
         authzPresent: true,
@@ -5068,7 +5338,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const boundedRedial = endpoint.sockets.at(1);
     assertTestFixture(boundedRedial, "expected exactly one forced redial");
     await waitFor(() => {
-      expect(boundedRedial.opens).toEqual([
+      expect(boundedRedial.opens).toMatchObject([
         {
           bearer: "pool-t8-test-bearer",
           authzPresent: true,
