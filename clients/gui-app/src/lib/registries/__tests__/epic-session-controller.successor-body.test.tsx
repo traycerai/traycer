@@ -446,6 +446,7 @@ describe("the successor holds what the old server confirmed", () => {
         minor: 5,
         seed: bodyDoc(artifactId, [SEED], 7019),
         seedPosition: 12,
+        receipt: null,
       });
       await scenario.settle();
 

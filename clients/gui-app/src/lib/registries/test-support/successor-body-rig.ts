@@ -492,6 +492,14 @@ export interface RestartOptions {
   /** Its copy after the restart: a new document guid, seeded on the stream. */
   readonly seed: Y.Doc;
   readonly seedPosition: number | undefined;
+  /**
+   * The first copy carries a receipt: a snapshot of `copy`, under the old
+   * document's guid or under another document's. Null for no receipt.
+   */
+  readonly receipt: {
+    readonly copy: Y.Doc;
+    readonly document: "the old one" | "another one";
+  } | null;
 }
 
 /** One server the window will meet, in order. A host may come more than once. */
@@ -549,6 +557,8 @@ export interface ProofScenario {
    * says whether it did. A document that is not shown, or is not writable, takes none.
    */
   tryType(word: string): boolean;
+  /** The person changes the window's body by `edit`: a batch to send. */
+  editBody(edit: (fragment: Y.XmlFragment) => void): void;
   /** The person closes the document's tile; the task stays open. */
   closeTile(): void;
   /** The person opens the document again. */
@@ -676,7 +686,7 @@ export async function openProofScenario(
     guid: string;
     doc: Y.Doc;
     seedPosition: number | undefined;
-    readonly seedCoverage: ArtifactSeedCoverage | undefined;
+    seedCoverage: ArtifactSeedCoverage | undefined;
     seeded: boolean;
     taken: number;
   }
@@ -887,6 +897,14 @@ export async function openProofScenario(
       expect(tryType(word), "the window takes the typed word").toBe(true);
     },
     tryType,
+    editBody: (edit) => {
+      followTile();
+      const fragment = tile.handle?.store
+        .getState()
+        .getArtifactFragment(artifactId);
+      assertTestFixture(fragment, "expected the window's body");
+      edit(fragment);
+    },
     closeTile: () => {
       tile.release();
       tile.release = () => undefined;
@@ -943,6 +961,15 @@ export async function openProofScenario(
       doc.clientID = 6502 + record.sessionIndex * 10;
       onTestFinished(() => doc.destroy());
       Y.applyUpdate(doc, Y.encodeStateAsUpdate(restart.seed));
+      record.seedCoverage =
+        restart.receipt === null
+          ? undefined
+          : snapshotCoverage(
+              restart.receipt.document === "the old one"
+                ? record.guid
+                : `${record.epoch}-another-window-guid`,
+              restart.receipt.copy,
+            );
       record.doc = doc;
       record.guid = `${record.epoch}-restarted-guid`;
       record.seedPosition = restart.seedPosition;
