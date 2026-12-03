@@ -162,7 +162,6 @@ export function mountController(
     const controllerRef = useRef<ScreencastController | null>(null);
     controllerRef.current ??= createScreencastController({
       readHostIsMac: options?.readHostIsMac ?? (() => null),
-      readControlPlaneRttMs: () => null,
       readRequestNewTab: () => requestNewTab,
       readRequestCloseTab: () => requestCloseTab,
       readVideoPainting: () => videoPainting,
@@ -337,7 +336,7 @@ export function firePointerPress(
   firePointerUp(overlay, point);
 }
 
-/** A finger's tap: translated on its own path, not through the arm buffer. */
+/** A finger’s tap translated into a click. */
 export function fireTap(overlay: HTMLElement, point: PointerPoint): void {
   const finger = { pointerId: 2, pointerType: "touch", ...point };
   fireEvent.pointerDown(overlay, { ...finger, button: 0, buttons: 1 });

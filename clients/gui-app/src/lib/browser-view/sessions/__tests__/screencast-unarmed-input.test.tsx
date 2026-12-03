@@ -350,7 +350,7 @@ describe("input from a tile without control", () => {
     ]);
   });
 
-  it("keeps a second press held behind a dropped click from reaching the page on a host older than @2.2", () => {
+  it("replays a second aimed press behind a dropped click on a host older than @2.2", () => {
     const mounted = unarmedTile();
     mounted.setHostJudgesStalePress(false);
 
@@ -364,8 +364,6 @@ describe("input from a tile without control", () => {
     mounted.controller.noteArmed(1);
     dragMove(mounted.overlay, 260);
     firePointerUp(mounted.overlay, { ...POINT, clientX: 260 });
-    // The next press sends any move still waiting for its frame ahead of it.
-    firePointerPress(mounted.overlay, POINT);
 
     expect(
       pointerFrames(mounted.sent).map((frame) => [
@@ -374,6 +372,7 @@ describe("input from a tile without control", () => {
       ]),
     ).toEqual([
       ["down", 8],
+      ["move", 8],
       ["up", 8],
     ]);
   });
@@ -1039,6 +1038,258 @@ describe("a press in the letterbox beside a painted frame", () => {
     expect(aimedAt(mounted.sent)).toEqual([
       ["down", 7, null],
       ["up", 7, null],
+    ]);
+  });
+});
+
+describe("ordered input before the grant", () => {
+  it.each([
+    ["left mouse", 0, "mouse", "left"],
+    ["middle mouse", 1, "mouse", "middle"],
+    ["right mouse", 2, "mouse", "right"],
+    ["back mouse", 3, "mouse", "back"],
+    ["forward mouse", 4, "mouse", "forward"],
+    ["pen", 0, "pen", "left"],
+  ] as const)(
+    "sends the %s press and release after the grant",
+    (_kind, button, pointerType, wireButton) => {
+      const mounted = unarmedTile();
+      const pointer = { ...POINT, button, pointerType, pointerId: 1 };
+      fireEvent.pointerDown(mounted.overlay, {
+        ...pointer,
+        buttons: [1, 4, 2, 8, 16][button],
+      });
+      fireEvent.pointerUp(mounted.overlay, { ...pointer, buttons: 0 });
+      const arm = armRequests(mounted.sent).at(-1);
+      if (arm === undefined)
+        throw new Error("the press did not request control");
+
+      mounted.controller.noteArmed(arm.armEpoch);
+
+      expect(pointerFrames(mounted.sent)).toMatchObject([
+        { type: "down", button: wireButton },
+        { type: "up", button: wireButton },
+      ]);
+      expect(mounted.engaged).toEqual([arm.armEpoch]);
+    },
+  );
+
+  it.each([
+    [
+      "tap",
+      (mounted: MountedController) => fireTap(mounted.overlay, POINT),
+      "pointer:down",
+    ],
+    ["swipe", swipe, "pointer:wheel"],
+    [
+      "wheel",
+      (mounted: MountedController) => wheel(mounted, 40),
+      "pointer:wheel",
+    ],
+    [
+      "key",
+      (mounted: MountedController) => pressEnter(mounted),
+      "keyboard:rawKeyDown",
+    ],
+    [
+      "text",
+      (mounted: MountedController) => typeText(mounted, "typed"),
+      "insertText",
+    ],
+    [
+      "paste",
+      (mounted: MountedController) => paste(mounted, "pasted"),
+      "insertText",
+    ],
+    [
+      "navigation",
+      (mounted: MountedController) =>
+        mounted.controller.requestNav({ kind: "reload" }),
+      "reload",
+    ],
+  ] as const)(
+    "sends a taking frame for %s after the grant",
+    (_kind, input, takingKind) => {
+      const mounted = unarmedTile();
+      input(mounted);
+      const arm = armRequests(mounted.sent).at(-1);
+      if (arm === undefined)
+        throw new Error("the input did not request control");
+
+      mounted.controller.noteArmed(arm.armEpoch);
+
+      const taking = mounted.sent.find(
+        (frame) =>
+          (frame.kind === "pointer" || frame.kind === "keyboard"
+            ? `${frame.kind}:${frame.type}`
+            : frame.kind) === takingKind,
+      );
+      expect(taking).toBeDefined();
+      expect(mounted.engaged).toEqual([arm.armEpoch]);
+    },
+  );
+
+  it("leaves the right-click menu to the page while waiting for the grant", () => {
+    const mounted = unarmedTile();
+    const rightPress = {
+      ...POINT,
+      pointerId: 1,
+      pointerType: "mouse",
+      button: 2,
+    };
+    fireEvent.pointerDown(mounted.overlay, { ...rightPress, buttons: 2 });
+    fireEvent.pointerUp(mounted.overlay, { ...rightPress, buttons: 0 });
+
+    expect(fireEvent.contextMenu(mounted.overlay, rightPress)).toBe(false);
+  });
+
+  it("keeps Escape between the drag steps it interrupted", () => {
+    const mounted = unarmedTile();
+    firePointerDown(mounted.overlay, POINT);
+    dragMove(mounted.overlay, 230);
+    fireEvent.keyDown(mounted.imeInput, { key: "Escape", code: "Escape" });
+    fireEvent.keyUp(mounted.imeInput, { key: "Escape", code: "Escape" });
+    dragMove(mounted.overlay, 260);
+    firePointerUp(mounted.overlay, { ...POINT, clientX: 260 });
+    typeText(mounted, "typed");
+    wheel(mounted, 40);
+
+    mounted.controller.noteArmed(1);
+
+    expect(inputKinds(mounted.sent)).toEqual([
+      "pointer:down",
+      "pointer:move",
+      "keyboard:rawKeyDown",
+      "keyboard:keyUp",
+      "pointer:move",
+      "pointer:up",
+      "insertText",
+      "pointer:wheel",
+    ]);
+  });
+
+  it.each([
+    [
+      "the window loses focus",
+      (mounted: MountedController) => mounted.controller.abandonKeystrokes(),
+    ],
+    [
+      "the IME loses focus",
+      (mounted: MountedController) => fireEvent.blur(mounted.imeInput),
+    ],
+  ] as const)("releases a held key when %s", (_name, loseFocus) => {
+    const mounted = unarmedTile();
+    fireEvent.keyDown(mounted.imeInput, { key: "Escape", code: "Escape" });
+    loseFocus(mounted);
+    mounted.controller.noteArmed(1);
+
+    expect(inputKinds(mounted.sent)).toEqual([
+      "keyboard:rawKeyDown",
+      "keyboard:keyUp",
+    ]);
+  });
+
+  it("drops an unfinished press held for the grant when focus leaves the tile", () => {
+    const mounted = unarmedTile();
+    firePointerDown(mounted.overlay, POINT);
+    fireEvent.blur(mounted.imeInput);
+    mounted.controller.abandonKeystrokes();
+    mounted.controller.noteArmed(1);
+    dragMove(mounted.overlay, 260);
+    firePointerUp(mounted.overlay, { ...POINT, clientX: 260 });
+    typeText(mounted, "typed after the dropped press");
+
+    expect(inputKinds(mounted.sent)).toEqual([]);
+  });
+
+  it("keeps held scroll deltas separate from Ctrl-zoom deltas", () => {
+    const mounted = unarmedTile();
+    wheel(mounted, 40);
+    mounted.controller.handleWheel(
+      new WheelEvent("wheel", { ...POINT, deltaY: 20, ctrlKey: true }),
+      mounted.overlay,
+    );
+    mounted.controller.noteArmed(1);
+
+    expect(
+      pointerFrames(mounted.sent).map(({ deltaY, modifiers }) => [
+        deltaY,
+        modifiers,
+      ]),
+    ).toEqual([
+      [40, 0],
+      [20, 2],
+    ]);
+  });
+  it("drops a finger still down before the grant when the IME loses focus", () => {
+    const mounted = unarmedTile();
+    const finger = { ...POINT, pointerId: 2, pointerType: "touch", button: 0 };
+    fireEvent.pointerDown(mounted.overlay, { ...finger, buttons: 1 });
+    fireEvent.blur(mounted.imeInput);
+    mounted.controller.noteArmed(1);
+    fireEvent.pointerUp(mounted.overlay, { ...finger, buttons: 0 });
+
+    expect(pointerFrames(mounted.sent)).toEqual([]);
+  });
+
+  it("ends a canceled held press on its original frame", () => {
+    const mounted = unarmedTile();
+    firePointerDown(mounted.overlay, POINT);
+    dragMove(mounted.overlay, 260);
+    repaintInPlace(mounted);
+    fireEvent.pointerCancel(mounted.overlay, { ...POINT, pointerId: 1 });
+
+    mounted.controller.noteArmed(1);
+
+    expect(aimedAt(mounted.sent)).toEqual([
+      ["down", 7, null],
+      ["move", 7, null],
+      ["up", 7, null],
+    ]);
+  });
+
+  it("keeps the latest adjacent move at the cap without moving it across Escape", () => {
+    const mounted = unarmedTile();
+    firePointerDown(mounted.overlay, POINT);
+    for (let x = 201; x <= 321; x += 1) dragMove(mounted.overlay, x);
+    fireEvent.keyDown(mounted.imeInput, { key: "Escape", code: "Escape" });
+    dragMove(mounted.overlay, 500);
+    firePointerUp(mounted.overlay, { ...POINT, clientX: 500 });
+    mounted.controller.noteArmed(1);
+
+    const moves = pointerFrames(mounted.sent).filter(
+      (frame) => frame.type === "move",
+    );
+    expect(moves.map((frame) => frame.normalizedX)).toEqual(
+      Array.from(
+        { length: 120 },
+        (_, index) => (index === 119 ? 321 : 201 + index) / 800,
+      ),
+    );
+    expect(inputKinds(mounted.sent).slice(-3)).toEqual([
+      "pointer:move",
+      "keyboard:rawKeyDown",
+      "pointer:up",
+    ]);
+  });
+
+  it("keeps scrolls before and after loading apart even when they share an original stamp", () => {
+    const mounted = unarmedTile();
+    mounted.controller.noteNavState(PAGE, true);
+    wheel(mounted, 40);
+    mounted.controller.noteNavState(PAGE, false);
+    wheel(mounted, 20);
+    repaintInPlace(mounted);
+    mounted.controller.noteArmed(1);
+
+    expect(
+      pointerFrames(mounted.sent).map(({ castSequence, deltaY }) => [
+        castSequence,
+        deltaY,
+      ]),
+    ).toEqual([
+      [7, 40],
+      [8, 20],
     ]);
   });
 });

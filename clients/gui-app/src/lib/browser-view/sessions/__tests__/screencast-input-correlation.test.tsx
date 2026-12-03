@@ -373,7 +373,7 @@ describe("screencast input correlation", () => {
     }
   });
 
-  it("keeps the completed arming click after a second mouse press is discarded", () => {
+  it("replays both complete mouse clicks made before the grant", () => {
     const { controller, overlay, sent } = mountController(undefined);
     controller.notePresentedFrame(presentedAt(7));
 
@@ -384,6 +384,8 @@ describe("screencast input correlation", () => {
     expect(pointerFrames(sent)).toMatchObject([
       { type: "down", normalizedX: 0.25, clickCount: 1 },
       { type: "up", normalizedX: 0.25, clickCount: 1 },
+      { type: "down", normalizedX: 0.5, clickCount: 1 },
+      { type: "up", normalizedX: 0.5, clickCount: 1 },
     ]);
   });
 
@@ -396,18 +398,14 @@ describe("screencast input correlation", () => {
       const accepted = { pointerId: 1, pointerType: "mouse", ...CLICK_POINT };
 
       if (release === "cancel") {
-        clickUnarmed(overlay);
+        fireEvent.pointerDown(overlay, { ...accepted, button: 0, buttons: 1 });
         fireEvent.pointerDown(overlay, { ...rejected, button: 0, buttons: 1 });
         controller.noteArmed(1);
+        fireEvent.pointerCancel(overlay, rejected);
       } else {
         controller.noteStreamOpened(true);
         controller.noteArmed(1);
-      }
-      fireEvent.pointerDown(overlay, { ...accepted, button: 0, buttons: 1 });
-
-      if (release === "cancel") {
-        fireEvent.pointerCancel(overlay, rejected);
-      } else {
+        fireEvent.pointerDown(overlay, { ...accepted, button: 0, buttons: 1 });
         controller.setFrameSize(null);
         fireEvent.pointerDown(overlay, { ...rejected, button: 0, buttons: 1 });
         controller.setFrameSize(FRAME_SIZE);
@@ -468,7 +466,7 @@ describe("screencast input correlation", () => {
     },
   );
 
-  it("restarts the queued click count after the mouse buffer expires", () => {
+  it("keeps the original click chain through a slow grant", () => {
     vi.useFakeTimers();
     try {
       const { controller, overlay, sent } = mountController(undefined);
@@ -477,11 +475,11 @@ describe("screencast input correlation", () => {
       clickUnarmed(overlay);
       tapUnarmed(overlay);
       tapUnarmed(overlay);
-      vi.runOnlyPendingTimers();
+      vi.advanceTimersByTime(1_500);
       controller.noteArmed(1);
 
       expect(pointerFrames(sent).map(({ clickCount }) => clickCount)).toEqual([
-        1, 1, 2, 2,
+        1, 1, 2, 2, 3, 3,
       ]);
     } finally {
       vi.useRealTimers();

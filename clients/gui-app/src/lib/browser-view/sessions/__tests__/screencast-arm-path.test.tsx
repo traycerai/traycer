@@ -126,9 +126,9 @@ describe("screencast arm path", () => {
   });
 
   it("hears a hover again after a press it ignored lost its release", () => {
-    const { controller, overlay, sent } = mountController(undefined);
-    controller.notePresentedFrame(presentedAt(7));
-    // Only a primary press is held for the grant.
+    const { controller, overlay, sent, setHostJudgesStalePress } =
+      mountController(undefined);
+    setHostJudgesStalePress(false);
     fireEvent.pointerDown(overlay, {
       pointerId: 1,
       button: 2,
@@ -137,6 +137,7 @@ describe("screencast arm path", () => {
       clientY: 300,
     });
     controller.noteArmed(1);
+    controller.notePresentedFrame(presentedAt(7));
 
     firePointerMove(overlay, { clientX: 200, clientY: 160 });
     // A move is rAF-coalesced; the next discrete flushes it.
