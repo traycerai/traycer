@@ -4284,6 +4284,9 @@ describe("<ChatTile />", () => {
 
   it("routes the read-only chat's Team start pin through its task's next conversation Send", async () => {
     nextConversationCreateTestState.useRealMutation = true;
+    composerProvidersTestState.providers = [
+      signedOutTerminalProvider("claude-code", ["team-start-profile"]),
+    ];
     const teamHostId = "team-chat-started-computer";
     const teamSandboxId = "team-chat-started-sandbox";
     const nextConversationDraft: JsonContent = {
@@ -4454,7 +4457,10 @@ describe("<ChatTile />", () => {
       });
     });
     const sendButton = await screen.findByRole("button", { name: "Send" });
-    expect(sendButton.matches(":disabled")).toBe(false);
+    await waitFor(() => {
+      expect(sendButton.matches(":disabled")).toBe(false);
+      expect(sendButton.getAttribute("aria-disabled")).not.toBe("true");
+    });
     expect(screen.getByTestId("composer-editor").textContent).toContain(
       "send this on Acme's computer",
     );
