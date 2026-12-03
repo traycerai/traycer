@@ -210,9 +210,10 @@ export type ArchiveProofSeed = Pick<
 
 /**
  * Which archived cuts `seed` holds. Any one proof suffices: the seed's
- * receipt, the archive's structure, or the seed's position at or past the
- * position an entry's acknowledgement named. A seed that states no position
- * is proved as it is today.
+ * receipt, the seed's position at or past the position an entry's
+ * acknowledgement named, or the archive's structure. Structure is the proof
+ * only where a position is missing: a seed at an earlier position than the
+ * entry's has not taken it in, even when its content is the same by now.
  */
 export function proveAcknowledgedArchive(
   artifactId: string,
@@ -229,10 +230,17 @@ export function proveAcknowledgedArchive(
   const provedElsewhere = (cutId: string) =>
     receipted.has(cutId) || positioned.has(cutId);
   if (structural !== null) {
+    const comparesPositions = new Set(
+      seed.publishedSeq === undefined
+        ? []
+        : archive
+            .filter(({ publishedSeq }) => publishedSeq !== null)
+            .map(({ cutId }) => cutId),
+    );
     const cuts = new Map(
       [...structural].map(([cutId, inSeed]) => [
         cutId,
-        inSeed || provedElsewhere(cutId),
+        (inSeed && !comparesPositions.has(cutId)) || provedElsewhere(cutId),
       ]),
     );
     return { seedSnapshot, cuts };
