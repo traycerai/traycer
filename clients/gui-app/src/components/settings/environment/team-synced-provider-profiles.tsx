@@ -86,6 +86,8 @@ export function TeamSyncedProviderProfiles(props: {
     readonly switchSourceProfileId: string | null;
     readonly targetHostId: string | null;
   } | null>(null);
+  const [acceptedRequest, setAcceptedRequest] =
+    useState<typeof signInRequest>(null);
   const [session, setSession] = useState(0);
   // A completed sign-in can close before its row is listed.
   const pendingColors = useRef(new Map<string, ProviderProfileAccentColor>());
@@ -117,6 +119,11 @@ export function TeamSyncedProviderProfiles(props: {
     props.providerId,
     colorWrite,
   ]);
+  useEffect(() => {
+    if (acceptedRequest !== null && acceptedRequest === signInRequest) {
+      onSignInHandled();
+    }
+  }, [acceptedRequest, signInRequest, onSignInHandled]);
   if (source.kind !== "pool") return null;
   const { profiles, selected, edited } = teamProfileSelection(
     records?.providers ?? [],
@@ -132,7 +139,11 @@ export function TeamSyncedProviderProfiles(props: {
     records,
     profiles,
   });
-  const activeLogin = login ?? requestedLogin;
+  if (requestedLogin !== null && signInRequest !== acceptedRequest) {
+    setAcceptedRequest(signInRequest);
+    setLogin(requestedLogin);
+  }
+  const activeLogin = login;
   const startLogin = (
     profile: ProviderProfile | null,
     switchSourceProfileId: string | null,
@@ -189,9 +200,11 @@ export function TeamSyncedProviderProfiles(props: {
           targetHostId={activeLogin.targetHostId}
           onClose={() => {
             setLogin(null);
-            if (requestedLogin !== null) {
-              setPickedId(requestedLogin.profile.profileId);
-              onSignInHandled();
+            if (
+              activeLogin.targetHostId !== null &&
+              activeLogin.profile !== null
+            ) {
+              setPickedId(activeLogin.profile.profileId);
             }
           }}
           onSelect={setPickedId}
@@ -201,7 +214,6 @@ export function TeamSyncedProviderProfiles(props: {
             setPendingColorAsked((asked) => asked + 1);
           }}
           onAddAsNew={() => {
-            if (requestedLogin !== null) onSignInHandled();
             startLogin(
               null,
               activeLogin.profile?.profileId ?? null,

@@ -67,6 +67,10 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+const listedHosts: { current: readonly EnvironmentHostRecordV12[] } = {
+  current: [],
+};
+
 async function mountTeamAntigravity(
   role: TeamPageRole,
   hosts: readonly EnvironmentHostRecordV12[],
@@ -75,11 +79,12 @@ async function mountTeamAntigravity(
     status: 200,
     body: teamProfileRecordsBody([TEAM_RECORD]),
   };
+  listedHosts.current = hosts;
   const harness = mountTeamPageThroughBoundary(
     role,
     {
       ...handlers(() => []),
-      "environment.host.list": () => ({ hosts: [...hosts] }),
+      "environment.host.list": () => ({ hosts: [...listedHosts.current] }),
       "environment.plans.list": () => ({
         plans: [
           {
@@ -247,5 +252,77 @@ describe("team Providers usage sign-in", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(harness.paramsOf("providers.startLogin")).toEqual([]);
     expect(loginHostIds).toEqual([]);
+  });
+
+  describe("once the sign-in dialog is open", () => {
+    async function openAttempt(hosts: readonly EnvironmentHostRecordV12[]) {
+      const harness = await mountTeamAntigravity("editor", hosts);
+      armUsageSignInFocus(TEAM_PROFILE_ID);
+      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      await waitFor(() => {
+        expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
+      });
+      const dialog = await screen.findByRole("dialog", {
+        name: "Sign in again",
+      });
+      return { harness, dialog };
+    }
+
+    function expectSameAttempt(
+      harness: TeamBoundaryPageHarness,
+      dialog: HTMLElement,
+    ): void {
+      expect(screen.getByRole("dialog", { name: "Sign in again" })).toBe(
+        dialog,
+      );
+      expect(harness.paramsOf("providers.startLogin")).toMatchObject([
+        { providerId: "antigravity", target: { profileId: TEAM_PROFILE_ID } },
+      ]);
+      expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
+      // Every render of the dialog was asked for the host the attempt began on.
+      expect(new Set(loginHostIds)).toEqual(new Set([VIEWING_HOST_ID]));
+    }
+
+    it("stays the same attempt when the team records refresh fails", async () => {
+      const { harness, dialog } = await openAttempt([reachableHost]);
+
+      teamProfileRecordHttpBoundary.list = { status: 500, body: {} };
+      await harness.queryClient.refetchQueries({
+        queryKey: ["cloud-provider-keys"],
+      });
+      await waitFor(() => {
+        expect(
+          harness.queryClient
+            .getQueryCache()
+            .findAll({ queryKey: ["cloud-provider-keys"] })
+            .some((query) => query.state.status === "error"),
+        ).toBe(true);
+      });
+
+      expectSameAttempt(harness, dialog);
+    });
+
+    it("stays the same attempt when the viewing host changes", async () => {
+      const other: EnvironmentHostRecordV12 = {
+        ...reachableHost,
+        hostId: "host-b",
+        hostLabel: "Studio",
+      };
+      const { harness, dialog } = await openAttempt([reachableHost, other]);
+
+      // The host the attempt began on leaves the list, so the page views the other.
+      listedHosts.current = [other];
+      await harness.queryClient.refetchQueries({
+        predicate: (query) =>
+          JSON.stringify(query.queryKey).includes("environment.host.list"),
+      });
+      await waitFor(() => {
+        expect(
+          screen.getAllByText(/as reported by Studio/).length,
+        ).toBeGreaterThan(0);
+      });
+
+      expectSameAttempt(harness, dialog);
+    });
   });
 });
