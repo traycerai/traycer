@@ -1,7 +1,7 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { drawHostMintOrder } from "./host-mint-order";
-import { readTokenIssuedAtSeconds } from "./jwt-exp";
+import { readHostTokenGeneration, readTokenIssuedAtSeconds } from "./jwt-exp";
 import {
   isUsableHostToken,
   type HostToken,
@@ -136,10 +136,11 @@ type TableWriteResult =
  * Whether `held` was issued after `writing`, by authn's issue second (`iat`,
  * read unverified). Every write of a token orders by it: none replaces a held
  * token issued later (in this source, unless it is the very token the writer
- * asked to replace). Equal may replace, and a token with no readable `iat` on
- * either side is written as before. Order is authn's issue second: two tokens
- * issued within the same second, or within authn's clock skew of each other,
- * may be written in either order; both are valid for the same person and host.
+ * asked to replace). A token with no readable `iat` on either side is written
+ * as before. Within one second, one issued for a later ownership of the host
+ * counts as later, because the host refuses the earlier one; otherwise equal may
+ * replace. Two tokens issued within authn's clock skew of each other may be
+ * written in either order.
  */
 export function hostTokenIssuedLater(
   held: HostToken,
@@ -147,7 +148,15 @@ export function hostTokenIssuedLater(
 ): boolean {
   const heldAt = readTokenIssuedAtSeconds(held.token);
   const writingAt = readTokenIssuedAtSeconds(writing.token);
-  return heldAt !== null && writingAt !== null && heldAt > writingAt;
+  if (heldAt === null || writingAt === null) return false;
+  if (heldAt !== writingAt) return heldAt > writingAt;
+  const heldGeneration = readHostTokenGeneration(held.token);
+  const writingGeneration = readHostTokenGeneration(writing.token);
+  return (
+    heldGeneration !== null &&
+    writingGeneration !== null &&
+    heldGeneration > writingGeneration
+  );
 }
 
 // An observed process's own flight key: the pair's flight key and that process.

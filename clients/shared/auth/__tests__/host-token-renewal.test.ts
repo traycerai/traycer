@@ -63,9 +63,13 @@ function signInToken(expiration: number): string {
 }
 
 /** A host-only token shaped as authn issues it: a JWT whose `iat` says when. */
-function hostTokenIssuedAt(label: string, issuedAtSeconds: number): HostToken {
+function hostTokenIssuedAt(
+  label: string,
+  issuedAtSeconds: number,
+  claims: Readonly<Record<string, unknown>>,
+): HostToken {
   const payload = Buffer.from(
-    JSON.stringify({ iat: issuedAtSeconds, jti: label }),
+    JSON.stringify({ iat: issuedAtSeconds, jti: label, ...claims }),
   ).toString("base64url");
   return {
     token: `header.${payload}.signature`,
@@ -1210,8 +1214,8 @@ describe("an adopted token whose caller stopped wanting it before the write", ()
 
 describe("two adopted tokens for one pair, the earlier-issued one's write landing last", () => {
   const HOST_ID = "computer-adopt-write-order";
-  const OLDER = hostTokenIssuedAt("older", 1_000);
-  const NEWER = hostTokenIssuedAt("newer", 1_001);
+  const OLDER = hostTokenIssuedAt("older", 1_000, {});
+  const NEWER = hostTokenIssuedAt("newer", 1_001, {});
 
   it("drops the earlier-issued token's write and keeps the table at the later-issued one", async () => {
     const inner = createMemoryHostTokenPersistence();
@@ -1249,9 +1253,28 @@ describe("two adopted tokens for one pair, the earlier-issued one's write landin
 
 describe("a minted token's write, ordered by the second authn issued it", () => {
   const HOST_ID = "computer-write-order";
-  const EARLIER = hostTokenIssuedAt("earlier", 1_000);
-  const LATER = hostTokenIssuedAt("later", 2_000);
-  const LATEST = hostTokenIssuedAt("latest", 3_000);
+  const EARLIER = hostTokenIssuedAt("earlier", 1_000, {});
+  const LATER = hostTokenIssuedAt("later", 2_000, {});
+  const LATEST = hostTokenIssuedAt("latest", 3_000, {});
+  const PERSONAL_GENERATION_2 = hostTokenIssuedAt(
+    "personal-generation-2",
+    1_000,
+    {
+      sharingGeneration: 2,
+    },
+  );
+  const TEAM_GENERATION_1 = hostTokenIssuedAt("team-generation-1", 1_000, {
+    team: { id: "team-a", role: "editor", accessRevision: 1 },
+    sharingGeneration: 1,
+  });
+  const LATER_TEAM_GENERATION_1 = hostTokenIssuedAt(
+    "later-team-generation-1",
+    1_001,
+    {
+      team: { id: "team-a", role: "editor", accessRevision: 1 },
+      sharingGeneration: 1,
+    },
+  );
 
   interface Rig {
     readonly source: HostTokenSource;
@@ -1313,7 +1336,36 @@ describe("a minted token's write, ordered by the second authn issued it", () => 
     expect(source.current(USER_ID, HOST_ID)).toEqual(LATER);
   });
 
-  it("does not overwrite a later-issued token another process wrote to the file between the mint and its write, and answers with the one held", async () => {
+  it.each([
+    {
+      description:
+        "does not overwrite a later-issued token another process wrote to the file between the mint and its write, and answers with the one held",
+      held: LATER,
+      writing: EARLIER,
+      expected: LATER,
+    },
+    {
+      description:
+        "does not overwrite a token of a later ownership issued in the same second",
+      held: PERSONAL_GENERATION_2,
+      writing: TEAM_GENERATION_1,
+      expected: PERSONAL_GENERATION_2,
+    },
+    {
+      description:
+        "overwrites a token of an earlier ownership issued in the same second",
+      held: TEAM_GENERATION_1,
+      writing: PERSONAL_GENERATION_2,
+      expected: PERSONAL_GENERATION_2,
+    },
+    {
+      description:
+        "overwrites an earlier-issued token whatever ownership it names",
+      held: PERSONAL_GENERATION_2,
+      writing: LATER_TEAM_GENERATION_1,
+      expected: LATER_TEAM_GENERATION_1,
+    },
+  ])("$description", async ({ held, writing, expected }) => {
     let writeForeignToken: () => Promise<void> | null = () => null;
     const rig = sourceOverSharedFile({ onWrite: () => writeForeignToken() });
     const competingSource = createHostTokenSource({
@@ -1327,28 +1379,22 @@ describe("a minted token's write, ordered by the second authn issued it", () => 
       owner: null,
     });
     await vi.waitFor(() => expect(rig.mints).toHaveLength(1));
-    // Another process wrote a later-issued token to the shared file.
+    // Another process writes its token to the shared file first.
     writeForeignToken = () => {
       writeForeignToken = () => null;
       return competingSource
-        .adopt(
-          USER_ID,
-          HOST_ID,
-          LATER,
-          competingSource.era(USER_ID),
-          () => true,
-        )
+        .adopt(USER_ID, HOST_ID, held, competingSource.era(USER_ID), () => true)
         .then(() => {
           expect(rig.source.current(USER_ID, HOST_ID)).toBeNull();
           return undefined;
         });
     };
-    rig.mints[0].answer({ kind: "ok", token: EARLIER });
+    rig.mints[0].answer({ kind: "ok", token: writing });
 
-    await expect(asking).resolves.toEqual({ kind: "ok", token: LATER });
-    expect(rig.source.current(USER_ID, HOST_ID)).toEqual(LATER);
+    await expect(asking).resolves.toEqual({ kind: "ok", token: expected });
+    expect(rig.source.current(USER_ID, HOST_ID)).toEqual(expected);
     expect((await rig.persistence.load()).get(USER_ID)?.get(HOST_ID)).toEqual(
-      LATER,
+      expected,
     );
   });
 
@@ -1375,7 +1421,7 @@ describe("a minted token's write, ordered by the second authn issued it", () => 
 
   it("ends a manual retry that joined an owned mint on its own write: the earlier-issued mint replaces the token the retry was sent to replace, though the starter's own write is declined as older", async () => {
     const { source, mints } = sourceOverSharedFile(NO_FILE_WRITER);
-    const HELD_AT_START = hostTokenIssuedAt("held-at-start", 500);
+    const HELD_AT_START = hostTokenIssuedAt("held-at-start", 500, {});
     await source.adopt(
       USER_ID,
       HOST_ID,
@@ -1543,7 +1589,7 @@ describe("a minted token's write, ordered by the second authn issued it", () => 
   });
 
   it("keeps the newer refresh's mark when the older refresh's mint answers last, so the next renewal under the newer sign-in mints nothing", async () => {
-    const issuedTogether = hostTokenIssuedAt("together", 1_000);
+    const issuedTogether = hostTokenIssuedAt("together", 1_000, {});
     let signIn = signInToken(2_000_000);
     const requests: Array<(outcome: HostTokenMintOutcome) => void> = [];
     const source = createHostTokenSource({
@@ -1575,7 +1621,7 @@ describe("a minted token's write, ordered by the second authn issued it", () => 
 
 describe("a minted token that the ask which started its mint is still saving", () => {
   const HOST_ID = "computer-still-saving";
-  const MINTED = hostTokenIssuedAt("minted", 2_000);
+  const MINTED = hostTokenIssuedAt("minted", 2_000, {});
 
   /**
    * The first mint waits for the test, and so does the first write to the
@@ -1696,7 +1742,7 @@ describe("a mint's refusal belongs to the sign-in the mint was sent with", () =>
   const HOST_ID = "computer-refusal-belongs-to-sign-in";
   const SIGN_IN_A = signInToken(2_000_000);
   const SIGN_IN_B = signInToken(2_100_000);
-  const TOKEN = hostTokenIssuedAt("bought-on-b", 2_000);
+  const TOKEN = hostTokenIssuedAt("bought-on-b", 2_000, {});
   const hosts = createReleasedHostMemory();
   const owner = hosts.currentInstance(HOST_ID);
   const ask = { signal: null, owner, observedNow: () => owner.observed };
@@ -1819,7 +1865,7 @@ describe("a mint's refusal belongs to the sign-in the mint was sent with", () =>
 
 describe("a sign-in is identified by itself, never by its end", () => {
   const HOST_ID = "computer-sign-in-identity";
-  const TOKEN = hostTokenIssuedAt("bought-on-b", 2_000);
+  const TOKEN = hostTokenIssuedAt("bought-on-b", 2_000, {});
   const hosts = createReleasedHostMemory();
   const owner = hosts.currentInstance(HOST_ID);
   const ask = { signal: null, owner, observedNow: () => owner.observed };

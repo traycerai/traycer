@@ -38,6 +38,20 @@ export function readTokenIssuedAtSeconds(token: string): number | null {
 }
 
 /**
+ * Which ownership of its computer a host-only `token` was issued for (its
+ * `sharingGeneration` claim, read without verifying it), or `null` when it
+ * names none. Each change of owner raises it. Used only to order two tokens of
+ * one person for one host.
+ */
+export function readHostTokenGeneration(token: string): number | null {
+  const segments = token.split(".");
+  if (segments.length < 2) {
+    return null;
+  }
+  return readNumericClaim(decodeJwtSegment(segments[1]), "sharingGeneration");
+}
+
+/**
  * The session family `token` belongs to (its `familyId` claim, read without
  * verifying it), or `null` when it is not a decodable JWT with a non-empty
  * string `familyId`. Used only to tell one login from another on this device;
@@ -104,7 +118,10 @@ function readExpSeconds(value: unknown): number | null {
   return readNumericClaim(value, "exp");
 }
 
-function readNumericClaim(value: unknown, claim: "exp" | "iat"): number | null {
+function readNumericClaim(
+  value: unknown,
+  claim: "exp" | "iat" | "sharingGeneration",
+): number | null {
   if (typeof value !== "object" || value === null || !(claim in value)) {
     return null;
   }
