@@ -204,6 +204,7 @@ export function createEpicRoomsReplica(
       resolve: ((seed: ArtifactBodyTakeoverSeed | null) => void) | null;
     }
   >();
+  const reconnectsByRoom = new Map<string, number>();
   let bindingBumpScheduled = false;
   let observedAtMs: number | null = null;
 
@@ -251,6 +252,12 @@ export function createEpicRoomsReplica(
         reconnectingByArtifactId[artifactId] = true;
       }
     }
+    const reconnectsByArtifactId: Record<string, number> = {};
+    for (const [artifactRoomId, reconnects] of reconnectsByRoom) {
+      for (const artifactId of artifactIdsForRoom(artifactRoomId)) {
+        reconnectsByArtifactId[artifactId] = reconnects;
+      }
+    }
     return {
       stateByArtifactId,
       bodySyncingByArtifactId,
@@ -263,6 +270,9 @@ export function createEpicRoomsReplica(
         : { attachmentByArtifactId }),
       bodyGenerationByArtifactId,
       reconnectingByArtifactId,
+      ...(Object.keys(reconnectsByArtifactId).length === 0
+        ? {}
+        : { reconnectsByArtifactId }),
     };
   }
 
@@ -308,6 +318,10 @@ export function createEpicRoomsReplica(
       sameRecord(
         held.reconnectingByArtifactId ?? {},
         next.reconnectingByArtifactId ?? {},
+      ) &&
+      sameRecord(
+        held.reconnectsByArtifactId ?? {},
+        next.reconnectsByArtifactId ?? {},
       )
     );
   }
@@ -358,6 +372,7 @@ export function createEpicRoomsReplica(
     reconnectingByRoom.clear();
     bodyGenerationByRoom.clear();
     for (const seed of takeoverSeeds.values()) seed.latest = null;
+    reconnectsByRoom.clear();
     observedAtMs = null;
     invalidateBindings();
     sink.publish({
@@ -594,6 +609,13 @@ export function createEpicRoomsReplica(
           break;
         case "room-body-sync":
           applyBodySync(event.artifactRoomId, event.state);
+          break;
+        case "room-reconnected":
+          reconnectsByRoom.set(
+            event.artifactRoomId,
+            (reconnectsByRoom.get(event.artifactRoomId) ?? 0) + 1,
+          );
+          publishAvailability();
           break;
       }
       // Doc-class frames on the `@1` line carry no lane cursor - see

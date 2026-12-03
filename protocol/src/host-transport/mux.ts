@@ -2,28 +2,22 @@ import { z } from "zod";
 import type {
   ConnectionManifest,
   FatalErrorDetails,
+  HostRestartIntent,
 } from "../framework/ws-protocol";
 import {
   connectionManifestSchema,
   fatalErrorDetailsSchema,
   hostInstanceIdWireFieldSchema,
+  hostResponseErrorSchema,
   schemaVersionSchema,
 } from "../framework/ws-protocol";
 import type { SchemaVersion } from "../framework/versioned-rpc-types";
-import {
-  holdersRevisionWireFieldSchema,
-  worktreeBusyHoldersWireFieldSchema,
-  type WorktreeBusyHolder,
-} from "../framework/worktree-busy-holders";
-import {
-  staleWriteWireFieldSchema,
-  type EnvironmentStaleWrite,
-} from "../framework/environment-stale-write";
+import type { WorktreeBusyHolder } from "../framework/worktree-busy-holders";
+import type { EnvironmentStaleWrite } from "../framework/environment-stale-write";
 import {
   clientHandshakeIdentitySchema,
   type ClientHandshakeIdentity,
 } from "../framework/client-identity";
-import { doorReasonWireFieldSchema } from "../framework/door-reason";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 /**
@@ -387,6 +381,7 @@ export interface WireRpcErrorDetails {
   readonly staleWrite?: EnvironmentStaleWrite;
   /** A transient refusal: the call may be sent again unchanged. */
   readonly retryable?: boolean;
+  readonly restartIntent?: HostRestartIntent;
   /** As on a local `/rpc` reply; absent from an older host. */
   readonly doorReason?: string;
 }
@@ -513,17 +508,7 @@ export const unaryResponsePayloadSchema: z.ZodType<UnaryResponsePayload> =
       requestId: z.string(),
       method: z.string(),
       result: z.unknown(),
-      error: z
-        .object({
-          code: z.string(),
-          message: z.string(),
-          holders: worktreeBusyHoldersWireFieldSchema,
-          holdersRevision: holdersRevisionWireFieldSchema,
-          staleWrite: staleWriteWireFieldSchema,
-          retryable: z.boolean().optional(),
-          doorReason: doorReasonWireFieldSchema,
-        })
-        .nullable(),
+      error: hostResponseErrorSchema.nullable(),
     }),
   );
 

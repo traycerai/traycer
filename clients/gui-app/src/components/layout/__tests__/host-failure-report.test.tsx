@@ -93,14 +93,10 @@ function compatiblePresentation(
   };
 }
 
-describe("hostFailureReportIssueAction — busySessionCount null vs 0 (traycer#860 health line)", () => {
-  // The regression this line exists to prevent: a fabricated `0` used to read
-  // as "busy 0 sessions" for a host that never reported a count at all. The
-  // upgrade path now yields `null` instead (see `hostStatusUpgradeV10ToV11`),
-  // and this is the ONE place a person reads the difference — a pre-filled bug
-  // report. A test asserting the same rendered string for both cases would
-  // pass even if `count ?? 0` crept back in; these assert genuinely different
-  // observable text.
+describe("hostFailureReportIssueAction — busy count and typed split (traycer#860 health line)", () => {
+  // The report uses a generic busy clause when the session count is zero or
+  // unavailable. Positive counts and typed breakdowns still name what the
+  // host reported, which is the evidence this diagnostic can present.
   it("says only 'busy' — no count, and never the literal word 'null' — when the host reported no count", () => {
     const message = reportedMessage(
       compatiblePresentation({
@@ -115,7 +111,7 @@ describe("hostFailureReportIssueAction — busySessionCount null vs 0 (traycer#8
     expect(message).not.toContain("null");
   });
 
-  it("says 'busy 0 sessions' when the host affirmatively reported zero", () => {
+  it("keeps the generic busy health text when the host reported zero sessions", () => {
     const message = reportedMessage(
       compatiblePresentation({
         busy: true,
@@ -124,7 +120,9 @@ describe("hostFailureReportIssueAction — busySessionCount null vs 0 (traycer#8
         hostVersion: "1.1.0",
       }),
     );
-    expect(message).toContain("compat compatible, busy 0 sessions");
+    expect(message).toContain("compat compatible, busy");
+    expect(message).not.toContain("0 sessions");
+    expect(message).not.toMatch(/busy \d/);
   });
 
   it("says 'busy N sessions' (singular for one) for a real positive count", () => {
@@ -150,7 +148,7 @@ describe("hostFailureReportIssueAction — busySessionCount null vs 0 (traycer#8
     ).toContain("compat compatible, busy 3 sessions");
   });
 
-  it("the null-count and zero-count reports are observably different strings", () => {
+  it("a zero count and an unknown count use the same generic busy health text", () => {
     const nullMessage = reportedMessage(
       compatiblePresentation({
         busy: true,
@@ -167,7 +165,7 @@ describe("hostFailureReportIssueAction — busySessionCount null vs 0 (traycer#8
         hostVersion: "1.1.0",
       }),
     );
-    expect(nullMessage).not.toBe(zeroMessage);
+    expect(nullMessage).toBe(zeroMessage);
   });
 
   it("omits the busy clause entirely when the host says it is not busy, regardless of count", () => {
@@ -199,6 +197,22 @@ describe("hostFailureReportIssueAction — busySessionCount null vs 0 (traycer#8
       "compat compatible, busy 2 agents · 1 terminal working",
     );
     expect(message).not.toMatch(/session/i);
+  });
+
+  it("keeps a positive reported count when the typed breakdown names no work", () => {
+    const message = reportedMessage(
+      compatiblePresentation({
+        busy: true,
+        busySessionCount: 1,
+        busyBreakdown: {
+          workingAgents: 0,
+          activeTerminalAgents: 0,
+          busyTerminals: 0,
+        },
+        hostVersion: "1.2.0",
+      }),
+    );
+    expect(message).toContain("compat compatible, busy 1 session");
   });
 
   it("omits the busy clause when there is no host-status answer at all", () => {

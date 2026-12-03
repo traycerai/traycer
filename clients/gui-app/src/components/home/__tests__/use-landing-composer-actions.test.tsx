@@ -1399,6 +1399,66 @@ describe("useLandingComposerActions", () => {
     queryClient.clear();
   });
 
+  it("sends the shown account and records the inherited one in last-run", async () => {
+    setSingleWorkspace();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      {
+        wrapper: queryClientWrapper(queryClient),
+      },
+    );
+
+    act(() => {
+      result.current.submit({
+        draftId: null,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        teamSandboxHarnessBlocked: false,
+        settled: null,
+        toolbar: {
+          ...defaultToolbar(),
+          selection: {
+            ...defaultToolbar().selection,
+            profileId: "profile-home",
+          },
+          accountChosen: false,
+          profileIdForHistory: "profile-work",
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(useEpicCanvasStore.getState().openTabOrder).toHaveLength(1);
+    });
+    await waitFor(() => {
+      expect(
+        landingMocks.request.mock.calls.some((c) => c[0] === "epic.create"),
+      ).toBe(true);
+    });
+    const createEpicCall = landingMocks.request.mock.calls.find(
+      (c) => c[0] === "epic.create",
+    );
+    expect(createEpicCall?.[1]).toMatchObject({
+      chat: { initialMessage: { settings: { profileId: "profile-home" } } },
+    });
+    const tabId = useEpicCanvasStore.getState().openTabOrder[0];
+    const tab = useEpicCanvasStore.getState().tabsById[tabId];
+    if (tab === undefined) throw new Error("expected created tab");
+    const runSettings = useComposerRunSettingsStore.getState();
+    expect(runSettings.getGlobalRunSettings(TEST_HOST_ID)?.profileId).toBe(
+      "profile-work",
+    );
+    expect(
+      runSettings.getEpicRunSettings(tab.epicId, TEST_HOST_ID)?.profileId,
+    ).toBe("profile-work");
+
+    queryClient.clear();
+  });
+
   it("re-inlines a same-session image synchronously and keeps navigation sync", async () => {
     setSingleWorkspace();
     imageStoreMocks.sessionImageBytes.mockReturnValue(HELLO_BYTES);
@@ -4846,7 +4906,7 @@ function defaultToolbar() {
     serviceTier: "" as const,
     permission: "supervised" as const,
     accountChosen: false,
-    showsDefaultAccount: false,
+    profileIdForHistory: undefined,
   };
 }
 

@@ -72,6 +72,7 @@ import {
 import {
   isTargetAnswer,
   wasRequestNotSent,
+  wasUpdateRestartRefusedBeforeEntry,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
 import { processReleasedHosts } from "../../released-sign-on";
@@ -418,6 +419,7 @@ type RecordedEvidenceCall =
  */
 class RecordingEvidence implements TransportEvidenceReporter {
   readonly calls: RecordedEvidenceCall[] = [];
+  onRestartIntent: (() => void) | null = null;
   private readonly finalStopReported = Promise.withResolvers<void>();
 
   waitForFinalStop(): Promise<void> {
@@ -564,6 +566,7 @@ class RecordingEvidence implements TransportEvidenceReporter {
       tombstoneId,
       expiresAt,
     });
+    this.onRestartIntent?.();
   }
 
   reportFinalStop(hostId: string, hostInstanceId: string): void {
@@ -8529,6 +8532,100 @@ describe("RemoteSession restart tombstone forwarding (P1.4 / D5 / M1)", () => {
         // other retryable session-fatal.
         expect(session.isClosed()).toBe(false);
         await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it.each(["update", undefined] as const)(
+    "marks existing ready waiters only for update cause %s",
+    async (cause) => {
+      const relay = new FakeRelayHost();
+      relay.stallOpens = true;
+      relay.decideOpen = () => ({
+        kind: "fatal",
+        details: {
+          code: HOST_RESTARTING_FATAL_CODE,
+          reason: "The host is restarting for an update",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          retryable: true,
+          restartIntent: {
+            tombstoneId: "tombstone-update-waiters",
+            expiresAt: null,
+            cause,
+          },
+        },
+      });
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const recorder = new RecordingEvidence();
+      let session: RemoteSession<
+        VersionedRpcRegistry,
+        VersionedStreamRpcRegistry
+      > | null = null;
+      let observerWaiter: Promise<unknown> | null = null;
+      recorder.onRestartIntent = () => {
+        const currentSession = session;
+        if (currentSession === null) {
+          throw new Error("restart observer ran before session construction");
+        }
+        observerWaiter = currentSession
+          .sendUnary(
+            "host.status",
+            {},
+            null,
+            null,
+            null,
+            undefined,
+            false,
+            null,
+          )
+          .then(
+            () => null,
+            (cause: unknown) => cause,
+          );
+      };
+      session = new RemoteSession({
+        ...buildSessionOptions(relay, lease, null),
+        evidence: recorder,
+      });
+      try {
+        session.start();
+        await vi.waitFor(() => expect(relay.openGrants).toHaveLength(1), WAIT);
+
+        const waitingPick = session
+          .sendUnary(
+            "host.status",
+            {},
+            null,
+            null,
+            null,
+            undefined,
+            false,
+            null,
+          )
+          .then(
+            () => null,
+            (cause: unknown) => cause,
+          );
+
+        await relay.releaseStalledOpens();
+        const waitingError = await waitingPick;
+        const observerPromise = observerWaiter;
+        expect(observerPromise).not.toBeNull();
+        if (observerPromise === null) return;
+        const observerError = await observerPromise;
+
+        expect(waitingError).toBeInstanceOf(RetryableTransportError);
+        expect(observerError).toBeInstanceOf(RetryableTransportError);
+        expect(wasUpdateRestartRefusedBeforeEntry(waitingError)).toBe(
+          cause === "update",
+        );
+        expect(wasUpdateRestartRefusedBeforeEntry(observerError)).toBe(false);
+        expect(relay.unaryRequests).toHaveLength(0);
+        expect(recorder.callsNamed("reportRestartIntent")).toHaveLength(1);
       } finally {
         session.close();
       }

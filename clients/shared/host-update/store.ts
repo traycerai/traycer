@@ -17,6 +17,7 @@ import { renameWithWindowsRetry } from "@traycer/protocol/config/credentials-fs"
 import {
   classifyPath,
   errorCode,
+  readRegularFileNoFollow,
   readUpdateAttemptRecordAtPath as readRecordAtPath,
 } from "@traycer/protocol/config/host-update-attempt-fs";
 // The writer's exact-byte round-trip runs its own output back through the
@@ -49,9 +50,12 @@ import {
 import { updateAttemptRecordPath } from "./paths";
 import {
   advanceAttempt,
+  advanceParkSequence,
   decideAttemptClaim,
   decideAttemptRecovery,
+  retireParkedAttempt,
   type AttemptAdvance,
+  type ParkSequenceTransition,
   type AttemptClaimRefresh,
   type AttemptClaimRequest,
   type AttemptRecoveryArtifactEvidence,
@@ -70,7 +74,8 @@ import {
 // stay that way. The only public ways to change the canonical record are
 // `commitAttemptMutation` / `pruneTerminalAttemptRecord` /
 // `discardAttemptRecordForUninstall`; the direct-module executor-only channel
-// is separately restricted by the architecture gate.
+// is separately restricted by the architecture gate. The lifecycle contender
+// uses the sequence-only park fence below.
 // Every path takes a lock handle this module's sibling issued and, before
 // touching anything:
 //
@@ -111,6 +116,7 @@ export {
   __setRecordOpenPlatformForTest,
   readRegularFileNoFollow,
   readUpdateAttemptRecord,
+  readUpdateAttemptRecordProvingAbsence,
 } from "@traycer/protocol/config/host-update-attempt-fs";
 export type { RegularFileNoFollowRead } from "@traycer/protocol/config/host-update-attempt-fs";
 
@@ -307,6 +313,8 @@ async function removeRecordFile(recordPath: string): Promise<boolean> {
 export type AttemptMutationIntent =
   | { readonly kind: "create"; readonly request: AttemptClaimRequest }
   | { readonly kind: "resume"; readonly request: AttemptClaimRequest }
+  | ParkStagedApplyMutationIntent
+  | RetireParkMutationIntent
   | {
       readonly kind: "supersede";
       readonly request: AttemptClaimRequest;
@@ -333,6 +341,17 @@ type AdvanceMutationIntent = Extract<
   AttemptMutationIntent,
   { readonly kind: "advance" }
 >;
+type RetireParkMutationIntent = {
+  readonly kind: "retire-park";
+  readonly expected: HostUpdateAttemptIdentity;
+  readonly continuation: Exclude<HostUpdateAttemptContinuation, null>;
+  readonly installGeneration: string;
+  readonly nowIso: string;
+};
+type ParkStagedApplyMutationIntent = {
+  readonly kind: "park-staged-apply";
+  readonly request: AttemptClaimRequest;
+};
 type SupersedeMutationIntent = Extract<
   AttemptMutationIntent,
   { readonly kind: "supersede" }
@@ -354,6 +373,8 @@ export type PublicAttemptMutationIntent =
 
 export type ExecutorOnlyAttemptMutationIntent =
   | Extract<AttemptMutationIntent, { readonly kind: "recover" }>
+  | ParkStagedApplyMutationIntent
+  | RetireParkMutationIntent
   | (Omit<AdvanceMutationIntent, "advance"> & {
       readonly advance: Omit<AttemptAdvance, "phase"> & {
         readonly phase: "complete";
@@ -429,6 +450,8 @@ function isExecutorOnlyMutationIntent(
 ): intent is ExecutorOnlyAttemptMutationIntent {
   return (
     intent.kind === "recover" ||
+    intent.kind === "park-staged-apply" ||
+    intent.kind === "retire-park" ||
     (intent.kind === "advance" && intent.advance.phase === "complete") ||
     (intent.kind === "supersede" && intent.recovery !== undefined)
   );
@@ -831,6 +854,20 @@ function normalizeMutationIntentUnchecked(
 ): AttemptMutationIntent | null {
   if (!isSerializableInputObject(value)) return null;
   const kind = dataProperty(value, "kind");
+  if (kind === "retire-park") {
+    const expected = normalizeIdentity(dataProperty(value, "expected"));
+    const continuation = dataProperty(value, "continuation");
+    const installGeneration = nonEmptyString(
+      dataProperty(value, "installGeneration"),
+    );
+    const nowIso = nonEmptyString(dataProperty(value, "nowIso"));
+    return expected === null ||
+      installGeneration === null ||
+      nowIso === null ||
+      (continuation !== "resume-apply" && continuation !== "activate")
+      ? null
+      : { kind, expected, continuation, installGeneration, nowIso };
+  }
   if (kind === "advance") {
     const held = normalizeIdentity(dataProperty(value, "held"));
     const advance = normalizeAdvance(dataProperty(value, "advance"));
@@ -840,7 +877,7 @@ function normalizeMutationIntentUnchecked(
     const recovery = normalizeRecoveryRequest(dataProperty(value, "recovery"));
     return recovery === null ? null : { kind, recovery };
   }
-  if (kind === "create" || kind === "resume") {
+  if (kind === "create" || kind === "resume" || kind === "park-staged-apply") {
     const request = normalizeClaimRequest(dataProperty(value, "request"));
     return request === null ? null : { kind, request };
   }
@@ -1001,10 +1038,13 @@ type EncodedRecord = {
 
 function encodeValidatedRecord(
   record: HostUpdateAttemptRecord,
+  source: Readonly<Record<string, unknown>> | null,
 ): EncodedRecord | null {
   let bytes: string;
   try {
-    bytes = `${JSON.stringify(record, null, 2)}\n`;
+    const value =
+      source === null ? record : { ...source, sequence: record.sequence };
+    bytes = `${JSON.stringify(value, null, 2)}\n`;
   } catch {
     return null;
   }
@@ -1025,9 +1065,8 @@ function encodeValidatedRecord(
 export async function commitAttemptMutation(
   options: CommitAttemptMutationOptions,
 ): Promise<AttemptCommitOutcome> {
-  // Types disappear at the JavaScript boundary. Reject a structural recovery
-  // object here too, so public-barrel callers cannot bypass the recovery
-  // evidence owner with `as` casts, plugins, or plain JavaScript.
+  // Types disappear at the JavaScript boundary. Keep evidence-bound writes
+  // behind the executor even for structural JavaScript input.
   const normalized = normalizeMutationIntent(options.intent);
   if (normalized === null) return rejectedWithoutRead("intent-invalid");
   if (isExecutorOnlyMutationIntent(normalized)) {
@@ -1088,62 +1127,175 @@ async function commitAttemptMutationInternal(options: {
     // the rename. The bytes subsequently fsynced and renamed are therefore
     // exactly the record the transition authorized, not a second invocation
     // of a caller-controlled serializer.
-    const encoded = encodeValidatedRecord(next);
+    const encoded = encodeValidatedRecord(next, null);
     if (encoded === null) {
       return { kind: "rejected", reason: "intent-invalid", canonical };
     }
 
-    // The lease prevents our release from removing this lock after this check
-    // but before rename. A stale-break by another process is still detected
-    // here by token ownership, so both independent authority failures close.
-    const postOwnership = await ownershipRejection(options.handle);
-    if (postOwnership !== null) {
-      return { kind: "rejected", reason: postOwnership, canonical };
-    }
+    return await commitEncodedRecord(
+      options.handle,
+      lease.recordPath,
+      canonical,
+      encoded,
+    );
+  } finally {
+    lease.release();
+  }
+}
 
-    let written: RawWriteOutcome;
-    try {
-      written = await writeRecordAtomic(lease.recordPath, encoded.bytes);
-    } catch (err) {
-      if (err instanceof AttemptRecordDurabilityError) {
-        return {
-          kind: "durability-unverified",
-          cause: err.cause,
-          canonical: await readRecordAtPath(lease.recordPath),
-        };
-      }
-      // Every other throw out of `writeRecordAtomic` (mkdir, temp open/write/
-      // fsync, the rename itself) happened BEFORE a durable rename could
-      // land, so the canonical record is unchanged — but the callers of
-      // `deps.commit` await an outcome and switch on `kind`; a raw rejection
-      // here would bypass their activation-result handling entirely. Fold it
-      // into the same conservative arm: do not proceed, evidence attached.
+async function commitEncodedRecord(
+  handle: UpdateAttemptLockHandle,
+  recordPath: string,
+  canonical: HostUpdateAttemptRead,
+  encoded: EncodedRecord,
+): Promise<AttemptCommitOutcome> {
+  // The lease prevents our release from removing this lock after this check
+  // but before rename. A stale-break by another process is still detected
+  // here by token ownership, so both independent authority failures close.
+  const postOwnership = await ownershipRejection(handle);
+  if (postOwnership !== null) {
+    return { kind: "rejected", reason: postOwnership, canonical };
+  }
+
+  let written: RawWriteOutcome;
+  try {
+    written = await writeRecordAtomic(recordPath, encoded.bytes);
+  } catch (err) {
+    if (err instanceof AttemptRecordDurabilityError) {
       return {
         kind: "durability-unverified",
-        cause: `record-write-failed:${errorCode(err) ?? String(err)}`,
-        canonical: await readRecordAtPath(lease.recordPath),
+        cause: err.cause,
+        canonical: await readRecordAtPath(recordPath),
       };
     }
-    if (written.kind === "refused") {
-      return { kind: "rejected", reason: "record-path-refused", canonical };
-    }
-    const reread = await readRecordAtPath(lease.recordPath);
-    if (reread.kind !== "valid" || !sameRecord(encoded.record, reread.value)) {
-      // The rename completed, but returning success would authorize a caller
-      // to act on a record we cannot positively prove is the exact canonical
-      // value just validated. This is the same operational posture as an
-      // unverifiable directory sync: preserve the evidence, do not proceed.
-      return {
-        kind: "durability-unverified",
-        cause: "post-write-roundtrip-mismatch",
-        canonical: reread,
-      };
-    }
+    // Every other throw out of `writeRecordAtomic` (mkdir, temp open/write/
+    // fsync, the rename itself) happened BEFORE a durable rename could
+    // land, so the canonical record is unchanged — but the callers of
+    // `deps.commit` await an outcome and switch on `kind`; a raw rejection
+    // here would bypass their activation-result handling entirely. Fold it
+    // into the same conservative arm: do not proceed, evidence attached.
     return {
-      kind: "committed",
-      record: reread.value,
-      identity: attemptIdentityOf(reread.value),
+      kind: "durability-unverified",
+      cause: `record-write-failed:${errorCode(err) ?? String(err)}`,
+      canonical: await readRecordAtPath(recordPath),
     };
+  }
+  if (written.kind === "refused") {
+    return { kind: "rejected", reason: "record-path-refused", canonical };
+  }
+  const reread = await readRecordAtPath(recordPath);
+  if (reread.kind !== "valid" || !sameRecord(encoded.record, reread.value)) {
+    // The rename completed, but returning success would authorize a caller
+    // to act on a record we cannot positively prove is the exact canonical
+    // value just validated. This is the same operational posture as an
+    // unverifiable directory sync: preserve the evidence, do not proceed.
+    return {
+      kind: "durability-unverified",
+      cause: "post-write-roundtrip-mismatch",
+      canonical: reread,
+    };
+  }
+  return {
+    kind: "committed",
+    record: reread.value,
+    identity: attemptIdentityOf(reread.value),
+  };
+}
+
+type ParkSequenceRefusal = Extract<ParkSequenceTransition, { kind: "refused" }>;
+
+export type ParkSequenceAdvanceOutcome =
+  | Extract<ParkSequenceTransition, { kind: "advanced" }>
+  | {
+      readonly kind: "refused";
+      readonly reason:
+        | ParkSequenceRefusal["reason"]
+        | "not-admitted"
+        | "lock-not-live"
+        | "record-unavailable"
+        | "io-error";
+    };
+
+const pendingParkAdvances = new WeakMap<
+  UpdateAttemptLockHandle,
+  Promise<ParkSequenceAdvanceOutcome>
+>();
+
+/** Internal store channel for the lifecycle teardown capability. */
+export async function advanceParkSequenceUnderLock(
+  handle: UpdateAttemptLockHandle,
+  expected: HostUpdateAttemptIdentity,
+): Promise<ParkSequenceAdvanceOutcome> {
+  let normalized: HostUpdateAttemptIdentity | null;
+  try {
+    normalized = normalizeIdentity(expected);
+  } catch {
+    normalized = null;
+  }
+  const position = normalized;
+  if (position === null)
+    return { kind: "refused", reason: "position-mismatch" };
+
+  // A lease pins the holder until release. Serializing its calls also makes
+  // two concurrent fences of the same position compare against different reads.
+  const previous = pendingParkAdvances.get(handle) ?? Promise.resolve();
+  const pending = previous.then(() => commitParkSequence(handle, position));
+  pendingParkAdvances.set(handle, pending);
+  try {
+    return await pending;
+  } finally {
+    if (pendingParkAdvances.get(handle) === pending) {
+      pendingParkAdvances.delete(handle);
+    }
+  }
+}
+
+async function commitParkSequence(
+  handle: UpdateAttemptLockHandle,
+  expected: HostUpdateAttemptIdentity,
+): Promise<ParkSequenceAdvanceOutcome> {
+  const leaseOutcome = acquireAttemptMutationLease(handle);
+  if (leaseOutcome.kind !== "leased") {
+    return { kind: "refused", reason: "lock-not-live" };
+  }
+  const { lease } = leaseOutcome;
+  try {
+    if ((await ownershipRejection(handle)) !== null) {
+      return { kind: "refused", reason: "lock-not-live" };
+    }
+    const opened = await readRegularFileNoFollow(lease.recordPath);
+    if (opened.kind !== "text") {
+      return { kind: "refused", reason: "record-unavailable" };
+    }
+    const canonical = decodeHostUpdateAttempt({
+      kind: "bytes",
+      text: opened.text,
+    });
+    if (canonical.kind !== "valid") {
+      return { kind: "refused", reason: "record-unavailable" };
+    }
+    const next = advanceParkSequence(canonical.value, expected);
+    if (next.kind === "refused") return next;
+
+    // Preserve even fields this version of the decoder does not recognize.
+    const source: unknown = JSON.parse(opened.text);
+    if (!isObjectRecord(source)) {
+      return { kind: "refused", reason: "record-unavailable" };
+    }
+    const encoded = encodeValidatedRecord(next.record, source);
+    if (encoded === null) return { kind: "refused", reason: "io-error" };
+    const commit = await commitEncodedRecord(
+      handle,
+      lease.recordPath,
+      canonical,
+      encoded,
+    );
+    if (commit.kind === "rejected" && commit.reason !== "record-path-refused") {
+      return { kind: "refused", reason: "lock-not-live" };
+    }
+    return commit.kind === "committed"
+      ? { kind: "advanced", record: commit.record }
+      : { kind: "refused", reason: "io-error" };
   } finally {
     lease.release();
   }
@@ -1320,6 +1472,16 @@ function recomputeIntent(
   canonical: HostUpdateAttemptRead,
   intent: AttemptMutationIntent,
 ): HostUpdateAttemptRecord | null {
+  if (intent.kind === "retire-park") {
+    if (canonical.kind !== "valid") return null;
+    return retireParkedAttempt(
+      canonical.value,
+      intent.expected,
+      intent.continuation,
+      intent.installGeneration,
+      intent.nowIso,
+    );
+  }
   if (intent.kind === "advance") {
     if (canonical.kind !== "valid") return null;
     const result = advanceAttempt(canonical.value, intent.held, intent.advance);
@@ -1363,6 +1525,35 @@ function recomputeIntent(
     request: intent.request,
     holder: { kind: "held-by-self" },
   });
+  if (intent.kind === "park-staged-apply") {
+    if (
+      decision.kind !== "create" ||
+      intent.request.action !== "start" ||
+      intent.request.trigger !== "manual" ||
+      intent.request.expected !== null ||
+      intent.request.initialPhase !== "preparing" ||
+      intent.request.initialContinuation !== null ||
+      intent.request.claim === null ||
+      intent.request.claim.stageFingerprint === null
+    )
+      return null;
+    const parked = advanceAttempt(
+      decision.record,
+      attemptIdentityOf(decision.record),
+      {
+        phase: "waiting-for-work",
+        continuation: "resume-apply",
+        progress: null,
+        error: null,
+        claimRefresh: null,
+        verification: null,
+        nowIso: intent.request.nowIso,
+      },
+    );
+    // Publish just the resulting park. An interrupted write cannot expose a
+    // preparing attempt with no actuator to recover.
+    return parked.kind === "advanced" ? parked.record : null;
+  }
   if (decision.kind !== intent.kind) return null;
   return decision.record;
 }

@@ -66,6 +66,7 @@ type HostMethodScheduling<Method extends keyof HostRpcRegistry & string> = {
     | RpcSchedulingMode
     | ((params: RequestOfMethod<HostRpcRegistry, Method>) => RpcSchedulingMode);
   readonly joinResponseTimeoutMs: number | null;
+  readonly releaseCancelledLatestRead?: true;
   readonly latestScope?: (
     params: RequestOfMethod<HostRpcRegistry, Method>,
   ) => ReadonlyArray<unknown>;
@@ -1616,7 +1617,12 @@ export const HOST_METHOD_POLL_TABLE = {
   // Like the chat attachment read, artifact attachment bytes are addressed by
   // their content hash and the image cache owns retry after a transient miss.
   // Polling this unary method would only re-fetch immutable bytes.
-  "epic.fetchArtifactAttachment": { ...LATEST_SCHEDULING, poll: null },
+  "epic.fetchArtifactAttachment": {
+    ...LATEST_SCHEDULING,
+    // A body edit or reconnect can supersede a read already on the wire.
+    releaseCancelledLatestRead: true,
+    poll: null,
+  },
   // An MCP App's reads answer from the harness's live server, on demand; the
   // app asks again when it wants a fresher answer, so nothing polls.
   "chat.mcpApp.describeTool": { ...LATEST_SCHEDULING, poll: null },
@@ -3099,6 +3105,9 @@ export const hostRpcSchedulingPolicy: RpcSchedulingPolicy<HostRpcRegistry> = {
   },
   latestScopeFor(method, params) {
     return hostMethodPolicyTable[method]?.latestScope?.(params);
+  },
+  releaseCancelledLatestRead(method) {
+    return hostMethodPolicyTable[method]?.releaseCancelledLatestRead === true;
   },
   joinResponseTimeoutMs(method) {
     return hostMethodPolicyTable[method]?.joinResponseTimeoutMs ?? null;

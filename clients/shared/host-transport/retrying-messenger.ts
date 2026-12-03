@@ -1,8 +1,14 @@
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import {
   markMayHaveReachedHost,
+  mayHaveReachedHost,
   wasRequestNotSent,
+  wasUpdateRestartRefusedBeforeEntry,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
+import {
+  localShutdownRefusalSource,
+  recordEarlierLocalShutdownReceipt,
+} from "./local-shutdown-refusal";
 import {
   HostAuthoritySupersededError,
   HostRequestAbortedError,
@@ -83,7 +89,7 @@ export function createRetryingMessenger<Registry extends VersionedRpcRegistry>(
   inner: IHostMessenger<Registry>,
   policy: TransportRetryPolicy,
 ): IHostMessenger<Registry> {
-  return createDoorAwareRetryingMessenger(inner, policy, () => false);
+  return createDoorAwareRetryingMessenger(inner, policy, () => false, null);
 }
 
 /**
@@ -99,6 +105,7 @@ export function createDoorAwareRetryingMessenger<
   inner: IHostMessenger<Registry>,
   policy: TransportRetryPolicy,
   refusesForGood: (hostId: string) => boolean,
+  stopOnUpdateRestartRefusalFor: ReadonlySet<string> | null,
 ): IHostMessenger<Registry> {
   const runWithRetries = async <Response>(
     authority: HostRequestAuthority,
@@ -112,6 +119,25 @@ export function createDoorAwareRetryingMessenger<
     // fail pre-dispatch. Recomputing it per attempt would forget that.
     let replayMustBeKeyed = false;
     let earlierRefusal: HostRpcError | null = null;
+    let receivedShutdownRefusal = false;
+    const finishRetry = (cause: unknown): unknown => {
+      const ending = withEarlierAttemptDispatch(
+        cause,
+        method,
+        replayMustBeKeyed,
+      );
+      if (
+        receivedShutdownRefusal &&
+        ending instanceof RetryableTransportError &&
+        !mayHaveReachedHost(ending)
+      ) {
+        recordEarlierLocalShutdownReceipt(ending);
+      }
+      return withEarlierRefusal(
+        ending,
+        earlierRefusal ?? earlierRefusalOf(cause),
+      );
+    };
     for (let attempt = 0; attempt < policy.maxRetries; attempt += 1) {
       throwIfAuthorityAborted(authority, method, replayMustBeKeyed);
       try {
@@ -124,11 +150,21 @@ export function createDoorAwareRetryingMessenger<
             earlierRefusal,
           );
         }
+        receivedShutdownRefusal ||=
+          localShutdownRefusalSource(cause) === "response";
+        // The refusal speaks for this attempt only. A keyed retry can
+        // still owe the caller the outcome of an earlier send.
+        if (
+          !authority.abortSignal.aborted &&
+          !replayMustBeKeyed &&
+          !cause.replaySafetyFromKey &&
+          stopOnUpdateRestartRefusalFor?.has(method) === true &&
+          wasUpdateRestartRefusedBeforeEntry(cause)
+        ) {
+          throw cause;
+        }
         if (refusesForGood(authority.endpoint.hostId)) {
-          throw withEarlierRefusal(
-            withEarlierAttemptDispatch(cause, method, replayMustBeKeyed),
-            earlierRefusal,
-          );
+          throw finishRetry(cause);
         }
         replayMustBeKeyed = replayMustBeKeyed || cause.replaySafetyFromKey;
         await waitForRetryDelay(
@@ -154,10 +190,7 @@ export function createDoorAwareRetryingMessenger<
     try {
       return await attemptCall(replayMustBeKeyed);
     } catch (cause) {
-      throw withEarlierRefusal(
-        withEarlierAttemptDispatch(cause, method, replayMustBeKeyed),
-        earlierRefusal ?? earlierRefusalOf(cause),
-      );
+      throw finishRetry(cause);
     }
   };
 

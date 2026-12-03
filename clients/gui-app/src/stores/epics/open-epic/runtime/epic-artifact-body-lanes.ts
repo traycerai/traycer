@@ -172,6 +172,8 @@ interface OpenBodyLane {
   transport: "unobserved" | "open" | "down";
   /** The epoch this adapter was built under. Fixed for its life. */
   readonly authorityEpoch: string;
+  /** Report the next open as a reconnect: an editor may still hold this body. */
+  notifyOnOpen: boolean;
   /**
    * The guid the outbound path stamps on updates, learned from the snapshot
    * that seeded this body.
@@ -211,6 +213,9 @@ export function createEpicArtifactBodyLanes(
    * granular as the first.
    */
   const demand = new Map<string, number>();
+  // A replacement adapter can inherit an editor that still holds its body.
+  // Keep this history until the final reader releases demand.
+  const servedBodies = new Set<string>();
   const open = new Map<string, OpenBodyLane>();
   /**
    * Bodies the host refused TERMINALLY, in the world the refusal was issued in.
@@ -304,6 +309,7 @@ export function createEpicArtifactBodyLanes(
       docGuid: null,
       readOnly: false,
       transport: "unobserved",
+      notifyOnOpen: servedBodies.has(artifactId),
     };
     open.set(artifactId, lane);
     reportAttachment(artifactId, "pending");
@@ -324,6 +330,7 @@ export function createEpicArtifactBodyLanes(
         if (event.kind === "doc-snapshot") {
           lane.docGuid = event.docGuid;
           lane.readOnly = event.readOnly === true;
+          servedBodies.add(artifactId);
         }
         if (event.kind === "doc-unavailable") lane.docGuid = null;
         const translated = laneBodyTranslationOf(event);
@@ -373,12 +380,24 @@ export function createEpicArtifactBodyLanes(
       // forever-unknown remote connection nothing else will ever say it.
       reportStatus: (status) => {
         if (open.get(artifactId) !== lane) return;
+        const wasOpen = lane.transport === "open";
         lane.transport = status.connection === "open" ? "open" : "down";
         if (status.connection !== "open" && status.continuity !== "held") {
           lane.docGuid = null;
           reportAttachment(artifactId, "reset");
         } else {
           reportAttachment(artifactId, hasLiveBody(lane) ? "live" : "pending");
+        }
+        if (status.connection !== "open") {
+          lane.notifyOnOpen = servedBodies.has(artifactId);
+        } else if (!wasOpen) {
+          servedBodies.add(artifactId);
+          if (lane.notifyOnOpen) {
+            onRoomEvent(
+              { kind: "room-reconnected", artifactRoomId: artifactId },
+              false,
+            );
+          }
         }
         if (isMethodIncompatibleClose(status.closeReason)) {
           onLaneUnsupported();
@@ -492,6 +511,7 @@ export function createEpicArtifactBodyLanes(
         return;
       }
       demand.delete(artifactId);
+      servedBodies.delete(artifactId);
       if (open.has(artifactId)) closeLane(artifactId, reason);
       else reportAttachment(artifactId, "released");
     },
@@ -622,7 +642,9 @@ export function createEpicArtifactBodyLanes(
 
     closeTransport(): void {
       for (const [artifactId, lane] of open) {
+        // The adapter invalidates the old socket callbacks before closing it.
         lane.transport = "down";
+        lane.notifyOnOpen = servedBodies.has(artifactId);
         lane.docGuid = null;
         reportAttachment(artifactId, "reset");
         lane.adapter.closeTransport();

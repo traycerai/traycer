@@ -31,6 +31,7 @@ import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-cli
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostQueryEntryHash } from "@/hooks/host/use-host-query";
 import { ArtifactAttachmentScopeContext } from "@/lib/attachments/artifact-attachment-scope-context";
+import { ArtifactImageRetryProvider } from "@/lib/attachments/artifact-image-retry-provider";
 import { useArtifactAttachmentScopeValue } from "@/lib/attachments/use-artifact-attachment-scope-value";
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -1064,7 +1065,12 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
               <ArtifactAttachmentScopeContext.Provider
                 value={artifactAttachmentScope}
               >
-                <EditorContent editor={editor} />
+                <ArtifactImageRetryProvider
+                  artifactId={node.id}
+                  fragment={fragment}
+                >
+                  <EditorContent editor={editor} />
+                </ArtifactImageRetryProvider>
               </ArtifactAttachmentScopeContext.Provider>
             </div>
             {editor !== null ? (

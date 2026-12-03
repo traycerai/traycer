@@ -230,6 +230,10 @@ export type EpicRoomEvent =
       readonly kind: "room-body-attachment";
       readonly artifactRoomId: string;
       readonly state: "pending" | "reset" | "live" | "released";
+    }
+  | {
+      readonly kind: "room-reconnected";
+      readonly artifactRoomId: string;
     };
 
 // ─── Control plane ────────────────────────────────────────────────────────

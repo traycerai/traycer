@@ -11,7 +11,7 @@ import {
 } from "@traycer/protocol/host/registry";
 import { CURRENT_EPIC_VERSION } from "@traycer-clients/shared/epic/epic-version";
 import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
-import { soleSignedInProfileForSignedOutTerminal } from "../../../shared/providers/provider-ambient-auth";
+import { defaultProfileForSignedOutTerminal } from "../../../shared/providers/provider-ambient-auth";
 import { providerIdFromHarnessOrProviderName } from "../../../shared/providers/provider-harness-ids";
 import {
   HostMethodVersionUnsatisfiedError,
@@ -166,7 +166,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
       );
     }
     const input = parseTaskCreateInput(opts);
-    const auth = await resolveHostAuth();
+    const auth = await resolveHostAuth("required");
     if (auth === null) {
       throw cliError({
         code: CLI_ERROR_CODES.AUTH_NO_CREDENTIALS,
@@ -674,8 +674,9 @@ function fingerprintOf(
 }
 
 /**
- * Nobody chose, so the host's default: its Terminal login, or the provider's one
- * signed-in profile when that login shows signed out. `--profile ambient` never
+ * Nobody chose, so the host's default: its Terminal login, or the provider's
+ * first enabled, signed-in profile when that login shows signed out. The CLI
+ * has no GUI account-pick memory. `--profile ambient` never
  * moves. Applied to what is sent, never to the fingerprint.
  */
 async function withDefaultAccount(
@@ -701,7 +702,7 @@ async function withDefaultAccount(
   const profileId =
     provider === undefined
       ? null
-      : soleSignedInProfileForSignedOutTerminal(provider);
+      : defaultProfileForSignedOutTerminal(provider, null);
   return profileId === null ? settings : { ...settings, profileId };
 }
 

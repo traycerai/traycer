@@ -324,6 +324,7 @@ function makeController(stopGate: Promise<void>): ControllerHarness {
       listenUrl: null,
       pid: null,
     }),
+    relaunchRegistration: async () => ({ kind: "registered" as const }),
     install: async () => {
       order.push("controller.install");
       // The real controller awaits the spawn edge immediately before the
@@ -476,6 +477,7 @@ describe("applyHostWithAttempt through the REAL service install lifecycle", () =
     // raises it.
     const denyingController: ServiceController = {
       ...harness.controller,
+      relaunchRegistration: async () => ({ kind: "registered" as const }),
       stop: async () => {
         harness.order.push("controller.stop");
         throw Object.assign(new Error("host is busy"), {
@@ -678,6 +680,7 @@ describe("createBytesOnlyInstallLifecycle forwarding, through the real commit", 
     );
 
     const commitPromise = commitInstallFromSource({
+      freshWindowsSlot: false,
       environment: ENV,
       sourceDir,
       executablePath,

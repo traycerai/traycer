@@ -408,6 +408,8 @@ export interface ArtifactRoomsSlice {
   readonly bodyGenerationByArtifactId?: Readonly<
     Partial<Record<string, number>>
   >;
+  /** Reopen count for body streams that have reconnected. */
+  readonly reconnectsByArtifactId?: Readonly<Record<string, number>>;
   /** Demanded artifact bodies whose attachment has not proved live. */
   readonly reconnectingByArtifactId?: Readonly<Partial<Record<string, true>>>;
 }

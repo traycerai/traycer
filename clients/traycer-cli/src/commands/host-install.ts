@@ -1,3 +1,5 @@
+import { managedAccountNote } from "../internal/managed-host-auth";
+import type { Environment } from "../runner/environment";
 import {
   withStagedTeamToken,
   withTeamTokenInstall,
@@ -45,8 +47,8 @@ import {
 import {
   requireCliUpdateMutationCapability,
   withCliAttemptMutation,
-  withCliUpdateExecutionSegment,
 } from "../host/update-contender";
+import { runHostInstallWithAttempt } from "../host/update-run";
 import { resolveAttemptAdoptionFromNonce } from "../host/update-adoption";
 import { hostHomeDir } from "../store/paths";
 import { resolveChatStoreSurveyRoots } from "../host/chat-store-survey-roots";
@@ -59,6 +61,7 @@ import {
 } from "../host/store-format-floor";
 import { readInstalledFloorOperands } from "../host/installed-store-formats";
 import { holdVersionOnSwapCommitted } from "../host/held-host-version";
+import { assertFreshWindowsInstallSlot } from "../installer/fresh-windows-slot";
 
 // `traycer host install [--release <version>]` - registry path (NP-4) /
 // `--from <path>` local-file path (NP-2). There is NO positional argument:
@@ -123,7 +126,8 @@ export interface HostInstallArgs {
   // where Desktop owns registration via SMAppService. A null-runtime
   // archive simply lands as `activationUnknown` debt. Truly bytes-only:
   // no stop, no register/rewrite, no start, even when a service is
-  // already registered - `createServiceInstallLifecycle`'s `bootstrap:
+  // already registered on POSIX. Windows requires a fresh slot.
+  // `createServiceInstallLifecycle`'s `bootstrap:
   // null` still rewrites and re-loads an EXISTING registration post-
   // swap, which is not what this flag promises.
   readonly noServiceRegister: boolean;
@@ -161,6 +165,7 @@ export interface HostInstallArgs {
    * a host started in a terminal (`refuseDesktopDisruptionOfForegroundRun`).
    */
   readonly lifecycleOrigin: HostStartOrigin;
+  readonly desktopReplacePark?: boolean;
 }
 
 /**
@@ -215,6 +220,22 @@ async function gateInstallStoreFormatFloor(
 
 export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
   return async (ctx): Promise<CommandResult> => {
+    if (
+      args.desktopReplacePark === true &&
+      (args.lifecycleOrigin !== "desktop" ||
+        args.versionRequest === "latest" ||
+        args.fromPath !== null ||
+        args.team !== null ||
+        args.attemptAdoption !== null)
+    ) {
+      throw cliError({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        message:
+          "host install: replacing an update park requires an explicit Desktop version pick",
+        details: null,
+        exitCode: 1,
+      });
+    }
     if (args.team !== null && args.noServiceRegister) {
       throw cliError({
         code: CLI_ERROR_CODES.INVALID_ARGUMENT,
@@ -224,15 +245,8 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
         exitCode: 1,
       });
     }
-    if (args.noServiceRegister && currentInstallPlatform() === "win32") {
-      throw cliError({
-        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-        message:
-          "host install: --no-service-register is not supported on Windows",
-        details: { environment: ctx.runtime.environment },
-        exitCode: 1,
-      });
-    }
+    const windowsFreshInstall =
+      args.noServiceRegister && currentInstallPlatform() === "win32";
     if (args.force && args.ifIdle) {
       throw cliError({
         code: CLI_ERROR_CODES.INVALID_ARGUMENT,
@@ -241,6 +255,10 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
         details: { environment: ctx.runtime.environment },
         exitCode: 1,
       });
+    }
+    // Contender acquisition itself can create the host home.
+    if (windowsFreshInstall) {
+      await assertFreshWindowsInstallSlot(ctx.runtime.environment);
     }
     ctx.runtime.logger.info("Host install command started", {
       environment: ctx.runtime.environment,
@@ -305,11 +323,20 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
         const lifecycle =
           handle !== null
             ? handle.lifecycle
-            : createBytesOnlyInstallLifecycle(
-                createServiceController(),
-                serviceLabelFor(ctx.runtime.environment),
-                NO_INSTALL_PHASE_HOOKS,
-              );
+            : windowsFreshInstall
+              ? {
+                  ...NO_INSTALL_PHASE_HOOKS,
+                  swapLockRecovery: null,
+                  // Recheck slot evidence after verification and before placing bytes.
+                  beforeSwap: () =>
+                    assertFreshWindowsInstallSlot(ctx.runtime.environment),
+                  restartAfterAbortedSwap: NO_INSTALL_PHASE_HOOKS.afterSwap,
+                }
+              : createBytesOnlyInstallLifecycle(
+                  createServiceController(),
+                  serviceLabelFor(ctx.runtime.environment),
+                  NO_INSTALL_PHASE_HOOKS,
+                );
         ctx.runtime.logger.debug("Host install command lifecycle created", {
           environment: ctx.runtime.environment,
           bytesOnly: handle === null,
@@ -327,11 +354,12 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             Date.now(),
           ),
         };
-        const result = await withCliUpdateExecutionSegment(
+        const result = await runHostInstallWithAttempt(
           contenderOptions,
-          async (capability) => {
+          args.desktopReplacePark === true,
+          async (capability, admissionOptions, parkReplacement) => {
             const verify = (): Promise<void> =>
-              requireCliUpdateMutationCapability(capability, contenderOptions);
+              requireCliUpdateMutationCapability(capability, admissionOptions);
             // The outer attempt capability intentionally spans staging. This
             // preserves the existing no-download-under-cli-lock rule while
             // refusing active/corrupt attempt state before the first byte.
@@ -347,8 +375,14 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             try {
               return await withCliAttemptMutation(
                 capability,
-                contenderOptions,
+                admissionOptions,
                 async () => {
+                  await parkReplacement?.verifyInstall();
+                  if (windowsFreshInstall) {
+                    await assertFreshWindowsInstallSlot(
+                      ctx.runtime.environment,
+                    );
+                  }
                   // A desktop install never replaces a host a person started in a
                   // terminal: refused before the busy probe and the commit's stop,
                   // and the catch below scrubs the staged download. Bytes-only
@@ -372,13 +406,22 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
                   // install writes nothing.
                   return commitHostInstallSourceWithAttempt(
                     capability,
-                    contenderOptions,
+                    admissionOptions,
                     args.lifecycleOrigin,
                     {
                       environment: ctx.runtime.environment,
                       staged,
+                      freshWindowsSlot: windowsFreshInstall,
                       onProgress: (info) => ctx.progress(info),
-                      lifecycle,
+                      lifecycle:
+                        parkReplacement === null
+                          ? lifecycle
+                          : {
+                              ...lifecycle,
+                              // A busy stop must leave the first ask parked.
+                              // A failed withdrawal must leave its bytes in place.
+                              confirmSwap: () => parkReplacement.retire(),
+                            },
                       onWillSwap: null,
                       storeFormatFloor,
                       onSwapCommitted: holdVersionOnSwapCommitted(
@@ -492,6 +535,9 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
         // Restate the unauthenticated warning on the terminal line - the
         // pre-flight's copy printed before a potentially long download and
         // may have scrolled away.
+        if (authPreflight.state === "managed" && !ctx.runtime.json) {
+          human = `${human}\n${await managedAccountNote()}`;
+        }
         if (authPreflight.state === "unauthenticated") {
           human = `${human}; not signed in - the host is unprovisioned until you run \`traycer login\``;
         }

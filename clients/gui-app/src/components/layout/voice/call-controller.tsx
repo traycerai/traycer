@@ -20,15 +20,12 @@ import { useBotActivityForHost } from "@/hooks/bots/use-bot-activity";
 import { useBotConversationListQuery } from "@/hooks/bots/use-bot-conversation-list-query";
 import { useBotListQuery } from "@/hooks/bots/use-bot-list-query";
 import {
+  isCallSendSuspended,
   useBotCallSendMutation,
   useBotOpenMutation,
 } from "@/hooks/bots/use-bot-mutations";
 import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
 import { dictationCaptureConstraints } from "@/hooks/composer/dictation-capture-constraints";
-import {
-  useAuthIdentityTransition,
-  type AuthIdentityTransition,
-} from "@/hooks/auth/use-auth-identity-transition";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import {
@@ -102,6 +99,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { restoreDefaultAudioSession } from "@/lib/audio-session";
 import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import {
+  ownsLastCall,
   useVoiceSessionStore,
   type CallFocus,
   type CallTarget,
@@ -218,6 +216,17 @@ function refusalFor(failure: AttemptFailure | null): VoiceRefusal {
 /** The account signed in now; `null` signed out. */
 function signedInAccount(): string | null {
   return useAuthStore.getState().contextMetadata?.userId ?? null;
+}
+
+/**
+ * Why a call that lost its sign-in ends: the switch's own end when another
+ * account now holds the window, else a session change.
+ */
+function signInLossReason(callAccount: string | null): VoiceEndReason {
+  const account = signedInAccount();
+  return account !== null && account !== callAccount
+    ? "account"
+    : "session-changed";
 }
 
 /**
@@ -453,6 +462,7 @@ export function CallController(): ReactNode {
   const pumpRef = useRef<() => void>(() => undefined);
   const unreachableRef = useRef<() => void>(() => undefined);
   const failedSendRef = useRef<() => void>(() => undefined);
+  const endRef = useRef<(reason: VoiceEndReason) => void>(() => undefined);
 
   const pump = useCallback(() => {
     if (sendingRef.current !== null || closingRef.current) return;
@@ -461,8 +471,16 @@ export function CallController(): ReactNode {
     const known = channelRef.current;
     // Words said before the channel is known wait for it.
     if (call === null || known === null || known.botId !== call.botId) return;
-    const text = outboxRef.current.shift();
-    if (text === undefined) return;
+    const text = outboxRef.current.at(0);
+    // The call's sign-in, by value: its send and its completion are judged
+    // under it, never under a later call's.
+    const authority = callAuthorityRef.current;
+    if (text === undefined || authority === null) return;
+    // Words said while the call's sign-in is suspended wait, in order: every
+    // change of the sign-in wakes the pump again (below). A retired one is
+    // refused by the send resolver, before the requester admits it.
+    if (auth.voiceCallStanding(authority) === "suspended") return;
+    outboxRef.current.shift();
     const token = store.sessionToken;
     const threadId = call.threadId;
     sendingRef.current = token;
@@ -477,9 +495,7 @@ export function CallController(): ReactNode {
     const sent = sendRef.current({
       hostId: known.hostId,
       account: callAccountRef.current,
-      // Unchecked, not safe: a live call's sends are not yet held to its
-      // sign-in session, only to its account.
-      authority: null,
+      authority,
       request: callSendRequest(known, threadId, text),
     });
     inFlightRef.current = sent.then(
@@ -504,16 +520,33 @@ export function CallController(): ReactNode {
         pumpRef.current();
       },
       (error: unknown) => {
+        // A later call's state is not this send's to touch.
+        if (!settleSend()) return;
+        setAwaitingRequest(false);
+        // The call's sign-in is gone: the call ends, and nothing it still
+        // holds is admitted for sending.
+        if (auth.voiceCallStanding(authority) === "retired") {
+          endRef.current("session-changed");
+          return;
+        }
+        // Refused unsent while the sign-in was suspended: the words go back
+        // in front, and the pump looks again now, so a sign-in live again by
+        // this point is not missed.
+        if (isCallSendSuspended(error)) {
+          outboxRef.current.unshift(text);
+          pumpRef.current();
+          return;
+        }
+        // A refusal above is expected and the mutation cache logs it once;
+        // only a send that really failed is warned of here.
         appLogger.warn("[voice] call send failed", {
           error: describeLogError(error),
         });
-        if (!settleSend()) return;
-        setAwaitingRequest(false);
         failedSendRef.current();
         pumpRef.current();
       },
     );
-  }, []);
+  }, [auth]);
   useEffect(() => {
     pumpRef.current = pump;
   }, [pump]);
@@ -538,7 +571,6 @@ export function CallController(): ReactNode {
   /** Consecutive replaced sessions that ended short-lived; a new call starts at none. */
   const shortSessionsRef = useRef(0);
   const requestRemintWhenClearRef = useRef<() => void>(() => undefined);
-  const endRef = useRef<(reason: VoiceEndReason) => void>(() => undefined);
   /** What the person said, at the boundary: an end phrase, or a send. */
   const utteranceRef = useRef<(said: string) => void>(() => undefined);
   /** From a dial until its first engine goes live: nothing can end yet. */
@@ -851,13 +883,27 @@ export function CallController(): ReactNode {
       if (store.phase === "idle" && attempt === null) return;
       attemptRef.current = null;
       if (attempt !== null) attempt.cancelled = true;
+      // The sign-in this end is made under: a switch claims its line for this
+      // one and never for a later one that moved in during the teardown.
+      const signIn = store.signIn;
       let lastWords = NOTHING_LEFT;
       if (reason === "ended") lastWords = finishLocal(null);
       // Whatever stops the first opening before it goes live ends nothing:
-      // the call never began.
+      // the call never began. A change of the call's sign-in session is said
+      // as that, as the dial's own checks say it.
       else if (firstOpeningRef.current) {
-        refuseLocal(reason === "playback" ? "playback" : "unavailable", null);
+        refuseLocal(
+          reason === "playback" || reason === "session-changed"
+            ? reason
+            : "unavailable",
+          null,
+        );
       } else lastWords = finishLocal(reason);
+      // A switch of account ends the call to tell the person now signed in
+      // why it stopped, so its line is theirs to see.
+      if (reason === "account") {
+        useVoiceSessionStore.getState().claimLastCallForSignIn(signIn);
+      }
       if (attempt !== null) void settleAttempt(attempt, lastWords);
     },
     [finishLocal, refuseLocal, settleAttempt],
@@ -865,6 +911,30 @@ export function CallController(): ReactNode {
   useEffect(() => {
     endRef.current = end;
   }, [end]);
+
+  // Every change of the call's sign-in standing, acted on in the notification
+  // itself. A switch or sign-out that moves the voice store's sign-in has
+  // already ended the call through the ownership subscription below, since
+  // the store's own listener runs first. A call, dialling or live, whose
+  // sign-in is still found retired ends at once, with or without words
+  // waiting. Otherwise the pump runs, so words held while the sign-in was
+  // suspended are tried again once it is live. Subscribed for the
+  // controller's life, so no change can be missed.
+  useEffect(() => {
+    const subscription = auth.onVoiceCallStandingChange(() => {
+      const authority = callAuthorityRef.current;
+      if (
+        authority !== null &&
+        useVoiceSessionStore.getState().phase !== "idle" &&
+        auth.voiceCallStanding(authority) === "retired"
+      ) {
+        endRef.current(signInLossReason(callAccountRef.current));
+        return;
+      }
+      pumpRef.current();
+    });
+    return () => subscription.dispose();
+  }, [auth]);
 
   // A queued send ends the call: the microphone goes off at once, nothing
   // more is sent, and the call ends once the voice has said why (or given up
@@ -1620,19 +1690,27 @@ export function CallController(): ReactNode {
     };
   }, [end, runnerHost]);
 
-  // A call is minted and billed under one account. A switch leaves the shell
-  // standing, so the switch ends the call here.
-  const authStatus = useAuthStore((state) => state.status);
-  const authUserId = useAuthStore(
-    (state) => state.contextMetadata?.userId ?? null,
+  // A call is minted and billed under one account, and every surface draws it
+  // only for the sign-in it was placed under. So a call no longer owned by
+  // the sign-in now current ends in the same step that moved the sign-in,
+  // inside the auth-store write (a switch leaves the shell standing; several
+  // identity changes in one commit leave no transition a render could see).
+  // The switch's own end when another account now holds the window, else a
+  // session change. Only the voice store is written from here.
+  useEffect(
+    () =>
+      useVoiceSessionStore.subscribe((state, previous) => {
+        if (
+          state.signIn === previous.signIn ||
+          state.phase === "idle" ||
+          ownsLastCall(state)
+        ) {
+          return;
+        }
+        endRef.current(signInLossReason(callAccountRef.current));
+      }),
+    [],
   );
-  const onIdentityTransition = useCallback(
-    (transition: AuthIdentityTransition) => {
-      if (transition.kind === "userSwitched") end("account");
-    },
-    [end],
-  );
-  useAuthIdentityTransition(authStatus, authUserId, onIdentityTransition);
 
   // Unmount ends everything; the microphone never outlives the controller.
   useEffect(

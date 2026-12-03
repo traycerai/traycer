@@ -15,15 +15,52 @@ import {
   queryPidStartFingerprint,
   withCredentialsLock,
   type AcquireCredentialsLockOptions,
+  type AcquireCredentialsLockResult,
+  type CredentialsLockHandle,
 } from "../credentials-lock";
 
 // The private temp name `tryLink` publishes from, and nothing else, can be made
 // to refuse its removal.
 const tempRemoval = vi.hoisted(() => ({ fault: null as Error | null }));
+// The lock's own name can be made to refuse its next `refusals` unlinks.
+const lockRemoval = vi.hoisted(() => ({
+  refusals: 0,
+  observedPath: null as string | null,
+  ownerChecks: 0,
+  unlinkAttempts: 0,
+  heldPath: null as string | null,
+  heldEntered: null as (() => void) | null,
+  releaseHeld: null as (() => Promise<void>) | null,
+}));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    readFile: (...args: Parameters<typeof actual.readFile>) => {
+      if (String(args[0]) === lockRemoval.observedPath)
+        lockRemoval.ownerChecks += 1;
+      return actual.readFile(...args);
+    },
+    unlink: async (
+      ...args: Parameters<typeof actual.unlink>
+    ): Promise<void> => {
+      const path = String(args[0]);
+      if (path === lockRemoval.observedPath) lockRemoval.unlinkAttempts += 1;
+      if (lockRemoval.refusals > 0 && path.endsWith(".lock")) {
+        lockRemoval.refusals -= 1;
+        throw Object.assign(new Error("unlink refused"), { code: "EPERM" });
+      }
+      await actual.unlink(...args);
+      if (path === lockRemoval.heldPath) {
+        const entered = lockRemoval.heldEntered;
+        const release = lockRemoval.releaseHeld;
+        lockRemoval.heldPath = null;
+        lockRemoval.heldEntered = null;
+        lockRemoval.releaseHeld = null;
+        entered?.();
+        await release?.();
+      }
+    },
     rm: (...args: Parameters<typeof actual.rm>): Promise<void> => {
       if (tempRemoval.fault !== null && String(args[0]).endsWith(".tmp"))
         return Promise.reject(tempRemoval.fault);
@@ -40,6 +77,26 @@ function writeRawLock(lockPath: string, value: unknown): void {
     lockPath,
     typeof value === "string" ? value : JSON.stringify(value),
   );
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolvePromise = (): void => {};
+  const promise = new Promise<void>((resolve) => {
+    resolvePromise = () => resolve();
+  });
+  return { promise, resolve: resolvePromise };
+}
+
+function holdNextLockUnlink(lockPath: string): {
+  entered: Promise<void>;
+  release: () => void;
+} {
+  const entered = deferred();
+  const release = deferred();
+  lockRemoval.heldPath = lockPath;
+  lockRemoval.heldEntered = entered.resolve;
+  lockRemoval.releaseHeld = () => release.promise;
+  return { entered: entered.promise, release: release.resolve };
 }
 
 describe("isHolderProvablyDead", () => {
@@ -109,6 +166,15 @@ describe("acquireCredentialsLock", () => {
     ...over,
   });
 
+  const acquireWithUnfinishedRelease =
+    async (): Promise<CredentialsLockHandle> => {
+      const first = await acquireCredentialsLock(opts({ waitMs: 0 }));
+      if (!first.acquired) throw new Error("the lock was not acquired");
+      lockRemoval.refusals = 3;
+      await first.handle.release();
+      return first.handle;
+    };
+
   beforeEach(() => {
     workDir = mkdtempSync(join(tmpdir(), "traycer-cred-lock-test-"));
     lockPath = join(workDir, "credentials.lock");
@@ -116,6 +182,13 @@ describe("acquireCredentialsLock", () => {
 
   afterEach(() => {
     tempRemoval.fault = null;
+    lockRemoval.refusals = 0;
+    lockRemoval.observedPath = null;
+    lockRemoval.ownerChecks = 0;
+    lockRemoval.unlinkAttempts = 0;
+    lockRemoval.heldPath = null;
+    lockRemoval.heldEntered = null;
+    lockRemoval.releaseHeld = null;
     vi.restoreAllMocks();
     rmSync(workDir, { recursive: true, force: true });
   });
@@ -149,6 +222,126 @@ describe("acquireCredentialsLock", () => {
     expect(typeof parsed.pid).toBe("number");
     expect(typeof parsed.acquisitionNonce).toBe("string");
     if (result.acquired) await result.handle.release();
+  });
+
+  it("non-waiting acquire recovers after release exhaustion", async () => {
+    const first = await acquireCredentialsLock(opts({ waitMs: 0 }));
+    if (!first.acquired) throw new Error("the lock was not acquired");
+    lockRemoval.refusals = 3;
+    await first.handle.release();
+    expect(JSON.parse(readFileSync(lockPath, "utf8")).acquisitionNonce).toBe(
+      first.handle.nonce,
+    );
+
+    const second = await acquireCredentialsLock(opts({ waitMs: 0 }));
+
+    expect(second.acquired).toBe(true);
+    if (second.acquired) await second.handle.release();
+  });
+
+  it("returns an aborted waiter before release recovery settles", async () => {
+    await acquireWithUnfinishedRelease();
+
+    const held = holdNextLockUnlink(lockPath);
+    const controller = new AbortController();
+    const pending = acquireCredentialsLock(
+      opts({ waitMs: 5000, signal: controller.signal }),
+    );
+    await held.entered;
+    controller.abort();
+
+    const stillWaiting = Symbol("still waiting");
+    let outcome: Awaited<typeof pending> | typeof stillWaiting;
+    try {
+      outcome = await Promise.race([
+        pending,
+        new Promise<typeof stillWaiting>((resolve) => {
+          setImmediate(() => resolve(stillWaiting));
+        }),
+      ]);
+    } finally {
+      held.release();
+      await pending;
+    }
+
+    expect(outcome).toEqual({ acquired: false });
+  });
+
+  it("does not acquire after a positive wait budget expires during release recovery", async () => {
+    await acquireWithUnfinishedRelease();
+    vi.useFakeTimers();
+    const held = holdNextLockUnlink(lockPath);
+    let pending: Promise<AcquireCredentialsLockResult> | null = null;
+    const stillWaiting = Symbol("still waiting");
+    let outcome: AcquireCredentialsLockResult | typeof stillWaiting =
+      stillWaiting;
+    try {
+      pending = acquireCredentialsLock(opts({ waitMs: 25 }));
+      await held.entered;
+      await vi.advanceTimersByTimeAsync(26);
+      outcome = await Promise.race([pending, Promise.resolve(stillWaiting)]);
+      expect(outcome).toEqual({ acquired: false });
+    } finally {
+      held.release();
+      try {
+        if (pending !== null) {
+          const result = await pending;
+          if (result.acquired) await result.handle.release();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  });
+
+  it("shares a held recovery unlink with release and preserves a replacement lock", async () => {
+    const firstHandle = await acquireWithUnfinishedRelease();
+
+    lockRemoval.observedPath = lockPath;
+    const held = holdNextLockUnlink(lockPath);
+    const pending = acquireCredentialsLock(opts({ waitMs: 0 }));
+    let originalRelease: Promise<void> | null = null;
+    let ownerChecksWhileHeld = 0;
+    let unlinkAttemptsWhileHeld = 0;
+    let result: Awaited<typeof pending> | null = null;
+    try {
+      await held.entered;
+      writeRawLock(lockPath, {
+        pid: process.pid,
+        pidStartTime: null,
+        acquisitionNonce: "replacement",
+        acquiredAt: Date.now(),
+        reason: "replacement",
+      });
+
+      originalRelease = firstHandle.release();
+      ownerChecksWhileHeld = lockRemoval.ownerChecks;
+      unlinkAttemptsWhileHeld = lockRemoval.unlinkAttempts;
+      held.release();
+
+      [result] = await Promise.all([pending, originalRelease]);
+    } finally {
+      held.release();
+      const joined = await Promise.allSettled([
+        pending,
+        originalRelease ?? Promise.resolve(),
+      ]);
+      const pendingResult = joined[0];
+      const releaseResult = joined[1];
+      if (pendingResult.status === "fulfilled" && pendingResult.value.acquired)
+        await pendingResult.value.handle.release();
+      if (pendingResult.status === "rejected") throw pendingResult.reason;
+      if (releaseResult.status === "rejected") throw releaseResult.reason;
+    }
+
+    expect(ownerChecksWhileHeld).toBe(1);
+    expect(unlinkAttemptsWhileHeld).toBe(1);
+    expect(result?.acquired).toBe(false);
+    expect(lockRemoval.ownerChecks).toBe(2);
+    expect(lockRemoval.unlinkAttempts).toBe(1);
+    expect(JSON.parse(readFileSync(lockPath, "utf8")).acquisitionNonce).toBe(
+      "replacement",
+    );
   });
 
   it("release() removes the lock file", async () => {

@@ -328,6 +328,9 @@ function holdersRevisionForBusyCode(
   return parsed.data;
 }
 
+/** The request id a caller-closed remote session rejects its pending calls with: none was answered. */
+export const SESSION_CLOSE_REQUEST_ID = "session-close";
+
 export class HostTransportFailureError extends HostRpcError {
   constructor(details: {
     code: RpcErrorCode;
@@ -414,6 +417,22 @@ export class HostRequestAbortedError extends HostTransportFailureError {
  * and a site that re-wraps or copies an error must carry the mark itself.
  */
 const reachedHostFailures = new WeakSet<HostRpcError>();
+
+/** A typed update refusal proving that this attempt did not enter dispatch. */
+const updateRestartRefusalsBeforeEntry = new WeakSet<HostRpcError>();
+
+export function wasUpdateRestartRefusedBeforeEntry(error: unknown): boolean {
+  return (
+    error instanceof HostRpcError && updateRestartRefusalsBeforeEntry.has(error)
+  );
+}
+
+export function markUpdateRestartRefusedBeforeEntry<
+  Failure extends HostRpcError,
+>(error: Failure): Failure {
+  updateRestartRefusalsBeforeEntry.add(error);
+  return error;
+}
 
 /**
  * Records that `error` ended a request that had already been sent, for the

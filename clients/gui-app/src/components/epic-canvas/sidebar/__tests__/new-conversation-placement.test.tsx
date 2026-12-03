@@ -61,6 +61,11 @@ import {
 import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import {
+  readStagedSandbox,
+  useStagedSandboxStore,
+} from "@/stores/composer/staged-sandbox-store";
 import {
   NewConversationModalBody,
   NewConversationModalHost,
@@ -127,6 +132,16 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const options = hostOptionsFixture({ hosts: [] });
   return { useHostOptions: () => options };
 });
+vi.mock(
+  "@/hooks/sandboxes/use-task-sandbox-placement",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/sandboxes/use-task-sandbox-placement")
+    >()),
+    useTaskSandboxHost: () => testState.taskSandboxHost,
+  }),
+);
+
 vi.mock(
   "@/components/composer/use-sandbox-staging",
   async (importOriginal) => ({
@@ -232,6 +247,8 @@ const testState = vi.hoisted(() => ({
   }>,
   overrideHostId: null as string | null,
   taskSessionHostId: "host-session",
+  /** The sandbox the task's only agents run on. */
+  taskSandboxHost: null as HostScopeOption | null,
   /**
    * The workspace-controls element the body was handed. The
    * ComposerBody mock renders only the banner, so the picker's `hostScope`
@@ -1182,6 +1199,8 @@ beforeEach(() => {
   testState.realPlacementResults.length = 0;
   testState.overrideHostId = null;
   testState.taskSessionHostId = "host-session";
+  testState.taskSandboxHost = null;
+  useStagedSandboxStore.getState().clear(newConversationSurfaceKey("epic-1"));
   testState.useRealEpicPlacement = false;
   useSurfaceHostSelectionStore
     .getState()
@@ -1888,6 +1907,87 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     ).toEqual(restoredPatch.workspace);
     expect(testState.createChat).not.toHaveBeenCalled();
     view.unmount();
+  });
+
+  it("keeps the composer for a task whose sandbox rests while the pool serves it", () => {
+    const sandboxHostId = "task-sandbox";
+    const surfaceKey = newConversationSurfaceKey("epic-1");
+    const taskSandbox = (state: "stopped" | "awake"): HostScopeOption =>
+      hostScopeOptionFixture({
+        hostId: sandboxHostId,
+        isLocalMachine: false,
+        connectable: false,
+        kind: "sandbox",
+        sandbox: {
+          state,
+          frozen: false,
+          teamOwned: false,
+          ownerKind: "unknown",
+          summary: sandboxSummaryFixture({ hostId: sandboxHostId, state }),
+        },
+      });
+    prepareRealPoolPlacement({
+      hosts: [{ hostId: sandboxHostId, kind: "sandbox", teamOwned: false }],
+      sessionHostId: POOL_HOST_ID,
+      hasTeam: false,
+      deadComputers: [sandboxHostId],
+    });
+    testState.taskSandboxHost = taskSandbox("stopped");
+
+    const view = renderModalHost({ hostId: null });
+    expect(readPoolComputerUnavailable(sandboxHostId)).toBe(true);
+    expect(screen.queryByRole("button", { name: "Send" })).not.toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Start a sandbox" }),
+    ).toBeNull();
+    expect(readStagedSandbox(surfaceKey)).toMatchObject({
+      phase: "staged",
+      target: { kind: "existing", hostId: sandboxHostId, verb: "start" },
+    });
+
+    // The first send wakes it: the row leaves rest before its computer is ready.
+    act(() => {
+      useStagedSandboxStore
+        .getState()
+        .begin(surfaceKey, false, Date.now(), false);
+    });
+    expect(readStagedSandbox(surfaceKey)?.phase).toBe("creating");
+    testState.taskSandboxHost = taskSandbox("awake");
+    view.rerender(<ModalHostHarness />);
+    expect(readPoolComputerUnavailable(sandboxHostId)).toBe(true);
+    expect(screen.queryByRole("button", { name: "Send" })).not.toBeNull();
+  });
+
+  it("offers the pool's actions when the task's sandbox cannot be woken", () => {
+    const sandboxHostId = "task-sandbox";
+    prepareRealPoolPlacement({
+      hosts: [{ hostId: sandboxHostId, kind: "sandbox", teamOwned: false }],
+      sessionHostId: POOL_HOST_ID,
+      hasTeam: false,
+      deadComputers: [sandboxHostId],
+    });
+    testState.taskSandboxHost = hostScopeOptionFixture({
+      hostId: sandboxHostId,
+      isLocalMachine: false,
+      connectable: false,
+      kind: "sandbox",
+      sandbox: {
+        state: "stopped",
+        frozen: true,
+        teamOwned: false,
+        ownerKind: "unknown",
+        summary: sandboxSummaryFixture({
+          hostId: sandboxHostId,
+          state: "stopped",
+        }),
+      },
+    });
+
+    renderModalHost({ hostId: null });
+    expect(
+      screen.queryByRole("button", { name: "Start a sandbox" }),
+    ).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
   });
 
   it("releases a named modal before opening the usual computer chooser", () => {

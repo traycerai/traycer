@@ -212,6 +212,7 @@ import { useStagedWorkspaceGate } from "@/components/composer/use-staged-workspa
 import {
   ownerGoneOnUnmount,
   readStagedSandbox,
+  useStagedSandbox,
   useStagedSandboxStore,
   useStagedTerminalLaunch,
   type StagedSandbox,
@@ -296,6 +297,11 @@ import {
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import { useTeamSandboxHarnessGate } from "@/hooks/sandboxes/use-team-sandbox-harness-blocked";
+import {
+  restingTargetFor,
+  useStageTaskSandboxDefault,
+  useTaskSandboxHost,
+} from "@/hooks/sandboxes/use-task-sandbox-placement";
 import { useNewConversationReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { TEAM_SANDBOX_HARNESS_UNAVAILABLE } from "@/lib/sandboxes/team-sandbox-harness";
 
@@ -907,6 +913,42 @@ export function NewConversationModalHeader(props: {
   );
 }
 
+/** The epic's placement, defaulted to the sandbox its only agents run on. */
+function useNewConversationSandboxPlacement(
+  epicId: string,
+  requestedHostId: string | null,
+  sessionHostId: string | null,
+): {
+  readonly placement: ComposerPlacement;
+  /** The composer's first send wakes the sandbox it is placed on. */
+  readonly wakesSandbox: boolean;
+} {
+  // The first agent may have been created from a staged send, away from the
+  // task session host and without a modal submit to record the placement.
+  const sandboxHost = useTaskSandboxHost(epicId);
+  const placement = useEpicConversationPlacement({
+    epicId,
+    overrideHostId: requestedHostId,
+    sessionHostId: sandboxHost?.hostId ?? sessionHostId,
+  });
+  const pin = placement.pin.honoredSelection;
+  const surfaceKey = newConversationSurfaceKey(epicId);
+  const defaultHost =
+    requestedHostId === null && (pin === null || pin === sandboxHost?.hostId)
+      ? sandboxHost
+      : null;
+  useStageTaskSandboxDefault(surfaceKey, defaultHost);
+  // The stage outlives the sandbox's resting state: it holds the composer in
+  // place from the wake until its computer is ready.
+  const stage = useStagedSandbox(surfaceKey);
+  return {
+    placement,
+    wakesSandbox:
+      (defaultHost !== null && restingTargetFor(defaultHost) !== null) ||
+      (requestedHostId === null && stage?.target.kind === "existing"),
+  };
+}
+
 interface NewConversationModalBodyProps {
   readonly epicId: string;
   readonly tabId: string;
@@ -923,16 +965,14 @@ interface NewConversationModalBodyProps {
 export function NewConversationModalBody(props: NewConversationModalBodyProps) {
   const { epicId, hostId } = props;
   const sessionHostId = useEpicSessionHostId();
-  const composerPlacement = useEpicConversationPlacement({
-    epicId,
-    overrideHostId: hostId,
-    sessionHostId,
-  });
+  const { placement: composerPlacement, wakesSandbox } =
+    useNewConversationSandboxPlacement(epicId, hostId, sessionHostId);
   const unavailable = usePoolComputerUnavailable(
     composerPlacement.target.resolvedHostId,
   );
   if (
     unavailable &&
+    !wakesSandbox &&
     (hostId === null || props.releaseNamedHost !== undefined)
   ) {
     return (
@@ -1258,6 +1298,7 @@ function ComputerNewConversationModalBody(
       stagedSurfaceKey:
         hostId === null ? newConversationSurfaceKey(epicId) : null,
       sendsToRestingSandbox: false,
+      defaultsSignedOutAccount: true,
     },
   );
   // A stage's kept pick goes to this modal's draft, as its own emit does,
