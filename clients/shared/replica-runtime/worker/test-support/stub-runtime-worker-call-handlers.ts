@@ -76,6 +76,8 @@ export function stubRuntimeWorkerCallHandlers(
       Promise.resolve({ value: { covered: false }, transfer: NO_TRANSFER }),
     "body/takeover-seed": () =>
       Promise.resolve({ value: { seed: null }, transfer: NO_TRANSFER }),
+    "body/pause-sending": () =>
+      Promise.resolve({ value: {}, transfer: NO_TRANSFER }),
     "body/read-carry": () =>
       Promise.resolve({
         value: { bodies: [], complete: false },

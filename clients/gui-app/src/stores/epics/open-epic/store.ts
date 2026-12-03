@@ -1367,6 +1367,17 @@ type HeldBodyCarryCommit = RuntimeWorkerCallRequest<"body/accept-carry"> &
 
 type StagedBodyCarries = StagedBodyCarryBatch<OpenEpicBodyCarryPlacement>;
 
+/** One pause of a session's chain batches. Several can be in force. */
+export interface BodySendingPause {
+  /**
+   * True once no batch can start: `readBodyDelivery` then states every batch
+   * that did. False when this pause ended first or the session cannot pause.
+   */
+  readonly settled: Promise<boolean>;
+  /** Ends this pause. The last one to end sends what is queued. */
+  readonly resume: () => void;
+}
+
 interface PlacementSettlement {
   readonly settlement: BodyProgressResult | Promise<BodyProgressResult>;
 }
@@ -1496,6 +1507,15 @@ export interface OpenEpicStoreHandle {
   ) => () => void;
   readonly observeMountedBody?: (artifactId: string) => () => void;
   readonly mountedBodyIds?: () => readonly string[];
+  /** Told when a document opens or closes: `mountedBodyIds` has changed. */
+  readonly onMountedBodiesChanged?: (listener: () => void) => () => void;
+  /**
+   * Stops new batches of every document that this session has seen on the
+   * revision chain. Answers and other people's updates still come in, and
+   * typing is queued as it is while a server cannot be reached. A document in
+   * its room goes on sending.
+   */
+  readonly pauseBodySending?: () => BodySendingPause;
   readonly retainMountedBody?: (
     artifactId: string,
   ) => { readonly target: BodyTarget; readonly release: () => void } | null;
@@ -1512,15 +1532,6 @@ export interface OpenEpicStoreHandle {
   readonly undeliveredBodyIds?: () => readonly string[];
   /** Called when an answer of the two reads above can have changed. */
   readonly observeBodyDelivery?: (listener: () => void) => () => void;
-  /**
-   * The document as this session's server confirmed it, with nothing in flight
-   * or never sent in it, and the `confirmed.revision` it was read at. Null when
-   * the worker cannot give it, or an edit was confirmed during the read.
-   */
-  readonly readConfirmedBody?: (artifactId: string) => Promise<{
-    readonly revision: number;
-    readonly body: Uint8Array;
-  } | null>;
   readonly isBodyWriterSealed?: (artifactId: string) => boolean;
   readonly sealBodyWriter?: (artifactId: string) => () => void;
   readonly pinBodyCarry?: (
@@ -2513,6 +2524,9 @@ export function createOpenEpicStore(
   const takeoverWatchOwners = new Map<string, object>();
 
   const viewedBodies = new Map<string, number>();
+  const viewedBodyListeners = new Set<() => void>();
+  const bodySendingPauses = new Set<object>();
+  let bodySendingStopped = false;
   const bodyWriters = new Map<string, Set<(suspended: boolean) => void>>();
   const sealedBodyWriters = new Map<string, number>();
   const bodyWriterDrains = new Set<() => void>();
@@ -2520,11 +2534,64 @@ export function createOpenEpicStore(
   const pendingBodyDispatches = new Map<Promise<void>, string>();
 
   function observeMountedBody(artifactId: string): () => void {
-    viewedBodies.set(artifactId, (viewedBodies.get(artifactId) ?? 0) + 1);
+    const viewers = viewedBodies.get(artifactId) ?? 0;
+    viewedBodies.set(artifactId, viewers + 1);
+    if (viewers === 0) notifyViewedBodies();
     return () => {
       const count = viewedBodies.get(artifactId) ?? 0;
-      if (count <= 1) viewedBodies.delete(artifactId);
-      else viewedBodies.set(artifactId, count - 1);
+      if (count > 1) {
+        viewedBodies.set(artifactId, count - 1);
+        return;
+      }
+      if (viewedBodies.delete(artifactId)) notifyViewedBodies();
+    };
+  }
+
+  function notifyViewedBodies(): void {
+    for (const listener of [...viewedBodyListeners]) listener();
+  }
+
+  function pauseBodySending(): BodySendingPause {
+    const pause = {};
+    bodySendingPauses.add(pause);
+    const settled = callOrNullOnTeardown(() =>
+      runtime.port.call("body/pause-sending", { paused: true }, NO_TRANSFER),
+    ).then(
+      (answer) => {
+        if (answer === null || !bodySendingPauses.has(pause)) return false;
+        bodySendingStopped = true;
+        return true;
+      },
+      (cause: unknown) => {
+        appLogger.error(
+          "[open-epic] could not pause document sending",
+          { epicId },
+          cause,
+        );
+        return false;
+      },
+    );
+    return {
+      settled,
+      resume: () => {
+        if (!bodySendingPauses.delete(pause) || bodySendingPauses.size > 0)
+          return;
+        bodySendingStopped = false;
+        if (sessionEndedReason !== null) return;
+        void callOrNullOnTeardown(() =>
+          runtime.port.call(
+            "body/pause-sending",
+            { paused: false },
+            NO_TRANSFER,
+          ),
+        ).catch((cause: unknown) => {
+          appLogger.error(
+            "[open-epic] could not resume document sending",
+            { epicId },
+            cause,
+          );
+        });
+      },
     };
   }
 
@@ -2713,25 +2780,6 @@ export function createOpenEpicStore(
       NO_TRANSFER,
     );
     return answer.seedRequirements;
-  }
-
-  async function readConfirmedBody(
-    artifactId: string,
-  ): Promise<{ readonly revision: number; readonly body: Uint8Array } | null> {
-    const revision = namedBodies.acknowledgedCarryRevision(artifactId);
-    const requirements = await callOrNullOnTeardown(() =>
-      readBodySeedRequirements(artifactId),
-    );
-    const docGuid = bodyDocs.docGuid(artifactId);
-    const body = requirements?.findLast(
-      ({ sourceDocGuid }) =>
-        sourceDocGuid !== null && sourceDocGuid === docGuid,
-    )?.coveredUpdate;
-    return body === null ||
-      body === undefined ||
-      revision !== namedBodies.acknowledgedCarryRevision(artifactId)
-      ? null
-      : { revision, body };
   }
 
   /** Submits `written` again with the new edits: its answer may never come. */
@@ -4423,6 +4471,9 @@ export function createOpenEpicStore(
       outgoingCarry: heldBodyCarryAttempts.has(key),
     }),
     retainsProgressDemand: (key) => bodyProgressDestinations.has(key),
+    isSendingStopped: (docKey) =>
+      bodySendingStopped &&
+      storeApi?.getState().artifactRooms.onChainByArtifactId?.[docKey] === true,
     docs: bodyDocs,
     budget: bodyBudget,
     scheduler: bodyScheduler,
@@ -5678,6 +5729,13 @@ export function createOpenEpicStore(
     registerBodyWriter,
     observeMountedBody,
     mountedBodyIds: () => Array.from(viewedBodies.keys()),
+    onMountedBodiesChanged: (listener) => {
+      viewedBodyListeners.add(listener);
+      return () => {
+        viewedBodyListeners.delete(listener);
+      };
+    },
+    pauseBodySending,
     retainMountedBody: (artifactId) =>
       namedBodies.retainMountedBody(artifactId),
     mountedBodyOwesWork: (artifactId) =>
@@ -5687,7 +5745,6 @@ export function createOpenEpicStore(
     readBodyDelivery: (artifactId) => namedBodies.readDelivery(artifactId),
     undeliveredBodyIds: () => namedBodies.undeliveredKeys(),
     observeBodyDelivery: (listener) => namedBodies.observeDelivery(listener),
-    readConfirmedBody,
     isBodyWriterSealed: (artifactId) => sealedBodyWriters.has(artifactId),
     sealBodyWriter,
     pinBodyCarry,

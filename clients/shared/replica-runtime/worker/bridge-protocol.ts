@@ -168,8 +168,11 @@ import type {
  *
  * Version 21 adds `body/offered`. A v20 worker never says that a batch is
  * unanswered, so main would read "none in flight" while one is.
+ *
+ * Version 22 adds `body/pause-sending`. A v21 worker answers it `unserved` and
+ * goes on sending, so main would never read a pause as in force.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 21;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 22;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -1309,6 +1312,14 @@ export interface RuntimeWorkerCallMap {
     readonly response: ArtifactBodyCarryManifest;
   };
   /**
+   * Whether document batches may start. Answered once it is in force, so every
+   * batch that started before the reply was reported before it, on this port.
+   */
+  readonly "body/pause-sending": {
+    readonly request: { readonly paused: boolean };
+    readonly response: Readonly<Record<string, never>>;
+  };
+  /**
    * A local edit leaving the main-thread `Y.Doc` for the body lane.
    *
    * The outbound half of the split: the live doc is main-thread because Tiptap
@@ -1792,6 +1803,7 @@ const RUNTIME_WORKER_CALL_COVERAGE: {
   "body/accept-carry": true,
   "body/takeover-seed": true,
   "body/read-carry": true,
+  "body/pause-sending": true,
   "body/update": true,
   "mutation/apply": true,
   "command/enqueue": true,
@@ -1867,6 +1879,7 @@ const CALL_BUILDERS: {
   "body/accept-carry": (request) => ({ kind: "body/accept-carry", request }),
   "body/takeover-seed": (request) => ({ kind: "body/takeover-seed", request }),
   "body/read-carry": (request) => ({ kind: "body/read-carry", request }),
+  "body/pause-sending": (request) => ({ kind: "body/pause-sending", request }),
   "body/update": (request) => ({ kind: "body/update", request }),
   "mutation/apply": (request) => ({ kind: "mutation/apply", request }),
   "command/enqueue": (request) => ({ kind: "command/enqueue", request }),
@@ -2298,6 +2311,7 @@ export const CALL_RESPONSE_PARSERS: {
       },
     };
   },
+  "body/pause-sending": (value) => (isRecord(value) ? {} : null),
   "body/read-carry": (value) => {
     if (!isRecord(value) || typeof value.complete !== "boolean") return null;
     if (!Array.isArray(value.bodies)) return null;

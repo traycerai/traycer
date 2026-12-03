@@ -130,6 +130,7 @@ export interface EpicRuntimeCorePorts {
     readCarryManifest?(
       input: RuntimeWorkerCallRequest<"body/read-carry">,
     ): ArtifactBodyCarryManifest;
+    pauseSending?(paused: boolean): void;
     materialize(
       request: RuntimeWorkerCallRequest<"body/materialize">,
     ): Promise<ArtifactBodyMaterialization | null>;
@@ -505,6 +506,9 @@ export function createEpicRuntimeWorkerCore(
           complete: false,
         }
       );
+    },
+    pauseBodySending(paused): void {
+      if (serving) ports.bodies.pauseSending?.(paused);
     },
     async updateBody(input) {
       if (!serving) {

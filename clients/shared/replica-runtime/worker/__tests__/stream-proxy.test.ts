@@ -189,7 +189,7 @@ describe("the bridge vocabulary and its version", () => {
     // 19 publishes exact renderer cut coverage on the body return leg.
     // 20 reads an outgoing session's pending chat creations and carries them
     // to its successor.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(21);
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(22);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
@@ -239,6 +239,7 @@ describe("the bridge vocabulary and its version", () => {
       "body/accept-carry",
       "body/takeover-seed",
       "body/read-carry",
+      "body/pause-sending",
       "body/update",
       "mutation/apply",
       "command/enqueue",
