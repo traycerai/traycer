@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { recordClaimPath } from "@traycer/protocol/config/record-claim";
+import { serializeDesktopPresence } from "@traycer/protocol/config/desktop-presence";
+import { serializeSupervisorRecord } from "@traycer/protocol/config/supervisor-record";
 
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {
@@ -250,4 +252,130 @@ it("keeps the restart slot closed when a listed supervisor claimer puts the reco
   expect(
     windowsRestartSlotIsEmpty(ENVIRONMENT, { runtime: null, supervisor: null }),
   ).toBe(false);
+});
+
+it("counts a dead claimer's live owner's records as presence until the owner exits", async () => {
+  const { hostHomeDir } = await import("../../store/paths");
+  const { supervisorRecordPath } =
+    await import("@traycer/protocol/config/supervisor-record");
+  const {
+    supervisorRunStatePath,
+    readSupervisorRecordProvingAbsence,
+    readSupervisorRunStateProvingAbsence,
+    readDesktopPresenceProvingAbsence,
+  } = await import("../lifecycle-files");
+  const { windowsRestartSlotIsEmpty } =
+    await import("../windows-restart-incumbent");
+  const { readProcessStartIdentity } =
+    await import("../../store/process-identity");
+  const home = hostHomeDir(ENVIRONMENT);
+  mkdirSync(home, { recursive: true });
+  const owner = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: "ignore",
+  });
+  await new Promise<void>((resolve, reject) => {
+    owner.once("spawn", () => resolve());
+    owner.once("error", reject);
+  });
+  const ownerPid = owner.pid;
+  if (ownerPid === undefined) throw new Error("live owner has no pid");
+  const identity = await readProcessStartIdentity(ownerPid);
+  if (identity === null)
+    throw new Error("could not read live owner's identity");
+  const deadClaimer = await exitedPid();
+  const runPath = supervisorRunStatePath(ENVIRONMENT);
+  const supervisorPath = supervisorRecordPath(home);
+  const presencePath = join(home, "desktop-presence.json");
+  writeFileSync(
+    recordClaimPath(runPath, "release", {
+      pid: deadClaimer,
+      fingerprint: null,
+    }),
+    `${JSON.stringify(
+      {
+        v: 1,
+        supervisorPid: ownerPid,
+        supervisorStartIdentity: identity,
+        admission: "unattended",
+        origin: null,
+        adopted: false,
+        lastPresence: null,
+        updatedAt: "2026-12-03T00:00:00.000Z",
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  writeFileSync(
+    recordClaimPath(supervisorPath, "release", {
+      pid: deadClaimer,
+      fingerprint: null,
+    }),
+    serializeSupervisorRecord({
+      v: 1,
+      pid: ownerPid,
+      cliVersion: "0.0.0-test",
+      capabilities: [],
+      startedAt: "2026-12-03T00:00:00.000Z",
+      startIdentity: identity,
+      admittedAs: "service",
+    }),
+  );
+  writeFileSync(
+    recordClaimPath(presencePath, "release", {
+      pid: deadClaimer,
+      fingerprint: null,
+    }),
+    serializeDesktopPresence({
+      v: 1,
+      pid: ownerPid,
+      processStartIdentity: identity,
+      onExit: "stop",
+      policyRev: 1,
+      writtenAt: "2026-12-03T00:00:00.000Z",
+    }),
+  );
+
+  try {
+    expect(await readSupervisorRecordProvingAbsence(home)).toMatchObject({
+      kind: "unreadable",
+      cause: "record-claimed-aside",
+    });
+    expect(
+      await readSupervisorRunStateProvingAbsence(ENVIRONMENT),
+    ).toMatchObject({ kind: "unreadable", cause: "record-claimed-aside" });
+    expect(await readDesktopPresenceProvingAbsence(ENVIRONMENT)).toMatchObject({
+      kind: "unreadable",
+      cause: "record-claimed-aside",
+    });
+    expect(
+      windowsRestartSlotIsEmpty(ENVIRONMENT, {
+        runtime: null,
+        supervisor: null,
+      }),
+    ).toBe(false);
+
+    await new Promise<void>((resolve) => {
+      owner.once("exit", () => resolve());
+      owner.kill("SIGKILL");
+    });
+
+    expect(await readSupervisorRecordProvingAbsence(home)).toEqual({
+      kind: "absent",
+    });
+    expect(await readSupervisorRunStateProvingAbsence(ENVIRONMENT)).toEqual({
+      kind: "absent",
+    });
+    expect(await readDesktopPresenceProvingAbsence(ENVIRONMENT)).toEqual({
+      kind: "absent",
+    });
+    expect(
+      windowsRestartSlotIsEmpty(ENVIRONMENT, {
+        runtime: null,
+        supervisor: null,
+      }),
+    ).toBe(true);
+  } finally {
+    if (owner.exitCode === null) owner.kill("SIGKILL");
+  }
 });

@@ -803,198 +803,106 @@ describe("CLI observation", () => {
   });
 });
 
-describe("presence reclaim during observation", () => {
-  async function deadClaim(text: string): Promise<string> {
-    const deadClaimer = spawn(process.execPath, ["-e", "process.exit(0)"]);
-    await new Promise<void>((resolve, reject) => {
-      deadClaimer.once("error", reject);
-      deadClaimer.once("exit", () => resolve());
-    });
-    if (deadClaimer.pid === undefined) {
-      throw new Error("test fixture: child process had no pid");
-    }
-    const claim = recordClaimPath(
-      join(hostHome, "desktop-presence.json"),
-      "release",
-      { pid: deadClaimer.pid, fingerprint: null },
-    );
-    await writeFile(claim, text, "utf8");
-    return claim;
-  }
+describe("presence republish during observation", () => {
+  const OTHER_PID = 4343;
 
   async function observedPresence(
     harness: Harness,
-  ): Promise<{ readonly text: string; readonly ino: number }> {
+  ): Promise<{ readonly text: string }> {
     await vi.waitFor(async () => {
       await expect(access(harness.store.presencePath)).resolves.toBeUndefined();
     });
-    return {
-      text: await readFile(harness.store.presencePath, "utf8"),
-      ino: (await stat(harness.store.presencePath)).ino,
-    };
+    return { text: await readFile(harness.store.presencePath, "utf8") };
   }
 
-  async function nextReclaim(
-    harness: Harness,
-    strand: () => Promise<void>,
-  ): Promise<void> {
-    const reclaim = vi.spyOn(harness.store, "reclaimOwnPresence");
-    await strand();
-    harness.records.fire();
-    await vi.waitFor(async () => {
-      expect(reclaim).toHaveBeenCalled();
-      await reclaim.mock.results.at(-1)?.value;
-    });
-  }
-
-  it("takes this process's latest presence back from a dead claimer's claim", async () => {
-    const harness = makeHarness("managed", POLL_MS);
-    harness.service.startObserving();
-    const written = await observedPresence(harness);
-
-    let claim = "";
-    await nextReclaim(harness, async () => {
-      claim = await deadClaim(written.text);
-      await rm(harness.store.presencePath);
-    });
-
-    await vi.waitFor(async () => {
-      expect(await readFile(harness.store.presencePath, "utf8")).toBe(
-        written.text,
-      );
-    });
-    await expect(access(claim)).rejects.toMatchObject({ code: "ENOENT" });
-  });
-
-  it("leaves a same-pid presence with another start identity under its claim", async () => {
-    const harness = makeHarness("managed", POLL_MS);
-    harness.service.startObserving();
-    const written = await observedPresence(harness);
-    const foreign = serializeDesktopPresence({
-      ...(JSON.parse(written.text) as DesktopPresence),
-      processStartIdentity: OTHER_IDENTITY,
-    });
-
-    let claim = "";
-    await nextReclaim(harness, async () => {
-      claim = await deadClaim(foreign);
-      await rm(harness.store.presencePath);
-    });
-
-    await expect(access(claim)).resolves.toBeUndefined();
-    await expect(access(harness.store.presencePath)).rejects.toMatchObject({
-      code: "ENOENT",
-    });
-  });
-
-  function presenceClaims(): Promise<string[]> {
-    return readdir(hostHome).then((entries) =>
-      entries.filter((entry) => entry.startsWith("desktop-presence.json.")),
+  beforeEach(() => {
+    __setAsyncProcessLivenessReaderForTest((pid) =>
+      Promise.resolve(pid === OTHER_PID ? "alive" : "dead"),
     );
+    __setAsyncProcessStartIdentityReaderForTest((pid) =>
+      Promise.resolve(pid === OTHER_PID ? OTHER_IDENTITY : null),
+    );
+  });
+
+  afterEach(() => {
+    __setAsyncProcessLivenessReaderForTest(null);
+    __setAsyncProcessStartIdentityReaderForTest(null);
+  });
+
+  async function startOtherDesktop(): Promise<HostLifecyclePolicyStore> {
+    const other = new HostLifecyclePolicyStore({
+      hostHomeDir: hostHome,
+      pidMetadataFile: pidFile,
+      ownPid: OTHER_PID,
+      readOwnStartIdentity: () => Promise.resolve(OTHER_IDENTITY),
+      now: () => new Date("2026-09-24T10:00:05.000Z"),
+    });
+    await mkdir(hostHome, { recursive: true });
+    return other;
   }
 
-  it("takes back its latest presence, not an older one another dead claimer stranded, and its next write sweeps the older", async () => {
+  /** Change the record, then one observation, awaited to its republish. */
+  async function observeAfter(
+    harness: Harness,
+    change: () => Promise<void>,
+  ): Promise<void> {
+    const republish = vi.spyOn(harness.store, "republishOwnPresence");
+    await change();
+    republish.mockClear();
+    harness.records.fire();
+    await vi.waitFor(() => {
+      expect(republish).toHaveBeenCalled();
+    });
+    await republish.mock.results.at(-1)?.value;
+  }
+
+  it.each(["removed its presence", "was killed with it at the name"] as const)(
+    "brings this desktop's presence back in one observation after a desktop that overwrote it %s",
+    async (ending) => {
+      const harness = makeHarness("managed", POLL_MS);
+      harness.service.startObserving();
+      const own = await observedPresence(harness);
+      const other = await startOtherDesktop();
+
+      await observeAfter(harness, async () => {
+        await other.writePresence("stop", 0);
+        if (ending === "removed its presence") {
+          await other.removeOwnPresence();
+        } else {
+          __setAsyncProcessLivenessReaderForTest(() => Promise.resolve("dead"));
+        }
+      });
+
+      expect(await readFile(harness.store.presencePath, "utf8")).toBe(own.text);
+    },
+  );
+
+  it("leaves another running desktop's presence byte for byte", async () => {
     const harness = makeHarness("managed", POLL_MS);
     harness.service.startObserving();
-    const older = await observedPresence(harness);
-    await writeCliPolicy(harness.store, 1, "linked");
-    harness.records.fire();
-    await waitForPresence(harness.store, "stop", 1);
-    const latest = await observedPresence(harness);
-    expect(latest.text).not.toBe(older.text);
+    await observedPresence(harness);
+    const other = await startOtherDesktop();
+    let replacement = "";
 
-    let olderClaim = "";
-    await nextReclaim(harness, async () => {
-      olderClaim = await deadClaim(older.text);
-      await rename(harness.store.presencePath, await deadClaim(""));
+    await observeAfter(harness, async () => {
+      await other.writePresence("stop", 0);
+      replacement = await readFile(harness.store.presencePath, "utf8");
     });
 
     expect(await readFile(harness.store.presencePath, "utf8")).toBe(
-      latest.text,
+      replacement,
     );
-    expect((await stat(harness.store.presencePath)).ino).toBe(latest.ino);
-    expect(await presenceClaims()).toEqual([basename(olderClaim)]);
-
-    await harness.store.writePresence("stop", 1);
-
-    expect(await presenceClaims()).toEqual([]);
   });
 
-  describe("beside another desktop that is still running", () => {
-    const OTHER_PID = 4343;
+  it("does not republish after this desktop removes its presence", async () => {
+    const harness = makeHarness("managed", POLL_MS);
+    harness.service.startObserving();
+    await observedPresence(harness);
 
-    beforeEach(() => {
-      __setAsyncProcessLivenessReaderForTest((pid) =>
-        Promise.resolve(pid === OTHER_PID ? "alive" : "dead"),
-      );
-      __setAsyncProcessStartIdentityReaderForTest((pid) =>
-        Promise.resolve(pid === OTHER_PID ? OTHER_IDENTITY : null),
-      );
-    });
+    await observeAfter(harness, () => harness.store.removeOwnPresence());
 
-    afterEach(() => {
-      __setAsyncProcessLivenessReaderForTest(null);
-      __setAsyncProcessStartIdentityReaderForTest(null);
-    });
-
-    it("takes its own presence back beside that desktop's newer one, which stays under its claim through its own next write", async () => {
-      const harness = makeHarness("managed", POLL_MS);
-      const other = new HostLifecyclePolicyStore({
-        hostHomeDir: hostHome,
-        pidMetadataFile: pidFile,
-        ownPid: OTHER_PID,
-        readOwnStartIdentity: () => Promise.resolve(OTHER_IDENTITY),
-        now: () => new Date("2026-09-24T10:00:05.000Z"),
-      });
-      await mkdir(hostHome, { recursive: true });
-      expect(await harness.store.writePresence("keep", 0)).toBe("written");
-      const ownLatest = await readFile(harness.store.presencePath, "utf8");
-      expect(await other.writePresence("stop", 0)).toBe("written");
-      const othersLatest = await readFile(harness.store.presencePath, "utf8");
-      const ownClaim = await deadClaim(ownLatest);
-      const othersClaim = await deadClaim("");
-      await rename(harness.store.presencePath, othersClaim);
-
-      await harness.store.reclaimOwnPresence();
-
-      expect(await readFile(harness.store.presencePath, "utf8")).toBe(
-        ownLatest,
-      );
-      expect(await presenceClaims()).toEqual([basename(othersClaim)]);
-
-      await harness.store.writePresence("keep", 1);
-
-      expect(await readFile(othersClaim, "utf8")).toBe(othersLatest);
-    });
-
-    it("takes its presence back over the one that desktop took back, once that desktop is gone", async () => {
-      const harness = makeHarness("managed", POLL_MS);
-      const other = new HostLifecyclePolicyStore({
-        hostHomeDir: hostHome,
-        pidMetadataFile: pidFile,
-        ownPid: OTHER_PID,
-        readOwnStartIdentity: () => Promise.resolve(OTHER_IDENTITY),
-        now: () => new Date("2026-09-24T10:00:05.000Z"),
-      });
-      await mkdir(hostHome, { recursive: true });
-      expect(await harness.store.writePresence("keep", 0)).toBe("written");
-      const ownLatest = await readFile(harness.store.presencePath, "utf8");
-      expect(await other.writePresence("stop", 0)).toBe("written");
-      const othersLatest = await readFile(harness.store.presencePath, "utf8");
-      const ownClaim = await deadClaim(ownLatest);
-      await rename(harness.store.presencePath, await deadClaim(""));
-      await other.reclaimOwnPresence();
-      expect(await readFile(harness.store.presencePath, "utf8")).toBe(
-        othersLatest,
-      );
-
-      __setAsyncProcessLivenessReaderForTest(() => Promise.resolve("dead"));
-      await harness.store.reclaimOwnPresence();
-
-      expect(await readFile(harness.store.presencePath, "utf8")).toBe(
-        ownLatest,
-      );
-      await expect(access(ownClaim)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(access(harness.store.presencePath)).rejects.toMatchObject({
+      code: "ENOENT",
     });
   });
 });
