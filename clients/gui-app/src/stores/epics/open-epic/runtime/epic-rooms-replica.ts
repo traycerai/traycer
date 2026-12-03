@@ -136,6 +136,8 @@ export interface EpicRoomsReplica extends Replica<
    * along only becomes VISIBLE when its artifacts do.
    */
   republishAvailability(): void;
+  /** Whether this session has seen the room's body on the revision chain. */
+  isOnChain(artifactRoomId: string): boolean;
   /** A server moved this artifact's body off its room onto the chain. */
   noteBodyMoved(artifactRoomId: string): void;
   /**
@@ -833,6 +835,7 @@ export function createEpicRoomsReplica(
     invalidateBindings,
     readTakeoverSeed,
     cancelTakeoverSeedReads,
+    isOnChain: (artifactRoomId) => roomsOnChain.has(artifactRoomId),
     noteBodyMoved: noteOnChain,
 
     scheduleBindingInvalidation(): void {

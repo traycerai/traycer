@@ -234,6 +234,8 @@ interface Options {
     key: string,
   ) => Pick<BodyWorkHolders, "incomingCarry" | "outgoingCarry">;
   readonly retainsProgressDemand?: (key: string) => boolean;
+  /** Whether the worker has said that it starts no batch for this document. */
+  readonly isSendingStopped: (key: string) => boolean;
   /**
    * Whether a position this session's server states on a document covers every
    * edit it acknowledged there before. The pool lands an edit on the chain
@@ -1389,11 +1391,14 @@ export function createNamedBodyObligations(options: Options) {
      * An edit posted to the worker can be on the wire before the worker's
      * `body/offered` arrives here, so while the worker may start a batch,
      * anything owed counts as in flight, typing that is only queued included.
+     * Once it has said that it starts none for this document, every batch that
+     * did start has been stated, and queued typing is owed and not in flight.
      */
     readDelivery(key: string): BodyDelivery {
       const owed = owesDelivery(key);
       return {
-        inFlight: offeredKeys.has(key) || owed,
+        inFlight:
+          offeredKeys.has(key) || (owed && !options.isSendingStopped(key)),
         owed,
         confirmed: readConfirmed(key),
       };

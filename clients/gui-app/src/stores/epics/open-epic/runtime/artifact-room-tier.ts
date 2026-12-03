@@ -797,6 +797,12 @@ export interface ArtifactRoomTier {
   abandonPendingReceipt(artifactRoomId: string): void;
   flushAllPending(): void;
   /**
+   * While a room is paused it starts no new batch: local edits queue, as they
+   * do while a lane cannot send. Answers and other people's updates still
+   * apply. Null ends the pause and sends what is queued.
+   */
+  pauseSending(isPaused: ((artifactRoomId: string) => boolean) | null): void;
+  /**
    * Drop every room's unsent local state (discard-changes, access loss).
    */
   clearAllPending(
@@ -839,6 +845,7 @@ export function createArtifactRoomTier(
   const touchSeq = new Map<string, number>();
   const touchCounter: MonotonicSequence = createMonotonicSequence();
   let tierDisposed = false;
+  let isSendingPaused: ((artifactRoomId: string) => boolean) | null = null;
   /** Last encoded size settled as hot, for `"leased"` protection reporting. */
   const lastHotBytes = new Map<string, number>();
 
@@ -1467,6 +1474,8 @@ export function createArtifactRoomTier(
     artifactRoomId: string,
     update: Uint8Array,
   ): SendOutcome {
+    if (isSendingPaused?.(artifactRoomId) === true)
+      return { kind: "queued", reason: "sending-paused" };
     if (!docGuidByRoom.has(artifactRoomId)) {
       return send({ kind: "room-update", artifactRoomId, update });
     }
@@ -2799,6 +2808,12 @@ export function createArtifactRoomTier(
     scheduleCooldown(artifactRoomId);
   }
 
+  function flushAllPending(): void {
+    for (const id of Array.from(replicas.keys())) {
+      flushPending(id);
+    }
+  }
+
   return {
     acquire(
       artifactRoomId: string,
@@ -3727,10 +3742,12 @@ export function createArtifactRoomTier(
       for (const update of pending) pushPendingRoomUpdate(entry, update);
     },
 
-    flushAllPending(): void {
-      for (const id of Array.from(replicas.keys())) {
-        flushPending(id);
-      }
+    flushAllPending,
+
+    pauseSending(isPaused): void {
+      const wasPaused = isSendingPaused !== null;
+      isSendingPaused = isPaused;
+      if (wasPaused && isPaused === null) flushAllPending();
     },
 
     /**
