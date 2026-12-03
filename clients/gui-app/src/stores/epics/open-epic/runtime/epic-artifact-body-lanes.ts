@@ -260,6 +260,8 @@ export function createEpicArtifactBodyLanes(
     });
     const lane: OpenBodyLane = { adapter, authorityEpoch, docGuid: null };
     open.set(artifactId, lane);
+    let hasOpened = false;
+    let isOpen = false;
     adapter.attach({
       environment,
       emit: (event) => {
@@ -339,6 +341,19 @@ export function createEpicArtifactBodyLanes(
       // this METHOD - a statement about the arm, not the tile - and on a
       // forever-unknown remote connection nothing else will ever say it.
       reportStatus: (status) => {
+        const wasOpen = isOpen;
+        isOpen = status.connection === "open";
+        if (isOpen && !wasOpen) {
+          // A held reconnect can leave the body bound and all its image nodes
+          // mounted, so a new fragment is not a reliable signal to retry.
+          if (hasOpened) {
+            onRoomEvent({
+              kind: "room-reconnected",
+              artifactRoomId: artifactId,
+            });
+          }
+          hasOpened = true;
+        }
         if (isMethodIncompatibleClose(status.closeReason)) {
           onLaneUnsupported();
         }

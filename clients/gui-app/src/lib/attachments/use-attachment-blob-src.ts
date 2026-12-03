@@ -1,4 +1,5 @@
 import {
+  use,
   useCallback,
   useEffect,
   useMemo,
@@ -27,8 +28,10 @@ import {
   IMAGE_UNAVAILABLE_GRACE_MS,
   type ImageBlobUrlState,
   useImageBlobUrlState,
+  useMountedArtifactImageBlobUrlState,
 } from "@/lib/attachments/use-image-blob-url";
 import { useChatImageFetcher } from "@/lib/attachments/use-chat-image-fetcher";
+import { ArtifactImageRetryContext } from "@/lib/attachments/artifact-image-retry-context";
 import {
   useArtifactAttachmentScope,
   type ArtifactAttachmentScopeValue,
@@ -262,6 +265,7 @@ async function readArtifactAttachmentFromHost(
   let delayMs = ARTIFACT_OBJECT_DOWNLOADING_POLL_LANE.initialDelayMs;
   try {
     for (;;) {
+      signal.throwIfAborted();
       const response = await scope.client.requestWithSignal(
         "epic.fetchArtifactAttachment",
         { epicId: scope.epicId, artifactId: scope.artifactId, hash },
@@ -468,9 +472,7 @@ export function useEpicImageFetcher(): ScopedImageBytesFetcher {
         if (handle === null) {
           throw new Error("No open-epic handle to fetch image attachment");
         }
-        // Subscribe on the handle store, not a mounted effect: last-ref
-        // grace keeps the in-flight fetch after unmount, and an arm change
-        // in that window must still drop the parked legacy read.
+        // A new byte source must not join a read parked on the previous arm.
         const armAbort = acquireArmAbort(handle, installedArm);
         const composed = signalUntilArmChanges(callerSignal, armAbort.signal);
         try {
@@ -581,9 +583,7 @@ export function useEpicAttachmentBytesPresence():
  *
  * While the host says it is downloading the bytes the image reads as loading,
  * however long that takes: even if the window had already run out before the
- * host first said so, and even if this view had already rested unavailable
- * (its retries spent before an in-place host upgrade, or another view of the
- * same image starting the download). No window runs meanwhile, and a fresh one
+ * host first said so. No window runs meanwhile, and a fresh one
  * starts when the download ends. The window runs here rather than in the blob
  * hook, so neither restarts the acquisition or its retry ladder.
  */
@@ -593,6 +593,7 @@ export function useAttachmentBlobSrc(
   dataUrl: string | null,
 ): AttachmentBlobSrcState {
   const fetcher = useEpicImageFetcher();
+  const subscribeRetry = use(ArtifactImageRetryContext);
   const identity =
     hash === null ? null : buildScopedImageCacheKey(fetcher.scopeKey, hash);
   const graceWindow = useSyncExternalStore(
@@ -605,7 +606,12 @@ export function useAttachmentBlobSrc(
     ),
     () => (identity === null ? 0 : graceWindowOf(identity)),
   );
-  const blob = useImageBlobUrlState(hash, mediaType, fetcher, null);
+  const blob = useMountedArtifactImageBlobUrlState(
+    hash,
+    mediaType,
+    fetcher,
+    subscribeRetry,
+  );
   const graceExpired = useGraceWindowExpired(identity, graceWindow);
   const state = attachmentBlobSrcState(hash, mediaType, dataUrl, blob);
   if (state.status === "ready") return state;

@@ -29,9 +29,9 @@
  * only ever dropped by a page reload. The same grace applies while a fetch
  * is still in flight, including `"session"`: last-ref drop schedules abort
  * instead of cancelling immediately, so a remount joins the live request,
- * and a transfer nobody re-acquires is cancelled. A resolved `"session"`
- * blob still stays for the rest of the app session. A failed fetch never
- * poisons the entry - the next acquire retries.
+ * and a transfer nobody re-acquires is cancelled. The `"while-mounted"`
+ * policy aborts a pending fetch at last release and retains a resolved blob
+ * for the usual grace window. A failed fetch leaves the entry retryable.
  *
  * `acquire()` returns a LEASE bound to the exact entry instance it was
  * issued against, not a hash string a caller separately remembers. This
@@ -47,7 +47,7 @@
  * having dropped it.
  */
 
-export type ImageBlobRetention = "grace" | "session";
+export type ImageBlobRetention = "grace" | "session" | "while-mounted";
 
 /**
  * The blob URL, plus the media type it was ACTUALLY created with.
@@ -272,8 +272,12 @@ export function createImageBlobCache(
     if (target.refCount > 0) target.refCount -= 1;
     if (target.refCount > 0) return;
     if (entries.get(identity) !== target) return;
-    // In-flight and resolved share the grace window: a remount inside it
-    // rejoins the live fetch instead of aborting a still-wanted transfer.
+    if (target.retention === "while-mounted" && target.inFlight !== null) {
+      // A pending artifact read can poll the host. Stop it when its final
+      // reader leaves, while giving resolved blobs their normal reuse window.
+      dropEntry(identity, target);
+      return;
+    }
     scheduleRevoke(identity, target);
   };
 
