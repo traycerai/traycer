@@ -784,6 +784,12 @@ export interface ArtifactRoomTier {
   abandonPendingReceipt(artifactRoomId: string): void;
   flushAllPending(): void;
   /**
+   * While paused no room starts a new batch: local edits queue, as they do
+   * while a lane cannot send. Answers and other people's updates still apply,
+   * and unpausing sends what is queued.
+   */
+  pauseSending(paused: boolean): void;
+  /**
    * Drop every room's unsent local state (discard-changes, access loss).
    */
   clearAllPending(
@@ -826,6 +832,7 @@ export function createArtifactRoomTier(
   const touchSeq = new Map<string, number>();
   const touchCounter: MonotonicSequence = createMonotonicSequence();
   let tierDisposed = false;
+  let sendingPaused = false;
   /** Last encoded size settled as hot, for `"leased"` protection reporting. */
   const lastHotBytes = new Map<string, number>();
 
@@ -1413,6 +1420,7 @@ export function createArtifactRoomTier(
     artifactRoomId: string,
     update: Uint8Array,
   ): SendOutcome {
+    if (sendingPaused) return { kind: "queued", reason: "sending-paused" };
     if (!docGuidByRoom.has(artifactRoomId)) {
       return send({ kind: "room-update", artifactRoomId, update });
     }
@@ -2736,6 +2744,12 @@ export function createArtifactRoomTier(
     scheduleCooldown(artifactRoomId);
   }
 
+  function flushAllPending(): void {
+    for (const id of Array.from(replicas.keys())) {
+      flushPending(id);
+    }
+  }
+
   return {
     acquire(
       artifactRoomId: string,
@@ -3639,10 +3653,12 @@ export function createArtifactRoomTier(
       for (const update of pending) pushPendingRoomUpdate(entry, update);
     },
 
-    flushAllPending(): void {
-      for (const id of Array.from(replicas.keys())) {
-        flushPending(id);
-      }
+    flushAllPending,
+
+    pauseSending(paused): void {
+      if (sendingPaused === paused) return;
+      sendingPaused = paused;
+      if (!paused) flushAllPending();
     },
 
     /**

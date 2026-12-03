@@ -238,6 +238,7 @@ describe("the bridge vocabulary and its version", () => {
       "body/accept-carry",
       "body/takeover-seed",
       "body/read-carry",
+      "body/pause-sending",
       "body/update",
       "mutation/apply",
       "command/enqueue",

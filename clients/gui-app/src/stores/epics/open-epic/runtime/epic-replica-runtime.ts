@@ -538,6 +538,7 @@ export interface EpicReplicaRuntime {
   readArtifactBodyCarryManifest(
     input: RuntimeWorkerCallRequest<"body/read-carry">,
   ): ArtifactBodyCarryManifest;
+  pauseArtifactBodySending(paused: boolean): void;
   readArtifactBodyReplaySource(
     docKey: string,
     sourceDocGuid: string | null,
@@ -2427,6 +2428,7 @@ export function createEpicReplicaRuntime(
     },
     settleArtifactBodyColdState: (docKey, update, expectedDocGuid) =>
       tier.settleColdState(docKey, update, expectedDocGuid),
+    pauseArtifactBodySending: (paused) => tier.pauseSending(paused),
     retryArtifactBody: (artifactId) => {
       if (installedArm === "lanes") laneArm?.bodies.retry(artifactId);
     },

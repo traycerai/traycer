@@ -122,6 +122,7 @@ export interface EpicRuntimeWorkerCore {
   readBodyCarryManifest?(
     input: RuntimeWorkerCallRequest<"body/read-carry">,
   ): ArtifactBodyCarryManifest;
+  pauseBodySending?(paused: boolean): void;
   updateBody(
     input: RuntimeWorkerCallRequest<"body/update">,
   ): Promise<RuntimeWorkerCallResponse<"body/update">>;
@@ -484,6 +485,10 @@ export function startEpicRuntimeWorkerHost(
       value: { seed: (await core?.readBodyTakeoverSeed?.(request)) ?? null },
       transfer: NO_TRANSFER,
     }),
+    "body/pause-sending": (request) => {
+      core?.pauseBodySending?.(request.paused);
+      return Promise.resolve({ value: {}, transfer: NO_TRANSFER });
+    },
     "body/read-carry": (request) =>
       Promise.resolve({
         value: core?.readBodyCarryManifest?.(request) ?? {

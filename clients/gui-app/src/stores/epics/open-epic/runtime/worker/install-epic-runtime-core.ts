@@ -137,6 +137,7 @@ export function epicRuntimeCorePortSourceOf(
       runtime.cancelArtifactBodyCarryAvailability(docKey),
     readBodyCarryManifest: (input) =>
       runtime.readArtifactBodyCarryManifest(input),
+    pauseBodySending: (paused) => runtime.pauseArtifactBodySending(paused),
     readBodyReplaySource: (docKey, sourceDocGuid, targetDocGuid) =>
       runtime.readArtifactBodyReplaySource(
         docKey,
