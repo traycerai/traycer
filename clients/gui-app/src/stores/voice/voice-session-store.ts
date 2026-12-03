@@ -592,6 +592,12 @@ function bearerAccountOf(state: AuthState): string | null {
  * projection after it decides. A same-account bearer replacement does not
  * move the store and keeps the sign-in, so a rotation by another window or
  * the CLI leaves a live call running.
+ *
+ * It is subscribed at import and never unsubscribed. The call controller
+ * imports this module and subscribes its own auth-store listener (through
+ * the auth service) only when it mounts, so in every notification the
+ * sign-in has moved before the controller looks. A new identity generation
+ * in the auth service writes no auth store and moves nothing here.
  */
 let heldAccount = bearerAccountOf(useAuthStore.getState());
 useAuthStore.subscribe((state) => {

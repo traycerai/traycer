@@ -9060,6 +9060,7 @@ describe("runHostStart - run-state removal scope and successor inheritance", () 
       hostStartAdoptionLabel: notUsed,
       stopForRestart: notUsed,
       relaunchAfterRestart: notUsed,
+      relaunchRegistration: notUsed,
       takeoverDesktopRegistration: notUsed,
       retireCompetingRegistration: notUsed,
     };

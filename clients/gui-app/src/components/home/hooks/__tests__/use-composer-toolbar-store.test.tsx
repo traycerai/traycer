@@ -465,6 +465,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     expect(onSettingsChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ model: "visible-model" }),
       false,
+      null,
     );
     expect(
       useComposerHarnessMemoryStore.getState().byHost[TEST_HOST_ID]
@@ -523,6 +524,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     expect(onSettingsChange).not.toHaveBeenCalledWith(
       expect.objectContaining({ model: "hidden-model" }),
       false,
+      null,
     );
     expect(
       useComposerHarnessMemoryStore
@@ -548,6 +550,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         model: "visible-model",
       }),
       false,
+      null,
     );
     expect(
       useComposerHarnessMemoryStore.getState().byHost[TEST_HOST_ID]
@@ -918,6 +921,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     expect(onSettingsChange).toHaveBeenCalledWith(
       expect.objectContaining({ reasoningEffort: "high" }),
       false,
+      null,
     );
   });
 
@@ -972,6 +976,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
           reasoningEffort: "high",
         }),
         false,
+        null,
       ),
     );
     expect(result.current.getState().pendingSettingsEmit).toBe(false);
@@ -1115,6 +1120,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         reasoningEffort: "low",
       }),
       false,
+      null,
     );
   });
 
@@ -1166,6 +1172,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     expect(onSettingsChange).toHaveBeenCalledWith(
       expect.objectContaining({ model: "fast-only", serviceTier: null }),
       false,
+      null,
     );
     // ...but the raw preference survives for a later model that honors it.
     expect(result.current.getState().values.serviceTier).toBe("priority");
@@ -1219,6 +1226,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         serviceTier: "priority",
       }),
       false,
+      null,
     );
   });
 
@@ -1297,6 +1305,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         serviceTier: "priority",
       }),
       false,
+      "profile-b",
     );
     expect(result.current.getState().serviceTier).toBe("priority");
     expect(registeredComposerCatalogSelections.at(-1)).toEqual({
@@ -1313,6 +1322,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         profileId: "profile-b",
       }),
       false,
+      "profile-b",
     );
   });
 
@@ -1382,6 +1392,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         serviceTier: null,
       }),
       false,
+      "profile-b",
     );
 
     failedModelProfiles.delete("profile-b");
@@ -1408,6 +1419,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         permissionMode: "auto_accept_edits",
       }),
       false,
+      "profile-b",
     );
   });
 
@@ -1461,6 +1473,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
           permissionMode: "auto_accept_edits",
         }),
         false,
+        profileId,
       );
     },
   );
@@ -1530,6 +1543,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     expect(onSettingsChange).toHaveBeenCalledWith(
       expect.objectContaining({ model: "multi", reasoningEffort: "high" }),
       false,
+      null,
     );
   });
 
@@ -1658,6 +1672,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         serviceTier: null,
       }),
       false,
+      null,
     );
   });
 
@@ -1758,6 +1773,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     expect(onSettingsChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ model: "survivor", reasoningEffort: "medium" }),
       false,
+      null,
     );
     expect(result.current.getState().selectionCatalogConfirmed).toBe(true);
   });
@@ -1806,6 +1822,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     expect(onSettingsChange).toHaveBeenCalledWith(
       expect.objectContaining({ model: "remembered", reasoningEffort: "high" }),
       false,
+      null,
     );
     // ...but it is NOT catalog-confirmed yet, so the record write skips it.
     expect(result.current.getState().pendingSettingsEmit).toBe(false);

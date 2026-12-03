@@ -211,6 +211,7 @@ function makeController(initialState: HarnessServiceState): ControllerHarness {
       listenUrl: null,
       pid: null,
     })),
+    relaunchRegistration: vi.fn(async () => ({ kind: "registered" as const })),
     install,
     uninstall: vi.fn(async () => undefined),
     stop,
@@ -297,6 +298,31 @@ async function withPlatformAsync<T>(
 }
 
 describe("service install lifecycle re-registration", () => {
+  it.each([
+    { kind: "registered" as const, stops: 1 },
+    { kind: "none" as const, stops: 0 },
+  ])(
+    "strict swap uses relaunch registration when status is not-installed ($kind)",
+    async ({ kind, stops }) => {
+      const harness = makeController("not-installed");
+      vi.mocked(harness.controller.relaunchRegistration).mockResolvedValue({
+        kind,
+      });
+      mocks.createServiceControllerMock.mockReturnValue(harness.controller);
+      const handle = createServiceInstallLifecycle({
+        environment: "production",
+        bootstrap: null,
+        force: false,
+        shutdown: { shutdownMode: "require-cooperative" },
+        onWillStopHost: null,
+        hooks: NO_INSTALL_PHASE_HOOKS,
+      });
+
+      await handle.lifecycle.beforeSwap();
+
+      expect(harness.controller.stopForRestart).toHaveBeenCalledTimes(stops);
+    },
+  );
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.serviceLabelForMock.mockReturnValue(label);

@@ -216,8 +216,8 @@ export interface LandingComposerSubmitArgs {
     readonly permission: PermissionMode;
     readonly ultracode: boolean;
     readonly accountChosen: boolean;
-    /** A default account is nobody's choice: last-run records the Terminal login it stands in for. */
-    readonly showsDefaultAccount: boolean;
+    /** The underlying profile when Send uses a temporary default account. */
+    readonly profileIdForHistory: string | null | undefined;
   };
   /**
    * The owner known to the caller at submit; `null` is Personal. A pending
@@ -2350,14 +2350,14 @@ function reportMessageNotSaved(): void {
   );
 }
 
-/** The run settings remembered for next time: no account when it followed the default. */
+/** The run settings remembered for next time: the underlying profile when Send used a default account. */
 function lastRunSettingsOf(
-  toolbar: { readonly showsDefaultAccount: boolean },
+  toolbar: { readonly profileIdForHistory: string | null | undefined },
   settings: ChatRunSettings,
 ): ChatRunSettings {
-  return toolbar.showsDefaultAccount
-    ? { ...settings, profileId: null }
-    : settings;
+  return toolbar.profileIdForHistory === undefined
+    ? settings
+    : { ...settings, profileId: toolbar.profileIdForHistory };
 }
 
 function discardRetiredLandingEpic(input: {

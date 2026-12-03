@@ -264,13 +264,18 @@ interface FakeStatus {
 
 interface FakeController {
   status: () => Promise<FakeStatus>;
+  relaunchRegistration: () => Promise<{ kind: "registered" | "none" }>;
   start: () => Promise<void>;
   hostStartAdoptionLabel: (label: ServiceLabel) => Promise<string>;
 }
 
 interface FakeControllerHandle {
   readonly controller: FakeController;
-  readonly calls: { start: number; status: number };
+  readonly calls: {
+    start: number;
+    status: number;
+    relaunchRegistration: number;
+  };
   readonly service: { active: boolean };
   /** Incremented every time a `start()` call's OWN fresh proof is consumed as
    * a grant and acknowledged by the fake new supervisor it runs - i.e. every
@@ -305,7 +310,7 @@ interface FakeControllerHandle {
  *   consumes it as a grant, and acknowledges the spawn.
  */
 function fakeManagedController(): FakeControllerHandle {
-  const calls = { start: 0, status: 0 };
+  const calls = { start: 0, status: 0, relaunchRegistration: 0 };
   const service = { active: true };
   const grants = { count: 0 };
   let resolveNoOpDecided: () => void;
@@ -322,6 +327,10 @@ function fakeManagedController(): FakeControllerHandle {
           listenUrl: null,
           pid: null,
         };
+      },
+      relaunchRegistration: async () => {
+        calls.relaunchRegistration += 1;
+        return { kind: "registered" as const };
       },
       start: async () => {
         calls.start += 1;
@@ -383,7 +392,7 @@ function windowsSpawnEvidenceTimeout() {
  * launch branch (a genuine, later relaunch) is unchanged and still resolves.
  */
 function fakeWindowsNoOpThrowsController(): FakeControllerHandle {
-  const calls = { start: 0, status: 0 };
+  const calls = { start: 0, status: 0, relaunchRegistration: 0 };
   const service = { active: true };
   const grants = { count: 0 };
   let resolveNoOpDecided: () => void;
@@ -400,6 +409,10 @@ function fakeWindowsNoOpThrowsController(): FakeControllerHandle {
           listenUrl: null,
           pid: null,
         };
+      },
+      relaunchRegistration: async () => {
+        calls.relaunchRegistration += 1;
+        return { kind: "registered" as const };
       },
       start: async () => {
         calls.start += 1;
@@ -445,7 +458,7 @@ function fakeWindowsNoOpThrowsController(): FakeControllerHandle {
  * unchanged, and the retry (keyed on the OTHER error type) must never fire.
  */
 function fakeWindowsAcknowledgedButReportedLostController(): FakeControllerHandle {
-  const calls = { start: 0, status: 0 };
+  const calls = { start: 0, status: 0, relaunchRegistration: 0 };
   const service = { active: false };
   const grants = { count: 0 };
   const noOpDecided = Promise.resolve();
@@ -459,6 +472,10 @@ function fakeWindowsAcknowledgedButReportedLostController(): FakeControllerHandl
           listenUrl: null,
           pid: null,
         };
+      },
+      relaunchRegistration: async () => {
+        calls.relaunchRegistration += 1;
+        return { kind: "registered" as const };
       },
       start: async () => {
         calls.start += 1;
@@ -591,7 +608,7 @@ describe("a starter's proof published after the gate's late-consume window", () 
 
     await expect(starterOutcome).resolves.toEqual({ kind: "started" });
     expect(calls.start).toBe(2);
-    expect(calls.status).toBeGreaterThanOrEqual(1);
+    expect(calls.relaunchRegistration).toBeGreaterThanOrEqual(1);
     expect(grants.count).toBe(1);
     // No pid.json is ever written in this scenario - the retry's evidence
     // that the service is genuinely stopped must come from status/incumbent/
@@ -601,16 +618,16 @@ describe("a starter's proof published after the gate's late-consume window", () 
     );
   });
 
-  // Control (a): a failing status read during the retry's own look-again must
+  // Control (a): a failing registration probe during the retry's own look-again must
   // not be treated as "still down, retry blindly" - it must surface the
   // ORIGINAL ack-timeout, never the status error itself. Already true today
   // (nothing calls status at all, so there is nothing to fail), and must stay
   // true once the retry exists and calls it.
-  it("control (a): a failing status read must not cause a retry, and must not replace the ack-timeout error", async () => {
+  it("control (a): a failing relaunch-registration probe must not cause a retry, and must not replace the ack-timeout error", async () => {
     await runParkingSupervisor();
     const { controller, calls, service, noOpDecided } = fakeManagedController();
-    controller.status = async () => {
-      throw new Error("status read failed");
+    controller.relaunchRegistration = async () => {
+      throw new Error("registration probe failed");
     };
 
     const starterOutcome = runStarter(controller);
@@ -805,6 +822,7 @@ describe("a starter's proof published after the gate's late-consume window", () 
 
 interface FakeRelauncher {
   status: () => Promise<FakeStatus>;
+  relaunchRegistration: () => Promise<{ kind: "registered" | "none" }>;
   relaunchAfterRestart: (
     label: ServiceLabel,
     stop: RestartStop,
@@ -814,7 +832,11 @@ interface FakeRelauncher {
 
 interface FakeRelauncherHandle {
   readonly controller: FakeRelauncher;
-  readonly calls: { relaunch: number; status: number };
+  readonly calls: {
+    relaunch: number;
+    status: number;
+    relaunchRegistration: number;
+  };
   readonly service: { active: boolean };
   readonly grants: { count: number };
   readonly noOpDecided: Promise<void>;
@@ -824,7 +846,7 @@ interface FakeRelauncherHandle {
  * `fakeManagedController` - no-op while active, launches (consumes and
  * acknowledges a fresh proof) once genuinely stopped. */
 function fakeManagedRelauncher(): FakeRelauncherHandle {
-  const calls = { relaunch: 0, status: 0 };
+  const calls = { relaunch: 0, status: 0, relaunchRegistration: 0 };
   const service = { active: true };
   const grants = { count: 0 };
   let resolveNoOpDecided: () => void;
@@ -841,6 +863,10 @@ function fakeManagedRelauncher(): FakeRelauncherHandle {
           listenUrl: null,
           pid: null,
         };
+      },
+      relaunchRegistration: async () => {
+        calls.relaunchRegistration += 1;
+        return { kind: "registered" as const };
       },
       relaunchAfterRestart: async () => {
         calls.relaunch += 1;
@@ -922,14 +948,14 @@ describe("the restart/update relaunch leg", () => {
     expect(grants.count).toBe(1);
   });
 
-  // Control (r2): already true today - nothing calls status at all on this
+  // Control (r2): already true today - a failed registration probe cannot replace the acknowledgement error.
   // leg, so a failing read cannot be reached, and the plain ack-timeout
   // stands.
-  it("control (r2): a failing status read keeps the ack-timeout rejection", async () => {
+  it("control (r2): a failing relaunch-registration probe keeps the ack-timeout rejection", async () => {
     await runParkingSupervisor();
     const { controller, calls, service, noOpDecided } = fakeManagedRelauncher();
-    controller.status = async () => {
-      throw new Error("status read failed");
+    controller.relaunchRegistration = async () => {
+      throw new Error("registration probe failed");
     };
 
     const relaunchOutcome = runRelauncher(controller, STOPPED);

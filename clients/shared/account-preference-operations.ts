@@ -70,6 +70,11 @@ export const accountPreferenceOperationSchema = z.discriminatedUnion("kind", [
     profileId: z.string().nullable(),
   }),
   z.strictObject({
+    kind: z.literal("harness-explicit-profile"),
+    harnessId: z.string(),
+    profileId: z.string().nullable(),
+  }),
+  z.strictObject({
     kind: z.literal("harness-model"),
     hostId,
     settings: chatRunSettingsSchema,

@@ -1128,8 +1128,24 @@ describe("task create: a signed-out Terminal login", () => {
     return written.fingerprint;
   }
 
-  it("sends the one signed-in profile when no --profile was given", async () => {
-    listThenCreate([signedIn]);
+  it("sends the first enabled signed-in profile in the host's order when no --profile was given", async () => {
+    const [ambient, work] = signedIn.profiles;
+    listThenCreate([
+      {
+        ...signedIn,
+        profiles: [
+          ambient,
+          { ...work, profileId: "profile-off", enabled: false },
+          {
+            ...work,
+            profileId: "profile-out",
+            auth: { status: "unauthenticated" },
+          },
+          work,
+          { ...work, profileId: "profile-home" },
+        ],
+      },
+    ]);
     await run({});
     expect(sentRequest(0).chat?.initialMessage?.settings.profileId).toBe(
       "profile-work",

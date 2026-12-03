@@ -73,6 +73,7 @@ export {
   pruneTerminalAttemptRecord,
   readRegularFileNoFollow,
   readUpdateAttemptRecord,
+  readUpdateAttemptRecordProvingAbsence,
 } from "./store";
 export type { RegularFileNoFollowRead } from "./store";
 
