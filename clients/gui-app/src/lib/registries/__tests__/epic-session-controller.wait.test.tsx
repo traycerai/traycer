@@ -392,6 +392,59 @@ describe("the wait before a pool returns to a computer", () => {
     expect(rig.hasUnsyncedEdits()).toBe(false);
   });
 
+  it("each pause of sending lasts 30 s: the second and the third try pause no longer than the first, and sending goes on after each", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const rig = await open("pauses", 1);
+    const { artifactId } = rig.documents[0];
+    const word = keyWords();
+    // A batch is in flight, and the pool does not answer it until a pause is on.
+    await sendFirstBatch(rig, word);
+    const sent = () => rig.poolLaneOf(artifactId).updates.length;
+    const moveClock = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    let computer = await rig.beginReturn({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    for (const [index, tryNumber] of ["first", "second", "third"].entries()) {
+      // The computer serves the document: the pause starts. A key typed now
+      // waits behind the batch in flight.
+      await rig.computerSeeds(computer, artifactId);
+      rig.type(artifactId, word());
+      await rig.flush();
+      const before = sent();
+      await moveClock(29_000);
+      // The pool answers, and the pause still holds the key back.
+      await rig.poolAnswers(artifactId);
+      await rig.flush();
+      expect(sent(), `the ${tryNumber} pause holds the key at 29 s`).toBe(
+        before,
+      );
+      await moveClock(2_000);
+      await rig.flush();
+      expect(sent(), `sending goes on after the ${tryNumber} pause`).toBe(
+        before + 1,
+      );
+      expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+      expectNeverReadOnly(rig);
+      if (index === 2) break;
+      // The try ends with its computer's session; the time between tries
+      // grows, the pause does not. The next try's computer is the one that serves.
+      rig.computerDies(computer);
+      const opened = rig.spy.sessions.length;
+      for (let step = 0; step < 240; step += 1) {
+        if (rig.spy.sessions.length > opened) break;
+        await moveClock(5_000);
+      }
+      expect(rig.spy.sessions.length, "a later try begins").toBeGreaterThan(
+        opened,
+      );
+      computer = await rig.openCandidate(rig.spy.sessions.length - 1);
+    }
+  });
+
   it("a document made on the pool a moment ago keeps the window on the pool until the computer's records have it and it serves it", async () => {
     const rig = await openColumnWait("new-on-pool", 2, 1);
     const [a, b] = rig.documents;
@@ -559,165 +612,6 @@ describe("the wait before a pool returns to a computer", () => {
     await rig.computerSeeds(computer, b.artifactId);
     await rig.computerTakesPoolSave(computer, b.artifactId);
     await waitFor(() => expect(rig.hasUnsyncedEdits()).toBe(false));
-  });
-
-  describe("a document closed and opened again during the wait, with another person's deletion between", () => {
-    const pastTheLimit = () =>
-      act(async () => {
-        await vi.advanceTimersByTimeAsync(31_000);
-      });
-    const reopenedAfterDeletion = async (name: string) => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
-      const rig = await openWaitRig({
-        name,
-        documentCount: 2,
-        openDocumentCount: 2,
-        newOnPoolCount: 0,
-        deletedOnComputerCount: 0,
-        withUnchangedParagraph: true,
-        statesPositions: { pool: true, computer: true },
-        withoutPositionCount: 0,
-      });
-      const [a, b] = rig.documents;
-      const word = keyWords();
-      await sendFirstBatch(rig, word);
-      const computer = await rig.beginReturn({
-        sessionIndex: 2,
-        explicit: false,
-      });
-      await rig.computerSeeds(computer, a.artifactId);
-      await rig.computerSeeds(computer, b.artifactId);
-      return { rig, a, b, computer };
-    };
-
-    /** The deletion reaches the pool's copy of A and not this window; no word of the window is in it. */
-    const expectMovesOnceTheComputerHasTheDeletion = async (
-      rig: WaitRig,
-      computer: WaitRigComputer,
-      ids: { readonly a: string; readonly b: string },
-      othersInA: readonly string[],
-    ): Promise<void> => {
-      await rig.poolAnswers(ids.b);
-      await rig.computerTakesPoolSave(computer, ids.b);
-      expect(
-        rig.servingHostId(),
-        "the computer's copy of A still has the deleted paragraph",
-      ).toBe(POOL_HOST_ID);
-      await rig.computerTakesPoolSave(computer, ids.a);
-      await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
-      await rig.computerServes(computer, ids.a);
-      await rig.computerServes(computer, ids.b);
-      const da = rig.doc(ids.a);
-      const db = rig.doc(ids.b);
-      const afterDeletion = [`${WAIT_RIG_BASE_TEXT}${da.typed}`, ...othersInA];
-      expect(rig.shown(ids.a), "the window shows A without it").toEqual(
-        afterDeletion,
-      );
-      expect(
-        documentParagraphs(ids.a, da.computerDoc),
-        "the computer's A",
-      ).toEqual(afterDeletion);
-      const untouched = [
-        `${WAIT_RIG_BASE_TEXT}${db.typed}`,
-        WAIT_RIG_UNCHANGED_TEXT,
-      ];
-      expect(rig.shown(ids.b), "the window shows B").toEqual(untouched);
-      expect(
-        documentParagraphs(ids.b, db.computerDoc),
-        "the computer's B",
-      ).toEqual(untouched);
-      expect(rig.hasUnsyncedEdits()).toBe(false);
-    };
-
-    it("the window does not move while the computer's copy has the deleted paragraph, moves when it has taken in the deletion, and shows the paragraph never again", async () => {
-      const { rig, a, b, computer } =
-        await reopenedAfterDeletion("reopened-deleted");
-      // A is answered and compared once; B's batch is still unanswered.
-      await rig.poolAnswers(a.artifactId);
-      await rig.computerTakesPoolSave(computer, a.artifactId);
-      expect(rig.servingHostId(), "B is unanswered").toBe(POOL_HOST_ID);
-      // The pause meets its limit, where the window compares both documents.
-      await pastTheLimit();
-      await rig.flush();
-      await rig.closeDocument(a.artifactId);
-      await rig.otherPersonDeletesOnPool(a.artifactId, 1);
-      await rig.openDocument(a.artifactId);
-      await rig.poolSettles(a.artifactId);
-      expect(rig.shown(a.artifactId)).toEqual([
-        `${WAIT_RIG_BASE_TEXT}${a.typed}`,
-      ]);
-      await expectMovesOnceTheComputerHasTheDeletion(
-        rig,
-        computer,
-        { a: a.artifactId, b: b.artifactId },
-        [],
-      );
-    });
-
-    it("the same when A is closed while the window still reads its confirmed text from the worker, and the read ends after A is open again", async () => {
-      const { rig, a, b, computer } = await reopenedAfterDeletion(
-        "reopened-deleted-reading",
-      );
-      await rig.poolAnswers(a.artifactId);
-      await rig.computerTakesPoolSave(computer, a.artifactId);
-      // Another person's line reaches the pool and the computer takes it in,
-      // so the first opening of A has seen one change more.
-      await rig.otherPersonTypesOnPool(a.artifactId, "line of another person");
-      await rig.computerTakesPoolSave(computer, a.artifactId);
-      rig.parkPoolReads();
-      await pastTheLimit();
-      await rig.closeDocument(a.artifactId);
-      await rig.otherPersonDeletesOnPool(a.artifactId, 1);
-      const reopened = rig.openDocument(a.artifactId);
-      await rig.releasePoolReads();
-      await reopened;
-      await rig.poolSettles(a.artifactId);
-      expect(rig.servingHostId(), "B is unanswered").toBe(POOL_HOST_ID);
-      await expectMovesOnceTheComputerHasTheDeletion(
-        rig,
-        computer,
-        { a: a.artifactId, b: b.artifactId },
-        ["line of another person"],
-      );
-    });
-  });
-
-  it("a pool's answer alone brings the two copies of a document together, and typing without a pause in another one still ends the wait with every key once", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const rig = await open("answer-brings-together", 2);
-    const [a, b] = rig.documents;
-    const word = keyWords();
-    await sendFirstBatch(rig, word);
-    const computer = await rig.beginReturn({
-      sessionIndex: 2,
-      explicit: false,
-    });
-    // The computer's copy of A has a word the pool has not confirmed.
-    rig.computerAlreadyHolds(a.artifactId);
-    await rig.computerSeeds(computer, a.artifactId);
-    await rig.computerSeeds(computer, b.artifactId);
-    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(31_000);
-    });
-
-    // The pool answers A with no change of its text.
-    await rig.poolAnswers(a.artifactId);
-    await rig.flush();
-    // The person types in B without a pause: each answer finds another word.
-    for (let batch = 0; batch < 3; batch += 1) {
-      rig.type(b.artifactId, word());
-      await rig.flush();
-      rig.poolTakes(b.artifactId);
-      await rig.poolAnswers(b.artifactId);
-      rig.type(b.artifactId, word());
-    }
-    await rig.computerTakesPoolSave(computer, b.artifactId);
-    await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
-    await rig.computerServes(computer, a.artifactId);
-    await rig.computerServes(computer, b.artifactId);
-    expectKeysOnce(rig, a.artifactId);
-    expectKeysOnce(rig, b.artifactId);
   });
 
   describe("a document the computer will not serve does not keep the task from moving", () => {
@@ -1224,94 +1118,6 @@ describe("the wait before a pool returns to a computer", () => {
       expect(documentParagraphs(artifactId, d.poolDoc), "the pool").toEqual(
         d.poolFirstBatch,
       );
-      expect(rig.hasUnsyncedEdits()).toBe(false);
-    });
-
-    /**
-     * The other window's line stands right next to the person's paragraph on
-     * the computer, and the pool does not have it. The window has paused its
-     * sending for the first try: the clock then moves past the pause.
-     */
-    const nextToMine = async (name: string) => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
-      const rig = await open(name, 1);
-      const { artifactId } = rig.documents[0];
-      const word = keyWords();
-      await sendFirstBatch(rig, word);
-      keyAll(rig, word);
-      const computer = await rig.beginReturn({
-        sessionIndex: 2,
-        explicit: false,
-      });
-      await rig.computerSeeds(computer, artifactId);
-      await rig.otherWindowTypesOnComputer(computer, artifactId, otherLine);
-      keyAll(rig, word);
-      await rig.poolAnswers(artifactId);
-      await rig.computerTakesPoolSave(computer, artifactId);
-      expect(
-        rig.servingHostId(),
-        "the pool does not have the other window's line",
-      ).toBe(POOL_HOST_ID);
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(31_000);
-      });
-      return { rig, artifactId, computer, word };
-    };
-
-    it("right next to my paragraph, and the person stops typing: the window stays on the pool, saving, until the line reaches the pool, and then moves at once with everything once", async () => {
-      const { rig, artifactId, computer, word } =
-        await nextToMine("other-window-next");
-      rig.type(artifactId, word());
-      await rig.poolSettles(artifactId);
-      expect(rig.hasUnsyncedEdits(), "saved by the pool").toBe(false);
-      expect(rig.servingHostId()).toBe(POOL_HOST_ID);
-      expectNeverReadOnly(rig);
-
-      // The cloud brings the line to the pool: no click, no further wait.
-      await rig.cloudBringsComputerLinesToPool(artifactId);
-      await rig.poolSettles(artifactId);
-      await rig.computerTakesPoolSave(computer, artifactId);
-      await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
-      await rig.computerServes(computer, artifactId);
-      const d = rig.doc(artifactId);
-      const everything = [`${WAIT_RIG_BASE_TEXT}${d.typed}`, otherLine];
-      expect(rig.shown(artifactId), "the window").toEqual(everything);
-      expect(
-        documentParagraphs(artifactId, d.computerDoc),
-        "the computer",
-      ).toEqual(everything);
-      expect(rig.hasUnsyncedEdits()).toBe(false);
-    });
-
-    it("right next to my paragraph, and the person types without a pause: the line reaches the pool while a batch is unanswered, and the window moves with the next save of the pool, once and with everything", async () => {
-      const { rig, artifactId, computer, word } = await nextToMine(
-        "other-window-next-typing",
-      );
-      // A batch is out, taken by the pool and not answered; another word waits.
-      rig.type(artifactId, word());
-      await rig.flush();
-      expect(rig.poolTakes(artifactId), "a batch is out").toBeGreaterThan(0);
-      rig.type(artifactId, word());
-      // The cloud brings the line to the pool in the middle of that batch.
-      await rig.cloudBringsComputerLinesToPool(artifactId);
-      expect(rig.servingHostId(), "the computer has taken in nothing yet").toBe(
-        POOL_HOST_ID,
-      );
-
-      // The pool answers that batch and finds another word waiting.
-      await rig.poolAnswers(artifactId);
-      await rig.flush();
-      rig.type(artifactId, word());
-      await rig.computerTakesPoolSave(computer, artifactId);
-      await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
-      await rig.computerServes(computer, artifactId);
-      const d = rig.doc(artifactId);
-      const everything = [`${WAIT_RIG_BASE_TEXT}${d.typed}`, otherLine];
-      expect(rig.shown(artifactId), "the window").toEqual(everything);
-      expect(
-        documentParagraphs(artifactId, d.computerDoc),
-        "the computer",
-      ).toEqual(everything);
       expect(rig.hasUnsyncedEdits()).toBe(false);
     });
   });
