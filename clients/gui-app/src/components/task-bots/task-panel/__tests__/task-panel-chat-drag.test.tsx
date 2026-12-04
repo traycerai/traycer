@@ -420,6 +420,34 @@ describe("a task panel row dragged to a message box", () => {
     },
   );
 
+  it("adds no mention when the chat is set aside while its drag is out", async () => {
+    const { editor } = await renderHarness();
+    startDrag(BOT_ID);
+    await moveOverMessageBox();
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+
+    act(() => {
+      handle.store.setState({
+        chatMigration: {
+          generation: "generation-1",
+          seq: 1,
+          result: {
+            ...DONE,
+            setAsideChatIds: [{ ownerUserId: OWNER_ID, chatId: BOT_ID }],
+          },
+          lastFinished: null,
+        },
+      });
+    });
+    release();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(mentionedChatIds(editor)).toEqual([]);
+  });
+
   it("mentions the row's chat, with the drag overlay up while it moves", async () => {
     const { editor } = await renderHarness();
     startDrag(BOT_ID);

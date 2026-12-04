@@ -1,3 +1,4 @@
+import { readChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import {
@@ -195,8 +196,10 @@ function chatArtifactMention(
  * the store holds it now, mentioned only while it is still the viewer's own
  * chat, of the owner and on the host the row named at drag start, and on the
  * composer's host. A chat deleted since is gone from the store, so no
- * mention; an archived one is still the same chat, so it is mentioned. The
- * title is the record's current one.
+ * mention; an archived one is still the same chat, so it is mentioned. A
+ * chat read-only or set aside while the task's chats are updated is not
+ * mentioned either, though it was writable when the drag started. The title
+ * is the record's current one.
  */
 function taskPanelChatMention(
   source: EpicCanvasTaskPanelChatDragData,
@@ -213,6 +216,9 @@ function taskPanelChatMention(
   // A row that names no host is the session's, as the panel drew it.
   const recordHostId = record.hostId ?? getEpicSessionHandleHostId(handle);
   if (recordHostId !== source.hostId || recordHostId !== targetHostId) {
+    return null;
+  }
+  if (readChatPowers(handle, source.chatId, record.hostId) !== "full") {
     return null;
   }
   return entityMentionAttachment({
