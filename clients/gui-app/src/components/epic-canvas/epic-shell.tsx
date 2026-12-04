@@ -21,6 +21,7 @@ import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { EpicResourcesFallbackMount } from "@/providers/resources-stream-mount";
 import { ChatGreetingWatcher } from "@/components/task-bots/chat-greeting-watcher";
+import { ChatMigrationRow } from "@/components/epic-canvas/chat-migration-row";
 import { useResumedFactoryLanding } from "@/components/task-bots/factory-landing";
 import {
   EpicSessionPresentationContext,
@@ -188,6 +189,7 @@ function EpicShellSessionBody(
         />
       ) : null}
       <CanvasColumn
+        top={<ChatMigrationRow />}
         canvas={
           <div
             // `h-full min-h-0` is load-bearing, not decoration: `TileCanvas`
@@ -214,7 +216,7 @@ function EpicShellSessionBody(
 }
 
 function EpicShellLoadingBody() {
-  return <CanvasColumn canvas={<LoadingTileCanvas />} />;
+  return <CanvasColumn top={null} canvas={<LoadingTileCanvas />} />;
 }
 
 /**
@@ -327,7 +329,14 @@ function EpicOlderHostCard(props: {
   );
 }
 
-function CanvasColumn(props: { readonly canvas: ReactNode }) {
+/**
+ * `top` stands above the canvas in the task area, on a phone as on a desktop:
+ * the row that says why some of the task's chats are read-only.
+ */
+function CanvasColumn(props: {
+  readonly top: ReactNode;
+  readonly canvas: ReactNode;
+}) {
   // The canvas is the only bordered thing on the surface. Where it meets the
   // side strip (the panel on the far side), the surface's seam line is that
   // edge already, so the canvas leaves it off rather than double it. Same
@@ -342,6 +351,7 @@ function CanvasColumn(props: { readonly canvas: ReactNode }) {
   const statusBarShown = useStatusBarVisible();
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+      {props.top}
       <div
         data-epic-canvas-frame
         className={cn(
