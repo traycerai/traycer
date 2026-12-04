@@ -10,6 +10,7 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
+import { retainPendingAmbientAwait } from "@/hooks/providers/use-providers-await-login-mutation";
 import type {
   AwaitLoginAnswer,
   AwaitLoginVariables,
@@ -541,6 +542,7 @@ interface UseProviderProfileLoginFlowInput {
    *  `startLogin` mints. */
   readonly existingProfileId: string | null;
   readonly listedEnvironmentId?: string | null;
+  readonly retainAwaitOnUnmount?: boolean;
   /** Source of the `codePaste` capability gate - see
    *  `ProviderProfileLoginFlowCodePaste.enabled`. */
   readonly loginCapability: ProviderLoginCapability | null;
@@ -660,6 +662,7 @@ export function useProviderDestinationLoginFlow(
   const {
     hostBlock,
     supportsLoginOwnership,
+    retainAwaitOnUnmount,
     mode,
     providerId,
     existingProfileId,
@@ -816,10 +819,10 @@ export function useProviderDestinationLoginFlow(
   // rather than only at declaration: StrictMode's dev double-invoke unmounts
   // and remounts, which would otherwise leave this latched on for good.
   //
-  // The wait itself is dropped too, or a wait whose host is away would go on
-  // being asked again with nobody left to read its answer. Only once the
-  // unmount is real: StrictMode's setup runs again before a queued microtask,
-  // and that setup is not the end of the attempt.
+  // Most waits are dropped as well. The Antigravity banner can disappear as
+  // auth updates before its guarded answer arrives, so its dispatched wait
+  // stays bounded and can retire the previous account's usage. StrictMode's
+  // setup runs again before the queued microtask and must not end the wait.
   useEffect(() => {
     unmountedRef.current = false;
     return () => {
@@ -829,10 +832,13 @@ export function useProviderDestinationLoginFlow(
       settleOwedReleasesRef.current();
       const wait = awaitAbortRef.current;
       queueMicrotask(() => {
-        if (unmountedRef.current) wait?.abort();
+        if (!unmountedRef.current || wait === null) return;
+        if (retainAwaitOnUnmount === true && retainPendingAmbientAwait(wait))
+          return;
+        wait.abort();
       });
     };
-  }, [clearRepollTimer]);
+  }, [clearRepollTimer, retainAwaitOnUnmount]);
 
   const oweRelease = useCallback(
     (holderId: string, profileId: string | null): void => {
