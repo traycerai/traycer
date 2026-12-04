@@ -5,7 +5,10 @@ import type {
 } from "@traycer/protocol/host/environment/contracts";
 import { readLeaseBearer } from "@traycer-clients/shared/auth/bearer-source";
 import { hostSignInKey } from "@traycer-clients/shared/auth/host-token-source";
-import { validateAuthTokenIdentityAccessOnly } from "../../../shared/auth/auth-validation";
+import {
+  validateAuthTokenIdentityAccessOnly,
+  validateAuthTokenIdentityAccessOnlyGuarded,
+} from "../../../shared/auth/auth-validation";
 import { config } from "../config";
 import { cliError, CLI_ERROR_CODES, type CliError } from "../runner/errors";
 import { acquireCliSignIn } from "./cli-host-tokens";
@@ -201,9 +204,17 @@ export async function storedSignInAsAuthnTakesIt(
   auth: HostAuth,
   notConfirmed: () => CliError,
 ): Promise<{ readonly auth: HostAuth; readonly user: AuthenticatedUser }> {
+  return storedSignInAsAuthnTakesItGuarded(auth, notConfirmed, null);
+}
+
+export async function storedSignInAsAuthnTakesItGuarded(
+  auth: HostAuth,
+  notConfirmed: () => CliError,
+  assertCurrent: ((candidate: HostAuth) => void) | null,
+): Promise<{ readonly auth: HostAuth; readonly user: AuthenticatedUser }> {
   let current = auth;
   for (let judged = 1; ; judged += 1) {
-    const judgment = await judgeStoredSignIn(current);
+    const judgment = await judgeStoredSignIn(current, assertCurrent);
     // The person's own lease answered: never another user's sign-in.
     if (judgment.kind === "accepted")
       return {
@@ -227,7 +238,10 @@ export async function storedSignInAsAuthnTakesIt(
  * key of the sign-in whose sent request authn refused (`null` when none was
  * left). An unreachable authn throws, never a refusal.
  */
-async function judgeStoredSignIn(auth: HostAuth): Promise<
+async function judgeStoredSignIn(
+  auth: HostAuth,
+  assertCurrent: ((candidate: HostAuth) => void) | null,
+): Promise<
   | {
       readonly kind: "accepted";
       readonly token: string;
@@ -239,10 +253,15 @@ async function judgeStoredSignIn(auth: HostAuth): Promise<
       readonly refusedKey: string | null;
     }
 > {
-  const first = await validateAuthTokenIdentityAccessOnly(
-    config.authnBaseUrl,
-    auth.token,
-  );
+  const probe = (token: string) =>
+    assertCurrent === null
+      ? validateAuthTokenIdentityAccessOnly(config.authnBaseUrl, token)
+      : validateAuthTokenIdentityAccessOnlyGuarded(
+          config.authnBaseUrl,
+          token,
+          () => assertCurrent({ ...auth, token }),
+        );
+  const first = await probe(auth.token);
   if (first.kind === "valid")
     return { kind: "accepted", token: auth.token, user: first.user };
   if (first.kind === "network-error") throw unreachable();
@@ -272,10 +291,7 @@ async function judgeStoredSignIn(auth: HostAuth): Promise<
         advice: storedCredentialRejectedCliError(),
         refusedKey: null,
       };
-    const second = await validateAuthTokenIdentityAccessOnly(
-      config.authnBaseUrl,
-      token,
-    );
+    const second = await probe(token);
     if (second.kind === "valid")
       return { kind: "accepted", token, user: second.user };
     if (second.kind === "network-error") throw unreachable();

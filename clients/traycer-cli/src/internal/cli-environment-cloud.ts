@@ -29,6 +29,7 @@ export interface CliEnvironmentCloud {
   readonly bindLease: (lease: BearerLease) => void;
   readonly accountPresent: () => boolean;
   readonly accountStable: () => boolean;
+  readonly candidateState: (token: string) => "valid" | "transient" | "lost";
   readonly bearerState: () =>
     | { readonly kind: "valid"; readonly token: string }
     | { readonly kind: "transient" | "lost" };
@@ -68,10 +69,37 @@ function storedSignIn(expectedUserId: string): {
       );
       if (current === null || current.token.length === 0) return null;
       if (current.user.id !== expectedUserId) return null;
-      if (current.user.id === stored.user.id && current.token === stored.token)
-        return quarantined
-          ? null
-          : { kind: "stable", userId: current.user.id, token: current.token };
+      if (
+        current.user.id === stored.user.id &&
+        current.token === stored.token
+      ) {
+        const finallyQuarantined = isCredentialQuarantinedSync(
+          path,
+          current.token,
+        );
+        const final = parseStoredCredentials(
+          JSON.parse(readFileSync(path, "utf8")),
+        );
+        if (
+          final === null ||
+          final.token.length === 0 ||
+          final.user.id !== expectedUserId
+        )
+          return null;
+        if (final.token === current.token)
+          return quarantined ||
+            finallyQuarantined ||
+            isCredentialQuarantinedSync(path, final.token)
+            ? null
+            : { kind: "stable", userId: final.user.id, token: final.token };
+        if (attempt === 1)
+          return {
+            kind: "changing",
+            userId: final.user.id,
+            token: final.token,
+          };
+        continue;
+      }
       if (attempt === 1)
         return {
           kind: "changing",
@@ -126,6 +154,13 @@ export function createCliEnvironmentCloud(
       stored.kind === "stable" &&
       stored.userId === auth.userId
     );
+  };
+  const candidateState = (token: string): "valid" | "transient" | "lost" => {
+    const stored = storedSignIn(auth.userId);
+    if (stored === null) return "lost";
+    return stored.kind === "stable" && stored.token === token
+      ? "valid"
+      : "transient";
   };
   const bearerState = ():
     | { readonly kind: "valid"; readonly token: string }
@@ -374,6 +409,7 @@ export function createCliEnvironmentCloud(
     bindLease,
     accountPresent,
     accountStable,
+    candidateState,
     bearerState,
     refreshSignIn,
   };

@@ -1,4 +1,5 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -12,6 +13,7 @@ import { quarantinePath } from "@traycer/protocol/config/credentials-mutation";
 import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
 import * as credentialsStore from "../../store/credentials-store";
 import { createCliEnvironmentCloud } from "../cli-environment-cloud";
+import { readTaskCloud } from "../task-placement";
 
 const originalCreateCliCredentialsStore =
   credentialsStore.createCliCredentialsStore;
@@ -19,6 +21,31 @@ const originalCreateCliCredentialsStore =
 const paths = vi.hoisted(() => ({ credentials: "" }));
 const environmentTransport = vi.hoisted(() => ({ fetch: vi.fn() }));
 const refreshCalls = vi.hoisted(() => ({ values: [] as string[] }));
+const guardedProbe = vi.hoisted(() => ({
+  before: vi.fn(),
+  sent: vi.fn(),
+  userId: "synthetic-user-for-task-cloud",
+}));
+const finalCredentialSample = vi.hoisted(() => ({
+  path: "",
+  reads: 0,
+  beforeRead: null as (() => void) | null,
+}));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
+      if (String(args[0]) === finalCredentialSample.path) {
+        finalCredentialSample.reads += 1;
+        if (finalCredentialSample.reads === 3)
+          finalCredentialSample.beforeRead?.();
+      }
+      return actual.readFileSync(...args);
+    },
+  };
+});
 
 vi.mock("../../store/paths", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../store/paths")>();
@@ -56,6 +83,24 @@ vi.mock("../../../../shared/auth/auth-validation", async (importOriginal) => {
       kind: "valid" as const,
       user: createAuthenticatedUserFixture({}),
     }),
+    validateAuthTokenIdentityAccessOnlyGuarded: async (
+      _authnBaseUrl: string,
+      _token: string,
+      assertCurrent: () => void,
+    ) => {
+      guardedProbe.before();
+      assertCurrent();
+      guardedProbe.sent();
+      return {
+        kind: "valid" as const,
+        user: createAuthenticatedUserFixture({
+          user: {
+            ...createAuthenticatedUserFixture({}).user,
+            id: guardedProbe.userId,
+          },
+        }),
+      };
+    },
   };
 });
 
@@ -120,6 +165,9 @@ function scriptLossThenRestoreRotations(
 beforeEach(async () => {
   environmentTransport.fetch.mockReset();
   refreshCalls.values.length = 0;
+  guardedProbe.before.mockReset();
+  guardedProbe.sent.mockReset();
+  guardedProbe.userId = USER_ID;
   home = await mkdtemp(join(tmpdir(), "task-cloud-sign-in-"));
   paths.credentials = join(home, "credentials.json");
   await storeCredentials(USER_ID, ORIGINAL_TOKEN);
@@ -213,6 +261,32 @@ describe("task placement sign-in boundary", () => {
     } finally {
       finishRead();
       spy.mockRestore();
+    }
+  });
+
+  it("denies candidate authority when quarantine appears before the final credential sample", async () => {
+    const digest = createHash("sha256").update(ORIGINAL_TOKEN).digest("hex");
+    finalCredentialSample.path = paths.credentials;
+    finalCredentialSample.reads = 0;
+    finalCredentialSample.beforeRead = () =>
+      writeFileSync(
+        quarantinePath(paths.credentials),
+        JSON.stringify({ tokenDigests: [digest] }),
+      );
+    try {
+      await expect(
+        readTaskCloud({
+          token: ORIGINAL_TOKEN,
+          userId: USER_ID,
+          authnBaseUrl: "https://authn.test",
+        }),
+      ).rejects.toMatchObject({ code: "E_AUTH_REJECTED" });
+      expect(finalCredentialSample.reads).toBe(3);
+      expect(guardedProbe.sent).not.toHaveBeenCalled();
+    } finally {
+      finalCredentialSample.path = "";
+      finalCredentialSample.reads = 0;
+      finalCredentialSample.beforeRead = null;
     }
   });
 
@@ -311,6 +385,55 @@ describe("task placement sign-in boundary", () => {
     await expect(environment.synchronizeSignIn()).resolves.toBe(false);
     expect(environment.cloud.bearer.getBearerToken()).toBe(ORIGINAL_TOKEN);
     expect(environment.accountStable()).toBe(false);
+  });
+
+  it("denies an initially quarantined credential before the guarded Authn probe", async () => {
+    const digest = createHash("sha256").update(ORIGINAL_TOKEN).digest("hex");
+    await writeFile(
+      quarantinePath(paths.credentials),
+      JSON.stringify({ tokenDigests: [digest] }),
+    );
+
+    await expect(
+      readTaskCloud({
+        token: ORIGINAL_TOKEN,
+        userId: USER_ID,
+        authnBaseUrl: "https://authn.test",
+      }),
+    ).rejects.toMatchObject({ code: "E_AUTH_REJECTED" });
+    expect(guardedProbe.sent).not.toHaveBeenCalled();
+  });
+
+  it("rechecks quarantine immediately before the guarded Authn request", async () => {
+    const digest = createHash("sha256").update(ORIGINAL_TOKEN).digest("hex");
+    guardedProbe.before.mockImplementation(() => {
+      writeFileSync(
+        quarantinePath(paths.credentials),
+        JSON.stringify({ tokenDigests: [digest] }),
+      );
+    });
+
+    await expect(
+      readTaskCloud({
+        token: ORIGINAL_TOKEN,
+        userId: USER_ID,
+        authnBaseUrl: "https://authn.test",
+      }),
+    ).rejects.toMatchObject({ code: "E_AUTH_REJECTED" });
+    expect(guardedProbe.sent).not.toHaveBeenCalled();
+  });
+
+  it("rejects the guarded Authn result when its user id does not match sign-in", async () => {
+    guardedProbe.userId = "different-synthetic-user";
+
+    await expect(
+      readTaskCloud({
+        token: ORIGINAL_TOKEN,
+        userId: USER_ID,
+        authnBaseUrl: "https://authn.test",
+      }),
+    ).rejects.toMatchObject({ code: "E_AUTH_REJECTED" });
+    expect(guardedProbe.sent).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a strict Give sign-in when an accepted refresh commit retry hits the lock", async () => {

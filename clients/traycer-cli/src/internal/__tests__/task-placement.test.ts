@@ -20,6 +20,7 @@ import {
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
 import {
   callHostRpcAtResolvedEndpoint,
+  hostRpcWroteNoRequest,
   PLAIN_DISPATCH,
   resolveEndpoint,
 } from "../host-rpc";
@@ -614,6 +615,39 @@ describe("requestPlacedModelCatalog", () => {
 });
 
 describe("openTaskPlacement team billing", () => {
+  it("marks a local preflight sign-in failure as no-request", async () => {
+    let syncs = 0;
+    const cloud = taskCloudWithState(
+      TASK_CLOUD_EMAIL,
+      () => "signed-in-token",
+      async () => {
+        syncs += 1;
+        return syncs === 1 ? "valid" : "transient";
+      },
+      () => true,
+      async () => "not-own",
+      () => undefined,
+    );
+    endpointMock.mockResolvedValue(HOST_ENDPOINT);
+    const placement = await openTaskPlacement(
+      cloud,
+      hostRow(HOST_ENDPOINT.hostId, "local", {}),
+    );
+
+    const error = await rejection(() =>
+      placement.request(
+        "agent.listHarnessModels",
+        MODEL_REQUEST,
+        PLAIN_DISPATCH,
+      ),
+    );
+
+    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_NETWORK);
+    expect(hostRpcWroteNoRequest(error)).toBe(true);
+    expect(placedRpcMock).not.toHaveBeenCalled();
+    placement.close();
+  });
+
   it("bills a team-owned local computer to that team when the person belongs", async () => {
     const row = hostRow("host-1", "team-box", {
       owner: { kind: "team", id: "team-acme", name: "Acme" },

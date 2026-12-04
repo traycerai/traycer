@@ -1,6 +1,6 @@
-import { createHash, randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { readFile, unlink } from "node:fs/promises";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { readFileSync, renameSync } from "node:fs";
+import { readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { readCredentialsFile, type StoredCredentials } from "./credentials";
 import {
   credentialsWrite,
@@ -10,6 +10,7 @@ import {
   type CredentialsWriteContext,
   fileMtimeMsOrZero,
   writeJsonFileAtomic,
+  windowsRenameRetryDelayMs,
 } from "./credentials-fs";
 import { CredentialsReserve } from "./credentials-reserve";
 import {
@@ -372,6 +373,10 @@ export function spentBaseMarkerPath(credentialsPath: string): string {
  */
 export function quarantinePath(credentialsPath: string): string {
   return `${credentialsPath}.quarantine.json`;
+}
+
+function isAborted(signal: AbortSignal | null): boolean {
+  return signal?.aborted === true;
 }
 
 function digestToken(token: string): string {
@@ -1066,45 +1071,119 @@ export function createCredentialsMutationStore(
         // the gate serializes every competitor either way; keying on the
         // override token would make siblings read the marker as an orphan.
         assertPreflight();
-        if (args.stillNeeded !== undefined && !args.stillNeeded())
-          return {
-            outcome: "refresh-network",
-            credentials: null,
-            rejection: null,
-          };
-        const rotationCode = await writeSpentBaseMarker(
-          paths.credentialsPath,
-          file.token,
-          marker,
-        );
-        if (
-          args.signal?.aborted === true ||
-          (args.stillNeeded !== undefined && !args.stillNeeded())
-        ) {
-          const markerPath = spentBaseMarkerPath(paths.credentialsPath);
-          if (marker === null) {
-            try {
-              await credentialsWrite(() => unlink(markerPath));
-            } catch (err) {
-              if (errorCode(err) !== "ENOENT") throw err;
-            }
-          } else {
-            await writeJsonFileAtomic(markerPath, marker, 0o600);
-          }
-          return {
-            outcome: "refresh-network",
-            credentials: null,
-            rejection: null,
-          };
+        let needed = true;
+        try {
+          needed = args.stillNeeded?.() ?? true;
+        } catch (cause) {
+          throw new Error("credential demand check failed", { cause });
         }
+        if (!needed)
+          return {
+            outcome: "refresh-network",
+            credentials: null,
+            rejection: null,
+          };
         const refreshToken = args.refreshTokenOverride ?? file.refreshToken;
-        markRefreshStarted();
-        const refreshed = await refresh({
-          token: file.token,
-          refreshToken,
-          rotationCode,
-          signal: args.signal,
-        });
+        let refreshed: RefreshResult;
+        if (args.stillNeeded === undefined && args.signal === null) {
+          const rotationCode = await writeSpentBaseMarker(
+            paths.credentialsPath,
+            file.token,
+            marker,
+          );
+          markRefreshStarted();
+          refreshed = await refresh({
+            token: file.token,
+            refreshToken,
+            rotationCode,
+            signal: args.signal,
+          });
+        } else {
+          const markerPath = spentBaseMarkerPath(paths.credentialsPath);
+          const temporary = `${markerPath}.${randomUUID()}.tmp`;
+          const spentTokenDigest = digestToken(file.token);
+          const rotationCode =
+            (marker?.spentTokenDigest === spentTokenDigest
+              ? marker.rotationCode
+              : null) ?? randomBytes(32).toString("base64url");
+          const staged: SpentBaseMarker = {
+            spentTokenDigest,
+            rotationCode,
+            at: new Date().toISOString(),
+            ownerPid: process.pid,
+            ownerFingerprint: await ownPidStartFingerprintAsync(),
+          };
+          try {
+            await credentialsWrite(() =>
+              writeFile(temporary, JSON.stringify(staged, null, 2) + "\n", {
+                encoding: "utf8",
+                mode: 0o600,
+                flush: true,
+              }),
+            );
+            let retry = 0;
+            for (;;) {
+              const started: { value: Promise<RefreshResult> | null } = {
+                value: null,
+              };
+              const guardFailure: { value: { error: unknown } | null } = {
+                value: null,
+              };
+              let published: boolean;
+              try {
+                published = await credentialsWrite(async () => {
+                  assertPreflight();
+                  if (isAborted(args.signal)) return false;
+                  let needed = true;
+                  try {
+                    needed = args.stillNeeded?.() ?? true;
+                  } catch (error) {
+                    guardFailure.value = { error };
+                    return false;
+                  }
+                  if (!needed || isAborted(args.signal)) return false;
+                  renameSync(temporary, markerPath);
+                  markRefreshStarted();
+                  try {
+                    started.value = refresh({
+                      token: file.token,
+                      refreshToken,
+                      rotationCode,
+                      signal: args.signal,
+                    });
+                  } catch (err) {
+                    started.value = Promise.reject(err);
+                  }
+                  return true;
+                });
+              } catch (err) {
+                const delayMs = windowsRenameRetryDelayMs(err, retry);
+                if (delayMs === null) throw err;
+                retry += 1;
+                await new Promise<void>((resolve) =>
+                  setTimeout(resolve, delayMs),
+                );
+                continue;
+              }
+              if (guardFailure.value !== null)
+                throw new Error("credential demand check failed", {
+                  cause: guardFailure.value.error,
+                });
+              if (!published)
+                return {
+                  outcome: "refresh-network",
+                  credentials: null,
+                  rejection: null,
+                };
+              if (started.value === null)
+                throw new Error("refresh did not start");
+              refreshed = await started.value;
+              break;
+            }
+          } finally {
+            await rm(temporary, { force: true }).catch(() => undefined);
+          }
+        }
         if (refreshed.kind === "network-error") {
           // Whether the request spent the base server-side is unknowable, so
           // the marker deliberately stays armed: siblings defer while this

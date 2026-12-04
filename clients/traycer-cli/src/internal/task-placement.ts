@@ -43,10 +43,11 @@ import {
   callHostRpcAtResolvedEndpoint,
   hostRpcToCliError,
   isTransportFailureWithoutRefusal,
+  markWroteNoRequest,
   resolveEndpoint,
   type HostRpcDispatch,
 } from "./host-rpc";
-import { storedSignInAsAuthnTakesIt } from "./sign-in-environments";
+import { storedSignInAsAuthnTakesItGuarded } from "./sign-in-environments";
 
 export const HOST_CONNECT_WAIT_MS = 45_000;
 const HOST_POLL_MS = 1_000;
@@ -73,7 +74,26 @@ export interface TaskCloud {
 }
 
 export async function readTaskCloud(auth: HostAuth): Promise<TaskCloud> {
-  const signed = await storedSignInAsAuthnTakesIt(auth, signInChanged);
+  const initial = createCliEnvironmentCloud(auth, true);
+  const state = await initial.synchronizeTask();
+  if (state === "lost") throw signInChanged();
+  if (state === "transient") throw signInUnavailable();
+  const bearer = initial.bearerState();
+  if (bearer.kind !== "valid") {
+    if (bearer.kind === "lost") throw signInChanged();
+    throw signInUnavailable();
+  }
+  const signed = await storedSignInAsAuthnTakesItGuarded(
+    { ...auth, token: bearer.token },
+    signInChanged,
+    (candidate) => {
+      const current = initial.candidateState(candidate.token);
+      if (candidate.userId !== auth.userId || current === "lost")
+        throw signInChanged();
+      if (current === "transient") throw signInUnavailable();
+    },
+  );
+  if (signed.user.user.id !== auth.userId) throw signInChanged();
   const {
     cloud,
     refreshSignIn,
@@ -334,17 +354,24 @@ export async function openTaskPlacement(
     const placement = localTaskPlacement(local, auth, teamId, createdBy);
     return {
       ...placement,
-      request: async (method, params, dispatch) =>
-        callHostRpcAtResolvedEndpoint(
+      request: async (method, params, dispatch) => {
+        let token: string;
+        try {
+          token = await checkedTaskBearer(cloud);
+        } catch (error) {
+          throw markWroteNoRequest(error);
+        }
+        return callHostRpcAtResolvedEndpoint(
           method,
           params,
           local,
           {
             ...auth,
-            token: await checkedTaskBearer(cloud),
+            token,
           },
           dispatch,
-        ),
+        );
+      },
     };
   }
 
@@ -468,7 +495,7 @@ export async function openTaskPlacement(
     createdBy,
     request: async (method, params, dispatch) => {
       const state = await cloud.synchronize();
-      if (state === "transient") throw signInUnavailable();
+      if (state === "transient") throw markWroteNoRequest(signInUnavailable());
       if (state === "lost" || !hasSignIn()) {
         lifetime.abort();
         throw new HostRequestAbortedError({

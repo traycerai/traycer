@@ -273,6 +273,17 @@ describe("task create, a usable held token the host refuses at the open", () => 
     expect(await recordOfKey()).toEqual({ kind: "absent" });
     await rerunCreatesExactlyOnce();
   }, 30_000);
+
+  it("clears the durable intent when a transient dial failure happens before an open is sent", async () => {
+    unary.closeBeforeOpen = () => "temporary synthetic dial failure";
+
+    const ended = await runTaskCreate(KEY);
+
+    expect(errorOf(ended).code).toBe("E_HOST_UNREACHABLE");
+    expect(unary.opens).toEqual([]);
+    expect(unary.requests).toEqual([]);
+    expect(await recordOfKey()).toEqual({ kind: "absent" });
+  }, 30_000);
 });
 
 describe("task create, the host's invitation heard while the mint is out, then a newer refusal naming its reason from the same host process", () => {

@@ -529,11 +529,11 @@ async function callHostRpcAtExplicitEndpoint<
 }
 
 /**
- * The errors that left `requestAtEndpoint` while no request frame of the call
- * had been written: an open frame at most. Only errors go in. The mark is
+ * Errors from a request path known not to have written its request frame:
+ * an open frame at most. Only errors go in. The mark is
  * positive evidence on the marked exits alone. An error that left elsewhere,
  * such as a session that could not be acquired before the call's observer
- * existed, or a pre-send abort, is not marked. An unmarked error is an unknown
+ * existed, is not necessarily marked. An unmarked error is an unknown
  * predicate result, not an outcome of the caller's: `hostRpcWroteNoRequest`
  * returning false says nothing either way about whether a request was
  * written. A caller may attest no dispatch by another route, as task create's
@@ -551,7 +551,7 @@ export function hostRpcWroteNoRequest(error: unknown): boolean {
   );
 }
 
-function markWroteNoRequest<Failure>(error: Failure): Failure {
+export function markWroteNoRequest<Failure>(error: Failure): Failure {
   if (typeof error === "object" && error !== null) wroteNoRequest.add(error);
   return error;
 }

@@ -45,9 +45,42 @@ const markerRenameFault = vi.hoisted(() => ({
   path: "",
   active: false,
   hold: false,
+  failTemporaryCleanup: false,
   entered: null as (() => void) | null,
   release: null as (() => void) | null,
 }));
+const markerPublishFault = vi.hoisted(() => ({
+  path: "",
+  errorCode: null as string | null,
+  attempts: 0,
+  failuresRemaining: 0,
+}));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    renameSync: vi.fn((...args: Parameters<typeof actual.renameSync>) => {
+      if (
+        markerPublishFault.errorCode !== null &&
+        String(args[1]) === markerPublishFault.path
+      ) {
+        markerPublishFault.attempts += 1;
+        if (
+          markerPublishFault.failuresRemaining === -1 ||
+          markerPublishFault.failuresRemaining > 0
+        ) {
+          if (markerPublishFault.failuresRemaining > 0)
+            markerPublishFault.failuresRemaining -= 1;
+          throw Object.assign(new Error("simulated marker publish failure"), {
+            code: markerPublishFault.errorCode,
+          });
+        }
+      }
+      return actual.renameSync(...args);
+    }),
+  };
+});
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -67,10 +100,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         throw error;
       }),
     ),
-    rename: vi.fn(async (...args: Parameters<typeof actual.rename>) => {
+    writeFile: vi.fn(async (...args: Parameters<typeof actual.writeFile>) => {
+      const target = String(args[0]);
       if (
         markerRenameFault.hold &&
-        String(args[1]) === markerRenameFault.path
+        target.startsWith(`${markerRenameFault.path}.`) &&
+        target.endsWith(".tmp")
       ) {
         markerRenameFault.entered?.();
         await new Promise<void>((resolve) => {
@@ -78,6 +113,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         });
         markerRenameFault.hold = false;
       }
+      return actual.writeFile(...args);
+    }),
+    rename: vi.fn(async (...args: Parameters<typeof actual.rename>) => {
       if (
         markerRenameFault.active &&
         String(args[1]) === markerRenameFault.path
@@ -87,6 +125,18 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         });
       }
       return actual.rename(...args);
+    }),
+    rm: vi.fn(async (...args: Parameters<typeof actual.rm>) => {
+      if (
+        markerRenameFault.failTemporaryCleanup &&
+        String(args[0]).startsWith(`${markerRenameFault.path}.`)
+      ) {
+        markerRenameFault.failTemporaryCleanup = false;
+        throw Object.assign(new Error("simulated temporary cleanup denial"), {
+          code: "EACCES",
+        });
+      }
+      return actual.rm(...args);
     }),
   };
 });
@@ -234,6 +284,11 @@ describe("credentials mutation store", () => {
     lockContention.onLockBusy = null;
     markerRenameFault.path = "";
     markerRenameFault.active = false;
+    markerRenameFault.failTemporaryCleanup = false;
+    markerPublishFault.path = "";
+    markerPublishFault.errorCode = null;
+    markerPublishFault.attempts = 0;
+    markerPublishFault.failuresRemaining = 0;
   });
 
   afterEach(() => {
@@ -306,6 +361,155 @@ describe("credentials mutation store", () => {
 
       expect(result.outcome).toBe("applied");
       expect(refresh).toHaveBeenCalledTimes(1);
+      expect(existsSync(spentBaseMarkerPath(credentialsPath))).toBe(false);
+    });
+
+    it("does not spend when an abort signal fires while staging the marker", async () => {
+      const refresh = vi.fn(async ({ token }: Parameters<RefreshFn>[0]) =>
+        rotateOk(token),
+      );
+      const store = makeStore(refresh);
+      await seedSignedIn(store);
+      markerRenameFault.path = spentBaseMarkerPath(credentialsPath);
+      markerRenameFault.hold = true;
+      let entered: () => void = () => undefined;
+      const enteredPromise = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      markerRenameFault.entered = entered;
+      const controller = new AbortController();
+      const rotate = store.rotate({
+        expectedUserId: CREDS.user.id,
+        expectedToken: CREDS.token,
+        refreshTokenOverride: null,
+        signal: controller.signal,
+      });
+      await enteredPromise;
+      controller.abort();
+      const releaseMarker = markerRenameFault.release;
+      if (releaseMarker === null) throw new Error("marker stage was not held");
+      releaseMarker();
+
+      const result = await rotate;
+      expect(result.outcome).toBe("refresh-network");
+      expect(refresh).not.toHaveBeenCalled();
+      expect(existsSync(spentBaseMarkerPath(credentialsPath))).toBe(false);
+    });
+
+    it("releases one reserve piece and retries an ENOSPC marker publish", async () => {
+      const refresh = vi.fn(async ({ token }: Parameters<RefreshFn>[0]) =>
+        rotateOk(token),
+      );
+      const store = makeStore(refresh);
+      await seedSignedIn(store);
+      writeFileSync(`${credentialsPath}.reserve.0`, Buffer.alloc(64 * 1024), {
+        mode: 0o600,
+      });
+      markerRenameFault.path = spentBaseMarkerPath(credentialsPath);
+      markerRenameFault.hold = true;
+      let entered: () => void = () => undefined;
+      const enteredPromise = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      markerRenameFault.entered = entered;
+      const rotate = store.rotate({
+        expectedUserId: CREDS.user.id,
+        expectedToken: CREDS.token,
+        refreshTokenOverride: null,
+        signal: null,
+        stillNeeded: () => true,
+      });
+      await enteredPromise;
+      markerPublishFault.path = spentBaseMarkerPath(credentialsPath);
+      markerPublishFault.errorCode = "ENOSPC";
+      markerPublishFault.failuresRemaining = 1;
+      const releaseMarker = markerRenameFault.release;
+      if (releaseMarker === null) throw new Error("marker stage was not held");
+      releaseMarker();
+
+      const result = await rotate;
+      expect(result.outcome).toBe("applied");
+      expect(markerPublishFault.attempts).toBe(2);
+      expect(refresh).toHaveBeenCalledTimes(1);
+    });
+
+    it("surfaces persistent ENOSPC marker publish failure without refreshing", async () => {
+      const refresh = vi.fn(async ({ token }: Parameters<RefreshFn>[0]) =>
+        rotateOk(token),
+      );
+      const store = makeStore(refresh);
+      await seedSignedIn(store);
+      markerRenameFault.path = spentBaseMarkerPath(credentialsPath);
+      markerRenameFault.hold = true;
+      let entered: () => void = () => undefined;
+      const enteredPromise = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      markerRenameFault.entered = entered;
+      const rotate = store.rotate({
+        expectedUserId: CREDS.user.id,
+        expectedToken: CREDS.token,
+        refreshTokenOverride: null,
+        signal: null,
+        stillNeeded: () => true,
+      });
+      await enteredPromise;
+      markerPublishFault.path = spentBaseMarkerPath(credentialsPath);
+      markerPublishFault.errorCode = "ENOSPC";
+      markerPublishFault.failuresRemaining = -1;
+      const releaseMarker = markerRenameFault.release;
+      if (releaseMarker === null) throw new Error("marker stage was not held");
+      releaseMarker();
+
+      const result = await rotate;
+      expect(result.outcome).toBe("disk-full");
+      expect(markerPublishFault.attempts).toBe(1);
+      expect(refresh).not.toHaveBeenCalled();
+      expect(existsSync(spentBaseMarkerPath(credentialsPath))).toBe(false);
+    });
+
+    it("does not retry or refresh when the post-stage demand guard throws ENOSPC", async () => {
+      const refresh = vi.fn(async ({ token }: Parameters<RefreshFn>[0]) =>
+        rotateOk(token),
+      );
+      const store = makeStore(refresh);
+      await seedSignedIn(store);
+      markerRenameFault.path = spentBaseMarkerPath(credentialsPath);
+      markerRenameFault.hold = true;
+      let entered: () => void = () => undefined;
+      const enteredPromise = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      markerRenameFault.entered = entered;
+      const guardError = Object.assign(new Error("demand guard failed"), {
+        code: "ENOSPC",
+      });
+      let guardCalls = 0;
+      const stillNeeded = vi.fn(() => {
+        guardCalls += 1;
+        if (guardCalls === 1) return true;
+        throw guardError;
+      });
+      const rotate = store.rotate({
+        expectedUserId: CREDS.user.id,
+        expectedToken: CREDS.token,
+        refreshTokenOverride: null,
+        signal: null,
+        stillNeeded,
+      });
+      await enteredPromise;
+      const rejection = expect(rotate).rejects.toMatchObject({
+        name: "CredentialsStoreUnavailableError",
+        cause: { cause: guardError },
+      });
+      const releaseMarker = markerRenameFault.release;
+      if (releaseMarker === null) throw new Error("marker stage was not held");
+      releaseMarker();
+
+      await rejection;
+      expect(stillNeeded).toHaveBeenCalledTimes(2);
+      expect(markerPublishFault.attempts).toBe(0);
+      expect(refresh).not.toHaveBeenCalled();
       expect(existsSync(spentBaseMarkerPath(credentialsPath))).toBe(false);
     });
 
@@ -436,6 +640,113 @@ describe("credentials mutation store", () => {
       expect(result.outcome).toBe("applied");
       expect(refresh).toHaveBeenCalledTimes(1);
       expect(existsSync(spentBaseMarkerPath(credentialsPath))).toBe(false);
+    });
+
+    it("leaves an empty canonical slot after cancellation despite temp cleanup failure", async () => {
+      const refresh = vi.fn(async ({ token }: Parameters<RefreshFn>[0]) =>
+        rotateOk(token),
+      );
+      const store = makeStore(refresh);
+      await seedSignedIn(store);
+      markerRenameFault.path = spentBaseMarkerPath(credentialsPath);
+      markerRenameFault.hold = true;
+      markerRenameFault.failTemporaryCleanup = true;
+      let entered: () => void = () => undefined;
+      const enteredPromise = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      markerRenameFault.entered = entered;
+      let needed = true;
+      const rotate = store.rotate({
+        expectedUserId: CREDS.user.id,
+        expectedToken: CREDS.token,
+        refreshTokenOverride: null,
+        signal: null,
+        stillNeeded: () => needed,
+      });
+      await enteredPromise;
+      needed = false;
+      const releaseMarker = markerRenameFault.release;
+      if (releaseMarker === null) throw new Error("marker rename was not held");
+      releaseMarker();
+
+      const cancelled = await rotate;
+      expect(cancelled.outcome).toBe("refresh-network");
+      expect(existsSync(spentBaseMarkerPath(credentialsPath))).toBe(false);
+
+      const sibling = makeStore(refresh);
+      const retry = await sibling.rotate({
+        expectedUserId: CREDS.user.id,
+        expectedToken: CREDS.token,
+        refreshTokenOverride: null,
+        signal: null,
+      });
+      expect(retry.outcome).toBe("applied");
+      expect(refresh).toHaveBeenCalledTimes(1);
+    });
+
+    it("preserves the prior spent-base code when cancelled temp cleanup fails", async () => {
+      const refreshCodes: string[] = [];
+      const refresh = vi.fn(
+        async ({ token, rotationCode }: Parameters<RefreshFn>[0]) => {
+          refreshCodes.push(rotationCode);
+          return rotateOk(token);
+        },
+      );
+      const store = makeStore(refresh);
+      await seedSignedIn(store);
+      markerRenameFault.path = spentBaseMarkerPath(credentialsPath);
+      markerRenameFault.hold = true;
+      markerRenameFault.failTemporaryCleanup = true;
+      const previousMarker = {
+        spentTokenDigest: createHash("sha256")
+          .update(CREDS.token, "utf8")
+          .digest("hex"),
+        rotationCode: "A".repeat(43),
+        at: new Date(Date.now() - 61_000).toISOString(),
+        ownerPid: process.ppid,
+        ownerFingerprint: queryPidStartFingerprint(process.ppid),
+      };
+      writeFileSync(markerRenameFault.path, JSON.stringify(previousMarker), {
+        mode: 0o600,
+      });
+      let entered: () => void = () => undefined;
+      const enteredPromise = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      markerRenameFault.entered = entered;
+      let needed = true;
+      const rotate = store.rotate({
+        expectedUserId: CREDS.user.id,
+        expectedToken: CREDS.token,
+        refreshTokenOverride: null,
+        signal: null,
+        stillNeeded: () => needed,
+      });
+      await enteredPromise;
+      needed = false;
+      const releaseMarker = markerRenameFault.release;
+      if (releaseMarker === null) throw new Error("marker rename was not held");
+      releaseMarker();
+
+      const cancelled = await rotate;
+      expect(cancelled.outcome).toBe("refresh-network");
+      const survivingMarker = JSON.parse(
+        readFileSync(markerRenameFault.path, "utf8"),
+      ) as { rotationCode: string };
+      expect(survivingMarker.rotationCode).toBe(previousMarker.rotationCode);
+      expect(refresh).not.toHaveBeenCalled();
+
+      const sibling = makeStore(refresh);
+      const retry = await sibling.rotate({
+        expectedUserId: CREDS.user.id,
+        expectedToken: CREDS.token,
+        refreshTokenOverride: null,
+        signal: null,
+      });
+      expect(retry.outcome).toBe("applied");
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(refreshCodes).toEqual([previousMarker.rotationCode]);
     });
 
     it("sends a 43-character code matching the armed marker", async () => {
