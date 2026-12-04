@@ -1497,17 +1497,16 @@ if (draftHome.kind === "desktop") {
 }
 
 registerExtraImageRootSource({
-  hashes: () => [
-    ...collectDraftAnnotationImageHashes(
-      useComposerDraftStore.getState().drafts,
-    ),
-    // Every window's saved annotations, not only this one's: on the desktop
-    // as the main process serves them, which throws while this window does
-    // not know them yet.
-    ...(draftHome.kind === "desktop"
+  hashes: () =>
+    collectDraftAnnotationImageHashes(useComposerDraftStore.getState().drafts),
+});
+
+registerExtraImageRootSource({
+  // A held index can hide saved annotations while this window has new ones.
+  hashes: () =>
+    draftHome.kind === "desktop"
       ? desktopCanvasAnnotationImageHashes(
           servedDraftRecord(COMPOSER_DRAFTS_KEY),
         )
-      : persistedCanvasAnnotationImageHashes()),
-  ],
+      : persistedCanvasAnnotationImageHashes(),
 });
