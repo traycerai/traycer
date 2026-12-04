@@ -14,6 +14,7 @@ import {
   useHostQueryEntryHash,
 } from "@/hooks/host/use-host-query";
 import type { AuthService } from "@/lib/auth/auth-service";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import type { HostRpcRegistry } from "@/lib/host";
 import { authQueryKeys } from "@/lib/query-keys";
@@ -177,6 +178,12 @@ function useOwnerAfterAttempt(
         statusAnsweredAt: overAt,
       }),
       queryFn: () => readGiveOwner(give),
+      // An owner read that could not answer is held as "unread"; it is read
+      // again when the sign-in moves.
+      meta: signInReadMeta<GiveOwnerVerdict>(
+        give?.userId ?? null,
+        (answer) => answer === "unread",
+      ),
       enabled: overAt !== null && !decidedHere,
       retry: false,
       staleTime: Infinity,
