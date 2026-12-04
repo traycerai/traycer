@@ -67,6 +67,7 @@ import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harnes
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { TestEpicSessionWrapper } from "./test-epic-session";
 import { createEpicSessionTestHarness } from "./test-epic-session-harness";
 
@@ -657,6 +658,13 @@ export function settleEvictedSendHostTier(): void {
 export function resetEvictedSendFixture(): void {
   installLegendListViewportMetrics();
   installLegendListTestClock();
+  // The chat is a bot's, which draws as a conversation (the Courier skin).
+  // That view's end-aligned list does not draw a row appended after mount
+  // under jsdom's layout, while a real browser does
+  // (`browser-tests/chat-send-courier-pending.spec.ts`). These files are
+  // about the parked send, so they read it in the Detailed view, which
+  // draws the same rows.
+  setCourierDetailedView(CHAT_ARTIFACT.id, true);
   publishEnvironmentArmScope(null);
   window.localStorage.clear();
   useAuthStore.setState({
