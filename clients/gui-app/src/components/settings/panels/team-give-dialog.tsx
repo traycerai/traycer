@@ -5,8 +5,8 @@ import {
   useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import {
   TEAM_TRANSFER_DISCLOSURE,
@@ -30,6 +30,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useEnvironmentMoveStartMutation } from "@/hooks/environment/use-environment-move-start-mutation";
+import {
+  stageNeedsConnection,
+  GIVE_NEEDS_CONNECTION,
+} from "@/lib/environment/computer-needs-connection";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
@@ -378,7 +382,7 @@ function startOutcomeUnknown(
  */
 function startRefusal(error: Error | null, unknown: boolean): string | null {
   if (error === null) return null;
-  if (!startAnswerLost(error)) return error.message;
+  if (!startAnswerLost(error)) return startFailureLine(error);
   return unknown ? HOST_UNKNOWN_OUTCOME_NOTICE : null;
 }
 
@@ -495,6 +499,13 @@ function giveAnswer(
   return { kind: "started", attemptId: outcome.attemptId };
 }
 
+/** A failed start's line. The computer's want of a connection is said only before any acceptance. */
+function startFailureLine(error: Error): string {
+  return error instanceof HostRpcError && stageNeedsConnection(error)
+    ? GIVE_NEEDS_CONNECTION
+    : error.message;
+}
+
 /** A start that failed, in the words the dialog shows for it (`start.error`). */
 function giveFailure(
   error: unknown,
@@ -506,7 +517,9 @@ function giveFailure(
   return {
     kind: "failed",
     failure:
-      error instanceof Error ? error.message : giveNotFinishedLine(teamLabel),
+      error instanceof Error
+        ? startFailureLine(error)
+        : giveNotFinishedLine(teamLabel),
   };
 }
 

@@ -509,7 +509,9 @@ function loadSandboxDetails(queryClient: QueryClient, sandboxId: string) {
     { environmentId: "env-personal", kind: "sandbox", key: sandboxId },
     {
       auth: null,
-      environmentCloud: beginEnvironmentCloudOperation(null),
+      environmentCloud: beginEnvironmentCloudOperation(null, () =>
+        Promise.resolve(),
+      ),
       environmentAnswers: beginEnvironmentCloudAnswers(null),
       queryClient,
       ownHostId: null,

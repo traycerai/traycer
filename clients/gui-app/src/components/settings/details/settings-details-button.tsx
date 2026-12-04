@@ -3,6 +3,7 @@ import {
   beginEnvironmentCloudAnswers,
   beginEnvironmentCloudOperation,
   useEnvironmentCloud,
+  useEnvironmentHandOver,
 } from "@/hooks/environment/use-environment-cloud";
 import { useState, type ReactNode } from "react";
 import {
@@ -51,6 +52,7 @@ function DetailsSession(props: {
   const auth = useHostBinding()?.auth ?? null;
   const hostId = useReactiveHostReadiness(client).hostId;
   const environmentCloud = useEnvironmentCloud();
+  const handOver = useEnvironmentHandOver();
   const queryClient = useQueryClient();
   const runner = useRunnerHostOrNull();
   const recovery = useDetailsRecovery();
@@ -69,7 +71,10 @@ function DetailsSession(props: {
       throw new Error("Details are unavailable. Update Traycer and try again.");
     return provider(subject, {
       auth,
-      environmentCloud: beginEnvironmentCloudOperation(environmentCloud),
+      environmentCloud: beginEnvironmentCloudOperation(
+        environmentCloud,
+        handOver,
+      ),
       environmentAnswers: beginEnvironmentCloudAnswers(environmentCloud),
       queryClient,
       ownHostId,

@@ -11,6 +11,7 @@ import {
   beginEnvironmentCloudOperation,
   environmentCloudQuery,
   useEnvironmentCloud,
+  useEnvironmentHandOver,
 } from "@/hooks/environment/use-environment-cloud";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import {
@@ -32,6 +33,7 @@ export function useEnvironmentMembersSeatsQuery(
   enabled: boolean,
 ): UseQueryResult<EnvironmentMembersSeatsResponse, HostRpcError> {
   const cloud = useEnvironmentCloud();
+  const handOver = useEnvironmentHandOver();
   const viewerId = useCloudChatViewerId();
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
@@ -48,7 +50,9 @@ export function useEnvironmentMembersSeatsQuery(
       ...tablePolling,
       ...environmentCloudQuery(METHOD, { environmentId }, viewerId, []),
       queryFn: () =>
-        beginEnvironmentCloudOperation(cloud)(METHOD, { environmentId }),
+        beginEnvironmentCloudOperation(cloud, handOver)(METHOD, {
+          environmentId,
+        }),
       enabled: enabled && cloud !== null && viewerId.length > 0 && authorized,
       gcTime: 0,
       retry: false,

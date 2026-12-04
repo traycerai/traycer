@@ -27,6 +27,7 @@ import {
 import { providerDisplayName } from "@/lib/provider-ordering";
 import { useMemo, useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { computerNeedsConnection } from "@/lib/environment/computer-needs-connection";
 import {
   stopManagedFromPreview,
   stopNeedsChoiceFromPreview,
@@ -245,7 +246,7 @@ function OpenStopSharingSession(props: StopSharingSessionProps): ReactNode {
 function stopPreviewStatus(
   supported: boolean | null,
   preview: {
-    readonly isError: boolean;
+    readonly error: HostRpcError | null;
     readonly isFetching: boolean;
     readonly data: unknown;
   },
@@ -254,7 +255,11 @@ function stopPreviewStatus(
 ): StopPreviewStatus {
   if (refusalRefreshPending || (choicesChanged && preview.isFetching))
     return "loading";
-  if (supported === false || preview.isError) return "failed";
+  if (supported === false) return "failed";
+  if (preview.error !== null)
+    return computerNeedsConnection(preview.error)
+      ? "needs_connection"
+      : "failed";
   if (preview.data !== undefined) return "ready";
   return "loading";
 }

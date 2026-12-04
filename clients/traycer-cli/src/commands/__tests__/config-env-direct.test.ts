@@ -871,9 +871,81 @@ describe("config env direct environment storage", () => {
       revision: null,
       upload: null,
     });
-    expect(h.resolveEndpoint).not.toHaveBeenCalled();
-    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+    expect(h.resolveEndpoint).toHaveBeenCalledTimes(2);
+    expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledTimes(2);
+    for (const call of h.callHostRpcAtResolvedEndpoint.mock.calls) {
+      expect(call[0]).toBe("environment.readNow");
+      expect(call[1]).toEqual({ environmentId: "env-test-1" });
+    }
     expect(await configFileContents()).toBe(before);
+  });
+
+  it("waits for the accepted write before handing it to the host", async () => {
+    await signInAndEnroll();
+    runHost("host-test-1", { "environment.readNow": { applied: true } });
+    const fetchBefore = globalThis.fetch;
+    let releaseWrite: () => void = () => {};
+    let writeStarted: () => void = () => {};
+    const started = new Promise<void>((resolve) => {
+      writeStarted = resolve;
+    });
+    const held = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init: RequestInit | undefined) => {
+        const response = await fetchBefore(input, init);
+        if (
+          init?.method === "PUT" &&
+          new URL(String(input)).pathname === VARIABLE_ITEM_PATH
+        ) {
+          writeStarted();
+          await held;
+        }
+        return response;
+      },
+    );
+    const command = buildConfigEnvSetCommand({ key: "ORDER", value: "v" })(
+      makeCtx(),
+    );
+    await started;
+    expect(hostMethodsAsked()).toEqual([]);
+    releaseWrite();
+    expect(await command).toMatchObject({ human: "ORDER=v", exitCode: 0 });
+    expect(hostMethodsAsked()).toEqual(["environment.readNow"]);
+  });
+
+  it.each([
+    ["refused", hostRefusal("environment.readNow")],
+    ["timeout", hostFailure(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN)],
+    ["not applied", { applied: false }],
+    ["no host", null],
+  ])("preserves the save result when hand-over is %s", async (_, answer) => {
+    await signInAndEnroll();
+    if (answer !== null)
+      runHost("host-test-1", { "environment.readNow": answer });
+    const result = await buildConfigEnvSetCommand({ key: "SAVE", value: "v" })(
+      makeCtx(),
+    );
+    expect(result).toEqual({
+      data: { key: "SAVE", value: "v" },
+      human: "SAVE=v",
+      exitCode: 0,
+    });
+  });
+
+  it("does not hand over a rejected authn write", async () => {
+    await signInAndEnroll();
+    runHost("host-test-1", { "environment.readNow": { applied: true } });
+    responseOverrides.set(
+      `PUT ${VARIABLE_ITEM_PATH}`,
+      Response.json({ error: "denied" }, { status: 403 }),
+    );
+    await expect(
+      buildConfigEnvSetCommand({ key: "DENIED", value: "v" })(makeCtx()),
+    ).rejects.toBeDefined();
+    expect(hostMethodsAsked()).toEqual([]);
   });
 
   it("writes the file without fetching when credentials are absent", async () => {
@@ -1926,7 +1998,10 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
     const listed = await buildConfigEnvListCommand()(makeCtx());
     expect(listed.data).toEqual([{ key: "ENV_ONLY", value: "environment" }]);
 
-    expect(hostMethodsAsked()).toEqual([]);
+    expect(hostMethodsAsked()).toEqual([
+      "environment.readNow",
+      "environment.readNow",
+    ]);
     expect(await configFileContents()).toBeNull();
   });
 
@@ -1984,7 +2059,7 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
       { key: "ENV_ONLY", value: "environment" },
       { key: "SLOT_KEY", value: "requested" },
     ]);
-    expect(hostMethodsAsked()).toEqual([]);
+    expect(hostMethodsAsked()).toEqual(["environment.readNow"]);
   });
 
   it("refuses set and lists from the host when the only pooled record is unparseable", async () => {
@@ -2059,7 +2134,7 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
       { key: "SLOT_KEY", value: "requested" },
     ]);
     expect(calls.some((call) => call.path.includes("env-old"))).toBe(false);
-    expect(hostMethodsAsked()).toEqual([]);
+    expect(hostMethodsAsked()).toEqual(["environment.readNow"]);
     expect(await configFileContents()).toBeNull();
   });
 
@@ -2181,7 +2256,10 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
         body: { key: "SLOT_KEY" },
       });
       expect(calls.some((call) => call.path.includes("env-a"))).toBe(false);
-      expect(hostMethodsAsked()).toEqual([]);
+      expect(hostMethodsAsked()).toEqual([
+        "environment.readNow",
+        "environment.readNow",
+      ]);
     });
 
     it.each(["proven", "unproven"] as const)(
@@ -2200,7 +2278,7 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
           expectedHostId: "host-test-1",
           body: { key: "SLOT_KEY", value: { value: "requested" } },
         });
-        expect(hostMethodsAsked()).toEqual([]);
+        expect(hostMethodsAsked()).toEqual(["environment.readNow"]);
         expect(await configFileContents()).toBeNull();
       },
     );

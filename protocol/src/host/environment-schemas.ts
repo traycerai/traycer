@@ -261,6 +261,28 @@ export type EnvironmentUploadReceipt = z.infer<
   typeof environmentUploadReceiptSchema
 >;
 
+/**
+ * `environment.readNow`: a save this computer's own client made at authn in
+ * `environmentId`, handed to its host. `applied` once a read the host began
+ * after the call was applied, so a child the host spawns next starts with
+ * that save; false at once when the host serves another environment or none,
+ * and false when it could not read then (its binding in doubt, or that read
+ * failed).
+ */
+export const environmentReadNowRequestSchema = lazySchema(() =>
+  z.object({ environmentId: z.string().min(1) }),
+);
+export type EnvironmentReadNowRequest = z.infer<
+  typeof environmentReadNowRequestSchema
+>;
+
+export const environmentReadNowResponseSchema = lazySchema(() =>
+  z.object({ applied: z.boolean() }),
+);
+export type EnvironmentReadNowResponse = z.infer<
+  typeof environmentReadNowResponseSchema
+>;
+
 export const environmentStatusRequestSchema = emptyRequestSchema;
 export type EnvironmentStatusRequest = z.infer<
   typeof environmentStatusRequestSchema
