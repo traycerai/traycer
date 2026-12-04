@@ -140,16 +140,16 @@ function removeYImage(image: Y.XmlElement): boolean {
   return true;
 }
 
-// A failed insert which is currently undone must not be restored later. Remove
-// only its Yjs item from redo deletion ranges; other edits in those same
-// history entries remain redoable.
-function forgetImageRedo(
+// A failed insert which is currently absent must not be restored by undo or
+// redo. Remove only its Yjs item from restoration ranges, preserving other
+// edits in those same history entries.
+function forgetImageRestoration(
   undo: Y.UndoManager | null,
   image: Y.XmlElement,
 ): void {
   const id = image._item?.id;
   if (undo === null || id === undefined) return;
-  for (const entry of undo.redoStack) {
+  for (const entry of [...undo.undoStack, ...undo.redoStack]) {
     const ranges = entry.deletions.clients.get(id.client);
     if (ranges === undefined) continue;
     const remaining = ranges.flatMap((range) => {
@@ -183,9 +183,9 @@ function removeArtifactImage(
     if (current instanceof Y.XmlElement) {
       const node = current as Y.XmlElement;
       if (!removeYImage(node)) {
-        forgetImageRedo(inserted.undo, node);
+        forgetImageRestoration(inserted.undo, node);
         for (const undo of bodyUndoManagers.get(inserted.doc) ?? [])
-          forgetImageRedo(undo, node);
+          forgetImageRestoration(undo, node);
       }
     }
     return;

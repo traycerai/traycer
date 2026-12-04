@@ -188,6 +188,18 @@ function editorFragment(editor: Editor): Y.XmlFragment {
   return fragment;
 }
 
+function editorUndoManager(editor: Editor): Y.UndoManager {
+  const undoState: unknown = yUndoPluginKey.getState(editor.state);
+  if (typeof undoState !== "object" || undoState === null) {
+    throw new Error("Expected collaborative undo");
+  }
+  const undoManager: unknown = Reflect.get(undoState, "undoManager");
+  if (!(undoManager instanceof Y.UndoManager)) {
+    throw new Error("Expected the collaborative UndoManager");
+  }
+  return undoManager;
+}
+
 function tinyPngFile(name: string): File {
   const bytes = Uint8Array.from(
     atob(
@@ -569,11 +581,7 @@ describe("useArtifactImagePaste", () => {
       content: [duplicateImage, { type: "paragraph" }],
     });
     editor.commands.setTextSelection(editor.state.doc.content.size - 1);
-    const undo = yUndoPluginKey.getState(editor.state) as
-      | { undoManager: Y.UndoManager }
-      | undefined;
-    if (undo === undefined) throw new Error("Expected collaborative undo");
-    undo.undoManager.stopCapturing();
+    editorUndoManager(editor).stopCapturing();
     const fragment = editorFragment(editor);
     const unrelatedImage = fragmentImageElements(fragment).at(0);
     if (unrelatedImage === undefined) {
@@ -658,11 +666,7 @@ describe("useArtifactImagePaste", () => {
     if (unrelatedImage === undefined) {
       throw new Error("Expected the pre-existing collaborative image");
     }
-    const undoState = yUndoPluginKey.getState(editor.state) as
-      | { undoManager: Y.UndoManager }
-      | undefined;
-    if (undoState === undefined) throw new Error("Expected collaborative undo");
-    const undoManager = undoState.undoManager;
+    const undoManager = editorUndoManager(editor);
     undoManager.stopCapturing();
     editor.commands.setTextSelection(editor.state.doc.content.size - 1);
     editor.commands.insertContent("unrelated edit");
@@ -753,12 +757,7 @@ describe("useArtifactImagePaste", () => {
     if (unrelatedImage === undefined) {
       throw new Error("Expected the pre-existing collaborative image");
     }
-    const undoStateB = yUndoPluginKey.getState(editorB.state) as
-      | { undoManager: Y.UndoManager }
-      | undefined;
-    if (undoStateB === undefined)
-      throw new Error("Expected collaborative undo");
-    const undoManagerB = undoStateB.undoManager;
+    const undoManagerB = editorUndoManager(editorB);
     undoManagerB.stopCapturing();
     editorB.commands.setTextSelection(editorB.state.doc.content.size - 1);
     editorB.commands.insertContent("sibling history");
@@ -833,6 +832,128 @@ describe("useArtifactImagePaste", () => {
     editorB.destroy();
     ydoc.destroy();
   });
+
+  it.each(["same editor", "sibling editor"] as const)(
+    "does not undo a failed image back into the document after Delete in the %s",
+    async (deleteBy) => {
+      let rejectFinish: (error: Error) => void = () => {
+        throw new Error("Finish was not started");
+      };
+      commit.mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectFinish = reject;
+          }),
+      );
+      const ydoc = new Y.Doc();
+      const editor = makeEditorForDoc(ydoc);
+      const deleteEditor =
+        deleteBy === "same editor" ? editor : makeEditorForDoc(ydoc);
+      const duplicateImage = {
+        type: "image",
+        attrs: {
+          src: "images/hash-1.png",
+          alt: "shot.png",
+          attachmentHash: "hash-1",
+          mediaType: "image/png",
+        },
+      };
+      editor.commands.setContent({
+        type: "doc",
+        content: [duplicateImage, { type: "paragraph" }],
+      });
+      if (deleteEditor !== editor) {
+        await waitFor(() => expect(countImages(deleteEditor)).toBe(1));
+      }
+      const fragment = editorFragment(editor);
+      const unrelatedImage = fragmentImageElements(fragment).at(0);
+      if (unrelatedImage === undefined) {
+        throw new Error("Expected the pre-existing collaborative image");
+      }
+      const undoManager = editorUndoManager(deleteEditor);
+      undoManager.stopCapturing();
+      deleteEditor.commands.setTextSelection(
+        deleteEditor.state.doc.content.size - 1,
+      );
+      deleteEditor.commands.insertContent("unrelated delete history");
+      undoManager.stopCapturing();
+      const hookA = renderHook(() =>
+        useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+          canInsert: () => true,
+          subscribe: noReadinessSubscription,
+        }),
+      );
+      const hookB =
+        deleteEditor === editor
+          ? null
+          : renderHook(() =>
+              useArtifactImagePaste(deleteEditor, "epic-1", "artifact-1", {
+                canInsert: () => true,
+                subscribe: noReadinessSubscription,
+              }),
+            );
+
+      act(() =>
+        hookA.result.current.paste.attachImageFiles([tinyPngFile("shot.png")]),
+      );
+      await waitFor(() => {
+        expect(countImages(editor)).toBe(2);
+        expect(countImages(deleteEditor)).toBe(2);
+        expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+      });
+      const imagePositions: number[] = [];
+      deleteEditor.state.doc.descendants((node, position) => {
+        if (node.type.name === "image") imagePositions.push(position);
+        return true;
+      });
+      const insertedImagePosition = imagePositions.at(1);
+      if (insertedImagePosition === undefined) {
+        throw new Error("Expected the pending image position");
+      }
+      act(() => {
+        deleteEditor.commands.setNodeSelection(insertedImagePosition);
+        deleteEditor.commands.keyboardShortcut("Delete");
+      });
+      await waitFor(() => {
+        expect(countImages(editor)).toBe(1);
+        expect(countImages(deleteEditor)).toBe(1);
+      });
+      expect(editor.getText()).toContain("unrelated delete history");
+
+      act(() => rejectFinish(new Error("synthetic failure")));
+      await waitFor(() => expect(artifactImagesSettled(editor)).toBe(true));
+      expect(countImages(editor)).toBe(1);
+      expect(fragmentImageElements(fragment)).toEqual([unrelatedImage]);
+
+      act(() => {
+        deleteEditor.commands.undo();
+      });
+      await waitFor(() => expect(countImages(editor)).toBe(1));
+      expect(countImages(deleteEditor)).toBe(1);
+      expect(fragmentImageElements(fragment)).toEqual([unrelatedImage]);
+      expect(editor.getText()).toContain("unrelated delete history");
+      act(() => {
+        expect(deleteEditor.commands.undo()).toBe(true);
+      });
+      await waitFor(() =>
+        expect(editor.getText()).not.toContain("unrelated delete history"),
+      );
+      expect(countImages(editor)).toBe(1);
+      act(() => {
+        expect(deleteEditor.commands.redo()).toBe(true);
+      });
+      await waitFor(() =>
+        expect(editor.getText()).toContain("unrelated delete history"),
+      );
+      expect(countImages(editor)).toBe(1);
+      expect(fragmentImageElements(fragment)).toEqual([unrelatedImage]);
+      hookA.unmount();
+      hookB?.unmount();
+      editor.destroy();
+      if (deleteEditor !== editor) deleteEditor.destroy();
+      ydoc.destroy();
+    },
+  );
 
   it("restores a text caret when undo removes a pasted image", async () => {
     const editor = makeEditor();
