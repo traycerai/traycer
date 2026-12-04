@@ -44,6 +44,14 @@ import { endNativeComposition } from "@/lib/native-composition";
 
 const WHEEL_LINE_HEIGHT_PX = 16;
 
+const MOUSE_BUTTON_BITS = {
+  left: 1,
+  right: 2,
+  middle: 4,
+  back: 8,
+  forward: 16,
+} as const;
+
 /**
  * Finger travel that commits a touch press to a scroll instead of a tap. Wider
  * than the arm buffer's click slop, which measures a mouse holding still: a
@@ -1700,27 +1708,34 @@ export function createScreencastController(options: {
     pendingInput.push(entry);
   };
 
-  const onPointerDown = (event: ReactPointerEvent<HTMLButtonElement>): void => {
-    event.preventDefault();
-    commitCompositionForPress();
-    // A new primary press proves that the previous pointer of this type lifted.
-    if (event.isPrimary) {
-      endLostPresses(
-        ({ pointerType }) => pointerType === event.pointerType,
-        inputModifiers(event),
-      );
+  const onPointerDown = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    chorded: boolean,
+  ): void => {
+    if (!chorded) {
+      event.preventDefault();
+      commitCompositionForPress();
+      // A new primary pointer proves that the previous one of this type lifted.
+      if (event.isPrimary) {
+        endLostPresses(
+          ({ pointerType }) => pointerType === event.pointerType,
+          inputModifiers(event),
+        );
+      }
+      suppressedPointers.delete(event.pointerId);
+      if (activeArmEpoch === null) armForGesture();
+      else engageControl();
     }
-    suppressedPointers.delete(event.pointerId);
-    if (activeArmEpoch === null) armForGesture();
-    else engageControl();
-    const frame = pressFrame(event, "down", false);
+    const frame = pressFrame(event, "down", chorded);
     const button = pointerButton(event.button);
     const owner = pointerDowns.get(button);
     if (frame === null || owner !== undefined) {
-      if (owner?.pointerId !== event.pointerId) suppressMousePress(event);
-      noteLostPress();
+      if (!chorded) {
+        if (owner?.pointerId !== event.pointerId) suppressMousePress(event);
+        noteLostPress();
+      }
     } else {
-      capturePointer(event);
+      if (!chorded) capturePointer(event);
       const press = pointerPress(event);
       const unaimed = namesNoSurface(frame);
       if (activeArmEpoch === null) {
@@ -1747,12 +1762,39 @@ export function createScreencastController(options: {
         if (unaimed) noteLostPress();
       }
     }
-    keyInput()?.focus();
+    if (!chorded) keyInput()?.focus();
+  };
+
+  // A mouse reports button changes inside a chord as pointer moves. Send
+  // those transitions reliably and keep capture until the last button lifts.
+  const handleChordedMouseButton = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): boolean => {
+    const button = pointerButton(event.button);
+    if (
+      event.pointerType !== "mouse" ||
+      event.buttons === 0 ||
+      button === "none"
+    ) {
+      return false;
+    }
+    if ((event.buttons & MOUSE_BUTTON_BITS[button]) === 0) {
+      return releasePointerButton(event, button);
+    }
+    if (
+      pointerDowns.has(button) ||
+      capturedPointer?.pointerId !== event.pointerId
+    ) {
+      return false;
+    }
+    onPointerDown(event, true);
+    return true;
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLButtonElement>): void => {
     if (event.buttons === 0) endPresses(event.pointerId, inputModifiers(event));
     if (suppressedPointers.has(event.pointerId) || !gestureArmed) return;
+    if (handleChordedMouseButton(event)) return;
     let owner: HeldPointer | LivePointer | undefined;
     for (const pointer of pointerDowns.values()) {
       if (
@@ -1815,18 +1857,24 @@ export function createScreencastController(options: {
     };
   };
 
+  const releasePointerButton = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    button: ScreencastPointerInput["button"],
+  ): boolean => {
+    const owner = pointerDowns.get(button);
+    if (owner?.pointerId !== event.pointerId) return false;
+    pointerDowns.delete(button);
+    if (owner.kind === "held") {
+      queueHeldPointer(owner, pointerRelease(event, owner.frame, true));
+    } else {
+      sendInput(pointerRelease(event, owner.frame, owner.pinned));
+    }
+    return true;
+  };
+
   const onPointerUp = (event: ReactPointerEvent<HTMLButtonElement>): void => {
     if (releaseSuppressedPointer(event.pointerId)) return;
-    const button = pointerButton(event.button);
-    const owner = pointerDowns.get(button);
-    if (owner?.pointerId === event.pointerId) {
-      pointerDowns.delete(button);
-      if (owner.kind === "held") {
-        queueHeldPointer(owner, pointerRelease(event, owner.frame, true));
-      } else {
-        sendInput(pointerRelease(event, owner.frame, owner.pinned));
-      }
-    }
+    releasePointerButton(event, pointerButton(event.button));
     if (capturedPointer?.pointerId === event.pointerId)
       releaseCapturedPointer();
   };
@@ -2524,7 +2572,7 @@ export function createScreencastController(options: {
           onTouchPointerDown(event);
           return;
         }
-        onPointerDown(event);
+        onPointerDown(event, false);
       },
       onPointerMove: (event) => {
         if (event.pointerType === "touch") {
