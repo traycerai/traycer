@@ -61,6 +61,7 @@ vi.mock("node:os", async (importOriginal) => {
 const mocks = vi.hoisted(() =>
   commandTest.fixture(() => ({
     controllerCalls: [] as string[],
+    stopEffect: null as (() => Promise<void>) | null,
     findLiveIncumbentHostMock: vi.fn(),
     assertIdleMock: vi.fn(),
   })),
@@ -81,6 +82,7 @@ vi.mock("../../service", async (importOriginal) => {
       }),
       stop: async () => {
         mocks.controllerCalls.push("stop");
+        await mocks.stopEffect?.();
       },
       start: async () => {
         mocks.controllerCalls.push("start");
@@ -116,6 +118,12 @@ import {
   isProcessAlive,
 } from "../../store/process-identity";
 import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
+import { ownPidStartFingerprintAsync } from "@traycer/protocol/config/credentials-lock";
+import { recordClaimPath } from "@traycer/protocol/config/record-claim";
+import {
+  LASTING_SUPERVISOR_KINDS,
+  writeLastingSupervisorRecord,
+} from "./lasting-supervisor-record-support";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
@@ -189,6 +197,18 @@ function writeLiveForegroundRun(): void {
     supervisorStartIdentity: ownProcessStartIdentity(),
     admission: "foreground",
   });
+}
+
+async function claimSupervisorRecord(): Promise<void> {
+  writeLiveForegroundRun();
+  writeFileSync(
+    recordClaimPath(join(hostRoot(), "supervisor.json"), "release", {
+      pid: process.pid,
+      fingerprint: await ownPidStartFingerprintAsync(),
+    }),
+    "held",
+  );
+  rmSync(join(hostRoot(), "supervisor.json"));
 }
 
 /**
@@ -273,6 +293,7 @@ beforeEach(async () => {
   const { hostHomeDir } = await import("../../store/paths");
   expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
   mocks.controllerCalls = [];
+  mocks.stopEffect = null;
   mocks.findLiveIncumbentHostMock.mockReset();
   mocks.findLiveIncumbentHostMock.mockResolvedValue(null);
   mocks.assertIdleMock.mockReset();
@@ -295,6 +316,83 @@ afterEach(() => {
 });
 
 describe("host stop - foreground-run refusal", () => {
+  it.each(LASTING_SUPERVISOR_KINDS)(
+    "desktop stop proceeds when supervisor.json is a lasting %s",
+    async (kind) => {
+      writeLiveForegroundRun();
+      writeLastingSupervisorRecord(join(hostRoot(), "supervisor.json"), kind);
+
+      const { buildHostStopCommand } = await import("../host-stop");
+      const result = await buildHostStopCommand({
+        force: false,
+        ifIdle: false,
+        lifecycleOrigin: "desktop",
+      })(fakeCtx());
+
+      expect(result.exitCode).toBe(0);
+      expect(mocks.controllerCalls).toEqual(["stop"]);
+    },
+  );
+
+  it("desktop stop refuses an in-motion run before touching the pid, intent, or service", async () => {
+    await claimSupervisorRecord();
+    mocks.findLiveIncumbentHostMock.mockResolvedValue(LIVE_INCUMBENT_HOST);
+    const pidPath = join(hostRoot(), "pid.json");
+    writeFileSync(pidPath, "pid metadata");
+    writeStopIntentFile();
+    const intentBefore = readFileSync(stopIntentPath(), "utf8");
+
+    const { buildHostStopCommand } = await import("../host-stop");
+    await expect(
+      buildHostStopCommand({
+        force: false,
+        ifIdle: false,
+        lifecycleOrigin: "desktop",
+      })(fakeCtx()),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_RUN_UNCONFIRMED,
+      message:
+        "host stop: couldn't tell whether the running host was started in a terminal, so nothing changed. Try again in a moment.",
+    });
+
+    expect(readFileSync(pidPath, "utf8")).toBe("pid metadata");
+    expect(readFileSync(stopIntentPath(), "utf8")).toBe(intentBefore);
+    expect(mocks.controllerCalls).toEqual([]);
+  });
+
+  it("a plain stop goes on over an in-motion record while no host answers", async () => {
+    await claimSupervisorRecord();
+
+    const { buildHostStopCommand } = await import("../host-stop");
+    const result = await buildHostStopCommand({
+      force: false,
+      ifIdle: false,
+      lifecycleOrigin: "terminal",
+    })(fakeCtx());
+
+    expect(result.exitCode).toBe(0);
+    expect(mocks.controllerCalls).toEqual(["stop"]);
+  });
+
+  it("plain terminal stop refuses an in-motion run", async () => {
+    await claimSupervisorRecord();
+    mocks.findLiveIncumbentHostMock.mockResolvedValue(LIVE_INCUMBENT_HOST);
+
+    const { buildHostStopCommand } = await import("../host-stop");
+    await expect(
+      buildHostStopCommand({
+        force: false,
+        ifIdle: false,
+        lifecycleOrigin: "terminal",
+      })(fakeCtx()),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_RUN_UNCONFIRMED,
+      message:
+        "host stop: couldn't tell whether the running host was started in a terminal, so nothing changed. Try again in a moment.",
+    });
+    expect(mocks.controllerCalls).toEqual([]);
+  });
+
   it("a plain stop rejects E_HOST_NOT_SERVICE_RUN over a live foreground run, naming the supervisor and host pids", async () => {
     writeLiveForegroundRun();
     mocks.findLiveIncumbentHostMock.mockResolvedValue(LIVE_INCUMBENT_HOST);
@@ -355,11 +453,8 @@ describe("host stop - foreground-run refusal", () => {
     expect(readFileSync(stopIntentPath(), "utf8")).toBe(bytesBefore);
   });
 
-  it("the post-stop re-check still refuses and withdraws the intent THIS stop wrote", async () => {
-    writeLiveForegroundRun();
-    mocks.findLiveIncumbentHostMock
-      .mockResolvedValueOnce(null)
-      .mockResolvedValue(LIVE_INCUMBENT_HOST);
+  it("a foreground run published during stop is caught by the post-stop re-check", async () => {
+    mocks.stopEffect = async () => writeLiveForegroundRun();
     expect(existsSync(stopIntentPath())).toBe(false);
 
     const { buildHostStopCommand } = await import("../host-stop");
@@ -371,13 +466,10 @@ describe("host stop - foreground-run refusal", () => {
       })(fakeCtx()),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
-      details: { supervisorPid: process.pid, hostPid: LIVE_INCUMBENT_HOST.pid },
+      details: { supervisorPid: process.pid, hostPid: null },
     });
 
-    // The first check passed (no live incumbent yet), so the stop actually ran...
     expect(mocks.controllerCalls).toEqual(["stop"]);
-    // ...but the post-stop re-check caught the still-live foreground host and
-    // withdrew the intent that stop just wrote.
     expect(existsSync(stopIntentPath())).toBe(false);
   });
 
@@ -399,7 +491,7 @@ describe("host stop - foreground-run refusal", () => {
   });
 
   it("--force is never refused, even over the same live foreground run", async () => {
-    writeLiveForegroundRun();
+    await claimSupervisorRecord();
     mocks.findLiveIncumbentHostMock.mockResolvedValue(LIVE_INCUMBENT_HOST);
 
     const { buildHostStopCommand } = await import("../host-stop");
@@ -554,20 +646,22 @@ describe("host stop - foreground-run refusal", () => {
       expect(existsSync(stopIntentPath())).toBe(true);
     });
 
-    it("a live foreground supervisor with no live host does not refuse", async () => {
+    it("a live foreground supervisor with no live host still refuses", async () => {
       writeLiveForegroundRun();
-      mocks.findLiveIncumbentHostMock.mockResolvedValue(null);
-      writeStopIntentFile();
 
       const { buildHostStopCommand } = await import("../host-stop");
-      const result = await buildHostStopCommand({
-        force: false,
-        ifIdle: false,
-        lifecycleOrigin: "terminal",
-      })(fakeCtx());
-
-      expect(result.data).toMatchObject({ stopped: true, forced: false });
-      expect(existsSync(stopIntentPath())).toBe(true);
+      await expect(
+        buildHostStopCommand({
+          force: false,
+          ifIdle: false,
+          lifecycleOrigin: "terminal",
+        })(fakeCtx()),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+        details: { supervisorPid: process.pid, hostPid: null },
+      });
+      expect(mocks.controllerCalls).toEqual([]);
+      expect(existsSync(stopIntentPath())).toBe(false);
     });
 
     it("no supervisor records at all does not refuse", async () => {

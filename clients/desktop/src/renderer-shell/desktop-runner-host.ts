@@ -884,7 +884,15 @@ export interface DesktopMenuBridge {
   onChange(handler: () => void): {
     dispose: () => void;
   };
-  executeItem(revision: number, itemId: string): Promise<void>;
+  executeItem(
+    revision: number,
+    itemId: string,
+    modality: "mouse" | "keyboard",
+  ): Promise<void>;
+  reportMenuSession(
+    phase: "open" | "close",
+    modality: "mouse" | "keyboard",
+  ): void;
 
   readonly platform: DesktopRuntimePlatform;
   onCommand(handler: (payload: MenuCommandPayload) => void): {

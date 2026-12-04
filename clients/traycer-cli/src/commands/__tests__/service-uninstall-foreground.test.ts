@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -11,6 +11,12 @@ import {
   vi,
 } from "vitest";
 import type { CommandContext } from "../../runner/runner";
+import { ownPidStartFingerprintAsync } from "@traycer/protocol/config/credentials-lock";
+import { recordClaimPath } from "@traycer/protocol/config/record-claim";
+import {
+  LASTING_SUPERVISOR_KINDS,
+  writeLastingSupervisorRecord,
+} from "./lasting-supervisor-record-support";
 
 // This file covers only the command-level surface of uninstall: unlike
 // `service-install`/`service-start`, a live foreground run over
@@ -246,6 +252,46 @@ afterEach(() => {
 });
 
 describe("serviceUninstallCommand - leaving a foreground run alone (not a refusal)", () => {
+  it.each(LASTING_SUPERVISOR_KINDS)(
+    "service uninstall proceeds when supervisor.json is a lasting %s",
+    async (kind) => {
+      await writeLiveForegroundRun();
+      const { hostHomeDir } = await import("../../store/paths");
+      writeLastingSupervisorRecord(
+        join(hostHomeDir("production"), "supervisor.json"),
+        kind,
+      );
+
+      const { serviceUninstallCommand } = await import("../service-uninstall");
+      const result = await serviceUninstallCommand(fakeCtx());
+
+      expect(result.exitCode).toBe(0);
+      expect(mocks.uninstallMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("refuses service uninstall while a live host's supervisor record is in motion", async () => {
+    await writeLiveForegroundRun();
+    const { hostHomeDir } = await import("../../store/paths");
+    const path = join(hostHomeDir("production"), "supervisor.json");
+    writeFileSync(
+      recordClaimPath(path, "release", {
+        pid: process.pid,
+        fingerprint: await ownPidStartFingerprintAsync(),
+      }),
+      "held",
+    );
+    unlinkSync(path);
+
+    const { serviceUninstallCommand } = await import("../service-uninstall");
+    await expect(serviceUninstallCommand(fakeCtx())).rejects.toMatchObject({
+      code: "E_HOST_RUN_UNCONFIRMED",
+      message:
+        "host service uninstall: couldn't tell whether the running host was started in a terminal, so nothing changed. Try again in a moment.",
+    });
+    expect(mocks.uninstallMock).not.toHaveBeenCalled();
+  });
+
   // Test 1 (RED): a live foreground run does NOT refuse - the uninstall
   // proceeds, but `leaveForegroundRun` must be threaded down to the
   // controller and reported back as `leftRunning: "foreground"`, with the
@@ -267,6 +313,22 @@ describe("serviceUninstallCommand - leaving a foreground run alone (not a refusa
           supervisorPid: process.pid,
           hostPid: LIVE_INCUMBENT_HOST.pid,
         },
+      }),
+    );
+    expect(result.data).toMatchObject({ leftRunning: "foreground" });
+    expect(result.human ?? "").toContain("it was left alone");
+  });
+
+  it("leaves a live foreground supervisor alone when its host has not answered", async () => {
+    await writeLiveForegroundRun();
+    mocks.findLiveIncumbentHostMock.mockResolvedValue(null);
+
+    const { serviceUninstallCommand } = await import("../service-uninstall");
+    const result = await serviceUninstallCommand(fakeCtx());
+
+    expect(mocks.uninstallMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        leaveForegroundRun: { supervisorPid: process.pid, hostPid: null },
       }),
     );
     expect(result.data).toMatchObject({ leftRunning: "foreground" });

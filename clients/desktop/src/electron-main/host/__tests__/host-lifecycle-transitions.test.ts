@@ -7,6 +7,7 @@ import {
   rename,
   rm,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -30,6 +31,7 @@ import {
   type DesktopPresenceOnExit,
 } from "@traycer/protocol/config/desktop-presence";
 import { recordClaimPath } from "@traycer/protocol/config/record-claim";
+import { ownPidStartFingerprintAsync } from "@traycer/protocol/config/credentials-lock";
 import {
   __setAsyncProcessLivenessReaderForTest,
   __setAsyncProcessStartIdentityReaderForTest,
@@ -917,6 +919,9 @@ describe("quit verdicts", () => {
     expect(await presenceVerdict(harness.store)).toBe("handoff");
 
     harness.service.startObserving();
+    await vi.waitFor(() => {
+      expect(harness.views.at(-1)?.desired.rev).toBe(0);
+    });
     await writeCliPolicy(harness.store, 1, "linked");
     harness.records.fire();
     await vi.waitFor(() => {
@@ -1270,7 +1275,7 @@ describe("presence retry", () => {
     };
   }
 
-  /** Wait for one more observation tick to complete, via a fired watcher edge. */
+  /** Start another observation and wait for its presence write to be called. */
   async function fireOneTick(
     harness: Harness,
     writeSpy: MockInstance<HostLifecyclePolicyStore["writePresence"]>,
@@ -1298,14 +1303,14 @@ describe("presence retry", () => {
     const infoCallsBefore = vi.mocked(log.info).mock.calls.length;
     harness.service.startObserving();
     await fireOneTick(harness, writeSpy, 2);
-    const presence = await harness.store.readPresence();
-    expect(presence?.onExit).toBe("keep");
-    expect(presence?.policyRev).toBe(2);
-    const infoCalls = vi.mocked(log.info).mock.calls.slice(infoCallsBefore);
-    expect(infoCalls).toContainEqual([
-      "[host-lifecycle] presence written after retry",
-      { onExit: "keep", rev: 2, attempts: 2 },
-    ]);
+    await waitForPresence(harness.store, "keep", 2);
+    await vi.waitFor(() => {
+      const infoCalls = vi.mocked(log.info).mock.calls.slice(infoCallsBefore);
+      expect(infoCalls).toContainEqual([
+        "[host-lifecycle] presence written after retry",
+        { onExit: "keep", rev: 2, attempts: 2 },
+      ]);
+    });
 
     // The write already landed: a further tick does not call it again.
     harness.records.fire();
@@ -1329,24 +1334,26 @@ describe("presence retry", () => {
     await fireOneTick(harness, writeSpy, 2);
     await fireOneTick(harness, writeSpy, 3);
 
-    const warnCalls = vi
-      .mocked(log.warn)
-      .mock.calls.slice(warnCallsBefore)
-      .filter(
-        ([message]) => message === "[host-lifecycle] presence not written",
-      );
-    const debugCalls = vi
-      .mocked(log.debug)
-      .mock.calls.slice(debugCallsBefore)
-      .filter(
-        ([message]) => message === "[host-lifecycle] presence not written",
-      );
-    expect(warnCalls.length).toBe(1);
-    expect(warnCalls[0]?.[1]).toMatchObject({ attempt: 1 });
-    expect(debugCalls.length).toBe(2);
-    expect(
-      debugCalls.map(([, fields]) => (fields as { attempt: number }).attempt),
-    ).toEqual([2, 3]);
+    await vi.waitFor(() => {
+      const warnCalls = vi
+        .mocked(log.warn)
+        .mock.calls.slice(warnCallsBefore)
+        .filter(
+          ([message]) => message === "[host-lifecycle] presence not written",
+        );
+      const debugCalls = vi
+        .mocked(log.debug)
+        .mock.calls.slice(debugCallsBefore)
+        .filter(
+          ([message]) => message === "[host-lifecycle] presence not written",
+        );
+      expect(warnCalls.length).toBe(1);
+      expect(warnCalls[0]?.[1]).toMatchObject({ attempt: 1 });
+      expect(debugCalls.length).toBe(2);
+      expect(
+        debugCalls.map(([, fields]) => (fields as { attempt: number }).attempt),
+      ).toEqual([2, 3]);
+    });
   });
 
   it("a quit verdict held through a failed identity probe is what the retry publishes, not the mode's verdict", async () => {
@@ -1367,8 +1374,7 @@ describe("presence retry", () => {
     const writeSpy = vi.spyOn(harness.store, "writePresence");
     harness.service.startObserving();
     await fireOneTick(harness, writeSpy, 1);
-    const presence = await harness.store.readPresence();
-    expect(presence?.onExit).toBe("stop");
+    await waitForPresence(harness.store, "stop", 1);
   });
 
   it("booted with the none capability, observation ticks never call writePresence", async () => {
@@ -1424,9 +1430,7 @@ describe("presence retry", () => {
     writeSpy.mockImplementation(realWritePresence);
     harness.service.startObserving();
     await fireOneTick(harness, writeSpy, 2);
-    const presence = await harness.store.readPresence();
-    expect(presence?.onExit).toBe("keep");
-    expect(presence?.policyRev).toBe(3);
+    await waitForPresence(harness.store, "keep", 3);
   });
 });
 
@@ -1447,19 +1451,13 @@ describe("change detection keys on (rev, mode), not rev", () => {
     expect(await presenceVerdict(harness.store)).toBe("keep");
     expect((await harness.store.readPresence())?.policyRev).toBe(5);
 
-    const writeSpy = vi.spyOn(harness.store, "writePresence");
     // Equal rev, different mode: the CLI and this desktop's own write raced
     // onto the same rev number.
     await writeCliPolicy(harness.store, 5, "linked");
     harness.service.startObserving();
     harness.records.fire();
 
-    await vi.waitFor(() => {
-      expect(writeSpy).toHaveBeenCalledWith("stop", 5);
-    });
-    const presence = await harness.store.readPresence();
-    expect(presence?.onExit).toBe("stop");
-    expect(presence?.policyRev).toBe(5);
+    await waitForPresence(harness.store, "stop", 5);
   });
 
   it("GREEN control: an unequal-rev CLI write (rev 6, linked) also republishes stop", async () => {
@@ -1476,9 +1474,7 @@ describe("change detection keys on (rev, mode), not rev", () => {
     await vi.waitFor(() => {
       expect(harness.views.at(-1)?.desired.rev).toBe(6);
     });
-    const presence = await harness.store.readPresence();
-    expect(presence?.onExit).toBe("stop");
-    expect(presence?.policyRev).toBe(6);
+    await waitForPresence(harness.store, "stop", 6);
   });
 });
 
@@ -1899,12 +1895,36 @@ describe("getView surfaces admittedAs, and a foreground run pends a restart unde
     expect(view.pending).toBe("none");
   });
 
-  it("readRunAdmission() freshly reads the live foreground record", async () => {
+  it("readRunIsTerminal() freshly reads the live foreground record", async () => {
     const harness = makeHarness("managed", POLL_MS);
     await writeRawSupervisorRun(harness.store, RECORDED_PID, "foreground");
     stubLiveIdentityMatch();
 
-    expect(await harness.service.readRunAdmission()).toBe("foreground");
+    expect(await harness.service.readRunIsTerminal()).toBe(true);
+  });
+
+  it("readRunIsTerminal() keeps the host for an in-motion supervisor record", async () => {
+    const harness = makeHarness("managed", POLL_MS);
+    await writeRawSupervisorRun(harness.store, RECORDED_PID, "foreground");
+    await writeFile(
+      recordClaimPath(harness.store.supervisorPath, "release", {
+        pid: process.pid,
+        fingerprint: await ownPidStartFingerprintAsync(),
+      }),
+      "terminal record",
+      "utf8",
+    );
+    await rm(harness.store.supervisorPath);
+
+    expect(await harness.service.readRunIsTerminal()).toBe(true);
+  });
+
+  it("readRunIsTerminal() treats a lasting unreadable record as no terminal run", async () => {
+    const harness = makeHarness("managed", POLL_MS);
+    await mkdir(hostHome, { recursive: true });
+    await symlink("missing-target", harness.store.supervisorPath);
+
+    expect(await harness.service.readRunIsTerminal()).toBe(false);
   });
 
   it("currentRunAdmission() is null before any view is derived, and reflects the last derived view after", async () => {
@@ -1988,7 +2008,7 @@ describe("→ none commits on a not-service-run stop (the review's ruling)", () 
 // that was waiting behind the foreground run lands as soon as it ends.
 // ---------------------------------------------------------------------------
 describe("a terminal run ending applies a ready launch stage", () => {
-  const RECORDED_PID = 777_003;
+  const RECORDED_PID = process.pid;
   const RECORDED_IDENTITY = requireIdentity(
     formatDarwinProcessStartIdentity("Sun Jul 6 12:00:00 2026"),
   );
@@ -2049,7 +2069,7 @@ describe("a terminal run ending applies a ready launch stage", () => {
     );
   });
 
-  it("case 2: a foreground record observed twice with no edge does not call applyStaged", async () => {
+  it("does not apply a launch stage while the followed terminal record is in motion", async () => {
     const harness = makeHarness("managed", POLL_MS);
     await writeCliPolicy(harness.store, 4, "background");
     await writeRawSupervisorRun(harness.store, RECORDED_PID, "foreground");
@@ -2060,10 +2080,70 @@ describe("a terminal run ending applies a ready launch stage", () => {
       expect(harness.views.length).toBeGreaterThan(0);
     });
 
+    await writeFile(
+      recordClaimPath(harness.store.supervisorPath, "release", {
+        pid: process.pid,
+        fingerprint: await ownPidStartFingerprintAsync(),
+      }),
+      "terminal record",
+      "utf8",
+    );
+    await rm(harness.store.supervisorPath);
     harness.records.fire();
     await settle();
 
     expect(harness.controller.applyStaged).not.toHaveBeenCalled();
+  });
+
+  it("keeps following a lasting unreadable record while its pid lives and applies once it exits", async () => {
+    const child = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("spawn", resolve);
+    });
+    if (child.pid === undefined)
+      throw new Error("test fixture: child had no pid");
+
+    const harness = makeHarness("managed", POLL_MS);
+    try {
+      await writeRawSupervisorRun(harness.store, child.pid, "foreground");
+      stubLiveIdentityMatch();
+      harness.service.startObserving();
+      await vi.waitFor(() => {
+        expect(harness.views.length).toBeGreaterThan(0);
+      });
+
+      await rm(harness.store.supervisorPath);
+      await symlink("missing-target", harness.store.supervisorPath);
+      const observedBeforeUnreadable = harness.views.length;
+      harness.records.fire();
+      await vi.waitFor(() => {
+        expect(harness.views.length).toBeGreaterThan(observedBeforeUnreadable);
+      });
+      expect(harness.controller.applyStaged).not.toHaveBeenCalled();
+
+      const exited = new Promise<void>((resolve) => {
+        child.once("exit", () => resolve());
+      });
+      child.kill("SIGTERM");
+      await exited;
+      harness.records.fire();
+      await vi.waitFor(() => {
+        expect(harness.controller.applyStaged).toHaveBeenCalledTimes(1);
+      });
+      expect(harness.controller.applyStaged).toHaveBeenCalledWith(
+        "launch",
+        false,
+      );
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = new Promise<void>((resolve) => {
+          child.once("exit", () => resolve());
+        });
+        child.kill("SIGTERM");
+        await exited;
+      }
+    }
   });
 
   it("case 3: a service run ending does not call applyStaged (only a foreground run ending does)", async () => {

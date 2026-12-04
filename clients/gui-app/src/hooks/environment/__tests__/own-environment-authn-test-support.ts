@@ -18,7 +18,7 @@ export const AUTHN_BASE = "https://authn.test.invalid";
 export const DIRECTORY_URL = "https://server.test.invalid/api/environments";
 export const WINDOW_HOST = "host-window";
 
-const PROFILE = {
+export const PROFILE = {
   user: {
     id: "user-1",
     name: "Test User",

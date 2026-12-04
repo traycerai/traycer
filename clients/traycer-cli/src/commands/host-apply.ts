@@ -395,6 +395,7 @@ async function runHostApply(
       args.lifecycleOrigin,
       {
         environment: ctx.runtime.environment,
+        command: "host apply",
         force: args.force,
         ...(args.respectHold && !args.force && !args.noService
           ? {

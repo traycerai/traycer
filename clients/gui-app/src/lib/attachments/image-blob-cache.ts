@@ -225,6 +225,12 @@ export interface ImageBlobCache {
    * no-op. A later `acquire()` for the same identity starts a fresh fetch.
    */
   discard: (scopeKey: string, subject: string) => void;
+  /** Drop the entry only if it still holds the exact rejected resolution. */
+  discardResolved: (
+    scopeKey: string,
+    subject: string,
+    resolution: ImageBlobResolution,
+  ) => void;
   /**
    * Drops every entry immediately, bypassing grace/session retention,
    * aborting in-flight fetches, and revoking every live URL. Identity
@@ -408,6 +414,16 @@ export function createImageBlobCache(
     dropEntry(identity, entry);
   };
 
+  const discardResolved: ImageBlobCache["discardResolved"] = (
+    scopeKey,
+    subject,
+    resolution,
+  ) => {
+    const identity = buildScopedImageCacheKey(scopeKey, subject);
+    const entry = entries.get(identity);
+    if (entry?.resolved === resolution) dropEntry(identity, entry);
+  };
+
   const clear = (): void => {
     for (const [hash, entry] of entries) dropEntry(hash, entry);
   };
@@ -417,6 +433,7 @@ export function createImageBlobCache(
     supersedePending,
     size: () => entries.size,
     discard,
+    discardResolved,
     clear,
   };
 }

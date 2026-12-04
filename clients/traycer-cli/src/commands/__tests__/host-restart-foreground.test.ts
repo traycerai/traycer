@@ -168,6 +168,12 @@ vi.mock("../../host/incumbent-check", async (importOriginal) => {
 });
 
 import { CLI_ERROR_CODES } from "../../runner/errors";
+import { ownPidStartFingerprintAsync } from "@traycer/protocol/config/credentials-lock";
+import { recordClaimPath } from "@traycer/protocol/config/record-claim";
+import {
+  LASTING_SUPERVISOR_KINDS,
+  writeLastingSupervisorRecord,
+} from "./lasting-supervisor-record-support";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
@@ -237,6 +243,19 @@ async function writeLiveForegroundRun(): Promise<void> {
   });
 }
 
+async function claimSupervisorRecord(): Promise<void> {
+  await writeLiveForegroundRun();
+  const path = join(hostRoot(), "supervisor.json");
+  writeFileSync(
+    recordClaimPath(path, "release", {
+      pid: process.pid,
+      fingerprint: await ownPidStartFingerprintAsync(),
+    }),
+    "held",
+  );
+  rmSync(path);
+}
+
 function fakeCtx(): CommandContext {
   return {
     runtime: {
@@ -297,6 +316,54 @@ afterEach(() => {
 });
 
 describe("host restart - foreground-run guard", () => {
+  it.each(LASTING_SUPERVISOR_KINDS)(
+    "desktop restart proceeds when supervisor.json is a lasting %s",
+    async (kind) => {
+      await writeLiveForegroundRun();
+      writeLastingSupervisorRecord(join(hostRoot(), "supervisor.json"), kind);
+
+      const { buildHostRestartCommand } = await import("../host-restart");
+      const result = await buildHostRestartCommand({
+        ifIdle: false,
+        force: false,
+        deferIfParked: false,
+        expectedHost: null,
+        lifecycleOrigin: "desktop",
+      } as Parameters<typeof buildHostRestartCommand>[0])(fakeCtx());
+
+      expect(result.exitCode).toBe(0);
+      expect(mocks.controllerCalls).toEqual([
+        "stopForRestart",
+        "relaunchAfterRestart",
+      ]);
+    },
+  );
+
+  it("desktop-origin restart refuses an in-motion run before controller or busy work", async () => {
+    await claimSupervisorRecord();
+    mocks.findLiveIncumbentHostMock.mockResolvedValue(LIVE_INCUMBENT_HOST);
+
+    const { buildHostRestartCommand } = await import("../host-restart");
+    const caught = await buildHostRestartCommand({
+      ifIdle: false,
+      force: false,
+      deferIfParked: false,
+      expectedHost: null,
+      lifecycleOrigin: "desktop",
+    } as Parameters<typeof buildHostRestartCommand>[0])(fakeCtx()).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(caught).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_RUN_UNCONFIRMED,
+      message:
+        "host restart: couldn't tell whether the running host was started in a terminal, so nothing changed. Try again in a moment.",
+    });
+    expect(mocks.controllerCalls).toEqual([]);
+    expect(mocks.busyCalls).toEqual([]);
+  });
+
   // A plain `host restart` carrying
   // `lifecycleOrigin: "desktop"` over a live foreground run must reject
   // E_HOST_NOT_SERVICE_RUN before touching the controller at all. RED on
@@ -323,6 +390,29 @@ describe("host restart - foreground-run guard", () => {
     expect(mocks.controllerCalls).toEqual([]);
     expect(caught).toMatchObject({
       code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+    });
+  });
+
+  it("refuses a live foreground supervisor before its host answers", async () => {
+    await writeLiveForegroundRun();
+    mocks.findLiveIncumbentHostMock.mockResolvedValue(null);
+
+    const { buildHostRestartCommand } = await import("../host-restart");
+    const caught: unknown = await buildHostRestartCommand({
+      ifIdle: false,
+      force: false,
+      deferIfParked: false,
+      expectedHost: null,
+      lifecycleOrigin: "desktop",
+    } as Parameters<typeof buildHostRestartCommand>[0])(fakeCtx()).then(
+      () => null,
+      (err: unknown) => err,
+    );
+
+    expect(mocks.controllerCalls).toEqual([]);
+    expect(caught).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+      details: { supervisorPid: process.pid, hostPid: null },
     });
   });
 
@@ -393,8 +483,8 @@ describe("host restart - foreground-run guard", () => {
   // reaches the controller and restarts, exactly as it does today. This must
   // PASS on current code, proving the fixture itself (live foreground run +
   // mocked incumbent host) is not what makes the desktop-origin tests fail.
-  it("(control) with lifecycleOrigin 'terminal', the same live foreground run still restarts via the controller today", async () => {
-    await writeLiveForegroundRun();
+  it("terminal-origin restart proceeds over an in-motion run", async () => {
+    await claimSupervisorRecord();
 
     const { buildHostRestartCommand } = await import("../host-restart");
     const result = await buildHostRestartCommand({

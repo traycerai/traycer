@@ -11,7 +11,7 @@ import {
   type HostTokenMintOutcome,
 } from "../host-token-source";
 import { unsignedJwt } from "../../test-fixtures/unsigned-jwt";
-import type { HostTokenTable } from "../host-token-store";
+import type { HostTokenChange, HostTokenTable } from "../host-token-store";
 import {
   createHostTokenFilePersistence,
   hostTokensPath,
@@ -147,6 +147,52 @@ describe("host-token file persistence", () => {
     expect(
       (await readdir(dirname(path))).filter((entry) => entry.endsWith(".tmp")),
     ).toEqual([]);
+  });
+
+  it("announces only the signed-in person's token read during the sweep", async () => {
+    const environment = "host-token-file-forget-other-users-announces-held";
+    const persistence = createHostTokenFilePersistence({
+      environment,
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+      readCurrentUserId: async () => USER_A,
+    });
+    const otherProcess = filePersistence(environment);
+    await persistence.update(() => new Map());
+    const tokens = createHostTokenSource({
+      persistence,
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: null,
+      now: () => 0,
+    });
+    const heldToken = { token: "held-a", expiresAtMs: 10_000 };
+    const laterToken = { token: "external-a", expiresAtMs: 20_000 };
+    const otherPersonToken = { token: "external-b", expiresAtMs: 30_000 };
+    await tokens.adopt(
+      USER_A,
+      "computer-a",
+      heldToken,
+      tokens.era(USER_A),
+      () => true,
+    );
+    const changes: HostTokenChange[] = [];
+    tokens.subscribe((change) => changes.push(change));
+
+    await otherProcess.update((table) => {
+      const next = new Map(table);
+      next.set(USER_A, new Map([["computer-a", laterToken]]));
+      next.set("user-b", new Map([["computer-b", otherPersonToken]]));
+      return next;
+    });
+    const forgetOtherUsers = tokens.forgetOtherUsers;
+    if (forgetOtherUsers === undefined)
+      throw new Error("the host-token source supports user sweeps");
+    await forgetOtherUsers(() => USER_A);
+
+    expect(changes).toEqual([
+      { userId: USER_A, hostId: "computer-a", replaced: heldToken.token },
+    ]);
+    expect(tokens.current(USER_A, "computer-a")).toEqual(laterToken);
   });
 
   it("persists a later-issued recovery token with a higher access revision and a shorter lifetime", async () => {
