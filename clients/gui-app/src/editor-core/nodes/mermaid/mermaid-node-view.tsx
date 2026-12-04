@@ -343,26 +343,25 @@ export function MermaidNodeView(props: NodeViewProps) {
     });
 
   const handleToggleEdit = useCallback(() => {
-    setEditing((prev) => {
-      if (prev) {
-        // Flush any pending debounce on close.
-        if (attrTimerRef.current !== null) {
-          clearTimeout(attrTimerRef.current);
-          attrTimerRef.current = null;
-        }
-        if (pendingDraftRef.current && draftRef.current !== rawCode) {
-          commitDraft(draftRef.current);
-        }
-        return false;
+    if (editing) {
+      // Flush any pending debounce on close.
+      if (attrTimerRef.current !== null) {
+        clearTimeout(attrTimerRef.current);
+        attrTimerRef.current = null;
       }
-      // Opening - seed draft from current code (empty case handled above).
-      draftEdited.current = false;
-      pendingDraftRef.current = rawCode.length === 0;
-      setPendingDraft(rawCode.length === 0);
-      setDraft(rawCode.length > 0 ? rawCode : EMPTY_PLACEHOLDER);
-      return true;
-    });
-  }, [rawCode, commitDraft]);
+      if (pendingDraftRef.current && draftRef.current !== rawCode) {
+        commitDraft(draftRef.current);
+      }
+      setEditing(false);
+      return;
+    }
+    // Opening - seed draft from current code (empty case handled above).
+    draftEdited.current = false;
+    pendingDraftRef.current = rawCode.length === 0;
+    setPendingDraft(rawCode.length === 0);
+    setDraft(rawCode.length > 0 ? rawCode : EMPTY_PLACEHOLDER);
+    setEditing(true);
+  }, [rawCode, commitDraft, editing]);
 
   const ariaLabel = useMemo(
     () => deriveMermaidAriaLabel(activeCode),
