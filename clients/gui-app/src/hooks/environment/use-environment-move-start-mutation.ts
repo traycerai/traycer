@@ -4,11 +4,17 @@ import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
+  beginEnvironmentCloudOperation,
   invalidateEnvironmentReads,
   useEnvironmentCloud,
+  useEnvironmentHandOver,
 } from "@/hooks/environment/use-environment-cloud";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { environmentCloudHostError } from "@/lib/environment/environment-cloud-calls";
+import {
+  saveOwnExecutables,
+  type OwnExecutableRow,
+} from "@/lib/environment/move-own-executables";
 import {
   runEnvironmentMove,
   type EnvironmentMoveAcceptance,
@@ -29,25 +35,30 @@ interface PressedMove {
   readonly client: HostClient<HostRpcRegistry> | null;
 }
 
+/**
+ * What Accept sends: the acceptance, and the setup scripts and agent definitions the app saves into the target
+ * first (`saveOwnExecutables`). A save that does not land fails the start before anything is staged.
+ */
+export interface MoveStartRequest extends EnvironmentMoveAcceptance {
+  readonly ownExecutables: readonly OwnExecutableRow[];
+}
+
 /** A failure toasts `errorMessage`'s line for it; `null` leaves it to the surface's inline line. */
 export function useEnvironmentMoveStartMutation(
   client: HostClient<HostRpcRegistry> | null,
   errorMessage: ((error: HostRpcError) => string) | null,
-): UseMutationResult<
-  EnvironmentMoveResult,
-  HostRpcError,
-  EnvironmentMoveAcceptance
-> {
+): UseMutationResult<EnvironmentMoveResult, HostRpcError, MoveStartRequest> {
   const queryClient = useQueryClient();
   const cloud = useEnvironmentCloud();
+  const handOver = useEnvironmentHandOver();
   return usePressCapturedMutation<
     EnvironmentMoveResult,
     HostRpcError,
-    EnvironmentMoveAcceptance,
+    MoveStartRequest,
     PressedMove
   >(() => ({ operation: cloud === null ? null : cloud(), client }), {
     mutationKey: environmentMutationKeys.moveStart(),
-    mutationFn: (accepted, pressed) =>
+    mutationFn: ({ ownExecutables, ...accepted }, pressed) =>
       withHostQueryErrorBoundary(METHOD, async () => {
         const { operation, client: pressedClient } = pressed;
         cloudVerdictPreflight(METHOD)();
@@ -56,6 +67,12 @@ export function useEnvironmentMoveStartMutation(
         if (!operation.onOriginSignIn())
           return { kind: "sign_in_changed" } as const;
         try {
+          await saveOwnExecutables(
+            pressedClient,
+            beginEnvironmentCloudOperation(() => operation, handOver),
+            accepted.target.environmentId,
+            ownExecutables,
+          );
           return await runEnvironmentMove(
             {
               stage: (request) =>

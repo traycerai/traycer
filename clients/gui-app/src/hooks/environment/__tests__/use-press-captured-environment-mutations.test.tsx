@@ -265,7 +265,7 @@ describe("the press-captured environment mutations", () => {
 
     await act(async () => {
       await expect(
-        result.current.mutateAsync(ACCEPTANCE),
+        result.current.mutateAsync({ ...ACCEPTANCE, ownExecutables: [] }),
       ).resolves.toMatchObject({
         kind: "started",
       });
@@ -275,7 +275,10 @@ describe("the press-captured environment mutations", () => {
     expect(environmentRequests).toHaveLength(1);
 
     await act(async () => {
-      const pending = result.current.mutateAsync(ACCEPTANCE);
+      const pending = result.current.mutateAsync({
+        ...ACCEPTANCE,
+        ownExecutables: [],
+      });
       generation.value += 1;
       await expect(pending).resolves.toEqual({ kind: "sign_in_changed" });
     });
@@ -340,7 +343,10 @@ describe("the press-captured environment mutations", () => {
 
     let pressedRun: Promise<EnvironmentMoveResult> | null = null;
     await act(async () => {
-      pressedRun = result.current.mutateAsync(ACCEPTANCE);
+      pressedRun = result.current.mutateAsync({
+        ...ACCEPTANCE,
+        ownExecutables: [],
+      });
       await held.started;
     });
     rerender({ client: currentHost.client });
@@ -357,7 +363,10 @@ describe("the press-captured environment mutations", () => {
 
     await act(async () => {
       await expect(
-        result.current.mutateAsync(acceptanceFor(OTHER_HOST_ID)),
+        result.current.mutateAsync({
+          ...acceptanceFor(OTHER_HOST_ID),
+          ownExecutables: [],
+        }),
       ).resolves.toMatchObject({ kind: "started" });
     });
     expect(currentHost.stageRequests).toHaveLength(1);

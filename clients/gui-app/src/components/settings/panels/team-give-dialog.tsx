@@ -188,6 +188,7 @@ export function TeamGiveDialog(props: {
         planHash,
         keyChoices: [],
         personal: null,
+        ownExecutables: [],
       })
       .then(
         (result) => giveAnswer(result, operation, team.label),

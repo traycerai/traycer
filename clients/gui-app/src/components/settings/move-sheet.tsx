@@ -69,6 +69,7 @@ import {
 } from "@/components/ui/dialog";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useEnvironmentMoveStartMutation } from "@/hooks/environment/use-environment-move-start-mutation";
+import { ownExecutablesToSave } from "@/lib/environment/move-own-executables";
 import {
   stageNeedsConnection,
   MOVE_NEEDS_CONNECTION,
@@ -205,6 +206,7 @@ function MoveSheetBody(props: {
         planHash: data.planHash,
         keyChoices: moveKeyChoices(data, choices),
         ...comparison,
+        ownExecutables: ownExecutablesToSave(data.rows.moves),
       },
       {
         onSuccess: (result) => {
