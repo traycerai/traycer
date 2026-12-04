@@ -1,0 +1,530 @@
+Available trace events 584392
+Results Counter({('viewer-no-emulation', 'guest'): 33, ('viewer', 'guest'): 32, ('physical', 'guest'): 31, ('physical', 'app'): 5, ('viewer', 'app'): 4, ('viewer-no-emulation', 'app'): 3})
+Named native focus events {'WebContentsTreeNode::SetFocusedFrameTree': 438, 'WebContentsImpl::RestoreFocus': 76, 'WebContentsImpl::FocusLocationBarByDefault': 160, 'WebContentsImpl::Focus': 236, 'WebContentsImpl::FocusThroughTabTraversal': 76, 'RenderWidgetHostImpl::SetPageFocus': 1031, 'WebContentsImpl::NotifyWebContentsFocused': 84, 'WebContentsImpl::SetInitialFocus': 84, 'WebContentsImpl::SetFocusedFrame': 286, 'WebContentsImpl::SetFocusedFrameTree': 505, 'WebContentsImpl::FocusOwningWebContents': 303, 'FrameTree::FocusOuterFrameTrees': 286, 'WebContentsImpl::OnFocusedElementChangedInFrame': 377, 'WebContentsImpl::NotifyWebContentsLostFocus': 8}
+
+Trial 1 physical native prehandle: 1697313430550
+-324 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 114.0, "y": -86.0}
+-189 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+-24 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+11 1962276 1962276 X EventDispatch {"data": {"type": "mouseout"}}
+145 1961928 1961928 X WebContentsImpl::FocusOwningWebContents {"render_widget_host": {"routing_id": 3}}
+148 1961928 1961928 X WebContentsImpl::SetFocusedFrameTree {}
+151 1961928 1961928 X WebContentsTreeNode::SetFocusedFrameTree {}
+155 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": false}
+193 1961928 1961928 X FrameTree::FocusOuterFrameTrees {}
+196 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": true}
+426 1962154 1962154 X EventDispatch {"data": {"type": "pointerout"}}
+445 1962154 1962154 X EventDispatch {"data": {"type": "pointerover"}}
+551 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+2162 1962154 1962154 X EventDispatch {"data": {"type": "mouseout"}}
+2172 1962154 1962154 X EventDispatch {"data": {"type": "mouseover"}}
+2366 1962154 1962154 X EventDispatch {"data": {"type": "pointermove"}}
+2423 1962154 1962154 X EventDispatch {"data": {"type": "mousemove"}}
+2717 1962154 1962154 X EventHandler::handleMousePressEvent {}
+2814 1962154 1962154 X EventDispatch {"data": {"type": "pointerdown"}}
+2842 1962154 1962154 I TimeStamp {"data": {"frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "fixture:DOM pointerdown", "name": "fixture:DOM pointerdown", "sampleTraceId": 8182340179702578}}
+3630 1962154 1962154 I TimeStamp {"data": {"color": "primary-light", "end": 1697312742542, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 8182340179702580, "start": 1697312742542, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+3640 1962154 1962154 I TimeStamp {"data": {"color": "primary-light", "end": 1697312742542, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 8182340179702581, "start": 1697312742542, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+3643 1962154 1962154 I TimeStamp {"data": {"color": "primary-light", "end": 1697312742542, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 8182340179702570, "start": 1697312742542, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+3658 1962154 1962154 I TimeStamp {"data": {"color": "primary-light", "end": 1697312742542, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 8182340179702571, "start": 1697312742542, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+3666 1962154 1962154 I TimeStamp {"data": {"color": "warning", "end": 1697313434039, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "Event: pointerdown", "name": "Event: pointerdown", "sampleTraceId": 8182340179702568, "start": 1697313326939, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+8246 1962154 1962154 I TimeStamp {"data": {"color": "primary-dark", "end": 1697313438639, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "Render", "name": "Render", "sampleTraceId": 8182340179702574, "start": 1697313434139, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+8904 1962154 1962154 I TimeStamp {"data": {"color": "secondary-light", "end": 1697313439339, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "Presence", "name": "Presence", "sampleTraceId": 8182340179702572, "start": 1697313439239, "track": "Components \u269b"}}
+8948 1962154 1962154 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697313439439, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "Commit", "name": "Commit", "sampleTraceId": 8182340179702573, "start": 1697313438639, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+9055 1962154 1962154 I TimeStamp {"data": {"color": "primary-light", "end": 1697313438639, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "DesktopMenuButtons", "name": "DesktopMenuButtons", "sampleTraceId": 8182340179702562, "start": 1697313434239, "track": "Components \u269b"}}
+11116 1962154 1962154 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697313441539, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "Remaining Effects", "name": "Remaining Effects", "sampleTraceId": 8182340179702563, "start": 1697313439439, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+11138 1962154 1962154 I TimeStamp {"data": {"color": "primary-light", "end": 1697312742542, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 8182340179702560, "start": 1697312742542, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+11141 1962154 1962154 I TimeStamp {"data": {"color": "primary-light", "end": 1697312742542, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 8182340179702561, "start": 1697312742542, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+11145 1962154 1962154 I TimeStamp {"data": {"color": "primary-light", "end": 1697312742542, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 8182340179702566, "start": 1697312742542, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+11147 1962154 1962154 I TimeStamp {"data": {"color": "primary-light", "end": 1697312742542, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 8182340179702567, "start": 1697312742542, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+11495 1962154 1962154 I TimeStamp {"data": {"color": "primary-dark", "end": 1697313441939, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "Render", "name": "Render", "sampleTraceId": 8182340179702564, "start": 1697313441639, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+11702 1962154 1962154 I TimeStamp {"data": {"color": "secondary-light", "end": 1697313442139, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "ForwardRef(Portal)", "name": "ForwardRef(Portal)", "sampleTraceId": 8182340179702565, "start": 1697313442139, "track": "Components \u269b"}}
+11719 1962154 1962154 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697313442139, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "Commit", "name": "Commit", "sampleTraceId": 8182340179702554, "start": 1697313441939, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+11744 1962154 1962154 I TimeStamp {"data": {"color": "primary-light", "end": 1697313441939, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "Presence", "name": "Presence", "sampleTraceId": 8182340179702555, "start": 1697313441839, "track": "Components \u269b"}}
+11748 1962154 1962154 I TimeStamp {"data": {"color": "primary-light", "end": 1697313441939, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "ForwardRef(Portal)", "name": "ForwardRef(Portal)", "sampleTraceId": 8182340179702552, "start": 1697313441839, "track": "Components \u269b"}}
+11789 1962154 1962154 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697313442339, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "Remaining Effects", "name": "Remaining Effects", "sampleTraceId": 8182340179702553, "start": 1697313442139, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+11813 1962154 1962154 I TimeStamp {"data": {"color": "primary-light", "end": 1697312742542, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 8182340179702558, "start": 1697312742542, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+11824 1962154 1962154 I TimeStamp {"data": {"color": "primary-light", "end": 1697312742542, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 8182340179702559, "start": 1697312742542, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+11827 1962154 1962154 I TimeStamp {"data": {"color": "primary-light", "end": 1697312742542, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 8182340179702556, "start": 1697312742542, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+11829 1962154 1962154 I TimeStamp {"data": {"color": "primary-light", "end": 1697312742542, "frame": "FC718E4AB3CFEB066E65053871C492C4", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 8182340179702557, "start": 1697312742542, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+
+Trial 2 viewer native prehandle: 1697314194646
+-388 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 114.0, "y": -86.0}
+-227 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+-25 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+-3 1962835 1962835 X EventDispatch {"data": {"type": "mouseout"}}
+77 1961928 1961928 X WebContentsImpl::FocusOwningWebContents {"render_widget_host": {"routing_id": 3}}
+80 1961928 1961928 X WebContentsImpl::SetFocusedFrameTree {}
+81 1961928 1961928 X WebContentsTreeNode::SetFocusedFrameTree {}
+86 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": false}
+118 1961928 1961928 X FrameTree::FocusOuterFrameTrees {}
+121 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": true}
+348 1962732 1962732 X EventDispatch {"data": {"type": "pointerout"}}
+383 1962732 1962732 X EventDispatch {"data": {"type": "pointerover"}}
+457 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+1848 1962732 1962732 X EventDispatch {"data": {"type": "mouseout"}}
+1876 1962732 1962732 X EventDispatch {"data": {"type": "mouseover"}}
+2043 1962732 1962732 X EventDispatch {"data": {"type": "pointermove"}}
+2088 1962732 1962732 X EventDispatch {"data": {"type": "mousemove"}}
+2304 1962732 1962732 X EventHandler::handleMousePressEvent {}
+2415 1962732 1962732 X EventDispatch {"data": {"type": "pointerdown"}}
+2440 1962732 1962732 I TimeStamp {"data": {"frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "fixture:DOM pointerdown", "name": "fixture:DOM pointerdown", "sampleTraceId": 380089851953990}}
+3124 1962732 1962732 I TimeStamp {"data": {"color": "primary-light", "end": 1697313650911, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 380089851953984, "start": 1697313650911, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+3133 1962732 1962732 I TimeStamp {"data": {"color": "primary-light", "end": 1697313650911, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 380089851953999, "start": 1697313650911, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+3136 1962732 1962732 I TimeStamp {"data": {"color": "primary-light", "end": 1697313650911, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 380089851953998, "start": 1697313650911, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+3149 1962732 1962732 I TimeStamp {"data": {"color": "primary-light", "end": 1697313650911, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 380089851953997, "start": 1697313650911, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+3156 1962732 1962732 I TimeStamp {"data": {"color": "warning", "end": 1697314197707, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "Event: pointerdown", "name": "Event: pointerdown", "sampleTraceId": 380089851953996, "start": 1697314091007, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+7337 1962732 1962732 I TimeStamp {"data": {"color": "primary-dark", "end": 1697314201908, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "Render", "name": "Render", "sampleTraceId": 380089851953995, "start": 1697314197807, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+7945 1962732 1962732 I TimeStamp {"data": {"color": "secondary-light", "end": 1697314202607, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "Presence", "name": "Presence", "sampleTraceId": 380089851953993, "start": 1697314202507, "track": "Components \u269b"}}
+7971 1962732 1962732 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697314202607, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "Commit", "name": "Commit", "sampleTraceId": 380089851953992, "start": 1697314201908, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+8042 1962732 1962732 I TimeStamp {"data": {"color": "secondary-light", "end": 1697314202707, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "ForwardRef(RovingFocusGroupItem)", "name": "ForwardRef(RovingFocusGroupItem)", "sampleTraceId": 380089851954007, "start": 1697314202607, "track": "Components \u269b"}}
+8070 1962732 1962732 I TimeStamp {"data": {"color": "primary-light", "end": 1697314201908, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "DesktopMenuButtons", "name": "DesktopMenuButtons", "sampleTraceId": 380089851954006, "start": 1697314197908, "track": "Components \u269b"}}
+9834 1962732 1962732 I TimeStamp {"data": {"color": "secondary-light", "end": 1697314204507, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "DesktopMenuButtons", "name": "DesktopMenuButtons", "sampleTraceId": 380089851954005, "start": 1697314203307, "track": "Components \u269b"}}
+9849 1962732 1962732 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697314204507, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "Remaining Effects", "name": "Remaining Effects", "sampleTraceId": 380089851954004, "start": 1697314202607, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+9862 1962732 1962732 I TimeStamp {"data": {"color": "primary-light", "end": 1697313650911, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 380089851954003, "start": 1697313650911, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+9865 1962732 1962732 I TimeStamp {"data": {"color": "primary-light", "end": 1697313650911, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 380089851954002, "start": 1697313650911, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+9868 1962732 1962732 I TimeStamp {"data": {"color": "primary-light", "end": 1697313650911, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 380089851954001, "start": 1697313650911, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+9871 1962732 1962732 I TimeStamp {"data": {"color": "primary-light", "end": 1697313650911, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 380089851954000, "start": 1697313650911, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+10129 1962732 1962732 I TimeStamp {"data": {"color": "primary-dark", "end": 1697314204807, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "Render", "name": "Render", "sampleTraceId": 380089851954015, "start": 1697314204507, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10330 1962732 1962732 I TimeStamp {"data": {"color": "secondary-light", "end": 1697314205007, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "ForwardRef(Portal)", "name": "ForwardRef(Portal)", "sampleTraceId": 380089851954013, "start": 1697314204908, "track": "Components \u269b"}}
+10388 1962732 1962732 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697314205007, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "Commit", "name": "Commit", "sampleTraceId": 380089851954012, "start": 1697314204807, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10415 1962732 1962732 I TimeStamp {"data": {"color": "primary-light", "end": 1697314204707, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "Presence", "name": "Presence", "sampleTraceId": 380089851954011, "start": 1697314204607, "track": "Components \u269b"}}
+10419 1962732 1962732 I TimeStamp {"data": {"color": "primary-light", "end": 1697314204707, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "ForwardRef(Portal)", "name": "ForwardRef(Portal)", "sampleTraceId": 380089851954010, "start": 1697314204707, "track": "Components \u269b"}}
+10445 1962732 1962732 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697314205107, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "Remaining Effects", "name": "Remaining Effects", "sampleTraceId": 380089851954009, "start": 1697314205007, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10466 1962732 1962732 I TimeStamp {"data": {"color": "primary-light", "end": 1697313650911, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 380089851954008, "start": 1697313650911, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10469 1962732 1962732 I TimeStamp {"data": {"color": "primary-light", "end": 1697313650911, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 380089851954023, "start": 1697313650911, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+10472 1962732 1962732 I TimeStamp {"data": {"color": "primary-light", "end": 1697313650911, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 380089851954022, "start": 1697313650911, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+10475 1962732 1962732 I TimeStamp {"data": {"color": "primary-light", "end": 1697313650911, "frame": "D1E19C644DFB771B8ACF3C4CB75B349D", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 380089851954021, "start": 1697313650911, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+
+Trial 3 viewer-no-emulation native prehandle: 1697315009350
+-388 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 114.0, "y": -86.0}
+-215 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+-24 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+86 1961928 1961928 X WebContentsImpl::FocusOwningWebContents {"render_widget_host": {"routing_id": 3}}
+90 1961928 1961928 X WebContentsImpl::SetFocusedFrameTree {}
+92 1961928 1961928 X WebContentsTreeNode::SetFocusedFrameTree {}
+97 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": false}
+146 1961928 1961928 X FrameTree::FocusOuterFrameTrees {}
+150 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": true}
+159 1963226 1963226 X EventDispatch {"data": {"type": "mouseout"}}
+334 1963110 1963110 X EventDispatch {"data": {"type": "pointerout"}}
+378 1963110 1963110 X EventDispatch {"data": {"type": "pointerover"}}
+606 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+1931 1963110 1963110 X EventDispatch {"data": {"type": "mouseout"}}
+1940 1963110 1963110 X EventDispatch {"data": {"type": "mouseover"}}
+2127 1963110 1963110 X EventDispatch {"data": {"type": "pointermove"}}
+2189 1963110 1963110 X EventDispatch {"data": {"type": "mousemove"}}
+2870 1963110 1963110 X EventHandler::handleMousePressEvent {}
+2964 1963110 1963110 X EventDispatch {"data": {"type": "pointerdown"}}
+2995 1963110 1963110 I TimeStamp {"data": {"frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "fixture:DOM pointerdown", "name": "fixture:DOM pointerdown", "sampleTraceId": 2406426576881939}}
+3733 1963110 1963110 I TimeStamp {"data": {"color": "primary-light", "end": 1697314410822, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 2406426576881946, "start": 1697314410822, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+3743 1963110 1963110 I TimeStamp {"data": {"color": "primary-light", "end": 1697314410822, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 2406426576881947, "start": 1697314410822, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+3755 1963110 1963110 I TimeStamp {"data": {"color": "primary-light", "end": 1697314410822, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 2406426576881944, "start": 1697314410822, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+3759 1963110 1963110 I TimeStamp {"data": {"color": "primary-light", "end": 1697314410822, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 2406426576881945, "start": 1697314410822, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+3766 1963110 1963110 I TimeStamp {"data": {"color": "warning", "end": 1697315012919, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Event: pointerdown", "name": "Event: pointerdown", "sampleTraceId": 2406426576881950, "start": 1697314906019, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+7910 1963110 1963110 I TimeStamp {"data": {"color": "primary-dark", "end": 1697315017219, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Render", "name": "Render", "sampleTraceId": 2406426576881951, "start": 1697315013118, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+8420 1963110 1963110 I TimeStamp {"data": {"color": "secondary-light", "end": 1697315017819, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Presence", "name": "Presence", "sampleTraceId": 2406426576881949, "start": 1697315017719, "track": "Components \u269b"}}
+8445 1963110 1963110 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697315017819, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Commit", "name": "Commit", "sampleTraceId": 2406426576881922, "start": 1697315017219, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+8458 1963110 1963110 I TimeStamp {"data": {"color": "secondary-light", "end": 1697315017919, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Waiting", "name": "Waiting", "sampleTraceId": 2406426576881923, "start": 1697315017819, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+8536 1963110 1963110 I TimeStamp {"data": {"color": "primary-light", "end": 1697315017219, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "DesktopMenuButtons", "name": "DesktopMenuButtons", "sampleTraceId": 2406426576881920, "start": 1697315013219, "track": "Components \u269b"}}
+10325 1963110 1963110 I TimeStamp {"data": {"color": "secondary-light", "end": 1697315019719, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "DesktopMenuButtons", "name": "DesktopMenuButtons", "sampleTraceId": 2406426576881921, "start": 1697315018419, "track": "Components \u269b"}}
+10338 1963110 1963110 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697315019719, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Remaining Effects", "name": "Remaining Effects", "sampleTraceId": 2406426576881926, "start": 1697315017919, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10351 1963110 1963110 I TimeStamp {"data": {"color": "primary-light", "end": 1697314410822, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 2406426576881927, "start": 1697314410822, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10354 1963110 1963110 I TimeStamp {"data": {"color": "primary-light", "end": 1697314410822, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 2406426576881924, "start": 1697314410822, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+10357 1963110 1963110 I TimeStamp {"data": {"color": "primary-light", "end": 1697314410822, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 2406426576881925, "start": 1697314410822, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+10360 1963110 1963110 I TimeStamp {"data": {"color": "primary-light", "end": 1697314410822, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 2406426576881930, "start": 1697314410822, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+10619 1963110 1963110 I TimeStamp {"data": {"color": "primary-dark", "end": 1697315019919, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Render", "name": "Render", "sampleTraceId": 2406426576881931, "start": 1697315019719, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10819 1963110 1963110 I TimeStamp {"data": {"color": "secondary-light", "end": 1697315020219, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "ForwardRef(Portal)", "name": "ForwardRef(Portal)", "sampleTraceId": 2406426576881928, "start": 1697315020219, "track": "Components \u269b"}}
+10834 1963110 1963110 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697315020219, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Commit", "name": "Commit", "sampleTraceId": 2406426576881929, "start": 1697315019919, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10858 1963110 1963110 I TimeStamp {"data": {"color": "primary-light", "end": 1697315019919, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Presence", "name": "Presence", "sampleTraceId": 2406426576881934, "start": 1697315019819, "track": "Components \u269b"}}
+10862 1963110 1963110 I TimeStamp {"data": {"color": "primary-light", "end": 1697315019919, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "ForwardRef(Portal)", "name": "ForwardRef(Portal)", "sampleTraceId": 2406426576881935, "start": 1697315019819, "track": "Components \u269b"}}
+10911 1963110 1963110 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697315020319, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Remaining Effects", "name": "Remaining Effects", "sampleTraceId": 2406426576881932, "start": 1697315020219, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10923 1963110 1963110 I TimeStamp {"data": {"color": "primary-light", "end": 1697314410822, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 2406426576881933, "start": 1697314410822, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10926 1963110 1963110 I TimeStamp {"data": {"color": "primary-light", "end": 1697314410822, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 2406426576882162, "start": 1697314410822, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+10929 1963110 1963110 I TimeStamp {"data": {"color": "primary-light", "end": 1697314410822, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 2406426576882163, "start": 1697314410822, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+10931 1963110 1963110 I TimeStamp {"data": {"color": "primary-light", "end": 1697314410822, "frame": "F9399BA67595C8A9A7D741EA8AC0986D", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 2406426576882160, "start": 1697314410822, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+
+Trial 4 physical native prehandle: 1697315895195
+-351 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 114.0, "y": -86.0}
+-213 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+-23 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+9 1963600 1963600 X EventDispatch {"data": {"type": "mouseout"}}
+78 1961928 1961928 X WebContentsImpl::FocusOwningWebContents {"render_widget_host": {"routing_id": 3}}
+81 1961928 1961928 X WebContentsImpl::SetFocusedFrameTree {}
+83 1961928 1961928 X WebContentsTreeNode::SetFocusedFrameTree {}
+88 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": false}
+135 1961928 1961928 X FrameTree::FocusOuterFrameTrees {}
+138 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": true}
+462 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+566 1963514 1963514 X EventDispatch {"data": {"type": "pointerout"}}
+584 1963514 1963514 X EventDispatch {"data": {"type": "pointerover"}}
+2084 1963514 1963514 X EventDispatch {"data": {"type": "mouseout"}}
+2093 1963514 1963514 X EventDispatch {"data": {"type": "mouseover"}}
+2257 1963514 1963514 X EventDispatch {"data": {"type": "pointermove"}}
+2312 1963514 1963514 X EventDispatch {"data": {"type": "mousemove"}}
+2738 1963514 1963514 X EventHandler::handleMousePressEvent {}
+2854 1963514 1963514 X EventDispatch {"data": {"type": "pointerdown"}}
+2875 1963514 1963514 I TimeStamp {"data": {"frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "fixture:DOM pointerdown", "name": "fixture:DOM pointerdown", "sampleTraceId": 3179593046300254}}
+3475 1963514 1963514 I TimeStamp {"data": {"color": "primary-light", "end": 1697315231152, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 3179593046300248, "start": 1697315231152, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+3494 1963514 1963514 I TimeStamp {"data": {"color": "primary-light", "end": 1697315231152, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 3179593046300247, "start": 1697315231152, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+3498 1963514 1963514 I TimeStamp {"data": {"color": "primary-light", "end": 1697315231152, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 3179593046300246, "start": 1697315231152, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+3501 1963514 1963514 I TimeStamp {"data": {"color": "primary-light", "end": 1697315231152, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 3179593046300245, "start": 1697315231152, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+3508 1963514 1963514 I TimeStamp {"data": {"color": "warning", "end": 1697315898649, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "Event: pointerdown", "name": "Event: pointerdown", "sampleTraceId": 3179593046300244, "start": 1697315792049, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+7617 1963514 1963514 I TimeStamp {"data": {"color": "primary-dark", "end": 1697315902849, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "Render", "name": "Render", "sampleTraceId": 3179593046300243, "start": 1697315898749, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+8153 1963514 1963514 I TimeStamp {"data": {"color": "secondary-light", "end": 1697315903349, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "Presence", "name": "Presence", "sampleTraceId": 3179593046300241, "start": 1697315903349, "track": "Components \u269b"}}
+8189 1963514 1963514 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697315903449, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "Commit", "name": "Commit", "sampleTraceId": 3179593046300240, "start": 1697315902849, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+8298 1963514 1963514 I TimeStamp {"data": {"color": "primary-light", "end": 1697315902849, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "DesktopMenuButtons", "name": "DesktopMenuButtons", "sampleTraceId": 3179593046300271, "start": 1697315898849, "track": "Components \u269b"}}
+10151 1963514 1963514 I TimeStamp {"data": {"color": "secondary-light", "end": 1697315905449, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "DesktopMenuButtons", "name": "DesktopMenuButtons", "sampleTraceId": 3179593046300269, "start": 1697315904149, "track": "Components \u269b"}}
+10165 1963514 1963514 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697315905449, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "Remaining Effects", "name": "Remaining Effects", "sampleTraceId": 3179593046300268, "start": 1697315903449, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10180 1963514 1963514 I TimeStamp {"data": {"color": "primary-light", "end": 1697315231152, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 3179593046300267, "start": 1697315231152, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10183 1963514 1963514 I TimeStamp {"data": {"color": "primary-light", "end": 1697315231152, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 3179593046300266, "start": 1697315231152, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+10186 1963514 1963514 I TimeStamp {"data": {"color": "primary-light", "end": 1697315231152, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 3179593046300265, "start": 1697315231152, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+10189 1963514 1963514 I TimeStamp {"data": {"color": "primary-light", "end": 1697315231152, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 3179593046300264, "start": 1697315231152, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+10486 1963514 1963514 I TimeStamp {"data": {"color": "primary-dark", "end": 1697315905649, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "Render", "name": "Render", "sampleTraceId": 3179593046300263, "start": 1697315905449, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10688 1963514 1963514 I TimeStamp {"data": {"color": "secondary-light", "end": 1697315905949, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "ForwardRef(Portal)", "name": "ForwardRef(Portal)", "sampleTraceId": 3179593046300262, "start": 1697315905949, "track": "Components \u269b"}}
+10703 1963514 1963514 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697315905949, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "Commit", "name": "Commit", "sampleTraceId": 3179593046300261, "start": 1697315905649, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10713 1963514 1963514 I TimeStamp {"data": {"color": "secondary-light", "end": 1697315906049, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "Waiting", "name": "Waiting", "sampleTraceId": 3179593046300260, "start": 1697315905949, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10733 1963514 1963514 I TimeStamp {"data": {"color": "primary-light", "end": 1697315905649, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "Presence", "name": "Presence", "sampleTraceId": 3179593046300259, "start": 1697315905549, "track": "Components \u269b"}}
+10747 1963514 1963514 I TimeStamp {"data": {"color": "primary-light", "end": 1697315905649, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "ForwardRef(Portal)", "name": "ForwardRef(Portal)", "sampleTraceId": 3179593046300258, "start": 1697315905549, "track": "Components \u269b"}}
+10795 1963514 1963514 I TimeStamp {"data": {"color": "primary-light", "end": 1697315231152, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 3179593046300257, "start": 1697315231152, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10799 1963514 1963514 I TimeStamp {"data": {"color": "primary-light", "end": 1697315231152, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 3179593046300256, "start": 1697315231152, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+10802 1963514 1963514 I TimeStamp {"data": {"color": "primary-light", "end": 1697315231152, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 3179593046300287, "start": 1697315231152, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+10805 1963514 1963514 I TimeStamp {"data": {"color": "primary-light", "end": 1697315231152, "frame": "0AA31CCDC0075175AF781B86AA05EBB9", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 3179593046300286, "start": 1697315231152, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+
+Trial 14 viewer native prehandle: 1697323909754
+-360 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 114.0, "y": -86.0}
+-220 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+-23 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+-4 1967188 1967188 X EventDispatch {"data": {"type": "mouseout"}}
+65 1961928 1961928 X WebContentsImpl::FocusOwningWebContents {"render_widget_host": {"routing_id": 3}}
+68 1961928 1961928 X WebContentsImpl::SetFocusedFrameTree {}
+70 1961928 1961928 X WebContentsTreeNode::SetFocusedFrameTree {}
+74 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": false}
+111 1961928 1961928 X FrameTree::FocusOuterFrameTrees {}
+114 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": true}
+388 1967167 1967167 X EventDispatch {"data": {"type": "pointerout"}}
+398 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+407 1967167 1967167 X EventDispatch {"data": {"type": "pointerover"}}
+1860 1967167 1967167 X EventDispatch {"data": {"type": "mouseout"}}
+1871 1967167 1967167 X EventDispatch {"data": {"type": "mouseover"}}
+2048 1967167 1967167 X EventDispatch {"data": {"type": "pointermove"}}
+2111 1967167 1967167 X EventDispatch {"data": {"type": "mousemove"}}
+2940 1967167 1967167 X EventHandler::handleMousePressEvent {}
+3027 1967167 1967167 X EventDispatch {"data": {"type": "pointerdown"}}
+3055 1967167 1967167 I TimeStamp {"data": {"frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "fixture:DOM pointerdown", "name": "fixture:DOM pointerdown", "sampleTraceId": 2227390063279199}}
+3715 1967167 1967167 I TimeStamp {"data": {"color": "primary-light", "end": 1697323335648, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 2227390063279204, "start": 1697323335648, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+3733 1967167 1967167 I TimeStamp {"data": {"color": "primary-light", "end": 1697323335648, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 2227390063279207, "start": 1697323335648, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+3737 1967167 1967167 I TimeStamp {"data": {"color": "primary-light", "end": 1697323335648, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 2227390063279206, "start": 1697323335648, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+3740 1967167 1967167 I TimeStamp {"data": {"color": "primary-light", "end": 1697323335648, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 2227390063279209, "start": 1697323335648, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+3748 1967167 1967167 I TimeStamp {"data": {"color": "warning", "end": 1697323913445, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Event: pointerdown", "name": "Event: pointerdown", "sampleTraceId": 2227390063279208, "start": 1697323806045, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+7749 1967167 1967167 I TimeStamp {"data": {"color": "primary-dark", "end": 1697323917545, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Render", "name": "Render", "sampleTraceId": 2227390063279211, "start": 1697323913545, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+8217 1967167 1967167 I TimeStamp {"data": {"color": "secondary-light", "end": 1697323918045, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Presence", "name": "Presence", "sampleTraceId": 2227390063279213, "start": 1697323917945, "track": "Components \u269b"}}
+8240 1967167 1967167 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697323918045, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Commit", "name": "Commit", "sampleTraceId": 2227390063279212, "start": 1697323917545, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+8269 1967167 1967167 I TimeStamp {"data": {"color": "secondary-light", "end": 1697323918145, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Waiting", "name": "Waiting", "sampleTraceId": 2227390063279215, "start": 1697323918045, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+8370 1967167 1967167 I TimeStamp {"data": {"color": "primary-light", "end": 1697323917545, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "DesktopMenuButtons", "name": "DesktopMenuButtons", "sampleTraceId": 2227390063279214, "start": 1697323913645, "track": "Components \u269b"}}
+10196 1967167 1967167 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697323919945, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Remaining Effects", "name": "Remaining Effects", "sampleTraceId": 2227390063279217, "start": 1697323918145, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10213 1967167 1967167 I TimeStamp {"data": {"color": "primary-light", "end": 1697323335648, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 2227390063279216, "start": 1697323335648, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10216 1967167 1967167 I TimeStamp {"data": {"color": "primary-light", "end": 1697323335648, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 2227390063279219, "start": 1697323335648, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+10219 1967167 1967167 I TimeStamp {"data": {"color": "primary-light", "end": 1697323335648, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 2227390063279218, "start": 1697323335648, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+10222 1967167 1967167 I TimeStamp {"data": {"color": "primary-light", "end": 1697323335648, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 2227390063279221, "start": 1697323335648, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+10480 1967167 1967167 I TimeStamp {"data": {"color": "primary-dark", "end": 1697323920245, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Render", "name": "Render", "sampleTraceId": 2227390063279220, "start": 1697323919945, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10649 1967167 1967167 I TimeStamp {"data": {"color": "secondary-light", "end": 1697323920445, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "ForwardRef(Portal)", "name": "ForwardRef(Portal)", "sampleTraceId": 2227390063279223, "start": 1697323920345, "track": "Components \u269b"}}
+10679 1967167 1967167 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697323920445, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Commit", "name": "Commit", "sampleTraceId": 2227390063279222, "start": 1697323920245, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10713 1967167 1967167 I TimeStamp {"data": {"color": "primary-light", "end": 1697323920245, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Presence", "name": "Presence", "sampleTraceId": 2227390063279225, "start": 1697323920145, "track": "Components \u269b"}}
+10726 1967167 1967167 I TimeStamp {"data": {"color": "primary-light", "end": 1697323920245, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "ForwardRef(Portal)", "name": "ForwardRef(Portal)", "sampleTraceId": 2227390063279224, "start": 1697323920145, "track": "Components \u269b"}}
+10766 1967167 1967167 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697323920545, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Remaining Effects", "name": "Remaining Effects", "sampleTraceId": 2227390063279227, "start": 1697323920445, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10777 1967167 1967167 I TimeStamp {"data": {"color": "primary-light", "end": 1697323335648, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 2227390063279226, "start": 1697323335648, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10780 1967167 1967167 I TimeStamp {"data": {"color": "primary-light", "end": 1697323335648, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 2227390063279229, "start": 1697323335648, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+10783 1967167 1967167 I TimeStamp {"data": {"color": "primary-light", "end": 1697323335648, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 2227390063279228, "start": 1697323335648, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+10785 1967167 1967167 I TimeStamp {"data": {"color": "primary-light", "end": 1697323335648, "frame": "C793AB94CB1ED96110E300DAF37F5A35", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 2227390063279231, "start": 1697323335648, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+
+Trial 25 physical native prehandle: 1697332714182
+-468 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 114.0, "y": -86.0}
+-330 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+-18 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+59 1961928 1961928 X WebContentsImpl::FocusOwningWebContents {"render_widget_host": {"routing_id": 3}}
+62 1961928 1961928 X WebContentsImpl::SetFocusedFrameTree {}
+73 1961928 1961928 X WebContentsTreeNode::SetFocusedFrameTree {}
+82 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": false}
+127 1961928 1961928 X FrameTree::FocusOuterFrameTrees {}
+134 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": true}
+416 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+691 1972081 1972081 X EventDispatch {"data": {"type": "pointerout"}}
+713 1972081 1972081 X EventDispatch {"data": {"type": "pointerover"}}
+970 1972227 1972227 X EventDispatch {"data": {"type": "mouseout"}}
+2204 1972081 1972081 X EventDispatch {"data": {"type": "mouseout"}}
+2216 1972081 1972081 X EventDispatch {"data": {"type": "mouseover"}}
+2396 1972081 1972081 X EventDispatch {"data": {"type": "pointermove"}}
+2441 1972081 1972081 X EventDispatch {"data": {"type": "mousemove"}}
+2884 1972081 1972081 X EventHandler::handleMousePressEvent {}
+2967 1972081 1972081 X EventDispatch {"data": {"type": "pointerdown"}}
+2987 1972081 1972081 I TimeStamp {"data": {"frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "fixture:DOM pointerdown", "name": "fixture:DOM pointerdown", "sampleTraceId": 8824462278222458}}
+3577 1972081 1972081 I TimeStamp {"data": {"color": "primary-light", "end": 1697332062204, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 8824462278222448, "start": 1697332062204, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+3586 1972081 1972081 I TimeStamp {"data": {"color": "primary-light", "end": 1697332062204, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 8824462278222449, "start": 1697332062204, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+3590 1972081 1972081 I TimeStamp {"data": {"color": "primary-light", "end": 1697332062204, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 8824462278222450, "start": 1697332062204, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+3603 1972081 1972081 I TimeStamp {"data": {"color": "primary-light", "end": 1697332062204, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 8824462278222451, "start": 1697332062204, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+3616 1972081 1972081 I TimeStamp {"data": {"color": "warning", "end": 1697332717701, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "Event: pointerdown", "name": "Event: pointerdown", "sampleTraceId": 8824462278222452, "start": 1697332608000, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+7850 1972081 1972081 I TimeStamp {"data": {"color": "primary-dark", "end": 1697332722000, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "Render", "name": "Render", "sampleTraceId": 8824462278222454, "start": 1697332717800, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+8377 1972081 1972081 I TimeStamp {"data": {"color": "secondary-light", "end": 1697332722600, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "Presence", "name": "Presence", "sampleTraceId": 8824462278222440, "start": 1697332722500, "track": "Components \u269b"}}
+8400 1972081 1972081 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697332722600, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "Commit", "name": "Commit", "sampleTraceId": 8824462278222441, "start": 1697332722000, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+8483 1972081 1972081 I TimeStamp {"data": {"color": "primary-light", "end": 1697332722000, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "DesktopMenuButtons", "name": "DesktopMenuButtons", "sampleTraceId": 8824462278222442, "start": 1697332717901, "track": "Components \u269b"}}
+9040 1972081 1972081 I TimeStamp {"data": {"color": "secondary-light", "end": 1697332723300, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "RovingFocusGroupCollectionItemSlot", "name": "RovingFocusGroupCollectionItemSlot", "sampleTraceId": 8824462278222443, "start": 1697332723201, "track": "Components \u269b"}}
+9405 1972081 1972081 I TimeStamp {"data": {"color": "secondary-light", "end": 1697332723600, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "MenubarCollectionItemSlot", "name": "MenubarCollectionItemSlot", "sampleTraceId": 8824462278222444, "start": 1697332723500, "track": "Components \u269b"}}
+9728 1972081 1972081 I TimeStamp {"data": {"color": "secondary-light", "end": 1697332724000, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "ForwardRef(PopperAnchor)", "name": "ForwardRef(PopperAnchor)", "sampleTraceId": 8824462278222445, "start": 1697332723901, "track": "Components \u269b"}}
+9848 1972081 1972081 I TimeStamp {"data": {"color": "secondary-light", "end": 1697332724100, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "MenubarMenu", "name": "MenubarMenu", "sampleTraceId": 8824462278222446, "start": 1697332723901, "track": "Components \u269b"}}
+10451 1972081 1972081 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697332724600, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "Remaining Effects", "name": "Remaining Effects", "sampleTraceId": 8824462278222447, "start": 1697332722600, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10467 1972081 1972081 I TimeStamp {"data": {"color": "primary-light", "end": 1697332062204, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 8824462278222432, "start": 1697332062204, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10470 1972081 1972081 I TimeStamp {"data": {"color": "primary-light", "end": 1697332062204, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 8824462278222433, "start": 1697332062204, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+10473 1972081 1972081 I TimeStamp {"data": {"color": "primary-light", "end": 1697332062204, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 8824462278222434, "start": 1697332062204, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+10476 1972081 1972081 I TimeStamp {"data": {"color": "primary-light", "end": 1697332062204, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 8824462278222435, "start": 1697332062204, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+10728 1972081 1972081 I TimeStamp {"data": {"color": "primary-dark", "end": 1697332724901, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "Render", "name": "Render", "sampleTraceId": 8824462278222436, "start": 1697332724600, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10925 1972081 1972081 I TimeStamp {"data": {"color": "secondary-light", "end": 1697332725100, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "ForwardRef(Portal)", "name": "ForwardRef(Portal)", "sampleTraceId": 8824462278222437, "start": 1697332725100, "track": "Components \u269b"}}
+10940 1972081 1972081 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697332725100, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "Commit", "name": "Commit", "sampleTraceId": 8824462278222438, "start": 1697332724901, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10973 1972081 1972081 I TimeStamp {"data": {"color": "primary-light", "end": 1697332724901, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "Presence", "name": "Presence", "sampleTraceId": 8824462278222439, "start": 1697332724701, "track": "Components \u269b"}}
+10977 1972081 1972081 I TimeStamp {"data": {"color": "primary-light", "end": 1697332724901, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "ForwardRef(Portal)", "name": "ForwardRef(Portal)", "sampleTraceId": 8824462278222424, "start": 1697332724800, "track": "Components \u269b"}}
+11017 1972081 1972081 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697332725201, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "Remaining Effects", "name": "Remaining Effects", "sampleTraceId": 8824462278222425, "start": 1697332725100, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+11028 1972081 1972081 I TimeStamp {"data": {"color": "primary-light", "end": 1697332062204, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 8824462278222426, "start": 1697332062204, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+11031 1972081 1972081 I TimeStamp {"data": {"color": "primary-light", "end": 1697332062204, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 8824462278222427, "start": 1697332062204, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+11034 1972081 1972081 I TimeStamp {"data": {"color": "primary-light", "end": 1697332062204, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 8824462278222428, "start": 1697332062204, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+11037 1972081 1972081 I TimeStamp {"data": {"color": "primary-light", "end": 1697332062204, "frame": "D6CC8C88DEBF4A835327A0DBF3741739", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 8824462278222429, "start": 1697332062204, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+
+Trial 31 physical native prehandle: 1697337496153
+-356 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 114.0, "y": -86.0}
+-216 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+-18 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+55 1974426 1974426 X EventDispatch {"data": {"type": "mouseout"}}
+68 1961928 1961928 X WebContentsImpl::FocusOwningWebContents {"render_widget_host": {"routing_id": 3}}
+71 1961928 1961928 X WebContentsImpl::SetFocusedFrameTree {}
+73 1961928 1961928 X WebContentsTreeNode::SetFocusedFrameTree {}
+78 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": false}
+118 1961928 1961928 X FrameTree::FocusOuterFrameTrees {}
+121 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": true}
+410 1974411 1974411 X EventDispatch {"data": {"type": "pointerout"}}
+447 1974411 1974411 X EventDispatch {"data": {"type": "pointerover"}}
+482 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+2048 1974411 1974411 X EventDispatch {"data": {"type": "mouseout"}}
+2059 1974411 1974411 X EventDispatch {"data": {"type": "mouseover"}}
+2235 1974411 1974411 X EventDispatch {"data": {"type": "pointermove"}}
+2281 1974411 1974411 X EventDispatch {"data": {"type": "mousemove"}}
+2688 1974411 1974411 X EventHandler::handleMousePressEvent {}
+2770 1974411 1974411 X EventDispatch {"data": {"type": "pointerdown"}}
+2787 1974411 1974411 I TimeStamp {"data": {"frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "fixture:DOM pointerdown", "name": "fixture:DOM pointerdown", "sampleTraceId": 2843137178747527}}
+3371 1974411 1974411 I TimeStamp {"data": {"color": "primary-light", "end": 1697336829462, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 2843137178747549, "start": 1697336829462, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+3378 1974411 1974411 I TimeStamp {"data": {"color": "primary-light", "end": 1697336829462, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 2843137178747548, "start": 1697336829462, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+3382 1974411 1974411 I TimeStamp {"data": {"color": "primary-light", "end": 1697336829462, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 2843137178747551, "start": 1697336829462, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+3385 1974411 1974411 I TimeStamp {"data": {"color": "primary-light", "end": 1697336829462, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 2843137178747550, "start": 1697336829462, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+3393 1974411 1974411 I TimeStamp {"data": {"color": "warning", "end": 1697337499459, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Event: pointerdown", "name": "Event: pointerdown", "sampleTraceId": 2843137178747545, "start": 1697337393058, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+7436 1974411 1974411 I TimeStamp {"data": {"color": "primary-dark", "end": 1697337503658, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Render", "name": "Render", "sampleTraceId": 2843137178747544, "start": 1697337499658, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+8015 1974411 1974411 I TimeStamp {"data": {"color": "secondary-light", "end": 1697337504158, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Presence", "name": "Presence", "sampleTraceId": 2843137178747541, "start": 1697337504158, "track": "Components \u269b"}}
+8039 1974411 1974411 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697337504258, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Commit", "name": "Commit", "sampleTraceId": 2843137178747540, "start": 1697337503658, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+8120 1974411 1974411 I TimeStamp {"data": {"color": "primary-light", "end": 1697337503658, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "DesktopMenuButtons", "name": "DesktopMenuButtons", "sampleTraceId": 2843137178747543, "start": 1697337499658, "track": "Components \u269b"}}
+9961 1974411 1974411 I TimeStamp {"data": {"color": "secondary-light", "end": 1697337506158, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "DesktopMenuButtons", "name": "DesktopMenuButtons", "sampleTraceId": 2843137178747542, "start": 1697337504858, "track": "Components \u269b"}}
+9974 1974411 1974411 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697337506158, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Remaining Effects", "name": "Remaining Effects", "sampleTraceId": 2843137178747537, "start": 1697337504258, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+9986 1974411 1974411 I TimeStamp {"data": {"color": "primary-light", "end": 1697336829462, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 2843137178747536, "start": 1697336829462, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+9989 1974411 1974411 I TimeStamp {"data": {"color": "primary-light", "end": 1697336829462, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 2843137178747539, "start": 1697336829462, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+9992 1974411 1974411 I TimeStamp {"data": {"color": "primary-light", "end": 1697336829462, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 2843137178747538, "start": 1697336829462, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+9995 1974411 1974411 I TimeStamp {"data": {"color": "primary-light", "end": 1697336829462, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 2843137178747565, "start": 1697336829462, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+10244 1974411 1974411 I TimeStamp {"data": {"color": "primary-dark", "end": 1697337506459, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Render", "name": "Render", "sampleTraceId": 2843137178747564, "start": 1697337506158, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10429 1974411 1974411 I TimeStamp {"data": {"color": "secondary-light", "end": 1697337506558, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "ForwardRef(Portal)", "name": "ForwardRef(Portal)", "sampleTraceId": 2843137178747567, "start": 1697337506558, "track": "Components \u269b"}}
+10443 1974411 1974411 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697337506558, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Commit", "name": "Commit", "sampleTraceId": 2843137178747566, "start": 1697337506459, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10461 1974411 1974411 I TimeStamp {"data": {"color": "secondary-light", "end": 1697337506658, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Waiting", "name": "Waiting", "sampleTraceId": 2843137178747561, "start": 1697337506558, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10481 1974411 1974411 I TimeStamp {"data": {"color": "primary-light", "end": 1697337506459, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Presence", "name": "Presence", "sampleTraceId": 2843137178747560, "start": 1697337506258, "track": "Components \u269b"}}
+10486 1974411 1974411 I TimeStamp {"data": {"color": "primary-light", "end": 1697337506459, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "ForwardRef(Portal)", "name": "ForwardRef(Portal)", "sampleTraceId": 2843137178747563, "start": 1697337506358, "track": "Components \u269b"}}
+10526 1974411 1974411 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697337506758, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Remaining Effects", "name": "Remaining Effects", "sampleTraceId": 2843137178747562, "start": 1697337506658, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10535 1974411 1974411 I TimeStamp {"data": {"color": "primary-light", "end": 1697336829462, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 2843137178747557, "start": 1697336829462, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10538 1974411 1974411 I TimeStamp {"data": {"color": "primary-light", "end": 1697336829462, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 2843137178747556, "start": 1697336829462, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+10541 1974411 1974411 I TimeStamp {"data": {"color": "primary-light", "end": 1697336829462, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 2843137178747559, "start": 1697336829462, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+10544 1974411 1974411 I TimeStamp {"data": {"color": "primary-light", "end": 1697336829462, "frame": "B493BEC9A4E53A0BB3E29670C3D0038F", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 2843137178747558, "start": 1697336829462, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+
+Trial 32 viewer native prehandle: 1697338241263
+-333 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 114.0, "y": -86.0}
+-203 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+-55 1974629 1974629 X EventDispatch {"data": {"type": "mouseout"}}
+-17 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+64 1961928 1961928 X WebContentsImpl::FocusOwningWebContents {"render_widget_host": {"routing_id": 3}}
+67 1961928 1961928 X WebContentsImpl::SetFocusedFrameTree {}
+68 1961928 1961928 X WebContentsTreeNode::SetFocusedFrameTree {}
+73 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": false}
+117 1961928 1961928 X FrameTree::FocusOuterFrameTrees {}
+120 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": true}
+345 1974599 1974599 X EventDispatch {"data": {"type": "pointerout"}}
+363 1974599 1974599 X EventDispatch {"data": {"type": "pointerover"}}
+394 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+1840 1974599 1974599 X EventDispatch {"data": {"type": "mouseout"}}
+1848 1974599 1974599 X EventDispatch {"data": {"type": "mouseover"}}
+2036 1974599 1974599 X EventDispatch {"data": {"type": "pointermove"}}
+2081 1974599 1974599 X EventDispatch {"data": {"type": "mousemove"}}
+2471 1974599 1974599 X EventHandler::handleMousePressEvent {}
+2559 1974599 1974599 X EventDispatch {"data": {"type": "pointerdown"}}
+2577 1974599 1974599 I TimeStamp {"data": {"frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "fixture:DOM pointerdown", "name": "fixture:DOM pointerdown", "sampleTraceId": 8258850810847920}}
+3150 1974599 1974599 I TimeStamp {"data": {"color": "primary-light", "end": 1697337712201, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 8258850810847926, "start": 1697337712201, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+3159 1974599 1974599 I TimeStamp {"data": {"color": "primary-light", "end": 1697337712201, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 8258850810847927, "start": 1697337712201, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+3162 1974599 1974599 I TimeStamp {"data": {"color": "primary-light", "end": 1697337712201, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 8258850810847880, "start": 1697337712201, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+3165 1974599 1974599 I TimeStamp {"data": {"color": "primary-light", "end": 1697337712201, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 8258850810847881, "start": 1697337712201, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+3172 1974599 1974599 I TimeStamp {"data": {"color": "warning", "end": 1697338244398, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "Event: pointerdown", "name": "Event: pointerdown", "sampleTraceId": 8258850810847882, "start": 1697338136997, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+7090 1974599 1974599 I TimeStamp {"data": {"color": "primary-dark", "end": 1697338248398, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "Render", "name": "Render", "sampleTraceId": 8258850810847883, "start": 1697338244398, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+7555 1974599 1974599 I TimeStamp {"data": {"color": "secondary-light", "end": 1697338248797, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "Presence", "name": "Presence", "sampleTraceId": 8258850810847885, "start": 1697338248797, "track": "Components \u269b"}}
+7597 1974599 1974599 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697338248898, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "Commit", "name": "Commit", "sampleTraceId": 8258850810847886, "start": 1697338248398, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+7684 1974599 1974599 I TimeStamp {"data": {"color": "primary-light", "end": 1697338248398, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "DesktopMenuButtons", "name": "DesktopMenuButtons", "sampleTraceId": 8258850810847887, "start": 1697338244398, "track": "Components \u269b"}}
+9523 1974599 1974599 I TimeStamp {"data": {"color": "secondary-light", "end": 1697338250797, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "DesktopMenuButtons", "name": "DesktopMenuButtons", "sampleTraceId": 8258850810847872, "start": 1697338249398, "track": "Components \u269b"}}
+9535 1974599 1974599 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697338250797, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "Remaining Effects", "name": "Remaining Effects", "sampleTraceId": 8258850810847873, "start": 1697338248898, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+9548 1974599 1974599 I TimeStamp {"data": {"color": "primary-light", "end": 1697337712201, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 8258850810847874, "start": 1697337712201, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+9551 1974599 1974599 I TimeStamp {"data": {"color": "primary-light", "end": 1697337712201, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 8258850810847875, "start": 1697337712201, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+9554 1974599 1974599 I TimeStamp {"data": {"color": "primary-light", "end": 1697337712201, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 8258850810847876, "start": 1697337712201, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+9557 1974599 1974599 I TimeStamp {"data": {"color": "primary-light", "end": 1697337712201, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 8258850810847877, "start": 1697337712201, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+9817 1974599 1974599 I TimeStamp {"data": {"color": "primary-dark", "end": 1697338251097, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "Render", "name": "Render", "sampleTraceId": 8258850810847878, "start": 1697338250797, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+9991 1974599 1974599 I TimeStamp {"data": {"color": "secondary-light", "end": 1697338251297, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "ForwardRef(Portal)", "name": "ForwardRef(Portal)", "sampleTraceId": 8258850810847879, "start": 1697338251297, "track": "Components \u269b"}}
+10005 1974599 1974599 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697338251297, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "Commit", "name": "Commit", "sampleTraceId": 8258850810847896, "start": 1697338251097, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10031 1974599 1974599 I TimeStamp {"data": {"color": "primary-light", "end": 1697338250997, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "Presence", "name": "Presence", "sampleTraceId": 8258850810847897, "start": 1697338250898, "track": "Components \u269b"}}
+10035 1974599 1974599 I TimeStamp {"data": {"color": "primary-light", "end": 1697338250997, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "ForwardRef(Portal)", "name": "ForwardRef(Portal)", "sampleTraceId": 8258850810847898, "start": 1697338250898, "track": "Components \u269b"}}
+10080 1974599 1974599 I TimeStamp {"data": {"color": "primary-light", "end": 1697337712201, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 8258850810847899, "start": 1697337712201, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10084 1974599 1974599 I TimeStamp {"data": {"color": "primary-light", "end": 1697337712201, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 8258850810847900, "start": 1697337712201, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+10087 1974599 1974599 I TimeStamp {"data": {"color": "primary-light", "end": 1697337712201, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 8258850810847901, "start": 1697337712201, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+10090 1974599 1974599 I TimeStamp {"data": {"color": "primary-light", "end": 1697337712201, "frame": "8B6F29E2B27DF6EA1C106140C45918E7", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 8258850810847902, "start": 1697337712201, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+
+Trial 47 viewer native prehandle: 1697350491933
+-385 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 114.0, "y": -86.0}
+-220 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+-71 1978450 1978450 X EventDispatch {"data": {"type": "mouseout"}}
+-23 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+66 1961928 1961928 X WebContentsImpl::FocusOwningWebContents {"render_widget_host": {"routing_id": 3}}
+103 1961928 1961928 X WebContentsImpl::SetFocusedFrameTree {}
+105 1961928 1961928 X WebContentsTreeNode::SetFocusedFrameTree {}
+110 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": false}
+146 1961928 1961928 X FrameTree::FocusOuterFrameTrees {}
+148 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": true}
+422 1978396 1978396 X EventDispatch {"data": {"type": "pointerout"}}
+439 1978396 1978396 X EventDispatch {"data": {"type": "pointerover"}}
+454 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+1907 1978396 1978396 X EventDispatch {"data": {"type": "mouseout"}}
+1916 1978396 1978396 X EventDispatch {"data": {"type": "mouseover"}}
+2109 1978396 1978396 X EventDispatch {"data": {"type": "pointermove"}}
+2163 1978396 1978396 X EventDispatch {"data": {"type": "mousemove"}}
+2575 1978396 1978396 X EventHandler::handleMousePressEvent {}
+2664 1978396 1978396 X EventDispatch {"data": {"type": "pointerdown"}}
+2682 1978396 1978396 I TimeStamp {"data": {"frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "fixture:DOM pointerdown", "name": "fixture:DOM pointerdown", "sampleTraceId": 4576210572768316}}
+3285 1978396 1978396 I TimeStamp {"data": {"color": "primary-light", "end": 1697349879676, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 4576210572768314, "start": 1697349879676, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+3294 1978396 1978396 I TimeStamp {"data": {"color": "primary-light", "end": 1697349879676, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 4576210572768315, "start": 1697349879676, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+3297 1978396 1978396 I TimeStamp {"data": {"color": "primary-light", "end": 1697349879676, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 4576210572768308, "start": 1697349879676, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+3300 1978396 1978396 I TimeStamp {"data": {"color": "primary-light", "end": 1697349879676, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 4576210572768309, "start": 1697349879676, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+3308 1978396 1978396 I TimeStamp {"data": {"color": "warning", "end": 1697350495072, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "Event: pointerdown", "name": "Event: pointerdown", "sampleTraceId": 4576210572768310, "start": 1697350387972, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+7384 1978396 1978396 I TimeStamp {"data": {"color": "primary-dark", "end": 1697350499272, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "Render", "name": "Render", "sampleTraceId": 4576210572768311, "start": 1697350495272, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+7891 1978396 1978396 I TimeStamp {"data": {"color": "secondary-light", "end": 1697350499873, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "Presence", "name": "Presence", "sampleTraceId": 4576210572768305, "start": 1697350499772, "track": "Components \u269b"}}
+7927 1978396 1978396 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697350499873, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "Commit", "name": "Commit", "sampleTraceId": 4576210572768306, "start": 1697350499272, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+8024 1978396 1978396 I TimeStamp {"data": {"color": "primary-light", "end": 1697350499272, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "DesktopMenuButtons", "name": "DesktopMenuButtons", "sampleTraceId": 4576210572768307, "start": 1697350495272, "track": "Components \u269b"}}
+9838 1978396 1978396 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697350501673, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "Remaining Effects", "name": "Remaining Effects", "sampleTraceId": 4576210572768300, "start": 1697350499873, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+9857 1978396 1978396 I TimeStamp {"data": {"color": "primary-light", "end": 1697349879676, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 4576210572768301, "start": 1697349879676, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+9861 1978396 1978396 I TimeStamp {"data": {"color": "primary-light", "end": 1697349879676, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 4576210572768302, "start": 1697349879676, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+9863 1978396 1978396 I TimeStamp {"data": {"color": "primary-light", "end": 1697349879676, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 4576210572768303, "start": 1697349879676, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+9866 1978396 1978396 I TimeStamp {"data": {"color": "primary-light", "end": 1697349879676, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 4576210572768296, "start": 1697349879676, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+10159 1978396 1978396 I TimeStamp {"data": {"color": "primary-dark", "end": 1697350502072, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "Render", "name": "Render", "sampleTraceId": 4576210572768297, "start": 1697350501772, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10332 1978396 1978396 I TimeStamp {"data": {"color": "secondary-light", "end": 1697350502272, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "ForwardRef(Portal)", "name": "ForwardRef(Portal)", "sampleTraceId": 4576210572768298, "start": 1697350502272, "track": "Components \u269b"}}
+10346 1978396 1978396 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697350502272, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "Commit", "name": "Commit", "sampleTraceId": 4576210572768299, "start": 1697350502072, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10371 1978396 1978396 I TimeStamp {"data": {"color": "primary-light", "end": 1697350501972, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "Presence", "name": "Presence", "sampleTraceId": 4576210572768292, "start": 1697350501972, "track": "Components \u269b"}}
+10401 1978396 1978396 I TimeStamp {"data": {"color": "primary-light", "end": 1697349879676, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 4576210572768293, "start": 1697349879676, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10404 1978396 1978396 I TimeStamp {"data": {"color": "primary-light", "end": 1697349879676, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 4576210572768294, "start": 1697349879676, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+10407 1978396 1978396 I TimeStamp {"data": {"color": "primary-light", "end": 1697349879676, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 4576210572768295, "start": 1697349879676, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+10410 1978396 1978396 I TimeStamp {"data": {"color": "primary-light", "end": 1697349879676, "frame": "E4F6DB21C2CEB8FD14647CF52018313A", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 4576210572768288, "start": 1697349879676, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+
+Trial 48 viewer-no-emulation native prehandle: 1697351224851
+-369 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 114.0, "y": -86.0}
+-212 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+-21 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+-10 1978654 1978654 X EventDispatch {"data": {"type": "mouseout"}}
+66 1961928 1961928 X WebContentsImpl::FocusOwningWebContents {"render_widget_host": {"routing_id": 3}}
+69 1961928 1961928 X WebContentsImpl::SetFocusedFrameTree {}
+70 1961928 1961928 X WebContentsTreeNode::SetFocusedFrameTree {}
+75 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": false}
+114 1961928 1961928 X FrameTree::FocusOuterFrameTrees {}
+117 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": true}
+379 1978590 1978590 X EventDispatch {"data": {"type": "pointerout"}}
+398 1978590 1978590 X EventDispatch {"data": {"type": "pointerover"}}
+451 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+1875 1978590 1978590 X EventDispatch {"data": {"type": "mouseout"}}
+1886 1978590 1978590 X EventDispatch {"data": {"type": "mouseover"}}
+2056 1978590 1978590 X EventDispatch {"data": {"type": "pointermove"}}
+2112 1978590 1978590 X EventDispatch {"data": {"type": "mousemove"}}
+2524 1978590 1978590 X EventHandler::handleMousePressEvent {}
+2602 1978590 1978590 X EventDispatch {"data": {"type": "pointerdown"}}
+2636 1978590 1978590 I TimeStamp {"data": {"frame": "1CDD797F4354197848E1BF5DA294800E", "message": "fixture:DOM pointerdown", "name": "fixture:DOM pointerdown", "sampleTraceId": 1892945366939561}}
+3227 1978590 1978590 I TimeStamp {"data": {"color": "primary-light", "end": 1697350709993, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 1892945366939567, "start": 1697350709993, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+3235 1978590 1978590 I TimeStamp {"data": {"color": "primary-light", "end": 1697350709993, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 1892945366939566, "start": 1697350709993, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+3238 1978590 1978590 I TimeStamp {"data": {"color": "primary-light", "end": 1697350709993, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 1892945366939553, "start": 1697350709993, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+3241 1978590 1978590 I TimeStamp {"data": {"color": "primary-light", "end": 1697350709993, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 1892945366939552, "start": 1697350709993, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+3248 1978590 1978590 I TimeStamp {"data": {"color": "warning", "end": 1697351227890, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "Event: pointerdown", "name": "Event: pointerdown", "sampleTraceId": 1892945366939555, "start": 1697351120990, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+7268 1978590 1978590 I TimeStamp {"data": {"color": "primary-dark", "end": 1697351232089, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "Render", "name": "Render", "sampleTraceId": 1892945366939554, "start": 1697351228089, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+7739 1978590 1978590 I TimeStamp {"data": {"color": "secondary-light", "end": 1697351232589, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "Presence", "name": "Presence", "sampleTraceId": 1892945366939556, "start": 1697351232490, "track": "Components \u269b"}}
+7763 1978590 1978590 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697351232589, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "Commit", "name": "Commit", "sampleTraceId": 1892945366939559, "start": 1697351232089, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+7786 1978590 1978590 I TimeStamp {"data": {"color": "secondary-light", "end": 1697351232690, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "ForwardRef(RovingFocusGroupItem)", "name": "ForwardRef(RovingFocusGroupItem)", "sampleTraceId": 1892945366939558, "start": 1697351232589, "track": "Components \u269b"}}
+7855 1978590 1978590 I TimeStamp {"data": {"color": "primary-light", "end": 1697351232089, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "DesktopMenuButtons", "name": "DesktopMenuButtons", "sampleTraceId": 1892945366939577, "start": 1697351228190, "track": "Components \u269b"}}
+9631 1978590 1978590 I TimeStamp {"data": {"color": "secondary-light", "end": 1697351234490, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "DesktopMenuButtons", "name": "DesktopMenuButtons", "sampleTraceId": 1892945366939576, "start": 1697351233190, "track": "Components \u269b"}}
+9644 1978590 1978590 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697351234490, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "Remaining Effects", "name": "Remaining Effects", "sampleTraceId": 1892945366939579, "start": 1697351232589, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+9665 1978590 1978590 I TimeStamp {"data": {"color": "primary-light", "end": 1697350709993, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 1892945366939578, "start": 1697350709993, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+9668 1978590 1978590 I TimeStamp {"data": {"color": "primary-light", "end": 1697350709993, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 1892945366939581, "start": 1697350709993, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+9671 1978590 1978590 I TimeStamp {"data": {"color": "primary-light", "end": 1697350709993, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 1892945366939580, "start": 1697350709993, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+9674 1978590 1978590 I TimeStamp {"data": {"color": "primary-light", "end": 1697350709993, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 1892945366939583, "start": 1697350709993, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+9927 1978590 1978590 I TimeStamp {"data": {"color": "primary-dark", "end": 1697351234690, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "Render", "name": "Render", "sampleTraceId": 1892945366939582, "start": 1697351234589, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10096 1978590 1978590 I TimeStamp {"data": {"color": "secondary-light", "end": 1697351234890, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "ForwardRef(Portal)", "name": "ForwardRef(Portal)", "sampleTraceId": 1892945366939569, "start": 1697351234890, "track": "Components \u269b"}}
+10110 1978590 1978590 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697351234890, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "Commit", "name": "Commit", "sampleTraceId": 1892945366939568, "start": 1697351234690, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10135 1978590 1978590 I TimeStamp {"data": {"color": "primary-light", "end": 1697351234690, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "Presence", "name": "Presence", "sampleTraceId": 1892945366939571, "start": 1697351234690, "track": "Components \u269b"}}
+10181 1978590 1978590 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697351234990, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "Remaining Effects", "name": "Remaining Effects", "sampleTraceId": 1892945366939570, "start": 1697351234890, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10192 1978590 1978590 I TimeStamp {"data": {"color": "primary-light", "end": 1697350709993, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 1892945366939573, "start": 1697350709993, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10195 1978590 1978590 I TimeStamp {"data": {"color": "primary-light", "end": 1697350709993, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 1892945366939572, "start": 1697350709993, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+10198 1978590 1978590 I TimeStamp {"data": {"color": "primary-light", "end": 1697350709993, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 1892945366939575, "start": 1697350709993, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+10201 1978590 1978590 I TimeStamp {"data": {"color": "primary-light", "end": 1697350709993, "frame": "1CDD797F4354197848E1BF5DA294800E", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 1892945366939574, "start": 1697350709993, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+
+Trial 72 viewer-no-emulation native prehandle: 1697370824377
+-403 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 114.0, "y": -86.0}
+-233 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+-32 1983035 1983035 X EventDispatch {"data": {"type": "mouseout"}}
+-21 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+54 1961928 1961928 X WebContentsImpl::FocusOwningWebContents {"render_widget_host": {"routing_id": 3}}
+56 1961928 1961928 X WebContentsImpl::SetFocusedFrameTree {}
+58 1961928 1961928 X WebContentsTreeNode::SetFocusedFrameTree {}
+63 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": false}
+98 1961928 1961928 X FrameTree::FocusOuterFrameTrees {}
+101 1961928 1961928 X RenderWidgetHostImpl::SetPageFocus {"is_focused": true}
+352 1961928 1961928 X RenderWidgetHostImpl::ForwardMouseEvent {"x": 134.0, "y": 19.0}
+379 1982915 1982915 X EventDispatch {"data": {"type": "pointerout"}}
+417 1982915 1982915 X EventDispatch {"data": {"type": "pointerover"}}
+1941 1982915 1982915 X EventDispatch {"data": {"type": "mouseout"}}
+1950 1982915 1982915 X EventDispatch {"data": {"type": "mouseover"}}
+2147 1982915 1982915 X EventDispatch {"data": {"type": "pointermove"}}
+2197 1982915 1982915 X EventDispatch {"data": {"type": "mousemove"}}
+3064 1982915 1982915 X EventHandler::handleMousePressEvent {}
+3178 1982915 1982915 X EventDispatch {"data": {"type": "pointerdown"}}
+3197 1982915 1982915 I TimeStamp {"data": {"frame": "78B72C11805651923B8C925B34381E68", "message": "fixture:DOM pointerdown", "name": "fixture:DOM pointerdown", "sampleTraceId": 4767979954814073}}
+3841 1982915 1982915 I TimeStamp {"data": {"color": "primary-light", "end": 1697370288672, "frame": "78B72C11805651923B8C925B34381E68", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 4767979954814018, "start": 1697370288672, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+3849 1982915 1982915 I TimeStamp {"data": {"color": "primary-light", "end": 1697370288672, "frame": "78B72C11805651923B8C925B34381E68", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 4767979954814017, "start": 1697370288672, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+3852 1982915 1982915 I TimeStamp {"data": {"color": "primary-light", "end": 1697370288672, "frame": "78B72C11805651923B8C925B34381E68", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 4767979954814016, "start": 1697370288672, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+3855 1982915 1982915 I TimeStamp {"data": {"color": "primary-light", "end": 1697370288672, "frame": "78B72C11805651923B8C925B34381E68", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 4767979954814031, "start": 1697370288672, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+3862 1982915 1982915 I TimeStamp {"data": {"color": "warning", "end": 1697370828169, "frame": "78B72C11805651923B8C925B34381E68", "message": "Event: pointerdown", "name": "Event: pointerdown", "sampleTraceId": 4767979954814030, "start": 1697370721069, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+8094 1982915 1982915 I TimeStamp {"data": {"color": "primary-dark", "end": 1697370832569, "frame": "78B72C11805651923B8C925B34381E68", "message": "Render", "name": "Render", "sampleTraceId": 4767979954814029, "start": 1697370828269, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+8591 1982915 1982915 I TimeStamp {"data": {"color": "secondary-light", "end": 1697370833069, "frame": "78B72C11805651923B8C925B34381E68", "message": "Presence", "name": "Presence", "sampleTraceId": 4767979954814027, "start": 1697370832969, "track": "Components \u269b"}}
+8655 1982915 1982915 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697370833069, "frame": "78B72C11805651923B8C925B34381E68", "message": "Commit", "name": "Commit", "sampleTraceId": 4767979954814026, "start": 1697370832569, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+8756 1982915 1982915 I TimeStamp {"data": {"color": "primary-light", "end": 1697370832569, "frame": "78B72C11805651923B8C925B34381E68", "message": "DesktopMenuButtons", "name": "DesktopMenuButtons", "sampleTraceId": 4767979954814025, "start": 1697370828369, "track": "Components \u269b"}}
+9914 1982915 1982915 I TimeStamp {"data": {"color": "secondary-light", "end": 1697370834369, "frame": "78B72C11805651923B8C925B34381E68", "message": "Menu", "name": "Menu", "sampleTraceId": 4767979954814024, "start": 1697370834269, "track": "Components \u269b"}}
+10534 1982915 1982915 I TimeStamp {"data": {"color": "secondary-light", "end": 1697370834969, "frame": "78B72C11805651923B8C925B34381E68", "message": "DesktopMenuButtons", "name": "DesktopMenuButtons", "sampleTraceId": 4767979954814039, "start": 1697370833669, "track": "Components \u269b"}}
+10546 1982915 1982915 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697370834969, "frame": "78B72C11805651923B8C925B34381E68", "message": "Remaining Effects", "name": "Remaining Effects", "sampleTraceId": 4767979954814038, "start": 1697370833069, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10559 1982915 1982915 I TimeStamp {"data": {"color": "primary-light", "end": 1697370288672, "frame": "78B72C11805651923B8C925B34381E68", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 4767979954814037, "start": 1697370288672, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+10562 1982915 1982915 I TimeStamp {"data": {"color": "primary-light", "end": 1697370288672, "frame": "78B72C11805651923B8C925B34381E68", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 4767979954814036, "start": 1697370288672, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+10565 1982915 1982915 I TimeStamp {"data": {"color": "primary-light", "end": 1697370288672, "frame": "78B72C11805651923B8C925B34381E68", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 4767979954814035, "start": 1697370288672, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+10568 1982915 1982915 I TimeStamp {"data": {"color": "primary-light", "end": 1697370288672, "frame": "78B72C11805651923B8C925B34381E68", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 4767979954814034, "start": 1697370288672, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+10855 1982915 1982915 I TimeStamp {"data": {"color": "primary-dark", "end": 1697370835369, "frame": "78B72C11805651923B8C925B34381E68", "message": "Render", "name": "Render", "sampleTraceId": 4767979954814033, "start": 1697370834969, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+11031 1982915 1982915 I TimeStamp {"data": {"color": "secondary-light", "end": 1697370835469, "frame": "78B72C11805651923B8C925B34381E68", "message": "ForwardRef(Portal)", "name": "ForwardRef(Portal)", "sampleTraceId": 4767979954814032, "start": 1697370835469, "track": "Components \u269b"}}
+11045 1982915 1982915 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697370835469, "frame": "78B72C11805651923B8C925B34381E68", "message": "Commit", "name": "Commit", "sampleTraceId": 4767979954814047, "start": 1697370835369, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+11070 1982915 1982915 I TimeStamp {"data": {"color": "primary-light", "end": 1697370835269, "frame": "78B72C11805651923B8C925B34381E68", "message": "Presence", "name": "Presence", "sampleTraceId": 4767979954814046, "start": 1697370835069, "track": "Components \u269b"}}
+11074 1982915 1982915 I TimeStamp {"data": {"color": "primary-light", "end": 1697370835269, "frame": "78B72C11805651923B8C925B34381E68", "message": "ForwardRef(Portal)", "name": "ForwardRef(Portal)", "sampleTraceId": 4767979954814045, "start": 1697370835169, "track": "Components \u269b"}}
+11126 1982915 1982915 I TimeStamp {"data": {"color": "secondary-dark", "end": 1697370835569, "frame": "78B72C11805651923B8C925B34381E68", "message": "Remaining Effects", "name": "Remaining Effects", "sampleTraceId": 4767979954814044, "start": 1697370835469, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+11140 1982915 1982915 I TimeStamp {"data": {"color": "primary-light", "end": 1697370288672, "frame": "78B72C11805651923B8C925B34381E68", "message": "Blocking Track", "name": "Blocking Track", "sampleTraceId": 4767979954814043, "start": 1697370288672, "track": "Blocking", "trackGroup": "Scheduler \u269b"}}
+11143 1982915 1982915 I TimeStamp {"data": {"color": "primary-light", "end": 1697370288672, "frame": "78B72C11805651923B8C925B34381E68", "message": "Transition Track", "name": "Transition Track", "sampleTraceId": 4767979954814042, "start": 1697370288672, "track": "Transition", "trackGroup": "Scheduler \u269b"}}
+11146 1982915 1982915 I TimeStamp {"data": {"color": "primary-light", "end": 1697370288672, "frame": "78B72C11805651923B8C925B34381E68", "message": "Suspense Track", "name": "Suspense Track", "sampleTraceId": 4767979954814041, "start": 1697370288672, "track": "Suspense", "trackGroup": "Scheduler \u269b"}}
+11149 1982915 1982915 I TimeStamp {"data": {"color": "primary-light", "end": 1697370288672, "frame": "78B72C11805651923B8C925B34381E68", "message": "Idle Track", "name": "Idle Track", "sampleTraceId": 4767979954814040, "start": 1697370288672, "track": "Idle", "trackGroup": "Scheduler \u269b"}}
+
+Trial 80 viewer native prehandle: 1697377423957
+
+Trial 85 physical native prehandle: 1697381702663
+
+Trial 100 physical native prehandle: 1697394562634
+
+Trial 108 viewer-no-emulation native prehandle: 1697401249769

@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en"><title>Force Reload proof</title><meta charset="utf-8">
+<style>
+body { margin: 0; font: 16px sans-serif; }
+nav { background: #ddd; height: 40px; }
+nav button { height: 38px; padding: 0 12px; }
+[role=menu] { background: #fff; border: 1px solid #555; }
+[role=menuitem]:not(button) { min-width: 150px; padding: 6px; }
+webview { position: absolute; top: 105px; left: 20px; display: inline-flex; width: 620px; height: 300px; }
+</style>
+<div id="root"></div>
+<div data-browser-guest-registration="reg-1" data-browser-guest-state="presented"><webview src="./guest.html"></webview></div>
+<script src="./renderer.js"></script>
+</html>

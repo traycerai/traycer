@@ -1,0 +1,47 @@
+<!doctype html><meta charset="utf-8"><title>Sync menu ordering</title>
+<style>button { margin: 12px; padding: 10px; }</style>
+<button id="select">Select view menu item</button>
+<button id="cancel" disabled>Keep open</button>
+<div id="status"></div>
+<script>
+const params = new URLSearchParams(location.search);
+const mode = params.get("mode");
+const want = params.get("item");
+const record = (kind, extras={}) => console.log("SYNC_FIXTURE " + JSON.stringify({
+  name: kind, time: performance.timeOrigin + performance.now(), ...extras,
+}));
+let inSelection = false;
+let requestId = null;
+const select = document.getElementById("select");
+const cancel = document.getElementById("cancel");
+select.disabled = true;
+proof.onPrompt((payload) => {
+  requestId = payload.reloadRequestId;
+  record("renderer-prompt", { inSelection, command: payload.command });
+  cancel.disabled = false;
+});
+cancel.onclick = () => {
+  record("renderer-cancel", { inSelection });
+  void proof.cancel(requestId);
+};
+document.addEventListener("pointerdown", (event) => {
+  if (event.clientX > 400) record("renderer-followup-pointer", { inSelection, trusted: event.isTrusted });
+});
+(async () => {
+  proof.setDirty(mode === "renderer-dirty" || mode === "native-dirty");
+  proof.setDialogAvailable(mode === "renderer-dirty");
+  const snapshot = await proof.getSnapshot();
+  const view = snapshot.menus.find((menu) => menu.id === "view");
+  const row = view.items.find((item) => item.label === want);
+  select.onclick = (event) => {
+    const revision = mode === "stale" ? snapshot.revision + 1 : snapshot.revision;
+    inSelection = true;
+    record("renderer-select-enter", { trusted: event.isTrusted, detail: event.detail });
+    const reply = proof.selectSynchronously(revision, row.id, mode);
+    inSelection = false;
+    record("renderer-select-return", { reply });
+  };
+  select.disabled = false;
+  record("renderer-ready");
+})();
+</script>

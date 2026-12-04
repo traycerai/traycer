@@ -1,0 +1,16 @@
+a2ddbea5c83157df460d42c34ef3ba9bc1cc0f0c clients/desktop/src/electron-main/ipc/__tests__/menu-ipc.test.ts
+72eb759faa075cfd2cb448708f09175ad4d900bf clients/desktop/src/electron-main/ipc/menu-ipc.ts
+79ca9bf9af683afb8fc5fb0e10d340db4b0781a4 clients/desktop/src/electron-main/menu/__tests__/application-menu-snapshot.test.ts
+3223a6aa4712ec099b64e33f57ac4d6a18117369 clients/desktop/src/electron-main/menu/__tests__/reload-focused-page.test.ts
+94a2a152aae4dc94f4ab3e7aa76c44e7da68dbee clients/desktop/src/electron-main/menu/application-menu-snapshot.ts
+e044e3c1cb1a45adb960c11c3a35f0dbf00b62b9 clients/desktop/src/electron-main/menu/menu-controller.ts
+9b437137f1a9a33c338094b2f3691cdaa914b038 clients/desktop/src/electron-main/menu/reload-focused-page.ts
+74ec8f95311cd522df28d6c896d72c23bc7f8727 clients/desktop/src/electron-preload/__tests__/menu-bridge.test.ts
+3ba72d6a426c5f3694b3eab986f7700c5539d495 clients/desktop/src/electron-preload/__tests__/preload-bridge.test.ts
+f758a8ffe3b469a60eba6589f0036c3226834bd4 clients/desktop/src/electron-preload/menu-bridge.ts
+327653b587de7ccf71a97efbd52efd412e27cb62 clients/desktop/src/renderer-shell/__tests__/desktop-runner-host.test.ts
+ff17c96a18ae4b1720d0d65117a1e05b5eff1ecd clients/desktop/src/renderer-shell/desktop-runner-host.ts
+c3696d4daec8847b14538f4aefd01361f3297d08 clients/gui-app/src/components/layout/header/__tests__/desktop-menu-bar.test.tsx
+d91d06e98318d0ded00bf59f93c14c568fad1100 clients/gui-app/src/components/layout/header/desktop-menu-buttons.tsx
+4f4d807dc556c6abaa03c6246e95362a7ef5b6eb clients/gui-app/src/hooks/runner/use-desktop-menu.ts
+6d4b789c59d58e1a8312a3fd9e15e45e995b6453 clients/gui-app/src/lib/windows/types.ts

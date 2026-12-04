@@ -1,0 +1,19 @@
+{"electron":"42.11.12","pin":"9c412c1ea54c1387fa5a9dc98dc1257497a97555","platform":"linux","trials":15}
+{"trial":1,"target":"guest","reloads":{"app":0,"guest":1},"route":{"itemId":"view/1","frame":"guest"},"beforeTrigger":"guest"}
+{"trial":2,"target":"guest","reloads":{"app":0,"guest":1},"route":{"itemId":"view/1","frame":"guest"},"beforeTrigger":"guest"}
+{"trial":3,"target":"guest","reloads":{"app":0,"guest":1},"route":{"itemId":"view/1","frame":"guest"},"beforeTrigger":"guest"}
+{"trial":4,"target":"guest","reloads":{"app":0,"guest":1},"route":{"itemId":"view/1","frame":"guest"},"beforeTrigger":"guest"}
+{"trial":5,"target":"guest","reloads":{"app":0,"guest":1},"route":{"itemId":"view/1","frame":"guest"},"beforeTrigger":"guest"}
+{"trial":6,"target":"guest","reloads":{"app":0,"guest":1},"route":{"itemId":"view/1","frame":"guest"},"beforeTrigger":"guest"}
+{"trial":7,"target":"guest","reloads":{"app":0,"guest":1},"route":{"itemId":"view/1","frame":"guest"},"beforeTrigger":"guest"}
+{"trial":8,"target":"guest","reloads":{"app":0,"guest":1},"route":{"itemId":"view/1","frame":"guest"},"beforeTrigger":"guest"}
+{"trial":9,"target":"guest","reloads":{"app":0,"guest":1},"route":{"itemId":"view/1","frame":"guest"},"beforeTrigger":"guest"}
+[1623015:1204/121015.448305:ERROR:mojo/public/cpp/bindings/lib/interface_endpoint_client.cc:748] Message 2 rejected by interface blink.mojom.Widget
+{"trial":10,"target":"guest","reloads":{"app":0,"guest":1},"route":{"itemId":"view/1","frame":"guest"},"beforeTrigger":"guest"}
+{"trial":11,"target":"guest","reloads":{"app":0,"guest":1},"route":{"itemId":"view/1","frame":"guest"},"beforeTrigger":"guest"}
+{"trial":12,"target":"guest","reloads":{"app":0,"guest":1},"route":{"itemId":"view/1","frame":"guest"},"beforeTrigger":"guest"}
+{"trial":13,"target":"guest","reloads":{"app":0,"guest":1},"route":{"itemId":"view/1","frame":"guest"},"beforeTrigger":"guest"}
+{"trial":14,"target":"guest","reloads":{"app":0,"guest":1},"route":{"itemId":"view/1","frame":"guest"},"beforeTrigger":"guest"}
+[1623015:1204/121019.067475:ERROR:mojo/public/cpp/bindings/lib/interface_endpoint_client.cc:748] Message 2 rejected by interface blink.mojom.Widget
+{"trial":15,"target":"guest","reloads":{"app":0,"guest":1},"route":{"itemId":"view/1","frame":"guest"},"beforeTrigger":"guest"}
+RESULT {"guest":15,"app":0,"invalid":0}
