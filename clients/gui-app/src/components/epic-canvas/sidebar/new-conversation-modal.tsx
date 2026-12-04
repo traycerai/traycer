@@ -1,3 +1,5 @@
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import {
   newChatDraftTakeSource,
   recordNewChatAuthoredEdit,
@@ -2080,7 +2082,13 @@ function ComputerNewConversationModalBody(
               );
           }
         })
-        .catch(() => {
+        .catch((error: unknown) => {
+          if (
+            error instanceof HostRpcError &&
+            hostWriteFailureOutcome(error, activeHostId) !== "unknown"
+          ) {
+            settleDesktopChatDraftSend(draftScope, messageId, false);
+          }
           useEpicCanvasStore.getState().clearChatTitlePending(chatId);
           // `markFailedByAction`, not `markFailed`: the handoff key is
           // {user, epic} only, so a SECOND create in this epic replaces the

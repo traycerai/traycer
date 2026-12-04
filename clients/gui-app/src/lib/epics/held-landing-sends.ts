@@ -20,7 +20,10 @@
  */
 import { toast } from "sonner";
 import { v5 as uuidv5 } from "uuid";
-import { desktopDraftDeliverySchema } from "@traycer-clients/shared/landing-send-operations";
+import {
+  desktopDraftDeliverySchema,
+  HELD_LANDING_SEND_DEADLINE_MS,
+} from "@traycer-clients/shared/landing-send-operations";
 import type {
   HostRequester,
   VersionedHostRequester,
@@ -76,8 +79,6 @@ import { landingDraftAdmission } from "@/lib/drafts/landing-draft-retirement";
 import { composerClipboardPlainText } from "@/lib/composer/composer-clipboard";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 
-/** From Send to the look that settles a send still in flight. */
-const HELD_LANDING_SEND_DEADLINE_MS = 90_000;
 /** The lookup must never inherit the host connection's retry budget. */
 const DEADLINE_LOOKUP_MS = 1_000;
 /** A running Send must finish by Send+92 s, including the lookup. */
@@ -292,7 +293,7 @@ export async function settleLandingSendOnce(
     if (signal?.aborted === true) return "stopped";
     const result = settleLandingSend({ draftId, stamp, outcome });
     if (result !== "unavailable") return result;
-    await waitFor(settlementRetryDelay(retries), signal);
+    await waitForLandingSendRetry(retries, signal);
   }
 }
 
@@ -586,7 +587,7 @@ async function settleImportedHandoff(
       selectInitialChatHandoff(store.getState(), handoff),
       handoff,
     );
-  await waitFor(Math.max(0, deadline - Date.now()), signal);
+  await waitForLandingSendDeadline(handoff.createdAt, signal);
   let landed: boolean | null = null;
   for (let retries = 0; current(); retries += 1) {
     try {
@@ -624,7 +625,7 @@ async function settleImportedHandoff(
       // Keep the durable handoff when the destination or its retirement is held.
     }
     if (!current()) return;
-    await waitFor(settlementRetryDelay(retries), signal);
+    await waitForLandingSendRetry(retries, signal);
   }
 }
 
@@ -712,7 +713,7 @@ async function settleAtDeadline(
   // Preserve the time a recovered stamp became actionable, including when
   // its first complete view reached this document before the driver mounted.
   let readyBy = readinessDeadline();
-  await waitFor(Math.max(0, deadlineOf(stamp) - Date.now()), signal);
+  await waitForLandingSendDeadline(stamp.sentAt, signal);
   let resumedReadyBy: number | null = null;
   let readRetries = 0;
   let rejectedNegative = false;
@@ -780,7 +781,29 @@ async function settleAtDeadline(
   }
 }
 
-function deadlineReadinessUntil(deadline: number, startedAt: number): number {
+/** The same capped delay for retrying a landing or a first-message decision. */
+export function waitForLandingSendRetry(
+  attempt: number,
+  signal: AbortSignal | null,
+): Promise<void> {
+  return waitFor(settlementRetryDelay(attempt), signal);
+}
+
+/** Wait for the shared first-message deadline from the saved dispatch time. */
+export function waitForLandingSendDeadline(
+  sentAt: number,
+  signal: AbortSignal,
+): Promise<void> {
+  return waitFor(
+    Math.max(0, sentAt + HELD_LANDING_SEND_DEADLINE_MS - Date.now()),
+    signal,
+  );
+}
+
+export function deadlineReadinessUntil(
+  deadline: number,
+  startedAt: number,
+): number {
   return deadline <= startedAt
     ? startedAt + OVERDUE_STARTUP_READINESS_MS
     : deadline + RUNNING_DEADLINE_READINESS_MS;
@@ -797,10 +820,11 @@ type DeadlineTarget = Pick<
   "accountId" | "hostId" | "epicId"
 > & {
   readonly chatId?: string;
+  readonly lookupBudget?: "transport";
 };
 
 /** An imported handoff can be a new chat inside an already existing epic. */
-async function probeImportedChat(
+async function readNamedChatExistence(
   client: HeldLandingSendClient,
   target: DeadlineTarget,
 ): Promise<"exists" | "absent" | "unknown"> {
@@ -823,7 +847,7 @@ async function probeImportedChat(
   }
 }
 
-async function decideAtDeadline(
+export async function decideAtDeadline(
   stamp: DeadlineTarget,
   deps: HeldLandingSendsDeps,
   readyBy: number,
@@ -836,12 +860,19 @@ async function decideAtDeadline(
     return Date.now() < readyBy ? "awaiting-readiness" : "deadline-given-up";
   const timer = new AbortController();
   try {
-    const reading = await Promise.race([
+    const probe =
       stamp.chatId === undefined
         ? probeEpicExistence(client, stamp.epicId)
-        : probeImportedChat(client, stamp),
-      waitFor(DEADLINE_LOOKUP_MS, timer.signal).then(() => "unknown" as const),
-    ]);
+        : readNamedChatExistence(client, stamp);
+    const reading =
+      stamp.lookupBudget === "transport"
+        ? await probe
+        : await Promise.race([
+            probe,
+            waitFor(DEADLINE_LOOKUP_MS, timer.signal).then(
+              () => "unknown" as const,
+            ),
+          ]);
     if (sendingAccount(stamp) !== "signed-in") return "deadline-given-up";
     if (reading === "exists") return "landed";
     return reading === "absent" ? "deadline-absent" : "deadline-given-up";
@@ -851,7 +882,7 @@ async function decideAtDeadline(
 }
 
 /** A sibling can use the lock while this window is waiting to be able to ask. */
-function waitForDeadlineReadiness(
+export function waitForDeadlineReadiness(
   target: DeadlineTarget,
   deps: HeldLandingSendsDeps,
   readyBy: number,

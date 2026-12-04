@@ -586,7 +586,7 @@ it.each([
 const refusedAttachmentHash = "a".repeat(64);
 
 it.each([
-  { outcome: "after showing the last-copy notice", attachment: null },
+  { outcome: "after a shown notice gets durable custody", attachment: null },
   {
     outcome: "after a displaced image is cleared",
     attachment: {
@@ -682,7 +682,7 @@ it.each([
       token: null,
     });
     if (
-      outcome === "after showing the last-copy notice" ||
+      outcome === "after a shown notice gets durable custody" ||
       attachment !== null
     ) {
       expect(await readFile(path, "utf8")).toContain(messageId);
@@ -697,7 +697,17 @@ it.each([
       if (notice === undefined)
         throw new Error("expected the displaced prompt notice");
       store.getState().markNoticeDelivered(notice);
-      if (attachment !== null) {
+      if (attachment === null) {
+        expect(await readFile(path, "utf8")).toContain(messageId);
+        await payDisplacedInSibling({
+          main,
+          ledger,
+          renderer,
+          actionId: action.clientActionId,
+          windowId: "w1",
+          holdNotice: false,
+        });
+      } else {
         expect(
           store.getState().lastCopyPrompts[action.clientActionId]?.content,
         ).toEqual(content);
@@ -759,7 +769,7 @@ it.each([
     const fresh = await openRenderer(main, reopened, "w2");
     const draft = fresh.composer.readComposerDraftSnapshot(address);
     if (
-      outcome === "after showing the last-copy notice" ||
+      outcome === "after a shown notice gets durable custody" ||
       outcome === "after a displaced file is saved"
     ) {
       expect(draft.content).toEqual(newer);
@@ -1053,7 +1063,30 @@ async function payDisplacedInSibling({
     throw new Error("expected sibling's recovery notice");
   expect(state.lastCopyPrompts[actionId]?.content).toEqual(MESSAGE_CONTENT);
   state.markNoticeDelivered(notice);
-  expect(ledger.view().deliveries).toHaveLength(1);
+  expect(ledger.view().deliveries).toEqual([]);
+  const window = ledger.openWindow("recovery-sibling");
+  sibling.port.installDesktopLandingSends(window.landingSends);
+  const landing = await import("@/stores/home/landing-draft-store");
+  const { createDesktopPerWindowProjectionBridge } =
+    await import("@/lib/windows/per-window-projection-debounce");
+  const { startHeldChatDraftTakes } =
+    await import("@/lib/epics/held-chat-draft-takes");
+  const bridge = createDesktopPerWindowProjectionBridge({
+    update: window.updateWindowState,
+  });
+  landing.setLandingDraftDesktopProjectionBridge(bridge);
+  landing.applyLandingDraftDesktopProjection(window.firstSnapshot());
+  const stop = startHeldChatDraftTakes({ clientFor: () => null });
+  try {
+    await vi.waitFor(() => {
+      expect(window.firstSnapshot().landingDrafts).toHaveLength(1);
+      expect(ledger.view().deliveries).toHaveLength(1);
+    });
+    await bridge.flush();
+  } finally {
+    stop();
+    bridge.dispose();
+  }
   const first = renderer.session.handle.store;
   if (!holdNotice) {
     await vi.waitFor(() =>

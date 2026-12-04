@@ -132,6 +132,23 @@ export type ChatDraftSendScope = Pick<
   keyof typeof chatScopeFields
 >;
 
+/** Time allowed for an outstanding create or an edit from an earlier process. */
+export const HELD_LANDING_SEND_DEADLINE_MS = 90_000;
+
+export interface ChatDraftTakeProjection {
+  readonly scope: ChatDraftSendScope;
+  readonly actionId: string;
+  readonly messageId: string;
+  readonly submitted: string;
+  readonly returned: boolean;
+  readonly resumed: boolean;
+  readonly initialCreate: boolean;
+  readonly queueEdit: boolean;
+  readonly queueEditProof: QueueEditDraftProof | undefined;
+  readonly queueRecoveryReadyAt: number;
+  readonly clearRevision: number;
+}
+
 const stampSchema = z.strictObject({
   epicId: idSchema,
   hostId: idSchema,
@@ -168,6 +185,8 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     kind: z.literal("refuse-chat-draft-send"),
     scope: z.strictObject(chatScopeFields),
     messageId: idSchema,
+    clientActionId: idSchema.optional(),
+    fromChat: z.literal(true).optional(),
     queueEdit: z.literal(true).optional(),
     savedHandBack: z.literal(true).optional(),
   }),
@@ -176,6 +195,10 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     scope: z.strictObject(chatScopeFields),
     messageId: idSchema,
     clientActionId: idSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("read-chat-draft-takes"),
+    accountId: idSchema,
   }),
   z.strictObject({
     kind: z.literal("read-displaced-chat-drafts"),
@@ -189,6 +212,12 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     kind: z.literal("finish-displaced-draft-return"),
     scope: z.strictObject(chatScopeFields),
     actionId: idSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("prepare-sandbox-draft-return"),
+    sandboxSendId: idSchema,
+    accountId: idSchema,
+    address: draftTakeAddressSchema.nullable(),
   }),
   z.strictObject({
     kind: z.literal("finish-sandbox-draft-return"),
@@ -314,7 +343,7 @@ export interface LandingDraftDeleteTarget {
 
 /** What every window hears after each change. */
 export interface LandingSendsView {
-  /** Changes when a chat may recover a different set of refused prompts. */
+  /** Changes when main’s chat draft takes or recoverable prompts change. */
   readonly displacedDraftRevision?: number;
   /** An unreadable import index holds older stamps and deliveries. */
   readonly coverage: "complete" | "fresh-only";
@@ -343,6 +372,10 @@ export interface LandingDraftRetirementSnapshot {
 
 export type LandingSendsResponse =
   | { readonly kind: "draft-authored"; readonly draftId: string }
+  | {
+      readonly kind: "chat-draft-takes";
+      readonly takes: readonly ChatDraftTakeProjection[];
+    }
   | { readonly kind: "chat-draft-send-tracked" }
   | {
       readonly kind: "displaced-chat-drafts";

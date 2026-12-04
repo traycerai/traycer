@@ -2,7 +2,10 @@ import { afterEach, vi } from "vitest";
 import { launchDesktopDraftWindow } from "./desktop-draft-window";
 import { DesktopStateTestMain } from "./desktop-state-test-bridge";
 import { LandingSendsTestMain } from "./landing-sends-test-main";
-import { ManualSendsClock } from "./undelivered-sends-test-main";
+import {
+  ManualSendsClock,
+  type UndeliveredSendsTestMain,
+} from "./undelivered-sends-test-main";
 import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
@@ -35,6 +38,7 @@ export function createMirroredDraftDeliveryHarness() {
     retirements: null as LandingSendsTestMain | null,
     cleanup,
     openRenderer,
+    openRendererBeforeSnapshot,
     start,
   };
   afterEach(async () => {
@@ -50,7 +54,31 @@ export function createMirroredDraftDeliveryHarness() {
     ledger: LandingSendsTestMain,
     windowId: string,
   ): Promise<Renderer> {
+    const opened = await openRendererBeforeSnapshot(
+      main,
+      ledger,
+      windowId,
+      null,
+    );
+    opened.chat.emitLegacySnapshot(opened.session.callbacks(), identity, {
+      pendingFallback: undefined,
+      pendingReturn: undefined,
+    });
+    return opened;
+  }
+
+  async function openRendererBeforeSnapshot(
+    main: DesktopStateTestMain,
+    ledger: LandingSendsTestMain,
+    windowId: string,
+    sends: UndeliveredSendsTestMain | null,
+  ): Promise<Renderer> {
     await launchDesktopDraftWindow(main, windowId, null);
+    if (sends !== null) {
+      const { installDesktopUndeliveredSends } =
+        await import("@/lib/persist/undelivered-sends-port");
+      installDesktopUndeliveredSends(sends.bridgeFor(windowId));
+    }
     const port = await import("@/lib/persist/landing-sends-port");
     port.installDesktopLandingSends(ledger.openWindow(windowId).landingSends);
     const { useAuthStore } = await import("@/stores/auth/auth-store");
@@ -67,10 +95,6 @@ export function createMirroredDraftDeliveryHarness() {
       await import("@/stores/chats/__tests__/chat-session-test-support");
     const session = chat.createLegacyChatSessionHarness(identity);
     cleanup.push(() => session.handle.dispose());
-    chat.emitLegacySnapshot(session.callbacks(), identity, {
-      pendingFallback: undefined,
-      pendingReturn: undefined,
-    });
     return {
       session,
       chat,

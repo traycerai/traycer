@@ -12,6 +12,8 @@ import {
   observeDesktopQueueEditDrafts,
   prepareDesktopChatImageRetry,
   readDesktopDisplacedChatDrafts,
+  readDesktopChatDraftTakes,
+  returnDesktopDraftTake,
   trackDesktopChatDraftSend,
   trackDesktopQueueEditDraft,
   settleDesktopQueueEditDraft,
@@ -21,7 +23,13 @@ import {
   useLandingSendStamps,
   type DesktopDraftDelivery,
 } from "@/lib/persist/landing-sends-port";
-import type { QueueEditDraftProof } from "@traycer-clients/shared/landing-send-operations";
+import type {
+  ChatDraftTakeProjection,
+  QueueEditDraftProof,
+} from "@traycer-clients/shared/landing-send-operations";
+import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   chatRecoveryDraftId,
@@ -72,6 +80,7 @@ import {
   reconcileQueueChange,
   reconcileSnapshotChange,
   reconcileTurnSettled,
+  type ReturnedDraftSend,
   sweepStalePendingActions,
   SEND_RESTORED_NOTICE_CODE,
   turnSettledFromStatus,
@@ -848,6 +857,7 @@ export interface InterviewDeliveryRetryIdentity {
 export interface PendingChatAction {
   readonly clientActionId: string;
   readonly action: ChatOwnerActionFrame["kind"];
+  readonly resumedDraftTake?: true;
   /**
    * Queue row targeted by a queue mutation - edit, cancel, reorder, steer,
    * abort-steer, settings update - and `null` for every other action. The
@@ -5116,6 +5126,145 @@ export function createChatSessionStoreWithNotificationDependencies(
       return true;
     };
 
+    const returnReconciledDraftSends = (
+      sends: readonly ReturnedDraftSend[],
+    ): void => {
+      for (const { clientActionId, messageId } of sends) {
+        if (
+          chatDraftScope !== null &&
+          returnDesktopDraftTake(chatDraftScope, messageId, {
+            clientActionId,
+            fromChat: true,
+          }) === "displaced"
+        )
+          adoptDisplacedCustody(clientActionId);
+      }
+    };
+
+    const returnReconciledQueueEdits = (
+      settlements: readonly QueueEditSettlement[],
+    ): void => {
+      for (const settlement of settlements) {
+        if (
+          settlement.kind === "content_returned" &&
+          settlement.cause === "not_applied" &&
+          settlement.restore.draftDeliveries !== undefined &&
+          settleDesktopQueueEditDraft(
+            chatDraftScope,
+            settlement.clientActionId,
+            false,
+          )
+        ) {
+          adoptDisplacedCustody(settlement.clientActionId);
+        }
+      }
+    };
+
+    let resumedQueueDeadlineTimer: number | null = null;
+    const queueRecoveryReady = (take: ChatDraftTakeProjection): boolean => {
+      const remaining = take.queueRecoveryReadyAt - Date.now();
+      if (remaining <= 0) return true;
+      resumedQueueDeadlineTimer ??= window.setTimeout(() => {
+        resumedQueueDeadlineTimer = null;
+        reviewResumedQueueEdits();
+      }, remaining);
+      return false;
+    };
+
+    const reviewResumedQueueEdits = (): void => {
+      const state = get();
+      const scope = chatDraftScope;
+      if (
+        disposed ||
+        scope === null ||
+        !desktopLandingSends() ||
+        !state.snapshotLoaded ||
+        state.transcriptBaselineEpoch !== connectionEpoch ||
+        state.connectionStatus !== "open" ||
+        state.access?.canAct !== true ||
+        (isWindowedTranscript(state) &&
+          (!state.transcriptWindow.skeletonComplete ||
+            state.transcriptWindow.invalidated))
+      )
+        return;
+      const takes = readDesktopChatDraftTakes(scope.accountId);
+      if (takes === null) return;
+      for (const take of takes) {
+        const proof = resumedQueueEditProof(take, scope);
+        if (proof === undefined || !queueRecoveryReady(take)) continue;
+        settleDesktopQueueEditDraft(
+          take.scope,
+          take.actionId,
+          resumedQueueEditMatches(state, proof),
+        );
+      }
+    };
+
+    const restorePendingDraftTakes = (): void => {
+      if (chatDraftScope === null || !desktopLandingSends()) return;
+      const takes = readDesktopChatDraftTakes(chatDraftScope.accountId);
+      if (takes === null) return;
+      const state = get();
+      const settings =
+        state.currentComposerSettings ??
+        state.chat?.settings ??
+        pendingDraftTakeRunSettings(options.hostId);
+      const lifetime = captureAccountWriteLifetime();
+      const resumedSends = takes.filter(
+        ({ scope, initialCreate, queueEdit, returned, resumed }) =>
+          resumed &&
+          !returned &&
+          !initialCreate &&
+          !queueEdit &&
+          scope.hostId === chatDraftScope.hostId &&
+          scope.epicId === chatDraftScope.epicId &&
+          scope.chatId === chatDraftScope.chatId,
+      );
+      const obsolete = Object.values(state.pendingActions).filter(
+        (action) =>
+          action.resumedDraftTake === true &&
+          !resumedSends.some(
+            ({ actionId }) => actionId === action.clientActionId,
+          ),
+      );
+      const pending = { ...state.pendingActions };
+      let users = state.pendingUserMessages;
+      if (obsolete.length > 0) {
+        for (const { clientActionId } of obsolete)
+          delete pending[clientActionId];
+        users = users.filter(
+          (user) =>
+            Object.hasOwn(pending, user.clientActionId) ||
+            !obsolete.some(
+              ({ clientActionId }) => user.clientActionId === clientActionId,
+            ),
+        );
+      }
+      for (const take of resumedSends) {
+        const { actionId, messageId } = take;
+        if (
+          Object.hasOwn(pending, actionId) ||
+          state.messages.some((message) => message.messageId === messageId) ||
+          state.queue.items.some(
+            (item) => item.kind === "prompt" && item.messageId === messageId,
+          ) ||
+          users.some((user) => user.messageId === messageId)
+        )
+          continue;
+        const projected = pendingDraftTakeMessage(
+          take,
+          settings,
+          lifetime,
+          connectionEpoch,
+        );
+        if (projected === null) continue;
+        pending[actionId] = projected.pending;
+        users = [...users, projected.user];
+      }
+      if (users !== state.pendingUserMessages)
+        set({ pendingActions: pending, pendingUserMessages: users });
+    };
+
     const restoreDisplacedChatDrafts = (): void => {
       const state = get();
       const drafts = readDesktopDisplacedChatDrafts(chatDraftScope);
@@ -5191,7 +5340,11 @@ export function createChatSessionStoreWithNotificationDependencies(
           )
             return;
           queueMicrotask(() => {
-            if (!disposed && get().snapshotLoaded) restoreDisplacedChatDrafts();
+            if (!disposed && get().snapshotLoaded) {
+              restoreDisplacedChatDrafts();
+              restorePendingDraftTakes();
+              reviewResumedQueueEdits();
+            }
           });
         })
       : null;
@@ -5235,7 +5388,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
         return;
       }
-      if (!get().snapshotLoaded) restoreDisplacedChatDrafts();
+      const opening = !get().snapshotLoaded;
+      if (opening) restoreDisplacedChatDrafts();
       nudgeProviderAuthFailure(authFailureTurnKey);
       flushBlockDeltas();
       // Pendings dispatched on an earlier connection never see their ack, so
@@ -5263,6 +5417,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       );
       let restoredWorktreeIntentForSnapshot: StagedWorktreeIntentSource | null =
         null;
+      let returnedDraftSends: readonly ReturnedDraftSend[] = [];
       // A cancel whose ack died with the old connection: the sweep above has
       // just declared it unanswerable, so this snapshot's queue decides it
       // instead. Computed (and its memo retracted) here rather than in the
@@ -5285,6 +5440,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // record keeps watching, rather than vanishing with its action.
       //
       const queueEditSettlement = accountForQueueEdits({
+        mainOwnsDraft: desktopLandingSends(),
         records: get().queueEditRecords,
         sweptActionIds: sweep.sweptActionIds,
         evidence: queueEditEvidence({
@@ -5389,6 +5545,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         );
         restoredWorktreeIntentForSnapshot =
           settled.restoredWorktreeIntent ?? pending.restoredWorktreeIntent;
+        returnedDraftSends = [
+          ...(pending.returnedDraftSends ?? []),
+          ...(settled.returnedDraftSends ?? []),
+        ];
         // The honoured cancels join the SAME single-slot contest the two
         // reconcile passes above just ran, folded after them so a send whose
         // restoration has been waiting since before the reconnect keeps the
@@ -5737,6 +5897,10 @@ export function createChatSessionStoreWithNotificationDependencies(
           ...extra,
         };
       });
+      if (opening) restorePendingDraftTakes();
+      reviewResumedQueueEdits();
+      returnReconciledDraftSends(returnedDraftSends);
+      returnReconciledQueueEdits(queueEditSettlement.settlements);
       // The retransmit itself, after the records are re-stamped. The same
       // frame the action first went out as - same client action id, so the
       // host's journal recognises the command - through the client's raw send
@@ -7176,6 +7340,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (disposed || !hasUnconfirmedQueueEdit(get().queueEditRecords)) return;
       const state = get();
       const fold = accountForQueueEdits({
+        mainOwnsDraft: desktopLandingSends(),
         records: state.queueEditRecords,
         sweptActionIds: NO_SWEPT_ACTION_IDS,
         evidence: queueEditEvidence({
@@ -7198,6 +7363,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           lineBreakNotices,
         ),
       }));
+      returnReconciledQueueEdits(fold.settlements);
     };
 
     const publishWindowedTranscript = (
@@ -7208,6 +7374,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // rows and their provenance land in ONE `set`.
       provenance: Pick<ChatSessionState, "transcriptHydrationSequence"> | null,
     ): void => {
+      const previousWindow = get().transcriptWindow;
       const records = hydratedRecords(window);
       noteQueueEditContent(records.messages, null);
       set({
@@ -7219,6 +7386,12 @@ export function createChatSessionStoreWithNotificationDependencies(
       });
       commitChatWindowBudget(window);
       reviewUnconfirmedQueueEdits();
+      if (
+        window.skeletonComplete &&
+        !window.invalidated &&
+        (!previousWindow.skeletonComplete || previousWindow.invalidated)
+      )
+        reviewResumedQueueEdits();
     };
 
     memory.chatWindows.attach({
@@ -7848,7 +8021,11 @@ export function createChatSessionStoreWithNotificationDependencies(
           ? null
           : state.failedSendRestoration,
         actions: Object.values(state.pendingActions).filter(
-          (action) => !messageDeliveryNames(delivery, action.messageId),
+          (action) =>
+            !(
+              desktopLandingSends() &&
+              action.restore?.draftDeliveries !== undefined
+            ) && !messageDeliveryNames(delivery, action.messageId),
         ),
         // No `deliveredLastCopyActionIds` filter here, and it would now be
         // actively wrong. Delivery deletes the entry for a TEXT-ONLY prompt,
@@ -8796,11 +8973,11 @@ export function createChatSessionStoreWithNotificationDependencies(
         pending.messageId !== null &&
         pending.restore?.draftDeliveries !== undefined
       )
-        return settleDesktopChatDraftSend(
-          chatDraftScope,
-          pending.messageId,
-          false,
-        )
+        return chatDraftScope !== null &&
+          returnDesktopDraftTake(chatDraftScope, pending.messageId, {
+            clientActionId: pending.clientActionId,
+            fromChat: true,
+          }) === "displaced"
           ? "displaced"
           : "ordinary";
       return "ordinary";
@@ -10172,6 +10349,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           sendWouldQueue: frame.sendWouldQueue ?? held.sendWouldQueue,
         }));
         reviewUnconfirmedQueueEdits();
+        reviewResumedQueueEdits();
       },
       onTurnStateChanged: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
@@ -10181,6 +10359,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // take its staged worktree back with it (see the snapshot handler).
         let restoredWorktreeIntentForTurnState: StagedWorktreeIntentSource | null =
           null;
+        let returnedDraftSends: readonly ReturnedDraftSend[] = [];
         // Materializes the live row into `messages`; flush first so the turn's
         // final buffered deltas are captured before it freezes.
         flushBlockDeltas();
@@ -10273,6 +10452,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           );
           restoredWorktreeIntentForTurnState =
             settledPatch.restoredWorktreeIntent;
+          returnedDraftSends = settledPatch.returnedDraftSends ?? [];
           return {
             // Taken FIELD BY FIELD, never spread. Two of the patch's keys -
             // `appendedErrorNotices` and `restoredWorktreeIntent` - are
@@ -10363,6 +10543,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             ...(turnIdChanged ? { liveTurnUsage: null } : {}),
           };
         });
+        returnReconciledDraftSends(returnedDraftSends);
         // The other path that grows the window without seating a range:
         // `appendLiveRecords` adds the materialized row and `mapWindowMessages`
         // rewrites every record carrying the remapped turn. Same reason, same
@@ -13017,6 +13198,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         const handedBack =
           quoted &&
           shown !== null &&
+          shown.mainDisplaced !== true &&
           shown.browserAnnotations.length === 0 &&
           !containsImageAtoms(shown.content) &&
           !containsFileAttachments(shown.content);
@@ -13080,8 +13262,6 @@ export function createChatSessionStoreWithNotificationDependencies(
             lastCopyPrompts,
           };
         });
-        if (handedBack)
-          finishDesktopDisplacedDraftReturn(chatDraftScope, clientActionId);
       },
       stateFailedSendRestoration: (clientActionId) => {
         // The prompt is NOT going to the composer, so the binding its
@@ -13354,6 +13534,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       dispose: () => {
         if (disposed) return;
         stopDisplacedRecovery?.();
+        if (resumedQueueDeadlineTimer !== null)
+          window.clearTimeout(resumedQueueDeadlineTimer);
         unsubscribeSendTimings?.();
         sendTimings.clear();
         // BEFORE `disposed = true` and before the store leaves
@@ -14477,6 +14659,108 @@ function setupFailedQueueRowRestore(
 
 /** See the identically-named constant in the seed-hold driver. */
 const EMPTY_SETUP_CARD_WINDOWS: ReadonlyArray<SetupCardWindowIdentity> = [];
+
+function resumedQueueEditProof(
+  take: ChatDraftTakeProjection,
+  scope: ChatDraftTakeProjection["scope"],
+): QueueEditDraftProof | undefined {
+  return take.resumed &&
+    take.queueEdit &&
+    !take.returned &&
+    take.scope.accountId === scope.accountId &&
+    take.scope.hostId === scope.hostId &&
+    take.scope.epicId === scope.epicId &&
+    take.scope.chatId === scope.chatId
+    ? take.queueEditProof
+    : undefined;
+}
+
+function resumedQueueEditMatches(
+  state: ChatSessionState,
+  proof: QueueEditDraftProof,
+): boolean {
+  return (
+    state.queue.items.some(
+      (row) =>
+        row.kind === "prompt" &&
+        row.messageId === proof.messageId &&
+        queueEditHostContentFingerprint(row.message.content) ===
+          proof.fingerprint,
+    ) ||
+    state.messages.some(
+      (row) =>
+        row.role === "user" &&
+        row.messageId === proof.messageId &&
+        queueEditHostContentFingerprint(row.message.content) ===
+          proof.fingerprint,
+    )
+  );
+}
+
+function pendingDraftTakeRunSettings(hostId: string): ChatRunSettings {
+  const remembered = useComposerRunSettingsStore
+    .getState()
+    .getGlobalRunSettings(hostId);
+  if (remembered !== null) return remembered;
+  const defaults = useSettingsStore.getState();
+  return buildChatRunSettings({
+    selection: defaults.defaultSelection,
+    permission: defaults.defaultPermission,
+    reasoning: defaults.defaultReasoning,
+    serviceTier: defaults.defaultServiceTier,
+    ultracode: false,
+  });
+}
+
+function pendingDraftTakeMessage(
+  take: ChatDraftTakeProjection,
+  settings: ChatRunSettings,
+  lifetime: AccountWriteLifetime,
+  connectionEpoch: number,
+): {
+  readonly pending: PendingChatAction;
+  readonly user: PendingUserMessage;
+} | null {
+  const { scope, actionId, messageId, submitted } = take;
+  const row = parseMirroredDraftRow(submitted);
+  const content = jsonContentRecordV100.schema.safeParse(row?.content);
+  if (!content.success) return null;
+  const sender = { type: "user" as const, userId: scope.accountId };
+  const accountContext = useAccountContextStore.getState().accountContext;
+  const restore: ChatSendRestore = {
+    content: content.data,
+    browserAnnotations: parseBrowserAnnotationRecords(row?.browserAnnotations),
+    draftDeliveries: [],
+    lifetime,
+  };
+  const timestamp =
+    typeof row?.lastTouchedAt === "number" ? row.lastTouchedAt : Date.now();
+  const pending: PendingChatAction = {
+    ...basicPending(actionId, "send"),
+    resumedDraftTake: true,
+    messageId,
+    restore,
+    sender,
+    settings,
+    accountContext,
+    createdAt: timestamp,
+    connectionEpoch,
+  };
+  const user: PendingUserMessage = {
+    clientActionId: actionId,
+    messageId,
+    content: content.data,
+    attachments: buildAttachmentsFromJSONContent(content.data),
+    sender,
+    settings,
+    timestamp,
+    restore,
+    accountContext,
+    deliveryPolicy: null,
+    restoreWorktreeIntent: null,
+  };
+  return { pending, user };
+}
 
 function basicPending(
   clientActionId: string,

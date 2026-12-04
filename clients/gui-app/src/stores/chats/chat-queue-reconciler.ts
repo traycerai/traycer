@@ -259,7 +259,32 @@ export function worktreeSweepFor(
  * settled patch below is applied by spreading it into the state update, and a
  * colliding name would silently replace the ring with the delta.
  */
+export interface ReturnedDraftSend {
+  readonly clientActionId: string;
+  readonly messageId: string;
+}
+
+function returnedDraftSend(
+  previous: readonly ReturnedDraftSend[] | undefined,
+  action: {
+    readonly clientActionId: string;
+    readonly action: string;
+    readonly messageId: string;
+    readonly restore: ChatSendRestore;
+  },
+): Pick<ReconcileSnapshotPatch, "returnedDraftSends"> {
+  if (action.action !== "send" || action.restore.draftDeliveries === undefined)
+    return {};
+  return {
+    returnedDraftSends: [
+      ...(previous ?? []),
+      { clientActionId: action.clientActionId, messageId: action.messageId },
+    ],
+  };
+}
+
 export type ReconcileSnapshotPatch = {
+  readonly returnedDraftSends?: readonly ReturnedDraftSend[];
   readonly pendingActions: Readonly<Record<string, PendingChatAction>>;
   readonly acceptedActions: Readonly<Record<string, AcceptedChatAction>>;
   readonly pendingUserMessages: ReadonlyArray<PendingUserMessage>;
@@ -1260,9 +1285,14 @@ export function reconcileSnapshotChange(
       // would restore or state text that is about to materialize anyway: the
       // same manufactured duplicate this pass exists to prevent, one side over.
       // Its ack, or the next connection's snapshot, settles it truthfully.
-      if (pending.connectionEpoch >= input.connectionEpoch) {
+      if (!fromEarlierConnection(pending, input.connectionEpoch)) {
         return next;
       }
+      const handBack = returnedDraftSend(next.returnedDraftSends, {
+        ...pending,
+        messageId: pending.messageId,
+        restore: pending.restore,
+      });
       // The slot is taken by a longer-waiting send. Keep first-writer-wins,
       // but SETTLE this one rather than leaving it parked: its ack died with
       // the connection and this snapshot is authoritative, so it can never
@@ -1292,6 +1322,7 @@ export function reconcileSnapshotChange(
         };
         return {
           ...next,
+          ...handBack,
           pendingActions: withoutPendingAction(
             next.pendingActions,
             pending.clientActionId,
@@ -1325,6 +1356,7 @@ export function reconcileSnapshotChange(
       };
       return {
         ...next,
+        ...handBack,
         pendingActions: withoutPendingAction(
           next.pendingActions,
           pending.clientActionId,
@@ -1360,6 +1392,16 @@ export function reconcileSnapshotChange(
 }
 
 const NO_SETTLED_ACCEPTED_IDS: ReadonlySet<string> = new Set();
+
+function fromEarlierConnection(
+  pending: PendingChatAction,
+  connectionEpoch: number,
+): boolean {
+  return (
+    pending.resumedDraftTake !== true &&
+    pending.connectionEpoch < connectionEpoch
+  );
+}
 
 /**
  * Settle ACCEPTED sends the snapshot cannot account for.
@@ -1447,6 +1489,11 @@ function reconcileAcceptedSends(
       if (accepted.messageId === input.deliveryViewMessageId) return next;
       // ...and absence is evidence only against a dead connection.
       if (accepted.connectionEpoch >= input.connectionEpoch) return next;
+      const handBack = returnedDraftSend(next.returnedDraftSends, {
+        ...accepted,
+        messageId: accepted.messageId,
+        restore: accepted.restore,
+      });
       const settledAcceptedActionIds = new Set(next.settledAcceptedActionIds);
       settledAcceptedActionIds.add(accepted.clientActionId);
       const account: DeadSendAccount = {
@@ -1474,6 +1521,7 @@ function reconcileAcceptedSends(
         };
         return {
           ...next,
+          ...handBack,
           settledAcceptedActionIds,
           appendedErrorNotices: [
             ...next.appendedErrorNotices,
@@ -1487,6 +1535,7 @@ function reconcileAcceptedSends(
       }
       return {
         ...next,
+        ...handBack,
         settledAcceptedActionIds,
         failedSendRestoration: {
           clientActionId: accepted.clientActionId,
@@ -1549,6 +1598,7 @@ export type ReconcileTurnSettledInput = {
 };
 
 export type ReconcileTurnSettledPatch = {
+  readonly returnedDraftSends?: readonly ReturnedDraftSend[];
   readonly pendingUserMessages: ReadonlyArray<PendingUserMessage>;
   readonly failedSendRestoration: FailedSendRestorationState | null;
   /** Delta, appended by the caller - see {@link ReconcileSnapshotPatch}. */
@@ -1722,7 +1772,15 @@ export function reconcileTurnSettled(
         currentAccountContext: input.currentAccountContext,
       },
     }));
+  const returnedDraftSends = stranded.flatMap(
+    ({ clientActionId, messageId, restore }) =>
+      !confirmedMessageIds.has(messageId) &&
+      restore.draftDeliveries !== undefined
+        ? [{ clientActionId, messageId }]
+        : [],
+  );
   return {
+    ...(returnedDraftSends.length === 0 ? {} : { returnedDraftSends }),
     // Every stranded row this pass settled - restored or stated - takes its
     // accepted record with it, so no later pass can find the same send
     // unaccounted for and recover it twice.
