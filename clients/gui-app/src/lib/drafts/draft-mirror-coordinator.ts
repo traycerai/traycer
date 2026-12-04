@@ -1706,7 +1706,9 @@ export function upsertMirroredDraft(
   let dispatchSignal = signal;
   if (
     desktopLandingSends() &&
-    (draft.kind === "chat-composer" || draft.kind === "new-chat")
+    (draft.kind === "landing" ||
+      draft.kind === "chat-composer" ||
+      draft.kind === "new-chat")
   ) {
     if (
       accountId === null ||

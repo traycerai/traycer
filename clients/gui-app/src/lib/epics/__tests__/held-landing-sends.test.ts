@@ -1222,6 +1222,66 @@ describe("a landing Send on the desktop", () => {
     },
   );
 
+  it.each(["before Quit", "during Quit"] as const)(
+    "keeps the first delete acknowledgement when the retirement write recovers %s",
+    async (recovery) => {
+      const main = await startMain(null);
+      const host = new FakeHost();
+      const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+      await applyIncoming(sender, adoptedOffer(DRAFT, HOST));
+      await writeDraft(sender, DRAFT, "ship it");
+      host.rows.set(DRAFT, adoptedOffer(DRAFT, HOST));
+      sender.driveWithoutMirror();
+      const deleteReply = Promise.withResolvers<void>();
+      host.beforeDelete = deleteReply.promise;
+      const send = await pressSend(sender, "epic-a", ALICE, DRAFT);
+      if (send.kind !== "send" || send.send.stamp === null)
+        throw new Error("expected a saved send stamp");
+      const fault = vi.spyOn(main.fs, "writeFile").mockImplementation(() => {
+        throw Object.assign(new Error("directory is read-only"), {
+          code: "EACCES",
+        });
+      });
+      try {
+        expect(
+          sender.port.settleLandingSend({
+            draftId: DRAFT,
+            stamp: send.send.stamp,
+            outcome: "landed",
+          }),
+        ).toBe("unavailable");
+        await vi.waitFor(() => expect(host.deleteAttempts).toEqual([DRAFT]));
+        if (recovery === "before Quit") fault.mockRestore();
+        let quitFinished = false;
+        const quitting = main.store.flushLandingRetirementsAtQuit().then(() => {
+          quitFinished = true;
+        });
+        if (recovery === "during Quit") {
+          fault.mockRestore();
+          // The renderer's settlement retry saves while Quit is waiting.
+          expect(await send.send.settle("landed")).toBe("settled");
+        }
+        await elapse(1);
+        expect.soft(main.store.retiredState(DRAFT)).toBe("retired");
+        expect.soft(quitFinished).toBe(false);
+        deleteReply.resolve();
+        await landed(quitting);
+        await elapse(0);
+        expect(host.rows.has(DRAFT)).toBe(false);
+        expect(host.deleteAttempts).toEqual([DRAFT]);
+        const saved = await readFile(
+          join(main.directory, "landing-sends.json"),
+          "utf8",
+        );
+        expect(saved).not.toContain('"accountId"');
+        expect(main.view().retiredDraftIds).toEqual([DRAFT]);
+      } finally {
+        fault.mockRestore();
+        deleteReply.resolve();
+      }
+    },
+  );
+
   it("checks an overdue stamp revealed by the index after servicing fresh sends during the hold", async () => {
     const host = new FakeHost();
     const directory = await stopWithOverdueSend(host);
@@ -2016,6 +2076,46 @@ describe("a landing Send on the desktop", () => {
       },
     });
   });
+
+  it.each(["no mirror write", "mirror write after Send"] as const)(
+    "settles a new draft using main's publication evidence (%s)",
+    async (publication) => {
+      const main = await startMain(null);
+      const host = new FakeHost();
+      const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+      const id = sender.drafts.useLandingDraftStore
+        .getState()
+        .createDraft(null);
+      await writeDraft(sender, id, "ship it");
+      const send = await pressSend(sender, "epic-a", ALICE, id);
+      if (send.kind !== "send") throw new Error(send.reason);
+
+      if (publication === "mirror write after Send") {
+        sender.bindMirror();
+        sender.mirror.bindLandingAdoptionHost(HOST);
+        await vi.waitFor(() => expect(host.rows.has(id)).toBe(true));
+      }
+      await send.send.land(() => send.send.dropAsSent());
+      sender.driveWithoutMirror();
+      await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+      expect(host.rows.has(id)).toBe(false);
+      expect(host.deleteAttempts).toEqual(
+        publication === "no mirror write" ? [] : [id],
+      );
+      const confirmedAt: unknown = expect.any(Number);
+      expect(
+        JSON.parse(
+          await readFile(join(main.directory, "landing-sends.json"), "utf8"),
+        ),
+      ).toMatchObject({
+        body: {
+          retirements: {
+            entries: { [id]: { hostDeleteConfirmedAt: confirmedAt } },
+          },
+        },
+      });
+    },
+  );
 
   it("learns the owner's route for a moved successor sent before its host echo", async () => {
     const main = await startMain(null);

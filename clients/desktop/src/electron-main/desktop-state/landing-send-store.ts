@@ -73,6 +73,7 @@ export const LANDING_SENDS_CLEARED_BY_STORE: ReadonlySet<string> = new Set([
 const FORMAT_VERSION = 2;
 const RETRY_BASE_MS = 1_000;
 const QUIT_LANDING_DELETE_WAIT_MS = 1_000;
+const UNPUBLISHED_DRAFT_ID_CAP = 10_000;
 const RETRY_MAX_MS = 30_000;
 
 type LandingSendWrite =
@@ -116,7 +117,6 @@ interface PendingRetirement {
   readonly delivery: Omit<StoredDelivery, "revision"> | null;
   readonly confirmedAt: number | null;
   readonly windowId: string | null;
-  readonly deleteRevision?: number;
 }
 
 type SettleRequest = Extract<LandingSendsRequest, { kind: "settle" }>;
@@ -252,6 +252,7 @@ export class LandingSendStore {
   private accountEvidenceReady = (): boolean => true;
   private isCurrentDraftAccount = (_accountId: string): boolean => true;
   private readonly freshDraftIds = new Set<string>();
+  private readonly unpublishedDraftIds = new Set<string>();
   private retirementView: LandingDraftRetirementSnapshot = {
     revision: 0,
     retiredIds: null,
@@ -275,6 +276,11 @@ export class LandingSendStore {
   private inMemoryDeliveryRevision = 0;
   private knownChatSends: readonly TrackedChatSend[] = [];
   private readonly pendingRetirements = new Map<string, PendingRetirement>();
+  /** Scoped delete revisions stay valid when the ledger saves the retirement. */
+  private readonly landingDeleteRevisions = new Map<
+    string,
+    { readonly revision: number; readonly accountId: string }
+  >();
   private readonly heldChatSends = new Map<string, HeldChatSend>();
   private readonly preparingImageRetries = new Map<string, string>();
   private displacedDraftRevision = 0;
@@ -586,12 +592,10 @@ export class LandingSendStore {
     this.flushPendingRetirements();
     const owesDelete = (): boolean =>
       (this.liveWindows?.().length ?? 0) > 0 &&
-      [...this.pendingRetirements.values()].some(
-        ({ delivery, deleteRevision, confirmedAt }) =>
-          deleteRevision !== undefined &&
-          confirmedAt === null &&
-          delivery?.deleteTarget != null &&
-          this.isCurrentDraftAccount(delivery.deleteTarget.accountId),
+      [...this.landingDeleteRevisions].some(
+        ([id, { accountId }]) =>
+          this.pendingRetirements.get(id)?.confirmedAt == null &&
+          this.isCurrentDraftAccount(accountId),
       );
     if (!owesDelete()) return;
     await new Promise<void>((resolve) => {
@@ -1014,7 +1018,10 @@ export class LandingSendStore {
       return this.acknowledgeDeliveries(windowId, request);
     if (request.kind === "confirm-delete") {
       const pending = this.pendingRetirements.get(request.draftId);
-      if (pending?.deleteRevision !== undefined)
+      if (
+        pending !== undefined &&
+        this.landingDeleteRevisions.has(request.draftId)
+      )
         return this.confirmPendingLandingDelete(request, pending);
     }
     if (this.hasInMemoryDeletes()) {
@@ -1038,6 +1045,11 @@ export class LandingSendStore {
       });
     if (request.kind === "allocate-draft") {
       const draftId = randomUUID();
+      this.unpublishedDraftIds.add(draftId);
+      if (this.unpublishedDraftIds.size > UNPUBLISHED_DRAFT_ID_CAP) {
+        const oldest = this.unpublishedDraftIds.values().next();
+        if (!oldest.done) this.unpublishedDraftIds.delete(oldest.value);
+      }
       if (!this.retirementReady()) {
         this.freshDraftIds.add(draftId);
         this.emitRetirementChange();
@@ -1052,6 +1064,7 @@ export class LandingSendStore {
       if (request.writingTo !== undefined && state === "live") {
         if (this.isRetiredAccount(request.writingTo.accountId))
           return unchanged(ACCOUNT_EVIDENCE_UNAVAILABLE);
+        this.unpublishedDraftIds.delete(request.draftId);
         this.publishingDrafts.set(request.draftId, request.writingTo);
       }
       return state === "unknown"
@@ -2356,7 +2369,9 @@ export class LandingSendStore {
       if (!this.commit(next, what)) return false;
     }
     this.pendingRetirements.delete(draftId);
-    for (const observed of this.takeAcks.values()) observed.delete(draftId);
+    this.unpublishedDraftIds.delete(draftId);
+    if (delivery?.epicId != null) this.publishingDrafts.delete(draftId);
+    if (confirmedAt !== null) this.forgetLandingDeleteRevision(draftId);
     if (this.retirementView.pendingIds?.includes(draftId))
       this.emitRetirementChange();
     return true;
@@ -2370,7 +2385,7 @@ export class LandingSendStore {
       intent.delivery?.epicId == null ||
       intent.delivery.deleteTarget === null ||
       intent.confirmedAt !== null ||
-      intent.deleteRevision !== undefined
+      this.landingDeleteRevisions.has(id)
     )
       return false;
     const deleteRevision =
@@ -2379,7 +2394,10 @@ export class LandingSendStore {
         this.readyState().deliveryRevision,
       ) + 1;
     this.inMemoryDeliveryRevision = deleteRevision;
-    this.pendingRetirements.set(id, { ...intent, deleteRevision });
+    this.landingDeleteRevisions.set(id, {
+      revision: deleteRevision,
+      accountId: intent.delivery.deleteTarget.accountId,
+    });
     return true;
   }
 
@@ -2559,7 +2577,12 @@ export class LandingSendStore {
           : null
         : (stamp.draftHostId ?? stamp.hostId);
     return {
-      confirmedAt: null,
+      // A current-process ID main minted and never admitted for publication
+      // cannot have a host row. An older unknown route still needs an owner offer.
+      confirmedAt:
+        hostId === null && this.unpublishedDraftIds.has(draftId)
+          ? this.options.clock.now()
+          : null,
       windowId,
       delivery: {
         draftId,
@@ -2614,9 +2637,10 @@ export class LandingSendStore {
     request: Extract<LandingSendsRequest, { kind: "confirm-delete" }>,
     intent: PendingRetirement,
   ): LandingSendsAnswer {
-    const { deleteRevision, delivery } = intent;
+    const { delivery } = intent;
     if (
-      deleteRevision !== request.revision ||
+      this.landingDeleteRevisions.get(request.draftId)?.revision !==
+        request.revision ||
       delivery?.deleteTarget?.hostId !== request.hostId ||
       delivery.deleteTarget.accountId !== request.accountId ||
       delivery.deleteTarget.retract !== request.retract ||
@@ -2640,24 +2664,31 @@ export class LandingSendStore {
     });
   }
 
+  private forgetLandingDeleteRevision(id: string): boolean {
+    if (!this.landingDeleteRevisions.delete(id)) return false;
+    for (const observed of this.takeAcks.values()) observed.delete(id);
+    return true;
+  }
+
   private confirmDelete(
     request: Extract<LandingSendsRequest, { readonly kind: "confirm-delete" }>,
     state: LandingSendsState,
   ): LandingSendsAnswer {
+    const { draftId, revision } = request;
+    const fromPending =
+      this.landingDeleteRevisions.get(draftId)?.revision === revision;
     const delivery = state.deliveries.find(
-      ({ draftId, revision }) =>
-        draftId === request.draftId && revision === request.revision,
+      (row) =>
+        row.draftId === draftId && (row.revision === revision || fromPending),
     );
+    const scoped =
+      fromPending ||
+      state.retirements.entries.get(draftId)?.taken !== undefined;
     if (
       delivery?.deleteTarget?.hostId !== request.hostId ||
       delivery.deleteTarget.accountId !== request.accountId ||
       delivery.deleteTarget.retract !== request.retract ||
-      !this.final(
-        delivery.revision,
-        state.retirements.entries.get(request.draftId)?.taken === undefined
-          ? undefined
-          : request.draftId,
-      )
+      !this.final(revision, scoped ? draftId : undefined)
     )
       return unchanged({ kind: "stale", view: this.viewOf(state) });
     const retirements = confirmLandingDraftHostDelete(
@@ -2670,12 +2701,14 @@ export class LandingSendStore {
     if (!this.commit({ ...state, retirements }, "confirm-delete"))
       return unchanged({ kind: "unavailable", reason: "not saved" });
     this.prune();
+    const tracked = this.forgetLandingDeleteRevision(draftId);
+    if (tracked) this.emit();
     return {
       response: {
         kind: "delete-confirmed",
         view: this.viewOf(this.readyState()),
       },
-      changed: true,
+      changed: !tracked,
       delivered: null,
     };
   }
@@ -2717,9 +2750,9 @@ export class LandingSendStore {
   private hasInMemoryDeletes(): boolean {
     return (
       this.takenDraftReceipts.size > 0 ||
-      [...this.pendingRetirements.values()].some(
-        ({ deleteRevision, confirmedAt }) =>
-          deleteRevision !== undefined && confirmedAt === null,
+      [...this.pendingRetirements].some(
+        ([id, { confirmedAt }]) =>
+          this.landingDeleteRevisions.has(id) && confirmedAt === null,
       )
     );
   }
@@ -2742,7 +2775,8 @@ export class LandingSendStore {
     for (const { draftId, revision, deleteTarget } of durableDeliveries) {
       const taking = this.takenDraftReceipts.has(draftId);
       if (
-        this.pendingRetirements.get(draftId)?.deleteRevision !== undefined ||
+        (this.pendingRetirements.has(draftId) &&
+          this.landingDeleteRevisions.has(draftId)) ||
         (this.indexHeld && !this.freshDraftIds.has(draftId) && !taking)
       )
         continue;
@@ -2757,11 +2791,8 @@ export class LandingSendStore {
         ...(taken ? { taken: true as const } : {}),
       });
     }
-    for (const {
-      delivery,
-      confirmedAt,
-      deleteRevision,
-    } of this.pendingRetirements.values()) {
+    for (const [id, { delivery, confirmedAt }] of this.pendingRetirements) {
+      const deleteRevision = this.landingDeleteRevisions.get(id)?.revision;
       if (
         delivery?.deleteTarget == null ||
         confirmedAt !== null ||
