@@ -121,18 +121,19 @@ async function writeLiveRecord(
   );
 }
 
-function firstLine(child: ChildProcess): Promise<string> {
+/**
+ * The worker's next stdout line. A line written just before the worker exits
+ * is still delivered: the reader ends only when stdout does.
+ */
+function workerLines(child: ChildProcess): () => Promise<string> {
   const stdout = child.stdout;
   if (stdout === null) throw new Error("worker stdout is unavailable");
-  const lines = createInterface({ input: stdout });
-  return new Promise((resolve, reject) => {
-    lines.once("line", (line) => {
-      lines.close();
-      resolve(line);
-    });
-    child.once("error", reject);
-    child.once("exit", (code) => reject(new Error(`worker exited ${code}`)));
-  });
+  const lines = createInterface({ input: stdout })[Symbol.asyncIterator]();
+  return async () => {
+    const next = await lines.next();
+    if (next.done === true) throw new Error("worker ended before its reply");
+    return next.value;
+  };
 }
 
 async function spawnCompetingClaimWorker(
@@ -143,9 +144,10 @@ async function spawnCompetingClaimWorker(
   const script = `
     import { existsSync } from "node:fs";
     import { claimSupervisorHome } from "./src/host/supervisor-lock.ts";
+    process.stdout.write("ready\\n");
     while (!existsSync(${JSON.stringify(startFile)})) await new Promise((resolve) => setTimeout(resolve, 5));
     const result = await claimSupervisorHome("production", null);
-    process.stdout.write(JSON.stringify({ kind: result.kind, pid: process.pid }) + "\\n");
+    process.stdout.write(JSON.stringify({ kind: result.kind, guarded: result.kind === "ours" && result.lock.guarded(), pid: process.pid }) + "\\n");
     if (result.kind === "ours") {
       while (!existsSync(${JSON.stringify(releaseFile)})) await new Promise((resolve) => setTimeout(resolve, 5));
       await result.lock.release();
@@ -153,7 +155,7 @@ async function spawnCompetingClaimWorker(
   `;
   const worker = spawn("bun", ["-e", script], {
     cwd: fileURLToPath(new URL("../../..", import.meta.url)),
-    env: { HOME: homeRoot, PATH: process.env.PATH },
+    env: { HOME: homeRoot, USERPROFILE: homeRoot, PATH: process.env.PATH },
     stdio: ["ignore", "pipe", "pipe"],
   });
   children.push(worker);
@@ -340,21 +342,24 @@ describe("claimSupervisorHome", () => {
         setTimeout(() => resolve("waiting"), 500),
       ),
     ]);
-    expect(undecided).toBe("waiting");
-    if (holder.pid === undefined) throw new Error("holder has no pid");
-    await file.writeFile(
-      JSON.stringify({
-        pid: holder.pid,
-        reason: "host-supervisor",
-        startedAt: new Date().toISOString(),
-        hostname: null,
-        token: `filling-${holder.pid}`,
-        processStartedAtMs: null,
-        processStartIdentity: readProcessStartIdentity(holder.pid),
-        servedStopIntent: null,
-      }),
-    );
-    await file.close();
+    try {
+      expect(undecided).toBe("waiting");
+      if (holder.pid === undefined) throw new Error("holder has no pid");
+      await file.writeFile(
+        JSON.stringify({
+          pid: holder.pid,
+          reason: "host-supervisor",
+          startedAt: new Date().toISOString(),
+          hostname: null,
+          token: `filling-${holder.pid}`,
+          processStartedAtMs: null,
+          processStartIdentity: readProcessStartIdentity(holder.pid),
+          servedStopIntent: null,
+        }),
+      );
+    } finally {
+      await file.close();
+    }
 
     const claim = await pending;
 
@@ -490,14 +495,25 @@ describe("claimSupervisorHome", () => {
         roundStart,
         roundRelease,
       );
-      const firstResult = firstLine(first);
-      const secondResult = firstLine(second);
+      const readFirst = workerLines(first);
+      const readSecond = workerLines(second);
+      // Both have loaded the lock module and wait at the gate, so both claim
+      // after it opens.
+      expect(await Promise.all([readFirst(), readSecond()])).toEqual([
+        "ready",
+        "ready",
+      ]);
       await writeFile(roundStart, "go");
-      const lines = await Promise.all([firstResult, secondResult]);
-      const oursCount = lines.filter(
-        (line) => JSON.parse(line).kind === "ours",
-      ).length;
-      expect(oursCount).toBe(1);
+      const results = (await Promise.all([readFirst(), readSecond()])).map(
+        (line) => {
+          const { kind, guarded } = JSON.parse(line) as {
+            readonly kind: string;
+            readonly guarded: boolean;
+          };
+          return `${kind}${guarded ? " guarded" : ""}`;
+        },
+      );
+      expect(results.sort()).toEqual(["ours guarded", "taken"]);
       await writeFile(roundRelease, "release");
       await Promise.all([waitForExit(first), waitForExit(second)]);
     }

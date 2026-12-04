@@ -1065,6 +1065,8 @@ describe("runHostStart - supervisor home lock lifecycle", () => {
       throw new Error("test lifecycle dependency missing");
     const order: string[] = [];
     let guarded = false;
+    // Each ensure stays pending until the test lets it finish.
+    const finishEnsure: (() => void)[] = [];
     const scripted = withScriptedAttempts(
       {
         ...deps,
@@ -1075,9 +1077,14 @@ describe("runHostStart - supervisor home lock lifecycle", () => {
             kind: "ours",
             lock: {
               guarded: () => guarded,
-              ensure: async () => {
+              ensure: () => {
                 order.push("ensure");
-                guarded = true;
+                return new Promise<void>((resolve) => {
+                  finishEnsure.push(() => {
+                    guarded = true;
+                    resolve();
+                  });
+                });
               },
               release: async () => undefined,
             },
@@ -1102,10 +1109,21 @@ describe("runHostStart - supervisor home lock lifecycle", () => {
       },
     };
 
-    await runUntilExit(
+    const run = runUntilExit(
       () => runHostStart({ environment: "production", cwd: null }, traced),
       recorded,
     );
+    for (const pending of [
+      ["spawn", "ensure"],
+      ["spawn", "ensure", "spawn", "ensure"],
+    ]) {
+      await vi.waitFor(() => expect(order).toEqual(pending));
+      // While ensure is pending, no relaunch spawns.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(order).toEqual(pending);
+      finishEnsure.shift()?.();
+    }
+    await run;
 
     expect(order).toEqual(["spawn", "ensure", "spawn", "ensure", "spawn"]);
   });
@@ -1116,6 +1134,9 @@ describe("runHostStart - supervisor home lock lifecycle", () => {
     if (lifecycle === undefined)
       throw new Error("test lifecycle dependency missing");
     const order: string[] = [];
+    let finishEnsure: () => void = () => {
+      throw new Error("ensure was never entered");
+    };
     const base: Partial<RunHostStartDeps> = {
       ...deps,
       lifecycle: {
@@ -1124,8 +1145,11 @@ describe("runHostStart - supervisor home lock lifecycle", () => {
           kind: "ours",
           lock: {
             guarded: () => false,
-            ensure: async () => {
+            ensure: () => {
               order.push("ensure");
+              return new Promise<void>((resolve) => {
+                finishEnsure = resolve;
+              });
             },
             release: async () => undefined,
           },
@@ -1140,6 +1164,11 @@ describe("runHostStart - supervisor home lock lifecycle", () => {
 
     await fireTick(rig);
 
+    await vi.waitFor(() => expect(order).toEqual(["ensure"]));
+    // While ensure is pending, nothing is republished.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(order).toEqual(["ensure"]);
+    finishEnsure();
     await vi.waitFor(() => expect(order).toEqual(["ensure", "republish"]));
     child.emit("exit", 0, null);
     await waitForExit(recorded);

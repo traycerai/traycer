@@ -923,8 +923,15 @@ realProcessScenarios(
         await first.command("write");
         await first.command("write");
         await first.command("mark-owed");
+        await first.command("remove-owed");
         const marked = await readFile(first.paths.runState, "utf8");
         expect(JSON.parse(marked).owesSuccessor).toBe(true);
+        // Only the lock says the first is still there.
+        await expect(access(first.paths.record)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+        const held = await readLockHolder(first.paths.lock);
+        expect(held.kind === "held" ? held.holder.pid : null).toBe(first.pid);
 
         const beside = await startSupervisorWorker(home, "unattended", {
           servedStopIntent: null,
