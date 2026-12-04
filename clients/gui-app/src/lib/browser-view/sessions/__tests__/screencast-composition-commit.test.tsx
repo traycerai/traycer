@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fireEvent } from "@testing-library/react";
+import type { BrowserScreencastClientFrame } from "@traycer/protocol/host/browser/contracts";
 import type { ScreencastController } from "@/lib/browser-view/sessions/screencast-controller";
 import {
   FRAME_METADATA,
@@ -77,6 +78,107 @@ function endCompositionOnBlur(
     { once: true },
   );
 }
+
+function advertiseCompositionTarget(controller: ScreencastController): void {
+  controller.notePresentedFrame(presentedAt(7));
+  controller.noteCompositionCapability({
+    kind: "compositionCapability",
+    hasBinaryPayload: false,
+    supported: true,
+    target: {
+      targetToken: "editable-original",
+      aim: { kind: "jpeg", castSequence: 7 },
+    },
+  });
+}
+
+function mirroredInput(
+  sent: readonly BrowserScreencastClientFrame[],
+): string[] {
+  return sent.flatMap((frame) => {
+    if (frame.kind === "composition") {
+      const operation = frame.operation;
+      return [
+        operation.kind === "cancel"
+          ? "cancel"
+          : `${operation.kind} ${operation.text}`,
+      ];
+    }
+    return pageInput([frame]);
+  });
+}
+
+describe("marked text on an authorized route", () => {
+  it("ignores a confirming input and commits once before the ordinary tap", () => {
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    armViaGesture(mounted, 1);
+    advertiseCompositionTarget(controller);
+    compose(imeInput, "cat");
+    fireEvent(
+      imeInput,
+      new InputEvent("input", {
+        bubbles: true,
+        inputType: "insertFromComposition",
+        data: "cat",
+      }),
+    );
+    press(overlay, "touch");
+    fireEvent.compositionEnd(imeInput, { data: "cat" });
+    expect(mirroredInput(sent)).toEqual([
+      "update cat",
+      "commit cat",
+      "down",
+      "up",
+    ]);
+  });
+
+  it("keeps distinct held snapshots, a nonterminal empty update, and the final", () => {
+    const { controller, imeInput, sent } = mountController(undefined);
+    fireEvent.focus(imeInput);
+    advertiseCompositionTarget(controller);
+    compose(imeInput, "c");
+    composeTo(imeInput, "ca");
+    composeTo(imeInput, "ca");
+    composeTo(imeInput, "cat");
+    composeTo(imeInput, "");
+    fireEvent.compositionEnd(imeInput, { data: "cat" });
+    controller.noteArmed(1);
+    expect(mirroredInput(sent)).toEqual([
+      "update c",
+      "update ca",
+      "update cat",
+      "update ",
+      "commit cat",
+    ]);
+  });
+
+  it.each([
+    ["text budget", ["a".repeat(2048), "b".repeat(2049)]],
+    ["frame budget", Array.from({ length: 129 }, (_, index) => String(index))],
+  ])(
+    "discards an over-limit held generation in full under the %s",
+    (_budget, values) => {
+      const { controller, imeInput, sent } = mountController(undefined);
+      fireEvent.focus(imeInput);
+      advertiseCompositionTarget(controller);
+      compose(imeInput, "keep");
+      fireEvent.compositionEnd(imeInput, { data: "keep" });
+      fireEvent.compositionStart(imeInput);
+      for (const value of values) composeTo(imeInput, value);
+      fireEvent.compositionEnd(imeInput, { data: "discard" });
+      controller.noteArmed(1);
+      compose(imeInput, "next");
+      fireEvent.compositionEnd(imeInput, { data: "next" });
+      expect(mirroredInput(sent)).toEqual([
+        "update keep",
+        "commit keep",
+        "update next",
+        "commit next",
+      ]);
+    },
+  );
+});
 
 describe("a press while the keyboard composes", () => {
   it.each(PRESS_TYPES)(

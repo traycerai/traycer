@@ -435,6 +435,7 @@ interface LivePointer extends PressPointer {
 }
 
 const MAX_HELD_POINTER_MOVES = 120;
+const MAX_HELD_COMPOSITION_FRAMES = 128;
 
 type CompositionCapability = Extract<
   BrowserScreencastServerFrame,
@@ -1487,6 +1488,29 @@ export function createScreencastController(options: {
       previous.frame.operation.selectionEnd === operation.selectionEnd
     )
       return true;
+    let heldFrames = 0;
+    let heldText = operation.kind === "cancel" ? 0 : operation.text.length;
+    for (const entry of pendingInput) {
+      if (entry.kind !== "composition") continue;
+      heldFrames += 1;
+      const pending = entry.frame.operation;
+      if (pending.kind !== "cancel") heldText += pending.text.length;
+    }
+    if (
+      heldFrames >= MAX_HELD_COMPOSITION_FRAMES ||
+      heldText > PENDING_TEXT_LIMIT
+    ) {
+      // No frame from this generation has left this pending arm. Discard it
+      // whole so a later grant cannot replay only the prefix or its terminal.
+      pendingInput = pendingInput.filter(
+        (entry) =>
+          entry.kind !== "composition" ||
+          entry.armEpoch !== mirror.armEpoch ||
+          entry.frame.compositionId !== mirror.compositionId,
+      );
+      mirror.phase = "retired";
+      return false;
+    }
     pendingInput.push({
       kind: "composition",
       armEpoch: mirror.armEpoch,

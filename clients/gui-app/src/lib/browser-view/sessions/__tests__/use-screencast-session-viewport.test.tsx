@@ -50,6 +50,7 @@ interface ScreencastClientHarness {
     continuity: StreamContinuity,
   ) => void;
   readonly emitServerFrame: (frame: BrowserScreencastServerFrame) => void;
+  readonly emitJpegFrame: (sequence: number) => void;
 }
 
 function createScreencastClientHarness(
@@ -128,6 +129,9 @@ function createScreencastClientHarness(
     emitServerFrame: (frame) => {
       serverFrameHandler?.({ ...frame }, null);
     },
+    emitJpegFrame: (sequence) => {
+      serverFrameHandler?.({ ...jpegFrame(sequence) }, new Uint8Array([1]));
+    },
   };
 }
 
@@ -174,6 +178,7 @@ function Harness(props: {
     imageRef,
     overlayButtonRef,
     imeInputRef,
+    imeSpareInputRef,
   } = session.refs;
   return (
     <div ref={tileRef}>
@@ -195,7 +200,14 @@ function Harness(props: {
       >
         {/* eslint-disable-next-line jsx-a11y/media-has-caption -- the video plane's paint surface, not media content. */}
         <video ref={videoRef} />
-        <img ref={imageRef} alt="surface" />
+        <img
+          ref={imageRef}
+          alt="surface"
+          src={session.image?.src}
+          onLoad={() => {
+            if (session.image !== null) session.notePresented(session.image);
+          }}
+        />
         <button
           ref={overlayButtonRef}
           type="button"
@@ -207,6 +219,7 @@ function Harness(props: {
           data-testid="ime-input"
           {...session.imeHandlers}
         />
+        <input ref={imeSpareInputRef} {...session.imeHandlers} />
       </div>
     </div>
   );
@@ -555,6 +568,137 @@ function jpegFrame(sequence: number): BrowserScreencastServerFrame {
     },
   };
 }
+
+describe("useScreencastSession composition retirement", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it.each([2, 3])(
+    "gates host composition frames on negotiated minor %i",
+    (minor) => {
+      const harness = createScreencastClientHarness("composition-retirement", {
+        major: 2,
+        minor,
+      });
+      const view = render(<Harness client={harness.client} />);
+      const input = view.getByTestId("ime-input");
+      if (!(input instanceof HTMLInputElement))
+        throw new Error("missing IME input");
+      if (minor === 2) vi.spyOn(console, "warn").mockImplementation(() => {});
+      act(() => {
+        harness.setStatus("open");
+        input.focus();
+        harness.emitServerFrame({
+          kind: "armed",
+          hasBinaryPayload: false,
+          armEpoch: 1,
+        });
+        harness.emitJpegFrame(7);
+      });
+      const surface = view.getByAltText("surface");
+      surface.getBoundingClientRect = () => new DOMRect(0, 0, 1272, 800);
+      fireEvent.load(surface);
+      act(() =>
+        harness.emitServerFrame({
+          kind: "compositionCapability",
+          hasBinaryPayload: false,
+          supported: true,
+          target: {
+            targetToken: "editable-original",
+            aim: { kind: "jpeg", castSequence: 7 },
+          },
+        }),
+      );
+      const writeMarked = (text: string): void => {
+        input.value = text;
+        fireEvent(
+          input,
+          new InputEvent("input", {
+            bubbles: true,
+            inputType: "insertCompositionText",
+            data: text,
+            isComposing: true,
+          }),
+        );
+      };
+      const report = {
+        kind: "compositionEnded",
+        hasBinaryPayload: false,
+        armEpoch: 1,
+        compositionId: 1,
+        targetToken: "editable-original",
+      } as const;
+      fireEvent.compositionStart(input);
+      writeMarked("c");
+      act(() => {
+        harness.emitServerFrame({ ...report, armEpoch: 2 });
+        harness.emitServerFrame({ ...report, compositionId: 2 });
+        harness.emitServerFrame({ ...report, targetToken: "other-editable" });
+      });
+      writeMarked("ca");
+      act(() => harness.emitServerFrame(report));
+      writeMarked("cat");
+      const overlay = view.getByTestId("overlay");
+      const point = {
+        pointerId: 1,
+        pointerType: "touch",
+        clientX: 200,
+        clientY: 300,
+        button: 0,
+        isPrimary: true,
+      };
+      fireEvent.pointerDown(overlay, { ...point, buttons: 1 });
+      fireEvent.pointerUp(overlay, { ...point, buttons: 0 });
+      fireEvent.compositionEnd(input, { data: "cat" });
+      fireEvent.compositionStart(input);
+      writeMarked("next");
+      act(() => harness.emitServerFrame(report));
+      fireEvent.compositionEnd(input, { data: "next" });
+
+      const inputFrames = harness.sentClientFrames.filter(
+        (frame) =>
+          frame.kind === "composition" ||
+          frame.kind === "insertText" ||
+          frame.kind === "pointer",
+      );
+      if (minor === 2) {
+        expect(inputFrames).toMatchObject([
+          { kind: "insertText", text: "cat" },
+          { kind: "pointer", type: "down" },
+          { kind: "pointer", type: "up" },
+          { kind: "insertText", text: "next" },
+        ]);
+      } else {
+        expect(inputFrames).toMatchObject([
+          {
+            kind: "composition",
+            compositionId: 1,
+            operation: { kind: "update", text: "c" },
+          },
+          {
+            kind: "composition",
+            compositionId: 1,
+            operation: { kind: "update", text: "ca" },
+          },
+          { kind: "pointer", type: "down" },
+          { kind: "pointer", type: "up" },
+          {
+            kind: "composition",
+            compositionId: 2,
+            operation: { kind: "update", text: "next" },
+          },
+          {
+            kind: "composition",
+            compositionId: 2,
+            operation: { kind: "commit", text: "next" },
+          },
+        ]);
+      }
+    },
+  );
+});
 
 describe("useScreencastSession input the browser abandons", () => {
   afterEach(() => {
