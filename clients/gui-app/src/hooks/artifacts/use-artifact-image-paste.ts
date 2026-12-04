@@ -53,7 +53,7 @@ function requireImageAdmission(ready: boolean): void {
 
 const insertedArtifactImages = new WeakMap<
   PreparedArtifactImage,
-  Y.XmlElement
+  { readonly position: Y.RelativePosition; readonly doc: Y.Doc }
 >();
 const pendingImageSettlements = new WeakMap<
   PreparedArtifactImage,
@@ -115,7 +115,13 @@ function removeArtifactImage(
   const inserted = insertedArtifactImages.get(image);
   if (inserted !== undefined) {
     insertedArtifactImages.delete(image);
-    removeYImage(inserted);
+    // A relative position inside the image follows its Yjs redo lineage,
+    // unlike the original XmlElement object which undo/redo replaces.
+    const current: unknown = Y.createAbsolutePositionFromRelativePosition(
+      inserted.position,
+      inserted.doc,
+    )?.type;
+    if (current instanceof Y.XmlElement) removeYImage(current as Y.XmlElement);
     return;
   }
   if (editor === null || editor.isDestroyed) return;
@@ -397,7 +403,11 @@ export function useArtifactImagePaste(
           .slice(0, images.length)
           .forEach((image, index) => {
             const prepared = images[index];
-            insertedArtifactImages.set(prepared, image);
+            if (image.doc !== null)
+              insertedArtifactImages.set(prepared, {
+                doc: image.doc,
+                position: Y.createRelativePositionFromTypeIndex(image, 0),
+              });
           });
       }
       return inserted ? images.length : 0;

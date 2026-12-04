@@ -2169,11 +2169,12 @@ function createEpicSessionController(): EpicSessionController {
       });
     }
     let settled = false;
+    let installing = false;
     run.hasPendingSuccessor = () =>
       current !== null &&
       entry.session === current &&
       !run.cancelled &&
-      !settled &&
+      (!settled || installing) &&
       !isEpicSessionHandleDead(nextHandle);
     /** The deadline has passed, and the return goes on behind the pool. */
     let returnHeld = false;
@@ -2350,6 +2351,7 @@ function createEpicSessionController(): EpicSessionController {
       presentWithoutPool();
       if (!candidateReady() || waitsOnPool()) return;
       settled = true;
+      installing = true;
       const transfer =
         current !== null && shouldTransferRoot(current)
           ? transferLegacyRoot(current.handle)
@@ -2360,6 +2362,7 @@ function createEpicSessionController(): EpicSessionController {
           ? readPendingChatCreations(current.handle)
           : null;
       if (transfer === null && creations === null) {
+        installing = false;
         completeReplacement(current, false, null);
         return;
       }
@@ -2367,6 +2370,7 @@ function createEpicSessionController(): EpicSessionController {
         transfer ?? Promise.resolve(false),
         creations ?? Promise.resolve(null),
       ]).then(([transferred, read]) => {
+        installing = false;
         // The candidate's updates were not looked at while the outgoing
         // session was read, and the pool watcher only sees transitions after
         // install, so a pool candidate's readiness is decided again here.

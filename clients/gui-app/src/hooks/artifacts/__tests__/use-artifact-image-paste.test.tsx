@@ -23,6 +23,7 @@ import {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
+import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
 import type { ArtifactImagePreparation } from "@/hooks/artifacts/use-artifact-image-operations";
 import { useArtifactImagePaste } from "@/hooks/artifacts/use-artifact-image-paste";
@@ -155,6 +156,15 @@ function countFragmentImages(fragment: Y.XmlFragment | Y.XmlElement): number {
     count += countFragmentImages(child);
   }
   return count;
+}
+
+function fragmentImageElements(fragment: Y.XmlFragment): Y.XmlElement[] {
+  return fragment
+    .toArray()
+    .filter(
+      (child): child is Y.XmlElement =>
+        child instanceof Y.XmlElement && child.nodeName === "image",
+    );
 }
 
 function editorFragment(editor: Editor): Y.XmlFragment {
@@ -527,6 +537,91 @@ describe("useArtifactImagePaste", () => {
     await waitFor(() => expect(artifactImagesSettled(editor)).toBe(true));
     expect(settled).toHaveBeenCalledTimes(1);
     expect(countImages(editor)).toBe(0);
+    unsubscribe();
+    editor.destroy();
+  });
+
+  it("rolls back an image restored by redo without removing an identical image", async () => {
+    let rejectFinish: (error: Error) => void = () => {
+      throw new Error("Finish was not started");
+    };
+    commit.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectFinish = reject;
+        }),
+    );
+    const editor = makeEditor();
+    const duplicateImage = {
+      type: "image",
+      attrs: {
+        src: "images/hash-1.png",
+        alt: "shot.png",
+        attachmentHash: "hash-1",
+        mediaType: "image/png",
+      },
+    };
+    editor.commands.setContent({
+      type: "doc",
+      content: [duplicateImage, { type: "paragraph" }],
+    });
+    editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+    const undo = yUndoPluginKey.getState(editor.state) as
+      | { undoManager: Y.UndoManager }
+      | undefined;
+    if (undo === undefined) throw new Error("Expected collaborative undo");
+    undo.undoManager.stopCapturing();
+    const fragment = editorFragment(editor);
+    const unrelatedImage = fragmentImageElements(fragment).at(0);
+    if (unrelatedImage === undefined) {
+      throw new Error("Expected the pre-existing collaborative image");
+    }
+    const settled = vi.fn(() => expect(countImages(editor)).toBe(1));
+    const unsubscribe = subscribeArtifactImageSettlement(editor, settled);
+    const { result } = renderHook(() =>
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
+    );
+
+    act(() => result.current.paste.attachImageFiles([tinyPngFile("shot.png")]));
+    await waitFor(() => {
+      expect(countImages(editor)).toBe(2);
+      expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+    });
+    expect(artifactImagesSettled(editor)).toBe(false);
+    expect(settled).not.toHaveBeenCalled();
+    const firstInsertedImage = fragmentImageElements(fragment).at(1);
+    if (
+      firstInsertedImage === undefined ||
+      firstInsertedImage === unrelatedImage
+    ) {
+      throw new Error("Expected a distinct inserted Y.XmlElement");
+    }
+
+    act(() => {
+      expect(editor.commands.undo()).toBe(true);
+    });
+    await waitFor(() => expect(countImages(editor)).toBe(1));
+    act(() => {
+      expect(editor.commands.redo()).toBe(true);
+    });
+    await waitFor(() => expect(countImages(editor)).toBe(2));
+    const restoredImage = fragmentImageElements(fragment).at(1);
+    if (restoredImage === undefined || restoredImage === firstInsertedImage) {
+      throw new Error("Expected redo to restore a new Y.XmlElement identity");
+    }
+    expect(restoredImage).not.toBe(unrelatedImage);
+    expect(artifactImagesSettled(editor)).toBe(false);
+    expect(settled).not.toHaveBeenCalled();
+
+    act(() => rejectFinish(new Error("synthetic failure")));
+    await waitFor(() => expect(artifactImagesSettled(editor)).toBe(true));
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(countImages(editor)).toBe(1);
+    expect(fragmentImageElements(fragment)).toEqual([unrelatedImage]);
+    expect(unrelatedImage.getAttributes()).toEqual(duplicateImage.attrs);
     unsubscribe();
     editor.destroy();
   });
