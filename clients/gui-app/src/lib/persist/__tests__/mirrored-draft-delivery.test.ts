@@ -1016,6 +1016,7 @@ it.each([
   ["side chat", "signed-in", "after a transport timeout"],
   ["modal", "signed-in", "when a listed chat has no first message"],
   ["modal", "signed-in", "after an unavailable return"],
+  ["modal", "signed-in", "without a dialable host"],
 ] as const)(
   "returns a resumed %s opening at its saved deadline while %s (%s)",
   async (surface, status, timing) => {
@@ -1277,7 +1278,7 @@ it.each([
     }
     const stop = startHeldChatDraftTakes({
       windowStartedAt: Date.now(),
-      clientFor: () => client,
+      clientFor: () => (timing === "without a dialable host" ? null : client),
     });
     cleanup.push(stop);
     if (timing === "after an unavailable return") {
@@ -1294,11 +1295,17 @@ it.each([
       reader.port.readDesktopChatDraftTakes(target.accountId),
     ).toMatchObject([{ actionId, returned: false, resumed: true }]);
     await vi.advanceTimersByTimeAsync(1);
-    expect(list).toHaveBeenCalledTimes(1);
-    if (
-      timing === "after a slow reply" ||
-      timing === "after a transport timeout"
-    ) {
+    expect(list).toHaveBeenCalledTimes(
+      Number(timing !== "without a dialable host"),
+    );
+    if (timing === "without a dialable host") {
+      await vi.advanceTimersByTimeAsync(999);
+      expect(
+        reader.port.readDesktopChatDraftTakes(target.accountId),
+      ).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    if (["after a slow reply", "after a transport timeout"].includes(timing)) {
       const delay =
         timing === "after a slow reply" ? 1_200 : UNARY_RESPONSE_TIMEOUT_MS;
       await vi.advanceTimersByTimeAsync(delay - 1);

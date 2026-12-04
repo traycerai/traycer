@@ -9,7 +9,7 @@ import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-targe
 import { resolveDraftImageBytes } from "@/lib/drafts/resolve-draft-image-bytes";
 import { buildUnrecordedPromptHandoff } from "@/lib/drafts/unrecorded-prompt-handoff";
 import {
-  readNamedChatExistence,
+  decideChatOpeningAtDeadline,
   waitForLandingSendDeadline,
   waitForLandingSendRetry,
   type HeldLandingSendsDeps,
@@ -88,14 +88,13 @@ export function startHeldChatDraftTakes(
       inFlight.add(key);
       if (!take.returned) requested.add(key);
       const run = async (): Promise<void> => {
-        if (take.initialCreate && !take.returned) {
-          const handoff = initialHandoffFor(take);
-          // An older or replaced handoff cannot prove the original time.
-          await waitForLandingSendDeadline(
-            handoff?.createdAt ?? startedAt,
-            driver.signal,
-          );
-        }
+        // An older or replaced handoff cannot prove the original time.
+        const openingSentAt =
+          take.initialCreate && !take.queueEdit && !take.returned
+            ? (initialHandoffFor(take)?.createdAt ?? startedAt)
+            : null;
+        if (openingSentAt !== null)
+          await waitForLandingSendDeadline(openingSentAt, driver.signal);
         if (!current()) return;
         const task = async (): Promise<void> => {
           if (!current()) return;
@@ -103,9 +102,23 @@ export function startHeldChatDraftTakes(
             await saveDisplacedTake(take, current);
             return;
           }
-          const client = deps.clientFor(take.scope.hostId);
-          if (client === null || !(await askHost(take, client, current)))
-            return;
+          const openingDecision =
+            openingSentAt === null
+              ? null
+              : await decideChatOpeningAtDeadline(take.scope, deps, {
+                  sentAt: openingSentAt,
+                  startedAt,
+                  signal: driver.signal,
+                });
+          if (!current()) return;
+          if (openingDecision !== "given-up") {
+            const client = deps.clientFor(take.scope.hostId);
+            const needsReturn =
+              client === null
+                ? openingDecision === "landed"
+                : await checkRecordedSend(take, client, current);
+            if (!needsReturn) return;
+          }
           // Keep the decision under the take lock until main accepts it.
           // A sibling acquiring the lock early would ask the host again.
           for (
@@ -258,18 +271,13 @@ function returnAbsentOpening(take: ChatDraftTakeProjection): boolean {
   return false;
 }
 
-async function askHost(
+async function checkRecordedSend(
   take: ChatDraftTakeProjection,
   client: HeldLandingSendClient,
   current: () => boolean,
 ): Promise<boolean> {
   const { epicId, chatId, accountId, hostId } = take.scope;
   const waitingForOpening = take.initialCreate && !take.queueEdit;
-  if (waitingForOpening) {
-    const existence = await readNamedChatExistence(client, take.scope);
-    if (!current()) return false;
-    if (existence !== "exists") return true;
-  }
   const read = await client
     .request("epic.chatReplicaRead", { epicId, chatId })
     .catch(() => null);

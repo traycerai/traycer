@@ -798,15 +798,43 @@ function lateReadinessUntil(readyBy: number): number {
   return seenAt <= readyBy ? readyBy : seenAt + RUNNING_DEADLINE_READINESS_MS;
 }
 
+/** Use the landing readiness window and the host RPC budget for an opening. */
+export async function decideChatOpeningAtDeadline(
+  target: DeadlineTarget & { readonly chatId: string },
+  deps: HeldLandingSendsDeps,
+  timing: {
+    readonly sentAt: number;
+    readonly startedAt: number;
+    readonly signal: AbortSignal;
+  },
+): Promise<"landed" | "given-up"> {
+  const readyBy = deadlineReadinessUntil(
+    timing.sentAt + HELD_LANDING_SEND_DEADLINE_MS,
+    timing.startedAt,
+  );
+  while (!timing.signal.aborted) {
+    const decision = await decideAtDeadline(
+      { ...target, lookupBudget: "transport" },
+      deps,
+      readyBy,
+    );
+    if (decision !== "awaiting-readiness")
+      return decision === "landed" ? "landed" : "given-up";
+    await waitForDeadlineReadiness(target, deps, readyBy, timing.signal);
+  }
+  return "given-up";
+}
+
 type DeadlineTarget = Pick<
   LandingSendStamp,
   "accountId" | "hostId" | "epicId"
 > & {
   readonly chatId?: string;
+  readonly lookupBudget?: "transport";
 };
 
 /** An imported handoff can be a new chat inside an already existing epic. */
-export async function readNamedChatExistence(
+async function readNamedChatExistence(
   client: HeldLandingSendClient,
   target: DeadlineTarget,
 ): Promise<"exists" | "absent" | "unknown"> {
@@ -842,12 +870,19 @@ async function decideAtDeadline(
     return Date.now() < readyBy ? "awaiting-readiness" : "deadline-given-up";
   const timer = new AbortController();
   try {
-    const reading = await Promise.race([
+    const probe =
       stamp.chatId === undefined
         ? probeEpicExistence(client, stamp.epicId)
-        : readNamedChatExistence(client, stamp),
-      waitFor(DEADLINE_LOOKUP_MS, timer.signal).then(() => "unknown" as const),
-    ]);
+        : readNamedChatExistence(client, stamp);
+    const reading =
+      stamp.lookupBudget === "transport"
+        ? await probe
+        : await Promise.race([
+            probe,
+            waitFor(DEADLINE_LOOKUP_MS, timer.signal).then(
+              () => "unknown" as const,
+            ),
+          ]);
     if (sendingAccount(stamp) !== "signed-in") return "deadline-given-up";
     if (reading === "exists") return "landed";
     return reading === "absent" ? "deadline-absent" : "deadline-given-up";
