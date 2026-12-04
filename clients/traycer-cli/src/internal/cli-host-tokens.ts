@@ -666,7 +666,7 @@ function createPersonTokens(
   const bearerForFamily = (): string | null => {
     const bearer = readLeaseBearer(lease);
     if (bearer === null) return null;
-    if (familyId !== null && readAccessTokenFamilyId(bearer) !== familyId) {
+    if (readAccessTokenFamilyId(bearer) !== familyId) {
       leftTheFile.add(lease);
       return null;
     }

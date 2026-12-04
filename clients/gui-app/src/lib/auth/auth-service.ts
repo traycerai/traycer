@@ -2470,6 +2470,16 @@ export class AuthService
     return this.finishSignOut(true, this.currentBearer ?? undefined);
   }
 
+  /** Keep this confirmation and its retries on the same sign-in. */
+  prepareSignOut(): () => Promise<boolean> {
+    const bearer = this.currentBearer;
+    return () => {
+      if (!sameSignInSession(bearer, this.currentBearer))
+        return Promise.resolve(true);
+      return bearer === null ? this.finishSignOut(true, null) : this.signOut();
+    };
+  }
+
   prepareSessionRevocation(familyId: string | null): {
     readonly isCurrent: () => boolean;
     readonly finishSignOut: () => Promise<boolean>;

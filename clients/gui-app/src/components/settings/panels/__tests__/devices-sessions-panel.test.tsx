@@ -94,7 +94,7 @@ vi.mock("@/lib/host", () => ({
       isCurrent: () => true,
       finishSignOut: signOutMock,
     }),
-    signOut: () => {
+    prepareSignOut: () => () => {
       throw new Error("Already revoked sessions must not self sign out");
     },
   }),
