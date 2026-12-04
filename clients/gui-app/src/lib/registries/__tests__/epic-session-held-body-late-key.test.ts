@@ -4,7 +4,7 @@
  * body, and still belongs on the computer once, in its own line.
  */
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, waitFor } from "@testing-library/react";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   __setEpicRuntimeWorkerFactoryForTests,
@@ -110,6 +110,36 @@ async function expectPlacedOnce(rig: ReleaseRig, line: string): Promise<void> {
     end.suspensions.filter((call) => call.endsWith(":true")),
     "the editor was never stopped",
   ).toEqual([]);
+}
+
+async function expectUnansweredBranches(
+  rig: FocusRig,
+  suffixes: readonly string[],
+): Promise<void> {
+  await waitFor(async () => {
+    await rig.servers.drive();
+    const lines = rig.text();
+    const snapshot = rig.servers.snapshot();
+    expect(lines).toHaveLength(2);
+    expect(
+      lines.some(
+        (line) =>
+          line.includes("published words vn2a vn2b") && !line.includes("vn2c"),
+      ),
+    ).toBe(true);
+    expect(
+      lines.some((line) => suffixes.every((suffix) => line.includes(suffix))),
+    ).toBe(true);
+    const allText = lines.join(" ");
+    for (const suffix of suffixes) {
+      expect(allText.split(suffix)).toHaveLength(2);
+    }
+    expect(snapshot.computer).toEqual(lines);
+    expect(snapshot.held).toBeNull();
+    expect(snapshot.unsynced).toBe(false);
+    expect(snapshot.retained).toBe(0);
+    expect(snapshot.carrySources).toBe(0);
+  });
 }
 
 type Boundary = "before the adoption" | "after the adoption";
@@ -310,55 +340,74 @@ it("a second edit the pool answered before the move stays unplaced until the cop
   await rig.reaches({ text: [`${LINE} vn2d vn2c`], order: "exact" });
 }, 20_000);
 
-it("a key typed in the real editor after prepare is placed once on the successor", async () => {
-  const rig: FocusRig = await openFocusRig({
-    name: "real-editor-late-tail-after-prepare",
-    paragraphs: ["published words"],
-    staysOnComputer: false,
-    minors: { pool: 5, computer: 5 },
-  });
-  const servers = rig.servers;
-  servers.otherWindowTypesOnPool("vn2a");
-  await rig.clickInto(0, rig.text()[0]?.length ?? 0);
-  await rig.typeKeys(" vn2b");
-  await servers.poolAnswers(72, undefined);
-  await servers.poolLeaves();
-  const prepare = holdNextPrepareResult();
-  await servers.computerSeeds({
-    paragraphs: ["published words vn2a"],
-    position: 71,
-  });
-  await rig.clickInto(0, rig.text()[0]?.length ?? 0);
-  await rig.typeKeys(" vn2c");
-  const root = rig.editorRoot();
-  assertTestFixture(root, "expected the mounted editor root");
-  const outgoing = __getOpenEpicRegistryForTests().heldArtifactBody(
-    "epic-real-editor-late-tail-after-prepare",
-    servers.artifactId,
-  )?.source;
-  assertTestFixture(outgoing, "expected the outgoing held source");
-  const move = servers.computerEdits(
-    edits.after(0, "published words vn2a", "vn2b"),
-    72,
-    "now",
-  );
-  await prepare.ready;
-  const before = outgoing.readOwedBodyCuts?.(servers.artifactId) ?? [];
-  await rig.typeKeys(" vn2d");
-  const after = outgoing.readOwedBodyCuts?.(servers.artifactId) ?? [];
-  expect(after.length).toBeGreaterThan(before.length);
-  expect(after.at(-1)?.capture()).not.toBeNull();
-  prepare.release();
-  await move;
-  await rig.reaches(["published words vn2a vn2b vn2c vn2d"]);
-  expect(rig.text()).toEqual(["published words vn2a vn2b vn2c vn2d"]);
-  expect(rig.editorRoot()).toBe(root);
-  expect(servers.snapshot().computerWrites).toBe(1);
-  await rig.typeKeys(" vn2e");
-  await servers.send();
-  await rig.reaches(["published words vn2a vn2b vn2c vn2d vn2e"]);
-  expect(rig.editorRoot()).toBe(root);
-}, 20_000);
+it.each([
+  { label: "confirmed", answerAll: true },
+  { label: "unanswered", answerAll: false },
+])(
+  "places a real editor's late key once when earlier work is $label",
+  async ({ answerAll }) => {
+    const rig: FocusRig = await openFocusRig({
+      name: "real-editor-late-tail-after-prepare",
+      paragraphs: ["published words"],
+      staysOnComputer: false,
+      minors: { pool: 5, computer: 5 },
+    });
+    const servers = rig.servers;
+    servers.otherWindowTypesOnPool("vn2a");
+    await rig.clickInto(0, rig.text()[0]?.length ?? 0);
+    await rig.typeKeys(" vn2b");
+    if (answerAll) await rig.poolAnswersAll(72);
+    else await servers.poolAnswers(72, undefined);
+    expect(servers.poolDelivery()).toMatchObject({
+      inFlight: !answerAll,
+      owed: !answerAll,
+    });
+    await servers.poolLeaves();
+    const prepare = holdNextPrepareResult();
+    await servers.computerSeeds({
+      paragraphs: ["published words vn2a"],
+      position: 71,
+    });
+    await rig.clickInto(0, rig.text()[0]?.length ?? 0);
+    await rig.typeKeys(" vn2c");
+    const root = rig.editorRoot();
+    assertTestFixture(root, "expected the mounted editor root");
+    const outgoing = __getOpenEpicRegistryForTests().heldArtifactBody(
+      "epic-real-editor-late-tail-after-prepare",
+      servers.artifactId,
+    )?.source;
+    assertTestFixture(outgoing, "expected the outgoing held source");
+    const move = servers.computerEdits(
+      edits.after(0, "published words vn2a", "vn2b"),
+      72,
+      "now",
+    );
+    await prepare.ready;
+    const before = outgoing.readOwedBodyCuts?.(servers.artifactId) ?? [];
+    await rig.typeKeys(" vn2d");
+    const after = outgoing.readOwedBodyCuts?.(servers.artifactId) ?? [];
+    expect(after.length).toBeGreaterThan(before.length);
+    expect(after.at(-1)?.capture()).not.toBeNull();
+    prepare.release();
+    await move;
+    if (answerAll) {
+      await rig.reaches(["published words vn2a vn2b vn2c vn2d"]);
+    } else {
+      await expectUnansweredBranches(rig, ["vn2c", "vn2d"]);
+    }
+    expect(rig.editorRoot()).toBe(root);
+    expect(servers.snapshot().computerWrites).toBe(1);
+    await rig.typeKeys(" vn2e");
+    await servers.send();
+    if (answerAll) {
+      await rig.reaches(["published words vn2a vn2b vn2c vn2d vn2e"]);
+    } else {
+      await expectUnansweredBranches(rig, ["vn2c", "vn2d", "vn2e"]);
+    }
+    expect(rig.editorRoot()).toBe(root);
+  },
+  20_000,
+);
 
 it.each(LATE_KEYS)(
   "$label and a next word, typed while prepare is held, land once",

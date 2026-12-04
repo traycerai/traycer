@@ -2861,6 +2861,123 @@ export function createOpenEpicStore(
     return answer.seedRequirements;
   }
 
+  /** Replay one continuous unanswered lineage as one change, not one copy per key. */
+  function combineUnprovedRendererTail(
+    prefix: OpenEpicBodyCarryPlacement,
+    tail: readonly RendererBodyTailEntry[],
+    placements: readonly OpenEpicBodyCarryPlacement[],
+  ): OpenEpicBodyCarryPlacement | null {
+    const last = tail.at(-1);
+    const lastPlacement = placements.at(-1);
+    if (
+      last === undefined ||
+      lastPlacement === undefined ||
+      placements.length !== tail.length ||
+      prefix.isCurrent?.() === false
+    )
+      return null;
+    let prior = prefix.source;
+    for (const [index, entry] of tail.entries()) {
+      const placement = placements[index];
+      if (!sameUnprovedTailLink(prefix, prior, entry, placement)) return null;
+      prior = entry.source;
+    }
+    return {
+      ...prefix,
+      authored: undefined,
+      source: { ...lastPlacement.source, baseUpdate: prefix.source.baseUpdate },
+      rendererCuts: [
+        ...(prefix.rendererCuts ?? []),
+        ...tail.map(({ cut }) => cut),
+      ],
+      covered: () => coverAllPlacements([prefix, ...placements]),
+    };
+  }
+
+  function sameUnprovedTailLink(
+    prefix: OpenEpicBodyCarryPlacement,
+    prior: ArtifactBodyReplaySource,
+    entry: RendererBodyTailEntry,
+    placement: OpenEpicBodyCarryPlacement,
+  ): boolean {
+    return (
+      placement.origin === prefix.origin &&
+      placement.rendererCuts?.length === 1 &&
+      placement.rendererCuts[0] === entry.cut &&
+      placement.source.sourceDocGuid === entry.source.sourceDocGuid &&
+      placement.source.includedLocalSequence === entry.cut.sequence &&
+      entry.source.sourceDocGuid === prefix.source.sourceDocGuid &&
+      entry.cut.sequence > prior.includedLocalSequence &&
+      completeUpdatesEqual(prior.localUpdate, entry.source.baseUpdate) &&
+      completeUpdatesEqual(
+        entry.source.baseUpdate,
+        placement.source.baseUpdate,
+      ) &&
+      completeUpdatesEqual(
+        entry.source.localUpdate,
+        placement.source.localUpdate,
+      )
+    );
+  }
+
+  function coverAllPlacements(
+    placements: readonly OpenEpicBodyCarryPlacement[],
+  ): void {
+    let failed = false;
+    let failure: unknown;
+    for (const placement of placements) {
+      try {
+        placement.covered();
+      } catch (error: unknown) {
+        if (!failed) failure = error;
+        failed = true;
+      }
+    }
+    if (failed) throw failure;
+  }
+
+  function completeUpdatesEqual(left: Uint8Array, right: Uint8Array): boolean {
+    const a = new Y.Doc();
+    const b = new Y.Doc();
+    try {
+      Y.applyUpdate(a, left);
+      Y.applyUpdate(b, right);
+      return (
+        [a, b].every(
+          (doc) =>
+            doc.store.pendingStructs === null && doc.store.pendingDs === null,
+        ) && Y.equalSnapshots(Y.snapshot(a), Y.snapshot(b))
+      );
+    } catch {
+      return false;
+    } finally {
+      a.destroy();
+      b.destroy();
+    }
+  }
+
+  function stageCombinedUnproved(
+    artifactId: string,
+    resident: Y.Doc,
+    combined: OpenEpicBodyCarryPlacement,
+  ): { doc: Y.Doc; staged: StagedBodyCarries } | null {
+    const doc = new Y.Doc();
+    let retained = false;
+    try {
+      Y.applyUpdate(doc, Y.encodeStateAsUpdate(resident));
+      const staged = stageBodyCarries(artifactId, doc, [combined]);
+      if (
+        staged.unplacedCarries.length > 0 ||
+        staged.placedCarries.length !== 1
+      )
+        return null;
+      retained = true;
+      return { doc, staged };
+    } finally {
+      if (!retained) doc.destroy();
+    }
+  }
+
   /** Submits `written` again with the new edits: its answer may never come. */
   function stageBeyondWritten(
     artifactId: string,
@@ -3243,31 +3360,73 @@ export function createOpenEpicStore(
             carries: tailPlacements,
             written: [],
           };
-          const placedTail = stageBeyondWritten(
-            artifactId,
-            candidate,
-            preparedTail.carries,
-            preparedTail.written,
+          let finalStaged: StagedBodyCarries;
+          const hasUnprovedTail = preparedTail.carries.some(
+            (carry) => carry.proved === undefined,
           );
-          if (
-            placedTail.unplacedCarries.length > 0 ||
-            placedTail.placedCarries.length !== tailPlacements.length
-          ) {
-            managed?.onCaptureBlocked();
-            return false;
+          if (hasUnprovedTail) {
+            const prefix = staged.placedCarries[0];
+            const combined =
+              staged.placedCarries.length === 1 &&
+              prefix.origin === source &&
+              prefix.proved === undefined &&
+              preparedTail.carries.every(
+                (carry) => carry.proved === undefined,
+              ) &&
+              preparedTail.written.length === 0
+                ? combineUnprovedRendererTail(
+                    prefix,
+                    tail,
+                    preparedTail.carries,
+                  )
+                : null;
+            if (combined === null) {
+              managed?.onCaptureBlocked();
+              return false;
+            }
+            const rebuilt = stageCombinedUnproved(
+              artifactId,
+              resident,
+              combined,
+            );
+            if (rebuilt === null) {
+              managed?.onCaptureBlocked();
+              return false;
+            }
+            const previousCandidate = candidate;
+            candidate = rebuilt.doc;
+            if (previousCandidate !== resident) previousCandidate.destroy();
+            finalStaged = {
+              ...rebuilt.staged,
+              seedSnapshot: staged.seedSnapshot,
+            };
+          } else {
+            const placedTail = stageBeyondWritten(
+              artifactId,
+              candidate,
+              preparedTail.carries,
+              preparedTail.written,
+            );
+            if (
+              placedTail.unplacedCarries.length > 0 ||
+              placedTail.placedCarries.length !== tailPlacements.length
+            ) {
+              managed?.onCaptureBlocked();
+              return false;
+            }
+            const updates = [staged.update, placedTail.update].filter(
+              (update): update is Uint8Array => update !== null,
+            );
+            finalStaged = {
+              seedSnapshot: staged.seedSnapshot,
+              update: updates.length === 0 ? null : Y.mergeUpdates(updates),
+              placedCarries: [
+                ...staged.placedCarries,
+                ...placedTail.placedCarries,
+              ],
+              unplacedCarries: [],
+            };
           }
-          const updates = [staged.update, placedTail.update].filter(
-            (update): update is Uint8Array => update !== null,
-          );
-          const finalStaged: StagedBodyCarries = {
-            seedSnapshot: staged.seedSnapshot,
-            update: updates.length === 0 ? null : Y.mergeUpdates(updates),
-            placedCarries: [
-              ...staged.placedCarries,
-              ...placedTail.placedCarries,
-            ],
-            unplacedCarries: [],
-          };
           if (finalStaged.update === null && candidate !== resident) {
             candidate.destroy();
             candidate = resident;

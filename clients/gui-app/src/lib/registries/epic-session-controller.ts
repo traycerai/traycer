@@ -551,6 +551,7 @@ export interface EpicSessionEntryStatus {
   readonly suspended: boolean;
   readonly constructionFailed: boolean;
   readonly metadataHold: boolean;
+  readonly hasPendingSuccessor: boolean;
   readonly presentation: EpicSessionPresentationState;
 }
 
@@ -2579,13 +2580,18 @@ function createEpicSessionController(): EpicSessionController {
         });
         return;
       }
-      if (
-        !installCandidate(
+      let installed: boolean;
+      installing = true;
+      try {
+        installed = installCandidate(
           outgoing,
           editsTransferredToReplacement,
           pendingChatCreations,
-        )
-      ) {
+        );
+      } finally {
+        installing = false;
+      }
+      if (!installed) {
         const winner = registry.peek(epicId);
         if (winner !== null && winner !== outgoing?.handle) {
           adoptWinner(winner);
@@ -3024,6 +3030,7 @@ function createEpicSessionController(): EpicSessionController {
         suspended: entry.suspended,
         constructionFailed: entry.constructionFailed,
         metadataHold: entry.metadataHold !== null,
+        hasPendingSuccessor: entry.run?.hasPendingSuccessor() === true,
         presentation: entry.presentation,
       };
     },

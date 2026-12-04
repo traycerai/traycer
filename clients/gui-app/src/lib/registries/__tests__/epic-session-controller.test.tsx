@@ -13003,7 +13003,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     );
   });
 
-  it("retries a reservation after a peer update on the same attachment", async () => {
+  it("a late cancel for an earlier reservation cannot revoke a later attempt on the same attachment", async () => {
     const sourceBase: { doc: Y.Doc | null } = { doc: null };
     const rig = await openDirtyComputerBodyRig({
       epicId: "epic-carry-stale-cancel-same-attachment",
@@ -13076,9 +13076,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(staleCancel.attemptId).toBe(attemptN.attemptId);
     expect(staleCancel.binding).toBe(attemptN.binding);
     expect(staleCancel.target).toEqual(attemptN.target);
-    admissionGate.release(2);
-    await successor.worker.flush();
-
     await waitFor(() => {
       expect(
         admissionGate
@@ -13093,6 +13090,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(attemptNPlusOne.binding).toBe(attemptN.binding);
     expect(attemptNPlusOne.target).toEqual(attemptN.target);
 
+    admissionGate.release(2);
+    await successor.worker.flush();
     admissionGate.release(1);
     const currentCommit = await admissionGate.waitUntilHeld(3);
     expect(currentCommit.admission).toBe("commit");
@@ -18164,7 +18163,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     });
   });
 
-  it("defers reentry and carries B's clean-follow correction with C's peer insertion", async () => {
+  it("defers replacement reentry during the handoff notification flush and carries B's correction", async () => {
     const EPIC_ID = "epic-reentrant-body-handoff-controller-candidate";
     const TAB_ID = "tab-reentrant-body-handoff-controller-candidate";
     const ARTIFACT_ID = "spec-reentrant-body-handoff-controller-candidate";
@@ -18268,34 +18267,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
             );
             bRegistrationUnsubscribe = () => bHandoff.current?.unregister();
             onTestFinished(() => bHandoff.current?.unregister());
-
-            const candidate = cSession;
-            assertTestFixture(
-              candidate,
-              "expected the third controller session",
-            );
-            assertPoolTaskLanes(
-              candidate,
-              "expected the third controller session",
-            );
-            candidate.status.onConnectionStatus("open", null, null, null);
-            candidate.state.onConnectionStatus("open", null, null, null);
-            candidate.status.onSnapshot(statusLaneSnapshot(C_EPOCH), true);
-            candidate.state.onSnapshot(
-              poolStateSnapshotWithArtifact({
-                authorityEpoch: C_EPOCH,
-                title: "Reentrant body handoff",
-                artifactId: ARTIFACT_ID,
-                artifactKind: undefined,
-                includeParent: undefined,
-                additionalArtifacts: rig.additionalArtifacts,
-              }),
-            );
-            candidateReady = true;
-            expect(rig.registry.peek(EPIC_ID)).toBe(successor.handle);
-            expect(
-              controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind,
-            ).not.toBe("failed");
           }),
         fallback: (error) => {
           throw error;
@@ -18322,13 +18293,66 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     assertTestFixture(cSession, "expected C's pending controller session");
     const cWorker = rig.spy.workers.at(2);
     assertTestFixture(cWorker, "expected C's real worker");
+    const candidate = cSession;
+    assertPoolTaskLanes(candidate, "expected the third controller session");
     const cInstallTransitions: OpenEpicStoreHandle[] = [];
     const cInstalled = Promise.withResolvers<void>();
+    const deferredPending = Promise.withResolvers<void>();
+    const pendingSuccessor = () =>
+      controller.readEntryStatusForTests(EPIC_ID)?.hasPendingSuccessor;
+    const observations: Array<{ point: string; pending: boolean | undefined }> =
+      [];
+    let flushWasOutsideInstall = false;
+    let reentryKeptB = false;
+    let failedDuringReentry = false;
+    let replacementWasOutsideInstall = false;
+    expect(pendingSuccessor()).toBe(true);
     let previous = rig.registry.peek(EPIC_ID);
     const stopRegistry = rig.registry.subscribe(() => {
       const current = rig.registry.peek(EPIC_ID);
+      if (installCount === 1 && !candidateReady) {
+        const cancelGuardProbe = rig.registry.onBodyHandoffReleased(
+          EPIC_ID,
+          () => {},
+        );
+        if (cancelGuardProbe !== null) {
+          cancelGuardProbe();
+          flushWasOutsideInstall = !installCallbackActive;
+          observations.push({ point: "flush", pending: pendingSuccessor() });
+          candidateReady = true;
+          queueMicrotask(() => {
+            observations.push({
+              point: "deferred",
+              pending: pendingSuccessor(),
+            });
+            deferredPending.resolve();
+          });
+          candidate.status.onConnectionStatus("open", null, null, null);
+          candidate.state.onConnectionStatus("open", null, null, null);
+          candidate.status.onSnapshot(statusLaneSnapshot(C_EPOCH), true);
+          candidate.state.onSnapshot(
+            poolStateSnapshotWithArtifact({
+              authorityEpoch: C_EPOCH,
+              title: "Reentrant body handoff",
+              artifactId: ARTIFACT_ID,
+              artifactKind: undefined,
+              includeParent: undefined,
+              additionalArtifacts: rig.additionalArtifacts,
+            }),
+          );
+          reentryKeptB = rig.registry.peek(EPIC_ID) === b.handle;
+          failedDuringReentry =
+            controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind ===
+            "failed";
+          observations.push({ point: "reentry", pending: pendingSuccessor() });
+        }
+      }
       if (current !== previous && current?.hostId === "host-b") {
-        expect(installCallbackActive).toBe(false);
+        replacementWasOutsideInstall = !installCallbackActive;
+        observations.push({
+          point: "replacement",
+          pending: pendingSuccessor(),
+        });
         cInstallTransitions.push(current);
         cInstalled.resolve();
       }
@@ -18342,8 +18366,27 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await act(async () => {
       await b.worker.flush();
     });
+    await waitFor(() => expect(candidateReady).toBe(true));
+    await deferredPending.promise;
     await cInstalled.promise;
-    expect(candidateReady).toBe(true);
+    expect({
+      flushWasOutsideInstall,
+      reentryKeptB,
+      failedDuringReentry,
+      replacementWasOutsideInstall,
+    }).toEqual({
+      flushWasOutsideInstall: true,
+      reentryKeptB: true,
+      failedDuringReentry: false,
+      replacementWasOutsideInstall: true,
+    });
+    expect(observations).toEqual([
+      { point: "flush", pending: true },
+      { point: "reentry", pending: true },
+      { point: "deferred", pending: true },
+      { point: "replacement", pending: true },
+    ]);
+    expect(pendingSuccessor()).toBe(false);
     expect(installCount).toBe(1);
     expect(rig.registry.peek(EPIC_ID)?.hostId).toBe("host-b");
     expect(cInstallTransitions).toHaveLength(1);
