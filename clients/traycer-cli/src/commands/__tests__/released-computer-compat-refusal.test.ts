@@ -61,6 +61,20 @@ const computer = vi.hoisted(() => ({
   relaunch: vi.fn<() => Promise<void>>(),
 }));
 
+vi.mock("../../store/paths", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../store/paths")>();
+  return {
+    ...actual,
+    hostHomeDir: (environment: Parameters<typeof actual.hostHomeDir>[0]) => {
+      const directory = actual.hostHomeDir(environment);
+      if (home.path === null || !directory.startsWith(home.path + sep)) {
+        throw new Error("the update fixture must use its temporary host home");
+      }
+      return directory;
+    },
+  };
+});
+
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => home.path ?? actual.homedir() };
@@ -342,14 +356,12 @@ async function publishComputer(): Promise<void> {
 
 async function installedUpdate(): Promise<HostUpdateRunArgs> {
   const { environment, logger } = world.ctx.runtime;
-  const homePath = home.path;
-  if (
-    homePath === null ||
-    !hostHomeDir(environment).startsWith(homePath + sep)
-  ) {
-    throw new Error("the update fixture must use its temporary host home");
-  }
   const installDir = hostInstallDir(environment);
+  if (!installDir.startsWith(hostHomeDir(environment) + sep)) {
+    throw new Error(
+      "the update fixture must use its temporary install directory",
+    );
+  }
   await mkdir(installDir, { recursive: true });
   const executable = "verified update bytes";
   const executablePath = join(installDir, "traycer-host");
