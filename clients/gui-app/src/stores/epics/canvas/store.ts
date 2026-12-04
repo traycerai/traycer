@@ -957,6 +957,12 @@ let browserPersistenceStorage: StateStorage | null = null;
 let browserPersistenceHydrating = false;
 let desktopProjectionBridge: DesktopPerWindowProjectionBridge | null = null;
 let applyingDesktopProjection = false;
+/** Whether the desktop snapshot being applied was changed by the canvas write rule. */
+let desktopProjectionOwed = false;
+// Declared before the store is created: its first hydration may merge.
+let canvasWriteRule: CanvasWriteRule | null = null;
+/** The ruling a hydration merged in, run once the hydration is published. */
+let hydrationRulingOwed: (() => void) | null = null;
 const serializedCanvasByReference = new WeakMap<
   EpicCanvasState,
   DesktopJsonValue
@@ -3872,16 +3878,116 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           throwOnViolation: false,
         });
         if (!accepted) return currentState;
-        return {
-          ...currentState,
-          ...sanitized,
-        };
+        const ruled = ruledCanvasWrite(currentState, sanitized);
+        if (ruled === null) {
+          return {
+            ...currentState,
+            ...sanitized,
+          };
+        }
+        hydrationRulingOwed = ruled.afterPublish;
+        return ruled.next;
       },
     },
   ),
 );
 
 const rawPublicSetState = useEpicCanvasStore.setState.bind(useEpicCanvasStore);
+
+/** The tab and canvas maps a canvas write rule reads. */
+export type CanvasTiles = Pick<EpicCanvasStore, "tabsById" | "canvasByTabId">;
+
+/** What a rule on a canvas write closes in that write, before it is published. */
+export interface CanvasWriteRuling {
+  /** Tile instances to take off a task's canvases with their Back/Forward payloads. */
+  readonly retire: ReadonlyArray<{
+    readonly epicId: string;
+    readonly members: ReadonlySet<string>;
+  }>;
+  /** Runs once the ruled write is published. */
+  readonly afterPublish: () => void;
+}
+
+type CanvasWriteRule = (
+  previous: CanvasTiles,
+  candidate: CanvasTiles,
+) => CanvasWriteRuling | null;
+
+/**
+ * Puts every accepted canvas write, from any ingress (an action, a desktop
+ * snapshot, a hydration, a tab's epic identity), to `rule` before it is
+ * published. One rule: the chat open expectations'.
+ */
+export function ruleCanvasWritesWith(rule: CanvasWriteRule): void {
+  canvasWriteRule = rule;
+}
+
+/**
+ * The accepted write `resolved` as the canvas rule leaves it, with what to run
+ * once it is published, or `null` when the rule closes nothing. A write that
+ * changes no tab or canvas is not put to it. Retired tiles are marked
+ * unrestorable first and leave every canvas without a Back/Forward capture in
+ * this one write; their reopen entries are pruned and their marks forgotten
+ * after it is published, as {@link EpicCanvasStore.retireRefusedChatTiles}
+ * does. Focus stays where the write put it.
+ */
+function ruledCanvasWrite(
+  state: EpicCanvasStore,
+  resolved: Partial<EpicCanvasStore>,
+): {
+  readonly next: EpicCanvasStore;
+  readonly afterPublish: () => void;
+} | null {
+  const canvasByTabId = resolved.canvasByTabId ?? state.canvasByTabId;
+  const tabsById = resolved.tabsById ?? state.tabsById;
+  if (
+    canvasWriteRule === null ||
+    (canvasByTabId === state.canvasByTabId && tabsById === state.tabsById)
+  ) {
+    return null;
+  }
+  const ruling = canvasWriteRule(state, { canvasByTabId, tabsById });
+  if (ruling === null) return null;
+  const candidate: EpicCanvasStore = { ...state, ...resolved };
+  let next = candidate;
+  for (const { epicId, members } of ruling.retire) {
+    markTileInstancesUnrestorable(members);
+    // Captures reading positions into the reading-position service only.
+    flushChatTabViewportHandoff(
+      emptiedPaneHandoffTargets(next, epicId, members),
+    );
+    next = withoutRetiredMembers(next, epicId, members);
+  }
+  return {
+    next,
+    afterPublish: () => {
+      for (const { epicId, members } of ruling.retire) {
+        pruneRecoveryTiles(
+          (tile, ownerEpicId) =>
+            ownerEpicId === epicId && members.has(tile.instanceId),
+        );
+        forgetUnrestorableTileInstances(members);
+      }
+      // Counted as the refusal path counts its retired tiles: the ruled
+      // write's own closes, read from the two states this ruling made.
+      const retiredEpics = new Set(ruling.retire.map(({ epicId }) => epicId));
+      for (const [tabId, tab] of Object.entries(candidate.tabsById)) {
+        if (tab === undefined || !retiredEpics.has(tab.epicId)) continue;
+        trackClosedCanvasTiles(
+          candidate.canvasByTabId[tabId],
+          next.canvasByTabId[tabId],
+        );
+      }
+      ruling.afterPublish();
+    },
+  };
+}
+
+useEpicCanvasStore.persist.onFinishHydration(() => {
+  const owed = hydrationRulingOwed;
+  hydrationRulingOwed = null;
+  owed?.();
+});
 /**
  * Guards every PUBLIC-API canvas mutation. The closure-local `set` above
  * delegates here; anything else reaching the store through the public API -
@@ -3911,14 +4017,22 @@ useEpicCanvasStore.setState = (
   ) {
     return;
   }
+  const ruled = ruledCanvasWrite(state, resolved);
+  const published = ruled === null ? resolved : ruled.next;
   if (replace === true) {
     // `replace: true` callers (store resets in tests) pass a full state by
     // contract; the union param type above can't express that correlation to
     // zustand's overloaded signature without this cast.
-    rawPublicSetState(resolved as EpicCanvasStore, true);
+    rawPublicSetState(published as EpicCanvasStore, true);
   } else {
-    rawPublicSetState(resolved);
+    rawPublicSetState(published);
   }
+  if (ruled === null) return;
+  // A desktop snapshot is applied with its echo suppressed; a ruling changed
+  // it, so the window's layout is sent back once applied, and a later
+  // snapshot does not bring the retired tiles back.
+  if (applyingDesktopProjection) desktopProjectionOwed = true;
+  ruled.afterPublish();
 };
 
 /**
@@ -3990,13 +4104,16 @@ export function resolveTabEpicIdentity(
   if (nextMostRecentTabIdByEpicId[expectedCurrentEpicId] === tabId) {
     delete nextMostRecentTabIdByEpicId[expectedCurrentEpicId];
   }
-  rawPublicSetState({
+  const resolved: Partial<EpicCanvasStore> = {
     tabsById: {
       ...state.tabsById,
       [tabId]: { ...current, epicId: resolvedEpicId },
     },
     mostRecentTabIdByEpicId: nextMostRecentTabIdByEpicId,
-  });
+  };
+  const ruled = ruledCanvasWrite(state, resolved);
+  rawPublicSetState(ruled === null ? resolved : ruled.next);
+  ruled?.afterPublish();
 }
 
 export function applyEpicCanvasDesktopProjection(
@@ -4016,15 +4133,24 @@ export function applyEpicCanvasDesktopProjection(
     // silently dropped by the subscriber below for the module's lifetime.
     applyingDesktopProjection = false;
   }
+  if (desktopProjectionOwed) {
+    desktopProjectionOwed = false;
+    sendDesktopProjection(useEpicCanvasStore.getState());
+  }
 }
 
-useEpicCanvasStore.subscribe((state) => {
-  if (desktopProjectionBridge === null || applyingDesktopProjection) return;
+function sendDesktopProjection(state: EpicCanvasStore): void {
+  if (desktopProjectionBridge === null) return;
   void desktopProjectionBridge.update({
     epicTabs: projectTabsForDesktop(state),
     activeTabId: state.activeTabId,
     canvasByTabId: projectCanvasByTabIdForDesktop(state),
   });
+}
+
+useEpicCanvasStore.subscribe((state) => {
+  if (applyingDesktopProjection) return;
+  sendDesktopProjection(state);
 });
 
 /**

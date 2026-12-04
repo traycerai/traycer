@@ -13,6 +13,7 @@ import {
 import {
   __resetChatOpenExpectationsForTests,
   markChatOpenExpectationChecked,
+  sealRefusedChatOpenExpectation,
   readChatOpenExpectation,
   installChatOpenExpectation,
   type ChatOpenAddress,
@@ -53,6 +54,20 @@ const ADDRESS: ChatOpenAddress = {
 const OBSERVER_INSTANCE = "observer-tile";
 
 const toastError = vi.spyOn(toast, "error");
+
+/**
+ * Registered before an expectation is first filed, so it hears of a write
+ * before the module's own watcher has recorded what the write opened.
+ */
+const beforeTheWatcher: {
+  hook: ((state: EpicCanvasStore) => void) | null;
+} = { hook: null };
+
+useEpicCanvasStore.subscribe((state) => {
+  const hook = beforeTheWatcher.hook;
+  beforeTheWatcher.hook = null;
+  hook?.(state);
+});
 
 beforeEach(() => {
   toastError.mockClear();
@@ -265,6 +280,97 @@ describe("a tile opened by address whose open the serving host refused", () => {
       expect(before).not.toBeNull();
     },
   );
+});
+
+describe("the tiles a refusal retires, by the tag they carry", () => {
+  /** The chat's tile `instanceId` in the header tab `tabId`, tagged with `owner` (untagged for `null`). */
+  function openTaggedChatTile(
+    tabId: string,
+    instanceId: string,
+    owner: string | null,
+  ): void {
+    const store = useEpicCanvasStore.getState();
+    store.openEpicTabWithId(tabId, ADDRESS.epicId, "Task");
+    const node = makeOpenableNodeRef({
+      id: ADDRESS.chatId,
+      instanceId,
+      type: "chat",
+      name: "Fix the build",
+      hostId: ADDRESS.hostId,
+    });
+    store.openTileInTab(
+      tabId,
+      owner === null ? node : { ...node, ownerUserId: owner },
+    );
+  }
+
+  it.each([CHAT_EXPECTATION_MISMATCH_CODE, CHAT_EXPECTATION_UNCONFIRMED_CODE])(
+    "retires the untagged and the same-owner tiles of the address alike, in every header tab, with the observer, for %s",
+    (code) => {
+      openTaggedChatTile("tab-x", "inst-untagged", null);
+      openTaggedChatTile("tab-y", "inst-same-owner", "owner-1");
+      openTaggedChatTile("tab-z", "inst-observer", null);
+      fileExpectation();
+      const retire = vi.fn(retireThrough("tab-z"));
+
+      mountObservedBy("inst-observer", fatal(code, null), retire, true);
+
+      expect(retire).toHaveBeenCalledTimes(1);
+      expect([...(retire.mock.calls[0]?.[0] ?? [])].sort()).toEqual([
+        "inst-observer",
+        "inst-same-owner",
+        "inst-untagged",
+      ]);
+      expect(chatInstances()).toEqual([]);
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    },
+  );
+
+  it.each([
+    ["untagged", null],
+    ["tagged with the expectation's owner", "owner-1"],
+  ])(
+    "adds the observer to the members when its live tag fits: %s, though the entry has not yet recorded it",
+    (_name, owner) => {
+      openTaggedChatTile("tab-x", "inst-other", null);
+      fileExpectation();
+      const token = tokenHeld();
+      if (token === null) throw new Error("no expectation is held");
+      const sealed: { members: ReadonlySet<string> | null } = { members: null };
+      useEpicCanvasStore
+        .getState()
+        .openEpicTabWithId("tab-y", ADDRESS.epicId, "Task");
+      // Told of the write that opens the observer before the entry's watcher is.
+      beforeTheWatcher.hook = () => {
+        sealed.members =
+          sealRefusedChatOpenExpectation(ADDRESS, token, "inst-observer")
+            ?.members ?? null;
+      };
+
+      openTaggedChatTile("tab-y", "inst-observer", owner);
+
+      expect([...(sealed.members ?? [])].sort()).toEqual([
+        "inst-observer",
+        "inst-other",
+      ]);
+    },
+  );
+
+  it("leaves a tile tagged with another owner out of a seal: it forfeited the entry on arrival, and there is none to seal", () => {
+    openTaggedChatTile("tab-x", "inst-other", null);
+    fileExpectation();
+    const token = tokenHeld();
+    if (token === null) throw new Error("no expectation is held");
+
+    openTaggedChatTile("tab-y", "inst-foreign", "owner-other");
+
+    expect(
+      sealRefusedChatOpenExpectation(ADDRESS, token, "inst-foreign"),
+    ).toBeNull();
+    expect(chatInstances().map(([, instanceId]) => instanceId)).toEqual([
+      "inst-foreign",
+    ]);
+  });
 });
 
 describe("a refusal of an address opened in more than one place", () => {

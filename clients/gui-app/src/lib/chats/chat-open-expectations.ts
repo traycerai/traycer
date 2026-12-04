@@ -1,10 +1,14 @@
 import { useSyncExternalStore } from "react";
+import { toast } from "sonner";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import { markTileInstancesUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
+import { AGENT_NOT_CHECKED_NOTICE } from "@/lib/chats/address-open-notices";
 import type { TilePlacement } from "@/stores/epics/canvas/actions";
 import {
+  ruleCanvasWritesWith,
   useEpicCanvasStore,
-  type EpicCanvasStore,
+  type CanvasTiles,
+  type CanvasWriteRuling,
 } from "@/stores/epics/canvas/store";
 
 /**
@@ -30,6 +34,12 @@ import {
  * An entry lasts while a tile at its address is open: when the last one closes
  * it is dropped, so a later ordinary open of that address states nothing. A
  * tab switch keeps the tile on its canvas and drops nothing.
+ *
+ * An entry and a tile at its address tagged with another owner are never open
+ * together in the task: a filing beside such a tile is refused, and a canvas
+ * write that brings one in forfeits the entry and closes the tiles under it in
+ * that same write ({@link forfeitOnForeignArrival}). Only tiles that fit the
+ * entry (untagged, or tagged with its owner) are ever under it.
  */
 export interface ChatOpenExpectationEntry {
   readonly expected: ChatOpenExpectation;
@@ -54,11 +64,19 @@ export interface ChatOpenAddress {
 
 const entries = new Map<string, ChatOpenExpectationEntry>();
 /**
- * The tile instances under each held entry, from the tiles at its address when
- * it was filed on: while unchecked, every one seen there while it is held; once
- * checked, the ones there now.
+ * The tile instances under each held entry, from the fitting tiles at its
+ * address when it was filed on: while unchecked, every fitting one seen there
+ * while it is held, less any now tagged with another owner; once checked, the
+ * fitting ones there now.
  */
 const instancesUnder = new Map<string, Set<string>>();
+/**
+ * The token each filing holds while its open places the tile: from the install
+ * until the open's placing call returns or throws ({@link placeChatOpenTile}),
+ * the placement is settled ({@link discardUnplacedChatOpenExpectation}), or
+ * the entry ends other than by a forfeit, whichever is first.
+ */
+const placing = new Map<string, string>();
 const listeners = new Set<() => void>();
 let nextToken = 0;
 
@@ -73,7 +91,8 @@ function notify(): void {
 /**
  * What one open's install did at its address: filed the entry (under that
  * token), left the address as it was (an equal entry held, or nothing to
- * state), or was refused by a different entry held there.
+ * state), or was refused by a different entry held there or by a tile there
+ * tagged with another owner.
  */
 export type ChatOpenExpectationInstall =
   | {
@@ -100,7 +119,8 @@ export const CHAT_OPEN_EXPECTATION_REFUSED: ChatOpenExpectationInstall = {
  * checked state and the public id's spelling as first filed: a new token is a
  * new session, and opening the same agent again must not resubscribe a tile
  * already open; public ids are equal ignoring letter case), and refuses when
- * a different one is held.
+ * a different one is held or a tile at the address in any tab of the task is
+ * tagged with another owner.
  */
 export function installChatOpenExpectation(
   address: ChatOpenAddress,
@@ -118,67 +138,125 @@ export function installChatOpenExpectation(
       ? CHAT_OPEN_EXPECTATION_UNCHANGED
       : CHAT_OPEN_EXPECTATION_REFUSED;
   }
+  const atAddress = openChatTiles(useEpicCanvasStore.getState()).get(key);
+  if (atAddress?.tiles.some((tile) => !fits(tile, expected))) {
+    return CHAT_OPEN_EXPECTATION_REFUSED;
+  }
   nextToken += 1;
   const token = `expectation-${nextToken}`;
   entries.set(key, { expected, askedText, token, checked: false });
-  instancesUnder.set(key, instancesAt(key));
-  watchTileClosesOnce();
+  instancesUnder.set(key, new Set(fittingIds(atAddress, expected)));
+  placing.set(key, token);
+  watchCanvasOnce();
   notify();
   return { kind: "filed", address, token };
 }
 
+function endPlacing(install: ChatOpenExpectationInstall): void {
+  if (install.kind !== "filed") return;
+  const key = keyOf(install.address);
+  if (placing.get(key) === install.token) placing.delete(key);
+}
+
 /**
- * Takes back the entry an open filed when that open created no tile: the
- * canvas never gains a tile at the address, so the close watcher would never
- * drop it. Only the entry this open filed (its token still held), and only
- * while no tile at the address is open: an entry the open found held, or one
- * a tile now stands on, is never touched. A background creation is a tile.
+ * Runs the placing call of the open that made `install`, in the step that
+ * installed it; however that call returns or throws, a tile at the address is
+ * no longer this open's to place after it.
+ */
+export function placeChatOpenTile<
+  Placed extends { readonly placement: TilePlacement },
+>(install: ChatOpenExpectationInstall, place: () => Placed): Placed {
+  try {
+    return place();
+  } finally {
+    endPlacing(install);
+  }
+}
+
+/**
+ * Settles an open's placement: the filing no longer waits on it, and when the
+ * open created no tile the entry it filed is taken back, since the canvas never
+ * gains a tile at the address and the close watcher would never drop it. Only
+ * the entry this open filed (its token still held), and only while no tile at
+ * the address is open: an entry the open found held, or one a tile now stands
+ * on, is never touched. A background creation is a tile.
  */
 export function discardUnplacedChatOpenExpectation(
   install: ChatOpenExpectationInstall,
   placement: TilePlacement,
 ): void {
-  if (install.kind !== "filed" || placement.kind === "created") return;
+  if (install.kind !== "filed") return;
+  endPlacing(install);
   const key = keyOf(install.address);
+  if (placement.kind === "created") return;
   if (entries.get(key)?.token !== install.token) return;
-  if (openChatTileInstances(useEpicCanvasStore.getState()).has(key)) return;
+  if (openChatTiles(useEpicCanvasStore.getState()).has(key)) return;
   entries.delete(key);
   instancesUnder.delete(key);
   notify();
 }
 
 /**
+ * Whether the entry `install` filed is still the one held at its address. An
+ * install that filed nothing has nothing to lose.
+ */
+export function chatOpenInstallStillHeld(
+  install: ChatOpenExpectationInstall,
+): boolean {
+  return (
+    install.kind !== "filed" ||
+    entries.get(keyOf(install.address))?.token === install.token
+  );
+}
+
+/**
  * Removes the expectation `token` at the address for a refusal, with the tile
  * instances under it, in one step: no open joins it after this, and a later
- * open there files its own. `announce` tells its readers it is gone, once the
- * refusal has retired `members`. `null` when `token` is no longer the one held.
+ * open there files its own. The refused session's tile `observerInstanceId` is
+ * among them when its tag fits the expectation. `announce` tells its readers
+ * it is gone, once the refusal has retired `members`. `null` when `token` is
+ * no longer the one held.
  */
 export function sealRefusedChatOpenExpectation(
   address: ChatOpenAddress,
   token: string,
+  observerInstanceId: string,
 ): {
   readonly members: ReadonlySet<string>;
   readonly announce: () => void;
 } | null {
   const key = keyOf(address);
-  if (entries.get(key)?.token !== token) return null;
-  const members = instancesUnder.get(key) ?? instancesAt(key);
+  const held = entries.get(key);
+  if (held?.token !== token) return null;
+  const now = openChatTiles(useEpicCanvasStore.getState()).get(key);
+  const members = new Set(
+    instancesUnder.get(key) ?? fittingIds(now, held.expected),
+  );
+  const observer = now?.tiles.find(
+    (tile) => tile.instanceId === observerInstanceId,
+  );
+  if (observer !== undefined && fits(observer, held.expected)) {
+    members.add(observerInstanceId);
+  }
   entries.delete(key);
   instancesUnder.delete(key);
+  if (placing.get(key) === token) placing.delete(key);
   return { members, announce: notify };
 }
 
-type CanvasTiles = Pick<EpicCanvasStore, "tabsById" | "canvasByTabId">;
+interface AddressTile {
+  readonly instanceId: string;
+  /** The owner the tile's reference is tagged with, as persisted. */
+  readonly ownerUserId: string | undefined;
+}
 
 interface AddressTiles {
   readonly epicId: string;
-  readonly instanceIds: string[];
+  readonly tiles: AddressTile[];
 }
 
 /** Every chat tile on every open canvas, by its address key. */
-function openChatTileInstances(
-  state: CanvasTiles,
-): ReadonlyMap<string, AddressTiles> {
+function openChatTiles(state: CanvasTiles): ReadonlyMap<string, AddressTiles> {
   const byKey = new Map<string, AddressTiles>();
   for (const [tabId, canvas] of Object.entries(state.canvasByTabId)) {
     const epicId = state.tabsById[tabId]?.epicId;
@@ -186,12 +264,31 @@ function openChatTileInstances(
     for (const tile of Object.values(canvas.tilesByInstanceId)) {
       if (tile?.type !== "chat") continue;
       const key = keyOf({ epicId, chatId: tile.id, hostId: tile.hostId });
-      const held = byKey.get(key) ?? { epicId, instanceIds: [] };
-      held.instanceIds.push(tile.instanceId);
+      const held = byKey.get(key) ?? { epicId, tiles: [] };
+      held.tiles.push({
+        instanceId: tile.instanceId,
+        ownerUserId: tile.ownerUserId,
+      });
       byKey.set(key, held);
     }
   }
   return byKey;
+}
+
+/** Whether a tile fits `expected`: untagged, or tagged with its owner. */
+function fits(tile: AddressTile, expected: ChatOpenExpectation): boolean {
+  return (
+    tile.ownerUserId === undefined || tile.ownerUserId === expected.ownerUserId
+  );
+}
+
+function fittingIds(
+  at: AddressTiles | undefined,
+  expected: ChatOpenExpectation,
+): string[] {
+  return (at?.tiles ?? [])
+    .filter((tile) => fits(tile, expected))
+    .map((tile) => tile.instanceId);
 }
 
 /**
@@ -210,49 +307,152 @@ function retireUncheckedInstances(
   });
 }
 
-/** The chat tile instances at `key` on the canvas now. */
-function instancesAt(key: string): Set<string> {
-  return new Set(
-    openChatTileInstances(useEpicCanvasStore.getState()).get(key)?.instanceIds,
-  );
-}
-
 /**
  * Brings the instances under `key`'s entry up to a canvas change: an unchecked
- * entry adds those on either side of it, a checked one keeps those after it.
+ * entry adds the fitting ones on either side of it and drops any now tagged
+ * with another owner, a checked one keeps the fitting ones after it.
  */
 function recordInstancesUnder(
   key: string,
   before: AddressTiles | undefined,
   after: AddressTiles | undefined,
-  checked: boolean,
+  entry: ChatOpenExpectationEntry,
 ): Set<string> {
-  if (checked) {
-    const now = new Set(after?.instanceIds);
+  if (entry.checked) {
+    const now = new Set(fittingIds(after, entry.expected));
     instancesUnder.set(key, now);
     return now;
   }
   const seen = instancesUnder.get(key) ?? new Set<string>();
   for (const id of [
-    ...(before?.instanceIds ?? []),
-    ...(after?.instanceIds ?? []),
+    ...fittingIds(before, entry.expected),
+    ...fittingIds(after, entry.expected),
   ]) {
     seen.add(id);
+  }
+  for (const tile of after?.tiles ?? []) {
+    if (!fits(tile, entry.expected)) seen.delete(tile.instanceId);
   }
   instancesUnder.set(key, seen);
   return seen;
 }
 
-let watchingTileCloses = false;
+/**
+ * Rules on a canvas write the store accepted, before it is published: every
+ * held entry whose address the write gives a tile tagged with another owner is
+ * forfeited. The ordinary tile wins. The entry is sealed here, without telling
+ * its readers yet, and the tiles under it leave every canvas in the same write
+ * (an unchecked entry's: every fitting tile seen while it was held, those this
+ * write closes included, less any now tagged with another owner; a checked
+ * one's: the fitting tiles still there), so no reader of the arriving tile ever
+ * sees the entry. A filing whose open is still placing and whose entry is gone
+ * loses the tiles that write adds at its address, so it never places one
+ * unpinned. Readers hear of the forfeit, with one notice per entry, once the
+ * write is published. Nothing is scanned while no entry is held.
+ */
+function forfeitOnForeignArrival(
+  previous: CanvasTiles,
+  candidate: CanvasTiles,
+): CanvasWriteRuling | null {
+  if (entries.size === 0 && placing.size === 0) return null;
+  const after = openChatTiles(candidate);
+  let beforeTiles: ReadonlyMap<string, AddressTiles> | null = null;
+  const before = (key: string): AddressTiles | undefined =>
+    (beforeTiles ??= openChatTiles(previous)).get(key);
+  const retire: Array<{
+    readonly epicId: string;
+    readonly members: ReadonlySet<string>;
+  }> = [];
+  const forfeited: string[] = [];
+  for (const [key, entry] of [...entries]) {
+    const now = after.get(key);
+    if (
+      now === undefined ||
+      now.tiles.every((tile) => fits(tile, entry.expected))
+    ) {
+      continue;
+    }
+    retire.push({
+      epicId: now.epicId,
+      members: forfeitedMembers(key, entry, now, before(key)),
+    });
+    entries.delete(key);
+    instancesUnder.delete(key);
+    forfeited.push(entry.token);
+  }
+  for (const key of placing.keys()) {
+    const now = after.get(key);
+    if (entries.has(key) || now === undefined) continue;
+    const placed = untaggedArrivals(now, before(key));
+    if (placed.size > 0) retire.push({ epicId: now.epicId, members: placed });
+  }
+  if (retire.length === 0) return null;
+  return { retire, afterPublish: () => announceForfeits(forfeited) };
+}
 
 /**
- * Drops an entry when the canvas loses its last tile at the entry's address. Only
- * a tile that was open and is now gone drops one: an entry filed for a tile not
- * opened yet waits for it.
+ * The tiles a forfeited entry closes: a checked one's fitting tiles still
+ * there; an unchecked one's fitting tiles seen while it was held, before this
+ * write and in it, less any now tagged with another owner.
  */
-function watchTileClosesOnce(): void {
-  if (watchingTileCloses) return;
-  watchingTileCloses = true;
+function forfeitedMembers(
+  key: string,
+  entry: ChatOpenExpectationEntry,
+  now: AddressTiles,
+  before: AddressTiles | undefined,
+): Set<string> {
+  const members = new Set(fittingIds(now, entry.expected));
+  if (entry.checked) return members;
+  for (const id of [
+    ...(instancesUnder.get(key) ?? []),
+    ...fittingIds(before, entry.expected),
+  ]) {
+    members.add(id);
+  }
+  for (const tile of now.tiles) {
+    if (!fits(tile, entry.expected)) members.delete(tile.instanceId);
+  }
+  return members;
+}
+
+/** The untagged tiles a write adds at an address. */
+function untaggedArrivals(
+  now: AddressTiles,
+  before: AddressTiles | undefined,
+): Set<string> {
+  const had = new Set(before?.tiles.map((tile) => tile.instanceId));
+  return new Set(
+    now.tiles
+      .filter(
+        (tile) => tile.ownerUserId === undefined && !had.has(tile.instanceId),
+      )
+      .map((tile) => tile.instanceId),
+  );
+}
+
+/** Tells readers the forfeited entries are gone, with one notice each. */
+function announceForfeits(tokens: readonly string[]): void {
+  if (tokens.length === 0) return;
+  notify();
+  for (const token of tokens) {
+    toast.error(AGENT_NOT_CHECKED_NOTICE, {
+      id: `address-open-refused:${token}`,
+    });
+  }
+}
+
+let watchingCanvas = false;
+
+/**
+ * From the first filing on, puts every accepted canvas write to
+ * {@link forfeitOnForeignArrival} and drops an entry when the canvas loses its
+ * last fitting tile at the entry's address. Only a tile that was open and is
+ * now gone drops one: an entry filed for a tile not opened yet waits for it.
+ */
+function watchCanvasOnce(): void {
+  if (watchingCanvas) return;
+  watchingCanvas = true;
+  ruleCanvasWritesWith(forfeitOnForeignArrival);
   useEpicCanvasStore.subscribe((state, previous) => {
     if (
       entries.size === 0 ||
@@ -261,22 +461,30 @@ function watchTileClosesOnce(): void {
     ) {
       return;
     }
-    const before = openChatTileInstances(previous);
-    const after = openChatTileInstances(state);
+    const before = openChatTiles(previous);
+    const after = openChatTiles(state);
     let dropped = false;
     for (const [key, entry] of [...entries]) {
       const seen = recordInstancesUnder(
         key,
         before.get(key),
         after.get(key),
-        entry.checked,
+        entry,
       );
       const lastTiles = before.get(key);
-      if (lastTiles === undefined || after.has(key)) continue;
+      if (
+        fittingIds(lastTiles, entry.expected).length === 0 ||
+        fittingIds(after.get(key), entry.expected).length > 0
+      ) {
+        continue;
+      }
       entries.delete(key);
       instancesUnder.delete(key);
+      if (placing.get(key) === entry.token) placing.delete(key);
       dropped = true;
-      if (!entry.checked) retireUncheckedInstances(lastTiles.epicId, seen);
+      if (!entry.checked && lastTiles !== undefined) {
+        retireUncheckedInstances(lastTiles.epicId, seen);
+      }
     }
     if (dropped) notify();
   });
@@ -294,7 +502,15 @@ export function markChatOpenExpectationChecked(
   const held = entries.get(key);
   if (held === undefined || held.token !== token || held.checked) return;
   entries.set(key, { ...held, checked: true });
-  instancesUnder.set(key, instancesAt(key));
+  instancesUnder.set(
+    key,
+    new Set(
+      fittingIds(
+        openChatTiles(useEpicCanvasStore.getState()).get(key),
+        held.expected,
+      ),
+    ),
+  );
   notify();
 }
 
@@ -373,6 +589,7 @@ export function useHeldChatOpenExpectation(
 export function __resetChatOpenExpectationsForTests(): void {
   entries.clear();
   instancesUnder.clear();
+  placing.clear();
   nextToken = 0;
   notify();
 }

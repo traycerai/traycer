@@ -46,9 +46,9 @@ import {
 import type { MobileTileOpenSlots, TileOpenIntent } from "./intent";
 import type { MobileTileOpenTarget } from "./mobile-tile-open-target-context";
 import {
-  addressHeldByOtherOwner,
   openTileHit,
   resolveTileOpen,
+  taskHeldByOtherOwner,
 } from "./resolve-tile-open";
 import { markTileOpenRequested } from "./tile-open-provenance";
 
@@ -180,16 +180,14 @@ export function openTileLandsOnOpenTile(intent: TileOpenIntent): boolean {
   return canvas !== undefined && openTileHit(intent, canvas) !== null;
 }
 
-/**
- * Whether {@link openTileWithNavigation} of `intent`, run now, places nothing
- * because its header tab holds a tile at the address tagged with another
- * owner than the one the open's answer verified ({@link addressHeldByOtherOwner}).
- */
+/** {@link taskHeldByOtherOwner} for `intent`'s task, now. */
 export function openTileHeldByOtherOwner(intent: TileOpenIntent): boolean {
-  const tabId = resolveHeaderTabId(intent, false);
-  if (tabId === null) return false;
-  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
-  return canvas !== undefined && addressHeldByOtherOwner(intent, canvas);
+  const state = useEpicCanvasStore.getState();
+  const epicId =
+    "tabId" in intent.target
+      ? state.tabsById[intent.target.tabId]?.epicId
+      : intent.target.epicId;
+  return epicId !== undefined && taskHeldByOtherOwner(state, epicId, intent);
 }
 
 function openTileThrough(

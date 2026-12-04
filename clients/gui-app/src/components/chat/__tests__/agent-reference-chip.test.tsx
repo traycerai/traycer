@@ -105,6 +105,7 @@ import {
   getOpenEpicRegistry,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import * as chatServingWitness from "@/lib/chats/chat-serving-witness";
 import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import {
   EpicSessionContext,
@@ -942,7 +943,7 @@ describe("an open that states no expectation of its own, with an expectation hel
     openThroughTheCanvas();
     const store = useEpicCanvasStore.getState();
     store.openEpicTabWithId("tab-first", OPEN_TASK_ID, "Task");
-    store.openTileInTab("tab-first", tileOf(CHAT_A_ID, "inst-a", OWNER_KEY));
+    store.openTileInTab("tab-first", tileOf(CHAT_A_ID, "inst-a", null));
     store.openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
   }
 
@@ -951,7 +952,7 @@ describe("an open that states no expectation of its own, with an expectation hel
     openThroughTheCanvas();
     const store = useEpicCanvasStore.getState();
     store.openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
-    store.openTileInTab("tab-open", tileOf(CHAT_A_ID, "inst-b", OWNER_B));
+    store.openTileInTab("tab-open", tileOf(CHAT_A_ID, "inst-b", null));
     store.openTileInTab("tab-open", tileOf(CHAT_B_ID, "inst-other", null));
   }
 
@@ -1103,6 +1104,62 @@ describe("an open that states no expectation of its own, with an expectation hel
         expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
       });
       expectNotChecked(before, entry);
+    });
+  });
+
+  describe("with a tile tagged with another owner open in another header tab of the task", () => {
+    /** The active header tab is empty; the task's other tab holds A's tile, tagged with A's owner. */
+    function seedForeignTileInAnotherTab(): void {
+      openThroughTheCanvas();
+      const store = useEpicCanvasStore.getState();
+      store.openEpicTabWithId("tab-second", OPEN_TASK_ID, "Task");
+      store.openTileInTab("tab-second", tileOf(CHAT_A_ID, "inst-a", OWNER_KEY));
+      store.openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
+    }
+
+    function expectRefusedBesideA(before: CanvasSnapshot): void {
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(canvasNow()).toEqual(before);
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual(["inst-a"]);
+      expect(tilesOf("tab-open")).toEqual([]);
+    }
+
+    it("opens nothing on the offline legacy path: no tile, no entry filed, nothing focused, and the notice said once", async () => {
+      seedForeignTileInAnotherTab();
+      renderMarkdown(listedAsB(), `Ask ${CHAT_A_ID} now.`);
+      const chip = await chipOfChatA();
+      act(() => setHostReady(false));
+      const before = canvasNow();
+
+      fireEvent.click(chip);
+
+      expectRefusedBesideA(before);
+    });
+
+    it("opens nothing for a chip the host answered: no tile, no entry filed, nothing focused, and the notice said once", async () => {
+      seedForeignTileInAnotherTab();
+      answerReference(
+        referencedAgent({
+          taskId: OPEN_TASK_ID,
+          chatId: CHAT_A_ID,
+          ownerUserId: OWNER_B,
+          publicId: PUBLIC_B,
+        }),
+        {},
+      );
+      renderMarkdown(listedAsB(), `Ask ${PUBLIC_B} now.`);
+      const chip = await chipOfChatA();
+      const before = canvasNow();
+
+      fireEvent.click(chip);
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      });
+      expectRefusedBesideA(before);
     });
   });
 });
@@ -3254,6 +3311,89 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       await waitFor(() => {
         expect(everySessionClosed(client)).toBe(true);
       });
+      expectEachRetainReleasedOnce(releases);
+    });
+  });
+
+  describe("a filed open whose tile a tile tagged with another owner forfeits before the open places it", () => {
+    const FOREIGN = "instance-foreign";
+
+    /**
+     * The open files B's expectation and places B's tile. `arrival` runs in
+     * the canvas write that places it, as a subscriber heard before the
+     * entry's watcher, or as the navigation's first step.
+     */
+    async function clickedWithAArriving(
+      arrival: "before-placement" | "at-park",
+    ) {
+      seedPopulatedPane(false);
+      const client = serveChat(AT_THE_LINE - 1);
+      const releases = trackWitnessReleases();
+      const store = useEpicCanvasStore.getState();
+      store.openEpicTabWithId("tab-foreign", OPEN_TASK_ID, "Task");
+      store.setActiveTab("tab-open");
+      const foreignTile = {
+        ...makeOpenableNodeRef({
+          id: CHAT_A_ID,
+          instanceId: FOREIGN,
+          type: "chat",
+          name: "Fix the build",
+          hostId: HOST_ID,
+        }),
+        ownerUserId: "owner-forfeiting",
+      } satisfies EpicCanvasTileRef;
+      const bringForeign = (): void => {
+        act(() => {
+          useEpicCanvasStore
+            .getState()
+            .openTileInTab("tab-foreign", foreignTile);
+        });
+      };
+      if (arrival === "before-placement") {
+        mocks.openTile.mockImplementationOnce(bringForeign);
+      } else {
+        // After the open placed B's tile, as the click parks the chat's
+        // state for it: the one step between the placement and the park.
+        const park = chatServingWitness.parkServingRetainForTile;
+        const spy = vi
+          .spyOn(chatServingWitness, "parkServingRetainForTile")
+          .mockImplementationOnce((instanceId, release) => {
+            bringForeign();
+            return park(instanceId, release);
+          });
+        onTestFinished(() => {
+          spy.mockRestore();
+        });
+      }
+      const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
+      await answered(client, held);
+      state(client, "live");
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      return { client, releases };
+    }
+
+    it("retires the tile the open placed in that write and says it once: only A's tile is open, no entry is held, and the notice is the forfeit's alone", async () => {
+      await clickedWithAArriving("before-placement");
+
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([FOREIGN]);
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(toastError.mock.calls[0]?.[0]).toBe("Couldn't check this agent");
+      expect(String(toastError.mock.calls[0]?.[1]?.id)).toMatch(
+        /^address-open-refused:expectation-\d+$/,
+      );
+    });
+
+    it("lets the chat's state go at once, once, with no later canvas event, when A's arrival retires the placed tile between the placement and the park", async () => {
+      const { client, releases } = await clickedWithAArriving("at-park");
+
+      await waitFor(() => {
+        expect(everySessionClosed(client)).toBe(true);
+      });
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([FOREIGN]);
+      expect(toastError).toHaveBeenCalledTimes(1);
       expectEachRetainReleasedOnce(releases);
     });
   });

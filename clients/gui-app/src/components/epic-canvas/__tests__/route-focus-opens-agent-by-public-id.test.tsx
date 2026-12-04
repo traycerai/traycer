@@ -1134,6 +1134,118 @@ describe("a route that names an agent by its public id", () => {
     expect(toastError).toHaveBeenCalledTimes(1);
   });
 
+  it("files no expectation, installs none and says it could not check, when a tile of another owner is already open at the address in another header tab: the other tab's tile and the active tab are as they were", async () => {
+    recordsStore.set([
+      {
+        id: CHAT_ID,
+        parentId: null,
+        name: "Fix the build",
+        type: "chat",
+        hostId: HOST_ID,
+      },
+    ]);
+    const store = useEpicCanvasStore.getState();
+    store.openEpicTabWithId(OTHER_TAB_ID, EPIC_ID, "Other");
+    store.openTileInTab(OTHER_TAB_ID, {
+      ...chatTile("inst-of-another-owner"),
+      ownerUserId: "owner-key-other",
+    });
+    store.setActiveTab(TAB_ID);
+    vi.mocked(installChatOpenExpectation).mockClear();
+    answerNow(agentAnswer(EPIC_ID));
+
+    mountWith(INTENT, listTheChat);
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        "Couldn't check this agent",
+        expect.anything(),
+      );
+    });
+    await answerHandled();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      Object.keys(
+        useEpicCanvasStore.getState().canvasByTabId[OTHER_TAB_ID]
+          ?.tilesByInstanceId ?? {},
+      ),
+    ).toEqual(["inst-of-another-owner"]);
+    expect(useEpicCanvasStore.getState().activeTabId).toBe(TAB_ID);
+    expect(expectationOfTheChat()).toBeNull();
+    expect(vi.mocked(installChatOpenExpectation)).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
+
+  it("says the forfeit once, and no plain not-checked notice on top of it, when a tile of another owner arrives while the route's own open is placing: the route's tile is retired in the placing write", async () => {
+    recordsStore.set([
+      {
+        id: CHAT_ID,
+        parentId: null,
+        name: "Fix the build",
+        type: "chat",
+        hostId: HOST_ID,
+      },
+    ]);
+    const actual = await vi.importActual<
+      typeof import("@/lib/chats/chat-open-expectations")
+    >("@/lib/chats/chat-open-expectations");
+    const store = useEpicCanvasStore.getState();
+    store.openEpicTabWithId(OTHER_TAB_ID, EPIC_ID, "Other");
+    store.setActiveTab(TAB_ID);
+    // The route's filing is installed; before its open places the tile, a
+    // tile of another owner arrives at the address in another header tab.
+    vi.mocked(installChatOpenExpectation).mockImplementationOnce(
+      (address, expected, askedText) => {
+        const install = actual.installChatOpenExpectation(
+          address,
+          expected,
+          askedText,
+        );
+        useEpicCanvasStore.getState().openTileInTab(OTHER_TAB_ID, {
+          ...chatTile("inst-of-another-owner"),
+          ownerUserId: "owner-key-other",
+        });
+        return install;
+      },
+    );
+    answerNow(agentAnswer(EPIC_ID));
+
+    mountWith(INTENT, listTheChat);
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        "Couldn't check this agent",
+        expect.anything(),
+      );
+    });
+    await answerHandled();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // Only the tile of the other owner is open, in any header tab.
+    expect(
+      Object.values(useEpicCanvasStore.getState().canvasByTabId).flatMap(
+        (canvas) =>
+          Object.values(canvas?.tilesByInstanceId ?? {}).flatMap((tile) =>
+            tile?.type === "chat" ? [tile.instanceId] : [],
+          ),
+      ),
+    ).toEqual(["inst-of-another-owner"]);
+    expect(expectationOfTheChat()).toBeNull();
+    // The forfeit's notice and the request's own refusal, each keyed; the
+    // route's plain not-placed notice (no key) is not said on top of them.
+    expect(
+      toastError.mock.calls.map(([, options]) =>
+        String(options?.id).split("\u0000")[0]?.replace(/\d+$/, "#"),
+      ),
+    ).toEqual([
+      "address-open-refused:expectation-#",
+      "agent-focus-refused:route-focus-epic",
+    ]);
+  });
+
   it("says it could not check an open that placed nothing after the route's own checks passed, and takes the expectation back", async () => {
     // The route's header tab is discarded after the answer is published and
     // before the route opens: the canvas holds no tab to place in, and no

@@ -981,6 +981,45 @@ describe("a route whose answer names an owner other than the one that tagged the
   );
 
   it.each([
+    ["a chat the task lists", listedChat],
+    ["a chat the task does not list", unlisted],
+  ])(
+    "refuses as not checked, focusing nothing, placing nothing and filing no expectation, for %s whose tile tagged with another owner is open only in another header tab of the task",
+    async (_name, prepare) => {
+      const store = useEpicCanvasStore.getState();
+      store.openEpicTabWithId("tab-elsewhere", TASK_ID, "Elsewhere");
+      store.openTileInTab("tab-elsewhere", {
+        ...makeOpenableNodeRef({
+          id: CHAT_ID,
+          instanceId: "inst-elsewhere",
+          type: "chat",
+          name: "Fix the build",
+          hostId: HOST_ID,
+        }),
+        ownerUserId: "owner-other",
+      });
+      store.openEpicTabWithId(TAB_ID, TASK_ID, "Task");
+      answerWith(agentAnswer({ taskId: TASK_ID }));
+
+      mountWith(route, prepare);
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith(
+          "Couldn't check this agent",
+          expect.anything(),
+        );
+      });
+      expect(latestRequest()).toMatchObject({
+        asking: false,
+        agentTarget: null,
+      });
+      expect(heldInstances()).toEqual([]);
+      expect(expectationOf()).toBeNull();
+      expect(toastError).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
     ["tagged with the verified owner", OWNER_KEY],
     ["untagged", null],
   ])(

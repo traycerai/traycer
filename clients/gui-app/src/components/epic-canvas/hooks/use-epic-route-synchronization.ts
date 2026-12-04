@@ -53,9 +53,11 @@ import {
   CHAT_OPEN_EXPECTATION_UNCHANGED,
   type ChatOpenAddress,
   type ChatOpenExpectationInstall,
+  chatOpenInstallStillHeld,
   discardUnplacedChatOpenExpectation,
   installChatOpenExpectation,
   openAgreesWithHeldExpectation,
+  placeChatOpenTile,
   readChatOpenExpectation,
   useHeldChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
@@ -766,45 +768,47 @@ export function useEpicRouteSynchronization(
     // it is the LANDING itself: the focus params it derives belong on the
     // entry the user already navigated to, so the commit REPLACES rather than
     // pushing a second entry they would have to press Back through twice.
-    const { placement } = openTileReportingPlacement(
-      intent,
-      (targetEpicId, targetTabId, prepare) => {
-        const focusTarget = prepare();
-        if (focusTarget === null) return null;
-        if (
-          !isCurrentEpicTabRoute(
-            router.state.location.pathname,
-            targetEpicId,
-            targetTabId,
-          )
-        ) {
+    const { placement } = placeChatOpenTile(install, () =>
+      openTileReportingPlacement(
+        intent,
+        (targetEpicId, targetTabId, prepare) => {
+          const focusTarget = prepare();
+          if (focusTarget === null) return null;
+          if (
+            !isCurrentEpicTabRoute(
+              router.state.location.pathname,
+              targetEpicId,
+              targetTabId,
+            )
+          ) {
+            return focusTarget;
+          }
+          // Armed for the same reason the navigation boundary arms it: the
+          // replace below is async, so until it commits the route still names
+          // the PREVIOUS target, and the nested-route sync effect would reapply
+          // it and bounce focus straight off the artifact just opened. A waiting
+          // request can outrank a target committed during its wait, which is what
+          // makes a stale target reachable here.
+          //
+          // It matters most where the commit does not land at all:
+          // `replaceNestedFocusRoute` tolerates a rejected or superseded
+          // navigation by design, and without this the artifact would open and
+          // then sit unfocused behind the tile the route still named.
+          beginNestedFocusNavigation(targetEpicId, targetTabId, focusTarget);
+          replaceNestedFocusRoute(
+            navigate,
+            { epicId: targetEpicId, tabId: targetTabId },
+            focusTarget,
+          );
           return focusTarget;
-        }
-        // Armed for the same reason the navigation boundary arms it: the
-        // replace below is async, so until it commits the route still names
-        // the PREVIOUS target, and the nested-route sync effect would reapply
-        // it and bounce focus straight off the artifact just opened. A waiting
-        // request can outrank a target committed during its wait, which is what
-        // makes a stale target reachable here.
-        //
-        // It matters most where the commit does not land at all:
-        // `replaceNestedFocusRoute` tolerates a rejected or superseded
-        // navigation by design, and without this the artifact would open and
-        // then sit unfocused behind the tile the route still named.
-        beginNestedFocusNavigation(targetEpicId, targetTabId, focusTarget);
-        replaceNestedFocusRoute(
-          navigate,
-          { epicId: targetEpicId, tabId: targetTabId },
-          focusTarget,
-        );
-        return focusTarget;
-      },
-      // NOT the person: this is the route serving its own focus request, and
-      // the request is the thing a human claim would retire. The navigator
-      // above takes no provenance at all - it writes the route directly
-      // rather than through the boundary that marks - so this is the value
-      // that stays correct if it is ever routed through the boundary.
-      { ...MANUAL_TILE_OPEN, provenance: "automatic" },
+        },
+        // NOT the person: this is the route serving its own focus request, and
+        // the request is the thing a human claim would retire. The navigator
+        // above takes no provenance at all - it writes the route directly
+        // rather than through the boundary that marks - so this is the value
+        // that stays correct if it is ever routed through the boundary.
+        { ...MANUAL_TILE_OPEN, provenance: "automatic" },
+      ),
     );
     settleRoutePlacement(install, placement, agentAnswer, intent);
   }, [
@@ -1442,11 +1446,13 @@ function settleRoutePlacement(
   answer: AgentFocusOpen | null,
   intent: TileOpenIntent,
 ): void {
+  const forfeited = !chatOpenInstallStillHeld(install);
   discardUnplacedChatOpenExpectation(install, placement);
   if (
     answer !== null &&
     placement.kind === "not-placed" &&
-    !opensPendingMove(intent)
+    !opensPendingMove(intent) &&
+    !forfeited
   ) {
     toast.error(AGENT_NOT_CHECKED_NOTICE);
   }

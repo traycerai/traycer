@@ -11,11 +11,10 @@ import { openAgreesWithHeldExpectation } from "@/lib/chats/chat-open-expectation
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { listedOwnersOf } from "./use-listed-chat-rows";
 
-/** The notice for a click whose agent changed since the chip was drawn, or collides. */
-export const AGENT_NOT_IDENTIFIED_NOTICE = "This agent could not be identified";
-
-/** The notice for a click that could not be checked: nothing is known to have changed. */
-export const AGENT_NOT_CHECKED_NOTICE = "Couldn't check this agent";
+export {
+  AGENT_NOT_CHECKED_NOTICE,
+  AGENT_NOT_IDENTIFIED_NOTICE,
+} from "@/lib/chats/address-open-notices";
 
 /**
  * What drew a chip: the open task's own list, or the host answering a complete

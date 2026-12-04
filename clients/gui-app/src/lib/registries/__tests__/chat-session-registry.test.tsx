@@ -1726,6 +1726,14 @@ describe("a tile holding an open expectation follows the line of the peer servin
       : "none";
   }
 
+  /** What an open states as its expectation: `null` for one that states none, whether it sends the key empty or not at all. */
+  function statedExpectation(open: WireOpen): unknown {
+    const params = open.params;
+    return typeof params === "object" && params !== null && "expected" in params
+      ? params.expected
+      : null;
+  }
+
   const checked = () => readChatOpenExpectation(ADDRESS)?.checked;
 
   it("pins the first open to the expectation's minor, and the first frame of a 1.49 peer marks it checked, without resubscribing", async () => {
@@ -1779,6 +1787,49 @@ describe("a tile holding an open expectation follows the line of the peer servin
     });
     expect(states(opened[2])).toBe("expected");
     expect(readChatOpenExpectation(ADDRESS)?.expected).toEqual(EXPECTED);
+  });
+
+  it("is ordinary for the session of a tile tagged with another owner that forfeited the entry: no expectation, no pin, none stated, and the session scope names none", async () => {
+    const { opened, serve } = await openExpectingTile();
+    serve("live");
+    await waitFor(() => expect(opened).toHaveLength(1));
+    expect(opened[0]).toMatchObject({ pinned: true });
+    const token = readChatOpenExpectation(ADDRESS)?.token;
+    const scopeSegment = (): string | undefined =>
+      getChatSessionRegistry()
+        .peekScopeKey(ADDRESS.epicId, CHAT_ID, OWNER_HOST_ID)
+        ?.split("\u0000")
+        .at(-1);
+    expect(scopeSegment()).toBe(token);
+
+    // A tile of the chat tagged with another owner arrives in the task.
+    act(() => {
+      const store = useEpicCanvasStore.getState();
+      store.openEpicTabWithId("tab-foreign", ADDRESS.epicId, "Task");
+      store.openTileInTab("tab-foreign", {
+        ...makeOpenableNodeRef({
+          id: CHAT_ID,
+          instanceId: "inst-foreign",
+          type: "chat",
+          name: "Fix the build",
+          hostId: OWNER_HOST_ID,
+        }),
+        ownerUserId: "owner-other",
+      });
+    });
+    expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    const foreign = renderHook(
+      () => useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, true),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(opened.length).toBeGreaterThan(1));
+    expect(scopeSegment()).toBe("no-expectation");
+    for (const open of opened.slice(1)) {
+      expect(open).toMatchObject({ pinned: false, requested: null });
+      expect(statedExpectation(open)).toBeNull();
+    }
+    expect(foreign.result.current?.store).toBeDefined();
   });
 
   it("pins the first open when the chat is at rest too, so a pool below the line refuses it, and never checks the expectation", async () => {

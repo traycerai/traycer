@@ -879,6 +879,9 @@ function pane(
 // TabGroupView resolves its tab payloads via `usePaneTabRefs(tabId, pane)`,
 // which reads `canvasByTabId[tabId].tilesByInstanceId`. Seed that so the pane's
 // instanceIds resolve to the given refs.
+/** The tile an open by address placed, beside which a tile tagged with another owner arrives. */
+const HELD_OPEN_TILE = "inst-held-open";
+
 function seedCanvas(
   tabs: ReadonlyArray<EpicCanvasTileRef>,
   activeTabId: string | null,
@@ -2469,6 +2472,7 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
         {
           arm: "same-host absence with a cloud row",
           untagged: true,
+          ordinaryA: "tile-published-chat:epic-1:user-1:chat-1",
           arrange: (): void => {
             testState.cloudKnownChatIds.add(CHAT.id);
             answerReference(agentOfOwnerB, {});
@@ -2477,11 +2481,13 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
         {
           arm: "cross-host absence the host's own CHAT_NOT_VISIBLE states",
           untagged: true,
+          ordinaryA: OWNER_B_COPY,
           arrange: servedByAnotherHost,
         },
         {
           arm: "a ready owner with a recorded refusal of the store",
           untagged: false,
+          ordinaryA: "tile-published-chat:epic-1:owner-a:chat-1",
           arrange: (): void => {
             testState.fatalCloseCodeByChatId.clear();
             testState.missingArtifactIds.clear();
@@ -2495,32 +2501,73 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
           },
         },
       ] as const;
+      /**
+       * A tile tagged with another owner cannot stand beside the open: it
+       * forfeits the open as it arrives, and renders as it would had no open
+       * ever been held.
+       */
       const TILES = [
-        { tile: "untagged", tag: undefined, copy: true },
-        { tile: "tagged with the verified owner", tag: OWNER_B, copy: true },
+        { tile: "untagged", tag: undefined, held: true, copy: true },
         {
-          tile: "tagged with another owner, held in another tab",
+          tile: "tagged with the verified owner",
+          tag: OWNER_B,
+          held: true,
+          copy: true,
+        },
+        {
+          tile: "tagged with another owner, arriving while the open is held",
           tag: OWNER_A,
-          copy: false,
+          held: true,
+          copy: "ordinary",
+        },
+        {
+          tile: "tagged with another owner, with no open ever held",
+          tag: OWNER_A,
+          held: false,
+          copy: "ordinary",
         },
       ] as const;
-      const ROWS = ARMS.flatMap(({ arm, untagged, arrange }) =>
+      const ROWS = ARMS.flatMap(({ arm, untagged, ordinaryA, arrange }) =>
         TILES.filter(({ tag }) => tag !== undefined || untagged).map(
-          ({ tile, tag, copy }) => ({ arm, tile, tag, copy, arrange }),
+          ({ tile, tag, held, copy }) => ({
+            arm,
+            tile,
+            tag,
+            held,
+            copy: copy === "ordinary" ? ordinaryA : copy,
+            arrange,
+          }),
         ),
       );
 
-      it.each(ROWS)("$arm, on a tile $tile", async ({ tag, copy, arrange }) => {
-        holdAddress(true);
-        arrange();
-        const tile: EpicCanvasTileRef =
-          tag === undefined ? CHAT : { ...CHAT, ownerUserId: tag };
-        seedCanvas([tile], tile.instanceId);
+      it.each(ROWS)(
+        "$arm, on a tile $tile",
+        async ({ tag, held, copy, arrange }) => {
+          __resetChatOpenExpectationsForTests();
+          if (held) holdAddress(true);
+          arrange();
+          const tile: EpicCanvasTileRef =
+            tag === undefined ? CHAT : { ...CHAT, ownerUserId: tag };
+          const forfeited = held && tag === OWNER_A;
+          // The open's own tile is still on the canvas when the tile tagged
+          // with another owner arrives beside it.
+          seedCanvas(
+            forfeited
+              ? [{ ...CHAT, instanceId: HELD_OPEN_TILE }, tile]
+              : [tile],
+            tile.instanceId,
+          );
+          expect(readChatOpenExpectation(ADDRESS) === null).toBe(
+            forfeited || !held,
+          );
 
-        const { container } = render(groupView([tile], tile.instanceId, true));
+          const { container } = render(
+            groupView([tile], tile.instanceId, true),
+          );
 
-        await settledOn(container, copy, OWNER_B_COPY);
-      });
+          await settledOn(container, true, copy === true ? OWNER_B_COPY : copy);
+        },
+      );
     });
 
     describe("a chat tile whose binding has selected no session yet, beside the chat's own session closed as absent", () => {
@@ -4058,27 +4105,39 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       },
     );
 
-    it("shows no published copy on a tile tagged with another owner than the one the address names: it keeps its ordinary surface", async () => {
-      const token = holdExpectation(ADDRESS_OWNER, true);
-      testState.tileSessionAddresses.set(taggedChat.instanceId, {
-        chatId: CHAT.id,
-        tileInstanceId: taggedChat.instanceId,
-      });
-      poolSessionClosed(token, closedWith("INCOMPATIBLE", null));
+    it.each([
+      {
+        name: "forfeits the open it arrived beside",
+        forfeits: true,
+      },
+      { name: "arrives with no open ever held", forfeits: false },
+    ])(
+      "renders a tile tagged with another owner as an ordinary one when it $name: the published copy of its own owner, and never the open's",
+      async ({ forfeits }) => {
+        let token = "no-expectation";
+        if (forfeits) {
+          // The open is held beside an untagged tile; the tagged tile
+          // arrives and forfeits it.
+          seedCanvas([CHAT], CHAT.instanceId);
+          token = holdExpectation(ADDRESS_OWNER, true);
+        }
+        poolSessionClosed(token, closedWith("INCOMPATIBLE", null));
+        seedCanvas(
+          forfeits
+            ? [{ ...CHAT, instanceId: HELD_OPEN_TILE }, taggedChat]
+            : [taggedChat],
+          taggedChat.instanceId,
+        );
+        expect(readChatOpenExpectation(ADDRESS)).toBeNull();
 
-      const { container } = mountTagged();
+        mountTagged();
 
-      await waitFor(() => {
-        expect(
-          container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-        ).not.toBeNull();
-      });
-      await act(async () => {
-        await Promise.resolve();
-      });
-      expect(testState.renderedTileRefs.has(ADDRESS_OWNER_COPY)).toBe(false);
-      expect(testState.renderedTileRefs.has(TAG_OWNER_COPY)).toBe(false);
-    });
+        await waitFor(() => {
+          expect(testState.renderedTileRefs.has(TAG_OWNER_COPY)).toBe(true);
+        });
+        expect(testState.renderedTileRefs.has(ADDRESS_OWNER_COPY)).toBe(false);
+      },
+    );
 
     it("shows the published copy for a rejection of a checked expectation's open, as an open with no address does", async () => {
       const token = holdExpectation(TAG_OWNER, true);

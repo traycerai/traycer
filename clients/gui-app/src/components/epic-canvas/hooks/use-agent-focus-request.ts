@@ -46,13 +46,12 @@ import {
   useNegotiatedStreamMethodVersion,
 } from "@/hooks/host/use-host-supports-method";
 import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
-import type { EpicCanvasState } from "@/stores/epics/canvas/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ResolveAgentReferenceResponse } from "@traycer/protocol/host/agent/reference";
 import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
 import {
-  addressHeldByOtherOwner,
   openTileHit,
+  taskHeldByOtherOwner,
 } from "@/lib/canvas/tile-open/resolve-tile-open";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
@@ -60,7 +59,10 @@ import { toastFromHostError } from "@/lib/host-error-toast";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { titleOrUntitled } from "@/markdown/components/agent-chip-label";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  useEpicCanvasStore,
+  type CanvasTiles,
+} from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
 const METHOD = "agent.resolveReference";
@@ -280,11 +282,12 @@ type AnsweredPlacement = "places" | "reuses" | "held-by-other-owner";
 
 /**
  * How the route's open of the answered chat would land in this request's tab:
- * on a tile already open, on nothing (another owner's tile holds the
- * address), or as a new tile.
+ * on a tile already open, on nothing (another owner's tile holds the address
+ * in any tab of the task), or as a new tile.
  */
 function answeredPlacementIn(
-  canvas: EpicCanvasState | undefined,
+  state: CanvasTiles,
+  tab: { readonly epicId: string; readonly tabId: string },
   answered: {
     readonly chatId: string | null;
     readonly hostId: string | null;
@@ -292,12 +295,7 @@ function answeredPlacementIn(
   },
 ): AnsweredPlacement {
   const { chatId, hostId, ownerUserId } = answered;
-  if (
-    canvas === undefined ||
-    chatId === null ||
-    hostId === null ||
-    ownerUserId === null
-  ) {
+  if (chatId === null || hostId === null || ownerUserId === null) {
     return "places";
   }
   const probe = {
@@ -306,7 +304,11 @@ function answeredPlacementIn(
     modifiers: null,
     addressOwnerUserId: ownerUserId,
   };
-  if (addressHeldByOtherOwner(probe, canvas)) return "held-by-other-owner";
+  if (taskHeldByOtherOwner(state, tab.epicId, probe)) {
+    return "held-by-other-owner";
+  }
+  const canvas = state.canvasByTabId[tab.tabId];
+  if (canvas === undefined) return "places";
   return openTileHit(probe, canvas) === null ? "places" : "reuses";
 }
 
@@ -607,17 +609,19 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   // (dedupe on, no modifiers): it lands on a tile already open only when that
   // tab's dedupe finds one. One open only in another header tab is a new open.
   const placementIn = useCallback(
-    (canvas: EpicCanvasState | undefined): AnsweredPlacement =>
-      answeredPlacementIn(canvas, {
-        chatId: answeredChatId,
-        hostId: answeredHostId,
-        ownerUserId: answeredOwnerUserId,
-      }),
-    [answeredChatId, answeredHostId, answeredOwnerUserId],
+    (state: CanvasTiles): AnsweredPlacement =>
+      answeredPlacementIn(
+        state,
+        { epicId, tabId },
+        {
+          chatId: answeredChatId,
+          hostId: answeredHostId,
+          ownerUserId: answeredOwnerUserId,
+        },
+      ),
+    [epicId, tabId, answeredChatId, answeredHostId, answeredOwnerUserId],
   );
-  const answeredPlacement = useEpicCanvasStore((state) =>
-    placementIn(state.canvasByTabId[tabId]),
-  );
+  const answeredPlacement = useEpicCanvasStore(placementIn);
   const answeredServingKey = useMemo(
     (): ChatServingKey | null =>
       answeredHostId === null || answeredChatId === null
@@ -705,9 +709,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       facts: {
         support,
         listed: listedIn(handle.store.getState()),
-        answeredPlacement: placementIn(
-          useEpicCanvasStore.getState().canvasByTabId[tabId],
-        ),
+        answeredPlacement: placementIn(useEpicCanvasStore.getState()),
         servingSettled: peer !== null,
         servingUnserved: serving?.kind === "unserved",
         servingVersion:

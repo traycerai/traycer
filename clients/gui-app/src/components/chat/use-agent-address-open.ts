@@ -31,8 +31,10 @@ import {
 } from "@/lib/canvas/tile-open/open-tile";
 import {
   CHAT_OPEN_EXPECTATION_UNCHANGED,
+  chatOpenInstallStillHeld,
   discardUnplacedChatOpenExpectation,
   installChatOpenExpectation,
+  placeChatOpenTile,
   readChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
 import {
@@ -105,6 +107,9 @@ function releaseServingAfterDecision(
   offCanvas = useEpicCanvasStore.subscribe((state) => {
     if (!isTileInstanceLive(state.canvasByTabId, placedInstanceId)) cancel();
   });
+  // A tile retired before it was parked for sends no later canvas change.
+  const { canvasByTabId } = useEpicCanvasStore.getState();
+  if (!isTileInstanceLive(canvasByTabId, placedInstanceId)) cancel();
 }
 
 /**
@@ -257,11 +262,19 @@ export function useAgentAddressOpen(args: {
               return;
             }
             const intent = chatOpenIntent(verdict.agent);
-            const { placement } = openTileReportingPlacement(intent, "user");
+            const { placement } = placeChatOpenTile(install, () =>
+              openTileReportingPlacement(intent, "user"),
+            );
+            const forfeited = !chatOpenInstallStillHeld(install);
             discardUnplacedChatOpenExpectation(install, placement);
             // An open decided here that placed nothing, other than a chat
-            // still converting (refused before the canvas), is never silent.
-            if (placement.kind === "not-placed" && !opensPendingMove(intent)) {
+            // still converting (refused before the canvas) or one whose
+            // filing was forfeited (noticed then), is never silent.
+            if (
+              placement.kind === "not-placed" &&
+              !opensPendingMove(intent) &&
+              !forfeited
+            ) {
               toast.error(AGENT_NOT_CHECKED_NOTICE);
             }
             // Placed only when the open created a tile, under the id the

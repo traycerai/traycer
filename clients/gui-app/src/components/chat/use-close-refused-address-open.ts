@@ -84,7 +84,7 @@ function closeVerifiesLineBelowExpectation(
  */
 export function useCloseRefusedAddressOpen(input: {
   readonly address: ChatOpenAddress;
-  /** The observing tile's instance, always one of the refused. */
+  /** The observing tile's instance, one of the refused while its tag fits. */
   readonly instanceId: string;
   readonly expectation: ChatOpenExpectationEntry | null;
   readonly fatalClose: FatalErrorDetails | null;
@@ -112,9 +112,10 @@ export function useCloseRefusedAddressOpen(input: {
     const sealed = sealRefusedChatOpenExpectation(
       { epicId, chatId, hostId },
       token,
+      instanceId,
     );
     if (sealed === null) return;
-    retire(new Set([...sealed.members, instanceId]));
+    retire(sealed.members);
     sealed.announce();
     // Keyed by the expectation, so every observer of the same refusal shows
     // one notice.
