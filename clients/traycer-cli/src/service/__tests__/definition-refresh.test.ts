@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +17,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 // `os.homedir()`. Redirecting it anyway, defensively, costs nothing and
 // removes the need to re-derive that argument if a future test in this file
 // adds a path that does.
-const osHome = vi.hoisted(() => ({ current: "" }));
+const osHome = vi.hoisted(() => ({ current: "", account: "" }));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   const { mkdtempSync: mkdtempSyncForHome } = await import("node:fs");
@@ -27,10 +27,24 @@ vi.mock("node:os", async (importOriginal) => {
       joinForHome(actual.tmpdir(), "traycer-definition-refresh-os-home-"),
     );
   }
+  if (osHome.account === "") osHome.account = osHome.current;
   return {
     ...actual,
     platform: () => "linux" as const,
     homedir: () => osHome.current,
+  };
+});
+
+vi.mock("../home-binding", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../home-binding")>();
+  return {
+    ...actual,
+    OS_HOME_PROBE: {
+      platform: "linux",
+      processHome: () => osHome.current,
+      accountHome: () => osHome.account,
+      realpath: (path: string) => path,
+    },
   };
 });
 
@@ -57,9 +71,11 @@ afterAll(async () => {
 });
 
 import { createServiceDefinitionRefresher } from "../definition-refresh";
+import { SERVICE_RUNS_ANOTHER_HOME } from "../home-binding";
 import { withServiceMutationAuthority } from "../mutation-authority";
 import { serviceManifestPath, type ServiceLabel } from "../label";
 import { readFile } from "node:fs/promises";
+import { CLI_ERROR_CODES } from "../../runner/errors";
 
 function labelFor(id: string): ServiceLabel {
   return {
@@ -96,6 +112,38 @@ WantedBy=default.target
 }
 
 describe("createServiceDefinitionRefresher: the runner re-verifies authority before EVERY call", () => {
+  it("refuses refresh from a second home before writing or calling the service manager", async () => {
+    const label = labelFor("definition-refresh-another-home");
+    const previousAccount = osHome.account;
+    osHome.account = `${osHome.current}-account-home`;
+    const rawRunnerCalls: Array<{
+      readonly command: string;
+      readonly args: readonly string[];
+    }> = [];
+    const refresher = createServiceDefinitionRefresher(
+      async (command, args) => {
+        rawRunnerCalls.push({ command, args: [...args] });
+        return { stdout: "", stderr: "", exitCode: 0 };
+      },
+    );
+
+    try {
+      await expect(
+        withServiceMutationAuthority(
+          async () => undefined,
+          () => refresher.refresh(label),
+        ),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_RUNS_ANOTHER_HOME,
+        message: `service refresh: ${SERVICE_RUNS_ANOTHER_HOME}`,
+      });
+      expect(rawRunnerCalls).toEqual([]);
+      expect(existsSync(serviceManifestPath(label))).toBe(false);
+    } finally {
+      osHome.account = previousAccount;
+    }
+  });
+
   it("a live-then-lost verifier rejects from the wrapper's OWN pre-call check, before the real runner ever runs", async () => {
     const label = labelFor("definition-refresh-runner-reverify");
     await mkdir(TEST_UNIT_DIR, { recursive: true });

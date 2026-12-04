@@ -164,6 +164,8 @@ export class FakeRelayHost {
   readonly received = new ReceivedMessages();
   private readonly hostKeys: NoiseKeyPair = generateStaticKeyPair();
   private readonly connections: FakeConnection[] = [];
+  readonly attachGrants: string[] = [];
+  readonly relayControlFrames: string[] = [];
   readonly openBearers: string[] = [];
   /** A client open's bearer is empty; this is the credential. */
   readonly openGrants: string[] = [];
@@ -255,7 +257,8 @@ export class FakeRelayHost {
   }
 
   readonly factory: IStreamWebSocketFactory = {
-    create: (): StreamWebSocketLike => {
+    create: (url): StreamWebSocketLike => {
+      this.attachGrants.push(new URL(url).searchParams.get("grant") ?? "");
       const connection: FakeConnection = {
         socket: new FakeSocket(
           (data) => this.enqueue(connection, data),
@@ -450,6 +453,7 @@ export class FakeRelayHost {
       });
       return;
     }
+    if (typeof data === "string") this.relayControlFrames.push(data);
     connection.queue = connection.queue
       .then(() => this.handleClientSend(connection, data))
       .catch((error: unknown) => {

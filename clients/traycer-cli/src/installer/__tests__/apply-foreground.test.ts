@@ -339,6 +339,7 @@ describe("applyHost - foreground-run guard", () => {
 
     const caught: unknown = await applyHost({
       environment: ENV,
+      command: "host apply",
       force: false,
       noService: false,
       expectedStageFingerprint: null,
@@ -373,6 +374,7 @@ describe("applyHost - foreground-run guard", () => {
 
     const caught: unknown = await applyHost({
       environment: ENV,
+      command: "host apply",
       force: false,
       noService: false,
       expectedStageFingerprint: null,
@@ -402,6 +404,7 @@ describe("applyHost - foreground-run guard", () => {
 
     const result = await applyHost({
       environment: ENV,
+      command: "host apply",
       force: false,
       noService: false,
       expectedStageFingerprint: null,
@@ -431,6 +434,7 @@ describe("applyHost - foreground-run guard", () => {
 
     const result = await applyHost({
       environment: ENV,
+      command: "host apply",
       force: false,
       noService: false,
       expectedStageFingerprint: null,
@@ -453,6 +457,7 @@ describe("applyHost - foreground-run guard", () => {
 
     const result = await applyHost({
       environment: ENV,
+      command: "host apply",
       force: false,
       noService: true,
       expectedStageFingerprint: null,
@@ -480,6 +485,7 @@ describe("applyHost - foreground-run guard", () => {
 
     const result = await applyHost({
       environment: ENV,
+      command: "host apply",
       force: false,
       noService: false,
       expectedStageFingerprint: null,

@@ -118,6 +118,65 @@ describe("scaleMenuAnchor", () => {
 });
 
 describe("registerMenuIpc", () => {
+  it("serializes stale mouse Reload selection failures over the sync channel", () => {
+    const { bridge } = registerForTest();
+    const handler = bridge.syncHandlers.get(RunnerHostInvoke.menuExecuteItem);
+    if (handler === undefined) throw new Error("sync menu handler missing");
+
+    expect(
+      handler(
+        { sender: new EventEmitter() },
+        { kind: "mouseMenuReload", revision: 4, itemId: "view/0" },
+      ),
+    ).toEqual({
+      ok: false,
+      error: "The application menu changed. Open it again to continue.",
+    });
+  });
+
+  it("records menu open and close modality synchronously per sender", () => {
+    const { bridge } = registerForTest();
+    const handler = bridge.syncHandlers.get(RunnerHostInvoke.menuExecuteItem);
+    if (handler === undefined) throw new Error("sync menu handler missing");
+    const sender = new EventEmitter();
+
+    expect(
+      handler(
+        { sender },
+        { kind: "menuSession", phase: "open", modality: "mouse" },
+      ),
+    ).toBeNull();
+    expect(
+      handler(
+        { sender },
+        { kind: "menuSession", phase: "close", modality: "mouse" },
+      ),
+    ).toBeNull();
+    expect(
+      handler(
+        { sender },
+        { kind: "menuSession", phase: "open", modality: "keyboard" },
+      ),
+    ).toBeNull();
+    expect(
+      handler(
+        { sender },
+        { kind: "menuSession", phase: "close", modality: "keyboard" },
+      ),
+    ).toBeNull();
+  });
+
+  it("passes the menu selection modality with the item execution", () => {
+    const { bridge } = registerForTest();
+    const handler = bridge.handlers.get(RunnerHostInvoke.menuExecuteItem);
+    if (handler === undefined) throw new Error("menu handler missing");
+    const sender = new EventEmitter();
+
+    expect(() => handler({ sender }, 3, "view/2/1")).toThrow(
+      "The application menu changed",
+    );
+  });
+
   it("opens the requested native submenu on Linux with zoomed coordinates", () => {
     const { bridge } = registerForTest();
 

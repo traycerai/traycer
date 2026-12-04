@@ -6,6 +6,7 @@ import type { ComponentProps, ReactElement, ReactNode } from "react";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -38,11 +39,13 @@ import type {
   ElectronTabSurfaceLease,
 } from "@/lib/browser-view/sessions/electron-tab-directory";
 import type { TileController } from "@/components/epic-canvas/renderers/tile-controller";
+import type { UseElectronTabChromeArgs } from "@/components/epic-canvas/renderers/use-electron-tile-chrome";
 import type { BrowserSessionsState } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import type {
   BrowserViewCertificateErrorChange,
+  BrowserViewDownloadChange,
   BrowserViewViewportPresetId,
   BrowserViewTileCommand,
   BrowserViewTileCommandEvent,
@@ -58,8 +61,10 @@ const state = vi.hoisted(() => ({
   certificateError: null as BrowserViewCertificateErrorChange | null,
   hostLabel: null as string | null,
   visible: true,
+  realChrome: false,
+  acceptancePromises: [] as Array<Promise<boolean>>,
   bridge: null as TestBridge | null,
-  chromeInputs: [] as Array<Record<string, unknown>>,
+  chromeInputs: [] as Array<UseElectronTabChromeArgs>,
   sessions: null as BrowserSessionsState | null,
   onOpenLinkInNewTile:
     vi.fn<
@@ -122,29 +127,55 @@ vi.mock("@/lib/browser-view/tiles/visible-tile-registry", async (load) => {
     >();
   return { ...actual, useRegisterVisibleBrowserTile: () => undefined };
 });
-vi.mock("@/components/epic-canvas/renderers/browser-sessions-context", () => ({
-  useMaybeBrowserSessionsContext: () => state.sessions,
-  useMaybeBrowserSessionsCoordinatorKey: () => null,
-}));
+vi.mock(
+  "@/components/epic-canvas/renderers/browser-sessions-context",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/epic-canvas/renderers/browser-sessions-context")
+      >();
+    return {
+      ...actual,
+      useMaybeBrowserSessionsContext: () => state.sessions,
+      useMaybeBrowserSessionsCoordinatorKey: () => null,
+    };
+  },
+);
 vi.mock("@/components/browser-tile/browser-start-page", () => ({
   BrowserStartPage: () => <div>Local servers</div>,
 }));
-interface ChromeMockInput extends Record<string, unknown> {
-  readonly onAttemptedUrl: (url: string) => void;
-}
-vi.mock("@/components/epic-canvas/renderers/use-electron-tile-chrome", () => ({
-  useElectronTabChrome: (input: ChromeMockInput) => {
-    state.chromeInputs.push(input);
-    state.latchAttemptedUrl = input.onAttemptedUrl;
+vi.mock(
+  "@/components/epic-canvas/renderers/use-electron-tile-chrome",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/epic-canvas/renderers/use-electron-tile-chrome")
+      >();
     return {
-      controller: CHROME_CONTROLLER,
-      navigateToUrl: state.navigateToUrl,
-      certificateError: state.certificateError,
-      certificateProceeding: false,
-      proceedCertificate: vi.fn(),
+      ...actual,
+      useElectronTabChrome: (input: UseElectronTabChromeArgs) => {
+        state.chromeInputs.push(input);
+        state.latchAttemptedUrl = input.onAttemptedUrl;
+        if (state.realChrome) {
+          return actual.useElectronTabChrome({
+            ...input,
+            focusPage: (from, acceptance) => {
+              state.acceptancePromises.push(acceptance);
+              input.focusPage(from, acceptance);
+            },
+          });
+        }
+        return {
+          controller: CHROME_CONTROLLER,
+          navigateToUrl: state.navigateToUrl,
+          certificateError: state.certificateError,
+          certificateProceeding: false,
+          proceedCertificate: vi.fn(),
+        };
+      },
     };
   },
-}));
+);
 
 const CHROME_CONTROLLER: TileController = {
   viewport: null,
@@ -214,6 +245,18 @@ interface NativeStatusChange {
 }
 
 class TestBridge {
+  onCertificateError(
+    _handler: (change: BrowserViewCertificateErrorChange) => void,
+  ): { dispose: () => void } {
+    return { dispose: () => undefined };
+  }
+
+  onDownloadChange(_handler: (change: BrowserViewDownloadChange) => void): {
+    dispose: () => void;
+  } {
+    return { dispose: () => undefined };
+  }
+
   private tileFocusedHandler: ((tile: BrowserViewTileKey) => void) | null =
     null;
 
@@ -365,6 +408,8 @@ beforeEach(() => {
   state.events = [];
   state.annotationInputs = [];
   state.viewportReports.length = 0;
+  state.realChrome = false;
+  state.acceptancePromises = [];
 });
 
 afterEach(() => {
@@ -503,7 +548,9 @@ function waitForGuestState(expected: "presented"): Promise<string> {
   });
 }
 
-function isHandOff(value: unknown): value is (from: Element) => void {
+function isHandOff(
+  value: unknown,
+): value is (from: Element, acceptance: Promise<boolean>) => void {
   return typeof value === "function";
 }
 
@@ -517,8 +564,21 @@ function submitFromAddress(): HTMLInputElement {
   address.setAttribute("aria-label", "Browser address");
   document.body.appendChild(address);
   address.focus();
-  focusPage(address);
+  focusPage(address, Promise.resolve(true));
   return address;
+}
+
+function submitAddressField(address: HTMLInputElement): void {
+  const form = address.closest("form");
+  if (!(form instanceof HTMLFormElement)) throw new Error("no address form");
+  fireEvent.submit(form);
+}
+
+function requiredDeferred<T>(values: readonly T[], index: number): T {
+  const value = values.at(index);
+  if (value === undefined)
+    throw new Error(`deferred operation ${index} did not start`);
+  return value;
 }
 
 /**
@@ -1170,6 +1230,306 @@ describe("ElectronTabSurface", () => {
       expect(document.activeElement).toBe(address);
     } finally {
       address.remove();
+    }
+  });
+
+  it("keeps focus in the address after a failed attach succeeds on reattach", async () => {
+    mountGuestForTile();
+    mountedGuestWebview();
+    const bindSurface = vi
+      .fn<ElectronTabBinding["bindSurface"]>()
+      .mockRejectedValueOnce(new Error("surface attach rejected"))
+      .mockResolvedValueOnce({ detach: () => Promise.resolve() });
+    const binding = createBinding(bindSurface);
+    const view = renderTile(binding);
+    const address = submitFromAddress();
+    try {
+      expect(await screen.findByText("surface attach rejected")).toBeTruthy();
+      expect(document.activeElement).toBe(address);
+
+      state.visible = false;
+      view.rerender(surfaceElement(NODE, binding));
+      state.visible = true;
+      view.rerender(surfaceElement(NODE, binding));
+
+      expect(await waitForGuestState("presented")).toBe("presented");
+      expect(bindSurface).toHaveBeenCalledTimes(2);
+      expect(document.activeElement).toBe(address);
+    } finally {
+      address.remove();
+    }
+  });
+
+  it("keeps a new address submission focused after the attach error has settled", async () => {
+    mountGuestForTile();
+    mountedGuestWebview();
+    const bindSurface = vi
+      .fn<ElectronTabBinding["bindSurface"]>()
+      .mockRejectedValueOnce(new Error("surface attach rejected"))
+      .mockResolvedValueOnce({ detach: () => Promise.resolve() });
+    const binding = createBinding(bindSurface);
+    const view = renderTile(binding);
+    expect(await screen.findByText("surface attach rejected")).toBeTruthy();
+    const address = submitFromAddress();
+    try {
+      expect(document.activeElement).toBe(address);
+      expect(queryTileGuestWrapper().dataset.browserGuestState).toBe(
+        "retained",
+      );
+
+      state.visible = false;
+      view.rerender(surfaceElement(NODE, binding));
+      state.visible = true;
+      view.rerender(surfaceElement(NODE, binding));
+      expect(await waitForGuestState("presented")).toBe("presented");
+      expect(document.activeElement).toBe(address);
+    } finally {
+      address.remove();
+    }
+  });
+
+  it("does not let a stale attach rejection cancel a newer address handoff", async () => {
+    mountGuestForTile();
+    const webview = mountedGuestWebview();
+    let rejectFirst: (error: Error) => void = () => undefined;
+    let resolveSecond: (lease: ElectronTabSurfaceLease) => void = () =>
+      undefined;
+    const bindSurface = vi
+      .fn<ElectronTabBinding["bindSurface"]>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<ElectronTabSurfaceLease>((_resolve, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<ElectronTabSurfaceLease>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+    const binding = createBinding(bindSurface);
+    const view = renderTile(binding);
+    const address = submitFromAddress();
+    try {
+      state.visible = false;
+      view.rerender(surfaceElement(NODE, binding));
+      state.visible = true;
+      view.rerender(surfaceElement(NODE, binding));
+      await waitFor(() => expect(bindSurface).toHaveBeenCalledTimes(2));
+      const newerAddress = submitFromAddress();
+      act(() => rejectFirst(new Error("stale attach rejected")));
+      expect(document.activeElement).toBe(newerAddress);
+
+      act(() => resolveSecond({ detach: () => Promise.resolve() }));
+      expect(await waitForGuestState("presented")).toBe("presented");
+      expect(document.activeElement).toBe(webview);
+      newerAddress.remove();
+    } finally {
+      address.remove();
+    }
+  });
+
+  it("keeps focus after navigation acceptance follows attach failure, then hands off on a new accepted navigation", async () => {
+    state.realChrome = true;
+    mountGuestForTile();
+    const webview = mountedGuestWebview();
+    const settlements: Array<() => void> = [];
+    const control = vi.fn(
+      () => new Promise<void>((resolve) => settlements.push(resolve)),
+    );
+    let bindAttempt = 0;
+    const binding = createBinding(() => {
+      bindAttempt += 1;
+      return bindAttempt === 1
+        ? Promise.reject(new Error("surface attach rejected"))
+        : Promise.resolve({ detach: () => Promise.resolve() });
+    });
+    const augmentedBinding = { ...binding, control };
+    const view = renderTile(augmentedBinding);
+    try {
+      const address = screen.getByRole("textbox", { name: "Browser address" });
+      if (!(address instanceof HTMLInputElement))
+        throw new Error("no address field");
+      address.focus();
+      fireEvent.change(address, {
+        target: { value: "https://first.example/" },
+      });
+      submitAddressField(address);
+      expect(control).toHaveBeenCalledOnce();
+
+      expect(await screen.findByText("surface attach rejected")).toBeTruthy();
+      await waitFor(() => expect(bindAttempt).toBe(1));
+      expect(document.activeElement).toBe(address);
+
+      state.visible = false;
+      view.rerender(surfaceElement(NODE, augmentedBinding));
+      state.visible = true;
+      view.rerender(surfaceElement(NODE, augmentedBinding));
+      await waitFor(() => expect(bindAttempt).toBe(2));
+
+      expect(await waitForGuestState("presented")).toBe("presented");
+      const oldSettlement = requiredDeferred(settlements, 0);
+      const oldAcceptance = requiredDeferred(state.acceptancePromises, 0);
+      await act(async () => {
+        oldSettlement();
+        await oldAcceptance;
+      });
+      await waitFor(() => expect(document.activeElement).toBe(address));
+
+      fireEvent.change(address, {
+        target: { value: "https://second.example/" },
+      });
+      submitAddressField(address);
+      expect(control).toHaveBeenCalledTimes(2);
+      const newSettlement = requiredDeferred(settlements, 1);
+      const newAcceptance = requiredDeferred(state.acceptancePromises, 1);
+      await act(async () => {
+        newSettlement();
+        await newAcceptance;
+      });
+      expect(await waitForGuestState("presented")).toBe("presented");
+      await waitFor(() => expect(document.activeElement).toBe(webview));
+    } finally {
+      state.realChrome = false;
+    }
+  });
+
+  it("lets only the newest accepted address submission hand focus to the page", async () => {
+    state.realChrome = true;
+    mountGuestForTile();
+    const webview = mountedGuestWebview();
+    const settlers: Array<() => void> = [];
+    const control = vi.fn(
+      () => new Promise<void>((resolve) => settlers.push(resolve)),
+    );
+    const binding = {
+      ...createBinding(() =>
+        Promise.resolve({ detach: () => Promise.resolve() }),
+      ),
+      control,
+    };
+    renderTile(binding);
+    try {
+      const address = screen.getByRole("textbox", { name: "Browser address" });
+      if (!(address instanceof HTMLInputElement))
+        throw new Error("no address field");
+      address.focus();
+      fireEvent.change(address, {
+        target: { value: "https://first.example/" },
+      });
+      submitAddressField(address);
+      fireEvent.change(address, {
+        target: { value: "https://second.example/" },
+      });
+      submitAddressField(address);
+      expect(control).toHaveBeenCalledTimes(2);
+
+      const firstSettlement = requiredDeferred(settlers, 0);
+      const firstAcceptance = requiredDeferred(state.acceptancePromises, 0);
+      await act(async () => {
+        firstSettlement();
+        await firstAcceptance;
+      });
+      expect(document.activeElement).toBe(address);
+
+      const secondSettlement = requiredDeferred(settlers, 1);
+      const secondAcceptance = requiredDeferred(state.acceptancePromises, 1);
+      await act(async () => {
+        secondSettlement();
+        await secondAcceptance;
+      });
+      expect(await waitForGuestState("presented")).toBe("presented");
+      expect(document.activeElement).toBe(webview);
+    } finally {
+      state.realChrome = false;
+    }
+  });
+
+  it("keeps focus in the address when the person leaves and returns before acceptance", async () => {
+    state.realChrome = true;
+    mountGuestForTile();
+    mountedGuestWebview();
+    const settlers: Array<() => void> = [];
+    const control = vi.fn(
+      () => new Promise<void>((resolve) => settlers.push(resolve)),
+    );
+    const binding = {
+      ...createBinding(() =>
+        Promise.resolve({ detach: () => Promise.resolve() }),
+      ),
+      control,
+    };
+    const notes = document.createElement("input");
+    document.body.append(notes);
+    renderTile(binding);
+    try {
+      const address = screen.getByRole("textbox", { name: "Browser address" });
+      if (!(address instanceof HTMLInputElement))
+        throw new Error("no address field");
+      address.focus();
+      fireEvent.change(address, { target: { value: "https://example.org/" } });
+      submitAddressField(address);
+      const settlement = requiredDeferred(settlers, 0);
+      const acceptance = requiredDeferred(state.acceptancePromises, 0);
+
+      notes.focus();
+      address.focus();
+      await act(async () => {
+        settlement();
+        await acceptance;
+      });
+
+      expect(document.activeElement).toBe(address);
+    } finally {
+      notes.remove();
+      state.realChrome = false;
+    }
+  });
+
+  it("hands focus to the page after window deactivation blurs the active address and the guest appears", async () => {
+    state.realChrome = true;
+    mountGuestForTile();
+    const webview = mountedGuestWebview();
+    const settlers: Array<() => void> = [];
+    let attach: (lease: ElectronTabSurfaceLease) => void = () => undefined;
+    const binding = {
+      ...createBinding(
+        () =>
+          new Promise<ElectronTabSurfaceLease>((resolve) => {
+            attach = resolve;
+          }),
+      ),
+      control: vi.fn(
+        () => new Promise<void>((resolve) => settlers.push(resolve)),
+      ),
+    };
+    renderTile(binding);
+    try {
+      const address = screen.getByRole("textbox", { name: "Browser address" });
+      if (!(address instanceof HTMLInputElement))
+        throw new Error("no address field");
+      address.focus();
+      fireEvent.change(address, {
+        target: { value: "https://window.example/" },
+      });
+      submitAddressField(address);
+      const settlement = requiredDeferred(settlers, 0);
+      const acceptance = requiredDeferred(state.acceptancePromises, 0);
+
+      address.dispatchEvent(new FocusEvent("blur"));
+      window.dispatchEvent(new FocusEvent("blur"));
+      expect(document.activeElement).toBe(address);
+
+      await act(async () => {
+        settlement();
+        await acceptance;
+      });
+      act(() => attach({ detach: () => Promise.resolve() }));
+      expect(await waitForGuestState("presented")).toBe("presented");
+      await waitFor(() => expect(document.activeElement).toBe(webview));
+    } finally {
+      state.realChrome = false;
     }
   });
 });

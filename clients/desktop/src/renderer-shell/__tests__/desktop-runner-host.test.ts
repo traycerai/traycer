@@ -449,7 +449,15 @@ function buildFakeBridge(
       platform: "darwin",
       onCommand: (_handler) => ({ dispose: () => undefined }),
       getSnapshot: async () => ({ revision: 0, menus: [] }),
-      executeItem: async (_revision: number, _itemId: string) => undefined,
+      executeItem: async (
+        _revision: number,
+        _itemId: string,
+        _modality: "mouse" | "keyboard",
+      ) => undefined,
+      reportMenuSession: (
+        _phase: "open" | "close",
+        _modality: "mouse" | "keyboard",
+      ) => undefined,
       onChange: (_handler: () => void) => ({ dispose: () => undefined }),
       openTopLevel: async () => undefined,
     },

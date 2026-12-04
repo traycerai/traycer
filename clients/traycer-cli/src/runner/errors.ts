@@ -263,6 +263,9 @@ export const CLI_ERROR_CODES = {
   SERVICE_INSTALL_FAILED: "E_SERVICE_INSTALL_FAILED",
   SERVICE_UNINSTALL_FAILED: "E_SERVICE_UNINSTALL_FAILED",
   SERVICE_CONTROL_FAILED: "E_SERVICE_CONTROL_FAILED",
+  // The service under this environment's label runs another home's host, so
+  // a CLI acting for this home refuses to register, start or restart it.
+  SERVICE_RUNS_ANOTHER_HOME: "E_SERVICE_RUNS_ANOTHER_HOME",
   SERVICE_CLI_PATH_UNRESOLVED: "E_SERVICE_CLI_PATH_UNRESOLVED",
   // The registered definition could not be brought to the current launcher
   // form (`host service refresh`, or the lifecycle mode change that runs it).
@@ -338,6 +341,9 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.CLOUD_UNREACHABLE,
     CLI_ERROR_CODES.HOST_BUSY,
     CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+    // A second home on one machine: a state the person chose, refused with
+    // its own sentence, not a broken service.
+    CLI_ERROR_CODES.SERVICE_RUNS_ANOTHER_HOME,
     CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
     CLI_ERROR_CODES.HOST_RUN_UNCONFIRMED,
     CLI_ERROR_CODES.HOST_HOME_UNUSABLE,
