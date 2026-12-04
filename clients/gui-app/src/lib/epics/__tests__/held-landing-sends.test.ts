@@ -139,6 +139,7 @@ interface MirrorHostModules {
 /** Holds the host's replies without changing its epic or draft rows. */
 class FakeHost {
   reachable = true;
+  refuseLookups = false;
   /** While set, the host answers only once it settles. */
   beforeReply: Promise<void> | null = null;
   readonly epics = new Set<string>();
@@ -246,6 +247,16 @@ class FakeHost {
         }));
       }
       this.asked.push(...params.taskIds);
+      if (this.refuseLookups)
+        return Promise.reject(
+          new messenger.HostRpcError({
+            code: "UNAUTHORIZED",
+            message: "owner sign-in required",
+            requestId: "startup",
+            method,
+            fatalDetails: null,
+          }),
+        );
       return reply.then(() => ({
         tasks: Object.fromEntries(
           params.taskIds.map((id) => [
@@ -1017,9 +1028,12 @@ describe("a landing Send on the desktop", () => {
           });
           expect(stampShown(window, DRAFT)).toBe(true);
         }
-        await elapse(1_100);
+        host.epics.delete("epic-a");
+        reply.resolve();
+        await elapse(0);
         expect(negativeAttempts).toBe(1);
         await expectSavedStamp();
+        host.epics.add("epic-a");
         host.beforeReply = null;
 
         if (refusal === "held" || refusal === "fresh-only") {
@@ -1565,6 +1579,99 @@ describe("a landing Send on the desktop", () => {
       }
       expect(main.stamps()).toEqual({});
       expect(stampShown(window, DRAFT)).toBe(false);
+    },
+  );
+
+  it.each(["refused then found", "unanswered"] as const)(
+    "uses the overdue launch window for a saved send (%s)",
+    async (answer) => {
+      const host = new FakeHost();
+      const directory = await stopWithOverdueSend(host);
+      await elapse(29_000);
+      const launchedAt = Date.now();
+      const main = await startMain(directory);
+      const sends = await UndeliveredSendsTestMain.attach({
+        folder: directory,
+        service: main.service,
+        clock: main.clock,
+        fs: nodeUndeliveredSendsFs,
+        staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
+      });
+      stops.push(() => sends.store.dispose());
+      const client = heldHostClient();
+      const window = await openWindow(main, {
+        id: "w1",
+        userId: ALICE,
+        host,
+        hostClient: client,
+        windowStartedAt: launchedAt,
+        legacySends: sends,
+      });
+      window.auth.useAuthStore.setState({ status: "unverified" });
+      const { initialChatHandoffKey, registerInitialChatHandoff } =
+        await import("@/stores/epics/initial-chat-handoff-store");
+      const stamp = main.stamps()[DRAFT];
+      const scope = { epicId: stamp.epicId, userId: ALICE, hostId: HOST };
+      expect(
+        registerInitialChatHandoff({
+          ...scope,
+          chatId: "first-chat",
+          clientActionId: "first-action",
+          messageId: "first-message",
+          content: doc("ship it"),
+          settings: PICKED_SETTINGS,
+          worktreeIntent: null,
+          placement: null,
+          createdAt: stamp.sentAt,
+        }),
+      ).toBe(true);
+      const recordKey = `traycer-gui-app:initial-chat-handoffs:records:${encodeURIComponent(initialChatHandoffKey(scope))}`;
+      const reply = Promise.withResolvers<void>();
+      host.refuseLookups = answer === "refused then found";
+      host.beforeReply = answer === "unanswered" ? reply.promise : null;
+
+      try {
+        window.drive();
+        await elapse(2_000);
+        expect(host.asked).toEqual([]);
+        client.open();
+        await elapse(1_100);
+        expect(host.asked.length).toBeGreaterThan(0);
+        expect(stampShown(window, DRAFT)).toBe(true);
+        expect(JSON.parse(sends.read(recordKey) ?? "null")).toMatchObject({
+          status: "pending",
+        });
+
+        if (answer === "refused then found") {
+          host.refuseLookups = false;
+          signIn(window.auth, ALICE);
+          await elapse(1_000);
+          expect(main.store.retiredState(DRAFT)).toBe("retired");
+          expect(shownDrafts(window)).toEqual([]);
+          expect(toasts.error).not.toHaveBeenCalled();
+          expect(JSON.parse(sends.read(recordKey) ?? "null")).toMatchObject({
+            status: "pending",
+          });
+        } else {
+          await elapse(launchedAt + 8_999 - Date.now());
+          expect(stampShown(window, DRAFT)).toBe(true);
+          expect(host.asked.length).toBeGreaterThan(1);
+          await elapse(launchedAt + 10_000 - Date.now());
+          expect(main.draftIds("w1")).toEqual([DRAFT]);
+          expect(toasts.error).toHaveBeenCalledTimes(1);
+          expect(JSON.parse(sends.read(recordKey) ?? "null")).toMatchObject({
+            status: "failed",
+            failureReason: "Couldn't create the epic.",
+          });
+          reply.resolve();
+          await elapse(1_000);
+          expect(main.draftIds("w1")).toEqual([DRAFT]);
+          expect(toasts.error).toHaveBeenCalledTimes(1);
+        }
+        expect(main.stamps()).toEqual({});
+      } finally {
+        reply.resolve();
+      }
     },
   );
 
