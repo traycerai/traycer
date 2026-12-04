@@ -369,6 +369,9 @@ const REMOTE_IDENTITY: RemoteSessionIdentity = {
 
 const HELD_REVISION = 4;
 
+/** `FOLLOW_UP_FIRST_MS` in `settings-save-coordinator.ts`: a remembered save's first read again. */
+const FOLLOW_UP_FIRST_MS = 2_000;
+
 const PROPOSED: EnvironmentProposalsResponse = {
   proposals: [
     {
@@ -593,7 +596,7 @@ describe("SettingsSaveCoordinatorProvider on a computer reached through the rela
     watchToasts();
     const held = readySession();
     const { cloud, sent } = cloudHolding();
-    const { coordinator } = await renderRemote(cloud);
+    const { coordinator, harness } = await renderRemote(cloud);
 
     const beginning = await coordinator.begin(
       VARIABLE_PUT,
@@ -602,13 +605,15 @@ describe("SettingsSaveCoordinatorProvider on a computer reached through the rela
     );
     if (beginning.kind !== "remembered") throw new Error(beginning.kind);
     await coordinator.settle(beginning.ticket, true);
-    await vi.advanceTimersByTimeAsync(0);
+    // Through the first two follow-ups, 2 s and then 4 s more after it.
+    await vi.advanceTimersByTimeAsync(3 * FOLLOW_UP_FIRST_MS);
 
     expect(held.sent).toEqual([]);
+    expect(harness.proposalReads).toEqual([]);
     expect(sent).toEqual([]);
     expect(remoteSessionRefCountForTest(REMOTE_IDENTITY)).toBe(0);
 
-    // Inside the first follow-up's wait: only the connection can have caused it.
+    // The follow-ups ran and read nothing; the application follows the connection.
     act(() => holdFromAnotherSurface(held));
     await vi.waitFor(() => expect(appliedPosts(sent)).toHaveLength(1));
 
