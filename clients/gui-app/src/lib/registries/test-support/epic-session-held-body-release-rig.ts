@@ -299,6 +299,8 @@ export interface ReleaseRig {
     paragraphs: readonly string[],
     position: number | undefined,
   ) => Promise<void>;
+  readonly holdSecondPoolAnswer: () => void;
+  readonly answerCurrentServer: () => Promise<void>;
   /** The computer takes in the pool's saved revision of w2's word. */
   readonly computerEdits: (
     edit: BodyEdit,
@@ -759,6 +761,7 @@ export async function openReleaseRig(
 
   let poolTaken = 0;
   let sourceTaken = 0;
+  let secondPoolAnswers = true;
   const computerRef: {
     doc: Y.Doc | null;
     lane: CapturedPoolBodyLane | null;
@@ -950,11 +953,26 @@ export async function openReleaseRig(
       computerRef.epoch = next.epoch;
       computerRef.guid = next.guid;
       computerRef.taken = 0;
-      computerRef.answers = true;
+      computerRef.answers = secondPoolAnswers;
       computerRef.position = position;
       await act(async () => {
         sendDoc(next.lane, next.guid, doc, { position, receipt: undefined });
         await next.worker.flush();
+      });
+      await serveComputer();
+    },
+    holdSecondPoolAnswer: () => {
+      secondPoolAnswers = false;
+    },
+    answerCurrentServer: async () => {
+      const { lane, doc, worker } = computerRef;
+      assertTestFixture(lane, "expected the current server lane");
+      assertTestFixture(doc, "expected the current server document");
+      assertTestFixture(worker, "expected the current server worker");
+      computerRef.answers = true;
+      await act(async () => {
+        sendAck(lane, computerRef.guid, doc, undefined);
+        await worker.flush();
       });
       await serveComputer();
     },

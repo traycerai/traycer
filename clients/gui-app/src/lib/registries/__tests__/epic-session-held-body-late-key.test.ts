@@ -340,6 +340,71 @@ it("a second edit the pool answered before the move stays unplaced until the cop
   await rig.reaches({ text: [`${LINE} vn2d vn2c`], order: "exact" });
 }, 20_000);
 
+it("keeps grouped unanswered keys through a second move before the first answer", async () => {
+  const rig = await openReleaseRig({
+    name: "grouped-keys-two-moves",
+    paragraphs: ["published words"],
+    staysOnComputer: false,
+    minors: { pool: 5, computer: 5 },
+  });
+  rig.otherWindowTypesOnPool("vn2a");
+  await rig.type(edits.append(0, "vn2b"));
+  await rig.type(edits.append(0, "vn2c"));
+  await rig.poolAnswers(72, 1);
+  await rig.type(edits.append(0, "vn2d"));
+  expect(rig.poolDelivery()).toMatchObject({ inFlight: true, owed: true });
+  await rig.poolLeaves();
+  const prepare = holdNextPrepareResult();
+  rig.computerStopsAnswering();
+  await rig.computerSeeds({
+    paragraphs: ["published words vn2a"],
+    position: 71,
+  });
+  await rig.type(edits.append(0, "vn2e"));
+  await rig.computerEdits(
+    edits.after(0, "published words vn2a", "vn2b"),
+    72,
+    "frame-only",
+  );
+  const firstMove = rig.drive();
+  await prepare.ready;
+  rig.typeWithoutSending(edits.append(0, "vn2f"));
+  rig.typeWithoutSending(edits.append(0, "vn2g"));
+  prepare.release();
+  await firstMove;
+  await waitFor(async () => {
+    await rig.drive();
+    const snapshot = rig.snapshot();
+    expect(snapshot.computer.join(" ")).toContain("vn2g");
+    expect(snapshot.unsynced).toBe(true);
+    expect(snapshot.retained).toBeGreaterThan(0);
+  });
+
+  rig.holdSecondPoolAnswer();
+  await rig.secondPoolSeeds([LINE], 72);
+  await waitFor(async () => {
+    await rig.drive();
+    const snapshot = rig.snapshot();
+    expect(snapshot.computer.join(" ")).toContain("vn2g");
+    expect(snapshot.unsynced).toBe(true);
+    expect(snapshot.retained).toBeGreaterThan(0);
+  });
+  await rig.answerCurrentServer();
+  await waitFor(async () => {
+    await rig.drive();
+    const snapshot = rig.snapshot();
+    const text = snapshot.shown?.join(" ") ?? "";
+    for (const suffix of ["vn2c", "vn2d", "vn2e", "vn2f", "vn2g"]) {
+      expect(text.split(suffix)).toHaveLength(2);
+    }
+    expect(snapshot.shown).toEqual(snapshot.computer);
+    expect(snapshot.held).toBeNull();
+    expect(snapshot.unsynced).toBe(false);
+    expect(snapshot.retained).toBe(0);
+    expect(snapshot.carrySources).toBe(0);
+  });
+}, 20_000);
+
 it.each([
   { label: "confirmed", answerAll: true },
   { label: "unanswered", answerAll: false },
