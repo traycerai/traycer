@@ -733,26 +733,48 @@ async function settleAtDeadline(
           resumedReadyBy ??= lateReadinessUntil(readyBy);
           readyBy = Math.max(readyBy, resumedReadyBy);
         }
-        const decided = await decideAtDeadline(stamp, deps, readyBy);
-        if (decided === "awaiting-readiness") return decided;
-        const release = decided === "landed" ? holdLandingAcks() : null;
+        // A failed direct list can hold this stamp without removing the cached
+        // view. Latch that hold for this lookup's negative result as well.
+        const readHold = new AbortController();
+        const stopRead = useLandingSendStamps.subscribe(({ ledgerRead }) => {
+          if (
+            ledgerRead.kind === "held" &&
+            !ledgerRead.visibleDraftIds.has(draftId)
+          )
+            readHold.abort();
+        });
         try {
-          const settled = await settleLandingSendOnce(
-            draftId,
-            stamp,
-            decided,
-            driver,
-          );
-          if (settled === "settled")
-            applySettled(
+          const decided = await decideAtDeadline(stamp, deps, readyBy);
+          if (decided === "awaiting-readiness") return decided;
+          const release = decided === "landed" ? holdLandingAcks() : null;
+          try {
+            const settled = await settleLandingSendOnce(
               draftId,
               stamp,
-              decided === "landed" ? "landed" : "given-up",
+              decided,
+              decided === "landed"
+                ? driver
+                : AbortSignal.any([signal, readHold.signal]),
             );
+            if (settled === "settled")
+              applySettled(
+                draftId,
+                stamp,
+                decided === "landed" ? "landed" : "given-up",
+              );
+            if (
+              settled === "stopped" &&
+              readHold.signal.aborted &&
+              !signal.aborted
+            )
+              return "retry";
+          } finally {
+            release?.();
+          }
+          return "done";
         } finally {
-          release?.();
+          stopRead();
         }
-        return "done";
       },
     );
     if (outcome === "done") return;

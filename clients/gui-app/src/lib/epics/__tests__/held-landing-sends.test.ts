@@ -914,6 +914,51 @@ describe("a landing Send on the desktop", () => {
     return original.directory;
   }
 
+  it("gives a recovered stamp a new lookup when its first lookup timed out under a read hold", async () => {
+    const host = new FakeHost();
+    const main = await startMain(await stopWithOverdueSend(host));
+    const window = await openWindow(main, {
+      id: "w1",
+      userId: ALICE,
+      host,
+      windowStartedAt: Date.now(),
+    });
+    const reply = Promise.withResolvers<void>();
+    host.beforeReply = reply.promise;
+    window.drive();
+    await elapse(1);
+    expect(host.asked).toEqual(["epic-a"]);
+
+    const sync = vi
+      .spyOn(main.fs, "syncDirectory")
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error("directory sync failed"), {
+          code: "EIO",
+        });
+      });
+    expect(window.port.retireDesktopLandingDraft("unrelated", null, true)).toBe(
+      false,
+    );
+    sync.mockRestore();
+    const path = join(main.directory, "landing-sends.json");
+    await rename(path, `${path}.saved`);
+    await mkdir(path);
+    await elapse(1_100);
+    expect(main.store.retiredState(DRAFT)).toBe("unknown");
+
+    host.beforeReply = null;
+    await rmdir(path);
+    await rename(`${path}.saved`, path);
+    main.clock.advance(1_000);
+    await elapse(6_000);
+    reply.resolve();
+
+    expect(host.asked).toEqual(["epic-a", "epic-a"]);
+    expect(main.store.retiredState(DRAFT)).toBe("retired");
+    expect(shownDrafts(window)).not.toContain(DRAFT);
+    expect(toasts.error).not.toHaveBeenCalled();
+  });
+
   async function holdImportIndex(
     directory: string,
   ): Promise<() => Promise<void>> {
