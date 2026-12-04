@@ -178,8 +178,10 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * A v23 peer would project a row the host is still converting as an openable
  * chat, and a v23 main's terminal-agent command throws in a v24 worker as an
  * unknown command.
+ *
+ * Version 25 adds the candidate body's published-position demand command.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 24;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 25;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -602,6 +604,11 @@ export type ConfirmedChatMutation =
       readonly chatId: string;
     };
 
+export interface ArtifactPublishedSeqDemand {
+  readonly docGuid: string;
+  readonly minPublishedSeq: number;
+}
+
 export interface RuntimeCommandMap {
   "apply-chat-records": {
     readonly records: readonly ChatRecordSummaryV17[];
@@ -658,6 +665,10 @@ export interface RuntimeCommandMap {
   "request-fresh-snapshot": Record<string, never>;
   "retry-migration": Record<string, never>;
   "retry-artifact-body": { readonly artifactId: string };
+  "artifact-published-seq-demand": {
+    readonly artifactId: string;
+    readonly need: ArtifactPublishedSeqDemand | null;
+  };
   "retry-write-command": { readonly commandId: string };
   "discard-write-command": { readonly commandId: string };
   /**
@@ -713,6 +724,7 @@ const RUNTIME_COMMAND_COVERAGE: {
   "request-fresh-snapshot": true,
   "retry-migration": true,
   "retry-artifact-body": true,
+  "artifact-published-seq-demand": true,
   "retry-write-command": true,
   "discard-write-command": true,
   "detach-transport": true,

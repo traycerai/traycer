@@ -123,6 +123,10 @@ export interface EpicLaneArmSources {
   readonly readDocSeed: (
     artifactId: string,
   ) => ArtifactSubscribeSeedOffer | null;
+  readonly readBodyPosition: (
+    artifactId: string,
+    docGuid: string,
+  ) => number | null;
   /** One decoded body frame, in the rooms plane's vocabulary. */
   readonly onRoomEvent: (event: EpicRoomEvent, bodyMoved: boolean) => void;
   /**
@@ -255,6 +259,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     onReplacementRequested: reportReplacementRequested,
     artifactStreamClientFactory,
     readDocSeed,
+    readBodyPosition,
     onRoomEvent,
     onProbeOutcome,
     onRequiredLaneUnsupported,
@@ -475,6 +480,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     // not about a socket.
     readAuthorityEpoch: () => statusAdapter.observedAuthorityEpoch(),
     readDocSeed,
+    readBodyPosition,
     isDisposed,
     onRoomEvent,
     onReplacementRequested,

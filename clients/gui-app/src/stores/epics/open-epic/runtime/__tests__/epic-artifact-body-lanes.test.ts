@@ -207,6 +207,7 @@ function createLanesRig(initialAuthorityEpoch: string | null): LanesRig {
     environment: createRendererRuntimeEnvironment(),
     streamClientFactory: artifacts.factory,
     readAuthorityEpoch: () => authorityEpoch,
+    readBodyPosition: () => null,
     readDocSeed: () => null,
     isDisposed: () => false,
     onRoomEvent: (event) => {

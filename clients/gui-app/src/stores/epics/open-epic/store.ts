@@ -204,6 +204,7 @@ import {
   takeBytesForTransfer,
 } from "@traycer-clients/shared/replica-runtime/worker/transferable-bytes";
 import type {
+  ArtifactPublishedSeqDemand,
   EpicMutation,
   EpicMutationResult,
   RuntimeCommand,
@@ -1438,6 +1439,10 @@ export interface OpenEpicStoreHandle {
    * current seed came on, or before a seed the one its connection agrees on.
    */
   readonly documentStreamMinor?: (artifactId: string) => DocumentStreamMinor;
+  readonly setArtifactPublishedSeqDemand?: (
+    artifactId: string,
+    need: ArtifactPublishedSeqDemand | null,
+  ) => void;
   /**
    * The documents known to be on the revision chain, by what this session's
    * server stated or by what an earlier session handed on.
@@ -5707,6 +5712,11 @@ export function createOpenEpicStore(
       namedBodies.readAcknowledgedCarry((key) => key === artifactId),
     getBodyTarget,
     documentStreamMinor,
+    setArtifactPublishedSeqDemand: (artifactId, need) =>
+      runtime.command({
+        kind: "artifact-published-seq-demand",
+        payload: { artifactId, need },
+      }),
     bodiesOnChain,
     inheritBodiesOnChain: (artifactIds) => {
       for (const artifactId of artifactIds)

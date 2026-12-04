@@ -49,6 +49,7 @@ import type {
   SettledBodyCompletion,
   WriteBinding,
   ArtifactBodyCarryManifest,
+  ArtifactPublishedSeqDemand,
   ArtifactBodyTakeoverSeed,
   ArtifactBodyReplaySource,
   RuntimeCommand,
@@ -167,6 +168,10 @@ export interface EpicRuntimeCorePortSource {
       };
   sendBodyUpdate(input: RuntimeWorkerCallRequest<"body/update">): SendOutcome;
   retryArtifactBody(artifactId: string): void;
+  setArtifactPublishedSeqDemand(
+    artifactId: string,
+    need: ArtifactPublishedSeqDemand | null,
+  ): void;
   renameArtifact(artifactId: string, nextTitle: string): boolean;
   deleteArtifact(artifactId: string): boolean;
   /** MAY THROW for an illegal move - the caller turns that into an error result. */
@@ -1296,6 +1301,12 @@ function applyArgumentCommand(
       return;
     case "retry-artifact-body":
       source.retryArtifactBody(command.payload.artifactId);
+      return;
+    case "artifact-published-seq-demand":
+      source.setArtifactPublishedSeqDemand(
+        command.payload.artifactId,
+        command.payload.need,
+      );
       return;
     case "retry-write-command":
       source.retryWriteCommand(command.payload.commandId);

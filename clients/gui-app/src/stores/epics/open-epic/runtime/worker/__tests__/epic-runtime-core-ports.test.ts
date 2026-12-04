@@ -64,6 +64,7 @@ function createSource(
     sendBodyUpdate: () => ({ kind: "sent" }),
     readBodyReplaySource: () => null,
     retryArtifactBody: () => {},
+    setArtifactPublishedSeqDemand: () => {},
     renameArtifact: () => false,
     deleteArtifact: () => false,
     reparentArtifact: () => false,

@@ -43,6 +43,7 @@ import type {
   ArtifactStreamClientFactory,
 } from "@traycer-clients/shared/epic-lanes";
 import { createArtifactLaneAdapter } from "@traycer-clients/shared/epic-lanes";
+import type { ArtifactPublishedSeqDemand } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { ArtifactSubscribeSeedOffer } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { EpicRoomEvent } from "./epic-runtime-events";
 import { isMethodIncompatibleClose } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -66,6 +67,10 @@ export interface EpicArtifactBodyLanesSources {
   readonly readDocSeed: (
     artifactId: string,
   ) => ArtifactSubscribeSeedOffer | null;
+  readonly readBodyPosition: (
+    artifactId: string,
+    docGuid: string,
+  ) => number | null;
   readonly isDisposed: () => boolean;
   /** One decoded body frame, already in the rooms plane's vocabulary. */
   readonly onRoomEvent: (event: EpicRoomEvent, bodyMoved: boolean) => void;
@@ -162,6 +167,10 @@ export interface EpicArtifactBodyLanes {
    */
   sendUpdate(artifactId: string, update: Uint8Array): SendOutcome;
   sendAwareness(artifactId: string, frame: Uint8Array): SendOutcome;
+  setPublishedSeqDemand(
+    artifactId: string,
+    need: ArtifactPublishedSeqDemand | null,
+  ): void;
   detachAll(reason: AdapterDetachReason): void;
   closeTransport(): void;
   openTransport(): void;
@@ -184,10 +193,23 @@ interface OpenBodyLane {
    */
   docGuid: string | null;
   readOnly: boolean;
+  sentMinPublishedSeq: number | null;
 }
 
 function hasLiveBody(lane: OpenBodyLane): boolean {
   return lane.docGuid !== null && lane.transport !== "down";
+}
+
+function bindBodySeed(
+  lane: OpenBodyLane,
+  docGuid: string,
+  readOnly: boolean,
+): void {
+  if (lane.docGuid !== docGuid || lane.readOnly !== readOnly) {
+    lane.sentMinPublishedSeq = null;
+  }
+  lane.docGuid = docGuid;
+  lane.readOnly = readOnly;
 }
 
 export function createEpicArtifactBodyLanes(
@@ -199,6 +221,7 @@ export function createEpicArtifactBodyLanes(
     streamClientFactory,
     readAuthorityEpoch,
     readDocSeed,
+    readBodyPosition,
     isDisposed,
     onRoomEvent,
     onReplacementRequested,
@@ -213,6 +236,7 @@ export function createEpicArtifactBodyLanes(
    * granular as the first.
    */
   const demand = new Map<string, number>();
+  const publishedSeqDemands = new Map<string, ArtifactPublishedSeqDemand>();
   // A replacement adapter can inherit an editor that still holds its body.
   // Keep this history until the final reader releases demand.
   const servedBodies = new Set<string>();
@@ -293,6 +317,29 @@ export function createEpicArtifactBodyLanes(
     }
   }
 
+  function statePublishedSeqNeed(artifactId: string, lane: OpenBodyLane): void {
+    const need = publishedSeqDemands.get(artifactId);
+    if (
+      need === undefined ||
+      open.get(artifactId) !== lane ||
+      lane.transport !== "open" ||
+      lane.readOnly ||
+      lane.docGuid !== need.docGuid ||
+      (lane.sentMinPublishedSeq !== null &&
+        lane.sentMinPublishedSeq >= need.minPublishedSeq)
+    ) {
+      return;
+    }
+    const current = readBodyPosition(artifactId, need.docGuid);
+    if (
+      current !== null &&
+      current < need.minPublishedSeq &&
+      lane.adapter.needPublishedSeq(need.docGuid, need.minPublishedSeq)
+    ) {
+      lane.sentMinPublishedSeq = need.minPublishedSeq;
+    }
+  }
+
   function openLane(artifactId: string, authorityEpoch: string): void {
     if (permissionBlocked.has(artifactId)) return;
     const adapter = createArtifactLaneAdapter({
@@ -308,6 +355,7 @@ export function createEpicArtifactBodyLanes(
       authorityEpoch,
       docGuid: null,
       readOnly: false,
+      sentMinPublishedSeq: null,
       transport: "unobserved",
       notifyOnOpen: servedBodies.has(artifactId),
     };
@@ -328,11 +376,13 @@ export function createEpicArtifactBodyLanes(
         // needs it to name the document it is writing to, and the snapshot is
         // the only frame that carries it.
         if (event.kind === "doc-snapshot") {
-          lane.docGuid = event.docGuid;
-          lane.readOnly = event.readOnly === true;
+          bindBodySeed(lane, event.docGuid, event.readOnly === true);
           servedBodies.add(artifactId);
         }
-        if (event.kind === "doc-unavailable") lane.docGuid = null;
+        if (event.kind === "doc-unavailable") {
+          lane.docGuid = null;
+          lane.sentMinPublishedSeq = null;
+        }
         const translated = laneBodyTranslationOf(event);
         if (translated.kind === "replace-replica") {
           // Not a per-body state: this client's whole epic view is void. The
@@ -359,6 +409,7 @@ export function createEpicArtifactBodyLanes(
         if (open.get(artifactId) !== lane) return;
         if (event.kind === "doc-snapshot" && hasLiveBody(lane)) {
           reportAttachment(artifactId, "live");
+          statePublishedSeqNeed(artifactId, lane);
         }
         if (event.kind === "doc-unavailable") {
           if (event.terminal) finishUnavailable(artifactId, bodyMoved);
@@ -382,6 +433,10 @@ export function createEpicArtifactBodyLanes(
         if (open.get(artifactId) !== lane) return;
         const wasOpen = lane.transport === "open";
         lane.transport = status.connection === "open" ? "open" : "down";
+        if (wasOpen && lane.transport === "down") {
+          // The previous socket may have dropped the statement before delivery.
+          lane.sentMinPublishedSeq = null;
+        }
         if (status.connection !== "open" && status.continuity !== "held") {
           lane.docGuid = null;
           reportAttachment(artifactId, "reset");
@@ -399,6 +454,7 @@ export function createEpicArtifactBodyLanes(
             );
           }
         }
+        if (lane.transport === "open") statePublishedSeqNeed(artifactId, lane);
         if (isMethodIncompatibleClose(status.closeReason)) {
           onLaneUnsupported();
         }
@@ -511,6 +567,7 @@ export function createEpicArtifactBodyLanes(
         return;
       }
       demand.delete(artifactId);
+      publishedSeqDemands.delete(artifactId);
       servedBodies.delete(artifactId);
       if (open.has(artifactId)) closeLane(artifactId, reason);
       else reportAttachment(artifactId, "released");
@@ -608,6 +665,17 @@ export function createEpicArtifactBodyLanes(
       });
     },
 
+    setPublishedSeqDemand(artifactId, need): void {
+      const lane = open.get(artifactId);
+      if (need === null) {
+        publishedSeqDemands.delete(artifactId);
+        if (lane !== undefined) lane.sentMinPublishedSeq = null;
+        return;
+      }
+      publishedSeqDemands.set(artifactId, need);
+      if (lane !== undefined) statePublishedSeqNeed(artifactId, lane);
+    },
+
     sendAwareness(artifactId, frame): SendOutcome {
       const lane = open.get(artifactId);
       // Presence is fire-and-forget by class: a replayed caret asserts someone
@@ -646,6 +714,7 @@ export function createEpicArtifactBodyLanes(
         lane.transport = "down";
         lane.notifyOnOpen = servedBodies.has(artifactId);
         lane.docGuid = null;
+        lane.sentMinPublishedSeq = null;
         reportAttachment(artifactId, "reset");
         lane.adapter.closeTransport();
       }
