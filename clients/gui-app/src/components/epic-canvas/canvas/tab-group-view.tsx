@@ -905,6 +905,7 @@ function usePublishedChatFallbackRef(args: {
   );
   const ownerHostLabel = useChatTileHostLabel(reachability, activeTab.hostId);
   const tabServing = useChatTabServing(activeTab, epicId);
+  const addressEntry = useTabAddressOpen(activeTab, epicId);
   // The tab's OWN bound host (`activeTab.hostId`), which is exactly the host
   // `chat-tile.tsx` opened the session under - peeking any other host's
   // session for this chat id would read a different machine's terminate.
@@ -912,6 +913,7 @@ function usePublishedChatFallbackRef(args: {
     epicId,
     activeTab.id,
     activeTab.hostId,
+    addressEntry,
   );
   const fatalCode = isChat ? (fatalClose?.code ?? null) : null;
   const confirmedAbsent = fatalCode === CHAT_SESSION_NOT_VISIBLE_CODE;
@@ -930,7 +932,6 @@ function usePublishedChatFallbackRef(args: {
   // list is DISABLED rather than answered - would read "no cloud row" as proof
   // that this chat is gone and let the tab be treated as absent.
   const cloudChatsCloudAuthorized = useCloudChatHasCloudAuthorization();
-  const addressEntry = useTabAddressOpen(activeTab, epicId);
   const cloudChatRecord = wantsCloudChatFallback
     ? (cloudChats.data?.chats.find((chat) =>
         cloudRowStandsForTab(chat, activeTab, addressEntry),

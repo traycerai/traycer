@@ -631,6 +631,20 @@ describe("the peer a click's open decision reads", () => {
     return { outcome, done };
   }
 
+  /**
+   * A checkpoint on a fake clock: whatever a read could settle on its own has
+   * done so by the time it returns, so a read still pending after it is
+   * pending because it waits.
+   */
+  async function pendingWindow(): Promise<void> {
+    vi.useFakeTimers();
+    try {
+      await vi.advanceTimersByTimeAsync(50);
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
   /** A decision already made: the chat is let go as soon as it is read. */
   const DECIDED: AbortSignal = AbortSignal.abort();
 
@@ -704,10 +718,11 @@ describe("the peer a click's open decision reads", () => {
     const { outcome, done } = track(
       read({ witness, facts, signal: new AbortController().signal }),
     );
-    await Promise.resolve();
+    await pendingWindow();
 
     expect(client.subscribes).toHaveLength(1);
     expect(outcome.answered).toBe(false);
+    expect(facts.listening()).toBe(1);
 
     frame(client, AT_REST);
     await done;
@@ -791,8 +806,9 @@ describe("the peer a click's open decision reads", () => {
     const { outcome, done } = track(
       read({ witness, facts, signal: new AbortController().signal }),
     );
-    await Promise.resolve();
+    await pendingWindow();
     expect(outcome.answered).toBe(false);
+    expect(facts.listening()).toBe(1);
 
     act(() => {
       client.drivable[0]?.closeWith(NOT_VISIBLE);
@@ -806,14 +822,12 @@ describe("the peer a click's open decision reads", () => {
 
   it("keeps waiting when the stream ends before any state but the chat's publication reopens it", async () => {
     const { client, witness } = setup();
+    const facts = factsOf(team());
     const { outcome, done } = track(
-      read({
-        witness,
-        facts: factsOf(team()),
-        signal: new AbortController().signal,
-      }),
+      read({ witness, facts, signal: new AbortController().signal }),
     );
-    await Promise.resolve();
+    await pendingWindow();
+    expect(facts.listening()).toBe(1);
     witness.reopen(CHAT);
 
     act(() => {
@@ -832,19 +846,17 @@ describe("the peer a click's open decision reads", () => {
     const { client, witness } = setup();
     const epic = openEpic();
     evict(epic, true);
+    const facts = factsOf({
+      chatHost: MACHINE,
+      listedStore: epic.store,
+      listHostId: CHAT.hostId,
+    });
     const { outcome, done } = track(
-      read({
-        witness,
-        facts: factsOf({
-          chatHost: MACHINE,
-          listedStore: epic.store,
-          listHostId: CHAT.hostId,
-        }),
-        signal: new AbortController().signal,
-      }),
+      read({ witness, facts, signal: new AbortController().signal }),
     );
-    await Promise.resolve();
+    await pendingWindow();
     expect(outcome.answered).toBe(false);
+    expect(facts.listening()).toBe(1);
 
     frame(client, AT_REST);
     await done;
@@ -915,8 +927,9 @@ describe("the peer a click's open decision reads", () => {
       const { outcome, done } = track(
         read({ witness, facts, signal: new AbortController().signal }),
       );
-      await Promise.resolve();
+      await pendingWindow();
       expect(outcome.answered).toBe(false);
+      expect(facts.listening()).toBe(1);
 
       evict(epic, false);
       facts.change(facts.readFacts());
@@ -1113,6 +1126,7 @@ describe("the peer a click's open decision reads", () => {
       await done;
 
       expect(outcome.value).toEqual({ kind: "unserved" });
+      expect(witness.endedUnservedFor(CHAT)).toBe(true);
       expect(() => {
         decided.abort();
       }).not.toThrow();

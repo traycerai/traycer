@@ -603,6 +603,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   serving.witness?.dispose();
   serving.witness = null;
   serving.entry = null;
@@ -1559,7 +1560,10 @@ describe("a chat recreated under another owner while the list was in flight", ()
     );
 
     renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
-    fireEvent.click(await chipOfChatA());
+    const chip = await chipOfChatA();
+    // The chip is drawn from the reconciled list, not found by host discovery.
+    expect(resolveCalls(mocks.request)).toBe(0);
+    fireEvent.click(chip);
 
     await waitFor(() => {
       expect(mocks.openTile).toHaveBeenCalledTimes(1);
@@ -1589,9 +1593,10 @@ function servingChatSubscribe(minor: number, hostId: string): void {
 const PAST_ANY_RE_CHECK_BUDGET_MS = 60_000;
 
 /**
- * The re-check is asked at once and answered only on release.
- * `releaseAndSettle` answers it and runs a fake clock well past the click's
- * budget, so what has not happened by then does not happen.
+ * The re-check is asked at once and answered only on release. The fake clock
+ * is installed here, before the click, so a timer the click schedules is on
+ * it: `releaseAndSettle` answers the re-check and runs the clock well past the
+ * click's budget, so what has not happened by then does not happen.
  */
 function holdReCheck(): {
   readonly release: () => void;
@@ -1605,12 +1610,12 @@ function holdReCheck(): {
     await gate.promise;
     return answer(method, params);
   });
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   return {
     release: () => {
       gate.resolve();
     },
     releaseAndSettle: async () => {
-      vi.useFakeTimers();
       try {
         await act(async () => {
           gate.resolve();
@@ -2182,6 +2187,7 @@ describe("a chat the host is still converting from a terminal agent", () => {
       await held.releaseAndSettle();
 
       expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
       expect(toastError).not.toHaveBeenCalled();
     });
 

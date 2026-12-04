@@ -2511,11 +2511,18 @@ describe("<ChatTile />", () => {
   it("takes the serving state a click parked for its own instance once it has read, and no other tile's", async () => {
     const released = vi.fn();
     const releasedForOther = vi.fn();
-    parkServingRetainForTile(CHAT_ARTIFACT.instanceId, released);
+    // Cancelling a handoff the tile took is a no-op, so each is cancelled
+    // whatever the test reaches.
+    const cancelOwn = parkServingRetainForTile(
+      CHAT_ARTIFACT.instanceId,
+      released,
+    );
+    onTestFinished(cancelOwn);
     const cancelOther = parkServingRetainForTile(
       "inst-elsewhere",
       releasedForOther,
     );
+    onTestFinished(cancelOther);
 
     renderChatTile();
 

@@ -61,6 +61,7 @@ import { subscribeAgentActivity } from "@/stores/agent-activity-store";
 import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import {
+  type ChatOpenExpectationEntry,
   markChatOpenExpectationChecked,
   useChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
@@ -153,6 +154,7 @@ const STREAM_FLUSH_COORDINATOR = createStreamFlushCoordinator(
   BROWSER_STREAM_FLUSH_TIMERS,
 );
 const CHAT_SESSION_SCOPE_SEPARATOR = "\u0000";
+const NO_EXPECTATION_SCOPE = "no-expectation";
 
 /** Passed to `reconnectAll` so a hand-driven wake is distinguishable in logs. */
 const CHAT_SESSION_WAKE_REASON = "user-retry";
@@ -701,18 +703,41 @@ export function useExistingChatSessionFatalClose(
   epicId: string,
   chatId: string,
   hostId: string,
+  expectation: ChatOpenExpectationEntry | null,
 ): FatalErrorDetails | null {
+  const expectationToken = expectation === null ? null : expectation.token;
   const handle = useExistingChatSessionHandle(epicId, chatId, hostId);
   const subscribe = useCallback(
     (listener: () => void) =>
       handle === null ? () => undefined : handle.store.subscribe(listener),
     [handle],
   );
+  // A session kept warm from an open under another expectation is not this
+  // open's: its close says nothing about the expectation held now.
   const getSnapshot = useCallback(
-    () => handle?.store.getState().fatalClose ?? null,
-    [handle],
+    () =>
+      handle !== null &&
+      scopeStatesExpectation(
+        registry.peekScopeKey(epicId, chatId, hostId),
+        expectationToken,
+      )
+        ? handle.store.getState().fatalClose
+        : null,
+    [handle, epicId, chatId, hostId, expectationToken],
   );
   return useSyncExternalStore(subscribe, getSnapshot, () => null);
+}
+
+/** Whether a session scope was built under `expectationToken` (its last segment). */
+function scopeStatesExpectation(
+  scopeKey: string | null,
+  expectationToken: string | null,
+): boolean {
+  return (
+    scopeKey !== null &&
+    scopeKey.split(CHAT_SESSION_SCOPE_SEPARATOR).at(-1) ===
+      (expectationToken ?? NO_EXPECTATION_SCOPE)
+  );
 }
 
 function chatSessionScopeKey(input: {
@@ -732,6 +757,6 @@ function chatSessionScopeKey(input: {
     // `null` only on the test-factory seam, which binds no directory entry.
     input.hostKind ?? "none",
     input.ownerIdentityKey,
-    input.expectationToken ?? "no-expectation",
+    input.expectationToken ?? NO_EXPECTATION_SCOPE,
   ].join(CHAT_SESSION_SCOPE_SEPARATOR);
 }

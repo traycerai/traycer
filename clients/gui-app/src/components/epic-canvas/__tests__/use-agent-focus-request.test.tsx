@@ -114,6 +114,21 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
     hostId === "host-1" ? serving.entry : null,
 }));
 
+// The directory the focus request reads the chat's own host from when it asks
+// whether the pool ended the chat's stream unserved.
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () =>
+    serving.entry === null
+      ? null
+      : {
+          directory: {
+            findById: (hostId: string) =>
+              hostId === "host-1" ? serving.entry : null,
+          },
+        },
+}));
+
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentArmChats: () => [],
 }));
@@ -378,6 +393,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   serving.witness?.dispose();
   serving.witness = null;
   serving.entry = null;
@@ -523,7 +539,6 @@ describe("a route that names an agent by its public id", () => {
         hostId: HOST_ID,
       }),
     ).toBeNull();
-    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   });
 
   it("carries the expectation for an agent the task lists whose tile is open only in another header tab: the open is a new tile in this one", async () => {
@@ -560,7 +575,6 @@ describe("a route that names an agent by its public id", () => {
         hostId: HOST_ID,
       }),
     ).toBeNull();
-    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   });
 
   it("refuses an answer with no public id for an agent the task lists at that address: a route never opens on the owner alone, the public id it asked about being unconfirmed", async () => {
@@ -723,7 +737,6 @@ describe("a route that names an agent by its public id", () => {
           hostId: HOST_ID,
         }),
       ).toBeNull();
-      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     },
   );
 
@@ -920,6 +933,65 @@ describe("a route that names an agent whose chat is served by another peer", () 
     expect(latestRequest()).toMatchObject({ asking: true, agentTarget: null });
     expect(toastError).not.toHaveBeenCalled();
     expect(expectationOf()).toBeNull();
+  });
+
+  /** The pool ends the chat's serving stream before it has said anything: a chat it cannot show. */
+  function endUnserved(client: FakeStreamClient): void {
+    act(() => {
+      client.sessions[0]?.emitFatalWithCode(
+        "CHAT_NOT_VISIBLE",
+        "chat is not published yet",
+      );
+    });
+  }
+
+  it("keeps asking, with no notice, while the stream is open and has said nothing", async () => {
+    const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+    mount(route);
+    await waitFor(() => {
+      expect(client.sessions).toHaveLength(1);
+    });
+    await waitFor(() => {
+      expect(mocks.request).toHaveBeenCalledTimes(1);
+    });
+
+    await quietWindow();
+
+    expect(latestRequest()).toMatchObject({ asking: true, agentTarget: null });
+    expect(toastError).not.toHaveBeenCalled();
+    expect(expectationOf()).toBeNull();
+  });
+
+  it("refuses as not checked, once, when the pool ends the stream unserved before any state: the request does not stay asking", async () => {
+    const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+    mount(route);
+    await waitFor(() => {
+      expect(client.sessions).toHaveLength(1);
+    });
+    await waitFor(() => {
+      expect(mocks.request).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(latestRequest()).toMatchObject({ asking: true });
+    });
+    expect(toastError).not.toHaveBeenCalled();
+
+    endUnserved(client);
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        "Couldn't check this agent",
+        expect.anything(),
+      );
+    });
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
+    await quietWindow();
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
+    expect(expectationOf()).toBeNull();
+    expect(mocks.settleAttempt).not.toHaveBeenCalled();
   });
 
   it("refuses as not checked when the chat is at rest on a pool below the expectation line, though its own host is at it", async () => {
@@ -1361,7 +1433,6 @@ describe("a route that names an agent whose chat is served by another peer", () 
       });
       expect(mocks.settleAttempt).not.toHaveBeenCalled();
       expect(expectationOf()).toBeNull();
-      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     });
 
     it("runs the attempt for an answer whose tile is open only in another header tab, as for any new open", async () => {
@@ -1380,7 +1451,6 @@ describe("a route that names an agent whose chat is served by another peer", () 
         expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
       });
       expect(expectationOf()).toBeNull();
-      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     });
 
     it("does not run an attempt for a peer whose line is already known", async () => {
@@ -1653,6 +1723,5 @@ describe("a route that names an agent whose chat is served by another peer", () 
     });
     expect(expectationOf()).toBeNull();
     expect(toastError).not.toHaveBeenCalled();
-    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   });
 });

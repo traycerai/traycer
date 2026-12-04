@@ -473,7 +473,6 @@ describe("resolveAgentReference: the boundary with role claims", () => {
   it.each([
     ["another owner", "owner-2"],
     ["no owner", null],
-    ["no chat", undefined],
   ])(
     "ties a role claim with the listed chat of the id it is held on when the projection records %s there",
     (_case, projectionOwnerUserId) => {
@@ -493,6 +492,26 @@ describe("resolveAgentReference: the boundary with role claims", () => {
       ).toEqual({ kind: "tie" });
     },
   );
+
+  it("draws the listed chat for a prefix when no projection chat holds the role claim: the tree records name no holder, so the claim is no candidate", () => {
+    const holder = chatRow("ab12cd34-chat", null, "owner-1");
+    const claim = roleClaim(
+      "ab12cd34-0000-4000-8000-000000000001",
+      holder.record.id,
+    );
+
+    expect(
+      resolveAgentReference({
+        referenceId: "ab12cd34",
+        records: [],
+        roleClaimsByAgentId: { [holder.record.id]: [claim] },
+        chats: [{ ...holder, projectionOwnerUserId: undefined }],
+      }),
+    ).toMatchObject({
+      kind: "listed-chat",
+      chat: { record: { id: "ab12cd34-chat" } },
+    });
+  });
 
   it("draws plain text for a role-claim prefix once a distinct listed public id begins with it", () => {
     const holder = agentRecord("holder-chat", "chat", "Holder");

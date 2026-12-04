@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import type { ListedChatRow } from "@/components/chat/agent-reference-resolution";
 import {
   HOST_ID,
@@ -36,6 +36,9 @@ function store(input: {
       laneSelection: null,
     },
     writeCommand: null,
+  });
+  onTestFinished(() => {
+    handle.dispose();
   });
   answerListWith(handle, input.rows);
   handle.store.setState({

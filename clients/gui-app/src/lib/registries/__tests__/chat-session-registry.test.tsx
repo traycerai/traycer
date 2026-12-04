@@ -7,7 +7,13 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -54,6 +60,7 @@ import { AGENT_NOT_IDENTIFIED_NOTICE } from "@/components/chat/located-agent-ope
 import {
   __resetChatOpenExpectationsForTests,
   readChatOpenExpectation,
+  useChatOpenExpectation,
   reissueCheckedChatOpenExpectation,
   installChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
@@ -1633,7 +1640,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
     readySessionHosts.value = new Set([OWNER_HOST_ID]);
     installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
 
-    const { result } = renderHook(
+    const { result, unmount } = renderHook(
       () => useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, true),
       { wrapper },
     );
@@ -1650,7 +1657,34 @@ describe("a tile holding an open expectation follows the line of the peer servin
         );
       });
     };
-    return { result, opened, serve, peerMinors };
+    return { result, unmount, opened, serve, peerMinors };
+  }
+
+  /**
+   * Serves the chat from a machine of the user's own, at the expectation
+   * line: not a sandbox, so a session released by its last tile stays warm in
+   * the registry (`retainWhenIdle`), and no serving peer is asked about it.
+   * Returns the opens the peer sees.
+   */
+  function serveFromAMachine(): WireOpen[] {
+    const opened: WireOpen[] = [];
+    signIn();
+    openTransportRef.fn = (servingHostId) => {
+      const client = new NegotiatingChatClient(
+        servingHostId,
+        () => AT_THE_LINE,
+        opened,
+      );
+      return { wsStreamClient: client, close: () => client.close() };
+    };
+    globalClientRef.value = buildGlobalClient();
+    hostEntryRef.value = {
+      ...remoteTarget("machine-key"),
+      hostId: OWNER_HOST_ID,
+      label: OWNER_HOST_ID,
+    };
+    readySessionHosts.value = new Set([OWNER_HOST_ID]);
+    return opened;
   }
 
   /** A server frame on `open`'s session: the peer accepting what it was opened with. */
@@ -1838,15 +1872,17 @@ describe("a tile holding an open expectation follows the line of the peer servin
       instanceId: string,
       retire: (members: ReadonlySet<string>) => void,
     ): void {
+      const addressEntry = useChatOpenExpectation(ADDRESS);
       const fatalClose = useExistingChatSessionFatalClose(
         ADDRESS.epicId,
         CHAT_ID,
         OWNER_HOST_ID,
+        addressEntry,
       );
       useCloseRefusedAddressOpen({
         address: ADDRESS,
         instanceId,
-        expectation: readChatOpenExpectation(ADDRESS),
+        expectation: addressEntry,
         fatalClose,
         retire,
       });
@@ -1918,15 +1954,17 @@ describe("a tile holding an open expectation follows the line of the peer servin
     } {
       const view = renderHook(
         () => {
+          const addressEntry = useChatOpenExpectation(ADDRESS);
           const fatalClose = useExistingChatSessionFatalClose(
             ADDRESS.epicId,
             CHAT_ID,
             OWNER_HOST_ID,
+            addressEntry,
           );
           useCloseRefusedAddressOpen({
             address: ADDRESS,
             instanceId: "inst-1",
-            expectation: readChatOpenExpectation(ADDRESS),
+            expectation: addressEntry,
             fatalClose,
             retire,
           });
@@ -1972,6 +2010,80 @@ describe("a tile holding an open expectation follows the line of the peer servin
       expect(second).toBeDefined();
       expect(readChatOpenExpectation(ADDRESS)?.token).toBe(second);
       toastError.mockRestore();
+    });
+
+    it("keeps a new open's expectation, tile and silence when it mounts in the commit that files it, over the session the previous open's refusal left warm", async () => {
+      const toastError = vi.spyOn(toast, "error");
+      onTestFinished(() => {
+        toastError.mockRestore();
+      });
+      const opened = serveFromAMachine();
+      const close = vi.fn((members: ReadonlySet<string>) => {
+        useEpicCanvasStore
+          .getState()
+          .retireRefusedChatTiles(ADDRESS.epicId, members, "tab-1");
+      });
+      /** The chat tile's own session, held while its canvas tile is placed. */
+      function TileSession(): null {
+        useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, true);
+        return null;
+      }
+      /** What the view of a tile of the chat wires, as tab-group-view does: the peeked close, then the tile. */
+      function Tile(props: { readonly instanceId: string }): ReactNode {
+        const addressEntry = useChatOpenExpectation(ADDRESS);
+        const fatalClose = useExistingChatSessionFatalClose(
+          ADDRESS.epicId,
+          CHAT_ID,
+          OWNER_HOST_ID,
+          addressEntry,
+        );
+        useCloseRefusedAddressOpen({
+          address: ADDRESS,
+          instanceId: props.instanceId,
+          expectation: addressEntry,
+          fatalClose,
+          retire: close,
+        });
+        const placed = useEpicCanvasStore((state) =>
+          Object.values(state.canvasByTabId).some(
+            (canvas) =>
+              canvas?.tilesByInstanceId[props.instanceId] !== undefined,
+          ),
+        );
+        return placed ? <TileSession /> : null;
+      }
+
+      installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
+      openAddressTile("tab-1", "inst-1");
+      const first = render(<Tile instanceId="inst-1" />, { wrapper });
+      await waitFor(() => expect(opened).toHaveLength(1));
+      act(() => {
+        opened[0]?.session.emitFatalWithCode(
+          CHAT_EXPECTATION_MISMATCH_CODE,
+          "the host refused the open",
+        );
+      });
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(addressTiles()).toEqual([]);
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+
+      // One commit: the refused tile's view goes, the new open files its
+      // expectation, places its tile and mounts it.
+      let second: string | undefined;
+      act(() => {
+        first.unmount();
+        installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
+        second = readChatOpenExpectation(ADDRESS)?.token;
+        openAddressTile("tab-1", "inst-2");
+        render(<Tile instanceId="inst-2" />, { wrapper });
+      });
+
+      expect(second).toBeDefined();
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(readChatOpenExpectation(ADDRESS)?.token).toBe(second);
+      expect(addressTiles()).toEqual(["inst-2"]);
     });
   });
 });

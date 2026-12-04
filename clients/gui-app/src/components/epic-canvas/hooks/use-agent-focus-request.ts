@@ -1,8 +1,17 @@
 import {
+  ChatServingWitnessContext,
+  readChatServingNow,
   useChatServingHostId,
   useChatServingSettled,
 } from "@/lib/chats/chat-serving-witness";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  use,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { toast } from "sonner";
 import { useStore } from "zustand";
 import {
@@ -35,7 +44,8 @@ import {
 } from "@/hooks/host/use-host-supports-method";
 import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
 import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
-import type { HostRpcRegistry } from "@/lib/host";
+import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
+import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { titleOrUntitled } from "@/markdown/components/agent-chip-label";
@@ -254,19 +264,48 @@ type Verdict =
  */
 function useAnsweredServingLine(input: {
   readonly answered: ChatServingKey | null;
+  readonly sessionHostId: string | null;
 }): {
   readonly servingSettled: boolean;
+  readonly servingUnserved: boolean;
   readonly servingHostId: string;
   readonly servingVersion: SchemaVersion | null;
 } {
-  const servingKey = input.answered ?? { hostId: "", epicId: "", chatId: "" };
+  const { answered, sessionHostId } = input;
+  const servingKey = answered ?? { hostId: "", epicId: "", chatId: "" };
   const servingSettled = useChatServingSettled(servingKey);
   const servingHostId = useChatServingHostId(servingKey);
   const servingVersion = useNegotiatedStreamMethodVersion(
-    input.answered === null ? null : servingHostId,
+    answered === null ? null : servingHostId,
     "chat.subscribe",
   );
-  return { servingSettled, servingHostId, servingVersion };
+  const servingWitness = use(ChatServingWitnessContext);
+  const handle = useOpenEpicHandle();
+  const directory = useHostBinding()?.directory ?? null;
+  const subscribeWitness = useCallback(
+    (listener: () => void): (() => void) =>
+      servingWitness === null
+        ? () => undefined
+        : servingWitness.subscribe(listener),
+    [servingWitness],
+  );
+  // Read by the chip's own reader: a stream the pool ended before any state
+  // is the one outcome after which the peer is never decided.
+  const servingUnserved = useSyncExternalStore(
+    subscribeWitness,
+    () =>
+      answered !== null &&
+      readChatServingNow({
+        chat: answered,
+        witness: servingWitness,
+        readFacts: () => ({
+          chatHost: directory?.findById(answered.hostId) ?? null,
+          listedStore: handle.store,
+          listHostId: getEpicSessionHandleHostId(handle) ?? sessionHostId,
+        }),
+      })?.kind === "unserved",
+  );
+  return { servingSettled, servingUnserved, servingHostId, servingVersion };
 }
 
 /**
@@ -311,6 +350,7 @@ function decideFocusOpen(input: {
   readonly listed: ListedAgentMatch;
   readonly answeredTileReused: boolean;
   readonly servingSettled: boolean;
+  readonly servingUnserved: boolean;
   readonly servingVersion: SchemaVersion | null;
 }): Verdict {
   const { agent } = input;
@@ -341,7 +381,11 @@ function decideFocusOpen(input: {
     });
   const unlined = decideAt(null);
   const needsLine = unlined.kind === "open-here" && unlined.expected !== null;
-  if (needsLine && !input.servingSettled) return ASKING;
+  if (needsLine && !input.servingSettled) {
+    return input.servingUnserved
+      ? { kind: "refused", notice: AGENT_NOT_CHECKED_NOTICE }
+      : ASKING;
+  }
   if (needsLine && input.servingVersion === null) return AWAITING_LINE;
   const decided = needsLine ? decideAt(input.servingVersion) : unlined;
   switch (decided.kind) {
@@ -433,12 +477,13 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   // The line of the peer the tile will dial: the chat's host while it is
   // live, the pool at rest. Decided only once that peer is (the tile waits
   // for the same answer before it subscribes).
-  const { servingSettled, servingHostId, servingVersion } =
+  const { servingSettled, servingUnserved, servingHostId, servingVersion } =
     useAnsweredServingLine({
       answered:
         answeredHostId === null || answeredChatId === null
           ? null
           : { hostId: answeredHostId, epicId, chatId: answeredChatId },
+      sessionHostId,
     });
 
   const decided = useMemo((): Verdict => {
@@ -475,6 +520,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       listed,
       answeredTileReused,
       servingSettled,
+      servingUnserved,
       servingVersion,
     });
   }, [
@@ -487,6 +533,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     listed,
     answeredTileReused,
     servingSettled,
+    servingUnserved,
     servingVersion,
   ]);
   // Only a validated answer that files an expectation and whose peer states
