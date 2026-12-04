@@ -789,6 +789,15 @@ export interface EpicCanvasStore {
     hostId: string,
   ) => void;
   /**
+   * Closes every open chat tile at an address (task, chat id, chat host), in
+   * every tab and pane, as ordinary closes.
+   */
+  closeChatTilesAtAddress: (
+    epicId: string,
+    chatId: string,
+    hostId: string,
+  ) => void;
+  /**
    * Closes every open tile bound to one of these hosts, in every tab, and
    * retires their reopen and Back/Forward entries; returns how many closed.
    * A removed team member's tiles on the team's hosts.
@@ -1438,6 +1447,47 @@ function removeClosedTilePendingCreate(
   return pendingCreateArtifactIds === state.pendingCreateArtifactIds
     ? updated
     : { ...updated, pendingCreateArtifactIds };
+}
+
+/**
+ * Every chat tile instance at an address, with its tab and pane, snapshotted
+ * before any is closed: a close can dissolve its pane and rewrite the
+ * surrounding tree. The host is part of the address, so a same-id chat on
+ * another machine is not one of them.
+ */
+function chatTilesAtAddress(
+  state: Pick<EpicCanvasStore, "tabsById" | "canvasByTabId">,
+  epicId: string,
+  chatId: string,
+  hostId: string,
+): ReadonlyArray<{
+  readonly tabId: string;
+  readonly paneId: string;
+  readonly instanceId: string;
+}> {
+  const targets: Array<{
+    readonly tabId: string;
+    readonly paneId: string;
+    readonly instanceId: string;
+  }> = [];
+  Object.entries(state.tabsById).forEach(([tabId, tab]) => {
+    if (tab?.epicId !== epicId) return;
+    const canvas = state.canvasByTabId[tabId];
+    if (canvas === undefined) return;
+    collectPanes(canvas.root).forEach((pane) => {
+      pane.tabInstanceIds.forEach((instanceId) => {
+        const tile = canvas.tilesByInstanceId[instanceId];
+        if (
+          tile?.type === "chat" &&
+          tile.id === chatId &&
+          tile.hostId === hostId
+        ) {
+          targets.push({ tabId, paneId: pane.id, instanceId });
+        }
+      });
+    });
+  });
+  return targets;
 }
 
 function canvasForExistingTab(
@@ -2912,34 +2962,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         closeConfirmedDeletedAgentTiles: (epicId, agentId, hostId) => {
-          // Snapshot every matching instance before closing any of them: a
-          // close can dissolve its pane and rewrite the surrounding tree.
-          // The host is part of agent identity, so a same-id peer on another
-          // machine must remain open.
-          const targets: Array<{
-            readonly tabId: string;
-            readonly paneId: string;
-            readonly instanceId: string;
-          }> = [];
-          const state = get();
-          Object.entries(state.tabsById).forEach(([tabId, tab]) => {
-            if (tab?.epicId !== epicId) return;
-            const canvas = state.canvasByTabId[tabId];
-            if (canvas === undefined) return;
-            collectPanes(canvas.root).forEach((pane) => {
-              pane.tabInstanceIds.forEach((instanceId) => {
-                const tile = canvas.tilesByInstanceId[instanceId];
-                if (
-                  tile?.type === "chat" &&
-                  tile.id === agentId &&
-                  tile.hostId === hostId
-                ) {
-                  targets.push({ tabId, paneId: pane.id, instanceId });
-                }
-              });
-            });
-          });
-
+          const targets = chatTilesAtAddress(get(), epicId, agentId, hostId);
           pruneRecoveryTiles(
             (tile, ownerEpicId) =>
               ownerEpicId === epicId &&
@@ -2967,6 +2990,14 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               }
             }
           }
+        },
+
+        closeChatTilesAtAddress: (epicId, chatId, hostId) => {
+          chatTilesAtAddress(get(), epicId, chatId, hostId).forEach(
+            ({ tabId, paneId, instanceId }) => {
+              get().closeCanvasTab(tabId, paneId, instanceId);
+            },
+          );
         },
 
         closeTilesOnHosts: (hostIds) => {

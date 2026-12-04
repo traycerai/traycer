@@ -87,8 +87,9 @@ import { TextSegment } from "@/components/chat/segments/text-segment";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   __resetChatOpenExpectationsForTests,
+  markChatOpenExpectationChecked,
   readChatOpenExpectation,
-  setChatOpenExpectation,
+  installChatOpenExpectation,
   type ChatOpenExpectationEntry,
 } from "@/lib/chats/chat-open-expectations";
 import { useCloseRefusedAddressOpen } from "@/components/chat/use-close-refused-address-open";
@@ -2821,7 +2822,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       seedPopulatedPane(true);
       // The chip that opened the other tab's tile filed this, and no peer
       // has checked it yet.
-      setChatOpenExpectation(
+      installChatOpenExpectation(
         addressOf(CHAT_A_ID),
         { ownerUserId: OWNER_KEY, publicId: PUBLIC_A },
         PUBLIC_A,
@@ -2861,6 +2862,73 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       const tile = mountServingReader(instanceId);
       expect(tile.hosts[0]).not.toBe(POOL_HOST_ID);
       tile.unmount();
+    });
+
+    /** The other tab's tile was opened under this expectation, which a peer has checked. */
+    function holdCheckedExpectation(
+      held: { readonly ownerUserId: string; readonly publicId: string },
+      askedText: string,
+    ): ChatOpenExpectationEntry {
+      installChatOpenExpectation(addressOf(CHAT_A_ID), held, askedText);
+      const entry = readChatOpenExpectation(addressOf(CHAT_A_ID));
+      if (entry === null) throw new Error("the expectation was not filed");
+      markChatOpenExpectationChecked(addressOf(CHAT_A_ID), entry.token);
+      const checked = readChatOpenExpectation(addressOf(CHAT_A_ID));
+      if (checked === null) throw new Error("the expectation was lost");
+      return checked;
+    }
+
+    it("opens nothing when a different expectation is held at the address: it says it could not check, leaves that entry as it was, and lets the chat's state go once", async () => {
+      seedPopulatedPane(true);
+      const held = holdCheckedExpectation(
+        { ownerUserId: "owner-key-2", publicId: "agt-public-2" },
+        "agt-public-2",
+      );
+      const client = serveChat(AT_THE_LINE);
+      const releases = trackWitnessReleases();
+      const click = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
+      await answered(client, click);
+
+      state(client, "at-rest");
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      });
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([
+        "instance-in-the-other-tab",
+      ]);
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toEqual(held);
+      // Nothing was parked for a tile that was never placed: the click's hold
+      // on the chat's state is the only one, and it is let go.
+      await waitFor(() => {
+        expect(everySessionClosed(client)).toBe(true);
+      });
+      expectEachRetainReleasedOnce(releases);
+    });
+
+    it("joins an equal expectation held at the address, though asked by another text and already checked: the entry is untouched and the chip opens", async () => {
+      seedPopulatedPane(true);
+      const held = holdCheckedExpectation(
+        { ownerUserId: OWNER_KEY, publicId: PUBLIC_A },
+        "an earlier spelling",
+      );
+      const client = serveChat(AT_THE_LINE);
+      const click = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
+      await answered(client, click);
+
+      state(client, "at-rest");
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expectNewTileInTheActiveTab();
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toEqual(held);
+      expect(held).toMatchObject({
+        checked: true,
+        askedText: "an earlier spelling",
+      });
+      expect(toastError).not.toHaveBeenCalled();
     });
 
     it("is focused as it is when the tab the open targets holds it: no expectation, no retain, nothing subscribed", async () => {

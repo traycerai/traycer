@@ -30,8 +30,9 @@ import {
 } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
 import {
   __resetChatOpenExpectationsForTests,
+  markChatOpenExpectationChecked,
   readChatOpenExpectation,
-  setChatOpenExpectation,
+  installChatOpenExpectation,
   type ChatOpenExpectationEntry,
 } from "@/lib/chats/chat-open-expectations";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
@@ -781,7 +782,7 @@ describe("a route that names an agent by its public id", () => {
       store.setActiveTab(TAB_ID);
     }
 
-    it("states the expectation again for the new tile when the other tab's tile closed after the answer filed it and took its entry", async () => {
+    it("installs the expectation for the new tile where it opens, once, though the other tab's tile closed after the answer was published", async () => {
       seedChatOnlyInAnotherTab();
       tileLeaves.armed = {
         when: answerStatesExpectation,
@@ -836,33 +837,42 @@ describe("a route that names an agent by its public id", () => {
       expect(toastError).not.toHaveBeenCalled();
     });
 
-    it("opens nothing and leaves the entry as it is when a different expectation is held at the address by then, and opens on its own once that one is gone", async () => {
+    /**
+     * The other tab's tile was opened under `held`, which a peer has checked,
+     * before the route's answer is published.
+     */
+    function holdCheckedExpectation(
+      held: { readonly ownerUserId: string; readonly publicId: string },
+      askedText: string,
+    ): ChatOpenExpectationEntry {
+      installChatOpenExpectation(CHAT_ADDRESS, held, askedText);
+      const entry = expectationOfTheChat();
+      if (entry === null) throw new Error("the expectation was not filed");
+      markChatOpenExpectationChecked(CHAT_ADDRESS, entry.token);
+      const checked = expectationOfTheChat();
+      if (checked === null) throw new Error("the expectation was lost");
+      return checked;
+    }
+
+    it("opens nothing, spends nothing and leaves a different expectation held first byte for byte as it was, and opens on its own, installing its own, once that one goes with its tile", async () => {
       seedChatOnlyInAnotherTab();
-      const other = { ownerUserId: "owner-key-2", publicId: "agt-public-2" };
-      tileLeaves.armed = {
-        when: answerStatesExpectation,
-        happens: () => {
-          setChatOpenExpectation(CHAT_ADDRESS, other, "agt-public-2");
-        },
-      };
+      const held = holdCheckedExpectation(
+        { ownerUserId: "owner-key-2", publicId: "agt-public-2" },
+        "agt-public-2",
+      );
+      expect(held.checked).toBe(true);
       answerNow(agentAnswer(EPIC_ID));
 
       mountWith(INTENT, listTheChat);
-      await waitFor(() => {
-        expect(expectationOfTheChat()).toMatchObject({ expected: other });
-      });
       await answerHandled();
 
       expect(instancesIn(TAB_ID)).toEqual(["inst-bystander"]);
       expect(instancesIn(OTHER_TAB_ID)).toEqual([OTHER_TAB_TILE]);
-      expect(expectationOfTheChat()).toMatchObject({
-        expected: other,
-        askedText: "agt-public-2",
-      });
+      expect(expectationOfTheChat()).toEqual(held);
       expect(toastError).not.toHaveBeenCalled();
 
-      // Nothing else happens: closing that tile drops the different entry,
-      // and the refusal is decided again. The key was not spent.
+      // Nothing else happens: that entry goes with the last tile at the
+      // address, the refusal is decided again, and the key was not spent.
       act(() => {
         closeTileIn(OTHER_TAB_ID, OTHER_TAB_TILE);
       });
@@ -871,8 +881,35 @@ describe("a route that names an agent by its public id", () => {
         expect(activeArtifactId()).toBe(CHAT_ID);
       });
       expect(expectationOfTheChat()).toMatchObject({
-        expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
+        expected: OWNED,
+        askedText: PUBLIC_ID,
+        checked: false,
       });
+    });
+
+    it("joins an equal expectation held first, even asked by another text and already checked, and leaves it byte for byte as it was", async () => {
+      seedChatOnlyInAnotherTab();
+      const held = holdCheckedExpectation(OWNED, "an earlier spelling");
+      answerNow(agentAnswer(EPIC_ID));
+
+      mountWith(INTENT, listTheChat);
+
+      await waitFor(() => {
+        expect(activeArtifactId()).toBe(CHAT_ID);
+      });
+      await answerHandled();
+      expect(expectationOfTheChat()).toEqual(held);
+      expect(held).toMatchObject({
+        checked: true,
+        askedText: "an earlier spelling",
+      });
+      expect(instancesIn(OTHER_TAB_ID)).toEqual([OTHER_TAB_TILE]);
+      expect(
+        instancesIn(TAB_ID).filter(
+          (instanceId) => instanceId !== "inst-bystander",
+        ),
+      ).toHaveLength(1);
+      expect(toastError).not.toHaveBeenCalled();
     });
   });
 

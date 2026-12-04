@@ -34,7 +34,7 @@ import {
   __resetChatOpenExpectationsForTests,
   markChatOpenExpectationChecked,
   readChatOpenExpectation,
-  setChatOpenExpectation,
+  installChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { ChatServing } from "@traycer/protocol/host/chat-serving/index";
@@ -1882,7 +1882,7 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
         [],
       );
     __resetChatOpenExpectationsForTests();
-    setChatOpenExpectation(
+    installChatOpenExpectation(
       ADDRESS,
       { ownerUserId: OWNER_B, publicId: PUBLIC_ID },
       PUBLIC_ID,
@@ -3022,7 +3022,7 @@ describe("<TabGroupView /> a chat opened by address whose session closed fatally
   }
 
   function holdExpectation(checked: boolean): string {
-    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
+    installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
     const entry = readChatOpenExpectation(ADDRESS);
     if (entry === null) throw new Error("no expectation is held");
     if (checked) markChatOpenExpectationChecked(ADDRESS, entry.token);

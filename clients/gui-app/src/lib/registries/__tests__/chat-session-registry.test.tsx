@@ -55,7 +55,7 @@ import {
   __resetChatOpenExpectationsForTests,
   readChatOpenExpectation,
   reissueCheckedChatOpenExpectation,
-  setChatOpenExpectation,
+  installChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
@@ -234,6 +234,8 @@ import {
   useExistingChatSessionFatalClose,
 } from "@/lib/registries/chat-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
@@ -1575,8 +1577,35 @@ describe("a tile holding an open expectation follows the line of the peer servin
     openTransportRef.fn = null;
     readySessionHosts.value = new Set();
     __resetChatOpenExpectationsForTests();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useAuthStore.setState({ profile: null, status: "signed-out" });
   });
+
+  /** Opens the chat at `ADDRESS` as a tile of the header tab `tabId`, opening that tab for the task first. */
+  function openAddressTile(tabId: string, instanceId: string): void {
+    const store = useEpicCanvasStore.getState();
+    store.openEpicTabWithId(tabId, ADDRESS.epicId, "Task");
+    store.openTileInTab(
+      tabId,
+      makeOpenableNodeRef({
+        id: CHAT_ID,
+        instanceId,
+        type: "chat",
+        name: "Fix the build",
+        hostId: OWNER_HOST_ID,
+      }),
+    );
+  }
+
+  /** The tile instances of the chat at `ADDRESS` on every canvas. */
+  function addressTiles(): string[] {
+    return Object.values(useEpicCanvasStore.getState().canvasByTabId).flatMap(
+      (canvas) =>
+        Object.values(canvas?.tilesByInstanceId ?? {}).flatMap((ref) =>
+          ref?.id === CHAT_ID ? [ref.instanceId] : [],
+        ),
+    );
+  }
 
   /** A team sandbox's chat, owner host at the expectation line and the pool below it. */
   async function openExpectingTile() {
@@ -1602,7 +1631,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
     // A host this build may own a session on, with a session of its own.
     hostEntryRef.value = ownableTeamSandbox();
     readySessionHosts.value = new Set([OWNER_HOST_ID]);
-    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
+    installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
 
     const { result } = renderHook(
       () => useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, true),
@@ -1819,7 +1848,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
       });
     }
 
-    it("share the one session, which states the expectation once, and its refusal reaches both", async () => {
+    it("share the one session, which states the expectation once, and its refusal closes both and says so once", async () => {
       const toastError = vi.spyOn(toast, "error");
       onTestFinished(() => {
         toastError.mockRestore();
@@ -1834,6 +1863,8 @@ describe("a tile holding an open expectation follows the line of the peer servin
       await waitFor(() => expect(opened).toHaveLength(1));
       expect(second.result.current?.store).toBe(result.current?.store);
       expect(states(opened[0])).toBe("expected");
+      openAddressTile("tab-1", "inst-1");
+      openAddressTile("tab-2", "inst-2");
       const closeFirst = vi.fn();
       const closeSecond = vi.fn();
       // Both tiles are in one commit, as they are in the app.
@@ -1852,10 +1883,14 @@ describe("a tile holding an open expectation follows the line of the peer servin
         );
       });
 
+      // The first observer closes every tile at the address; the entry goes
+      // with the last of them, so the second observer finds nothing of its own
+      // to refuse.
       expect(closeFirst).toHaveBeenCalledTimes(1);
-      expect(closeSecond).toHaveBeenCalledTimes(1);
+      expect(closeSecond).not.toHaveBeenCalled();
+      expect(addressTiles()).toEqual([]);
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
       expect(toastError.mock.calls.map(([notice]) => notice)).toEqual([
-        AGENT_NOT_IDENTIFIED_NOTICE,
         AGENT_NOT_IDENTIFIED_NOTICE,
       ]);
     });
@@ -1888,6 +1923,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
       const { opened, serve } = await openExpectingTile();
       serve("live");
       await waitFor(() => expect(opened).toHaveLength(1));
+      openAddressTile("tab-1", "inst-1");
       act(() => {
         opened[0]?.session.emitFatalWithCode(
           CHAT_EXPECTATION_MISMATCH_CODE,
@@ -1898,12 +1934,13 @@ describe("a tile holding an open expectation follows the line of the peer servin
       const view = tab(close);
       expect(close).toHaveBeenCalledTimes(1);
       expect(toastError).toHaveBeenCalledTimes(1);
+      expect(addressTiles()).toEqual([]);
       expect(readChatOpenExpectation(ADDRESS)).toBeNull();
 
       // A new click on the same chat files a new expectation, the tab of the
       // refused open still being there.
       act(() => {
-        setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
+        installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
       });
       const second = readChatOpenExpectation(ADDRESS)?.token;
       view.rerender();

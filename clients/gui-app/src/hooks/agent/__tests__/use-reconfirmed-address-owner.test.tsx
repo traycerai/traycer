@@ -25,7 +25,7 @@ import { useReconfirmedAddressOwner } from "@/hooks/agent/use-agent-reference-qu
 import {
   __resetChatOpenExpectationsForTests,
   readChatOpenExpectation,
-  setChatOpenExpectation,
+  installChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -118,7 +118,7 @@ describe("the owner a copy opened by address takes once the re-check still names
   ])(
     "with an expectation stating %s",
     async (_name, stated, answered, expectedOwner) => {
-      setChatOpenExpectation(
+      installChatOpenExpectation(
         ADDRESS,
         { ownerUserId: OWNER_KEY, publicId: stated },
         PUBLIC_ID,
@@ -159,7 +159,7 @@ describe("the owner a copy opened by address takes once the re-check still names
 describe("an owner already answered, once the question is no longer to be asked", () => {
   /** Renders the hook, enabled, and returns once it has answered the owner. */
   async function renderAnswered() {
-    setChatOpenExpectation(
+    installChatOpenExpectation(
       ADDRESS,
       { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
       PUBLIC_ID,

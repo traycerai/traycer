@@ -14,9 +14,12 @@ import {
   __resetChatOpenExpectationsForTests,
   markChatOpenExpectationChecked,
   readChatOpenExpectation,
-  setChatOpenExpectation,
+  installChatOpenExpectation,
   type ChatOpenAddress,
 } from "@/lib/chats/chat-open-expectations";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { useCloseRefusedAddressOpen } from "../use-close-refused-address-open";
 
 const ADDRESS: ChatOpenAddress = {
@@ -30,15 +33,62 @@ const toastError = vi.spyOn(toast, "error");
 beforeEach(() => {
   toastError.mockClear();
   __resetChatOpenExpectationsForTests();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
 
 afterEach(() => {
   cleanup();
   __resetChatOpenExpectationsForTests();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
 
+/** The tile instances of the chat at `ADDRESS`, on every canvas, by tab. */
+function chatInstances(): Array<readonly [string, string]> {
+  return Object.entries(useEpicCanvasStore.getState().canvasByTabId).flatMap(
+    ([tabId, canvas]) =>
+      Object.values(canvas?.tilesByInstanceId ?? {}).flatMap((ref) =>
+        ref !== undefined &&
+        ref.type === "chat" &&
+        ref.id === ADDRESS.chatId &&
+        ref.hostId === ADDRESS.hostId
+          ? [[tabId, ref.instanceId] as const]
+          : [],
+      ),
+  );
+}
+
+/** Opens the chat at `ADDRESS` as a tile of the header tab `tabId`, opening that tab for the task first. */
+function openChatTile(tabId: string, instanceId: string): void {
+  const store = useEpicCanvasStore.getState();
+  store.openEpicTabWithId(tabId, ADDRESS.epicId, "Task");
+  store.openTileInTab(
+    tabId,
+    makeOpenableNodeRef({
+      id: ADDRESS.chatId,
+      instanceId,
+      type: "chat",
+      name: "Fix the build",
+      hostId: ADDRESS.hostId,
+    }),
+  );
+}
+
+/** Closes the one tile `instanceId` of `tabId`, as the tile that observed the refusal closes itself. */
+function closeOwnTile(tabId: string, instanceId: string): void {
+  const store = useEpicCanvasStore.getState();
+  const canvas = store.canvasByTabId[tabId];
+  const pane =
+    canvas === undefined
+      ? undefined
+      : collectPanes(canvas.root).find((candidate) =>
+          candidate.tabInstanceIds.includes(instanceId),
+        );
+  if (pane === undefined) throw new Error(`no open tile ${instanceId}`);
+  store.closeCanvasTab(tabId, pane.id, instanceId);
+}
+
 function fileExpectation(): void {
-  setChatOpenExpectation(
+  installChatOpenExpectation(
     ADDRESS,
     { ownerUserId: "owner-1", publicId: "agt-public-1" },
     "agt-public-1",
@@ -113,20 +163,23 @@ describe("a tile opened by address whose open the serving host refused", () => {
     [CHAT_EXPECTATION_MISMATCH_CODE, "This agent could not be identified"],
     [CHAT_EXPECTATION_UNCONFIRMED_CODE, "Couldn't check this agent"],
   ])(
-    "closes the tab, forgets the expectation and says why for %s",
+    "closes the tab, says why once, and the entry goes with the last tile at the address for %s",
     (code, notice) => {
+      openChatTile("tab-1", "inst-1");
       fileExpectation();
       // Closing first: the expectation must still be held when the tab closes,
       // or the rebuilt session would open the chat the host just refused.
       let heldWhenClosed: unknown = "unread";
       const close = vi.fn(() => {
         heldWhenClosed = readChatOpenExpectation(ADDRESS);
+        closeOwnTile("tab-1", "inst-1");
       });
 
       mount(fatal(code, null), close, true);
 
       expect(close).toHaveBeenCalledTimes(1);
       expect(heldWhenClosed).not.toBeNull();
+      expect(chatInstances()).toEqual([]);
       expect(readChatOpenExpectation(ADDRESS)).toBeNull();
       expect(toastError).toHaveBeenCalledTimes(1);
       expect(toastError.mock.calls[0]?.[0]).toBe(notice);
@@ -136,9 +189,12 @@ describe("a tile opened by address whose open the serving host refused", () => {
   it.each([CHAT_EXPECTATION_MISMATCH_CODE, CHAT_EXPECTATION_UNCONFIRMED_CODE])(
     "closes the tab for %s once the expectation is checked too",
     (code) => {
+      openChatTile("tab-1", "inst-1");
       fileExpectation();
       checkExpectation();
-      const close = vi.fn();
+      const close = vi.fn(() => {
+        closeOwnTile("tab-1", "inst-1");
+      });
 
       mount(fatal(code, null), close, true);
 
@@ -151,13 +207,16 @@ describe("a tile opened by address whose open the serving host refused", () => {
   it.each([CHAT_EXPECTATION_MISMATCH_CODE, CHAT_EXPECTATION_UNCONFIRMED_CODE])(
     "never reissues for %s, whatever line the close names for chat.subscribe",
     (code) => {
+      openChatTile("tab-1", "inst-1");
       fileExpectation();
       checkExpectation();
       const before = tokenHeld();
 
       mount(
         fatal(code, [methodAt("chat.subscribe", { major: 1, minor: 48 })]),
-        vi.fn(),
+        vi.fn(() => {
+          closeOwnTile("tab-1", "inst-1");
+        }),
         true,
       );
 
@@ -165,6 +224,146 @@ describe("a tile opened by address whose open the serving host refused", () => {
       expect(before).not.toBeNull();
     },
   );
+});
+
+describe("a refusal of an address opened in more than one place", () => {
+  /**
+   * Chat tiles at `ADDRESS`: the foreground one in `tab-x`'s first pane, a
+   * background tab of a second pane of that tab, and one in another header tab
+   * of the task. Returns the foreground pane's tab ids for the close.
+   */
+  function openInThreePlaces(): void {
+    openChatTile("tab-x", "inst-foreground");
+    const store = useEpicCanvasStore.getState();
+    const canvas = store.canvasByTabId["tab-x"];
+    const first =
+      canvas === undefined ? undefined : collectPanes(canvas.root)[0];
+    if (first === undefined) throw new Error("tab-x has no pane");
+    store.splitPaneEmptyRightInTab("tab-x", first.id);
+    const split = useEpicCanvasStore.getState().canvasByTabId["tab-x"];
+    const second =
+      split === undefined
+        ? undefined
+        : collectPanes(split.root).find((pane) => pane.id !== first.id);
+    if (second === undefined) throw new Error("the split made no second pane");
+    useEpicCanvasStore.getState().openTileInPane(
+      "tab-x",
+      second.id,
+      makeOpenableNodeRef({
+        id: ADDRESS.chatId,
+        instanceId: "inst-background",
+        type: "chat",
+        name: "Fix the build",
+        hostId: ADDRESS.hostId,
+      }),
+      { mode: "background", index: null },
+    );
+    openChatTile("tab-y", "inst-other-header-tab");
+    useEpicCanvasStore.getState().setActiveTab("tab-x");
+  }
+
+  it.each([CHAT_EXPECTATION_MISMATCH_CODE, CHAT_EXPECTATION_UNCONFIRMED_CODE])(
+    "leaves no tile at the address, in any pane or header tab, says why once, and drops the entry, for %s on the foreground session",
+    (code) => {
+      openInThreePlaces();
+      fileExpectation();
+      // The pane open minted the background tile's own instance id.
+      expect(
+        chatInstances()
+          .map(([tabId]) => tabId)
+          .sort(),
+      ).toEqual(["tab-x", "tab-x", "tab-y"]);
+
+      mount(
+        fatal(code, null),
+        vi.fn(() => {
+          closeOwnTile("tab-x", "inst-foreground");
+        }),
+        true,
+      );
+
+      // Nothing at the address is left to be activated later: a tile that
+      // stayed in a background tab would rebuild the session with no
+      // expectation and open the chat the host refused.
+      expect(chatInstances()).toEqual([]);
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+      expect(toastError).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("closes tiles of that address only: the same chat id on another host, and another chat of the host, stay", () => {
+    openInThreePlaces();
+    fileExpectation();
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(
+      "tab-y",
+      makeOpenableNodeRef({
+        id: ADDRESS.chatId,
+        instanceId: "inst-sibling-host",
+        type: "chat",
+        name: "Fix the build",
+        hostId: "host-sibling",
+      }),
+    );
+    store.openTileInTab(
+      "tab-y",
+      makeOpenableNodeRef({
+        id: "chat-2",
+        instanceId: "inst-other-chat",
+        type: "chat",
+        name: "Another chat",
+        hostId: ADDRESS.hostId,
+      }),
+    );
+
+    mount(
+      fatal(CHAT_EXPECTATION_MISMATCH_CODE, null),
+      vi.fn(() => {
+        closeOwnTile("tab-x", "inst-foreground");
+      }),
+      true,
+    );
+
+    expect(chatInstances()).toEqual([]);
+    const left = Object.values(
+      useEpicCanvasStore.getState().canvasByTabId["tab-y"]?.tilesByInstanceId ??
+        {},
+    ).map((ref) => ref?.instanceId);
+    expect(left.sort()).toEqual(["inst-other-chat", "inst-sibling-host"]);
+  });
+
+  it("acts on nothing when the expectation it refused has been replaced at the address by then: no close, no tile closed, and the replacement stays", () => {
+    openChatTile("tab-x", "inst-1");
+    fileExpectation();
+    const refused = readChatOpenExpectation(ADDRESS);
+    // The refused expectation goes with its tile, and another open installs a
+    // different one for a tile of its own.
+    closeOwnTile("tab-x", "inst-1");
+    expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    openChatTile("tab-x", "inst-2");
+    installChatOpenExpectation(
+      ADDRESS,
+      { ownerUserId: "owner-2", publicId: "agt-public-2" },
+      "agt-public-2",
+    );
+    const replacement = readChatOpenExpectation(ADDRESS);
+    expect(replacement?.token).not.toBe(refused?.token);
+    const close = vi.fn();
+
+    renderHook(() =>
+      useCloseRefusedAddressOpen({
+        address: ADDRESS,
+        expectation: refused,
+        fatalClose: fatal(CHAT_EXPECTATION_MISMATCH_CODE, null),
+        close,
+      }),
+    );
+
+    expect(close).not.toHaveBeenCalled();
+    expect(chatInstances()).toEqual([["tab-x", "inst-2"]]);
+    expect(readChatOpenExpectation(ADDRESS)).toEqual(replacement);
+    expect(toastError).not.toHaveBeenCalled();
+  });
 });
 
 describe("an INCOMPATIBLE close of a tile opened by address", () => {

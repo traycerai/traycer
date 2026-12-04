@@ -25,8 +25,8 @@ import {
 } from "@/lib/canvas/tile-open/intent";
 import { openTileLandsOnOpenTile } from "@/lib/canvas/tile-open/open-tile";
 import {
+  installChatOpenExpectation,
   readChatOpenExpectation,
-  setChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
 import {
   ChatServingWitnessContext,
@@ -230,8 +230,11 @@ export function useAgentAddressOpen(args: {
             return;
           case "open-here": {
             const { identity, ownerHostId } = verdict.agent;
-            if (verdict.expected !== null) {
-              setChatOpenExpectation(
+            // A different expectation held at the address is another check
+            // of the one session there: this open could not be checked.
+            if (
+              verdict.expected !== null &&
+              !installChatOpenExpectation(
                 {
                   epicId: identity.taskId,
                   chatId: identity.chatId,
@@ -239,7 +242,10 @@ export function useAgentAddressOpen(args: {
                 },
                 verdict.expected,
                 askedText,
-              );
+              )
+            ) {
+              toast.error(AGENT_NOT_CHECKED_NOTICE);
+              return;
             }
             const { placement } = openTileReportingPlacement(
               chatOpenIntent(verdict.agent),

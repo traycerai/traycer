@@ -425,7 +425,7 @@ describe("a route that names an agent by its public id", () => {
     });
   });
 
-  it("opens the address of an agent of this task, and files the expectation the tile will state", async () => {
+  it("opens the address of an agent of this task, and carries the expectation the tile will state: the answer files none", async () => {
     answerWith(agentAnswer({ taskId: TASK_ID }));
 
     mount({
@@ -446,16 +446,17 @@ describe("a route that names an agent by its public id", () => {
         hostId: HOST_ID,
       },
     });
+    expect(latestRequest().agentAnswer).toMatchObject({
+      expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
+      askedText: PUBLIC_ID,
+    });
     expect(
       readChatOpenExpectation({
         epicId: TASK_ID,
         chatId: CHAT_ID,
         hostId: HOST_ID,
       }),
-    ).toMatchObject({
-      expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
-      askedText: PUBLIC_ID,
-    });
+    ).toBeNull();
     expect(mocks.request).toHaveBeenCalledTimes(1);
     expect(mocks.request).toHaveBeenCalledWith(
       "agent.resolveReference",
@@ -525,7 +526,7 @@ describe("a route that names an agent by its public id", () => {
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   });
 
-  it("files the expectation for an agent the task lists whose tile is open only in another header tab: the open is a new tile in this one", async () => {
+  it("carries the expectation for an agent the task lists whose tile is open only in another header tab: the open is a new tile in this one", async () => {
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     holdChatInAnotherHeaderTab();
     answerWith(agentAnswer({ taskId: TASK_ID }));
@@ -548,16 +549,17 @@ describe("a route that names an agent by its public id", () => {
       ownerUserId: OWNER_KEY,
       publicId: PUBLIC_ID,
     });
+    expect(latestRequest().agentAnswer).toMatchObject({
+      expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
+      askedText: PUBLIC_ID,
+    });
     expect(
       readChatOpenExpectation({
         epicId: TASK_ID,
         chatId: CHAT_ID,
         hostId: HOST_ID,
       }),
-    ).toMatchObject({
-      expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
-      askedText: PUBLIC_ID,
-    });
+    ).toBeNull();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   });
 
@@ -953,9 +955,10 @@ describe("a route that names an agent whose chat is served by another peer", () 
     await waitFor(() => {
       expect(latestRequest().agentTarget).not.toBeNull();
     });
-    expect(expectationOf()).toMatchObject({
+    expect(latestRequest().agentAnswer).toMatchObject({
       expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
     });
+    expect(expectationOf()).toBeNull();
     expect(toastError).not.toHaveBeenCalled();
   });
 
@@ -972,9 +975,10 @@ describe("a route that names an agent whose chat is served by another peer", () 
     await waitFor(() => {
       expect(latestRequest().agentTarget).not.toBeNull();
     });
-    expect(expectationOf()).toMatchObject({
+    expect(latestRequest().agentAnswer).toMatchObject({
       expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
     });
+    expect(expectationOf()).toBeNull();
   });
 
   it("reads the stream handshake's line, not the unary manifest, which says the pool is at the line", async () => {
@@ -1027,7 +1031,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
       state(client, "at-rest");
     }
 
-    it("runs one attempt on the serving peer, and opens with the expectation, unchecked, once it records the line", async () => {
+    it("runs one attempt on the serving peer, and opens with the expectation, filing none, once it records the line", async () => {
       attemptRecords(OWNER_AT_LINE);
 
       await mountAtRest();
@@ -1037,10 +1041,10 @@ describe("a route that names an agent whose chat is served by another peer", () 
       });
       expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
       expect(mocks.settleAttempt.mock.calls[0]?.[0]).toBe(POOL_HOST_ID);
-      expect(expectationOf()).toMatchObject({
+      expect(latestRequest().agentAnswer).toMatchObject({
         expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
-        checked: false,
       });
+      expect(expectationOf()).toBeNull();
       expect(toastError).not.toHaveBeenCalled();
     });
 
@@ -1372,9 +1376,10 @@ describe("a route that names an agent whose chat is served by another peer", () 
         expect(latestRequest().agentTarget).not.toBeNull();
       });
       expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
-      expect(expectationOf()).toMatchObject({
+      expect(latestRequest().agentAnswer).toMatchObject({
         expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
       });
+      expect(expectationOf()).toBeNull();
       useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     });
 

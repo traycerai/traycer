@@ -8,8 +8,8 @@ import {
 /**
  * What an open by address expects a chat to be, held in memory only.
  *
- * A chip click that resolved an agent by its public id files the expectation
- * here before it opens the tile, and the chat session reads it when it builds
+ * An open that resolved an agent by its public id installs the expectation
+ * here in the step that places its tile, and the chat session reads it when it builds
  * the stream, so the serving host can refuse a chat that is not the named one
  * (`chat.subscribe@1.49`). It never reaches a tile reference, a URL, a log or
  * anything persisted: `ownerUserId` is an account identifier. A tile restored
@@ -63,40 +63,12 @@ function notify(): void {
 }
 
 /**
- * Files what the next open of this chat expects, replacing a different earlier
- * one. An equal one is kept with its token: a new token is a new session, and
- * opening the same agent again must not resubscribe a tile already open.
- */
-export function setChatOpenExpectation(
-  address: ChatOpenAddress,
-  expected: ChatOpenExpectation,
-  askedText: string,
-): void {
-  const held = entries.get(keyOf(address));
-  if (
-    held !== undefined &&
-    held.askedText === askedText &&
-    held.expected.ownerUserId === expected.ownerUserId &&
-    held.expected.publicId === expected.publicId
-  ) {
-    return;
-  }
-  nextToken += 1;
-  entries.set(keyOf(address), {
-    expected,
-    askedText,
-    token: `expectation-${nextToken}`,
-    checked: false,
-  });
-  watchTileClosesOnce();
-  notify();
-}
-
-/**
  * Holds `expected` at the address for an open about to be placed, called in
- * the same synchronous step that places it: files it when none is held (a tile
- * that closed since the open was decided took its entry with it), keeps an
- * equal one as it is, token and checked state included, and refuses when a
+ * the same synchronous step that places it, and the only write that files one:
+ * files it when none is held (a tile that closed since the open was decided
+ * took its entry with it), keeps an equal one as it is (token, asked text and
+ * checked state: a new token is a new session, and opening the same agent
+ * again must not resubscribe a tile already open), and refuses when a
  * different one is held.
  */
 export function installChatOpenExpectation(
@@ -104,15 +76,24 @@ export function installChatOpenExpectation(
   expected: ChatOpenExpectation,
   askedText: string,
 ): boolean {
-  const held = entries.get(keyOf(address));
-  if (held === undefined) {
-    setChatOpenExpectation(address, expected, askedText);
-    return true;
+  const key = keyOf(address);
+  const held = entries.get(key);
+  if (held !== undefined) {
+    return (
+      held.expected.ownerUserId === expected.ownerUserId &&
+      held.expected.publicId === expected.publicId
+    );
   }
-  return (
-    held.expected.ownerUserId === expected.ownerUserId &&
-    held.expected.publicId === expected.publicId
-  );
+  nextToken += 1;
+  entries.set(key, {
+    expected,
+    askedText,
+    token: `expectation-${nextToken}`,
+    checked: false,
+  });
+  watchTileClosesOnce();
+  notify();
+  return true;
 }
 
 type CanvasTiles = Pick<EpicCanvasStore, "tabsById" | "canvasByTabId">;
@@ -193,14 +174,6 @@ export function reissueCheckedChatOpenExpectation(
   nextToken += 1;
   entries.set(key, { ...held, token: `expectation-${nextToken}` });
   notify();
-}
-
-/**
- * Forgets the expectation for this chat: after the host refused it, so a later
- * ordinary open of the same chat id is not held to an expectation that failed.
- */
-export function clearChatOpenExpectation(address: ChatOpenAddress): void {
-  if (entries.delete(keyOf(address))) notify();
 }
 
 export function readChatOpenExpectation(

@@ -74,7 +74,7 @@ import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import {
   __resetChatOpenExpectationsForTests,
   readChatOpenExpectation,
-  setChatOpenExpectation,
+  installChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
 import {
   BOT_ID,
@@ -1722,7 +1722,7 @@ describe("a bare agent public id in a message", () => {
           hostId: HOST_ID,
         }),
       );
-      setChatOpenExpectation(
+      installChatOpenExpectation(
         ADDRESS,
         { ownerUserId: OWNER_KEY, publicId: STORED_PUBLIC_ID },
         "seeded-text",

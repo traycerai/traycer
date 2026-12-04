@@ -33,10 +33,7 @@ import {
   useHostMethodSupport,
   useNegotiatedStreamMethodVersion,
 } from "@/hooks/host/use-host-supports-method";
-import {
-  readChatOpenExpectation,
-  setChatOpenExpectation,
-} from "@/lib/chats/chat-open-expectations";
+import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
 import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
 import type { HostRpcRegistry } from "@/lib/host";
 import { toastFromHostError } from "@/lib/host-error-toast";
@@ -505,14 +502,9 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
 
   const key = keyOf({ epicId, tabId, publicId, focusedAt });
 
+  // Publishing carries the expectation and files none: the route installs it
+  // in the step that places the tile.
   useEffect(() => {
-    if (verdict.kind === "open" && verdict.expected !== null) {
-      setChatOpenExpectation(
-        { epicId, chatId: verdict.target.id, hostId: verdict.target.hostId },
-        verdict.expected,
-        verdict.askedText,
-      );
-    }
     if (verdict.kind === "fault") {
       toastFromHostError(verdict.error, AGENT_NOT_CHECKED_NOTICE);
     } else if (verdict.kind === "refused") {
@@ -524,7 +516,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
         ? REFUSED
         : verdict,
     );
-  }, [verdict, epicId, publicId, key]);
+  }, [verdict, key]);
 
   useEffect(() => () => publish(key, null), [key]);
 
