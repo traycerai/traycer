@@ -336,12 +336,20 @@ export function cloudChatLastActiveAt(chat: CloudChatSummary): number {
  * The cloud row a task lands on when this device holds no record of any of
  * its chats: the viewer's own before a collaborator's, and the most recently
  * active within each.
+ *
+ * A landing opens only a top-level chat. A cloud row states no kind and no
+ * thread facts, so a row with a parent is passed over: it may be an agent or
+ * a thread. `leftOutChatIds` are the chats whose records the landing already
+ * left out by their role; their cloud rows are the same chats.
  */
 export function landingCloudChat(
   chats: readonly CloudChatSummary[],
+  leftOutChatIds: ReadonlySet<string>,
 ): CloudChatSummary | null {
   let best: CloudChatSummary | null = null;
   for (const chat of chats) {
+    if (chat.parentChatId !== null) continue;
+    if (leftOutChatIds.has(chat.identity.chatId)) continue;
     if (best === null || landsBefore(chat, best)) best = chat;
   }
   return best;

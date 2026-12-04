@@ -123,6 +123,8 @@ describe("cloudChatLastActiveAt", () => {
 });
 
 describe("landingCloudChat", () => {
+  const NONE: ReadonlySet<string> = new Set();
+
   function row(chatId: string, publishedAt: number, isOwnedByViewer: boolean) {
     return {
       ...cloudChat({
@@ -140,23 +142,53 @@ describe("landingCloudChat", () => {
   it("prefers the viewer's own row over a newer collaborator row", () => {
     const own = row("own", 100, true);
 
-    expect(landingCloudChat([row("theirs", 900, false), own])).toBe(own);
+    expect(landingCloudChat([row("theirs", 900, false), own], NONE)).toBe(own);
   });
 
   it("lands on the most recently active collaborator row when the viewer has none", () => {
     const newest = row("newest", 300, false);
 
     expect(
-      landingCloudChat([
-        row("old", 100, false),
-        newest,
-        row("mid", 200, false),
-      ]),
+      landingCloudChat(
+        [row("old", 100, false), newest, row("mid", 200, false)],
+        NONE,
+      ),
     ).toBe(newest);
   });
 
   it("has nothing to land on for an empty list", () => {
-    expect(landingCloudChat([])).toBeNull();
+    expect(landingCloudChat([], NONE)).toBeNull();
+  });
+
+  it("passes over a row with a parent, which may be an agent or a thread", () => {
+    const topLevel = row("bot", 100, true);
+
+    expect(
+      landingCloudChat(
+        [{ ...row("agent", 900, true), parentChatId: "bot" }, topLevel],
+        NONE,
+      ),
+    ).toBe(topLevel);
+  });
+
+  it("passes over a row whose chat the landing left out", () => {
+    const kept = row("kept", 100, true);
+
+    expect(
+      landingCloudChat(
+        [row("left-out", 900, true), kept],
+        new Set(["left-out"]),
+      ),
+    ).toBe(kept);
+  });
+
+  it("has nothing to land on when every row is passed over", () => {
+    expect(
+      landingCloudChat(
+        [{ ...row("thread", 900, false), parentChatId: "bot" }],
+        NONE,
+      ),
+    ).toBeNull();
   });
 });
 

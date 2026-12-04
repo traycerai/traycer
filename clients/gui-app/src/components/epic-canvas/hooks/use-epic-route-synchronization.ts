@@ -114,6 +114,7 @@ import { isCurrentEpicTabRoute } from "@/lib/epic-nested-focus-navigation";
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
   "[data-chat-composer] [data-composer-editor]";
 const ARTIFACT_EDITOR_SELECTOR = "[data-artifact-editor]";
+const NO_CHAT_IDS: ReadonlySet<string> = new Set();
 
 type NavigateFn = UseNavigateResult<string>;
 
@@ -176,9 +177,12 @@ export function useEpicRouteSynchronization(
   // The arm rows alone, from the lanes `useCloudChatList` above already holds
   // for this task, so this read opens no stream of its own.
   const armChats = useEnvironmentArmChats(epicId);
+  const cloudChatList = cloudChats.data;
+  // Whether the cloud has any chat a landing could open. The landing itself
+  // picks again below, leaving out the chats whose records it left out.
   const cloudLandingChat = useMemo(
-    () => landingCloudChat(cloudChats.data?.chats ?? []),
-    [cloudChats.data],
+    () => landingCloudChat(cloudChatList?.chats ?? [], NO_CHAT_IDS),
+    [cloudChatList],
   );
   const hasLandingCandidate = records.length > 0 || cloudLandingChat !== null;
   const landingChatsAnswered = areLandingChatsAnswered(
@@ -633,14 +637,16 @@ export function useEpicRouteSynchronization(
     // rows this device has, it has their activity clocks, and an epic whose
     // projection carries no agent rows yields an empty map - the resolver's
     // "no recency available" input.
+    const epicState = handle.store.getState();
+    const candidates = autoOpenCandidates(records, hasExplicitFocus, epicState);
     const landing = resolveAutoOpenTarget(
-      autoOpenCandidates(records, hasExplicitFocus, handle.store.getState()),
+      candidates,
       requestedArtifactId ?? null,
       persistedFocus,
       landingChats(
-        handle.store.getState(),
+        epicState,
         landingChatsAnswered,
-        cloudLandingChat,
+        landingCloudChatAmong(cloudChatList, records, candidates),
       ),
     );
     // The person acted while this request was waiting, so it is theirs to lose
@@ -764,7 +770,7 @@ export function useEpicRouteSynchronization(
     chatRecordListFailed,
     landingChatsAnswered,
     hasLandingCandidate,
-    cloudLandingChat,
+    cloudChatList,
     sessionHostId,
     servingWitnessPresent,
   ]);
@@ -985,6 +991,24 @@ function autoOpenCandidates(
     );
     return role !== null && role !== "thread" && role !== "agent";
   });
+}
+
+/**
+ * The cloud chat a landing may open. The cloud lists the same chats as the
+ * records, so a chat whose record `autoOpenCandidates` left out is left out
+ * here too.
+ */
+function landingCloudChatAmong(
+  cloudChatList: { readonly chats: readonly CloudChatSummary[] } | undefined,
+  records: ReadonlyArray<AutoOpenRecord>,
+  candidates: ReadonlyArray<AutoOpenRecord>,
+): CloudChatSummary | null {
+  const kept = new Set(candidates.map((record) => record.id));
+  const leftOut = new Set<string>();
+  for (const record of records) {
+    if (record.type === "chat" && !kept.has(record.id)) leftOut.add(record.id);
+  }
+  return landingCloudChat(cloudChatList?.chats ?? [], leftOut);
 }
 
 /**

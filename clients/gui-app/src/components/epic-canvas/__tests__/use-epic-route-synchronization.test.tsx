@@ -113,6 +113,8 @@ interface TestState {
   cloudOwnerHostId: string;
   /** Content-activity clock of a cloud row, by chat id (default 1). */
   cloudChatActivity: Readonly<Record<string, number>>;
+  /** A cloud row's `parentChatId`, by chat id (default none). */
+  cloudChatParents: Readonly<Record<string, string>>;
   /** The activity clock `epicNodeRecency` reports for the agent rows. */
   nodeRecency: Readonly<Record<string, number>>;
   /** The host directory rows `readHostDirectoryEntry` answers; absent = unlisted. */
@@ -161,6 +163,7 @@ const testState = vi.hoisted<TestState>(() => ({
   cloudChatListAnswered: true,
   cloudOwnerHostId: "owner-host",
   cloudChatActivity: {},
+  cloudChatParents: {},
   nodeRecency: {},
   hostDirectory: {},
   cloudAuthorized: true,
@@ -383,7 +386,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
     visibility: "task",
     title: null,
     isTitleEditedByUser: false,
-    parentChatId: null,
+    parentChatId: testState.cloudChatParents[chatId] ?? null,
     isArchived: false,
     runSettingsSummary: null,
     metadataUpdatedAt: testState.cloudChatActivity[chatId] ?? 1,
@@ -407,6 +410,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
       [...testState.cloudCollaboratorChatIds],
       testState.cloudOwnerHostId,
       testState.cloudChatActivity,
+      testState.cloudChatParents,
     ]);
     if (fakeCloudChats?.key !== key) {
       fakeCloudChats = {
@@ -530,6 +534,7 @@ function resetStores(): void {
   testState.cloudChatListAnswered = true;
   testState.cloudOwnerHostId = "owner-host";
   testState.cloudChatActivity = {};
+  testState.cloudChatParents = {};
   testState.nodeRecency = {};
   testState.hostDirectory = {};
   testState.cloudAuthorized = true;
@@ -2014,6 +2019,66 @@ describe("useEpicRouteSynchronization", () => {
 
         await waitFor(() => {
           expect(openedTileIds()).toEqual(["theirs-1"]);
+        });
+      });
+    });
+
+    // A cloud row states no kind and no thread facts, so one with a parent
+    // may be an agent or a thread, which a landing never opens.
+    it("passes over a newer cloud row with a parent for a top-level one", async () => {
+      await withRealCanvas("Shared task", async ({ tabId, mount }) => {
+        testState.useRealResolver = true;
+        testState.records = [landingRecord("spec-1", "spec")];
+        testState.cloudCollaboratorChatIds = new Set([
+          "theirs-bot",
+          "theirs-agent",
+        ]);
+        testState.cloudChatParents = { "theirs-agent": "theirs-bot" };
+        testState.cloudChatActivity = {
+          "theirs-bot": 100,
+          "theirs-agent": 900,
+        };
+        testState.hostDirectory = { "owner-host": REACHABLE_OWNER };
+
+        mount(routeIntent(tabId, undefined, undefined));
+
+        await waitFor(() => {
+          expect(openedTileIds()).toEqual(["theirs-bot"]);
+        });
+      });
+    });
+
+    it("lands on the tree when every cloud row has a parent", async () => {
+      await withRealCanvas("Shared task", async ({ tabId, mount }) => {
+        testState.useRealResolver = true;
+        testState.records = [landingRecord("spec-1", "spec")];
+        testState.cloudCollaboratorChatIds = new Set(["theirs-thread"]);
+        testState.cloudChatParents = { "theirs-thread": "theirs-bot" };
+        testState.hostDirectory = { "owner-host": REACHABLE_OWNER };
+
+        mount(routeIntent(tabId, undefined, undefined));
+
+        await waitFor(() => {
+          expect(openedTileIds()).toEqual(["spec-1"]);
+        });
+      });
+    });
+
+    it("does not open through the cloud a chat whose record the landing left out", async () => {
+      await withRealCanvas("Shared task", async ({ tabId, mount }) => {
+        testState.useRealResolver = true;
+        holdTaskChats([{ ...settledBotChat("chat-agent"), chatKind: "agent" }]);
+        testState.records = [
+          landingRecord("chat-agent", "chat"),
+          landingRecord("spec-1", "spec"),
+        ];
+        testState.cloudChatIds = new Set(["chat-agent"]);
+        testState.hostDirectory = { "owner-host": REACHABLE_OWNER };
+
+        mount(routeIntent(tabId, undefined, undefined));
+
+        await waitFor(() => {
+          expect(openedTileIds()).toEqual(["spec-1"]);
         });
       });
     });
