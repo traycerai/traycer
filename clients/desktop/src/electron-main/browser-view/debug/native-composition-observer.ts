@@ -405,6 +405,8 @@ export class NativeCompositionObserver {
     }
     this.childId = childId;
     this.debug.claimSession(childId);
+    // Registration can succeed without the Page agent's document-start hook.
+    await this.send("Page.enable", {}, childId);
     await this.send("Runtime.enable", {}, childId);
     await this.send(
       "Runtime.addBinding",

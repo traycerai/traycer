@@ -218,6 +218,7 @@ describe("native composition document-start observer", () => {
       ).toEqual([
         ["Target.getTargetInfo", undefined],
         ["Target.attachToTarget", undefined],
+        ["Page.enable", CHILD],
         ["Runtime.enable", CHILD],
         ["Runtime.addBinding", CHILD],
         ["Page.addScriptToEvaluateOnNewDocument", CHILD],
