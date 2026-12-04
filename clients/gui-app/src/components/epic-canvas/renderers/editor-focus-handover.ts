@@ -3,18 +3,26 @@ import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { type Selection, TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { carrySelection } from "@/editor-core/carry-selection";
-import { mountedEditorView } from "@/editor-core/observe-mounted-editor-view";
+import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
 
 export interface EditorFocusHandover {
+  readonly observe: (editor: Editor, available: () => boolean) => () => void;
   readonly capture: (editor: Editor) => void;
   readonly restore: (editor: Editor) => void;
 }
 
-interface KeptFocus {
+interface Binding {
+  readonly editor: Editor;
+  readonly view: EditorView;
+  readonly available: () => boolean;
+}
+
+interface FocusOwner {
   readonly tile: string;
-  readonly doc: ProseMirrorNode;
-  readonly selection: Selection;
-  readonly ownerDocument: Document;
+  readonly document: Document;
+  binding: Binding | null;
+  doc: ProseMirrorNode;
+  selection: Selection;
 }
 
 export interface EditorFocusScope {
@@ -41,70 +49,171 @@ function readSelection(view: EditorView): Selection {
   return TextSelection.between(doc.resolve(anchor), doc.resolve(head));
 }
 
-/** One pending handover per canvas, including while the canvas is unmounted. */
+/** The focused document can outlive any of its editor views. */
 export function createEditorFocusScope(): EditorFocusScope {
-  let kept: KeptFocus | null = null;
-  const clear = (): void => {
-    const owner = kept?.ownerDocument;
-    kept = null;
-    owner?.removeEventListener("focusin", clear, true);
-    owner?.removeEventListener("pointerdown", clear, true);
-    owner?.removeEventListener("click", clear, true);
-    owner?.defaultView?.removeEventListener("blur", clear);
-  };
+  let owner: FocusOwner | null = null;
+  let observer: MutationObserver | null = null;
+
+  function clear(): void {
+    const document = owner?.document;
+    owner = null;
+    observer?.disconnect();
+    observer = null;
+    document?.removeEventListener("focusin", onFocusIn, true);
+    document?.removeEventListener("pointerdown", onPointer, true);
+    document?.removeEventListener("click", onPointer, true);
+    document?.defaultView?.removeEventListener("blur", clear);
+  }
+
+  function onFocusIn(event: FocusEvent): void {
+    const target = event.composedPath()[0];
+    if (target !== owner?.binding?.view.dom && target !== owner?.document.body)
+      clear();
+  }
+
+  function onPointer(event: MouseEvent): void {
+    const dom = owner?.binding?.view.dom;
+    if (dom === undefined || !event.composedPath().includes(dom)) clear();
+  }
+
+  function restore(): void {
+    if (owner === null || owner.binding === null) return;
+    const { binding, doc, selection, document } = owner;
+    const { view } = binding;
+    if (view.isDestroyed || !view.dom.isConnected) return;
+    const active = view.root.activeElement;
+    if (active === view.dom) return;
+    if (active !== null && active !== document.body) {
+      clear();
+      return;
+    }
+    if (!binding.available() || !view.editable || view.dom.closest("[inert]"))
+      return;
+    const { state } = view;
+    const carried = carrySelection(selection, doc, state.doc);
+    if (!carried.eq(state.selection))
+      view.dispatch(state.tr.setSelection(carried));
+    view.focus();
+  }
+
+  function remember(tile: string, binding: Binding): void {
+    const { view } = binding;
+    const document = view.dom.ownerDocument;
+    if (!document.hasFocus()) return;
+    if (owner?.tile !== tile) {
+      clear();
+      owner = {
+        tile,
+        document,
+        binding,
+        doc: view.state.doc,
+        selection: readSelection(view),
+      };
+      document.addEventListener("focusin", onFocusIn, true);
+      document.addEventListener("pointerdown", onPointer, true);
+      document.addEventListener("click", onPointer, true);
+      document.defaultView?.addEventListener("blur", clear);
+      observer = new MutationObserver((records) => {
+        const dom = owner?.binding?.view.dom;
+        if (dom === undefined || dom === document.activeElement) return;
+        if (
+          records.some((record) => {
+            if (record.type === "childList")
+              return Array.from(record.addedNodes).some((node) =>
+                node.contains(dom),
+              );
+            if (record.attributeName === "contenteditable")
+              return record.target === dom;
+            return record.target !== dom && record.target.contains(dom);
+          })
+        )
+          restore();
+      });
+      observer.observe(document, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: [
+          "contenteditable",
+          "inert",
+          "hidden",
+          "class",
+          "style",
+        ],
+      });
+      return;
+    }
+    owner.binding = binding;
+    owner.doc = view.state.doc;
+    owner.selection = readSelection(view);
+  }
 
   return {
     clear,
-    forTile: (tile: string): EditorFocusHandover => ({
-      capture: (editor) => {
-        const view = mountedEditorView(editor);
-        if (
-          kept !== null ||
-          view === null ||
-          !view.editable ||
-          view.root.activeElement !== view.dom
-        )
-          return;
-
-        const ownerDocument = view.dom.ownerDocument;
-        kept = {
-          tile,
-          doc: view.state.doc,
-          selection: readSelection(view),
-          ownerDocument,
-        };
-        ownerDocument.addEventListener("focusin", clear, true);
-        ownerDocument.addEventListener("pointerdown", clear, true);
-        ownerDocument.addEventListener("click", clear, true);
-        ownerDocument.defaultView?.addEventListener("blur", clear);
-      },
-      restore: (editor) => {
-        const view = mountedEditorView(editor);
-        if (
-          kept?.tile !== tile ||
-          view === null ||
-          !view.dom.isConnected ||
-          !view.editable ||
-          view.dom.closest("[inert]") !== null
-        )
-          return;
-
-        const { doc, selection, ownerDocument } = kept;
-        clear();
-        const focused = view.root.activeElement;
-        if (
-          focused !== null &&
-          focused !== ownerDocument.body &&
-          focused !== view.dom
-        )
-          return;
-
-        const { state } = view;
-        const carried = carrySelection(selection, doc, state.doc);
-        if (!carried.eq(state.selection))
-          view.dispatch(state.tr.setSelection(carried));
-        view.focus();
-      },
-    }),
+    forTile: (tile: string): EditorFocusHandover => {
+      let binding: Binding | null = null;
+      return {
+        observe: (editor, available) =>
+          observeMountedEditorView(editor, (view) => {
+            const attached = { editor, view, available };
+            binding = attached;
+            const { dom } = view;
+            const onFocus = (event: FocusEvent): void => {
+              if (event.target === dom) remember(tile, attached);
+            };
+            const onBlur = (event: FocusEvent): void => {
+              if (event.target !== dom || owner?.binding !== attached) return;
+              if (
+                event.relatedTarget !== null &&
+                event.relatedTarget !== owner.document.body
+              ) {
+                clear();
+                return;
+              }
+              // A writer seal has already captured the range before making
+              // the view read-only, which can reset its DOM selection.
+              if (view.editable) {
+                owner.doc = view.state.doc;
+                owner.selection = readSelection(view);
+              }
+              const blurred = owner;
+              // Wait for this DOM operation to finish before focusing a view
+              // that may be in the middle of being removed.
+              queueMicrotask(() => {
+                if (owner === blurred) restore();
+              });
+            };
+            dom.addEventListener("focusin", onFocus);
+            dom.addEventListener("focusout", onBlur);
+            if (view.root.activeElement === dom) remember(tile, attached);
+            else if (owner?.tile === tile) {
+              owner.binding = attached;
+              restore();
+            }
+            return () => {
+              dom.removeEventListener("focusin", onFocus);
+              dom.removeEventListener("focusout", onBlur);
+              if (binding === attached) binding = null;
+              if (owner?.binding === attached) owner.binding = null;
+            };
+          }),
+        capture: (editor) => {
+          if (
+            binding?.editor === editor &&
+            owner?.binding === binding &&
+            !binding.view.isDestroyed &&
+            binding.view.editable &&
+            binding.view.root.activeElement === binding.view.dom
+          ) {
+            owner.doc = binding.view.state.doc;
+            owner.selection = readSelection(binding.view);
+          }
+        },
+        restore: (editor) => {
+          if (binding?.editor === editor && owner?.binding === binding)
+            restore();
+        },
+      };
+    },
   };
 }

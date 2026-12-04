@@ -13,9 +13,11 @@ interface EditorFocusBoundaryProps {
 
 /** Capture before React detaches the view or makes its ancestors inert. */
 export class EditorFocusBoundary extends Component<EditorFocusBoundaryProps> {
+  private stopObserving: (() => void) | null = null;
+
   override componentDidMount(): void {
+    this.observe();
     this.props.editor?.on("destroy", this.capture);
-    this.restore();
   }
 
   override getSnapshotBeforeUpdate(previous: EditorFocusBoundaryProps): null {
@@ -31,16 +33,23 @@ export class EditorFocusBoundary extends Component<EditorFocusBoundaryProps> {
   }
 
   override componentDidUpdate(previous: EditorFocusBoundaryProps): void {
-    if (previous.editor !== this.props.editor) {
+    if (
+      previous.editor !== this.props.editor ||
+      previous.handover !== this.props.handover
+    ) {
       previous.editor?.off("destroy", this.capture);
+      this.stopObserving?.();
+      this.observe();
       this.props.editor?.on("destroy", this.capture);
+    } else {
+      this.restore();
     }
-    this.restore();
   }
 
   override componentWillUnmount(): void {
     this.capture();
     this.props.editor?.off("destroy", this.capture);
+    this.stopObserving?.();
   }
 
   override render(): ReactNode {
@@ -54,9 +63,17 @@ export class EditorFocusBoundary extends Component<EditorFocusBoundaryProps> {
     if (available && editor !== null) handover.capture(editor);
   };
 
+  private observe(): void {
+    const { editor, handover } = this.props;
+    this.stopObserving =
+      editor === null ? null : handover.observe(editor, this.available);
+  }
+
+  private readonly available = (): boolean =>
+    this.props.available && !this.props.isWriteSealed();
+
   private restore(): void {
-    const { editor, handover, available, isWriteSealed } = this.props;
-    if (available && editor !== null && !isWriteSealed())
-      handover.restore(editor);
+    const { editor, handover } = this.props;
+    if (editor !== null) handover.restore(editor);
   }
 }

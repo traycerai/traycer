@@ -320,6 +320,21 @@ describe("focus in a collaborative document tile", () => {
     },
   );
 
+  it("keeps the caret through a rebuild before a sealed view has blurred", async () => {
+    const { rig, update } = await mountTile("focus-sealed-rebuild");
+    const oldEditor = placeCaret();
+    const seal = rig.poolHandle.sealBodyWriter;
+    if (seal === undefined) throw new Error("Expected a body writer seal");
+    const release = seal(rig.documents[0].artifactId);
+    expect(oldEditor.getAttribute("contenteditable")).toBe("false");
+    expect(document.activeElement).toBe(oldEditor);
+    projection.commentsUnavailable = true;
+    update(false);
+    expect(editorRoot()).not.toBe(oldEditor);
+    act(release);
+    expectCaret();
+  });
+
   it("keeps the caret through the canvas fallback and into the next writable view", async () => {
     const { update } = await mountTile("focus-fallback");
     const oldEditor = placeCaret();
