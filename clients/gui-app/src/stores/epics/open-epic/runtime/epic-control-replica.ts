@@ -75,6 +75,7 @@ import {
 import { deriveClassFreshness } from "./plane-freshness";
 import {
   applyChatMigrationChange,
+  chatMigrationSocketLost,
   EMPTY_CHAT_MIGRATION_SLICE,
 } from "./chat-migration-slice";
 
@@ -354,6 +355,22 @@ export function createEpicControlReplica(
   let chatMigrationBinding = 0;
 
   /**
+   * The status socket going away loses the binding: a pending Try again's
+   * answer is taken by no one, and the reasons and the row it carried are
+   * dropped at once rather than at the next open.
+   */
+  function loseChatMigrationSocket(): Pick<
+    EpicControlProjection,
+    "chatMigration" | "chatMigrationRetryPending"
+  > {
+    chatMigrationBinding += 1;
+    return {
+      chatMigration: chatMigrationSocketLost(sink.read().chatMigration),
+      chatMigrationRetryPending: false,
+    };
+  }
+
+  /**
    * The chat migration as a lost binding leaves it: nothing known and nothing
    * pending. The row and every reason are drawn again from the new binding's
    * snapshot and restatement.
@@ -590,6 +607,10 @@ export function createEpicControlReplica(
     const { status, reason, ownsControlCycle, carriesRecords, continuity } =
       event;
     const previousTransportStatus = transportStatus;
+    const controlSocketLost =
+      ownsControlCycle &&
+      controlTransportStatus === "open" &&
+      status !== "open";
     recordLegTransportStatus(status, ownsControlCycle, carriesRecords);
     const cycleDurabilityState = startSubscriptionCycle(
       event,
@@ -599,11 +620,11 @@ export function createEpicControlReplica(
     if (ownsControlCycle && continuity === null) {
       hasFreshRootSnapshotForOpenCycle = false;
     }
-    publish(
-      cycleDurabilityState === null
-        ? connectionStateSlice()
-        : { ...cycleDurabilityState, ...connectionStateSlice() },
-    );
+    publish({
+      ...cycleDurabilityState,
+      ...connectionStateSlice(),
+      ...(controlSocketLost ? loseChatMigrationSocket() : null),
+    });
     // Convert a fatal close into the modal's error state, but only when a
     // migration had actually started - a fatal close before any
     // `migrationStarted` is a normal connection error owned by

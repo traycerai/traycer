@@ -192,6 +192,51 @@ describe("the chat migration on the lane arm", () => {
     );
   });
 
+  it("the status socket dropping clears the reasons, the row and a pending Try again at once, before anything reopens", async () => {
+    const { rig, retries } = openRig();
+    await opened(rig);
+    rig.deliverStatusTransition(
+      result({
+        seq: 1,
+        outcome: "done",
+        uncheckedChatIds: [{ ownerUserId: "owner-1", chatId: "chat-1" }],
+        counts: { labelled: 1, unchecked: 1, setAside: 0, waiting: 0 },
+      }),
+    );
+    rig.handle.store.getState().retryChatMigration();
+    await rig.handle.flush();
+    expect(rig.handle.store.getState().chatMigrationRetryPending).toBe(true);
+
+    rig.dropStatusLane();
+    await rig.handle.flush();
+
+    expect(chatMigrationOf(rig).result).toBeNull();
+    expect(chatMigrationOf(rig).lastFinished).toBeNull();
+    expect(rig.handle.store.getState().chatMigrationRetryPending).toBe(false);
+    retries.answer(0, STARTED);
+    await rig.handle.flush();
+    expect(rig.handle.store.getState().chatMigrationRetryPending).toBe(false);
+  });
+
+  it("a status session that resumes after a drop takes its next result", async () => {
+    const { rig } = openRig();
+    await opened(rig);
+    rig.deliverStatusTransition(
+      result({ seq: 1, outcome: "waiting-for-next-open" }),
+    );
+    rig.dropStatusLane();
+    rig.resumeStatusLane();
+    await rig.handle.flush();
+    expect(chatMigrationOf(rig).lastFinished).toBeNull();
+
+    rig.deliverStatusTransition(
+      result({ seq: 2, outcome: "could-not-finish", reason: "storage" }),
+    );
+    await rig.handle.flush();
+
+    expect(chatMigrationOf(rig).lastFinished?.reason).toBe("storage");
+  });
+
   it("an in-band authority replacement drops the row and a pending Try again at once; the old answer ends nothing on the new binding", async () => {
     const { rig, retries } = openRig();
     await opened(rig);
