@@ -754,7 +754,7 @@ function ProbeBackdrops(): ReactNode {
             setOpenBackdrop(null);
           }}
           onEscapeKeyDown={() => undefined}
-          onOpenAutoFocus={undefined}
+          focusOnOpen
         >
           {null}
         </PromotableModalFrame>

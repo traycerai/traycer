@@ -1,3 +1,5 @@
+import { signOutSessionViaHttp } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
+import { config } from "../config";
 import {
   isManagedSignIn,
   managedSignInRefusal,
@@ -31,6 +33,9 @@ export const logoutCommand: CommandFn = async (ctx): Promise<CommandResult> => {
   const { hadSession, signedOutUserId, signOut } = await runWithCliStore(
     async (store) => {
       const before = await store.read();
+      if (before !== null) {
+        await signOutSessionViaHttp(config.authnBaseUrl, before.refreshToken);
+      }
       const outcome = await withCommitRetry(() => store.signOut(null), null);
       return {
         hadSession: before !== null,

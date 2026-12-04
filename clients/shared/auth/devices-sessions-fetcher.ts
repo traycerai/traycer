@@ -148,6 +148,32 @@ async function fetchAuthn(
   }
 }
 
+/** Best-effort self sign-out. Never follows redirects carrying the refresh token. */
+export async function signOutSessionViaHttp(
+  authnBaseUrl: string,
+  refreshToken: string,
+): Promise<void> {
+  const abort = composeRequestAbort(null, 1_500);
+  try {
+    const response = await untilAborted(
+      fetch(authnApiUrl(authnBaseUrl, "api/v3/auth/sign-out"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken }),
+        redirect: "manual",
+        signal: abort.signal,
+      }),
+      abort.signal,
+    );
+    // No response body is needed, including on older servers returning 404.
+    void response.body?.cancel().catch(() => undefined);
+  } catch {
+    // Local sign-out must finish even offline or when fetch ignores abort.
+  } finally {
+    abort.clear();
+  }
+}
+
 async function readJson(response: Response): Promise<unknown | null> {
   try {
     return await response.json();
