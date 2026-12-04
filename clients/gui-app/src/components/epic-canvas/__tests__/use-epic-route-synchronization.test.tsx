@@ -2355,6 +2355,33 @@ describe("useEpicRouteSynchronization", () => {
     },
   );
 
+  it("keeps waiting for the arm when the pool's only own chat has a parent, then lands on the arm's chat", async () => {
+    await withRealCanvas("Pool-served task", async ({ tabId, mount }) => {
+      testState.useRealResolver = true;
+      testState.sessionHostId = POOL_HOST_ID;
+      testState.cloudChatListAnswered = false;
+      testState.cloudArmSettled = false;
+      testState.records = [landingRecord("spec-1", "spec")];
+      testState.cloudChatParents = { "own-child": "own-parent" };
+
+      const intent = routeIntent(tabId, undefined, undefined);
+      const hook = mount(intent);
+      const poolChats = [cloudRow("own-child", true)];
+      hook.rerender({ ...intent, poolChats });
+      expect(openedTileIds()).toEqual([]);
+
+      testState.cloudArmRows = [cloudRow("env-chat", false)];
+      testState.cloudArmSettled = true;
+      hook.rerender({ ...intent, poolChats });
+
+      await waitFor(() => {
+        expect(openedTileRefs()).toMatchObject([
+          { chatId: "env-chat", type: "published-chat" },
+        ]);
+      });
+    });
+  });
+
   it("opens the chat that follows a first batch of html on a canvas with no layout", async () => {
     await withRealCanvas("No layout", async ({ store, tabId, mount }) => {
       testState.useRealResolver = true;

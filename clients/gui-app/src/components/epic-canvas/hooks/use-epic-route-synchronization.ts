@@ -200,16 +200,23 @@ export function useEpicRouteSynchronization(
       chatDeletions,
     );
     const armRows = filterDeletedCloudChats(armChats, chatDeletions);
+    const epicState = handle.store.getState();
+    const candidates = autoOpenCandidates(records, false, epicState);
     return {
       chats: uniteTaskChats(poolRows, armRows),
+      // The viewer's own pool chat ends the wait for the arm only when the
+      // landing could open it, as a projected chat does.
       answered:
         intent.poolChats !== null &&
         intent.poolChats !== undefined &&
         (armChatsSettled ||
-          autoOpenCandidates(records, false, handle.store.getState()).some(
-            (record) => record.type === "chat",
-          ) ||
-          poolRows.some(cloudRowIsViewersOwn)),
+          candidates.some((record) => record.type === "chat") ||
+          landingCloudChatAmong(
+            { chats: poolRows.filter(cloudRowIsViewersOwn) },
+            records,
+            candidates,
+            epicState.chats.byId,
+          ) !== null),
     };
   }, [
     poolServesTask,
