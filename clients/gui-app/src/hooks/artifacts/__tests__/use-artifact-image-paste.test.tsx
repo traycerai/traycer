@@ -253,6 +253,8 @@ beforeEach(() => {
   reportableErrorToast.mockClear();
   resolveDroppedFilePaths.mockClear();
 });
+const noReadinessSubscription = (_listener: () => void) => () => undefined;
+
 describe("useArtifactImagePaste", () => {
   it("maps the paste selection while preparation is pending", async () => {
     let resolvePrepare = (_value: ArtifactImagePreparation): void => {
@@ -271,7 +273,10 @@ describe("useArtifactImagePaste", () => {
     });
     editor.commands.setTextSelection(1);
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -298,10 +303,120 @@ describe("useArtifactImagePaste", () => {
     editor.destroy();
   });
 
+  it("does not prepare or insert an image when admission is closed", async () => {
+    const editor = makeEditor();
+    const { result } = renderHook(() =>
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => false,
+        subscribe: noReadinessSubscription,
+      }),
+    );
+    act(() => {
+      result.current.paste.attachImageFiles([tinyPngFile("blocked.png")]);
+    });
+    await waitFor(() =>
+      expect(result.current.paste.isIngestingImages).toBe(false),
+    );
+    expect(prepareBytes).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+    expect(countImages(editor)).toBe(0);
+    editor.destroy();
+  });
+
+  it("blocks image paste and drop at the real editor handlers while leaving text editing available", async () => {
+    const editor = makeEditor();
+    const { result } = renderHook(() =>
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => false,
+        subscribe: noReadinessSubscription,
+      }),
+    );
+    const transferZone = render(
+      <div
+        data-testid="gated-transfer-zone"
+        onPaste={result.current.paste.onPaste}
+        onDrop={result.current.paste.onDrop}
+      />,
+    );
+    const image = tinyPngFile("blocked.png");
+
+    fireEvent.paste(screen.getByTestId("gated-transfer-zone"), {
+      clipboardData: makeFileTransfer([image]),
+    });
+    fireEvent.drop(screen.getByTestId("gated-transfer-zone"), {
+      dataTransfer: makeFileTransfer([image]),
+    });
+    await waitFor(() => expect(countImages(editor)).toBe(0));
+    expect(prepareBytes).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+
+    act(() => {
+      editor.commands.insertContent("still editable");
+    });
+    expect(editor.getText()).toContain("still editable");
+    transferZone.unmount();
+    editor.destroy();
+  });
+
+  it("aborts a prepared image when server admission closes during preparation", async () => {
+    let resolvePrepare = (_value: ArtifactImagePreparation): void => {
+      throw new Error("prepare promise was not initialized");
+    };
+    prepareBytes.mockImplementationOnce(
+      () =>
+        new Promise<ArtifactImagePreparation>((resolve) => {
+          resolvePrepare = resolve;
+        }),
+    );
+    const editor = makeEditor();
+    let ready = true;
+    let readinessChanged: () => void = () => undefined;
+    const subscribe = (listener: () => void) => {
+      readinessChanged = listener;
+      return () => {
+        readinessChanged = () => undefined;
+      };
+    };
+    const { result } = renderHook(() =>
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => ready,
+        subscribe,
+      }),
+    );
+
+    act(() => {
+      result.current.paste.attachImageFiles([tinyPngFile("pending.png")]);
+    });
+    await waitFor(() => expect(prepareBytes).toHaveBeenCalledTimes(1));
+    act(() => {
+      ready = false;
+      readinessChanged();
+      ready = true;
+      readinessChanged();
+    });
+    resolvePrepare({
+      ok: true,
+      operationId: "op-1",
+      attachmentHash: "hash-1",
+      mediaType: "image/png",
+      src: "images/hash-1.png",
+    });
+
+    await waitFor(() => {
+      expect(abort).toHaveBeenCalledWith("artifact-1", "op-1");
+    });
+    expect(countImages(editor)).toBe(0);
+    expect(commit).not.toHaveBeenCalled();
+    editor.destroy();
+  });
+
   it("ingests a pasteable image at the caret and finishes with commit", async () => {
     const editor = makeEditor();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -328,7 +443,10 @@ describe("useArtifactImagePaste", () => {
   it("restores a text caret when undo removes a pasted image", async () => {
     const editor = makeEditor();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -360,7 +478,10 @@ describe("useArtifactImagePaste", () => {
     const editor = makeEditor();
     editor.setEditable(false);
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -381,7 +502,10 @@ describe("useArtifactImagePaste", () => {
     );
     const editor = makeEditor();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -404,7 +528,10 @@ describe("useArtifactImagePaste", () => {
     );
     const editor = makeEditor();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -425,7 +552,10 @@ describe("useArtifactImagePaste", () => {
     );
     const editor = makeEditor();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -464,7 +594,10 @@ describe("useArtifactImagePaste", () => {
 
       const editor = makeEditor();
       const { result } = renderHook(() =>
-        useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+        useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+          canInsert: () => true,
+          subscribe: noReadinessSubscription,
+        }),
       );
 
       act(() => {
@@ -502,7 +635,10 @@ describe("useArtifactImagePaste", () => {
     commit.mockRejectedValueOnce(error);
     const editor = makeEditor();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -524,7 +660,10 @@ describe("useArtifactImagePaste", () => {
     );
     const editor = makeEditor();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -568,7 +707,10 @@ describe("useArtifactImagePaste", () => {
 
     const editor = makeEditor();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -619,7 +761,10 @@ describe("useArtifactImagePaste", () => {
 
     const editor = makeEditor();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -648,7 +793,10 @@ describe("useArtifactImagePaste", () => {
     const editor = makeEditor();
     const fragment = editorFragment(editor);
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     act(() => {
@@ -669,7 +817,10 @@ describe("useArtifactImagePaste", () => {
   it("rejects oversized images before prepare and classifies non-images as skips", async () => {
     const editor = makeEditor();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     const oversized = new File(
@@ -708,7 +859,10 @@ describe("useArtifactImagePaste", () => {
     const editor = makeEditor();
     const initialText = editor.getText();
     const { result } = renderHook(() =>
-      useArtifactImagePaste(editor, "epic-1", "artifact-1"),
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
     );
 
     render(

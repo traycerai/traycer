@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import type { Editor } from "@tiptap/core";
 import type { Transaction } from "@tiptap/pm/state";
 import { Mapping } from "@tiptap/pm/transform";
@@ -114,7 +114,25 @@ export function useArtifactImagePaste(
   editor: Editor | null,
   epicId: string,
   artifactId: string,
+  readiness: {
+    readonly canInsert: () => boolean;
+    readonly subscribe: (listener: () => void) => () => void;
+  },
 ): ArtifactImagePasteResult {
+  const { canInsert, subscribe: subscribeReadiness } = readiness;
+  const admission = useRef({ ready: false, epoch: 0 });
+  const updateAdmission = useCallback(() => {
+    const ready = canInsert();
+    if (admission.current.ready && !ready) admission.current.epoch += 1;
+    admission.current.ready = ready;
+  }, [canInsert]);
+  useLayoutEffect(() => {
+    updateAdmission();
+  });
+  useLayoutEffect(
+    () => subscribeReadiness(updateAdmission),
+    [subscribeReadiness, updateAdmission],
+  );
   const runnerHost = useRunnerHost();
   const operations = useArtifactImageOperations(epicId);
   const client = useEpicSessionHostClient();
@@ -159,6 +177,7 @@ export function useArtifactImagePaste(
         signal,
       ): Promise<ComposerImageConversionResult<PreparedArtifactImage>> => {
         const prepared: PreparedArtifactImage[] = [];
+        if (!canInsert()) return { attrs: [], release: () => undefined };
         try {
           for (const file of files) {
             if (!file.type.startsWith("image/")) continue;
@@ -288,6 +307,7 @@ export function useArtifactImagePaste(
     }),
     [
       abortOperation,
+      canInsert,
       client,
       commitOperation,
       editor,
@@ -301,6 +321,7 @@ export function useArtifactImagePaste(
     (images: ReadonlyArray<PreparedArtifactImage>): number => {
       if (
         isUnsyncedExitFenceHeld() ||
+        !canInsert() ||
         editor === null ||
         editor.isDestroyed ||
         !editor.isEditable
@@ -345,13 +366,21 @@ export function useArtifactImagePaste(
       }
       return inserted ? images.length : 0;
     },
-    [editor],
+    [editor, canInsert],
   );
+  // Prepared bytes that have not yet entered the document are aborted if a
+  // move intervenes. Once inserted, their existing commit/rollback settles.
   const captureImageInsertion =
     useCallback((): ComposerImageInsertion<PreparedArtifactImage> | null => {
-      if (editor === null || editor.isDestroyed || !editor.isEditable) {
-        return null;
+      if (
+        editor === null ||
+        editor.isDestroyed ||
+        !editor.isEditable ||
+        !canInsert()
+      ) {
+        return { insert: () => 0, release: () => undefined };
       }
+      const epoch = admission.current.epoch;
       const bookmark = editor.state.selection.getBookmark();
       let mapping = new Mapping();
       let released = false;
@@ -372,6 +401,8 @@ export function useArtifactImagePaste(
         insert: (images) => {
           if (
             isUnsyncedExitFenceHeld() ||
+            !canInsert() ||
+            admission.current.epoch !== epoch ||
             editor.isDestroyed ||
             !editor.isEditable
           ) {
@@ -398,7 +429,7 @@ export function useArtifactImagePaste(
         },
         release,
       };
-    }, [editor, insertAttrs]);
+    }, [editor, insertAttrs, canInsert]);
   const beginPathInsertion = useCallback((): null => null, []);
   const filePaths = useMemo(
     () => ({
