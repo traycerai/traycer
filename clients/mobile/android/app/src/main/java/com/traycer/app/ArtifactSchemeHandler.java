@@ -268,6 +268,13 @@ final class ArtifactSchemeHandler {
         }
 
         @Override
+        public int available() {
+            // The WebView asks once, before reading, and adds a Content-Length
+            // of its own from the answer, so the honest answer is what is left.
+            return (int) Math.min(Integer.MAX_VALUE, total - spanOffset - spanPosition);
+        }
+
+        @Override
         public void close() {
             transfer.cancel();
         }
