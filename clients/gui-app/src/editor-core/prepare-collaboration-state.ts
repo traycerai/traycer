@@ -128,7 +128,8 @@ export function prepareCollaborationState(
     });
     const find = getArtifactFindState(editor);
     if (find.query !== "") {
-      const current = find.matches.at(find.currentIndex);
+      const current =
+        find.currentIndex < 0 ? undefined : find.matches.at(find.currentIndex);
       const preferredPosition =
         current === undefined
           ? null
