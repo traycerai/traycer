@@ -113,7 +113,7 @@ vi.mock("@/lib/analytics", () => ({
 }));
 
 vi.mock("@/lib/host", () => ({
-  useAuthService: () => ({ signOut: () => Promise.resolve() }),
+  useAuthService: () => ({ prepareSignOut: () => () => Promise.resolve(true) }),
   useHostBinding: () => null,
 }));
 

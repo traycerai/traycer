@@ -115,6 +115,40 @@ it("does not reset from the dev identity-home verdict while the slot lock is deg
   expect(fixture.reachability).not.toHaveBeenCalled();
 });
 
+it("does not reset when pid.json says the slot lock is degraded, though holder.json names the same process", async () => {
+  // A host that started without the lock writes a holder.json naming itself
+  // at the start of its boot; that record is not the slot lock.
+  const receipt = await arrangeUnreadable("production", {
+    ...holder,
+    layer0: {
+      status: "degraded",
+      attemptId: ATTEMPT_ID,
+      cause: "lock-path-invalid",
+      evidence: "kernel lifecycle lock acquisition was not determinable",
+    },
+  });
+  await writeFile(
+    join(hostHomeDir("production"), "holder.json"),
+    JSON.stringify({
+      pid: holder.pid,
+      startedAt: holder.startedAt,
+      processStartIdentity: holder.processStartIdentity,
+      degraded: {
+        cause: "lock-path-invalid",
+        evidence: "kernel lifecycle lock acquisition was not determinable",
+      },
+      folder: { dev: "16777234", ino: "8590012345" },
+    }),
+  );
+  let polls = 0;
+  await resetTeardownReceiptAfterStart("production", ATTEMPT_ID, () => {
+    polls += 1;
+    return polls > 3;
+  });
+  expect(await readFile(receipt, "utf8")).toBe("{");
+  expect(fixture.reachability).not.toHaveBeenCalled();
+});
+
 it("rechecks the exact published slot instance after acquiring the canonical lock", async () => {
   const receipt = await arrangeUnreadable("production", holder);
   fixture.reachability.mockImplementationOnce(async () => {

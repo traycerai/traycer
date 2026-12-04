@@ -577,11 +577,15 @@ function base64url(value: string): string {
  * proactive refresh scheduler arms off it (the arbitrary opaque strings the
  * other tests use carry no `exp` and leave the scheduler disabled).
  */
-function jwtExpiringInMs(fromNowMs: number): string {
+function jwtExpiringInMs(
+  fromNowMs: number,
+  familyId: string | undefined,
+): string {
   const header = base64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
   const payload = base64url(
     JSON.stringify({
       id: "user-1",
+      familyId,
       exp: Math.trunc((Date.now() + fromNowMs) / 1000),
     }),
   );
@@ -1352,7 +1356,7 @@ describe("AuthService", () => {
     // 5m of life left → inside the ~10m proactive lead window. During a sleep
     // the scheduler's monotonic timer is frozen, so without a wake hook this
     // bearer would rot; the OS resume signal must drive an immediate refresh.
-    const nearExpiry = jwtExpiringInMs(5 * 60_000);
+    const nearExpiry = jwtExpiringInMs(5 * 60_000, undefined);
     await host.tokenStore.signIn(
       { token: nearExpiry, refreshToken: `${nearExpiry}-refresh` },
       { id: "user-1", email: "test@example.com", name: "Test User" },
@@ -1363,7 +1367,7 @@ describe("AuthService", () => {
 
     const provider = service.getRequestContextProvider();
     const ctxBefore = provider.current();
-    const rotated = jwtExpiringInMs(4 * 60 * 60_000);
+    const rotated = jwtExpiringInMs(4 * 60 * 60_000, undefined);
     const refreshAuth: string[] = [];
     restoreFetch();
     restoreFetch = installFetch((input, init) => {
@@ -1389,7 +1393,7 @@ describe("AuthService", () => {
 
   it("does not refresh on OS resume when the bearer is still well within its TTL", async () => {
     const { service, host } = makeService();
-    const farExpiry = jwtExpiringInMs(4 * 60 * 60_000);
+    const farExpiry = jwtExpiringInMs(4 * 60 * 60_000, undefined);
     await host.tokenStore.signIn(
       { token: farExpiry, refreshToken: `${farExpiry}-refresh` },
       { id: "user-1", email: "test@example.com", name: "Test User" },
@@ -1403,7 +1407,7 @@ describe("AuthService", () => {
       const url = typeof input === "string" ? input : String(input);
       if (url === REFRESH_URL) {
         refreshed = true;
-        return okWithRefreshToken(jwtExpiringInMs(4 * 60 * 60_000));
+        return okWithRefreshToken(jwtExpiringInMs(4 * 60 * 60_000, undefined));
       }
       return okWithProfile();
     });
@@ -1917,7 +1921,7 @@ describe("AuthService", () => {
       }
       if (url === NEGOTIATED_VALIDATION_URL) {
         // The delete lands while this very probe is in flight.
-        void host.tokenStore.delete();
+        void host.tokenStore.delete(undefined);
         return okWithProfile();
       }
       return status(500);
@@ -2487,6 +2491,91 @@ describe("AuthService", () => {
     );
   });
 
+  it("never revokes a replacement still unseen by the signing-out renderer", async () => {
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "displayed-token", refreshToken: "displayed-refresh" },
+      { ...DEFAULT_IDENTITY },
+    );
+    const subscription = vi
+      .spyOn(host.tokenStore, "subscribe")
+      .mockReturnValue({ dispose: () => undefined });
+    onTestFinished(() => subscription.mockRestore());
+    await service.start();
+    await host.tokenStore.signIn(
+      { token: "replacement-token", refreshToken: "replacement-refresh" },
+      { ...DEFAULT_IDENTITY },
+    );
+    expect(service.getCurrentSessionSnapshot().token).toBe("displayed-token");
+    const requests = vi.spyOn(globalThis, "fetch");
+    onTestFinished(() => requests.mockRestore());
+
+    await expect(service.signOut()).resolves.toBe(true);
+
+    expect(requests).not.toHaveBeenCalledWith(
+      expect.stringContaining("/api/v3/auth/sign-out"),
+      expect.anything(),
+    );
+    expect(await host.tokenStore.get()).toEqual(
+      expectedStored("replacement-token", "replacement-refresh"),
+    );
+    await vi.waitFor(() =>
+      expect(service.getCurrentSessionSnapshot().token).toBe(
+        "replacement-token",
+      ),
+    );
+  });
+
+  it("keeps a backing-store replacement when sign-out finishes after revocation", async () => {
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "captured-token", refreshToken: "captured-refresh" },
+      { ...DEFAULT_IDENTITY },
+    );
+    await service.start();
+
+    const revocationStarted = Promise.withResolvers<string>();
+    const revocationResponse = Promise.withResolvers<Response>();
+    restoreFetch();
+    restoreFetch = installFetch((input, init) => {
+      const url = typeof input === "string" ? input : String(input);
+      if (url.endsWith("/api/v3/auth/sign-out")) {
+        revocationStarted.resolve(
+          typeof init?.body === "string" ? init.body : "",
+        );
+        return revocationResponse.promise;
+      }
+      return okWithProfile();
+    });
+
+    const signOut = service.signOut();
+    try {
+      expect(
+        await Promise.race([
+          revocationStarted.promise,
+          signOut.then(() => null),
+        ]),
+      ).toBe(JSON.stringify({ refreshToken: "captured-refresh" }));
+      await host.tokenStore.signIn(
+        { token: "replacement-token", refreshToken: "replacement-refresh" },
+        { ...DEFAULT_IDENTITY },
+      );
+      await vi.waitFor(() => {
+        expect(service.getCurrentSessionSnapshot().token).toBe(
+          "replacement-token",
+        );
+      });
+    } finally {
+      revocationResponse.resolve(new Response(null, { status: 204 }));
+    }
+    await expect(signOut).resolves.toBe(true);
+    expect(await host.tokenStore.get()).toEqual(
+      expectedStored("replacement-token", "replacement-refresh"),
+    );
+    expect(service.getCurrentSessionSnapshot().token).toBe("replacement-token");
+    expect(useAuthStore.getState().status).toBe("signed-in");
+  });
+
   it.each(["network", "404", "429", "timeout", "revoked"])(
     "finishes local sign-out when the server is %s",
     async (outcome) => {
@@ -2505,7 +2594,7 @@ describe("AuthService", () => {
       });
       const completion =
         outcome === "revoked"
-          ? service.signOutAfterRevocation()
+          ? service.prepareSessionRevocation(null).finishSignOut()
           : service.signOut();
       await vi.advanceTimersByTimeAsync(1_500);
       await expect(completion).resolves.toBe(true);
@@ -3326,9 +3415,9 @@ describe("AuthService", () => {
 
       let tokenStoreDeletes = 0;
       const originalDelete = host.tokenStore.delete.bind(host.tokenStore);
-      host.tokenStore.delete = async (): Promise<void> => {
+      host.tokenStore.delete = async (expectedToken) => {
         tokenStoreDeletes += 1;
-        await originalDelete();
+        return originalDelete(expectedToken);
       };
 
       // Replace the whole context/lease while the old AuthnV3 validation is
@@ -3484,7 +3573,7 @@ describe("AuthService", () => {
       const { service, host } = makeService();
       // 5m of life left → inside the proactive lead window, so an OS resume
       // drives an immediate force-refresh against `/api/v3/auth/refresh`.
-      const nearExpiry = jwtExpiringInMs(5 * 60_000);
+      const nearExpiry = jwtExpiringInMs(5 * 60_000, undefined);
       await host.tokenStore.signIn(
         { token: nearExpiry, refreshToken: `${nearExpiry}-refresh` },
         { id: "user-1", email: "test@example.com", name: "Test User" },
@@ -3492,7 +3581,7 @@ describe("AuthService", () => {
       await service.start();
       expect(useAuthStore.getState().status).toBe("signed-in");
 
-      const rotated = jwtExpiringInMs(4 * 60 * 60_000);
+      const rotated = jwtExpiringInMs(4 * 60 * 60_000, undefined);
       restoreFetch();
       restoreFetch = installFetch((input) => {
         const url = typeof input === "string" ? input : String(input);
@@ -3715,7 +3804,7 @@ describe("AuthService", () => {
       const { service, host } = makeService();
       // 5m of life left → inside the proactive lead window, so an OS resume
       // drives an immediate force-refresh against `/api/v3/auth/refresh`.
-      const nearExpiry = jwtExpiringInMs(5 * 60_000);
+      const nearExpiry = jwtExpiringInMs(5 * 60_000, "refresh-family");
       await host.tokenStore.signIn(
         { token: nearExpiry, refreshToken: `${nearExpiry}-refresh` },
         { id: "user-1", email: "test@example.com", name: "Test User" },
@@ -3746,7 +3835,7 @@ describe("AuthService", () => {
 
       const signOutPromise = service.signOut();
 
-      const rotated = jwtExpiringInMs(4 * 60 * 60_000);
+      const rotated = jwtExpiringInMs(4 * 60 * 60_000, "refresh-family");
       deferredRefresh.resolve(
         new Response(
           JSON.stringify({

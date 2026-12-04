@@ -2287,7 +2287,8 @@ export interface ITokenStore {
     readonly userId: string;
     readonly token: string;
   }): Promise<TokenRotateResult>;
-  delete(): Promise<void>;
+  /** Returns `kept` if the captured token or empty state no longer matches. */
+  delete(expectedToken: string | null | undefined): Promise<"kept" | void>;
   /**
    * Conditional delete for undoing a superseded sign-in's write: removes the
    * stored pair ONLY if it still holds exactly `expectedToken`, with the

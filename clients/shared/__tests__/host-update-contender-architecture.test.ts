@@ -43,6 +43,14 @@ const ALLOWED_CLI_LOCK_FACADE_IMPORT_SITES = new Set([
 ]);
 const ALLOWED_CLI_ACQUIRE_SITES = new Set(["src/store/cli-lock.ts"]);
 const ALLOWED_DESKTOP_ACQUIRE_SITES = new Set<string>();
+const ALLOWED_CLI_LOCK_PROTOCOL_IMPORT_SITES = [
+  // Takes `supervisor.lock`, its own file in the host home, which says who
+  // supervises that home. It changes neither an install nor a service, and it
+  // cannot be the contender's lock: a supervisor holds it for its whole life,
+  // and updates and restarts run meanwhile.
+  "src/host/supervisor-lock.ts",
+  "src/store/cli-lock.ts",
+];
 const SHARED_LOCK_MODULE =
   "@traycer-clients/shared/host-lock/cross-process-lock";
 const SOURCE_EXTENSIONS = new Set([".ts", ".js", ".cjs", ".mjs"]);
@@ -2156,7 +2164,7 @@ describe("host update contender architecture boundary", () => {
     expect(new Set(desktopUsers)).toEqual(ALLOWED_DESKTOP_LOCK_SITES);
   });
 
-  it("allows direct shared lock-protocol imports only in the two facade implementations", async () => {
+  it("allows direct shared lock-protocol imports only in the two facade implementations and the supervisor lock", async () => {
     const [cliUsers, desktopUsers] = await Promise.all([
       lockFacadeImporters(
         join(SHARED_ROOT, "..", "traycer-cli"),
@@ -2169,7 +2177,7 @@ describe("host update contender architecture boundary", () => {
         ["withLock", "acquireLock"],
       ),
     ]);
-    expect(cliUsers).toEqual(["src/store/cli-lock.ts"]);
+    expect(cliUsers).toEqual(ALLOWED_CLI_LOCK_PROTOCOL_IMPORT_SITES);
     expect(desktopUsers).toEqual([
       "src/electron-main/host/desktop-cli-lock.ts",
     ]);

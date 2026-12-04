@@ -532,10 +532,11 @@ export class FileTokenStore {
    * shared file). Rejects if the delete cannot land, so a failed sign-out stays
    * signed in rather than falsely reporting success.
    */
-  delete(): Promise<void> {
+  delete(expectedToken: string | null | undefined): Promise<"kept" | void> {
     return this.enqueue(async () => {
-      const result = await this.store.signOut(null);
+      const result = await this.store.signOut(null, expectedToken);
       this.applyDiskPressure(result.diskPressure);
+      if (result.outcome === "superseded") return "kept";
       if (result.outcome !== "deleted") {
         throw new Error(`credentials sign-out did not land: ${result.outcome}`);
       }

@@ -9,7 +9,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { acquireLock, type LockMetadata } from "../cross-process-lock";
+import {
+  acquireLock,
+  readLockHolder,
+  type LockMetadata,
+} from "../cross-process-lock";
 import { readProcessStartIdentity } from "../process-identity";
 
 // These tests prove a contended acquisition, and a fresh
@@ -76,6 +80,40 @@ describe("acquireLock - contended acquisition against a live holder", () => {
   // synchronous `verifyProcessIdentity` path, which would spawn `ps` on
   // every iteration even though `process.kill` liveness alone already says
   // the holder is alive.
+  it("reads a malformed served intent as null without losing a live holder", async () => {
+    if (child.pid === undefined) {
+      throw new Error("real sleep child was spawned without a pid");
+    }
+    const dir = await freshDir();
+    const lockPath = join(dir, "host.lock");
+    await writeFile(
+      lockPath,
+      JSON.stringify({
+        pid: child.pid,
+        reason: "supervisor",
+        startedAt: new Date().toISOString(),
+        hostname: null,
+        token: "malformed-intent-holder",
+        processStartedAtMs: null,
+        processStartIdentity: childIdentity,
+        servedStopIntent: { requestedAt: 4, requestedByPid: "bad" },
+      }),
+    );
+
+    const read = await readLockHolder(lockPath);
+    expect(read.kind).toBe("held");
+    if (read.kind !== "held") return;
+    expect(read.holder.servedStopIntent).toBeNull();
+
+    const contender = await acquireLock({
+      lockPath,
+      reason: "contender",
+      waitMs: 0,
+      pollIntervalMs: 50,
+    });
+    expect(contender.kind).toBe("busy");
+  });
+
   it("a contended acquisition never judges its holder synchronously", async () => {
     if (child.pid === undefined) {
       throw new Error("real sleep child was spawned without a pid");
@@ -115,6 +153,46 @@ describe("acquireLock - contended acquisition against a live holder", () => {
 });
 
 describe("acquireLock - first uncontended acquisition's own metadata", () => {
+  it("round-trips the served stop intent identity and null", async () => {
+    const dir = await freshDir();
+    const lockPath = join(dir, "host.lock");
+    const intent = {
+      requestedAt: "2026-12-03T00:00:00.000Z",
+      requestedByPid: 48123,
+    };
+
+    for (const servedStopIntent of [intent, null] as const) {
+      const outcome = await acquireLock({
+        lockPath,
+        reason: "supervisor",
+        servedStopIntent,
+        waitMs: 0,
+        pollIntervalMs: 50,
+      });
+      expect(outcome.kind).toBe("acquired");
+      if (outcome.kind !== "acquired") continue;
+      const read = await readLockHolder(lockPath);
+      expect(
+        read.kind === "held" ? read.holder.servedStopIntent : "free",
+      ).toEqual(servedStopIntent);
+      await outcome.handle.release();
+    }
+  });
+
+  it("omits servedStopIntent when no stop intent was supplied", async () => {
+    const dir = await freshDir();
+    const outcome = await acquireLock({
+      lockPath: join(dir, "host.lock"),
+      reason: "ordinary",
+      waitMs: 0,
+      pollIntervalMs: 50,
+    });
+    expect(outcome.kind).toBe("acquired");
+    if (outcome.kind !== "acquired") return;
+    expect(outcome.handle.metadata).not.toHaveProperty("servedStopIntent");
+    await outcome.handle.release();
+  });
+
   // The very first acquisition in a process (a freshly
   // reset own-identity cache) must not spawn `ps` synchronously either.
   // `newAcquisitionMetadata` must build its own metadata over the async

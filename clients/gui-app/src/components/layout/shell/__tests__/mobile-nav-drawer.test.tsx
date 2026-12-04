@@ -161,7 +161,7 @@ vi.mock("@/lib/analytics", () => ({
 }));
 
 vi.mock("@/lib/host", () => ({
-  useAuthService: () => ({ signOut: () => testState.signOut() }),
+  useAuthService: () => ({ prepareSignOut: () => testState.signOut }),
 }));
 
 // The Notifications row's mark and open path read the notification center's

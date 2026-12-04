@@ -13,7 +13,10 @@ import {
   createHostTokenFilePersistence,
   hostTokensPath,
 } from "../../../../shared/auth/host-token-file";
-import { serializeHostTokenFile } from "../../../../shared/auth/host-token-store";
+import {
+  hostTokenSessionKey,
+  serializeHostTokenFile,
+} from "../../../../shared/auth/host-token-store";
 import { resetNegotiatedManifests } from "../../../../shared/host-transport/negotiated-manifest-registry";
 import { resetNegotiatedStreamVersions } from "../../../../shared/host-transport/negotiated-stream-version-registry";
 import { StubStreamWebSocket } from "../../../../shared/host-transport/__testing__/stub-stream-socket";
@@ -42,7 +45,6 @@ import {
  * mint answered by the test at its HTTP edge. Nothing here names how a command opens its stream.
  */
 
-export const STORED_SIGN_IN = "stored-sign-in";
 const ELEVEN_MINUTES_MS = 11 * 60 * 1000;
 const WAIT = { timeout: 5_000, interval: 5 };
 /** How much later than its signed `exp` a minted token's `expiresAtMs` reads. */
@@ -54,6 +56,8 @@ export interface TokenClaims {
   readonly tag: string;
   readonly iatSec: number;
   readonly expSec: number;
+  /** The authn-assigned login family on a synthetic access bearer. */
+  readonly familyId?: string;
 }
 
 /** A host-only token as a session grant carries it: a JWT with a real `exp` and `iat`. */
@@ -64,6 +68,7 @@ export function jwtToken(claims: TokenClaims): string {
     exp: claims.expSec,
     iat: claims.iatSec,
     jti: claims.tag,
+    ...(claims.familyId === undefined ? {} : { familyId: claims.familyId }),
   })}.`;
 }
 
@@ -87,6 +92,23 @@ export function claimsOf(token: unknown): TokenClaims | null {
 }
 
 const loadedAtSec = Math.floor(Date.now() / 1000);
+/** The synthetic authn family shared by normal access-token rotations. */
+export const TEST_SIGN_IN_FAMILY_ID = "authn-family-a";
+
+/** An access bearer with an authn-issued family and ordinary JWT timing claims. */
+export function accessBearerForFamily(tag: string, familyId: string): string {
+  return jwtToken({
+    tag,
+    iatSec: loadedAtSec,
+    expSec: loadedAtSec + 3_600,
+    familyId,
+  });
+}
+
+export const STORED_SIGN_IN = accessBearerForFamily(
+  "stored-sign-in",
+  TEST_SIGN_IN_FAMILY_ID,
+);
 /** The token the mint answers `ok` with, unless the case says another. */
 export const FRESH_HOST_TOKEN = jwtToken({
   tag: "fresh",
@@ -775,7 +797,10 @@ export async function openWorld(
     hostTokensPath(config.environment),
     serializeHostTokenFile(
       new Map([
-        [person.userId, new Map(held === null ? [] : [[hostId, held]])],
+        [
+          hostTokenSessionKey(person.userId, TEST_SIGN_IN_FAMILY_ID),
+          new Map(held === null ? [] : [[hostId, held]]),
+        ],
       ]),
     ),
     0o600,
@@ -797,7 +822,9 @@ export async function openWorld(
     ctx: makeCtx(),
     expiredHeld: held?.token ?? "no-held-token",
     heldToken: async () =>
-      (await persistence.load()).get(person.userId)?.get(hostId)?.token ?? null,
+      (await persistence.load())
+        .get(hostTokenSessionKey(person.userId, TEST_SIGN_IN_FAMILY_ID))
+        ?.get(hostId)?.token ?? null,
     close: async () => {
       output.restore();
       live.door = null;

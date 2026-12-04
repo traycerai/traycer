@@ -1258,7 +1258,13 @@ export class MockRunnerHost implements IRunnerHost {
         rejection: null,
       };
     },
-    delete: async (): Promise<void> => {
+    delete: async (expectedToken): Promise<"kept" | void> => {
+      const current = this.tokenStoreEntries.get(MOCK_TOKEN_STORE_KEY);
+      if (
+        expectedToken !== undefined &&
+        (current?.token ?? null) !== expectedToken
+      )
+        return "kept";
       this.tokenStoreEntries.delete(MOCK_TOKEN_STORE_KEY);
       this.notifyTokenStoreChangedAfterMutation();
     },

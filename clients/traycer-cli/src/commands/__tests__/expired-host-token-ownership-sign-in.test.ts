@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  accessBearerForFamily,
   STORED_SIGN_IN,
+  TEST_SIGN_IN_FAMILY_ID,
   openWorld,
   settle,
   whatThePersonRead,
@@ -40,9 +42,15 @@ const authn = vi.hoisted(() => ({
   directoryReads: [] as string[],
 }));
 
-const ROTATED = "rotated-sign-in";
+const ROTATED = accessBearerForFamily(
+  "rotated-sign-in",
+  TEST_SIGN_IN_FAMILY_ID,
+);
 /** A working sign-in of a different account, saved by another program. */
-const SIBLING_SIGN_IN = "sibling-sign-in";
+const SIBLING_SIGN_IN = accessBearerForFamily(
+  "sibling-sign-in",
+  "authn-family-sibling",
+);
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
