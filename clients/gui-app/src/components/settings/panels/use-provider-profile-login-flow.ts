@@ -507,6 +507,7 @@ export function providerProfileLoginProgress(
 }
 
 export interface ProviderProfileLoginFlowCodePaste {
+  readonly providerId: ProviderCliState["providerId"];
   /** `false` when the provider has no `codePaste` capability - callers
    *  should render nothing for the paste field in that case. */
   readonly enabled: boolean;
@@ -1910,6 +1911,7 @@ export function useProviderDestinationLoginFlow(
     cancelPending: cancelLogin.isPending,
     commitPending,
     codePaste: {
+      providerId,
       enabled: codePasteEnabled,
       attemptId,
       restartNotice,

@@ -513,6 +513,7 @@ function useOnboardingWaitingCodePaste(args: {
   if (submitLoginCode.isPending) phase = "submitting";
   else if (acceptedAttempt === attemptKey) phase = "verifying";
   return {
+    providerId,
     enabled: codePasteEnabled,
     attemptId: 0,
     restartNotice: null,
@@ -570,6 +571,7 @@ function OnboardingLoginWaiting(props: {
   const processingCode = codePaste.phase !== "idle";
   const { title, guidance } = waitingStepCopy({
     phase: codePaste.phase,
+    manualCode: codePaste.enabled && codePaste.providerId === "antigravity",
     queuePending: false,
     startingCopy: null,
     cancelRequested: false,

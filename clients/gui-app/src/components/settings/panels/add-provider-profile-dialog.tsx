@@ -1200,7 +1200,8 @@ function WaitingStepPasteFallback(props: {
   }
   return (
     <div className="border-t border-border/50 pt-3">
-      {props.processingCode ? null : (
+      {props.processingCode ||
+      props.codePaste.providerId === "antigravity" ? null : (
         <div className="mb-2">
           <p className="text-ui-xs font-medium text-foreground">
             Didn&apos;t return automatically?
@@ -1271,6 +1272,7 @@ export function AddProfileWaitingStep({
   const deviceCode = userCode !== null;
   const { title, guidance } = waitingStepCopy({
     phase: codePaste.phase,
+    manualCode: codePaste.enabled && codePaste.providerId === "antigravity",
     queuePending,
     startingCopy,
     cancelRequested,
