@@ -2291,7 +2291,7 @@ function projectLandingDraftForDesktop(
       stripped.selection === null
         ? null
         : { from: stripped.selection.from, to: stripped.selection.to },
-    lastTouchedAt: draft.lastTouchedAt,
+    lastTouchedAt: draft.importRepairLastTouchedAt ?? draft.lastTouchedAt,
     settings: accountPreferencesServedByMainProcess()
       ? null
       : chatRunSettingsToDesktopValue(draft.settings),
@@ -3313,6 +3313,24 @@ function restoredLandingEditToRepair(
     : undefined;
 }
 
+function nextImportRepairGeneration(
+  draft: LandingDraftTab,
+  document: Extract<DraftDocument, { kind: "landing" }>,
+): number {
+  const sameRevision =
+    document.revision === 0 ||
+    (draft.hostRevision === document.revision &&
+      draft.ownerHostId === document.ownerHostId);
+  // A repair can only use the offer it was collected against. A refreshed
+  // offer needs its own generation so the write queue can replace the old one.
+  return draft.importRepairLastTouchedAt !== undefined &&
+    draft.adoption.state === "adopted" &&
+    draft.adoption.hostId === document.adoption.hostId &&
+    sameRevision
+    ? draft.generation
+    : draft.generation + 1;
+}
+
 /**
  * Applies a landing document to the store. Returns whether the row was
  * mutated by it: a retired id, or an older document from the row's current
@@ -3357,7 +3375,7 @@ export function applyLandingHostDocument(
               adoption: document.adoption,
               ...(importEditTime !== undefined
                 ? {
-                    generation: Math.max(1, draft.generation),
+                    generation: nextImportRepairGeneration(draft, document),
                     importRepairLastTouchedAt: importEditTime,
                   }
                 : {}),

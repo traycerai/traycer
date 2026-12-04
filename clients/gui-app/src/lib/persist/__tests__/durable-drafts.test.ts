@@ -409,6 +409,34 @@ afterEach(async () => {
 });
 
 describe("landing drafts saved by 1.5.x", () => {
+  async function openLandingRenderer(
+    main: DesktopStateTestMain,
+    windowId: string,
+  ) {
+    const { windows } = await openWindowFile(main);
+    await launchDesktopDraftWindow(main, windowId, null);
+    const landing = await import("@/stores/home/landing-draft-store");
+    const { createDesktopPerWindowProjectionBridge } =
+      await import("@/lib/windows/per-window-projection-debounce");
+    const mirror = await import("@/lib/drafts/draft-mirror-coordinator");
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: (patch) => windows.update(windowId, patch),
+    });
+    landing.setLandingDraftDesktopProjectionBridge(projection);
+    landing.applyLandingDraftDesktopProjection(
+      windows.landingProjection(windowId),
+    );
+    return {
+      landing,
+      projection,
+      mirror,
+      close: () => {
+        projection.dispose();
+        landing.setLandingDraftDesktopProjectionBridge(null);
+      },
+    };
+  }
+
   it.each([
     "older live row",
     "newer live row",
@@ -417,6 +445,8 @@ describe("landing drafts saved by 1.5.x", () => {
     "tombstone after failed repair",
     "tombstone on the stream during repair",
     "newer live row after failed repair and a local edit",
+    "newer live row after a caret move and restart during repair",
+    "second older live row during repair",
   ] as const)(
     "reconciles a saved draft with a host %s and keeps the result after restart",
     async (hostState) => {
@@ -452,21 +482,10 @@ describe("landing drafts saved by 1.5.x", () => {
           },
         }),
       );
-      const { windows } = await openWindowFile(main);
-      await launchDesktopDraftWindow(main, windowId, null);
-      const landing = await import("@/stores/home/landing-draft-store");
-      const { createDesktopPerWindowProjectionBridge } =
-        await import("@/lib/windows/per-window-projection-debounce");
-      const mirror = await import("@/lib/drafts/draft-mirror-coordinator");
+      let activeMain = main;
+      let renderer = await openLandingRenderer(main, windowId);
       const { EMPTY_LANDING_DRAFT_CONTENT } =
         await import("@/stores/home/landing-draft-content");
-      const projection = createDesktopPerWindowProjectionBridge({
-        update: (patch) => windows.update(windowId, patch),
-      });
-      landing.setLandingDraftDesktopProjectionBridge(projection);
-      landing.applyLandingDraftDesktopProjection(
-        windows.landingProjection(windowId),
-      );
       const newerContent = doc("edited on the host later");
       const authoredContent = doc("typed again while the repair waited");
       const authorsAfterFailure = hostState.endsWith("and a local edit");
@@ -474,6 +493,13 @@ describe("landing drafts saved by 1.5.x", () => {
       const endsWithTombstone = hostState.startsWith("tombstone");
       const streamDeletes =
         hostState === "tombstone on the stream during repair";
+      const reopensDuringRepair =
+        hostState ===
+        "newer live row after a caret move and restart during repair";
+      const refreshesRepair =
+        hostState === "second older live row during repair";
+      const firstWriteStarted = Promise.withResolvers<void>();
+      const releaseFirstWrite = Promise.withResolvers<void>();
       const stream = new FakeStreamClient(true);
       const entry = { ...mockLocalHostEntry, hostId: "host-1" };
       let document: Extract<DraftDocument, { kind: "landing" }> = {
@@ -518,7 +544,7 @@ describe("landing drafts saved by 1.5.x", () => {
       let streamRemovedDraft = false;
       messenger.setHandlerAtVersion("drafts.list", callerVersion, () => {
         if (repairFailed && authorsAfterFailure)
-          landing.useLandingDraftStore
+          renderer.landing.useLandingDraftStore
             .getState()
             .setDraftContent(draftId, authoredContent, null);
         const deleted =
@@ -536,6 +562,13 @@ describe("landing drafts saved by 1.5.x", () => {
         ({ draft }) => {
           if (draft.kind !== "landing")
             throw new Error("expected a landing upsert");
+          if (refreshesRepair && draft.revision === 1) {
+            firstWriteStarted.resolve();
+            const acknowledged = { ...document, ...draft, revision: 2 };
+            return releaseFirstWrite.promise.then(() => ({
+              draft: acknowledged,
+            }));
+          }
           if ((failsFirstRepair || streamDeletes) && !repairFailed) {
             repairFailed = true;
             if (streamDeletes) {
@@ -550,7 +583,8 @@ describe("landing drafts saved by 1.5.x", () => {
                 null,
               );
               streamRemovedDraft =
-                landing.useLandingDraftStore.getState().drafts.length === 0;
+                renderer.landing.useLandingDraftStore.getState().drafts
+                  .length === 0;
               throw new Error("the repair collided with a deletion");
             }
             document = {
@@ -581,43 +615,14 @@ describe("landing drafts saved by 1.5.x", () => {
           origin: "renderer",
         }),
       );
-      try {
-        expect(
-          landing.useLandingDraftStore.getState().drafts[0]?.content,
-        ).toEqual(localContent);
-        const session = mirror.acquireDraftMirrorSession({
-          hostId: entry.hostId,
-          streamClient: stream,
-          timing: undefined,
-          client: host.createRequester(entry),
-        });
-        await session.refresh();
-        await projection.flush();
-        await main.quit();
-        const next = await launchMain();
-        const reopened = await openWindowFile(next);
-        const savedDrafts = reopened.windows.get(windowId).landingDrafts;
-        const keepsLocal = hostState === "older live row";
-        const expectedContent = keepsLocal ? localContent : newerContent;
-        if (streamDeletes) expect(streamRemovedDraft).toBe(true);
-        expect(savedDrafts).toMatchObject(
-          endsWithTombstone
-            ? []
-            : [
-                {
-                  id: draftId,
-                  content: authorsAfterFailure
-                    ? authoredContent
-                    : expectedContent,
-                },
-              ],
-        );
+      const keepsLocal = hostState === "older live row" || refreshesRepair;
+      const assertHostWrites = () => {
         const writes = messenger.calls.filter(
           ({ method }) => method !== "drafts.list",
         );
         expect(writes).toHaveLength(
           Number(keepsLocal || failsFirstRepair || streamDeletes) +
-            Number(authorsAfterFailure),
+            Number(authorsAfterFailure || refreshesRepair),
         );
         if (keepsLocal || failsFirstRepair || streamDeletes)
           expect(writes[0]).toMatchObject({
@@ -638,11 +643,119 @@ describe("landing drafts saved by 1.5.x", () => {
               draft: { draftId, portable: { content: authoredContent } },
             },
           });
+        if (refreshesRepair)
+          expect(writes[1]).toMatchObject({
+            params: {
+              draft: {
+                draftId,
+                revision: 2,
+                lastTouchedAt,
+                portable: { content: localContent },
+              },
+            },
+          });
+      };
+      try {
+        if (reopensDuringRepair) {
+          renderer.landing.applyLandingHostDocument(
+            document,
+            document.portable.content,
+          );
+          const clock = vi
+            .spyOn(Date, "now")
+            .mockReturnValue(lastTouchedAt + 80_000);
+          try {
+            renderer.landing.useLandingDraftStore
+              .getState()
+              .setDraftSelection(draftId, { from: 3, to: 3 });
+            await renderer.projection.flush();
+          } finally {
+            clock.mockRestore();
+          }
+          renderer.close();
+          await main.quit();
+          activeMain = await launchMain();
+          renderer = await openLandingRenderer(activeMain, windowId);
+          expect(
+            renderer.landing.useLandingDraftStore.getState().drafts[0]
+              ?.selection,
+          ).toEqual({ from: 3, to: 3 });
+          document = {
+            ...document,
+            revision: 2,
+            lastTouchedAt: lastTouchedAt + 40_000,
+            portable: { ...document.portable, content: newerContent },
+          };
+        }
+        expect(
+          renderer.landing.useLandingDraftStore.getState().drafts[0]?.content,
+        ).toEqual(localContent);
+        const session = renderer.mirror.acquireDraftMirrorSession({
+          hostId: entry.hostId,
+          streamClient: stream,
+          timing: undefined,
+          client: host.createRequester(entry),
+        });
+        if (refreshesRepair) {
+          await firstWriteStarted.promise;
+          document = { ...document, revision: 2 };
+          stream.sessions[0].emit(
+            {
+              kind: "upsert",
+              draftId,
+              revision: 2,
+              storeSeq: 3,
+              hasBinaryPayload: false,
+              draft: document,
+            },
+            null,
+          );
+          await vi.waitFor(() =>
+            expect(
+              renderer.landing.useLandingDraftStore.getState().drafts[0]
+                ?.hostRevision,
+            ).toBe(2),
+          );
+          const collected = vi.spyOn(
+            renderer.landing,
+            "collectLandingDirtyWrites",
+          );
+          try {
+            const flushed = session.flush([draftId]);
+            await vi.waitFor(() => expect(collected).toHaveBeenCalled());
+            releaseFirstWrite.resolve();
+            await flushed;
+          } finally {
+            collected.mockRestore();
+          }
+        } else {
+          await session.refresh();
+        }
+        await renderer.projection.flush();
+        await activeMain.quit();
+        const next = await launchMain();
+        const reopened = await openWindowFile(next);
+        const savedDrafts = reopened.windows.get(windowId).landingDrafts;
+        const expectedContent = keepsLocal ? localContent : newerContent;
+        if (streamDeletes) expect(streamRemovedDraft).toBe(true);
+        expect(savedDrafts).toMatchObject(
+          endsWithTombstone
+            ? []
+            : [
+                {
+                  id: draftId,
+                  content: authorsAfterFailure
+                    ? authoredContent
+                    : expectedContent,
+                },
+              ],
+        );
+        assertHostWrites();
       } finally {
-        mirror.releaseDraftMirrorSession(entry.hostId);
+        releaseFirstWrite.resolve();
+        renderer.mirror.releaseDraftMirrorSession(entry.hostId);
         host.dispose();
-        projection.dispose();
-        landing.setLandingDraftDesktopProjectionBridge(null);
+        renderer.close();
       }
     },
   );
