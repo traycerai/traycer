@@ -29,6 +29,10 @@ import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { MobileSandboxArtifacts } from "../src/sandbox-artifacts-plugin";
 import {
+  sendSettings,
+  settingsRefusal,
+} from "@traycer-clients/shared/environment/environment-cloud";
+import {
   MobileVoiceAudio,
   type MicrophonePermissionState,
   type VoiceAudioPluginSlice,
@@ -837,12 +841,34 @@ describe("MobileRunnerHost", () => {
           );
         }
         return new Response(
-          JSON.stringify({ code: "sandbox_transition_conflict" }),
+          JSON.stringify({
+            code: "sandbox_transition_conflict",
+            reason: "transition-in-progress",
+            message: "This sandbox is already changing.",
+          }),
           { status: 409 },
         );
       },
     );
     vi.stubGlobal("fetch", sandboxFetch);
+
+    nativeMocks.httpAnswers.push({
+      status: 403,
+      data: { message: "forbidden" },
+    });
+    const environmentAnswer = await sendSettings(
+      {
+        authnBaseUrl: "http://localhost:32350",
+        bearer: { kind: "cloud", getBearerToken: () => "fake-bearer" },
+        transport: host.environmentTransport,
+        onOriginSignIn: () => true,
+      },
+      "DELETE",
+      "/api/v3/environments/env-1/items/secret",
+      null,
+    );
+    expect(settingsRefusal(environmentAnswer).kind).toBe("forbidden");
+
     await host.listTeamComputers("fake-bearer", "env-1");
     const create = await host.createSandbox("fake-bearer", {
       os: "linux",
@@ -870,8 +896,23 @@ describe("MobileRunnerHost", () => {
     for (const verb of ["start", "stop", "resume"] as const) {
       await expect(
         host.runSandboxVerb("fake-bearer", "sbx_test", verb, null, 5_000),
-      ).resolves.toMatchObject({ kind: "refused" });
+      ).resolves.toMatchObject({
+        kind: "refused",
+        status: 409,
+        code: "sandbox_transition_conflict",
+        reason: "transition-in-progress",
+        message: "This sandbox is already changing.",
+      });
     }
+    expect(nativeMocks.httpRequests[0]).toMatchObject({
+      url: "http://localhost:32350/api/v3/environments/env-1/items/secret",
+      method: "DELETE",
+      data: {},
+      headers: {
+        Authorization: "Bearer fake-bearer",
+        "Content-Type": "application/json",
+      },
+    });
     expect(
       sandboxFetch.mock.calls.map(([input, init]) => ({
         url: String(input),
@@ -895,6 +936,12 @@ describe("MobileRunnerHost", () => {
         body: "{}",
       })),
     ]);
+    for (const [, init] of sandboxFetch.mock.calls.slice(1)) {
+      expect(init?.headers).toMatchObject({
+        Authorization: "Bearer fake-bearer",
+        "Content-Type": "application/json",
+      });
+    }
     expect(JSON.parse(String(sandboxFetch.mock.calls[1]?.[1]?.body))).toEqual({
       os: "linux",
       cpus: 2,
