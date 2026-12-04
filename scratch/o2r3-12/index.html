@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Type and tap</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 16px system-ui, sans-serif; color: #172534; background: #eef2f7; }
+    main { max-width: 34rem; padding: 14px; margin: auto; }
+    h1 { margin: 0 0 8px; font-size: 1.2rem; }
+    label { display: block; font-weight: 600; margin-bottom: 4px; }
+    input, button { border: 1px solid #667b91; border-radius: 6px; font: inherit; min-height: 44px; }
+    input { width: 100%; padding: 8px; background: white; }
+    #actions { position: relative; margin: 8px 0; }
+    #original-control, #suggestion-control { display: block; width: 100%; min-height: 52px; color: white; }
+    #original-control { background: #164477; }
+    #suggestions { position: absolute; inset: 0; z-index: 1; }
+    #suggestion-control { background: #87401c; }
+    #outcome { min-height: 1.75rem; margin: 4px 0; font-weight: 600; }
+    #event-log { width: 100%; min-height: 135px; resize: vertical; background: white; color: #172534; font: 11px ui-monospace, monospace; }
+    #reset-trial { margin-bottom: 8px; padding: 0 10px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Type and tap</h1>
+    <label for="query-field">Search</label>
+    <input id="query-field" type="text" inputmode="text" autocomplete="off" autocapitalize="none">
+    <div id="actions">
+      <button id="original-control" type="button">Original control</button>
+      <div id="suggestions" hidden aria-label="Search suggestions">
+        <button id="suggestion-control" type="button">First suggestion</button>
+      </div>
+    </div>
+    <p id="outcome" aria-live="off">Waiting for a tap</p>
+    <button id="reset-trial" type="button">Reset trial</button>
+    <label for="event-log">Event log</label>
+    <textarea id="event-log" readonly spellcheck="false" aria-label="Event log"></textarea>
+  </main>
+  <script>
+    const field = document.getElementById("query-field");
+    const original = document.getElementById("original-control");
+    const suggestions = document.getElementById("suggestions");
+    const suggestion = document.getElementById("suggestion-control");
+    const outcome = document.getElementById("outcome");
+    const output = document.getElementById("event-log");
+    const trial = new URLSearchParams(location.search).get("trial") || "unnamed";
+    const events = [];
+    let composing = false;
+    let originalClicks = 0;
+    let suggestionClicks = 0;
+
+    function rectangle(node) {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return { x, y, width, height };
+    }
+
+    function geometry() {
+      const originalRect = rectangle(original);
+      const aim = {
+        x: originalRect.x + originalRect.width / 2,
+        y: originalRect.y + originalRect.height / 2,
+      };
+      return {
+        original: originalRect,
+        suggestion: suggestions.hidden ? null : rectangle(suggestion),
+        aim,
+        hitAtAim: document.elementFromPoint(aim.x, aim.y)?.id ?? null,
+        viewport: { width: innerWidth, height: innerHeight },
+      };
+    }
+
+    function record(type, details = {}) {
+      events.push({
+        seq: events.length + 1,
+        ms: Math.round(performance.now() * 100) / 100,
+        type,
+        ...details,
+      });
+      output.value = events.map((event) => JSON.stringify(event)).join("\n");
+      output.scrollTop = output.scrollHeight;
+    }
+
+    function openSuggestions(source) {
+      if (field.value.trim() === "" || !suggestions.hidden) return;
+      const before = geometry();
+      suggestions.hidden = false;
+      record("OVERLAY_OPEN", { source, before, after: geometry() });
+    }
+
+    function textEvent(event) {
+      return {
+        trusted: event.isTrusted,
+        value: field.value,
+        data: event.data ?? null,
+        composing,
+        isComposing: event.isComposing ?? null,
+        inputType: event.inputType ?? null,
+        overlay: !suggestions.hidden,
+      };
+    }
+
+    field.addEventListener("compositionstart", (event) => {
+      composing = true;
+      record(event.type, textEvent(event));
+    });
+    field.addEventListener("compositionupdate", (event) => {
+      record(event.type, textEvent(event));
+    });
+    field.addEventListener("compositionend", (event) => {
+      composing = false;
+      record(event.type, textEvent(event));
+      if (event.data !== "") openSuggestions("compositionend");
+    });
+    field.addEventListener("beforeinput", (event) => {
+      record(event.type, textEvent(event));
+    });
+    field.addEventListener("input", (event) => {
+      record(event.type, textEvent(event));
+      if (!composing && !event.isComposing) openSuggestions("input");
+    });
+    for (const type of ["focus", "blur"]) {
+      field.addEventListener(type, (event) => record(type, textEvent(event)));
+    }
+
+    for (const type of ["pointerdown", "pointerup", "pointercancel", "click"]) {
+      document.addEventListener(type, (event) => {
+        record(type, {
+          trusted: event.isTrusted,
+          target: event.target.id || event.target.tagName,
+          pointerType: event.pointerType ?? null,
+          x: event.clientX,
+          y: event.clientY,
+          hitAtPoint: document.elementFromPoint(event.clientX, event.clientY)?.id ?? null,
+          overlay: !suggestions.hidden,
+          geometry: geometry(),
+        });
+      }, { capture: true });
+    }
+
+    original.addEventListener("click", (event) => {
+      originalClicks += 1;
+      record("CLICK_ORIGINAL", { trusted: event.isTrusted });
+      outcome.textContent = `Original ${originalClicks}, suggestion ${suggestionClicks}`;
+    });
+    suggestion.addEventListener("click", (event) => {
+      suggestionClicks += 1;
+      record("CLICK_SUGGESTION", { trusted: event.isTrusted });
+      outcome.textContent = `Original ${originalClicks}, suggestion ${suggestionClicks}`;
+    });
+    document.getElementById("reset-trial").addEventListener("click", () => location.reload());
+    window.fixtureLog = () => ({ trial, originalClicks, suggestionClicks, events: events.slice() });
+    record("READY", { trial, geometry: geometry() });
+  </script>
+</body>
+</html>
