@@ -125,8 +125,22 @@ export function syncHeaderStripItem(input: {
  */
 let armed = false;
 
+/** The axis of the strip the passes run on; an arm measures along it. */
+let stripAxis: StripAxis | null = null;
+
+/**
+ * Arm the next pass, recording every item's slot as drawn NOW. Every caller
+ * arms before the move is written, so these are the baselines the commit
+ * re-bases against, and a pass that is not armed has to measure nothing.
+ */
 export function armHeaderStripCommitHandoff(): void {
   armed = true;
+  const axis = stripAxis;
+  if (axis === null) return;
+  for (const entry of entries.values()) {
+    entry.lastBaseline =
+      entry.node === null ? null : layoutBaselineOf(entry.node, axis);
+  }
 }
 
 export function isHeaderStripCommitHandoffArmed(): boolean {
@@ -219,44 +233,51 @@ function layoutBaselineOf(node: HTMLElement, axis: StripAxis): number {
 }
 
 /**
- * An item's first layout pass, with no snapshot to preserve a position
- * against. A new item a commit put in another's place (`seededStarts`) starts
- * where that one was and settles into its slot. Otherwise it is harmless on a
- * first pass; at a commit it means an item joined late, which is reported -
- * but not when it carries no displacement: a tab dropped into or out of a
- * group, or the tabs of a group block it re-keyed, mount anew, and a frame
- * that was never drawn at an old position and has no transform to unwind is
- * already at its place.
+ * An item the arm did not measure: it mounted in the commit, so there is no
+ * slot to preserve a position against. A new item a commit put in another's
+ * place (`seededStarts`) starts where that one was and settles into its slot.
+ * Otherwise an item that joined late is reported - but not when it carries no
+ * displacement: a tab dropped into or out of a group, or the tabs of a group
+ * block it re-keyed, mount anew, and a frame that was never drawn at an old
+ * position and has no transform to unwind is already at its place.
  */
 function firstLayoutOf(
   entry: HeaderStripItemEntry,
   id: string,
   nextBaseline: number,
 ): "rebased" | "uncorrected" | "placed" {
-  const seeded = armed ? seededStarts.get(id) : undefined;
+  const seeded = seededStarts.get(id);
   if (seeded !== undefined) {
     entry.value.jump(seeded - nextBaseline);
     animate(entry.value, entry.target, entry.transition);
     return "rebased";
   }
-  return armed && (entry.value.get() !== 0 || entry.target !== 0)
+  return entry.value.get() !== 0 || entry.target !== 0
     ? "uncorrected"
     : "placed";
 }
 
+const NOTHING_TO_HAND_OFF: HeaderStripHandoffReport = {
+  rebased: [],
+  moved: [],
+  uncorrected: [],
+};
+
 /**
- * Re-base every item whose baseline moved, then release the arm.
+ * Re-base every item whose baseline moved since the arm, then release it.
  *
- * Driven from the strip container's layout effect on EVERY strip layout pass:
- * baselines have to be recorded even when nothing is armed, or the first commit
- * after a quiet render would compare against a stale slot. Walking the DOM
- * rather than the registry is deliberate - it is the only way to notice an item
- * that is on screen and NOT registered. Baselines are read along `axis`, the
- * strip's main axis.
+ * Driven from the strip container's layout effect on every strip layout pass.
+ * A pass that is not armed only notes the strip's axis and reads no layout, so
+ * a commit no drop caused costs the same however long the strip is. Walking the
+ * DOM rather than the registry is deliberate - it is the only way to notice an
+ * item that is on screen and NOT registered. Baselines are read along `axis`,
+ * the strip's main axis.
  */
 export function runHeaderStripCommitHandoff(
   axis: StripAxis,
 ): HeaderStripHandoffReport {
+  stripAxis = axis;
+  if (!armed) return NOTHING_TO_HAND_OFF;
   const byNode = new Map<HTMLElement, HeaderStripItemEntry>();
   for (const entry of entries.values()) {
     if (entry.node !== null) byNode.set(entry.node, entry);
@@ -275,7 +296,7 @@ export function runHeaderStripCommitHandoff(
     if (entry === undefined) {
       // On screen, not participating. Never skip this quietly - that silence is
       // exactly what hid the split group.
-      if (armed) uncorrected.push(id);
+      uncorrected.push(id);
       continue;
     }
     const previousBaseline = entry.lastBaseline;
@@ -289,7 +310,6 @@ export function runHeaderStripCommitHandoff(
     }
     if (previousBaseline === nextBaseline) continue;
     moved.push(id);
-    if (!armed) continue;
     entry.value.jump(
       handoffTransformFor({
         previousBaseline,
@@ -302,7 +322,7 @@ export function runHeaderStripCommitHandoff(
     animate(entry.value, entry.target, entry.transition);
     rebased.push(id);
   }
-  if (armed && uncorrected.length > 0) {
+  if (uncorrected.length > 0) {
     appLogger.warn(
       "[header-strip] commit reached items that cannot be re-based",
       { uncorrected },

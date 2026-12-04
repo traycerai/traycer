@@ -10,6 +10,7 @@ import {
   type HostTokenPersistence,
   type HostTokenMintOutcome,
 } from "../host-token-source";
+import { unsignedJwt } from "../../test-fixtures/unsigned-jwt";
 import type { HostTokenChange, HostTokenTable } from "../host-token-store";
 import {
   createHostTokenFilePersistence,
@@ -192,6 +193,50 @@ describe("host-token file persistence", () => {
       { userId: USER_A, hostId: "computer-a", replaced: heldToken.token },
     ]);
     expect(tokens.current(USER_A, "computer-a")).toEqual(laterToken);
+  });
+
+  it("persists a later-issued recovery token with a higher access revision and a shorter lifetime", async () => {
+    const hostId = "computer-a";
+    const persistence = filePersistence("host-token-file-access-recovery");
+    const claims = { tokenVersion: 1, sharingGeneration: 2 };
+    const held = {
+      token: unsignedJwt({
+        ...claims,
+        iat: 1_000,
+        exp: 4_600,
+        team: { accessRevision: 4 },
+      }),
+      expiresAtMs: 4_600_000,
+    };
+    const revised = {
+      token: unsignedJwt({
+        ...claims,
+        iat: 1_001,
+        exp: 1_600,
+        team: { accessRevision: 5 },
+      }),
+      expiresAtMs: 1_600_000,
+    };
+    await persistence.update(
+      () => new Map([[USER_A, new Map([[hostId, held]])]]),
+    );
+    const source = createHostTokenSource({
+      persistence,
+      mint: () => Promise.resolve({ kind: "ok", token: revised }),
+      signIn: () => "sign-in",
+      now: () => 1_001_000,
+    });
+
+    const recovered = await source.obtain(USER_A, hostId, true, {
+      signal: null,
+      owner: null,
+    });
+
+    expect(recovered).toEqual({ kind: "ok", token: revised });
+    expect(source.current(USER_A, hostId)).toEqual(revised);
+    expect((await persistence.load()).get(USER_A)?.get(hostId)).toEqual(
+      revised,
+    );
   });
 
   it("applies a file update while holding the credentials lock", async () => {

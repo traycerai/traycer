@@ -667,6 +667,7 @@ function LiveSimulatorTile(props: {
     simulatorId: node.simulatorId,
     platform,
     visible,
+    hostId,
   });
   const { controller, state: streamState } = stream;
 

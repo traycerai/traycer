@@ -4,9 +4,12 @@ import type {
   VersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
 import {
+  isTargetAnswer,
   markMayHaveReachedHost,
-  markNeverSent,
+  markRequestNotSent,
+  markTargetAnswer,
   mayHaveReachedHost,
+  wasRequestNotSent,
   type RequestOfMethodVersion,
   type ResponseOfMethodVersion,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
@@ -344,28 +347,29 @@ function restampHostRpcError(
     holders: cause.holders,
     staleWrite: cause.staleWrite,
   };
-  let restamped: HostRpcError;
+  let error: HostRpcError;
   if (cause instanceof RetryableTransportError) {
     // Carried from the cause, not re-decided: the whole point of this restamp
     // is to preserve the contract the caller's error already states, and
     // `replaySafetyFromKey` is the part of it that decides whether a retry of
     // this call may go out unkeyed.
-    restamped = new RetryableTransportError({
+    error = new RetryableTransportError({
       ...details,
       replaySafetyFromKey: cause.replaySafetyFromKey,
     });
   } else if (cause instanceof HostTransportFailureError) {
-    restamped = new HostTransportFailureError(details);
+    error = new HostTransportFailureError(details);
   } else {
-    restamped = new HostRpcError(details);
+    error = new HostRpcError(details);
   }
-  // The marks are identity-keyed, so the new error does not inherit them.
-  if (mayHaveReachedHost(cause)) {
-    markMayHaveReachedHost(restamped);
-  } else if (mayHaveReachedHost(restamped)) {
-    markNeverSent(restamped);
+  // A fixture can supply transport evidence that is attached by identity.
+  if (isTargetAnswer(cause)) markTargetAnswer(error);
+  if (wasRequestNotSent(cause)) {
+    markRequestNotSent(error);
+  } else if (mayHaveReachedHost(cause) && !mayHaveReachedHost(error)) {
+    markMayHaveReachedHost(error);
   }
-  return restamped;
+  return error;
 }
 
 function awaitAbortableHandler<Response>(

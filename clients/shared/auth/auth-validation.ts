@@ -48,7 +48,11 @@ import type {
   AuthIdentityValidationResult,
   AuthServerTimeObservation,
 } from "./auth-validation-types";
-import { composeRequestAbort, untilAborted } from "./request-abort";
+import {
+  abortCauseOf,
+  composeRequestAbort,
+  untilAborted,
+} from "./request-abort";
 
 export type {
   AuthIdentityValidationResult,
@@ -216,22 +220,6 @@ function delayFor(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
-}
-
-/**
- * True for an abort/timeout thrown while reading a response body *after* the
- * headers arrived - the per-attempt timeout (a `TimeoutError`) or
- * a caller abort (`AbortError`) firing during `response.json()`. Such a failure
- * is transient/retriable and must surface as `network-error`, NOT be collapsed
- * into a terminal `rejected`/invalid body the way a genuine parse failure is.
- */
-function isAbortOrTimeout(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "name" in error &&
-    (error.name === "TimeoutError" || error.name === "AbortError")
-  );
 }
 
 /**
@@ -616,7 +604,7 @@ async function fetchUserRouteOnce(
     // dead credential - classify it like a pre-headers abort. A genuinely
     // malformed 2xx body stays `rejected`, and `status` being a 2xx is what
     // keeps endpoint selection from reading it as a missing route.
-    if (isAbortOrTimeout(error)) {
+    if (abortCauseOf(error) !== null) {
       return { kind: "network-error", serverTime };
     }
     return { kind: "rejected", status: response.status, serverTime };
@@ -1014,7 +1002,7 @@ export async function readRotatedTokens(
   try {
     body = await untilAborted(response.json(), signal);
   } catch (error) {
-    if (isAbortOrTimeout(error)) return { kind: "transient" };
+    if (abortCauseOf(error) !== null) return { kind: "transient" };
     return {
       kind: "invalid",
       readFailure: error instanceof SyntaxError ? null : { error },

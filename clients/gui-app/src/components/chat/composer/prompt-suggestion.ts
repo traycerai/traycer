@@ -81,10 +81,13 @@ export type SuggestionFillTarget = Pick<
  */
 export function isPromptSuggestionAcceptEvent(input: {
   readonly binding: ChordString | null;
-  readonly event: KeyboardEvent;
+  readonly event: Event;
   readonly pickerOpen: boolean;
 }): boolean {
   const { binding, event, pickerOpen } = input;
+  // ProseMirror forwards plain Events when inferring keys from DOM changes.
+  // Leave those to the editor's own keymaps.
+  if (!(event instanceof KeyboardEvent)) return false;
   if (binding === null) return false;
   if (event.defaultPrevented || event.repeat || pickerOpen) return false;
   if (event.isComposing) return false;

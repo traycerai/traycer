@@ -34,6 +34,7 @@ import {
   type TeamComputerReleaseResult,
 } from "../team-computer-release";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
+import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import {
   createSandboxViaHttp,
   destroySandboxViaHttp,
@@ -301,6 +302,7 @@ function sameFlags(a: readonly string[], b: readonly string[]): boolean {
 export class MockRunnerHost implements IRunnerHost {
   readonly browserView = null;
   readonly sandboxArtifacts = null;
+  readonly hostPageView = null;
   readonly signInUrl: string;
   readonly authnBaseUrl: string;
   readonly environmentTransport = fetchEnvironmentTransport;
@@ -434,6 +436,12 @@ export class MockRunnerHost implements IRunnerHost {
     return Promise.resolve({ kind: "published" });
   }
 
+  /** Never: this mock adopts no listing into its fleet. */
+  fleetHoldsListing(listing: HostListResponse): boolean {
+    void listing;
+    return false;
+  }
+
   readonly tray: MockTrayState = new MockTrayState();
   readonly workspaceFolders: IWorkspaceFoldersHost = {
     // The mock stands in for a desktop-style shell with a native dialog.
@@ -539,6 +547,7 @@ export class MockRunnerHost implements IRunnerHost {
       clock: systemAuthorityClock,
       newIncarnationId: createIncrementingIncarnationIds(),
       log: silentAuthorityLog,
+      poolConfigured: this.poolBaseUrl.length > 0,
     });
     this.selectionAuthority = this.selectionAuthorityMount.client;
     this.publishSelectionFleet();

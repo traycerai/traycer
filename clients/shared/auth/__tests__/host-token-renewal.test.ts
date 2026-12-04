@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { HostToken, HostTokenChange } from "../host-token-store";
 import type { RevalidateOutcome } from "../bearer-revalidator";
@@ -37,6 +37,7 @@ import { MutableBearerLease } from "../bearer-source";
 import { mockLocalHostEntry } from "../../host-client/mock/mock-host-directory";
 import { NO_TRANSPORT_EVIDENCE } from "../../host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "../../test-fixtures/client-identity";
+import { unsignedJwt } from "../../test-fixtures/unsigned-jwt";
 import {
   FakeNativeWebSocket,
   liveBearer,
@@ -71,6 +72,11 @@ function hostTokenIssuedAt(label: string, issuedAtSeconds: number): HostToken {
     token: `header.${payload}.signature`,
     expiresAtMs: 10_000_000_000,
   };
+}
+
+/** A host-only token with these claims, ending far ahead on this clock. */
+function hostTokenWith(claims: Record<string, unknown>): HostToken {
+  return { token: unsignedJwt(claims), expiresAtMs: 10_000_000_000 };
 }
 
 function jsonResponse(value: unknown): Response {
@@ -1247,6 +1253,264 @@ describe("two adopted tokens for one pair, the earlier-issued one's write landin
   });
 });
 
+describe("two tokens for one pair, in the order the host keeps them by", () => {
+  const HOST_ID = "computer-same-second";
+
+  async function heldAfter(
+    first: HostToken,
+    second: HostToken,
+  ): Promise<HostToken | null> {
+    const source = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: null,
+      now: () => 1_000,
+    });
+    const era = source.era(USER_ID);
+    await source.adopt(USER_ID, HOST_ID, first, era, () => true);
+    await source.adopt(USER_ID, HOST_ID, second, era, () => true);
+    return source.current(USER_ID, HOST_ID);
+  }
+
+  it("keeps the higher token version though the other was issued later", async () => {
+    const versioned = hostTokenWith({
+      tokenVersion: 2,
+      iat: 1_000,
+      exp: 4_600,
+    });
+    const later = hostTokenWith({ tokenVersion: 1, iat: 2_000, exp: 5_600 });
+
+    await expect(heldAfter(versioned, later)).resolves.toEqual(versioned);
+    await expect(heldAfter(later, versioned)).resolves.toEqual(versioned);
+  });
+
+  it("keeps the held one of two equal on every claim it is ordered by", async () => {
+    const claims = { tokenVersion: 1, iat: 1_000, exp: 4_600 };
+    const first = hostTokenWith({ ...claims, jti: "first" });
+    const second = hostTokenWith({ ...claims, jti: "second" });
+
+    await expect(heldAfter(first, second)).resolves.toEqual(first);
+    await expect(heldAfter(second, first)).resolves.toEqual(second);
+  });
+
+  it("keeps the held one of two issued in the same second that differ only in when they end, as a released host does", async () => {
+    const long = hostTokenWith({ tokenVersion: 1, iat: 1_000, exp: 4_600 });
+    const short = hostTokenWith({ tokenVersion: 1, iat: 1_000, exp: 1_600 });
+
+    await expect(heldAfter(long, short)).resolves.toEqual(long);
+    await expect(heldAfter(short, long)).resolves.toEqual(short);
+  });
+
+  it("keeps the higher sharing generation of two otherwise equal, the only one a fresh open is admitted with", async () => {
+    const claims = { tokenVersion: 1, iat: 1_000, exp: 4_600 };
+    const previous = hostTokenWith({ ...claims, sharingGeneration: 2 });
+    const claimed = hostTokenWith({ ...claims, sharingGeneration: 3 });
+
+    await expect(heldAfter(previous, claimed)).resolves.toEqual(claimed);
+    await expect(heldAfter(claimed, previous)).resolves.toEqual(claimed);
+  });
+
+  it("keeps the higher team access revision of two issued in the same second, though it ends earlier", async () => {
+    const revised = hostTokenWith({
+      tokenVersion: 1,
+      iat: 1_000,
+      exp: 1_600,
+      team: { accessRevision: 5 },
+    });
+    const longer = hostTokenWith({
+      tokenVersion: 1,
+      iat: 1_000,
+      exp: 4_600,
+      team: { accessRevision: 4 },
+    });
+
+    await expect(heldAfter(revised, longer)).resolves.toEqual(revised);
+    await expect(heldAfter(longer, revised)).resolves.toEqual(revised);
+  });
+});
+
+describe("a sign-in rotation's renewal, and a mint sent with the sign-in before it", () => {
+  const HOST_ID = "computer-rotation-race";
+  const BEFORE = "sign-in-before";
+  const AFTER = "sign-in-after";
+  // Bought with the sign-in after the rotation, and with the one before it a
+  // second later, capped at that sign-in's end.
+  const claims = { tokenVersion: 1, team: { accessRevision: 4 } };
+  const LONG = hostTokenWith({ ...claims, iat: 1_000, exp: 4_600 });
+  const SHORT = hostTokenWith({ ...claims, iat: 1_001, exp: 1_600 });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // Each mint waits for its answer; the sign-in rotates when told.
+  function rotationRace() {
+    let current = BEFORE;
+    const mints: Array<{
+      readonly signIn: string;
+      readonly answer: (token: HostToken) => void;
+    }> = [];
+    const source = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: (_hostId, signIn) =>
+        new Promise((resolve) => {
+          mints.push({
+            signIn,
+            answer: (token) => {
+              resolve({ kind: "ok", token });
+            },
+          });
+        }),
+      signIn: (userId) => (userId === USER_ID ? current : null),
+      now: () => 1_000,
+    });
+    // A host open's mint is sent with the sign-in before the rotation, and
+    // the rotation's renewal with the one after it; neither has answered.
+    const raced = async () => {
+      const opening = source.obtain(USER_ID, HOST_ID, true, {
+        signal: null,
+        owner: null,
+      });
+      await vi.waitFor(() => expect(mints).toHaveLength(1));
+      current = AFTER;
+      const renewing = source.renew(USER_ID, [HOST_ID]);
+      await vi.waitFor(() => expect(mints).toHaveLength(2));
+      return { opening, renewing };
+    };
+    return { source, mints, raced };
+  }
+
+  it("keeps the token the rotation's renewal bought when a mint sent before it answers later with a later issue second, and the renewal stays recorded for the token held", async () => {
+    const { source, mints, raced } = rotationRace();
+    const { opening, renewing } = await raced();
+    expect(mints.map(({ signIn }) => signIn)).toEqual([BEFORE, AFTER]);
+
+    mints[1]?.answer(LONG);
+    await expect(renewing).resolves.toEqual({ kind: "renewed", delayed: [] });
+    mints[0]?.answer(SHORT);
+
+    await expect(opening).resolves.toEqual({ kind: "ok", token: LONG });
+    expect(source.current(USER_ID, HOST_ID)).toEqual(LONG);
+    await expect(source.renew(USER_ID, [HOST_ID])).resolves.toEqual({
+      kind: "already-current",
+    });
+  });
+
+  it("keeps the renewal's token over the earlier sign-in's later answer though the same token was adopted again meanwhile", async () => {
+    const { source, mints, raced } = rotationRace();
+    const { opening, renewing } = await raced();
+
+    mints[1]?.answer(LONG);
+    await expect(renewing).resolves.toEqual({ kind: "renewed", delayed: [] });
+    await expect(
+      source.adopt(USER_ID, HOST_ID, LONG, source.era(USER_ID), () => true),
+    ).resolves.toBe(true);
+    mints[0]?.answer(SHORT);
+
+    await expect(opening).resolves.toEqual({ kind: "ok", token: LONG });
+    expect(source.current(USER_ID, HOST_ID)).toEqual(LONG);
+    await expect(source.renew(USER_ID, [HOST_ID])).resolves.toEqual({
+      kind: "already-current",
+    });
+  });
+
+  // Two processes share the token file: one still holds the sign-in before
+  // the rotation, the other renews with the one after it.
+  async function keepsTheOtherProcessRenewal(
+    loadsAfterRenewal: boolean,
+  ): Promise<void> {
+    const persistence = createMemoryHostTokenPersistence();
+    const after = createHostTokenSource({
+      persistence,
+      mint: () => Promise.resolve({ kind: "ok", token: LONG }),
+      signIn: (userId) => (userId === USER_ID ? AFTER : null),
+      now: () => 1_000,
+    });
+    const outgoing: Array<(token: HostToken) => void> = [];
+    const open = () =>
+      createHostTokenSource({
+        persistence,
+        mint: () =>
+          new Promise((resolve) => {
+            outgoing.push((token) => {
+              resolve({ kind: "ok", token });
+            });
+          }),
+        signIn: (userId) => (userId === USER_ID ? BEFORE : null),
+        now: () => 1_000,
+      }).obtain(USER_ID, HOST_ID, true, { signal: null, owner: null });
+    const early = loadsAfterRenewal ? null : open();
+    if (early !== null)
+      await vi.waitFor(() => expect(outgoing).toHaveLength(1));
+    await expect(after.renew(USER_ID, [HOST_ID])).resolves.toEqual({
+      kind: "renewed",
+      delayed: [],
+    });
+    // Loaded after the renewal, it asks to replace the long token it reads.
+    const opening = early ?? open();
+    await vi.waitFor(() => expect(outgoing).toHaveLength(1));
+
+    outgoing[0]?.(SHORT);
+
+    await expect(opening).resolves.toEqual({ kind: "ok", token: LONG });
+    await expect(persistence.load()).resolves.toEqual(
+      new Map([[USER_ID, new Map([[HOST_ID, LONG]])]]),
+    );
+    await expect(after.renew(USER_ID, [HOST_ID])).resolves.toEqual({
+      kind: "already-current",
+    });
+  }
+
+  it("keeps the renewal another process wrote to the shared file over this process's later answer for the sign-in before it", async () => {
+    await keepsTheOtherProcessRenewal(false);
+  });
+
+  it("keeps the renewal another process wrote to the shared file when this process read it and asked to replace it with the sign-in before it", async () => {
+    await keepsTheOtherProcessRenewal(true);
+  });
+
+  it("mints again once authn's issue second has moved on when the rotation's renewal answers after a mint sent before it that was issued later", async () => {
+    const { source, mints, raced } = rotationRace();
+    const reminted = hostTokenWith({ tokenVersion: 1, iat: 1_002, exp: 4_602 });
+    const { opening, renewing } = await raced();
+
+    mints[0]?.answer(SHORT);
+    await expect(opening).resolves.toEqual({ kind: "ok", token: SHORT });
+    mints[1]?.answer(LONG);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(mints.map(({ signIn }) => signIn)).toEqual([BEFORE, AFTER, AFTER]);
+    mints[2]?.answer(reminted);
+
+    await expect(renewing).resolves.toEqual({ kind: "renewed", delayed: [] });
+    expect(source.current(USER_ID, HOST_ID)).toEqual(reminted);
+  });
+
+  it("mints again once authn's issue second has moved on when the renewal's token was issued in the held token's second and differs only in when it ends, so every host keeps the renewal", async () => {
+    const { source, mints } = rotationRace();
+    const held = hostTokenWith({ tokenVersion: 1, iat: 1_000, exp: 1_600 });
+    const sameSecond = hostTokenWith({
+      tokenVersion: 1,
+      iat: 1_000,
+      exp: 4_600,
+    });
+    const reminted = hostTokenWith({ tokenVersion: 1, iat: 1_001, exp: 4_601 });
+    await source.adopt(USER_ID, HOST_ID, held, source.era(USER_ID), () => true);
+    const renewing = source.renew(USER_ID, [HOST_ID]);
+    await vi.waitFor(() => expect(mints).toHaveLength(1));
+
+    mints[0]?.answer(sameSecond);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(mints).toHaveLength(2);
+    mints[1]?.answer(reminted);
+
+    await expect(renewing).resolves.toEqual({ kind: "renewed", delayed: [] });
+    expect(source.current(USER_ID, HOST_ID)).toEqual(reminted);
+  });
+});
+
 describe("a minted token's write, ordered by the second authn issued it", () => {
   const HOST_ID = "computer-write-order";
   const EARLIER = hostTokenIssuedAt("earlier", 1_000);
@@ -1383,41 +1647,48 @@ describe("a minted token's write, ordered by the second authn issued it", () => 
   });
 
   it("announces the later file token once when a renewal loses to another process's write", async () => {
-    const rig = sourceWithCompetingWriter();
-    await rig.source.adopt(
-      USER_ID,
-      HOST_ID,
-      HELD_BEFORE_RENEWAL,
-      rig.source.era(USER_ID),
-      () => true,
-    );
-    const changes: HostTokenChange[] = [];
-    rig.source.subscribe((change) => changes.push(change));
+    vi.useFakeTimers();
+    try {
+      const rig = sourceWithCompetingWriter();
+      await rig.source.adopt(
+        USER_ID,
+        HOST_ID,
+        HELD_BEFORE_RENEWAL,
+        rig.source.era(USER_ID),
+        () => true,
+      );
+      const changes: HostTokenChange[] = [];
+      rig.source.subscribe((change) => changes.push(change));
 
-    const renewal = rig.source.renew(USER_ID, [HOST_ID]);
-    await rig.mintStarted;
-    rig.beforeNextWrite(() =>
-      rig.competingSource
-        .adopt(
-          USER_ID,
-          HOST_ID,
-          LATER,
-          rig.competingSource.era(USER_ID),
-          () => true,
-        )
-        .then(() => undefined),
-    );
-    rig.mints[0].answer({ kind: "ok", token: EARLIER });
-    await renewal;
+      const renewal = rig.source.renew(USER_ID, [HOST_ID]);
+      await rig.mintStarted;
+      rig.beforeNextWrite(() =>
+        rig.competingSource
+          .adopt(
+            USER_ID,
+            HOST_ID,
+            LATER,
+            rig.competingSource.era(USER_ID),
+            () => true,
+          )
+          .then(() => undefined),
+      );
+      rig.mints[0].answer({ kind: "ok", token: EARLIER });
+      await vi.advanceTimersByTimeAsync(1_000);
+      rig.mints[1].answer({ kind: "ok", token: EARLIER });
+      await renewal;
 
-    expect(changes).toEqual([
-      {
-        userId: USER_ID,
-        hostId: HOST_ID,
-        replaced: HELD_BEFORE_RENEWAL.token,
-      },
-    ]);
-    expect(rig.source.current(USER_ID, HOST_ID)).toEqual(LATER);
+      expect(changes).toEqual([
+        {
+          userId: USER_ID,
+          hostId: HOST_ID,
+          replaced: HELD_BEFORE_RENEWAL.token,
+        },
+      ]);
+      expect(rig.source.current(USER_ID, HOST_ID)).toEqual(LATER);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("announces a changed other host once when a write reloads the shared file", async () => {

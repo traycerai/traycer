@@ -2,6 +2,7 @@ import type {
   FirstPartyClientIdentity,
   VersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
+import type { AttachGrant } from "@traycer/protocol/host-transport/remote/grant";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   bearerSourceForUser,
@@ -44,6 +45,7 @@ import { decodeHostPublicKey } from "./noise-channel";
 import { processReleasedHosts } from "../released-sign-on";
 import {
   acquireRemoteSession,
+  readReadyPoolSessionHandshake,
   type RemoteSessionIdentity,
 } from "./active-remote-sessions";
 import { TEAM_MEMBER_REMOVED_FATAL_CODE } from "../../host-client/host-connection-reconnect-engine";
@@ -84,10 +86,10 @@ export interface CreateRemoteTransportOptions<
   /** Serves the in-channel bearer AND (derived) the grant-mint user bearer. */
   readonly bearer: BearerSourceProvider;
   /**
-   * The person's host-only tokens. `OPEN` presents this host's, in `authz` v2
-   * with an empty bearer, for every host kind; a renewed one goes out as a
-   * `CREDENTIAL_UPDATE`. The sign-in token buys them at authn, and reaches a
-   * host only as {@link opensReleasedWay} allows.
+   * The person's table of host-only tokens for live credential updates. Each
+   * `OPEN` carries the host token bought for its attach, in `authz` v2 with
+   * an empty bearer. The sign-in reaches a host only as
+   * {@link opensReleasedWay} allows.
    */
   readonly hostTokens: HostTokenSource;
   /**
@@ -105,6 +107,8 @@ export interface CreateRemoteTransportOptions<
   readonly door: HostDoorObserver | null;
   /** `RemoteSessionOptions.showsNobodySignedIn`: `true` only where {@link door} feeds a surface that shows that state. */
   readonly showsNobodySignedIn: boolean;
+  /** `RemoteSessionOptions.takesOwnDeleteVerdict`: absent where the session feeds no task tabs that close on a delete. */
+  readonly takesOwnDeleteVerdict?: boolean;
   readonly onState: HostTokenStateSink;
   /**
    * Whether this client currently holds a CLOUD capability - a session the
@@ -204,6 +208,8 @@ export interface CreateRemoteTransportOptions<
    * inheriting the only value any consumer could have passed.
    */
   readonly clientIdentity: FirstPartyClientIdentity;
+  /** See {@link RemoteSessionOptions.windowLineageId}. */
+  readonly windowLineageId?: () => string;
   /**
    * Whether the process-wide wake sweep may proactively poke or force-drop
    * the session this consumer acquires - the consumer's statement that a
@@ -305,8 +311,12 @@ export function createRemoteHostTransport<
       // through an existing, tested path rather than inventing a failure
       // mode. See `cloudAuthorized` for why the check lives in here and not
       // at build time.
-      const signInNow = (): string | null =>
-        cloudAuthorized() ? deriveBearerToken(bearer) : null;
+      const signInNow = () => {
+        const source = cloudAuthorized() ? bearer() : null;
+        if (source === null) return null;
+        const token = deriveBearerToken(source);
+        return token === null ? null : { source, token };
+      };
       // A closed session's mints report nothing: its grant mint and its
       // fresh-mint recovery can answer after the last consumer has left.
       let sessionClosed = false;
@@ -314,40 +324,63 @@ export function createRemoteHostTransport<
       // assigned in event order: the one a mint returns, as it returns, and
       // the one a store announce for this host carries. A save's outcome
       // assigns nothing. A value from an earlier era of the person's is none.
-      let latest: {
-        readonly token: HostToken;
+      type Held = {
+        readonly token: HostToken | null;
         readonly era: number;
-      } | null = null;
-      const hostToken = (): string | null => {
+        readonly order: number;
+      };
+      let assigned = 0;
+      let latest: Held | null = null;
+      // The latest a store announce assigned: an attach's OPEN takes it over
+      // its own token only if it came after that token, and never another
+      // attach's mint, which a different dial or a relay reauth bought.
+      let announced: Held | null = null;
+      const presentable = (held: Held | null): string | null => {
         // Read first: reading the era can retire it, announced or not, and a
         // value from before is none.
         const era = options.hostTokens.era(options.userId);
         return isIssuedHostTokenEra(era) &&
-          latest !== null &&
-          latest.era === era &&
-          isUsableHostToken(latest.token, Date.now())
-          ? latest.token.token
+          held !== null &&
+          held.era === era &&
+          isUsableHostToken(held.token, Date.now())
+          ? held.token.token
           : null;
       };
+      const openingTokens = new WeakMap<
+        AttachGrant,
+        { readonly own: Held; readonly current: () => boolean }
+      >();
       const onState: HostTokenStateSink = (stateHostId, kind) => {
         if (!sessionClosed) options.onState(stateHostId, kind);
       };
       // `null` when the person's era moves before authn answers or before the
       // save settles.
       const mintInEra = async (
-        signInToken: string,
+        {
+          source,
+          token,
+        }: { readonly source: OpenFrameBearerSource; readonly token: string },
         era: number,
         stillAsked: () => boolean,
       ): Promise<RelayPassMintOutcome | null> => {
+        const current = (): boolean =>
+          options.hostTokens.era(options.userId) === era &&
+          bearer() !== null &&
+          canProvideBearer(source);
         const outcome = await mintRelayPassWithHostTokenViaHttp(
           options.authnBaseUrl,
           options.hostId,
-          signInToken,
+          token,
         );
-        if (options.hostTokens.era(options.userId) !== era) return null;
+        if (!current()) return null;
         if (outcome.kind !== "ok" || !stillAsked()) return outcome;
-        const own = { token: outcome.hostToken, era };
+        assigned += 1;
+        const own: Held = { token: outcome.hostToken, era, order: assigned };
         latest = own;
+        openingTokens.set(outcome.grant, {
+          own,
+          current: () => !sessionClosed && current(),
+        });
         created.notifyBearerRotated();
         await options.hostTokens
           .adopt(
@@ -358,7 +391,7 @@ export function createRemoteHostTransport<
             stillAsked,
           )
           .catch(() => undefined);
-        if (options.hostTokens.era(options.userId) !== era) return null;
+        if (!current()) return null;
         // A save that settles with no announce for this host is pushed here,
         // as an announce is: the push at the mint may have carried a sign-in
         // the session no longer sends.
@@ -395,8 +428,8 @@ export function createRemoteHostTransport<
         // or for a closed session, spends, mints, stores and reports nothing.
         // The attempt is false once its sequence's owner is no longer current.
         const stillAsked = (): boolean => !sessionClosed && attempt.current();
-        const signInToken = signInNow();
-        if (signInToken === null)
+        const signIn = signInNow();
+        if (signIn === null)
           return {
             kind: "unavailable",
             detail: "no user bearer available (signed out?)",
@@ -417,7 +450,7 @@ export function createRemoteHostTransport<
             detail: "the attach was retired before the relay pass was minted",
             context: "",
           };
-        const first = await mintInEra(signInToken, era, stillAsked);
+        const first = await mintInEra(signIn, era, stillAsked);
         const minted =
           first?.kind === "sign-in-rejected" && stillAsked()
             ? await mintAfterSignInRefresh(first, era, sequence, stillAsked)
@@ -442,7 +475,18 @@ export function createRemoteHostTransport<
         attachBaseUrl: options.relayAttachUrl,
         hostStaticPublicKey,
         grantProvider,
-        hostToken,
+        takeOpenHostToken: (grant) => {
+          const opening = openingTokens.get(grant) ?? null;
+          openingTokens.delete(grant);
+          if (opening === null) return null;
+          const token = presentable(
+            announced !== null && announced.order > opening.own.order
+              ? announced
+              : opening.own,
+          );
+          return token === null ? null : { token, current: opening.current };
+        },
+        hostToken: () => presentable(latest),
         releasedSignOn: {
           signIn: bearer,
           mayPresentSignIn: options.opensReleasedWay,
@@ -462,6 +506,7 @@ export function createRemoteHostTransport<
         // host's own background workers, which no client-side gate can reach.
         cloudAuthorized,
         showsNobodySignedIn: options.showsNobodySignedIn,
+        takesOwnDeleteVerdict: options.takesOwnDeleteVerdict,
         ...hostTokenSessionAuth(
           {
             tokens: options.hostTokens,
@@ -481,6 +526,7 @@ export function createRemoteHostTransport<
         requestId: options.requestId,
         evidence: options.evidence,
         clientIdentity: options.clientIdentity,
+        windowLineageId: options.windowLineageId,
         // The one production fill. Every client session gets the silence
         // verdict; a composition that should not make silence claims (a
         // host-to-host dialer) passes `null` at its own constructor.
@@ -491,12 +537,13 @@ export function createRemoteHostTransport<
           change.userId === options.userId &&
           change.hostId === options.hostId
         ) {
-          const era = options.hostTokens.era(options.userId);
-          const held = options.hostTokens.current(
-            options.userId,
-            options.hostId,
-          );
-          latest = held === null ? null : { token: held, era };
+          assigned += 1;
+          announced = {
+            token: options.hostTokens.current(options.userId, options.hostId),
+            era: options.hostTokens.era(options.userId),
+            order: assigned,
+          };
+          latest = announced;
           created.notifyBearerRotated();
         }
       });
@@ -548,6 +595,12 @@ export interface CreatePoolTransportOptions<
   readonly requestId: () => string;
   /** See {@link CreateRemoteTransportOptions.clientIdentity}. */
   readonly clientIdentity: FirstPartyClientIdentity;
+  /**
+   * See {@link RemoteSessionOptions.windowLineageId}. The server pool refuses
+   * a save from a connection whose number a newer connection has passed, so
+   * each call must return a higher number than the one before.
+   */
+  readonly windowLineageId?: () => string;
   /** See {@link CreateRemoteTransportOptions.proactiveWakeEligible}. */
   readonly proactiveWakeEligible: boolean;
 }
@@ -591,15 +644,13 @@ export function createPoolHostTransport<
   if (bearerSource === null || !canProvideBearer(bearerSource)) {
     return null;
   }
-  const identity: RemoteSessionIdentity = {
+  const identity = poolSessionIdentity({
     hostId: options.entry.hostId,
     userId: options.userId,
-    hostPublicKey: "",
-    relayAttachUrl: poolUrl,
+    poolUrl,
     authRecovery: options.auth === null ? "terminal" : "revalidate",
     authEpoch: authEpochFor(bearerSource),
-    openAuth: "pool-bearer",
-  };
+  });
   const session = acquireRemoteSession(
     identity,
     { proactiveWakeEligible: options.proactiveWakeEligible },
@@ -619,6 +670,7 @@ export function createPoolHostTransport<
         requestId: options.requestId,
         evidence: poolSessionPresence,
         clientIdentity: options.clientIdentity,
+        windowLineageId: options.windowLineageId,
         // `host.status` is one of the two floor methods the pool serves
         // genuinely, so the silence verdict works exactly as on a host.
         livenessProbe: HOST_STATUS_LIVENESS_PROBE,
@@ -631,7 +683,50 @@ export function createPoolHostTransport<
   };
 }
 
-/** Reads the current user bearer string from the shared bearer source. */
+function poolSessionIdentity(input: {
+  readonly hostId: string;
+  readonly userId: string;
+  readonly poolUrl: string;
+  readonly authRecovery: RemoteSessionIdentity["authRecovery"];
+  readonly authEpoch: string;
+}): RemoteSessionIdentity {
+  return {
+    hostId: input.hostId,
+    userId: input.userId,
+    hostPublicKey: "",
+    relayAttachUrl: input.poolUrl,
+    authRecovery: input.authRecovery,
+    authEpoch: input.authEpoch,
+    openAuth: "pool-bearer",
+  };
+}
+
+/** The ready handshake a durable pool transport would acquire now. */
+export function readReadyDurablePoolHandshake(
+  entry: PoolHostDirectoryEntry,
+  userId: string,
+  bearerSource: OpenFrameBearerSource,
+) {
+  const authEpoch = authEpochLabels.get(bearerSource);
+  if (
+    entry.websocketUrl === null ||
+    bearerSource.identity.userId !== userId ||
+    authEpoch === undefined ||
+    !canProvideBearer(bearerSource)
+  ) {
+    return null;
+  }
+  return readReadyPoolSessionHandshake(
+    poolSessionIdentity({
+      hostId: entry.hostId,
+      userId,
+      poolUrl: entry.websocketUrl,
+      authRecovery: "revalidate",
+      authEpoch,
+    }),
+  );
+}
+
 /**
  * Stable per-auth-context label for the session cache key.
  *
@@ -676,11 +771,7 @@ function canProvideBearer(source: OpenFrameBearerSource): boolean {
   }
 }
 
-function deriveBearerToken(bearer: BearerSourceProvider): string | null {
-  const source = bearer();
-  if (source === null) {
-    return null;
-  }
+function deriveBearerToken(source: OpenFrameBearerSource): string | null {
   try {
     const token = source.getBearerToken();
     return token.length === 0 ? null : token;

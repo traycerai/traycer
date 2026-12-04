@@ -72,6 +72,7 @@ import {
   HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
   HOSTED_TILE_PANE_ID_ATTRIBUTE,
   HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE,
+  HOSTED_TILE_VIEW_TAB_KIND_ATTRIBUTE,
 } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { claimHostedPaneActivation } from "@/components/epic-canvas/pane-activation";
@@ -228,6 +229,7 @@ function TileSurfaceRecord(props: {
             [HOSTED_TILE_PANE_ID_ATTRIBUTE]: environment.placement.paneId,
             [HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE]:
               environment.placement.viewTabId,
+            [HOSTED_TILE_VIEW_TAB_KIND_ATTRIBUTE]: "epic",
           }
         : {})}
     >
