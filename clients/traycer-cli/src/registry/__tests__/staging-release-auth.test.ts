@@ -1,3 +1,5 @@
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CLI_ERROR_CODES } from "../../runner/errors";
 
@@ -5,10 +7,25 @@ const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
 const originalToken = process.env.TRAYCER_STAGING_RELEASE_TOKEN;
 const originalPath = process.env.PATH;
 
+const AUTHN_BASE_URL = "https://authn.staging.test/authn";
+const GRANT_URL = `${AUTHN_BASE_URL}/api/v3/hosts/release-grant`;
+const CDN_URL = "https://releases.dev.traycer.ai/host/archive";
+const MANAGED_MESSAGE =
+  "Could not get this machine access to Traycer Staging releases. Try again.";
+let managedHome: string | null = null;
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.resetModules();
   vi.doUnmock("../../config");
+  if (managedHome !== null) {
+    rmSync(join(managedHome, "cli-auth-mode"), {
+      recursive: true,
+      force: true,
+    });
+    rmSync(join(managedHome, "identity"), { recursive: true, force: true });
+    managedHome = null;
+  }
   if (originalPlatform !== undefined) {
     Object.defineProperty(process, "platform", originalPlatform);
   }
@@ -26,10 +43,77 @@ afterEach(() => {
 
 async function loadRegistryFetch(environment: "production" | "staging") {
   vi.doMock("../../config", () => ({
-    config: { environment, releaseRepo: "traycerai/traycer-internal" },
+    config: {
+      environment,
+      releaseRepo: "traycerai/traycer-internal",
+      authnBaseUrl: AUTHN_BASE_URL,
+    },
     configuredReleaseRepo: () => "traycerai/traycer-internal",
   }));
   return (await import("../staging-release-auth")).registryFetch;
+}
+
+type ModeMarker = "managed" | "unreadable";
+type CredentialFile = "device-credentials.json" | "team-credential.json";
+
+/** The staging host data directory this CLI reads, under the test's HOME. */
+async function stagingHostHome(): Promise<string> {
+  const { hostHomeDir } = await import("../../store/paths");
+  managedHome = hostHomeDir("staging");
+  mkdirSync(managedHome, { recursive: true });
+  return managedHome;
+}
+
+async function markMachine(mode: ModeMarker): Promise<void> {
+  const home = await stagingHostHome();
+  const marker = join(home, "cli-auth-mode");
+  if (mode === "managed") writeFileSync(marker, "managed\n", "utf8");
+  else mkdirSync(marker);
+}
+
+function hostToken(claims: Record<string, unknown>): string {
+  const part = (value: unknown) =>
+    Buffer.from(JSON.stringify(value)).toString("base64url");
+  return `${part({ alg: "none", typ: "JWT" })}.${part({ aud: "host", hostId: "host-1", ...claims })}.c2ln`;
+}
+
+async function storeCredential(
+  file: CredentialFile,
+  claims: Record<string, unknown>,
+): Promise<string> {
+  const directory = join(await stagingHostHome(), "identity");
+  mkdirSync(directory, { recursive: true });
+  const token = hostToken(claims);
+  writeFileSync(
+    join(directory, file),
+    JSON.stringify({ token, refreshToken: null }),
+    "utf8",
+  );
+  return token;
+}
+
+function inAnHour(): number {
+  return Math.floor(Date.now() / 1000) + 3600;
+}
+
+function grantCookie(expires: number): string {
+  return `Cloud-CDN-Cookie=URLPrefix=abc:Expires=${expires}:KeyName=test:Signature=sig`;
+}
+
+async function rejection(request: Promise<Response>): Promise<unknown> {
+  try {
+    await request;
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected the request to fail");
+}
+
+function expectManagedRefusal(error: unknown): void {
+  expect(error).toMatchObject({
+    code: CLI_ERROR_CODES.RELEASE_AUTHENTICATION_REQUIRED,
+    message: MANAGED_MESSAGE,
+  });
 }
 
 describe("registryFetch staging authentication", () => {
@@ -165,6 +249,9 @@ describe("registryFetch staging authentication", () => {
     }
     expect(thrown).toMatchObject({
       code: CLI_ERROR_CODES.RELEASE_AUTHENTICATION_REQUIRED,
+      message: expect.stringContaining(
+        "Set TRAYCER_STAGING_RELEASE_TOKEN or sign in with GitHub CLI (gh auth login).",
+      ),
     });
   });
 
@@ -219,5 +306,234 @@ describe("registryFetch staging authentication", () => {
         accept: "application/octet-stream",
       },
     ]);
+  });
+});
+
+describe("registryFetch on a managed host", () => {
+  it("renews a rejected cookie from authn with the host token and reuses it", async () => {
+    await markMachine("managed");
+    const token = await storeCredential("device-credentials.json", {
+      id: "user-1",
+      exp: inAnHour(),
+    });
+    const expires = inAnHour();
+    const registryFetch = await loadRegistryFetch("staging");
+    const cdnCookies: Array<string | null> = [];
+    const authnCalls: Array<{
+      authorization: string | null;
+      redirect: string;
+    }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        const headers = new Headers(init.headers);
+        if (url === GRANT_URL) {
+          authnCalls.push({
+            authorization: headers.get("authorization"),
+            redirect: String(init.redirect),
+          });
+          return Response.json({ expires, cookie: grantCookie(expires) });
+        }
+        expect(url).toBe(CDN_URL);
+        expect(headers.has("authorization")).toBe(false);
+        expect(headers.get("range")).toBe("bytes=512-");
+        cdnCookies.push(headers.get("cookie"));
+        return new Response(null, {
+          status: cdnCookies.length === 1 ? 403 : 206,
+        });
+      }),
+    );
+    for (let i = 0; i < 2; i++) {
+      const response = await registryFetch(CDN_URL, {
+        headers: { range: "bytes=512-" },
+      });
+      expect(response.status).toBe(206);
+    }
+    expect(authnCalls).toEqual([
+      { authorization: `Bearer ${token}`, redirect: "error" },
+    ]);
+    expect(cdnCookies).toEqual([
+      null,
+      grantCookie(expires),
+      grantCookie(expires),
+    ]);
+  });
+
+  const expiredGrant = Math.floor(Date.now() / 1000) - 1;
+  it.each<{
+    name: string;
+    authn: (() => Promise<Response>) | null;
+  }>([
+    {
+      name: "authn 401",
+      authn: async () => new Response(null, { status: 401 }),
+    },
+    {
+      name: "authn 403",
+      authn: async () => new Response(null, { status: 403 }),
+    },
+    {
+      name: "authn 404",
+      authn: async () => new Response(null, { status: 404 }),
+    },
+    {
+      name: "authn 500",
+      authn: async () => new Response(null, { status: 500 }),
+    },
+    {
+      name: "a network error",
+      authn: async () => {
+        throw new TypeError("fetch failed");
+      },
+    },
+    {
+      name: "an invalid grant body",
+      authn: async () => Response.json({ expires: inAnHour(), cookie: "nope" }),
+    },
+    {
+      name: "an expired grant",
+      authn: async () =>
+        Response.json({
+          expires: expiredGrant,
+          cookie: grantCookie(expiredGrant),
+        }),
+    },
+    { name: "no stored host token", authn: null },
+  ])("refuses with the managed message after $name", async ({ authn }) => {
+    await markMachine("managed");
+    if (authn !== null) {
+      await storeCredential("device-credentials.json", {
+        id: "user-1",
+        exp: inAnHour(),
+      });
+    }
+    const registryFetch = await loadRegistryFetch("staging");
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        urls.push(url);
+        if (url === CDN_URL) return new Response(null, { status: 403 });
+        expect(url).toBe(GRANT_URL);
+        if (authn === null) throw new Error("authn called without a token");
+        return authn();
+      }),
+    );
+    const error = await rejection(registryFetch(CDN_URL, {}));
+    expectManagedRefusal(error);
+    expect(String(error)).not.toMatch(
+      /GitHub|gh auth|TRAYCER_STAGING_RELEASE_TOKEN/,
+    );
+    expect(urls).toEqual(authn === null ? [CDN_URL] : [CDN_URL, GRANT_URL]);
+  });
+
+  it("sends an unexpired team credential and skips an expired device token", async () => {
+    await markMachine("managed");
+    await storeCredential("device-credentials.json", {
+      id: "user-1",
+      exp: Math.floor(Date.now() / 1000) - 1,
+    });
+    const teamToken = await storeCredential("team-credential.json", {
+      principal: "team",
+      teamId: "team-1",
+      exp: inAnHour(),
+    });
+    const expires = inAnHour();
+    const registryFetch = await loadRegistryFetch("staging");
+    const sent: Array<string | null> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        if (url === CDN_URL) {
+          const cookie = new Headers(init.headers).get("cookie");
+          return new Response(null, { status: cookie === null ? 403 : 200 });
+        }
+        sent.push(new Headers(init.headers).get("authorization"));
+        return Response.json({ expires, cookie: grantCookie(expires) });
+      }),
+    );
+    await expect(registryFetch(CDN_URL, {})).resolves.toHaveProperty(
+      "status",
+      200,
+    );
+    expect(sent).toEqual([`Bearer ${teamToken}`]);
+  });
+
+  it("takes the managed path when the mode marker cannot be read", async () => {
+    await markMachine("unreadable");
+    const token = await storeCredential("device-credentials.json", {
+      id: "user-1",
+      exp: inAnHour(),
+    });
+    const expires = inAnHour();
+    const registryFetch = await loadRegistryFetch("staging");
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        urls.push(url);
+        if (url === CDN_URL) {
+          const cookie = new Headers(init.headers).get("cookie");
+          return new Response(null, { status: cookie === null ? 403 : 200 });
+        }
+        expect(new Headers(init.headers).get("authorization")).toBe(
+          `Bearer ${token}`,
+        );
+        return Response.json({ expires, cookie: grantCookie(expires) });
+      }),
+    );
+    await expect(registryFetch(CDN_URL, {})).resolves.toHaveProperty(
+      "status",
+      200,
+    );
+    expect(urls).toEqual([CDN_URL, GRANT_URL, CDN_URL]);
+  });
+
+  it("gives the managed message for a GitHub mirror URL without a GitHub credential", async () => {
+    await markMachine("managed");
+    Reflect.deleteProperty(process.env, "TRAYCER_STAGING_RELEASE_TOKEN");
+    process.env.PATH = "/path/that/does/not/exist";
+    Object.defineProperty(process, "platform", {
+      configurable: true,
+      value: "win32",
+    });
+    const registryFetch = await loadRegistryFetch("staging");
+    const fetch = vi.fn(async () => new Response(null, { status: 500 }));
+    vi.stubGlobal("fetch", fetch);
+    expectManagedRefusal(
+      await rejection(
+        registryFetch(
+          "https://github.com/traycerai/traycer-internal/releases/download/host-v1.2.3/versions.json",
+          {},
+        ),
+      ),
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("surfaces the caller's abort during the authn call as an abort", async () => {
+    await markMachine("managed");
+    await storeCredential("device-credentials.json", {
+      id: "user-1",
+      exp: inAnHour(),
+    });
+    const registryFetch = await loadRegistryFetch("staging");
+    const controller = new AbortController();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        if (url === CDN_URL) return new Response(null, { status: 403 });
+        controller.abort();
+        throw init.signal?.reason;
+      }),
+    );
+    const error = await rejection(
+      registryFetch(CDN_URL, { signal: controller.signal }),
+    );
+    expect(error).toMatchObject({ name: "AbortError" });
+    expect(error).not.toHaveProperty(
+      "code",
+      CLI_ERROR_CODES.RELEASE_AUTHENTICATION_REQUIRED,
+    );
   });
 });
