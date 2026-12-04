@@ -258,7 +258,12 @@ const environmentSaveFixture = vi.hoisted(() => ({
   enabled: false,
   outcome: "saved" as "saved" | "conflict",
   put: vi.fn(),
-  placement: "environment" as "environment" | "pending" | "failed" | "local",
+  placement: "environment" as
+    | "environment"
+    | "pending"
+    | "failed"
+    | "local"
+    | "unmatched",
   retry: vi.fn(),
   failPut: false,
 }));
@@ -284,11 +289,13 @@ vi.mock(
                   : null,
               resolved:
                 environmentSaveFixture.placement === "environment" ||
-                environmentSaveFixture.placement === "local",
+                environmentSaveFixture.placement === "local" ||
+                environmentSaveFixture.placement === "unmatched",
+              local: environmentSaveFixture.placement === "local",
               failed: environmentSaveFixture.placement === "failed",
               retry: environmentSaveFixture.retry,
             }
-          : { ...own, resolved: true, failed: false };
+          : { ...own, resolved: true, failed: false, local: true };
       },
     };
   },
@@ -2399,6 +2406,35 @@ describe("<ProviderReauthBanner />", () => {
     expect(environmentSaveFixture.retry).toHaveBeenCalledTimes(1);
     expect(mocks.setEnvOverrideMutate).not.toHaveBeenCalled();
     expect(environmentSaveFixture.put).not.toHaveBeenCalled();
+  });
+
+  it("refuses to save when a team host has no matching environment", async () => {
+    environmentSaveFixture.enabled = true;
+    environmentSaveFixture.placement = "unmatched";
+    mocks.setEnvOverrideMutate.mockClear();
+    render(
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="claude-code"
+        state={claudeState(CLAUDE_CAP)}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />,
+    );
+    fireEvent.change(
+      screen.getByPlaceholderText("Paste your ANTHROPIC_API_KEY"),
+      { target: { value: "example-token" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(
+      await screen.findByText("Couldn't save these settings."),
+    ).toBeDefined();
+    expect(mocks.setEnvOverrideMutate).not.toHaveBeenCalled();
+    expect(environmentSaveFixture.put).not.toHaveBeenCalled();
+    expect(environmentSaveFixture.retry).not.toHaveBeenCalled();
   });
 
   it("saves on the host after placement resolves to Local", () => {

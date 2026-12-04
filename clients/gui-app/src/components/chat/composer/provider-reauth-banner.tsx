@@ -1113,7 +1113,8 @@ interface TokenPut {
  * environment's, saved there the way the Providers page saves it, and the
  * computer reads it at once. `save` answers false only on a computer known to
  * be Local, where the caller saves through the host. Save waits while the
- * host's placement is read, and sends nothing when that read fails.
+ * host's placement is read, and sends nothing when that read fails or names
+ * no environment for a host placed in one.
  */
 function useEnvironmentTokenSave(enabled: boolean): {
   readonly busy: boolean;
@@ -1170,12 +1171,14 @@ function useEnvironmentTokenSave(enabled: boolean): {
     afterWrite: () => void,
   ): boolean => {
     setIssue(null);
-    if (own.failed) {
-      own.retry();
+    if (environmentId === null && own.local) return false;
+    // A failed read, or a host placed in an environment its reads do not
+    // name: nothing is sent.
+    if (environmentId === null) {
+      if (own.failed) own.retry();
       setIssue({ kind: "refused", line: SAVE_FAILED });
       return true;
     }
-    if (environmentId === null) return false;
     const row = items.data?.find(
       (item) =>
         item.kind === "env_override" &&

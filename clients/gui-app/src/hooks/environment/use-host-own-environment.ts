@@ -30,6 +30,12 @@ export interface HostPlacement extends HostOwnEnvironment {
    * environment is not known until `retry` answers.
    */
   readonly failed: boolean;
+  /**
+   * This host said it is in no environment, or predates environments: a save
+   * of its own stays here. False for a host placed in an environment its
+   * reads do not name.
+   */
+  readonly local: boolean;
 }
 
 const PENDING: AddressedEnvironment = { environmentId: null, resolved: false };
@@ -72,7 +78,7 @@ export function useHostOwnEnvironment(
     if (listFailed) void refetchList();
     retryHostLists();
   }, [statusFailed, refetchStatus, listFailed, refetchList, retryHostLists]);
-  if (!asking) return { ...PENDING, failed: false, retry };
+  if (!asking) return { ...PENDING, failed: false, local: false, retry };
   const own = ownEnvironmentFrom({
     statusSupported,
     statusFailed: status.isError,
@@ -96,7 +102,19 @@ export function useHostOwnEnvironment(
     resolved: own.resolved,
     hostListFailures: hostLists.failedEnvironmentIds.size,
   });
-  return { ...own, failed, retry };
+  const local = knownLocal(statusSupported, status.isError, principal);
+  return { ...own, failed, local, retry };
+}
+
+function knownLocal(
+  statusSupported: boolean | null,
+  statusFailed: boolean,
+  principal: EnvironmentStatusResponse["principal"] | undefined,
+): boolean {
+  return (
+    statusSupported === false ||
+    (statusSupported === true && !statusFailed && principal === null)
+  );
 }
 
 /** Any read this host's placement waits on failed, each while it was asked. */

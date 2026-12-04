@@ -347,10 +347,12 @@ describe("the window host's own environment through authn", () => {
       ["environment.status"],
     );
 
+    expect(result.current).toMatchObject({ resolved: false, local: false });
     await waitFor(() =>
       expect(result.current).toMatchObject({
         environmentId: null,
         resolved: true,
+        local: false,
       }),
     );
   });
@@ -381,6 +383,7 @@ describe("the window host's own environment through authn", () => {
         environmentId: null,
         resolved: true,
         failed: false,
+        local: true,
       }),
     );
     expect(
@@ -404,6 +407,7 @@ describe("the window host's own environment through authn", () => {
         environmentId: null,
         resolved: true,
         failed: false,
+        local: true,
       }),
     );
     expect(
@@ -524,6 +528,7 @@ describe("the window host's own environment through authn", () => {
         environmentId: null,
         resolved: true,
         failed: true,
+        local: false,
       }),
     );
     expect(
