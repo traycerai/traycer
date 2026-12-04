@@ -4,29 +4,21 @@ export const STEP_UP_CODE_LENGTH = 6;
 
 /**
  * Which action is being re-authenticated. Only the dialog's copy varies - the
- * challenge/verify round trip is identical - but the copy is what tells the user
- * WHY a code was suddenly demanded, which matters most for `host-provision`:
- * that one is raised by a background host connection rather than by a button the
- * user just pressed.
+ * challenge/verify round trip is identical - but the copy is what tells the
+ * user WHY a code was suddenly demanded.
  */
-export type StepUpPromptPurpose =
-  | "session-revoke"
-  | "global-revoke"
-  | "host-provision";
+export type StepUpPromptPurpose = "session-revoke" | "global-revoke";
 
 export interface StepUpPromptRequest {
   readonly id: number;
   readonly purpose: StepUpPromptPurpose;
-  /** Names the machine for `host-provision`; `null` for account-wide actions. */
-  readonly subjectLabel: string | null;
   readonly resolve: (credential: StepUpCredential) => void;
   readonly reject: (error: Error) => void;
 }
 
 /**
  * Raised when the user dismisses the dialog rather than verifying. Distinct
- * from a failure: host provisioning treats it as a deliberate decline and stops
- * asking, instead of retrying as it would after a transport error.
+ * from a failure: it is the user's own answer, so nothing reports it.
  */
 export class StepUpCanceledError extends Error {
   constructor() {
@@ -37,6 +29,18 @@ export class StepUpCanceledError extends Error {
 
 export function isStepUpCanceledError(error: unknown): boolean {
   return error instanceof StepUpCanceledError;
+}
+
+/**
+ * Raised when the person chose to sign in again instead of entering a code.
+ * The sign-out is finished on the web Sessions page, so this attempt ends
+ * without a failure to report.
+ */
+export class StepUpSignInAgainError extends Error {
+  constructor() {
+    super("Signing in again.");
+    this.name = "StepUpSignInAgainError";
+  }
 }
 
 export function normalizeStepUpCodeInput(value: string): string {
@@ -55,7 +59,8 @@ export function messageFromError(error: unknown): string {
 
 /**
  * Banner text for an action that ended in `error`, or `null` when there is
- * nothing to report because the user dismissed the dialog.
+ * nothing to report because the user dismissed the dialog or chose to sign in
+ * again.
  *
  * A cancel reaches a catch block the same way a transport failure does, but it
  * is the user's own answer - surfacing it in an alert-styled banner tells them
@@ -64,5 +69,7 @@ export function messageFromError(error: unknown): string {
  * otherwise fall through to the `StepUpCanceledError` message text.
  */
 export function actionErrorFromStepUpError(error: unknown): string | null {
-  return isStepUpCanceledError(error) ? null : messageFromError(error);
+  return isStepUpCanceledError(error) || error instanceof StepUpSignInAgainError
+    ? null
+    : messageFromError(error);
 }

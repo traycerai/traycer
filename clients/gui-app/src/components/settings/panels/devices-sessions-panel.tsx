@@ -35,13 +35,17 @@ import { StepUpChallengeDialog } from "@/components/auth/step-up-challenge-dialo
 import {
   actionErrorFromStepUpError,
   StepUpCanceledError,
+  StepUpSignInAgainError,
   type StepUpPromptPurpose,
   type StepUpPromptRequest,
 } from "@/lib/auth/step-up-prompt";
+import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
 import { useHostBinding } from "@/lib/host";
+import { useOpenLink } from "@/lib/links/open-link";
 import { formatSettingsDate } from "@/lib/settings/settings-date";
 import { cn } from "@/lib/utils";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { useRunnerHost } from "@/providers/use-runner-host";
+import { savedEmailOrNull, useAuthStore } from "@/stores/auth/auth-store";
 
 interface SessionMutation {
   readonly isPending: boolean;
@@ -164,6 +168,11 @@ function sessionIcon(session: UserSessionListItem): ReactNode {
 export function DevicesSessionsPanel() {
   const queryClient = useQueryClient();
   const signedIn = useAuthStore((s) => s.status === "signed-in");
+  const hasSavedEmail = useAuthStore(
+    (s) => savedEmailOrNull(s.profile?.email) !== null,
+  );
+  const runnerHost = useRunnerHost();
+  const openLink = useOpenLink();
   const binding = useHostBinding();
   const query = useAuthFetchUserSessions();
   const revokeAllSessions = useAuthRevokeAllSessions();
@@ -191,7 +200,7 @@ export function DevicesSessionsPanel() {
       const id = stepUpPromptIdRef.current + 1;
       stepUpPromptIdRef.current = id;
       return new Promise((resolve, reject) => {
-        setStepUpPrompt({ id, purpose, subjectLabel: null, resolve, reject });
+        setStepUpPrompt({ id, purpose, resolve, reject });
       });
     },
     [],
@@ -215,6 +224,23 @@ export function DevicesSessionsPanel() {
     stepUpPrompt.reject(new StepUpCanceledError());
     setStepUpPrompt(null);
   }, [stepUpPrompt]);
+
+  // No saved address, so no code: the web Sessions page takes it from here,
+  // where the person signs in again and signs the session out.
+  const handleSignInAgain = useCallback(() => {
+    if (stepUpPrompt === null) {
+      return;
+    }
+    stepUpPrompt.reject(new StepUpSignInAgainError());
+    setStepUpPrompt(null);
+    const sessionsUrl = `${resolvePlatformBaseUrl(runnerHost.signInUrl)}/_/sessions`;
+    // The browser didn't open: the address still gets the person there.
+    openLink(sessionsUrl, "account", null).catch(() => {
+      setActionError(
+        `Open ${sessionsUrl} in your browser to finish signing out.`,
+      );
+    });
+  }, [openLink, runnerHost.signInUrl, stepUpPrompt]);
 
   const handleRevokeSession = useCallback(
     async (
@@ -330,8 +356,10 @@ export function DevicesSessionsPanel() {
       </SettingsPanelShell>
       <StepUpChallengeDialog
         request={stepUpPrompt}
+        hasSavedEmail={hasSavedEmail}
         onVerified={handleStepUpVerified}
         onCancel={handleStepUpCanceled}
+        onSignInAgain={handleSignInAgain}
       />
     </>
   );
