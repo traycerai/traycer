@@ -1,6 +1,9 @@
 import type { Editor } from "@tiptap/core";
 import type { Transaction } from "@tiptap/pm/state";
 
+// Our paste handler inserts prepared content, so Tiptap must not run its paste rules.
+export const COMPOSER_PASTE_META = "traycerComposerPaste";
+
 const gestures = new WeakMap<object, object>();
 const commands = new WeakSet<object>();
 const background = new WeakSet<object>();
@@ -48,6 +51,7 @@ export function isAuthoredComposerUpdate(
   const uiEvent: unknown = transaction.getMeta("uiEvent");
   return (
     typeof transaction.getMeta("composition") === "number" ||
+    transaction.getMeta(COMPOSER_PASTE_META) === true ||
     uiEvent === "paste" ||
     uiEvent === "cut" ||
     uiEvent === "drop" ||
