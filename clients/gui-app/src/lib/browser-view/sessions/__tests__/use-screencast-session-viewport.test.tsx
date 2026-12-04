@@ -595,6 +595,13 @@ describe("useScreencastSession composition retirement", () => {
           hasBinaryPayload: false,
           armEpoch: 1,
         });
+        harness.emitServerFrame({
+          kind: "started",
+          hasBinaryPayload: false,
+          frameWidth: 1272,
+          frameHeight: 800,
+          deviceScaleFactor: 1,
+        });
         harness.emitJpegFrame(7);
       });
       const surface = view.getByAltText("surface");
@@ -666,8 +673,8 @@ describe("useScreencastSession composition retirement", () => {
       if (minor === 2) {
         expect(inputFrames).toMatchObject([
           { kind: "insertText", text: "cat" },
-          { kind: "pointer", type: "down" },
-          { kind: "pointer", type: "up" },
+          { kind: "pointer", type: "down", castSequence: 7 },
+          { kind: "pointer", type: "up", castSequence: 7 },
           { kind: "insertText", text: "next" },
         ]);
       } else {
@@ -682,8 +689,8 @@ describe("useScreencastSession composition retirement", () => {
             compositionId: 1,
             operation: { kind: "update", text: "ca" },
           },
-          { kind: "pointer", type: "down" },
-          { kind: "pointer", type: "up" },
+          { kind: "pointer", type: "down", castSequence: 7 },
+          { kind: "pointer", type: "up", castSequence: 7 },
           {
             kind: "composition",
             compositionId: 2,
