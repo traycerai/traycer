@@ -62,7 +62,7 @@ async function dropMoveWithoutAnswer(): Promise<PendingMove> {
     },
   }));
 
-  await commitSidebarReparentDrop({
+  commitSidebarReparentDrop({
     epicId: EPIC_ID,
     sourceNodeId: child,
     newParentId: parent,

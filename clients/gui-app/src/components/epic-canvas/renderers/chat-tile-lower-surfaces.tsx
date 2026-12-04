@@ -1025,6 +1025,41 @@ const ChatComposerRegion = memo(function ChatComposerRegion(props: {
   return <ComposerSurface model={model} layout={layout} />;
 });
 
+/**
+ * What takes the composer's place: the chat's state line (with the pool's
+ * actions under it when they apply), the pool's actions alone, or a viewer's
+ * surface; `null` when the composer itself draws.
+ */
+function composerStandIn(
+  model: ComposerSurfaceModel,
+  layout: ComposerSurfaceLayout,
+  stateLine: ChatStateLine | null,
+  showPoolActions: boolean,
+): ReactNode {
+  if (stateLine !== null) {
+    return (
+      <ComposerSlotShell topSpacing={layout.topSpacing} bottomSpacing="normal">
+        <ReadOnlyComposerNotice
+          notice={stateLine.line}
+          actions={stateLine.actions}
+        />
+        {showPoolActions ? <PoolChatActions model={model} /> : null}
+      </ComposerSlotShell>
+    );
+  }
+  if (showPoolActions) {
+    return (
+      <ComposerSlotShell topSpacing={layout.topSpacing} bottomSpacing="normal">
+        <PoolChatActions model={model} />
+      </ComposerSlotShell>
+    );
+  }
+  if (model.access.isViewer) {
+    return <ViewerComposerSurface model={model} layout={layout} />;
+  }
+  return null;
+}
+
 function ComposerSurface(props: {
   readonly model: ComposerSurfaceModel;
   readonly layout: ComposerSurfaceLayout;
@@ -1050,27 +1085,8 @@ function ComposerSurface(props: {
     stateLine,
   );
   if (hideComposer) return null;
-  if (stateLine !== null) {
-    return (
-      <ComposerSlotShell topSpacing={layout.topSpacing} bottomSpacing="normal">
-        <ReadOnlyComposerNotice
-          notice={stateLine.line}
-          actions={stateLine.actions}
-        />
-        {showPoolActions ? <PoolChatActions model={model} /> : null}
-      </ComposerSlotShell>
-    );
-  }
-  if (showPoolActions) {
-    return (
-      <ComposerSlotShell topSpacing={layout.topSpacing} bottomSpacing="normal">
-        <PoolChatActions model={model} />
-      </ComposerSlotShell>
-    );
-  }
-  if (model.access.isViewer) {
-    return <ViewerComposerSurface model={model} layout={layout} />;
-  }
+  const standIn = composerStandIn(model, layout, stateLine, showPoolActions);
+  if (standIn !== null) return standIn;
   // The escape hatch stacks ABOVE the card/composer rather than replacing
   // either: a stuck block can coexist with an answerable one, and the composer
   // must stay reachable in case the host would in fact accept a send (only
