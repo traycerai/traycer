@@ -79,7 +79,7 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
   const floatingRef = useRef<HTMLDivElement | null>(null);
   const [range, setRange] = useState({ from: snapshot.from, to: snapshot.to });
   const rangeRef = useRef(range);
-  const quoteRef = useRef(
+  const [quotedText] = useState(() =>
     editor.state.doc.textBetween(snapshot.from, snapshot.to, " "),
   );
   const paneContainer = usePanePortalContainer();
@@ -119,7 +119,6 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
         | undefined,
     ) => {
       if (documents === undefined || documents.failed === true) return;
-      const quotedText = quoteRef.current;
       const mapped = carryDraftQuote(documents.previous, editor.state.doc, {
         ...rangeRef.current,
         quotedText,
