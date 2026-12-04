@@ -25,6 +25,7 @@ import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
 export {
   attributeEpicSessionTransportClose,
   isEpicSessionHandleDead,
+  readEpicSessionTransportCloseTrigger,
   trackEpicSessionHandleLiveness,
   trackEpicSessionTransportCloseAttribution,
 } from "@/stores/epics/open-epic/session-registry";

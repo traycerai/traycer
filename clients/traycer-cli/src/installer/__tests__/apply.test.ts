@@ -34,6 +34,11 @@ function stagedDirFor(environment: Environment): string {
 const mocks = vi.hoisted(() => ({
   platformOverride: null as "win32" | null,
   busyOverride: null as "busy" | null,
+  readHostPidMetadata: vi.fn(
+    async (): Promise<
+      import("../../host/pid-metadata").HostPidMetadata | null
+    > => null,
+  ),
   lifecycleCalls: [] as Array<{
     bootstrap: unknown;
     force: boolean;
@@ -76,6 +81,12 @@ const mocks = vi.hoisted(() => ({
   hostStartAdoptionPublisher: null as HostStartAdoptionPublisher | null,
   assertHostStoreFormatFloorMock: vi.fn(),
   serviceManagerMayRespawnMock: vi.fn(),
+}));
+
+vi.mock("../../host/pid-metadata", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../host/pid-metadata")>()),
+  readHostPidMetadata: mocks.readHostPidMetadata,
+  publishedHostProcessGoneAsync: async () => false,
 }));
 
 // `store/paths` computes `TRAYCER_HOME` from `os.homedir()` once at module
@@ -976,6 +987,45 @@ describe("applyHost", () => {
     // lifecycle.ts's `beforeSwap`), or a busy Desktop-managed host would
     // still deny the cooperative shutdown claim and abort anyway.
     expect(mocks.lifecycleCalls).toEqual([{ bootstrap: null, force: true }]);
+  });
+
+  it("uses the exact cooperative stop for a service-bound apply over 1.5.4", async () => {
+    await writeInstall("1.5.4", {});
+    await writeStaged("2.0.0", {});
+    mocks.readHostPidMetadata.mockResolvedValueOnce({
+      pid: 4242,
+      hostId: "released-host",
+      websocketUrl: "ws://127.0.0.1:58036/rpc",
+      version: "1.5.4",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      processStartIdentity: "linux:fixture-boot 44",
+      processStartIdentityRead: "present",
+      layer0: null,
+      layer0Slot: null,
+    });
+
+    await expect(
+      applyHost({
+        environment: ENV,
+        force: false,
+        noService: false,
+        expectedStageFingerprint: null,
+        onProgress: () => {},
+      }),
+    ).resolves.toMatchObject({ outcome: "applied" });
+    expect(mocks.lifecycleCalls).toEqual([
+      {
+        bootstrap: null,
+        force: false,
+        shutdown: {
+          shutdownMode: "require-cooperative",
+          expectedShutdownHost: {
+            pid: 4242,
+            startIdentity: "linux:fixture-boot 44",
+          },
+        },
+      },
+    ]);
   });
 
   it("--no-service skips the busy check and the service lifecycle entirely, reporting runningActivated: false", async () => {

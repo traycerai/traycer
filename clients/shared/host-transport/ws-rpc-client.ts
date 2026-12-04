@@ -282,6 +282,8 @@ export interface WsRpcClientOptions<Registry extends VersionedRpcRegistry> {
    * it is a construction dependency rather than something resolved per call.
    */
   readonly clientIdentity: FirstPartyClientIdentity;
+  /** An update call to a released peer can advertise its frozen floor on a one-shot open. */
+  readonly oneShotOpenManifest?: ConnectionManifest;
   readonly localOpenAuth?: LocalOpenAuth;
   readonly doorFor?: (hostId: string) => HostDoorObserver;
   /**
@@ -349,7 +351,30 @@ export interface WsRpcClientOptions<Registry extends VersionedRpcRegistry> {
   ) => boolean;
   /** No owner's sign-in follows that refusal: see `TrackedHostTokens.forgetHeldRefused`. */
   readonly forgetHeldRefusalFor?: (authority: HostRequestAuthority) => void;
+  /** What {@link WsRpcClient.renewSessionCredentials} sends. Without it, nothing. */
+  readonly credentialRenewalProbe?: CredentialRenewalProbe<Registry>;
+  /**
+   * The host-only token held now for `hostId`, or `null` when none is usable;
+   * read from what is stored alone, never starting a mint. Without it, no
+   * renewal probe is sent.
+   */
+  readonly heldHostBearerFor?: (
+    hostId: string,
+    signIn: OpenFrameBearerSource,
+  ) => OpenFrameBearerSource | null;
 }
+
+/**
+ * Sends one cheap request through `send`. A persistent session takes the
+ * bearer a request carries in place of the one it holds when it supersedes
+ * it, so one request moves an idle session onto a renewed host-only token.
+ */
+export type CredentialRenewalProbe<Registry extends VersionedRpcRegistry> = (
+  send: <Method extends keyof Registry & string>(
+    method: Method,
+    params: RequestOfMethod<Registry, Method>,
+  ) => Promise<unknown>,
+) => Promise<unknown>;
 
 /** The released way's sign-in: the host instance whose refusal planned it, and its recovery while unspent. */
 interface ReleasedSignIn {
@@ -486,6 +511,7 @@ export class WsRpcClient<
    * per-request sockets would allocate an identical object per RPC.
    */
   private readonly clientIdentity: ClientHandshakeIdentity;
+  private readonly oneShotOpenManifest: ConnectionManifest | undefined;
   private readonly sessions = new LocalUnarySessionDirectory<Registry>();
   private readonly localOpenAuth: LocalOpenAuth | undefined;
   /** The only door this client answers to: an answer from a host instance that is no longer current reaches none. */
@@ -542,6 +568,10 @@ export class WsRpcClient<
   private readonly localRevisionByHost = new Map<string, number>();
   /** Counts `releaseIdleLocalSessions`, so a call can tell one ran since its previous claim. */
   private localReleases = 0;
+  private readonly credentialRenewalProbe:
+    | CredentialRenewalProbe<Registry>
+    | undefined;
+  private readonly heldHostBearerFor: WsRpcClientOptions<Registry>["heldHostBearerFor"];
 
   constructor(options: WsRpcClientOptions<Registry>) {
     this.localOpenAuth = options.localOpenAuth;
@@ -564,6 +594,8 @@ export class WsRpcClient<
     this.surfacesNotProvisioned = options.surfacesNotProvisioned === true;
     this.heldTokenRefusedFor = options.heldTokenRefusedFor;
     this.forgetHeldRefusalFor = options.forgetHeldRefusalFor;
+    this.credentialRenewalProbe = options.credentialRenewalProbe;
+    this.heldHostBearerFor = options.heldHostBearerFor;
     this.registry = options.registry;
     this.requestIdProvider = options.requestId;
     this.webSocketFactory = options.webSocketFactory;
@@ -573,6 +605,7 @@ export class WsRpcClient<
     this.evidence = options.evidence;
     this.liveness = new LocalHostLiveness(options.evidence);
     this.clientIdentity = toClientHandshakeIdentity(options.clientIdentity);
+    this.oneShotOpenManifest = options.oneShotOpenManifest;
   }
 
   /**
@@ -585,6 +618,60 @@ export class WsRpcClient<
   releaseIdleLocalSessions(): void {
     this.localReleases += 1;
     this.sessions.releaseIdle();
+  }
+
+  /**
+   * Moves every open session to `hostId` for the person signed in now onto
+   * the host-only token held now, ahead of the old one's end: one probe
+   * written on each, exactly that session. The token is the one already held,
+   * read without starting a mint; with none usable, nothing is sent. A session
+   * answered by a host process no longer current is skipped. Nothing is
+   * claimed, dialed, retried or recovered: a host with no open session opens
+   * its next call with the token held then.
+   */
+  async renewSessionCredentials(
+    hostId: string,
+    signIn: () => OpenFrameBearerSource | null,
+  ): Promise<void> {
+    const probe = this.credentialRenewalProbe;
+    const heldBearerFor = this.heldHostBearerFor;
+    const lease = signIn();
+    if (probe === undefined || heldBearerFor === undefined || lease === null)
+      return;
+    const bearer = heldBearerFor(hostId, lease);
+    if (bearer === null) return;
+    const options: HostRequestOptions = {
+      idempotencyKey: null,
+      authority: {
+        endpoint: { hostId, websocketUrl: null },
+        bearer,
+        abortSignal: new AbortController().signal,
+        // It reads the host's own status and spends no cloud capability.
+        cloudAuthorized: () => false,
+      },
+      replayMustBeKeyed: false,
+      requiredHostMethodVersion: null,
+    };
+    const current = this.sessions
+      .readySessions(hostId, lease.identity.userId)
+      .filter((session) => {
+        const owner = this.sessionOwners.get(session);
+        return owner !== undefined && this.releasedHosts.isCurrent(owner);
+      });
+    await Promise.all(
+      current.map((session) =>
+        probe((method, params) =>
+          session.call({
+            requestId: this.requestIdProvider(),
+            method,
+            params,
+            responseTimeoutMs: this.frameTimeoutMs,
+            options,
+            boundToDialRelease: false,
+          }),
+        ).catch(() => undefined),
+      ),
+    );
   }
 
   /** Require the capability on a fresh authenticated open, without sending a request. */
@@ -1344,10 +1431,14 @@ export class WsRpcClient<
         options.authority.bearer.identity.userId,
         websocketUrl,
       ) + (this.localOpenAuth === undefined ? "" : `\u0000${revision}`);
-    // The probe is answered at open, so it dials its own socket: a session
+    // A frozen manifest must never be shared with ordinary calls. The probe
+    // is answered at open, so it also dials its own socket: a session
     // another call opened would dispatch it, and the probe catch would take
     // that dispatched call's error for the host's answer to the probe.
-    if (this.probeAuthorities.has(options.authority))
+    if (
+      this.oneShotOpenManifest !== undefined ||
+      this.probeAuthorities.has(options.authority)
+    )
       return this.requestOnFreshSocket(
         { kind: "request", method, params },
         responseTimeoutMs,
@@ -1543,6 +1634,7 @@ export class WsRpcClient<
 
     try {
       const clientManifest = this.buildManifest();
+      const openManifest = this.oneShotOpenManifest ?? clientManifest.manifest;
       const probe = this.probeAuthorities.has(authority);
       const usesSessionGrant =
         !(
@@ -1661,7 +1753,7 @@ export class WsRpcClient<
         // or expire meanwhile. `prepareDiscoveryOpen` still reads it first,
         // so a call with no bearer fails before it dials.
         token,
-        manifest: clientManifest.manifest,
+        manifest: openManifest,
         optionalManifest: clientManifest.optionalManifest,
         capabilities:
           publish === null
@@ -1876,7 +1968,7 @@ export class WsRpcClient<
       ) {
         const sessionCompat = checkCompatibility(
           this.registry,
-          clientManifest.manifest,
+          openManifest,
           ackFrame.manifest,
           "client",
         );
@@ -2025,7 +2117,7 @@ export class WsRpcClient<
 
       const compat = checkCompatibility(
         this.registry,
-        clientManifest.manifest,
+        openManifest,
         ackFrame.manifest,
         "client",
       );

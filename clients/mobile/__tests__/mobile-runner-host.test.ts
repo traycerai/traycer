@@ -9,6 +9,10 @@ import {
 } from "vitest";
 import type { HttpOptions, PluginListenerHandle } from "@capacitor/core";
 import type {
+  HostPageViewBridge,
+  HostPageViewSupport,
+} from "@traycer-clients/shared/platform/host-page-view";
+import type {
   HostConnectivity,
   HostListItem,
 } from "@traycer/protocol/host/host-status";
@@ -16,8 +20,13 @@ import type {
   DeviceFlowResult,
   StoredCredentials,
   SystemSuspendCause,
+  TokenStoreChange,
 } from "@traycer-clients/shared/platform/runner-host";
 import { MobileRunnerHost, type FleetHostRow } from "../src/mobile-runner-host";
+import { AuthService } from "@/lib/auth/auth-service";
+import { createAuthBoundHostDirectory } from "@/lib/host/auth-bound-host-directory";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { MobileSandboxArtifacts } from "../src/sandbox-artifacts-plugin";
 import {
   MobileVoiceAudio,
@@ -285,6 +294,13 @@ vi.mock("capacitor-secure-storage-plugin", () => ({
 }));
 
 function runner(returnScheme: string | null): MobileRunnerHost {
+  return runnerWithPage(returnScheme, null);
+}
+
+function runnerWithPage(
+  returnScheme: string | null,
+  hostPageView: HostPageViewBridge | null,
+): MobileRunnerHost {
   return new MobileRunnerHost({
     signInUrl: "http://localhost:32352/sign-in",
     authnBaseUrl: "http://localhost:32350",
@@ -315,8 +331,23 @@ function runner(returnScheme: string | null): MobileRunnerHost {
     statusBarTap: null,
     deviceDictation: null,
     appBadge: null,
+    hostPageView,
     deliveredNotifications: null,
     voiceAudio: null,
+  });
+}
+
+function notifyWhen(
+  host: MobileRunnerHost,
+  present: boolean,
+): Promise<TokenStoreChange> {
+  return new Promise((resolve) => {
+    let dispose = (): void => undefined;
+    dispose = host.tokenStore.subscribe((change: TokenStoreChange) => {
+      if (change.present !== present) return;
+      dispose();
+      resolve(change);
+    }).dispose;
   });
 }
 
@@ -397,6 +428,7 @@ function runnerWithFleet(
     statusBarTap: null,
     deviceDictation: null,
     appBadge: null,
+    hostPageView: null,
     deliveredNotifications: null,
     voiceAudio: null,
   });
@@ -435,6 +467,7 @@ function runnerWithSandboxReason(
     statusBarTap: null,
     deviceDictation: null,
     appBadge: null,
+    hostPageView: null,
     deliveredNotifications: null,
     voiceAudio: null,
   });
@@ -530,6 +563,7 @@ function runnerAround(
     statusBarTap: null,
     deviceDictation: null,
     appBadge: null,
+    hostPageView: null,
     deliveredNotifications: null,
     voiceAudio: null,
   });
@@ -608,6 +642,7 @@ function runnerWithAuthSheet(
     statusBarTap: null,
     deviceDictation: null,
     appBadge: null,
+    hostPageView: null,
     deliveredNotifications: null,
     voiceAudio: null,
   });
@@ -685,6 +720,7 @@ function runnerWithVoiceAudio(voiceAudio: MobileVoiceAudio): MobileRunnerHost {
     statusBarTap: null,
     deviceDictation: null,
     appBadge: null,
+    hostPageView: null,
     deliveredNotifications: null,
     voiceAudio,
   });
@@ -952,6 +988,132 @@ describe("MobileRunnerHost", () => {
     ]);
   });
 
+  it("closes the host page when the token store signs out", async () => {
+    let closed = 0;
+    const support: HostPageViewSupport = { localhostSubdomains: true };
+    const hostPageView: HostPageViewBridge = {
+      support: async () => support,
+      open: async () => "ended",
+      close: async () => {
+        closed += 1;
+      },
+    };
+    const host = runnerWithPage(null, hostPageView);
+
+    const signedIn = notifyWhen(host, true);
+    await host.tokenStore.signIn(
+      { token: "access-fixture", refreshToken: "refresh-fixture" },
+      { id: "user-1", email: "user@example.com", name: "User" },
+    );
+    await signedIn;
+    expect(closed).toBe(0);
+
+    const signedOut = notifyWhen(host, false);
+    await host.tokenStore.delete();
+    await signedOut;
+    expect(closed).toBe(1);
+  });
+
+  it("keeps the host page open for the same user and closes it when the user changes", async () => {
+    let closed = 0;
+    const hostPageView: HostPageViewBridge = {
+      support: async () => ({ localhostSubdomains: true }),
+      open: async () => "ended",
+      close: async () => {
+        closed += 1;
+      },
+    };
+    const host = runnerWithPage(null, hostPageView);
+
+    await host.tokenStore.signIn(
+      { token: "access-user-1", refreshToken: "refresh-user-1" },
+      { id: "user-1", email: "user-1@example.com", name: "User 1" },
+    );
+    await host.tokenStore.signIn(
+      {
+        token: "rotated-access-user-1",
+        refreshToken: "rotated-refresh-user-1",
+      },
+      { id: "user-1", email: "user-1@example.com", name: "User 1" },
+    );
+    expect(closed).toBe(0);
+
+    await host.tokenStore.signIn(
+      { token: "access-user-2", refreshToken: "refresh-user-2" },
+      { id: "user-2", email: "user-2@example.com", name: "User 2" },
+    );
+    expect(closed).toBe(1);
+  });
+
+  it("keeps the injected host page open when credential rotation succeeds", async () => {
+    let closed = 0;
+    const hostPageView: HostPageViewBridge = {
+      support: async () => ({ localhostSubdomains: true }),
+      open: async () => "ended",
+      close: async () => {
+        closed += 1;
+      },
+    };
+    const host = runnerWithPage(null, hostPageView);
+
+    await host.tokenStore.signIn(
+      {
+        token: "access-before-rotation",
+        refreshToken: "refresh-before-rotation",
+      },
+      { id: "user-1", email: "user-1@example.com", name: "User 1" },
+    );
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        token: "access-after-rotation",
+        refreshToken: "refresh-after-rotation",
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      host.tokenStore.rotate({
+        userId: "user-1",
+        token: "access-before-rotation",
+      }),
+    ).resolves.toMatchObject({
+      outcome: "applied",
+      pair: {
+        token: "access-after-rotation",
+        refreshToken: "refresh-after-rotation",
+      },
+    });
+    await expect(host.tokenStore.get()).resolves.toMatchObject({
+      token: "access-after-rotation",
+      refreshToken: "refresh-after-rotation",
+      user: { id: "user-1" },
+    });
+    expect(closed).toBe(0);
+  });
+
+  it("closes the host page when a write replaces the restored account", async () => {
+    nativeMocks.storage.set(
+      CREDENTIALS_KEY,
+      JSON.stringify(credentialsRecord("restored-user")),
+    );
+    let closed = 0;
+    const hostPageView: HostPageViewBridge = {
+      support: async () => ({ localhostSubdomains: true }),
+      open: async () => "ended",
+      close: async () => {
+        closed += 1;
+      },
+    };
+    const host = runnerWithPage(null, hostPageView);
+
+    await host.tokenStore.signIn(
+      { token: "access-new-user", refreshToken: "refresh-new-user" },
+      { id: "new-user", email: "new-user@example.com", name: "New User" },
+    );
+
+    expect(closed).toBe(1);
+  });
+
   it("keeps the sign-in event's user when the first stored read later resolves signed out", async () => {
     const gate = gateSecondCredentialsRead("{}", "hold");
     const host = runnerWithFleet(() => Promise.resolve([]));
@@ -1192,6 +1354,44 @@ describe("MobileRunnerHost", () => {
     await listing;
 
     expect(published).not.toHaveBeenCalled();
+  });
+
+  it("fleetHoldsListing acknowledges the listing listRegisteredHosts adopted, and no copy of it", async () => {
+    const { host, setRegistry } = await signedInOverRegistry([
+      registryRow("a-host", "offline", null),
+    ]);
+    setRegistry([registryRow("a-host", "connectable", null)]);
+
+    const listing = await host.listRegisteredHosts("access-token");
+    if (listing.kind !== "ok") throw new Error("listing failed");
+
+    expect(host.fleetHoldsListing(listing.response)).toBe(true);
+    expect(host.fleetHoldsListing(structuredClone(listing.response))).toBe(
+      false,
+    );
+  });
+
+  it("fleetHoldsListing does not acknowledge a listing read with a bearer that is not the stored one", async () => {
+    const { host } = await signedInOverRegistry([
+      registryRow("a-host", "offline", null),
+    ]);
+
+    const listing = await host.listRegisteredHosts("another-accounts-token");
+    if (listing.kind !== "ok") throw new Error("listing failed");
+
+    expect(host.fleetHoldsListing(listing.response)).toBe(false);
+  });
+
+  it("fleetHoldsListing stops acknowledging an adopted listing once the identity moves", async () => {
+    const { host } = await signedInOverRegistry([
+      registryRow("a-host", "offline", null),
+    ]);
+    const listing = await host.listRegisteredHosts("access-token");
+    if (listing.kind !== "ok") throw new Error("listing failed");
+
+    host.selectionIdentity.set("user-2");
+
+    expect(host.fleetHoldsListing(listing.response)).toBe(false);
   });
 
   it("an older refreshHostFleet finishing after a newer listing does not overwrite it", async () => {
@@ -3400,6 +3600,156 @@ describe("MobileRunnerHost", () => {
       const host = runner(null);
 
       expect(host.sandboxArtifacts).toBeNull();
+    });
+  });
+
+  /**
+   * The phone's real composition - this runner host under the real
+   * `AuthService` and the directory the app builds on it - against a registry
+   * whose answers the test scripts, one per `GET /api/v3/hosts` in call order.
+   * Asserts what the "Couldn't load your hosts" card reads:
+   * `hasFailedDiscovery()`.
+   */
+  describe("the hosts card reflects the listing the person can see", () => {
+    const opened: Array<{
+      readonly auth: AuthService;
+      readonly directory: HostDirectoryService;
+    }> = [];
+
+    afterEach(() => {
+      for (const { auth, directory } of opened.splice(0)) {
+        directory.dispose();
+        auth.dispose();
+      }
+      useAuthStore.getState().setSignedOut();
+    });
+
+    function userRecordResponse(userId: string): Response {
+      return Response.json(
+        {
+          user: {
+            id: userId,
+            name: "User",
+            providerId: `gh-${userId}`,
+            providerHandle: userId,
+            providerType: "GITHUB",
+            email: "user@example.com",
+            avatarUrl: null,
+            activatedAt: null,
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+            lastSeenAt: null,
+            privacyMode: false,
+            isLearningEnabled: true,
+          },
+          userSubscription: {
+            id: `sub-${userId}`,
+            userID: userId,
+            orgID: null,
+            teamID: null,
+            customerId: `cus-${userId}`,
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+            subscriptionExpiry: null,
+            trialEndsAt: null,
+            subscriptionStatus: "FREE",
+            hasPaymentMethod: false,
+            isInTrial: false,
+            rechargeRateSeconds: 0,
+          },
+          teamSubscriptions: [],
+          payAsYouGoUsage: { allowPayAsYouGo: false },
+        },
+        { headers: { "x-traycer-user-record-version": "2.0" } },
+      );
+    }
+
+    /**
+     * Signs `user-1` in on a phone whose registry lists `a-host` while
+     * `registry.answers` is empty, and otherwise answers each read with the
+     * next scripted answer. The directory is built but not started.
+     */
+    async function signedInPhone() {
+      const registry = {
+        answers: [] as Array<"ok" | "fail">,
+        reads: 0,
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>((input) => {
+          const url = String(input);
+          if (url.includes("/api/v3/user/negotiated")) {
+            return Promise.resolve(userRecordResponse("user-1"));
+          }
+          if (!url.includes("/api/v3/hosts")) {
+            return Promise.resolve(new Response(null, { status: 404 }));
+          }
+          registry.reads += 1;
+          const answer = registry.answers.shift() ?? "ok";
+          return Promise.resolve(
+            answer === "ok"
+              ? Response.json({
+                  hosts: [registryRow("a-host", "connectable", null)],
+                })
+              : new Response(null, { status: 503 }),
+          );
+        }),
+      );
+      const host = runner(null);
+      await host.tokenStore.signIn(
+        { token: "access-token", refreshToken: "refresh-token" },
+        { id: "user-1", email: "user@example.com", name: "User" },
+      );
+      await vi.waitFor(() => {
+        expect(host.selectionIdentity.current().identityKey).toBe("user-1");
+      });
+      const auth = new AuthService({ runnerHost: host });
+      await auth.start();
+      await vi.waitFor(() => {
+        expect(useAuthStore.getState().status).toBe("signed-in");
+      });
+      const directory = createAuthBoundHostDirectory({
+        auth,
+        runnerHost: host,
+        remoteFetcher: null,
+        localHostIdSeeder: () => Promise.resolve(null),
+        onRegistryPollTick: null,
+      });
+      opened.push({ auth, directory });
+      return { host, directory, registry };
+    }
+
+    async function listedHostIds(
+      directory: HostDirectoryService,
+    ): Promise<string[]> {
+      return (await directory.list()).map((entry) => entry.hostId);
+    }
+
+    it("concludes on a listing the fleet adopted, though a second read of the registry would fail", async () => {
+      const { directory, registry } = await signedInPhone();
+      const readsBefore = registry.reads;
+      registry.answers.push("ok", "fail", "fail");
+
+      await directory.start();
+
+      expect(directory.hasConcludedDiscovery()).toBe(true);
+      expect(await listedHostIds(directory)).toEqual(["a-host"]);
+      expect(directory.hasFailedDiscovery()).toBe(false);
+      expect(registry.reads - readsBefore).toBe(1);
+    });
+
+    it("shows the failure when a later listing fails, after an earlier one was adopted", async () => {
+      const { directory, registry } = await signedInPhone();
+      registry.answers.push("ok");
+      await directory.start();
+      expect(directory.hasConcludedDiscovery()).toBe(true);
+      expect(directory.hasFailedDiscovery()).toBe(false);
+
+      registry.answers.push("fail", "fail");
+      await directory.refresh();
+
+      expect(directory.hasFailedDiscovery()).toBe(true);
+      expect(await listedHostIds(directory)).toEqual(["a-host"]);
     });
   });
 });

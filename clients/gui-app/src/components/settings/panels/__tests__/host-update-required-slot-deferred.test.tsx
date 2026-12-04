@@ -45,13 +45,7 @@ vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => {
 });
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type {
@@ -206,7 +200,7 @@ afterEach(() => {
 });
 
 describe("<HostUpdateRequiredSlot /> - a deferred applyStaged outcome, through the real older-host hook", () => {
-  it("shows the refusal inline and does not call convergeReady or a toast", async () => {
+  it("shows the deferred status inline and does not call convergeReady or a toast", async () => {
     seedLeases([INCOMPATIBLE]);
     const applyStaged = vi.fn(() =>
       Promise.resolve({ kind: "deferred" as const, message: SENTENCE }),
@@ -218,11 +212,7 @@ describe("<HostUpdateRequiredSlot /> - a deferred applyStaged outcome, through t
 
     fireEvent.click(screen.getByTestId("host-scope-update-host"));
 
-    await waitFor(() => {
-      expect(
-        screen.getByTestId("host-ensure-failure-message").textContent,
-      ).toBe(SENTENCE);
-    });
+    expect((await screen.findByRole("status")).textContent).toBe(SENTENCE);
     expect(applyStaged).toHaveBeenCalledWith("manual", false);
     expect(convergeReady).not.toHaveBeenCalled();
     expect(toastCalls).toEqual([]);

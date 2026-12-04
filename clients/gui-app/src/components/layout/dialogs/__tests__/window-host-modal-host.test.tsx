@@ -1823,6 +1823,7 @@ describe("<WindowHostModalHost />", () => {
       auth: { revalidateForReconnect: () => Promise.resolve("rejected") },
       authnBaseUrl: fixture.runnerHost.authnBaseUrl,
       hostTokens: fixture.runnerHost.hostTokens,
+      credentialRenewal: null,
       requestId: () => "tile-read",
       onRemoteAvailabilityRecovered: () => undefined,
       onRemoteSessionTerminal: () => undefined,
@@ -3076,7 +3077,7 @@ describe("<WindowHostModalHost />", () => {
     ).toBeNull();
   });
 
-  it("the real older-host cover restores its actions after a failed update and keeps the auth toast", async () => {
+  it("the real older-host cover shows a failed update inline and restores its actions", async () => {
     const fixture = await createModalHostRuntimeFixture(
       remoteHostEntry("1.5.4", "current"),
       "fail-update",
@@ -3101,14 +3102,12 @@ describe("<WindowHostModalHost />", () => {
       within(surface).getByTestId("window-host-modal-update-host"),
     );
 
-    await waitFor(() => {
-      expect(hostPolicyPatchCalls).toBe(1);
-      expect(authErrorToastHarness.show).toHaveBeenCalledTimes(1);
-    });
-    const toastCall = authErrorToastHarness.show.mock.calls.at(0);
-    if (toastCall === undefined)
-      throw new Error("update failure toast missing");
-    expect(toastCall[1]).toBe("Couldn't update this host.");
+    const failure = await within(surface).findByRole("alert");
+    expect(failure.textContent).toContain(
+      "Couldn't reach Traycer to update this host.",
+    );
+    expect(hostPolicyPatchCalls).toBe(1);
+    expect(authErrorToastHarness.show).not.toHaveBeenCalled();
     await waitFor(() => {
       const updateButton = within(surface).getByTestId(
         "window-host-modal-update-host",

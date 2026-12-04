@@ -579,7 +579,7 @@ export function createSimulatorStreamController(
       case "closed": {
         if (reason === null || reason.kind === "caller") return;
         if (isIncompatibleCloseForMethod(reason, "simulator.stream")) {
-          // The host predates the stream: no reopen can change that.
+          // The host predates the stream: no reopen helps until it is updated.
           fail(SIMULATOR_HOST_TOO_OLD_MESSAGE, true);
           return;
         }

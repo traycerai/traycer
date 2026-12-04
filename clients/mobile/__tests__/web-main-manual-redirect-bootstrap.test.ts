@@ -49,11 +49,24 @@ async function mockGuiAppWithRealWindowLineage(): Promise<{
     initializeWindowLineage: lineage.initializeWindowLineage,
     setMobileApp: vi.fn(),
     setMobileAppPlatform: vi.fn(),
+    setNativeCompositionEnd: vi.fn(),
     setPhoneLayoutOnly: vi.fn(),
     setRetentionProfile: vi.fn(),
   }));
   return lineage;
 }
+
+vi.mock("@traycer-clients/gui-app", () => ({
+  DESKTOP_RETENTION_PROFILE: {},
+  MOBILE_RETENTION_PROFILE: {},
+  TraycerApp: () => null,
+  hostRpcRegistry: {},
+  setMobileApp: vi.fn(),
+  setMobileAppPlatform: vi.fn(),
+  setNativeCompositionEnd: vi.fn(),
+  setPhoneLayoutOnly: vi.fn(),
+  setRetentionProfile: vi.fn(),
+}));
 vi.mock("@traycer-clients/shared/host-client/remote-fetcher", () => ({
   fetchRegisteredHostsViaHttp: vi.fn(),
 }));

@@ -22,6 +22,7 @@ import type {
 } from "@traycer/protocol/host-transport/remote/auth";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type {
+  AttachGrant,
   AttachGrantAttempt,
   AttachGrantProvision,
   AttemptGrantProvider,
@@ -192,13 +193,12 @@ export interface RemoteSessionOptions<
   | "unaryResponseMs"
 > {
   readonly grantProvider: SignInBudgetedGrantProvider;
-  /**
-   * The host-only token, for every host kind: `OPEN` presents it in `authz`
-   * v2 with an EMPTY bearer, and a `CREDENTIAL_UPDATE` carries a renewed one
-   * in `bearer`. The sign-in token reaches a host only through
-   * {@link releasedSignOn}.
-   */
+  /** The shared host-only token for live credential updates. */
   readonly hostToken: () => string | null;
+  /** The single-use host token bought with this relay attach. */
+  readonly takeOpenHostToken?: (
+    grant: AttachGrant,
+  ) => { readonly token: string; readonly current: () => boolean } | null;
   readonly auth: HostTokenSessionRevalidator | null;
   readonly door: HostDoorObserver | null;
   readonly evidence: TransportEvidenceReporter;
@@ -315,10 +315,7 @@ function bearerReader(bearer: BearerSourceProvider): () => string | null {
   };
 }
 
-function hostTokenOpenAuth(
-  readHostToken: () => string | null,
-): RemoteSessionOpenAuth | null {
-  const grant = readHostToken();
+function hostTokenOpenAuth(grant: string | null): RemoteSessionOpenAuth | null {
   if (grant === null) {
     return null;
   }
@@ -539,6 +536,7 @@ function createHostTokenRemoteSessionAuth(
   hostId: string,
   grantProvider: SignInBudgetedGrantProvider,
   readHostToken: () => string | null,
+  readOpenHostToken: (grant: AttachGrant) => string | null,
   auth: HostTokenSessionRevalidator | null,
   door: HostDoorObserver | null,
   releasedSignOn: RemoteReleasedSignOn | null,
@@ -549,6 +547,7 @@ function createHostTokenRemoteSessionAuth(
       hostId,
       grantProvider,
       readHostToken,
+      readOpenHostToken,
       auth,
       door,
       releasedSignOn,
@@ -575,9 +574,9 @@ function createHostTokenRemoteSessionAuth(
     grantProvider: tracking.grantProvider,
     auth: {
       missingOpenAuthCause: "missing-host-token",
-      readOpenAuth: () => {
+      readOpenAuth: (grant) => {
         dialOwner = processReleasedHosts.currentInstance(hostId);
-        return hostTokenOpenAuth(readHostToken);
+        return hostTokenOpenAuth(readOpenHostToken(grant));
       },
       readCredentialUpdateBearer: readHostToken,
       currentFingerprint: readHostToken,
@@ -624,6 +623,7 @@ function createReleasedSignOnSessionAuth(
   hostId: string,
   grantProvider: SignInBudgetedGrantProvider,
   readHostToken: () => string | null,
+  readOpenHostToken: (grant: AttachGrant) => string | null,
   auth: HostTokenSessionRevalidator | null,
   door: HostDoorObserver | null,
   releasedSignOn: RemoteReleasedSignOn,
@@ -795,7 +795,7 @@ function createReleasedSignOnSessionAuth(
   };
   const sessionAuth: RemoteSessionAuth = {
     missingOpenAuthCause: "missing-host-token",
-    readOpenAuth: () => {
+    readOpenAuth: (grant) => {
       dialsStarted += 1;
       signInsGiven.clear();
       dialOwner = hosts.currentInstance(hostId);
@@ -832,7 +832,7 @@ function createReleasedSignOnSessionAuth(
       signInFromMemory = false;
       signInUserId = null;
       plan = HOST_TOKEN_PLAN;
-      return hostTokenOpenAuth(readHostToken);
+      return hostTokenOpenAuth(readOpenHostToken(grant));
     },
     // Asked once an open or a credential update is sealed: one carrying the
     // sign-in goes only while the row, its authority and the host still allow
@@ -963,11 +963,26 @@ function toProtocolSessionOptions<
       auth: createClientPoolSessionAuth(bearer, auth),
     };
   }
-  const { hostToken, auth, door, releasedSignOn, ...coreOptions } = options;
+  const {
+    hostToken,
+    takeOpenHostToken,
+    auth,
+    door,
+    releasedSignOn,
+    ...coreOptions
+  } = options;
+  let openGrantCurrent: (() => boolean) | undefined;
+  const readOpenHostToken = (grant: AttachGrant): string | null => {
+    if (takeOpenHostToken === undefined) return hostToken();
+    const opening = takeOpenHostToken(grant);
+    openGrantCurrent = opening?.current;
+    return opening !== null && opening.current() ? opening.token : null;
+  };
   const dial = createHostTokenRemoteSessionAuth(
     options.hostId,
     options.grantProvider,
     hostToken,
+    readOpenHostToken,
     auth,
     door,
     releasedSignOn,
@@ -977,6 +992,14 @@ function toProtocolSessionOptions<
     ...coreOptions,
     ...clientWiring,
     grantProvider: dial.grantProvider,
-    auth: dial.auth,
+    auth: {
+      ...dial.auth,
+      sealedStillWritable: (bearer) =>
+        // An empty bearer identifies the OPEN carrying the attach's grant.
+        (bearer !== "" ||
+          takeOpenHostToken === undefined ||
+          openGrantCurrent?.() === true) &&
+        dial.auth.sealedStillWritable?.(bearer) !== false,
+    },
   };
 }

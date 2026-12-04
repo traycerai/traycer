@@ -146,6 +146,15 @@ export class RemoteStreamClient<
   }
 
   /**
+   * See {@link IHostStreamClient.noteHostMayHaveRestarted}. The session keeps
+   * its connection with no stream on it, so it learns what the host serves
+   * again by itself.
+   */
+  noteHostMayHaveRestarted(reason: string): void {
+    this.session.redialIfWaiting(reason);
+  }
+
+  /**
    * Whether the session backing THIS client is carrying traffic right now
    * (see {@link IRemoteSession.isReady}) - full attach through the host's own
    * `openAck`, with the host still attached at the relay. What any one stream

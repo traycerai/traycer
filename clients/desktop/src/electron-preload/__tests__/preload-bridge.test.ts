@@ -1614,6 +1614,25 @@ describe("preload host-token era reads", () => {
     vi.unstubAllGlobals();
   });
 
+  it("reads when the sign-in main holds ends from main, for the person asked, and nothing for an answer that is not one", async () => {
+    const endsAt = 1_900_000_600_000;
+    const bridge = await loadPreload({
+      authnApiUrl: undefined,
+      desktopDev: undefined,
+      initialRouteArg: undefined,
+      invokeFn: undefined,
+      sendSyncFn: (channel, userId) =>
+        channel !== RunnerHostSync.hostTokensSignInEndsAt
+          ? null
+          : userId === "user-a"
+            ? endsAt
+            : "not an end",
+    });
+
+    expect(bridge.hostTokens.signInEndsAt("user-a")).toBe(endsAt);
+    expect(bridge.hostTokens.signInEndsAt("user-b")).toBeNull();
+  });
+
   it("uses the main-era sync read once and keeps current and bearer reads local", async () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,

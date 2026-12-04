@@ -166,6 +166,7 @@ export function useBotMemory(args: {
   const { lastEvent, sendRefresh } = useSharedStreamSubscription({
     registry: sessions,
     sessionKey,
+    hostId,
     // Opened while support is unknown too: a host without the method says
     // so as it answers, and the reading turns `unsupported` then.
     enabled: enabled && support !== "unsupported",

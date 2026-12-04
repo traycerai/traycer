@@ -306,5 +306,5 @@ function findSamePageTab(
 function navigateTab(hostId: string, tab: MatchedTab, url: string): void {
   const binding = electronTabBinding(hostId, tab.sessionId, tab.tabId);
   if (binding === null) return;
-  void binding.control({ kind: "navigate", url }).catch(ignoreError);
+  void binding.control({ kind: "navigate", url }, "app").catch(ignoreError);
 }

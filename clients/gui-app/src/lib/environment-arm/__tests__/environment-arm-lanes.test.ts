@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   FakeStreamClient,
   FakeStreamSession,
@@ -9,6 +10,7 @@ import type {
   StreamCloseReason,
   StreamFrameEnvelope,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
+import { installHostRow } from "@/hooks/host/__tests__/installed-host-row";
 import {
   createEnvironmentArmLanes,
   type EnvironmentArmFrame,
@@ -227,6 +229,20 @@ describe("createEnvironmentArmLanes", () => {
       expect(sessions).toHaveLength(1);
     },
   );
+
+  it("reopens an arm the pool could not serve once the pool reports another version", async () => {
+    const pool = installHostRow({ ...mockLocalHostEntry, version: "1.0.0" });
+    lanes.acquire({ ...spec("k"), reopenedFromEnd: ["reopened"] });
+    sessions[0]?.closeWith(fatal("INCOMPATIBLE"));
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(lanes.read("k", [])).toEqual(["ended"]);
+    expect(sessions).toHaveLength(1);
+
+    pool.report({ ...mockLocalHostEntry, version: "2.0.0" });
+
+    expect(sessions).toHaveLength(2);
+    expect(lanes.read("k", [])).toEqual(["reopened"]);
+  });
 
   it("reopens an ended arm when asked", () => {
     lanes.acquire(spec("k"));

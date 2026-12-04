@@ -70,6 +70,7 @@ function host(): MobileRunnerHost {
     appBadge: null,
     deliveredNotifications: null,
     voiceAudio: null,
+    hostPageView: null,
   });
 }
 

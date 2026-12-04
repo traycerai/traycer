@@ -9,6 +9,8 @@ import {
   type FocusEvent,
   type PointerEvent,
 } from "react";
+import { HOSTED_TILE_INSTANCE_ID_ATTRIBUTE } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
+import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 
 /**
  * Pane activation deferral contract.
@@ -130,7 +132,23 @@ export function shouldYieldPaneActivationRouteFocus(
   return (
     routeTarget.contains(origin.scope) ||
     origin.scope.contains(routeTarget) ||
-    routeTarget.contains(origin.element)
+    routeTarget.contains(origin.element) ||
+    hostsRouteTarget(origin.scope, routeTarget)
+  );
+}
+
+/**
+ * A hosted tile's page, and what the app draws over it, sit outside the
+ * tile's record, so containment cannot show that a press there owns the
+ * record or its pane. The scope's hosted ownership can.
+ */
+function hostsRouteTarget(scope: Element, routeTarget: Element): boolean {
+  const ownership = resolveHostedTileOwnership(scope);
+  if (ownership === null) return false;
+  return (
+    routeTarget.getAttribute(HOSTED_TILE_INSTANCE_ID_ATTRIBUTE) ===
+      ownership.instanceId ||
+    routeTarget.getAttribute("data-group-id") === ownership.paneId
   );
 }
 
@@ -180,8 +198,9 @@ export function runAfterPaneActivationFocusIntent(
 }
 
 export interface PaneActivationOwnership {
-  readonly claimFocus: (event: PaneActivationClaimEvent) => void;
-  readonly claimPointerDown: (event: PaneActivationClaimEvent) => void;
+  /** Each claim returns whether it marked the pane's focus intent. */
+  readonly claimFocus: (event: PaneActivationClaimEvent) => boolean;
+  readonly claimPointerDown: (event: PaneActivationClaimEvent) => boolean;
   readonly focusIntent: PaneActivationFocusIntent;
   readonly onFocusCapture: (event: FocusEvent<HTMLElement>) => void;
   readonly onPointerCancelCapture: () => void;
@@ -349,29 +368,30 @@ export function usePaneActivationOwnership(input: {
   }, []);
 
   const claimPointerDown = useCallback(
-    (event: PaneActivationClaimEvent) => {
-      if (active || event.defaultPrevented) return;
-      if (ownsPaneActivationFocus(event.target)) {
-        mark(event.target, event.scope);
-      }
+    (event: PaneActivationClaimEvent): boolean => {
+      if (active || event.defaultPrevented) return false;
+      const marks = ownsPaneActivationFocus(event.target);
+      if (marks) mark(event.target, event.scope);
       if (isPaneActivationDeferred(event.target)) {
         deferredGestureRef.current = gestureEpochRef.current;
-        return;
+        return marks;
       }
       clearDeferredGesture();
       activate();
+      return marks;
     },
     [activate, active, clearDeferredGesture, mark],
   );
 
   const claimFocus = useCallback(
-    (event: PaneActivationClaimEvent) => {
-      if (active || event.defaultPrevented) return;
+    (event: PaneActivationClaimEvent): boolean => {
+      if (active || event.defaultPrevented) return false;
       // Mouse focus inside a deferred subtree belongs to the in-flight action;
       // activation completes after its click, not midway through the gesture.
-      if (deferredGestureRef.current !== null) return;
+      if (deferredGestureRef.current !== null) return false;
       mark(event.target, event.scope);
       activate();
+      return true;
     },
     [activate, active, mark],
   );
@@ -434,12 +454,22 @@ export function usePaneActivationOwnership(input: {
     };
   }, [clearDeferredGesture]);
 
-  return {
-    claimFocus,
-    claimPointerDown,
-    focusIntent,
-    onFocusCapture,
-    onPointerCancelCapture: clearDeferredGesture,
-    onPointerDownCapture,
-  };
+  return useMemo(
+    () => ({
+      claimFocus,
+      claimPointerDown,
+      focusIntent,
+      onFocusCapture,
+      onPointerCancelCapture: clearDeferredGesture,
+      onPointerDownCapture,
+    }),
+    [
+      claimFocus,
+      claimPointerDown,
+      clearDeferredGesture,
+      focusIntent,
+      onFocusCapture,
+      onPointerDownCapture,
+    ],
+  );
 }

@@ -13,7 +13,7 @@ import { useEndedSandboxHost } from "@/stores/sandboxes/ended-sandbox-hosts-stor
 import { CHAT_PENDING_MOVE_LINE } from "@/lib/chats/chat-pending-move-copy";
 import {
   hostIsBehindClient,
-  HOST_UPDATE_SKEW_COPY,
+  hostAppVersionFromDirectoryEntry,
 } from "@/lib/host/version-skew-copy";
 import {
   buildReportIssueDraftContext,
@@ -35,12 +35,12 @@ import {
 } from "./chat-pre-content";
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { ChatStateLineContext } from "./chat-state-line";
-import { useChatTileHostUpdate } from "./use-chat-tile-host-update";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 
 // The chat tile's body before it has a transcript. Kept separate from
 // chat-tile.tsx so Fast Refresh stays intact: components only here. The arms
-// and their words are pure functions in `chat-pre-content.ts`, and the
-// host-update affordance is a hook in its own module.
+// and their words are pure functions in `chat-pre-content.ts`.
 
 /** The session's side of the wait, for a tile that has a handle. */
 export interface ChatTilePreContentSession {
@@ -68,12 +68,6 @@ export interface ChatTilePreContentSession {
  * the session view before the first snapshot. `classifyChatPreContent` picks
  * the arm, from the one wait `ChatTile` records above both (`frame`), so the
  * handle arriving restarts no deadline.
- *
- * It needs a ROUTER above it: `useChatTileHostUpdate` reaches `useRouter()`
- * through `useSystemTabModalActions` to offer the Settings jump. Every suite
- * that mounts a real `<ChatTile>` already wraps in `TestRouterProvider`; a new
- * one that renders this without a router fails here, on a hook it never asked
- * for, so it is named rather than left to be rediscovered.
  */
 export function ChatTilePreContent(props: {
   readonly testId: string;
@@ -86,7 +80,7 @@ export function ChatTilePreContent(props: {
   const fromPool = frame.reachability.hostKind === "pool";
   const servingHostId = fromPool ? POOL_HOST_ID : tabHostId;
   const lease = useHostLease(servingHostId);
-  const hostUpdate = useChatTileHostUpdate();
+  const hostEntry = useHostDirectoryEntry(servingHostId);
   const ended = useEndedSandboxHost(servingHostId);
   const hostLabel = useChatTileHostLabel(frame.reachability, servingHostId);
   const stateLine = useContext(ChatStateLineContext);
@@ -122,7 +116,9 @@ export function ChatTilePreContent(props: {
     // host update on versions it cannot compare - and a slow load is not yet
     // an attributed skew.
     hostBehindClient: hostIsBehindClient({
-      hostAppVersion: fromPool ? null : hostUpdate.hostAppVersion,
+      hostAppVersion: fromPool
+        ? null
+        : hostAppVersionFromDirectoryEntry(hostEntry),
       clientAppVersion: MINIMUM_HOST_VERSION,
     }),
     hasReadySession: frame.hasReadySession,
@@ -178,7 +174,7 @@ export function ChatTilePreContent(props: {
   const actions = (
     <ChatTilePreContentActions
       view={view}
-      onOpenHostUpdate={hostUpdate.openHostUpdate}
+      hostId={tabHostId}
       onTryAgain={onTryAgain}
       report={report}
     />
@@ -287,7 +283,7 @@ function ChatTilePreContentBody(props: {
 
 function ChatTilePreContentActions(props: {
   readonly view: ChatPreContentView;
-  readonly onOpenHostUpdate: () => void;
+  readonly hostId: string;
   readonly onTryAgain: (() => void) | null;
   readonly report: () => ReportIssueDraftContext;
 }): ReactNode {
@@ -301,19 +297,12 @@ function ChatTilePreContentActions(props: {
   }
   return (
     <div className="flex flex-wrap justify-center gap-2">
-      {/* Offered only for a HOST that has to move. "Update the app" is a
-          different remedy on a different surface (the app updater), and this
-          jump would send that reader to a host page with nothing to fix. */}
       {view.offersHostUpdate ? (
-        <Button
-          type="button"
-          variant="default"
-          size="sm"
-          data-testid="chat-tile-host-update"
-          onClick={props.onOpenHostUpdate}
-        >
-          {HOST_UPDATE_SKEW_COPY.action}
-        </Button>
+        <HostUpdateAction
+          key={props.hostId}
+          hostId={props.hostId}
+          testId="chat-tile-host-update"
+        />
       ) : null}
       {props.onTryAgain === null ? null : (
         <Button
