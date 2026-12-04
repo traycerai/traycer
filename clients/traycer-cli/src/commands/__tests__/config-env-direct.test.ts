@@ -83,6 +83,9 @@ import { buildConfigEnvDeleteCommand } from "../config-env-delete";
 import { buildConfigEnvGetCommand } from "../config-env-get";
 import { buildConfigEnvListCommand } from "../config-env-list";
 import { buildConfigEnvSetCommand } from "../config-env-set";
+import { buildConfigShellAddCommand } from "../config-shell-add";
+import { buildConfigShellRemoveCommand } from "../config-shell-remove";
+import { buildConfigShellRevertArgsCommand } from "../config-shell-revert-args";
 import { configShellGetCommand } from "../config-shell-get";
 import { configShellResetCommand } from "../config-shell-reset";
 import { buildConfigShellSetCommand } from "../config-shell-set";
@@ -468,6 +471,28 @@ describe("config env direct environment storage", () => {
     });
     expect(await configFileContents()).toBe(before);
   });
+
+  it.each(["desktop", "agent"] as const)(
+    "writes to the environment with a stored sign-in in a %s session",
+    async (session) => {
+      await signInAndEnroll();
+      if (session === "desktop") h.runByDesktop.mockReturnValue(true);
+      else h.isAgentSession.mockReturnValue(true);
+      const before = await configFileContents();
+
+      await buildConfigEnvSetCommand({ key: "SESSION_KEY", value: "value" })(
+        makeCtx(),
+      );
+
+      expect(lastCall("PUT", VARIABLE_ITEM_PATH)?.body).toMatchObject({
+        key: "SESSION_KEY",
+        value: { value: "value" },
+        revision: null,
+      });
+      expect(await configFileContents()).toBe(before);
+      expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+    },
+  );
 
   it("deletes an environment row with its revision and reports missing rows without DELETE", async () => {
     await signInAndEnroll();
@@ -1286,7 +1311,7 @@ describe("config env direct environment storage", () => {
     expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
   });
 
-  it("uses the running host when authn loses the items read before a write", async () => {
+  it("reports authn unreachable without asking the host when the items read fails", async () => {
     await signInAndEnroll();
     vi.stubGlobal(
       "fetch",
@@ -1322,21 +1347,107 @@ describe("config env direct environment storage", () => {
       hostId: "host-test-1",
       websocketUrl: "ws://127.0.0.1:4321/rpc",
     });
-    h.callHostRpcAtResolvedEndpoint.mockResolvedValue({
-      key: "ITEMS_READ_FALLBACK",
-      value: "host-value",
-    });
-
-    await buildConfigEnvSetCommand({
+    const error = await buildConfigEnvSetCommand({
       key: "ITEMS_READ_FALLBACK",
       value: "requested",
-    })(makeCtx());
+    })(makeCtx()).catch((value: unknown) => value);
 
+    expect(error).toMatchObject({ code: CLI_ERROR_CODES.CLOUD_UNREACHABLE });
+    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+    expect(await configFileContents()).toBeNull();
+  });
+
+  it.each(["desktop", "agent"] as const)(
+    "asks the Local host to save when placement is unreachable from %s",
+    async (session) => {
+      await signInAndEnroll();
+      if (session === "desktop") h.runByDesktop.mockReturnValue(true);
+      else {
+        vi.stubEnv("TRAYCER_AGENT_ID", "agent-fixture");
+        h.isAgentSession.mockReturnValue(true);
+      }
+      try {
+        failFetch();
+        runHost("host-test-1", {
+          "config.env.set": { key: "OFFLINE_KEY", value: "value" },
+        });
+        const result = await buildConfigEnvSetCommand({
+          key: "OFFLINE_KEY",
+          value: "value",
+        })(makeCtx());
+        expect(result.data).toMatchObject({
+          key: "OFFLINE_KEY",
+          value: "value",
+        });
+        expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledWith(
+          "config.env.set",
+          { key: "OFFLINE_KEY", value: "value", executableWriteGrant: null },
+          expect.anything(),
+          expect.anything(),
+          expect.anything(),
+        );
+        expect(await configFileContents()).toBeNull();
+      } finally {
+        if (session === "agent") vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it("reports an unreachable placement when Desktop's host refuses the save", async () => {
+    await signInAndEnroll();
+    h.runByDesktop.mockReturnValue(true);
+    failFetch();
+    runHost("host-test-1", {
+      "config.env.set": new HostRpcError({
+        code: "RPC_ERROR",
+        message: "Change this in the dashboard.",
+        requestId: "request-1",
+        method: "config.env.set",
+        fatalDetails: null,
+      }),
+    });
+    const error = await buildConfigEnvSetCommand({
+      key: "OFFLINE_KEY",
+      value: "value",
+    })(makeCtx()).catch((value: unknown) => value);
+    expect(error).toMatchObject({ code: CLI_ERROR_CODES.CLOUD_UNREACHABLE });
     expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
-    expect(h.callHostRpcAtResolvedEndpoint.mock.calls[0]?.[0]).toBe(
-      "config.env.set",
+    expect(await configFileContents()).toBeNull();
+  });
+
+  it("saves to the shared file without asking the host when Desktop has Local placement", async () => {
+    await signInAndEnroll();
+    h.runByDesktop.mockReturnValue(true);
+    hostPlacements = [{ hostId: "host-test-1", environmentId: null }];
+    runHost("host-test-1", {
+      "config.env.set": { key: "LOCAL_KEY", value: "host-value" },
+    });
+    await buildConfigEnvSetCommand({ key: "LOCAL_KEY", value: "file-value" })(
+      makeCtx(),
     );
-    expect(calls.some((call) => call.method === "PUT")).toBe(false);
+    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+    expect(await getEnvOverride("LOCAL_KEY")).toBe("file-value");
+  });
+
+  it("reports authn unreachable when placement fails and the host refuses the save", async () => {
+    await signInAndEnroll();
+    failFetch();
+    runHost("host-test-1", {
+      "config.env.set": new HostRpcError({
+        code: "RPC_ERROR",
+        message: "Change this in the dashboard.",
+        requestId: "request-1",
+        method: "config.env.set",
+        fatalDetails: null,
+      }),
+    });
+    const error = await buildConfigEnvSetCommand({
+      key: "OFFLINE",
+      value: "value",
+    })(makeCtx()).catch((value: unknown) => value);
+    expect(error).toMatchObject({ code: CLI_ERROR_CODES.CLOUD_UNREACHABLE });
+    expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
+    expect(await configFileContents()).toBeNull();
   });
 
   it("does not fall back to a running host when the authn PUT fails", async () => {
@@ -2342,6 +2453,63 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
 });
 
 describe("config shell direct environment storage", () => {
+  it("adds a shell in the environment while keeping the file selection", async () => {
+    await signInAndEnroll();
+    await setShell("/file/shell", ["--file"]);
+    const before = (await readCliConfig()).shell;
+    await buildConfigShellAddCommand({ path: process.execPath })(makeCtx());
+    expect(lastCall("PUT", SHELL_ITEM_PATH)?.body).toMatchObject({
+      value: {
+        path: process.execPath,
+        args: [...defaultShellArgs(process.execPath)],
+      },
+      revision: null,
+    });
+    const after = (await readCliConfig()).shell;
+    expect({ path: after.path, args: after.args }).toEqual({
+      path: before.path,
+      args: before.args,
+    });
+    expect(after.entries).toContainEqual({
+      path: process.execPath,
+      args: null,
+    });
+  });
+
+  it.each(["remove", "revertArgs"] as const)(
+    "%s updates the environment shell and only the file entries",
+    async (operation) => {
+      await signInAndEnroll();
+      const path = "/environment/shell";
+      await setShell(path, ["--custom"]);
+      await setShell("/file/shell", ["--file"]);
+      const before = (await readCliConfig()).shell;
+      shellRows = [
+        {
+          key: "shell",
+          os: null,
+          value: { path, args: ["--custom"] },
+          revision: 9,
+        },
+      ];
+      if (operation === "remove")
+        await buildConfigShellRemoveCommand({ path })(makeCtx());
+      else await buildConfigShellRevertArgsCommand({ path })(makeCtx());
+      expect(
+        lastCall(operation === "remove" ? "DELETE" : "PUT", SHELL_ITEM_PATH)
+          ?.body,
+      ).toMatchObject({ revision: 9 });
+      const after = (await readCliConfig()).shell;
+      expect({ path: after.path, args: after.args }).toEqual({
+        path: before.path,
+        args: before.args,
+      });
+      if (operation === "remove")
+        expect(after.entries.some((entry) => entry.path === path)).toBe(false);
+      else expect(after.entries).toContainEqual({ path, args: null });
+    },
+  );
+
   it("sets an environment shell with family defaults and preserves the file selection", async () => {
     await signInAndEnroll();
     const filePath = join(h.home, "bin", "file-shell");

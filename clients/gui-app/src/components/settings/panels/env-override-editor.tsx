@@ -181,6 +181,22 @@ function savedKeyShaped(entry: EnvOverrideValue): boolean {
   );
 }
 
+/** Dots in place of a saved value that looks like a key. */
+export function HiddenVariableValue(props: {
+  readonly name: string;
+  readonly className: string | undefined;
+}): ReactNode {
+  return (
+    <span
+      className={props.className}
+      aria-label={`${props.name} is hidden`}
+      data-testid="env-masked-value"
+    >
+      ••••••••
+    </span>
+  );
+}
+
 function draftError(key: string, otherKeys: readonly string[]): string | null {
   if (!ENV_KEY_PATTERN.test(key)) {
     return "Name must match /^[A-Za-z_][A-Za-z0-9_]*$/.";
@@ -612,16 +628,13 @@ function EnvMaskedRow(props: {
         <span className="truncate font-mono text-ui-xs text-foreground">
           {entry.key}
         </span>
-        <span
+        <HiddenVariableValue
+          name={entry.key}
           className={cn(
             VALUE_FIELD_PLACEMENT,
             "font-mono text-ui-xs text-muted-foreground",
           )}
-          aria-label={`${entry.key} is hidden`}
-          data-testid="env-masked-value"
-        >
-          ••••••••
-        </span>
+        />
         {props.phone ? null : (
           <RemoveVariableButton
             name={entry.key}
@@ -647,14 +660,7 @@ function EnvMaskedRow(props: {
     <li className="flex min-w-0 flex-col gap-1" data-testid="env-masked-row">
       <VariablePhoneRow
         name={entry.key}
-        value={
-          <span
-            aria-label={`${entry.key} is hidden`}
-            data-testid="env-masked-value"
-          >
-            ••••••••
-          </span>
-        }
+        value={<HiddenVariableValue name={entry.key} className={undefined} />}
         badge={null}
         disabled={disabled}
         onEdit={() => {

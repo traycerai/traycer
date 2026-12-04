@@ -1,3 +1,4 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   act,
   cleanup,
@@ -7,7 +8,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactElement, ReactNode } from "react";
+import { cloneElement, type ReactElement, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ReportIssueContext } from "@/lib/report-issue-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -253,16 +254,120 @@ function selectedAuthService(): AuthService {
   return mocks.authService;
 }
 
+const environmentSaveFixture = vi.hoisted(() => ({
+  enabled: false,
+  outcome: "saved" as "saved" | "conflict",
+  put: vi.fn(),
+  placement: "environment" as
+    | "environment"
+    | "pending"
+    | "failed"
+    | "local"
+    | "unmatched",
+  retry: vi.fn(),
+  failPut: false,
+}));
+
+vi.mock(
+  "@/hooks/environment/use-host-own-environment",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/environment/use-host-own-environment")
+      >();
+    return {
+      ...actual,
+      useHostOwnEnvironment: (
+        ...args: Parameters<typeof actual.useHostOwnEnvironment>
+      ) => {
+        const own = actual.useHostOwnEnvironment(...args);
+        // A disabled call (a provider with its own key store) keeps the
+        // real hook's answer.
+        if (!args[2]) return own;
+        if (!environmentSaveFixture.enabled)
+          return { ...own, resolved: true, failed: false, local: true };
+        return {
+          environmentId:
+            environmentSaveFixture.placement === "environment"
+              ? "env-test"
+              : null,
+          resolved:
+            environmentSaveFixture.placement === "environment" ||
+            environmentSaveFixture.placement === "local" ||
+            environmentSaveFixture.placement === "unmatched",
+          local: environmentSaveFixture.placement === "local",
+          failed: environmentSaveFixture.placement === "failed",
+          retry: environmentSaveFixture.retry,
+        };
+      },
+    };
+  },
+);
+vi.mock("@/hooks/environment/use-environment-cloud", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/environment/use-environment-cloud")
+    >();
+  return {
+    ...actual,
+    useEnvironmentCloudQuery: (
+      options: Parameters<typeof actual.useEnvironmentCloudQuery>[0],
+    ) => {
+      const result = actual.useEnvironmentCloudQuery({
+        ...options,
+        enabled: environmentSaveFixture.enabled ? false : options.enabled,
+      });
+      return environmentSaveFixture.enabled
+        ? {
+            ...result,
+            data: [
+              {
+                kind: "env_override",
+                key: "claude-code:ANTHROPIC_API_KEY",
+                os: null,
+                revision: 7,
+              },
+            ],
+            isLoading: false,
+          }
+        : result;
+    },
+  };
+});
 vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
   useHostCredentialRefusal: () => mocks.credentialRefusal,
 }));
 
 beforeEach(() => {
+  environmentSaveFixture.enabled = false;
+  environmentSaveFixture.outcome = "saved";
+  environmentSaveFixture.put.mockReset();
+  environmentSaveFixture.retry.mockReset();
+  environmentSaveFixture.placement = "environment";
+  environmentSaveFixture.failPut = false;
   activeSignInFetch = installSignInRequestFetchHarness();
   authServiceForTest = signInRequestAuthService(activeSignInFetch.client);
+  authServiceForTest.environmentCloud = () => ({
+    authnBaseUrl: "https://authn.example/",
+    bearer: { kind: "cloud", getBearerToken: () => "fixture-bearer" },
+    onOriginSignIn: () => true,
+    transport: (request) => {
+      environmentSaveFixture.put(request.body);
+      if (environmentSaveFixture.failPut)
+        return Promise.reject(new Error("fixture refusal"));
+      if (environmentSaveFixture.outcome === "conflict")
+        return Promise.resolve({
+          status: 409,
+          text: JSON.stringify({ code: "revision_conflict", current: null }),
+        });
+      return Promise.resolve({ status: 204, text: "" });
+    },
+  });
 });
 
 afterEach(() => {
+  environmentSaveFixture.enabled = false;
+  useAuthStore.setState({ status: "signed-out" });
   mocks.credentialRefusal = null;
   mocks.tabClient = { id: "tab-client" };
   mocks.realAwaitClient = null;
@@ -285,6 +390,11 @@ vi.mock("@/lib/host", async (importOriginal) => {
       return mocks.hostClient;
     },
     useAuthService: selectedAuthService,
+    useHostBinding: () => ({
+      hostId: "host-1",
+      hostClient: { request: () => Promise.resolve() },
+      auth: environmentSaveFixture.enabled ? currentAuthService() : null,
+    }),
   };
 });
 
@@ -311,7 +421,10 @@ vi.mock("@/lib/host/runtime", async (importActual) => {
   const actual = await importActual<typeof import("@/lib/host/runtime")>();
   return {
     ...actual,
-    useHostBinding: () => ({ hostClient: { id: "real-client" } }),
+    useHostBinding: () => ({
+      hostClient: { id: "real-client" },
+      auth: environmentSaveFixture.enabled ? currentAuthService() : null,
+    }),
     useAuthService: selectedAuthService,
   };
 });
@@ -2147,6 +2260,280 @@ describe("<ProviderReauthBanner />", () => {
     expect(screen.queryByText("Starting Claude Code…")).toBeNull();
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   });
+
+  it("saves a token to the tab host environment and probes after the write", async () => {
+    environmentSaveFixture.enabled = true;
+    useAuthStore.setState({ status: "signed-in" });
+    mocks.setEnvOverrideMutate.mockClear();
+    mocks.refreshProviders.mockClear();
+    render(
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="claude-code"
+        state={claudeState(CLAUDE_CAP)}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />,
+    );
+    fireEvent.change(
+      screen.getByPlaceholderText("Paste your ANTHROPIC_API_KEY"),
+      { target: { value: "  example-token  " } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(environmentSaveFixture.put).toHaveBeenCalledTimes(1),
+    );
+    expect(environmentSaveFixture.put).toHaveBeenCalledExactlyOnceWith({
+      key: "claude-code:ANTHROPIC_API_KEY",
+      os: null,
+      value: { value: "example-token" },
+      revision: 7,
+      upload: null,
+    });
+    expect(mocks.setEnvOverrideMutate).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(mocks.refreshProviders).toHaveBeenCalledTimes(1),
+    );
+  });
+
+  it("keeps the draft and shows feedback when the environment write conflicts", async () => {
+    environmentSaveFixture.enabled = true;
+    useAuthStore.setState({ status: "signed-in" });
+    environmentSaveFixture.outcome = "conflict";
+    mocks.refreshProviders.mockClear();
+    render(
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="claude-code"
+        state={claudeState(CLAUDE_CAP)}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />,
+    );
+    const input = screen.getByPlaceholderText<HTMLInputElement>(
+      "Paste your ANTHROPIC_API_KEY",
+    );
+    fireEvent.change(input, { target: { value: "  example-token  " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(environmentSaveFixture.put).toHaveBeenCalledTimes(1),
+    );
+    expect(environmentSaveFixture.put).toHaveBeenCalledExactlyOnceWith({
+      key: "claude-code:ANTHROPIC_API_KEY",
+      os: null,
+      value: { value: "example-token" },
+      revision: 7,
+      upload: null,
+    });
+    expect(
+      await screen.findByText("Changed by another member a moment ago"),
+    ).toBeDefined();
+    expect(input.value).toBe("  example-token  ");
+    expect(mocks.refreshProviders).not.toHaveBeenCalled();
+  });
+
+  it("holds the token until placement resolves to the environment", async () => {
+    environmentSaveFixture.enabled = true;
+    environmentSaveFixture.placement = "pending";
+    useAuthStore.setState({ status: "signed-in" });
+    mocks.setEnvOverrideMutate.mockClear();
+    const banner = (
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="claude-code"
+        state={claudeState(CLAUDE_CAP)}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />
+    );
+    const view = render(banner);
+    fireEvent.change(
+      screen.getByPlaceholderText("Paste your ANTHROPIC_API_KEY"),
+      { target: { value: "example-token" } },
+    );
+    const save = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Save",
+    });
+    expect(save.disabled).toBe(true);
+    fireEvent.click(save);
+    expect(mocks.setEnvOverrideMutate).not.toHaveBeenCalled();
+    expect(environmentSaveFixture.put).not.toHaveBeenCalled();
+    environmentSaveFixture.placement = "environment";
+    view.rerender(cloneElement(banner));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(environmentSaveFixture.put).toHaveBeenCalledExactlyOnceWith({
+        key: "claude-code:ANTHROPIC_API_KEY",
+        os: null,
+        value: { value: "example-token" },
+        revision: 7,
+        upload: null,
+      }),
+    );
+    expect(mocks.setEnvOverrideMutate).not.toHaveBeenCalled();
+  });
+
+  it("refuses and retries a failed placement read", async () => {
+    environmentSaveFixture.enabled = true;
+    environmentSaveFixture.placement = "failed";
+    mocks.setEnvOverrideMutate.mockClear();
+    render(
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="claude-code"
+        state={claudeState(CLAUDE_CAP)}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />,
+    );
+    fireEvent.change(
+      screen.getByPlaceholderText("Paste your ANTHROPIC_API_KEY"),
+      { target: { value: "example-token" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(
+      await screen.findByText("Couldn't save these settings."),
+    ).toBeDefined();
+    expect(environmentSaveFixture.retry).toHaveBeenCalledTimes(1);
+    expect(mocks.setEnvOverrideMutate).not.toHaveBeenCalled();
+    expect(environmentSaveFixture.put).not.toHaveBeenCalled();
+  });
+
+  it("refuses to save when a team host has no matching environment", async () => {
+    environmentSaveFixture.enabled = true;
+    environmentSaveFixture.placement = "unmatched";
+    mocks.setEnvOverrideMutate.mockClear();
+    render(
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="claude-code"
+        state={claudeState(CLAUDE_CAP)}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />,
+    );
+    fireEvent.change(
+      screen.getByPlaceholderText("Paste your ANTHROPIC_API_KEY"),
+      { target: { value: "example-token" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(
+      await screen.findByText("Couldn't save these settings."),
+    ).toBeDefined();
+    expect(mocks.setEnvOverrideMutate).not.toHaveBeenCalled();
+    expect(environmentSaveFixture.put).not.toHaveBeenCalled();
+    expect(environmentSaveFixture.retry).not.toHaveBeenCalled();
+  });
+
+  it("saves on the host after placement resolves to Local", () => {
+    environmentSaveFixture.enabled = true;
+    environmentSaveFixture.placement = "pending";
+    mocks.setEnvOverrideMutate.mockClear();
+    const banner = (
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="claude-code"
+        state={claudeState(CLAUDE_CAP)}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />
+    );
+    const view = render(banner);
+    fireEvent.change(
+      screen.getByPlaceholderText("Paste your ANTHROPIC_API_KEY"),
+      { target: { value: "example-token" } },
+    );
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled,
+    ).toBe(true);
+    environmentSaveFixture.placement = "local";
+    view.rerender(cloneElement(banner));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(
+      hasSingleSetEnvOverrideMutation(
+        mocks.setEnvOverrideMutate.mock.calls,
+        "claude-code",
+        "ANTHROPIC_API_KEY",
+        "example-token",
+      ),
+    ).toBe(true);
+    expect(environmentSaveFixture.put).not.toHaveBeenCalled();
+  });
+
+  it.each(["success", "error"] as const)(
+    "does not retain a token after a cloud put %s or unmount",
+    async (outcome) => {
+      environmentSaveFixture.enabled = true;
+      environmentSaveFixture.failPut = outcome === "error";
+      useAuthStore.setState({ status: "signed-in" });
+      const view = render(
+        <ProviderReauthBanner
+          epicId={null}
+          viewTabId={null}
+          providerId="claude-code"
+          state={claudeState(CLAUDE_CAP)}
+          reason="provider_unauthenticated"
+          profileId={null}
+          profileLabel={null}
+          onContinueOnAmbient={null}
+        />,
+      );
+      const queryClient = renderedClients.at(-1);
+      if (queryClient === undefined) throw new Error("Missing query client");
+      const token = "sk-ant-fixture-retention-000";
+      fireEvent.change(
+        screen.getByPlaceholderText("Paste your ANTHROPIC_API_KEY"),
+        { target: { value: token } },
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() =>
+        expect(
+          queryClient
+            .getMutationCache()
+            .getAll()
+            .some((mutation) => mutation.state.status === outcome),
+        ).toBe(true),
+      );
+      expect(environmentSaveFixture.put).toHaveBeenCalledWith(
+        expect.objectContaining({ value: { value: token } }),
+      );
+      expect(
+        JSON.stringify(
+          queryClient
+            .getMutationCache()
+            .getAll()
+            .map((mutation) => mutation.state),
+        ),
+      ).not.toContain(token);
+      view.unmount();
+      expect(
+        JSON.stringify(
+          queryClient
+            .getMutationCache()
+            .getAll()
+            .map((mutation) => mutation.state),
+        ),
+      ).not.toContain(token);
+    },
+  );
 
   it("saves a pasted token as an env override for the first credential var", () => {
     render(

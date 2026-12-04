@@ -847,12 +847,9 @@ route returns. Unresolved picks ignore Personal membership results, including
 cached hosts.
 
 The Environment dropdown uses `useEnvironmentPick()`, and `PersonalPageFrame`
-decides each Environment page's source, one rule per pick. A team reads the
-cloud. A Local row reads that computer's own host pages. Personal reads the
-cloud unless the window's host runs Personal by the dropdown's own rule
-(`hostRunsPersonal`: it reports Personal and has no Local row), when that
-host's pages stay; while that host's status is unknown the page shows
-loading. A cloud-read page mounts `ConfigurationSourceBoundary` before it,
+decides each Environment page's source, one rule per pick. A team and
+Personal read and write the cloud. A Local row reads that computer's own host
+pages. A cloud-read page mounts `ConfigurationSourceBoundary` before it,
 resolves its descriptor through `environment.list@1.1` (the team's row, or
 the `ownerKind: "user"` row for Personal), and provides
 `ConfigurationSourceContext` with the environment id, room id, provider
@@ -1096,8 +1093,8 @@ paragraph says so and names the team. While that reader list is loading the
 notice is withheld.
 
 MCP servers (`mcp-servers`) and Skills (`skills`) are pages of the
-configuration, read from the cloud on Personal and on a team alike, whatever the
-window's host runs (`CLOUD_ONLY_SECTIONS` in `PersonalPageFrame`). In a pool
+configuration, read from the cloud on Personal and on a team alike, as every
+Personal and team page is (`PersonalPageFrame`). In a pool
 build, configuration read families use the pool requester's readiness,
 capabilities and cache identity even with no selected computer. This includes
 running computers, items, MCP servers, plans, secrets and member dialogs;
@@ -1156,8 +1153,8 @@ text.
 
 Variables and shells, on Personal and on a team (`team-text-items.tsx`),
 keeps a saved row as the name, the value, and Remove. The value is labelled
-"Value for {name}" and commits on blur. A saved name does not rename: a change
-to it snaps back to the stored name. **Add a variable** reveals a row whose
+"Value for {name}" and commits on blur. A saved name is read-only: a saved row
+does not rename. **Add a variable** reveals a row whose
 value is labelled "New variable value", with Apply and Discard. A Local host's
 own variables (`EnvOverrideEditor`) stay the name, Set or Unset, the value, and
 a trash control. Shell path and arguments stay editable
@@ -1297,8 +1294,7 @@ every needs-choice row has Keep locally, Remove from this computer, or
 Resolve.
 
 **Team ▸ Review** (`move/team-environment-review-session.tsx`).
-A page read from the sign-in service, a team's or Personal's (when the
-window's computer does not run Personal), lists the configuration's held
+A page read from the sign-in service, a team's or Personal's, lists the configuration's held
 changes for the page's held kinds; Secrets can open the complete review.
 Review addresses that environment on the person's sign-in, even with no
 computer connected. A team's Admins and Editors, and Personal's owner, may
