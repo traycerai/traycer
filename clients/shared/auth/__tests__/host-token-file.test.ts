@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
@@ -823,5 +823,129 @@ describe("saved host passes belong to a server session", () => {
     ).resolves.toEqual({ kind: "ok", token: livePass });
     expect(familyless.current(USER_A, "computer-a")).toEqual(livePass);
     expect(await persistence.load()).toEqual(new Map());
+  });
+
+  it("keeps a newer live pass when a delayed older mint saves after a failed write", async () => {
+    const environment = "host-token-file-newer-live-pass";
+    const credentialsPath = cliCredentialsPath(environment);
+    onTestFinished(async () => {
+      await rm(hostTokensPath(environment), { force: true });
+      await rm(credentialsPath, { force: true });
+      await rm(`${credentialsPath}.meta.json`, { force: true });
+    });
+    const disk = filePersistence(environment);
+    const writeSession = disk.writeSession;
+    if (writeSession === undefined)
+      throw new Error("file persistence has no session writer");
+    let sessionWrites = 0;
+    const persistence: HostTokenPersistence = {
+      load: () => disk.load(),
+      update: (change) => disk.update(change),
+      writeSession: async (userId, familyId, change) => {
+        sessionWrites += 1;
+        if (sessionWrites === 1)
+          throw new Error("simulated cache write failure");
+        return writeSession(userId, familyId, change);
+      },
+    };
+    const hostId = "computer-a";
+    const family = "family-current";
+    const partition = hostTokenSessionKey(USER_A, family);
+    const firstBearer = unsignedJwt({
+      exp: 10_000,
+      familyId: family,
+      jti: "sign-in-a",
+    });
+    const nextBearer = unsignedJwt({
+      exp: 10_001,
+      familyId: family,
+      jti: "sign-in-b",
+    });
+    await writeSessionCredentials(environment, firstBearer);
+    const saved = {
+      token: unsignedJwt({ exp: 6_000, iat: 1_000, jti: "pass-1" }),
+      expiresAtMs: 6_000_000,
+    };
+    const newer = {
+      token: unsignedJwt({ exp: 6_003, iat: 1_003, jti: "pass-3" }),
+      expiresAtMs: 6_003_000,
+    };
+    const delayedOlder = {
+      token: unsignedJwt({ exp: 6_002, iat: 1_002, jti: "pass-2" }),
+      expiresAtMs: 6_002_000,
+    };
+    await disk.update(() => new Map([[partition, new Map([[hostId, saved]])]]));
+
+    const olderAnswer = deferred<HostTokenMintOutcome>();
+    const newerAnswer = deferred<HostTokenMintOutcome>();
+    const olderStarted = deferred<void>();
+    const newerStarted = deferred<void>();
+    let mintCount = 0;
+    let signIn = firstBearer;
+    const source = createHostTokenSource({
+      persistence,
+      mint: () => {
+        mintCount += 1;
+        if (mintCount === 1) {
+          olderStarted.resolve();
+          return olderAnswer.promise;
+        }
+        if (mintCount === 2) {
+          newerStarted.resolve();
+          return newerAnswer.promise;
+        }
+        throw new Error("unexpected extra host-token mint");
+      },
+      signIn: () => signIn,
+      now: () => 1_000_000,
+    });
+    await source.whenLoaded();
+
+    const ask = {
+      signal: null,
+      owner: { hostId, observed: null },
+      observedNow: () => null,
+    } as const;
+    const older = source.obtainIdentified(USER_A, hostId, true, ask).then(
+      (result) => ({ kind: "completed" as const, result }),
+      (error: unknown) => ({ kind: "rejected" as const, error }),
+    );
+    expect(
+      await Promise.race([
+        olderStarted.promise.then(() => "started" as const),
+        older.then(() => "completed" as const),
+      ]),
+    ).toBe("started");
+    signIn = nextBearer;
+    const later = source.obtainIdentified(USER_A, hostId, true, ask).then(
+      (result) => ({ kind: "completed" as const, result }),
+      (error: unknown) => ({ kind: "rejected" as const, error }),
+    );
+    expect(
+      await Promise.race([
+        newerStarted.promise.then(() => "started" as const),
+        later.then(() => "completed" as const),
+      ]),
+    ).toBe("started");
+    newerAnswer.resolve({ kind: "ok", token: newer });
+
+    await expect(later).resolves.toMatchObject({
+      kind: "completed",
+      result: {
+        outcome: { kind: "ok", token: newer },
+        purchase: expect.any(Object),
+      },
+    });
+    expect(source.current(USER_A, hostId)).toEqual(newer);
+    expect((await disk.load()).get(partition)?.get(hostId)).toEqual(saved);
+
+    olderAnswer.resolve({ kind: "ok", token: delayedOlder });
+
+    await expect(older).resolves.toMatchObject({
+      kind: "completed",
+      result: { outcome: { kind: "ok", token: newer }, purchase: null },
+    });
+    expect(source.current(USER_A, hostId)).toEqual(newer);
+    expect((await disk.load()).get(partition)?.get(hostId)).toEqual(saved);
   });
 });

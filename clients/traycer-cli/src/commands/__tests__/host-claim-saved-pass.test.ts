@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
 import { createHostTokenFilePersistence } from "@traycer-clients/shared/auth/host-token-file";
+import { createHostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
 import {
   hostTokenSessionKey,
   type HostTokenTable,
@@ -16,6 +17,7 @@ import type {
 import { config } from "../../config";
 import { buildConfigEnvSetCommand } from "../config-env-set";
 import { buildHostClaimCommand } from "../host-claim";
+import { forgetCliTeamHostToken } from "../../internal/cli-host-tokens";
 import type { CommandContext } from "../../runner/runner";
 import { hostPidMetadataPath } from "../../store/paths";
 import { nextCasePerson } from "../../internal/__tests__/case-person-test-support";
@@ -26,6 +28,7 @@ import {
 
 const HOST_ID = "11111111-1111-4111-8111-111111111111";
 const OTHER_HOST_ID = "22222222-2222-4222-8222-222222222222";
+const SAVED_WRITE_HOST_ID = "33333333-3333-4333-8333-333333333333";
 const TEAM_ID = "team-claim";
 const ENVIRONMENT_ID = "environment-claim";
 const AUTHN_URL = "https://authn.test";
@@ -706,6 +709,64 @@ describe("buildHostClaimCommand saved host pass", () => {
       harness.state.opened.findLast(({ kind }) => kind === "unary")?.token,
     ).toBe(NO_HOST_TOKEN_PROBE);
     expect(harness.state.rejectedPredatingPass).toBe(false);
+  });
+
+  it("keeps a sibling claim deletion out of a running source's next saved write", async () => {
+    let mintCalls = 0;
+    const source = createHostTokenSource({
+      persistence: createHostTokenFilePersistence({
+        environment: config.environment,
+        lockWaitMs: 1_000,
+        lockPollIntervalMs: 10,
+      }),
+      mint: () => {
+        mintCalls += 1;
+        return Promise.resolve({
+          kind: "unavailable",
+          detail: "authn offline",
+        });
+      },
+      signIn: (userId) =>
+        userId === harness.state.userId ? harness.state.signIn : null,
+      now: () => Date.now(),
+    });
+    await source.whenLoaded();
+    expect(source.current(harness.state.userId, HOST_ID)).toMatchObject({
+      token: OLD_PASS,
+    });
+
+    await forgetCliTeamHostToken(harness.state.userId, HOST_ID, 1, 1_000);
+    expect(source.current(harness.state.userId, HOST_ID)).toMatchObject({
+      token: OLD_PASS,
+    });
+
+    await expect(
+      source.adopt(
+        harness.state.userId,
+        SAVED_WRITE_HOST_ID,
+        { token: "saved-write-pass", expiresAtMs: Date.now() + 60_000 },
+        source.era(harness.state.userId),
+        () => true,
+      ),
+    ).resolves.toBe(true);
+
+    await expect(
+      source.obtain(harness.state.userId, HOST_ID, false, {
+        signal: null,
+        owner: null,
+      }),
+    ).resolves.toEqual({ kind: "unavailable", detail: "authn offline" });
+    expect(mintCalls).toBe(1);
+
+    const currentTokens = await tokenTable();
+    const current = currentTokens.get(
+      hostTokenSessionKey(harness.state.userId, harness.state.userId),
+    );
+    expect(current?.has(HOST_ID)).toBe(false);
+    expect(current?.get(OTHER_HOST_ID)).toMatchObject({ token: OTHER_PASS });
+    expect(current?.get(SAVED_WRITE_HOST_ID)).toMatchObject({
+      token: "saved-write-pass",
+    });
   });
 
   it("keeps a newer personal pass saved by another process during release", async () => {

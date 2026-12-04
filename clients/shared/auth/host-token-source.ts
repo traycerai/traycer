@@ -122,6 +122,7 @@ interface TableWrite {
   readonly era: number;
   readonly mayWrite: () => boolean;
   readonly replaces: string | null;
+  readonly keepLive: boolean;
 }
 
 // How a write ended: kept (`written`: false when the identical token was
@@ -432,7 +433,7 @@ export interface HostTokenSource {
     era: number,
     stillWanted: () => boolean,
   ): Promise<boolean>;
-  /** Advances their era at once. Authoritative persistence preserves a returning sign-in. */
+  /** Retires the sign-in this source holds for the account. */
   forgetUser(userId: string): Promise<void>;
   readonly forgetSession?: (
     userId: string,
@@ -643,6 +644,9 @@ export function createHostTokenSource(deps: {
   // A token is read back only in the era it was stored in, so advancing an era hides
   // every token of that person at once, before the delete lands.
   const storedIn = new Map<string, number>();
+  // A mint may be usable before it can be saved. Keep only these rows across
+  // a disk reload that omits them. Omitted saved rows have been removed.
+  const liveOnly = new Map<string, Set<string>>();
   const held = (userId: string, hostId: string): HostToken | null => {
     const era = eraOf(userId);
     const family = familyOf(userId);
@@ -696,8 +700,9 @@ export function createHostTokenSource(deps: {
   ): Promise<TableWriteResult> => {
     // Set inside the update's step; a holder, so the read after it is not
     // narrowed to the value before it.
-    const decided: { result: TableWriteResult } = {
+    const decided: { result: TableWriteResult; live: HostToken | null } = {
       result: { kind: "era-moved" },
+      live: null,
     };
     // Decided here, in the step that writes. A process replaced while the
     // file is written is not fenced: a wait after the decision cannot be
@@ -713,6 +718,18 @@ export function createHostTokenSource(deps: {
       }
       if (!write.mayWrite()) {
         decided.result = { kind: "not-wanted" };
+        return latest;
+      }
+      const checkedLive = liveOnly.get(partition)?.has(hostId)
+        ? held(userId, hostId)
+        : null;
+      decided.live = checkedLive;
+      const liveVerdict =
+        checkedLive === null || checkedLive.token === token.token
+          ? "supersedes"
+          : hostTokenWrite(token, checkedLive, write.replaces);
+      if (checkedLive !== null && liveVerdict === null) {
+        decided.result = { kind: "older", held: checkedLive };
         return latest;
       }
       const inFile =
@@ -736,7 +753,7 @@ export function createHostTokenSource(deps: {
       decided.result = {
         kind: "kept",
         written: true,
-        above: verdict === "supersedes",
+        above: verdict === "supersedes" && liveVerdict === "supersedes",
       };
       const next = new Map(latest);
       const forUser = new Map(latest.get(partition) ?? []);
@@ -769,22 +786,48 @@ export function createHostTokenSource(deps: {
           ),
         );
         table = new Map(table).set(partition, remaining);
+        liveOnly.delete(partition);
         deps.retireSignIn?.();
         return { kind: "era-moved" };
       }
       before = heldFor(userId);
-      const updated = persisted?.table ?? change(table);
-      const rows = new Map(table.get(partition));
-      for (const [id, saved] of updated.get(partition) ?? []) {
-        const previous = rows.get(id);
-        if (
-          id === hostId ||
-          previous === undefined ||
-          hostTokenWrite(saved, previous, null) === "supersedes"
-        )
-          rows.set(id, saved);
+      if (persisted === undefined) {
+        // A relay attachment owns its unsaved pass and presents it itself.
+        if (!write.keepLive) return { kind: "not-wanted" };
+        table = change(table);
+        if (decided.result.kind === "kept" && decided.result.written) {
+          const hosts = liveOnly.get(partition) ?? new Set<string>();
+          hosts.add(hostId);
+          liveOnly.set(partition, hosts);
+        }
+      } else {
+        const rows = new Map(persisted.table.get(partition));
+        const hosts = liveOnly.get(partition);
+        for (const id of hosts ?? []) {
+          const live = before.get(id);
+          const saved = rows.get(id);
+          const accepted =
+            id === hostId &&
+            decided.result.kind === "kept" &&
+            live === decided.live;
+          if (
+            live === undefined ||
+            saved?.token === live.token ||
+            accepted ||
+            (saved !== undefined &&
+              readHostTokenOrderClaims(saved.token) !== null &&
+              readHostTokenOrderClaims(live.token) !== null &&
+              hostTokenWrite(saved, live, null) === "supersedes")
+          ) {
+            hosts?.delete(id);
+          } else {
+            rows.set(id, live);
+            if (id === hostId) decided.result = { kind: "older", held: live };
+          }
+        }
+        if (hosts?.size === 0) liveOnly.delete(partition);
+        table = new Map(table).set(partition, rows);
       }
-      table = new Map(table).set(partition, rows);
     }
     const { result } = decided;
     // Marked only once the file write has landed: a failed write marks
@@ -901,6 +944,7 @@ export function createHostTokenSource(deps: {
         era,
         mayWrite: mayWriteFor(asker),
         replaces,
+        keepLive: true,
       });
       if (written.kind === "kept")
         mintedToken.set(key, { token: outcome.token.token, signIn: mark, era });
@@ -1148,6 +1192,7 @@ export function createHostTokenSource(deps: {
     };
     const heldRows = table.get(partition);
     table = remove(table);
+    liveOnly.delete(partition);
     for (const hostId of heldRows?.keys() ?? [])
       announce({ userId, hostId, replaced: null });
     await loaded;
@@ -1237,6 +1282,7 @@ export function createHostTokenSource(deps: {
         era,
         mayWrite: stillWanted,
         replaces: null,
+        keepLive: false,
       });
       // Minted elsewhere: it stands for no sign-in this source knows.
       if (written.kind === "kept") mintedToken.delete(keyOf(userId, hostId));
