@@ -6,6 +6,25 @@ import {
 } from "@/stores/home/landing-panel-store";
 import { focusTerminalInstance } from "@/lib/terminals/terminal-focus-registry";
 import { focusRegisteredActiveComposer } from "@/lib/composer/composer-focus-registry";
+import {
+  browserGuestTileOf,
+  sameBrowserGuest,
+} from "@/lib/browser-view/guest/persistent-browser-guest-host";
+
+/**
+ * Whether focus on `target` is focus in this surface: an element inside it,
+ * or the page of a browser tile it shows. That page's `<webview>`, and the key
+ * catcher that stands in for it while its input is held, live in the
+ * window-level guest host, outside the surface's DOM.
+ */
+export function landingSurfaceOwnsFocus(
+  surface: HTMLElement,
+  target: Element,
+): boolean {
+  if (surface.contains(target)) return true;
+  const tile = browserGuestTileOf(target);
+  return tile !== null && surface.contains(tile);
+}
 
 /**
  * Puts the caret back where this surface last had it, in the order the surface
@@ -45,20 +64,27 @@ export function restoreLandingSurfaceFocus(
     surface !== null &&
     previous !== null &&
     previous.isConnected &&
-    surface.contains(previous)
+    landingSurfaceOwnsFocus(surface, previous)
   ) {
     previous.focus({ preventScroll: true });
-    if (
-      document.activeElement === previous ||
-      (document.activeElement !== null &&
-        previous.contains(document.activeElement))
-    ) {
-      return;
-    }
+    if (focusLandedOn(previous, document.activeElement)) return;
   }
   // The local Tiptap editor may not have registered yet
   // (`immediatelyRender: false`). Never fall back to a retained inactive split
   // partner here; if no active endpoint exists, the local editor's own
   // autofocus effect will run as soon as it registers.
   focusRegisteredActiveComposer();
+}
+
+/**
+ * Focus reached `previous`, or the browser page it stands for: a held page's
+ * key catcher hands focus to its `<webview>` once the hold has cleared.
+ */
+function focusLandedOn(previous: HTMLElement, active: Element | null): boolean {
+  if (active === null) return false;
+  return (
+    active === previous ||
+    previous.contains(active) ||
+    sameBrowserGuest(previous, active)
+  );
 }

@@ -1,7 +1,7 @@
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { PrSubscribeListForEpicServerFrame } from "@traycer/protocol/host/pr-schemas";
@@ -196,6 +196,7 @@ describe("usePrListSubscription", () => {
   });
 
   afterEach(() => {
+    cleanup();
     __resetPrListSubscriptionsForTesting();
     queryClient.clear();
   });

@@ -65,6 +65,7 @@ import {
   AUTH_ERROR_SIGN_IN_FAILED,
   AUTH_ERROR_STORE_UNAVAILABLE,
 } from "@/lib/auth/auth-service";
+import { AuthTokenStore } from "@/lib/auth/auth-token-store";
 import { createAuthServiceTestFixture } from "@/lib/auth/__tests__/auth-service-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { ACCOUNT_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
@@ -3453,12 +3454,100 @@ describe("AuthService", () => {
     );
     await service.start();
 
-    await service.signOut();
+    const requestStarted = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<Response>();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() => {
+      requestStarted.resolve();
+      return response.promise;
+    });
+    const signOut = service.signOut();
+    await requestStarted.promise;
+    expect(await host.tokenStore.get()).not.toBeNull();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "http://localhost:5005/api/v3/auth/sign-out",
+      expect.objectContaining({
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken: "token-refresh" }),
+        redirect: "manual",
+      }),
+    );
+    response.resolve(new Response(null, { status: 204 }));
+    await signOut;
+    fetchSpy.mockRestore();
 
     expect(useAuthStore.getState().status).toBe("signed-out");
     expect(service.getCurrentSessionSnapshot().token).toBeNull();
     expect(await host.tokenStore.get()).toBeNull();
   });
+
+  it("keeps a later sign-in when server sign-out is still pending", async () => {
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "old-token", refreshToken: "old-refresh" },
+      { ...DEFAULT_IDENTITY },
+    );
+    await service.start();
+    const requestStarted = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<Response>();
+    restoreFetch();
+    restoreFetch = installFetch((input) => {
+      if (String(input).endsWith("/auth/sign-out")) {
+        requestStarted.resolve();
+        return response.promise;
+      }
+      return okWithProfile();
+    });
+    const signOut = service.signOut();
+    await requestStarted.promise;
+    await service.signIn();
+    const saveSpy = vi.spyOn(AuthTokenStore.prototype, "signIn");
+    onTestFinished(() => saveSpy.mockRestore());
+    host.deviceFlow.emitResult({
+      kind: "authorized",
+      token: "new-token",
+      refreshToken: "new-refresh",
+    });
+    await vi.waitFor(() => expect(saveSpy).toHaveBeenCalled());
+    response.resolve(new Response(null, { status: 204 }));
+    await signOut;
+    await vi.waitFor(() => {
+      expect(service.getCurrentSessionSnapshot().token).toBe("new-token");
+    });
+    expect(await host.tokenStore.get()).toEqual(
+      expectedStored("new-token", "new-refresh"),
+    );
+  });
+
+  it.each(["network", "404", "429", "timeout", "revoked"])(
+    "finishes local sign-out when the server is %s",
+    async (outcome) => {
+      const { service, host } = makeService();
+      await host.tokenStore.signIn(
+        { token: "token", refreshToken: "token-refresh" },
+        { ...DEFAULT_IDENTITY },
+      );
+      await service.start();
+      vi.useFakeTimers();
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() => {
+        if (outcome === "network") return Promise.reject(new Error("offline"));
+        if (outcome === "timeout")
+          return new Promise<Response>(() => undefined);
+        return Promise.resolve(new Response(null, { status: Number(outcome) }));
+      });
+      const completion =
+        outcome === "revoked"
+          ? service.signOutAfterRevocation()
+          : service.signOut();
+      await vi.advanceTimersByTimeAsync(1_500);
+      await expect(completion).resolves.toBe(true);
+      expect(await host.tokenStore.get()).toBeNull();
+      expect(useAuthStore.getState().status).toBe("signed-out");
+      if (outcome === "revoked") expect(fetchSpy).not.toHaveBeenCalled();
+      else expect(fetchSpy).toHaveBeenCalledTimes(1);
+      fetchSpy.mockRestore();
+    },
+  );
 
   it("does not Stop a create whose id arrives after signOut completes", async () => {
     const { service, host } = makeService();
@@ -5279,6 +5368,7 @@ describe("AuthService", () => {
       await deviceSignIn(service, host, "live-token");
       expect(useAuthStore.getState().status).toBe("signed-in");
 
+      const fetchSpy = vi.spyOn(globalThis, "fetch");
       // External delete: mutate the map and fire the watcher event without
       // going through AuthService.signOut (which would also clear the UI).
       host.tokenStoreEntries.clear();
@@ -5290,6 +5380,8 @@ describe("AuthService", () => {
       expect(service.getCurrentSessionSnapshot().token).toBeNull();
       // Reconcile never writes — file stays absent.
       expect(await host.tokenStore.get()).toBeNull();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      fetchSpy.mockRestore();
     });
 
     it("signed-in + external same-user rotation → adopts the new bearer (no write)", async () => {

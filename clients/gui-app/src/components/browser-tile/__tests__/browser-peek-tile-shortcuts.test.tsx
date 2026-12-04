@@ -5,7 +5,6 @@ import {
   cleanup,
   fireEvent,
   screen,
-  waitFor,
   type RenderResult,
 } from "@testing-library/react";
 import { createMemoryHistory } from "@tanstack/react-router";
@@ -22,7 +21,6 @@ import {
   streamAuthRevalidatorModule,
   tabHostIdModule,
   runnerOpenExternalLinkModule,
-  tileRoleRunnerHostModule,
   type FakeStreamSession,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import {
@@ -32,14 +30,6 @@ import {
 import { isMac } from "@/lib/keybindings/platform";
 import { useScreencastArmedStore } from "@/stores/screencast-armed-store";
 import { DEFAULT_BROWSER_TILE_URL } from "@/lib/browser-view/browser-tile-defaults";
-// Imported after the fixture above, not just textually but in evaluation
-// order: `KeybindingProvider`'s module graph reaches the real
-// `@/providers/use-runner-host` (through `host-runtime-provider.tsx`), which
-// this file's `vi.mock` intercepts with a factory that calls
-// `tileRoleRunnerHostModule()`. That factory only runs the first time
-// something actually imports the mocked specifier - if this import ran
-// earlier than the fixture import above, it would trigger the factory before
-// `tileRoleRunnerHostModule` was initialized and crash with a TDZ error.
 import { KeybindingProvider } from "@/providers/keybinding-provider";
 import type { KeybindingRouterSource } from "@/lib/keybindings/router-adapter";
 
@@ -78,8 +68,6 @@ const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
   visible: true,
 }));
-
-vi.mock("@/providers/use-runner-host", () => tileRoleRunnerHostModule());
 
 vi.mock("@/hooks/runner/use-open-external-link-mutation", () =>
   runnerOpenExternalLinkModule(),
@@ -179,6 +167,16 @@ function firePlatformModKey(
   return event;
 }
 
+/** jsdom's InputEvent honors inputType and data. fireEvent.input does not. */
+function insertTextEvent(data: string): InputEvent {
+  return new InputEvent("input", {
+    bubbles: true,
+    cancelable: true,
+    inputType: "insertText",
+    data,
+  });
+}
+
 function pastePlainText(target: HTMLElement, text: string): void {
   fireEvent.paste(target, {
     clipboardData: {
@@ -236,14 +234,6 @@ function renderPeekTileWithProvider(
   );
 }
 
-async function flushMacrotask(): Promise<void> {
-  await act(async () => {
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 0);
-    });
-  });
-}
-
 function armPeekTile(stream: FakeStreamSession): void {
   fireEvent.focus(overlayButton());
   act(() => {
@@ -264,7 +254,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     vi.restoreAllMocks();
   });
 
-  it("pastes clipboard text as one insertText and suppresses V key frames", async () => {
+  it("pastes clipboard text as one insertText and suppresses V key frames", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -278,7 +268,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
 
     const ime = imeInput();
     const keydown = firePlatformModKey(ime, "keydown", "v", "KeyV");
@@ -318,7 +307,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     expect(framesOfKind(stream, "keyboard")).toEqual([]);
   });
 
-  it("sends nothing on paste while hidden", async () => {
+  it("sends nothing on paste while hidden", () => {
     const view = renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -332,7 +321,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
 
     hookState.visible = false;
     view.rerender(
@@ -346,7 +334,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
         completeMeans="ended"
       />,
     );
-    await flushMacrotask();
 
     pastePlainText(imeInput(), PASTE_TEXT);
 
@@ -354,7 +341,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     expect(framesOfKind(stream, "keyboard")).toEqual([]);
   });
 
-  it("focuses the address bar on Cmd+L without forwarding L and without disarming", async () => {
+  it("focuses the address bar on Cmd+L without forwarding L and without disarming", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -368,7 +355,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
 
     expect(document.activeElement).toBe(imeInput());
 
@@ -378,7 +364,9 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     expect(document.activeElement).toBe(addressInput());
     expect(document.activeElement).not.toBe(imeInput());
     expect(screen.getByText("Controlling")).not.toBeNull();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
     expect(keyboardFramesFor(stream, "l", "KeyL")).toEqual([]);
   });
 
@@ -387,7 +375,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
   // path, and while a tile is armed the app's own keybinding registry skips
   // every action (`keybinding-provider.tsx`) - so unclaimed here, Cmd+T is
   // forwarded to the remote page and the surface's chooser never opens.
-  it("asks the hosting surface for a new tab on Cmd+T without forwarding T", async () => {
+  it("asks the hosting surface for a new tab on Cmd+T without forwarding T", () => {
     const onRequestNewTab = vi.fn<() => void>();
     renderPeekTile(
       <BrowserPeekTile
@@ -402,7 +390,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
 
     firePlatformModKey(imeInput(), "keydown", "t", "KeyT");
     firePlatformModKey(imeInput(), "keyup", "t", "KeyT");
@@ -415,7 +402,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
   // chooser. A surface with no answer claims nothing, so the page keeps its
   // own Cmd+T - the same split the native tile makes when `onRequestNewTab` is
   // null.
-  it("forwards Cmd+T to the page when the surface has no new-tab answer", async () => {
+  it("forwards Cmd+T to the page when the surface has no new-tab answer", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -429,7 +416,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
 
     firePlatformModKey(imeInput(), "keydown", "t", "KeyT");
 
@@ -440,7 +426,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
   // tile suppresses the app registry, the controller claimed neither chord,
   // and everything unclaimed is typed at the remote page - so the row was
   // never closed and the page received a W.
-  it("closes the landing row on Cmd+W without forwarding W", async () => {
+  it("closes the landing row on Cmd+W without forwarding W", () => {
     const onRequestCloseTab = vi.fn<() => void>();
     renderPeekTile(
       <BrowserPeekTile
@@ -455,7 +441,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
 
     firePlatformModKey(imeInput(), "keydown", "w", "KeyW");
     firePlatformModKey(imeInput(), "keyup", "w", "KeyW");
@@ -475,7 +460,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
    * win over physical browser chords (`handleTileKeyDown`'s guard), so this
    * must be left to the page as undo instead, not claimed as close-tab.
    */
-  it("leaves mod+Z to the page as undo, even at the physical close-tab position, on a non-US layout", async () => {
+  it("leaves mod+Z to the page as undo, even at the physical close-tab position, on a non-US layout", () => {
     const onRequestCloseTab = vi.fn<() => void>();
     renderPeekTile(
       <BrowserPeekTile
@@ -490,7 +475,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
 
     firePlatformModKey(imeInput(), "keydown", "z", "KeyW");
     firePlatformModKey(imeInput(), "keyup", "z", "KeyW");
@@ -506,7 +490,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
    * Without it a matcher that merely swapped one character comparison for
    * another would pass the case above.
    */
-  it("leaves the key that merely produces a w to the page on a non-US layout", async () => {
+  it("leaves the key that merely produces a w to the page on a non-US layout", () => {
     const onRequestCloseTab = vi.fn<() => void>();
     renderPeekTile(
       <BrowserPeekTile
@@ -521,7 +505,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
 
     firePlatformModKey(imeInput(), "keydown", "w", "KeyZ");
     firePlatformModKey(imeInput(), "keyup", "w", "KeyZ");
@@ -537,7 +520,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
    * lookup, so this pins that undo/redo reach the page even if a future
    * chord were ever registered on that letter.
    */
-  it("forwards mod+Z and mod+Shift+Z (undo/redo) to the page as distinct down/up frames", async () => {
+  it("forwards mod+Z and mod+Shift+Z (undo/redo) to the page as distinct down/up frames", () => {
     // `useRegisteredHosts` is pinned to no registered hosts by this file's
     // mocks, so `hostIsMac` resolves to `null` ("host platform unknown") and
     // `screencastHistoryKey` passes the event through unmodified rather than
@@ -560,7 +543,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
 
     const mods = platformModKeys();
     const baseModifiers = (mods.metaKey ? 4 : 2) as number;
@@ -597,7 +579,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
    * is a reader whose close chord silently does nothing. Pinned because a
    * mutation that dropped the fallback passed every other test here.
    */
-  it("still matches the close chord when the event carries no usable code", async () => {
+  it("still matches the close chord when the event carries no usable code", () => {
     const onRequestCloseTab = vi.fn<() => void>();
     renderPeekTile(
       <BrowserPeekTile
@@ -612,7 +594,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
 
     firePlatformModKey(imeInput(), "keydown", "w", "");
     firePlatformModKey(imeInput(), "keyup", "w", "");
@@ -622,7 +603,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
 
   // The canvas viewer owns no row and retires no tile of its own, so it hands
   // the controller nothing to claim with and the page keeps its own Cmd+W.
-  it("forwards Cmd+W to the page when the surface has no close answer", async () => {
+  it("forwards Cmd+W to the page when the surface has no close answer", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -636,7 +617,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
 
     firePlatformModKey(imeInput(), "keydown", "w", "KeyW");
 
@@ -647,7 +627,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
   // armed claim is what suppresses the whole app keybinding registry
   // (`skipAppActions`), so a claim that outlived its tile would leave the app
   // deaf to every chord with nothing on screen to explain it.
-  it("releases the armed gate when the Cmd+W close retires the row", async () => {
+  it("releases the armed gate when the Cmd+W close retires the row", () => {
     const view = renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "independent" }}
@@ -663,16 +643,16 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
 
     firePlatformModKey(imeInput(), "keydown", "w", "KeyW");
-    await flushMacrotask();
 
-    expect(useScreencastArmedStore.getState().ownerId).toBeNull();
+    expect(useScreencastArmedStore.getState().owners.size).toBe(0);
   });
 
-  it("reloads on Cmd+R without forwarding R", async () => {
+  it("reloads on Cmd+R without forwarding R", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -686,7 +666,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
 
     firePlatformModKey(imeInput(), "keydown", "r", "KeyR");
     fireEvent.keyUp(imeInput(), { key: "r", code: "KeyR" });
@@ -702,7 +681,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     expect(keyboardFramesFor(stream, "r", "KeyR")).toEqual([]);
   });
 
-  it("still forwards Cmd+C as a rawKeyDown keyboard frame", async () => {
+  it("still forwards Cmd+C as a rawKeyDown keyboard frame", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -716,7 +695,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
 
     firePlatformModKey(imeInput(), "keydown", "c", "KeyC");
 
@@ -731,7 +709,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     ]);
   });
 
-  it("does not forward an orphan keyup the tile did not press", async () => {
+  it("does not forward an orphan keyup the tile did not press", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -745,7 +723,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
 
     const keyup = fireEvent.keyUp(imeInput(), { key: "q", code: "KeyQ" });
 
@@ -753,7 +730,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     expect(keyboardFramesFor(stream, "q", "KeyQ")).toEqual([]);
   });
 
-  it("clears the armed flag when the server revokes the arm", async () => {
+  it("clears the armed flag when the server revokes the arm", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -767,8 +744,9 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
 
     act(() => {
       stream.emit(
@@ -781,12 +759,11 @@ describe("BrowserPeekTile shortcuts and paste", () => {
         null,
       );
     });
-    await flushMacrotask();
 
-    expect(useScreencastArmedStore.getState().ownerId).toBeNull();
+    expect(useScreencastArmedStore.getState().owners.size).toBe(0);
   });
 
-  it("clears the armed flag when the tile is hidden", async () => {
+  it("clears the armed flag when the tile is hidden", () => {
     const view = renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -800,8 +777,9 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
 
     hookState.visible = false;
     view.rerender(
@@ -815,12 +793,11 @@ describe("BrowserPeekTile shortcuts and paste", () => {
         completeMeans="ended"
       />,
     );
-    await flushMacrotask();
 
-    expect(useScreencastArmedStore.getState().ownerId).toBeNull();
+    expect(useScreencastArmedStore.getState().owners.size).toBe(0);
   });
 
-  it("clears the armed flag when Release control is clicked", async () => {
+  it("clears the armed flag when Release control is clicked", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -834,16 +811,16 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "Release control" }));
-    await flushMacrotask();
 
-    expect(useScreencastArmedStore.getState().ownerId).toBeNull();
+    expect(useScreencastArmedStore.getState().owners.size).toBe(0);
   });
 
-  it("keeps control across a blur out of the tile", async () => {
+  it("keeps control across a blur out of the tile", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -857,21 +834,23 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
 
     fireEvent.blur(imeInput(), { relatedTarget: document.body });
-    await flushMacrotask();
 
     // Focus is not ownership: release is explicit (the Release button above),
     // or a steal, a hidden tile, or a dead transport - never a click away.
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
     expect(framesOfKind(stream, "disarm")).toEqual([]);
     // The badge reads arm state, not focus state.
     expect(screen.getByText("Controlling")).not.toBeNull();
   });
 
-  it("does not preventDefault the V keydown of a paste chord", async () => {
+  it("does not preventDefault the V keydown of a paste chord", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -885,14 +864,13 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
 
     const keydown = firePlatformModKey(imeInput(), "keydown", "v", "KeyV");
     expect(keydown.defaultPrevented).toBe(false);
     expect(keyboardFramesFor(stream, "v", "KeyV")).toEqual([]);
   });
 
-  it("leaves paste to the browser on a layout that moves V elsewhere", async () => {
+  it("leaves paste to the browser on a layout that moves V elsewhere", () => {
     // The one screencast chord that is deliberately NOT physical. A
     // Dvorak-style layout puts V on the QWERTY period key, so the paste chord
     // arrives as key "v" / code "Period". Matching that physically would fail,
@@ -911,7 +889,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
 
     const keydown = firePlatformModKey(imeInput(), "keydown", "v", "Period");
 
@@ -919,7 +896,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     expect(keyboardFramesFor(stream, "v", "Period")).toEqual([]);
   });
 
-  it("does not treat the physical V position as paste when it types another character", async () => {
+  it("does not treat the physical V position as paste when it types another character", () => {
     // The other half of the same layout, and the reason this matcher reads the
     // character rather than merely reading loosely: on that layout code "KeyV"
     // produces ".", which is not a paste and must be forwarded like any key.
@@ -936,7 +913,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
 
     const keydown = firePlatformModKey(imeInput(), "keydown", ".", "KeyV");
 
@@ -946,7 +922,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     ]);
   });
 
-  it("suppresses the V keyup after the modifier is released first", async () => {
+  it("suppresses the V keyup after the modifier is released first", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -960,7 +936,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
 
     firePlatformModKey(imeInput(), "keydown", "v", "KeyV");
     fireEvent.keyUp(imeInput(), { key: "v", code: "KeyV" });
@@ -968,7 +943,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     expect(keyboardFramesFor(stream, "v", "KeyV")).toEqual([]);
   });
 
-  it("releases forwarded page keys when the address bar takes focus", async () => {
+  it("releases forwarded page keys when the address bar takes focus", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -982,9 +957,12 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
 
-    fireEvent.keyDown(imeInput(), { key: "a", code: "KeyA" });
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    // insertText says the letter typed. The key stays down, so the focus
+    // change below is what releases it.
+    fireEvent(ime, insertTextEvent("a"));
     expect(keyboardFramesFor(stream, "a", "KeyA")).toEqual([
       expect.objectContaining({
         type: "rawKeyDown",
@@ -1000,7 +978,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
 
     fireEvent.focus(addressInput());
     fireEvent.focusIn(addressInput());
-    await flushMacrotask();
 
     expect(keyboardFramesFor(stream, "a", "KeyA")).toEqual([
       expect.objectContaining({ type: "rawKeyDown", code: "KeyA" }),
@@ -1009,7 +986,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     ]);
   });
 
-  it("selects the address on Cmd+L even when it is already focused", async () => {
+  it("selects the address on Cmd+L even when it is already focused", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -1023,7 +1000,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
 
     const input = addressInput();
     fireEvent.focus(input);
@@ -1037,7 +1013,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     expect(input.selectionEnd).toBe(input.value.length);
   });
 
-  it("clears the armed flag on a failed stream frame", async () => {
+  it("clears the armed flag on a failed stream frame", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -1051,8 +1027,9 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
 
     act(() => {
       stream.emit(
@@ -1064,13 +1041,12 @@ describe("BrowserPeekTile shortcuts and paste", () => {
         null,
       );
     });
-    await flushMacrotask();
 
-    expect(useScreencastArmedStore.getState().ownerId).toBeNull();
+    expect(useScreencastArmedStore.getState().owners.size).toBe(0);
     expect(screen.queryByText("Controlling")).toBeNull();
   });
 
-  it("clears the armed flag on a complete stream frame", async () => {
+  it("clears the armed flag on a complete stream frame", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -1084,19 +1060,19 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
 
     act(() => {
       stream.emit({ kind: "complete", hasBinaryPayload: false }, null);
     });
-    await flushMacrotask();
 
-    expect(useScreencastArmedStore.getState().ownerId).toBeNull();
+    expect(useScreencastArmedStore.getState().owners.size).toBe(0);
     expect(screen.queryByText("Controlling")).toBeNull();
   });
 
-  it("does not let an unarmed sibling tile clear another tile's armed flag", async () => {
+  it("does not let an unarmed sibling tile clear another tile's armed flag", () => {
     const sibling: BrowserPeekNode = {
       ...PEEK_NODE,
       instanceId: "peek-instance-2",
@@ -1133,8 +1109,9 @@ describe("BrowserPeekTile shortcuts and paste", () => {
         null,
       );
     });
-    await flushMacrotask();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
 
     view.rerender(
       <div>
@@ -1158,8 +1135,9 @@ describe("BrowserPeekTile shortcuts and paste", () => {
         />
       </div>,
     );
-    await flushMacrotask();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
 
     view.rerender(
       <div>
@@ -1174,8 +1152,9 @@ describe("BrowserPeekTile shortcuts and paste", () => {
         />
       </div>,
     );
-    await flushMacrotask();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
     expect(screen.getByText("Controlling")).not.toBeNull();
   });
 });
@@ -1202,7 +1181,7 @@ describe("BrowserPeekTile address shortcut through the real KeybindingProvider",
     vi.restoreAllMocks();
   });
 
-  it("focuses and fully selects the address bar on mod+L before the tile is armed", async () => {
+  it("focuses and fully selects the address bar on mod+L before the tile is armed", () => {
     const router = buildProviderRouterSource("/");
     renderPeekTileWithProvider(
       router,
@@ -1217,7 +1196,6 @@ describe("BrowserPeekTile address shortcut through the real KeybindingProvider",
       />,
     );
     const stream = liveStream();
-    await flushMacrotask();
     document.body.focus();
 
     let event: KeyboardEvent | undefined;
@@ -1236,7 +1214,7 @@ describe("BrowserPeekTile address shortcut through the real KeybindingProvider",
     expect(event?.defaultPrevented).toBe(true);
     // The shortcut is not a control claim - it works without ever arming the
     // stream, and must not arm it as a side effect either.
-    expect(useScreencastArmedStore.getState().ownerId).toBeNull();
+    expect(useScreencastArmedStore.getState().owners.size).toBe(0);
     expect(keyboardFramesFor(stream, "l", "KeyL")).toEqual([]);
   });
 
@@ -1244,7 +1222,7 @@ describe("BrowserPeekTile address shortcut through the real KeybindingProvider",
   // tab is on the real Start Page from the start - no guest/stream input path
   // is claiming anything, so only the window listener stands between mod+L
   // and `group.focus-editor`.
-  it("focuses the address bar on mod+L on the real about:blank start page while unarmed", async () => {
+  it("focuses the address bar on mod+L on the real about:blank start page while unarmed", () => {
     const router = buildProviderRouterSource("/");
     renderPeekTileWithProvider(
       router,
@@ -1259,9 +1237,7 @@ describe("BrowserPeekTile address shortcut through the real KeybindingProvider",
       />,
     );
     liveStream();
-    await waitFor(() => {
-      expect(screen.getByText("Local servers")).not.toBeNull();
-    });
+    expect(screen.getByText("Local servers")).not.toBeNull();
     document.body.focus();
 
     act(() => {
@@ -1283,7 +1259,7 @@ describe("BrowserPeekTile address shortcut through the real KeybindingProvider",
   // still route mod+L to its own chrome instead of losing it to
   // `group.focus-editor`, and must stay armed rather than being disarmed by
   // the shortcut.
-  it("still focuses the address bar on mod+L after arming, once the tab returns to the real about:blank start page", async () => {
+  it("still focuses the address bar on mod+L after arming, once the tab returns to the real about:blank start page", () => {
     const router = buildProviderRouterSource("/");
     renderPeekTileWithProvider(
       router,
@@ -1299,9 +1275,10 @@ describe("BrowserPeekTile address shortcut through the real KeybindingProvider",
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
     expect(document.activeElement).toBe(imeInput());
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
 
     // Blurred while still enabled, before the navigation below disables it:
     // jsdom does not implement the spec's "unfocusing steps" a real browser
@@ -1329,9 +1306,7 @@ describe("BrowserPeekTile address shortcut through the real KeybindingProvider",
         null,
       );
     });
-    await waitFor(() => {
-      expect(screen.getByText("Local servers")).not.toBeNull();
-    });
+    expect(screen.getByText("Local servers")).not.toBeNull();
     expect(document.activeElement).toBe(document.body);
 
     act(() => {
@@ -1346,11 +1321,13 @@ describe("BrowserPeekTile address shortcut through the real KeybindingProvider",
     expect(document.activeElement).toBe(input);
     expect(input.selectionStart).toBe(0);
     expect(input.selectionEnd).toBe(input.value.length);
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
     expect(keyboardFramesFor(stream, "l", "KeyL")).toEqual([]);
   });
 
-  it("releases forwarded page keys once the mod+L shortcut moves focus into the address bar", async () => {
+  it("releases forwarded page keys once the mod+L shortcut moves focus into the address bar", () => {
     const router = buildProviderRouterSource("/");
     renderPeekTileWithProvider(
       router,
@@ -1366,14 +1343,15 @@ describe("BrowserPeekTile address shortcut through the real KeybindingProvider",
     );
     const stream = liveStream();
     armPeekTile(stream);
-    await flushMacrotask();
 
     // A key held down before the shortcut fires: proves an actual RELEASE
     // happened (a synthetic keyUp for the still-held key), the same signal
     // the direct-focus version of this test uses - not just that a key typed
     // afterwards fails to reach the page, which would be true even if release
     // were never called.
-    fireEvent.keyDown(imeInput(), { key: "a", code: "KeyA" });
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    fireEvent(ime, insertTextEvent("a"));
     expect(keyboardFramesFor(stream, "a", "KeyA")).toEqual([
       expect.objectContaining({ type: "rawKeyDown", key: "a", code: "KeyA" }),
       expect.objectContaining({ type: "char", key: "a", code: "KeyA" }),
@@ -1386,7 +1364,6 @@ describe("BrowserPeekTile address shortcut through the real KeybindingProvider",
         ...platformModKeys(),
       });
     });
-    await flushMacrotask();
 
     expect(keyboardFramesFor(stream, "a", "KeyA")).toEqual([
       expect.objectContaining({ type: "rawKeyDown", code: "KeyA" }),
@@ -1396,7 +1373,7 @@ describe("BrowserPeekTile address shortcut through the real KeybindingProvider",
     expect(keyboardFramesFor(stream, "l", "KeyL")).toEqual([]);
   });
 
-  it("leaves mod+L to a blocking dialog instead of the address bar", async () => {
+  it("leaves mod+L to a blocking dialog instead of the address bar", () => {
     const router = buildProviderRouterSource("/");
     renderPeekTileWithProvider(
       router,
@@ -1411,7 +1388,6 @@ describe("BrowserPeekTile address shortcut through the real KeybindingProvider",
       />,
     );
     liveStream();
-    await flushMacrotask();
     const dialog = document.createElement("div");
     dialog.setAttribute("role", "dialog");
     dialog.setAttribute("data-state", "open");

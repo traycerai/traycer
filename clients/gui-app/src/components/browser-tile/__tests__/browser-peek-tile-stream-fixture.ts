@@ -1,3 +1,5 @@
+import { act } from "@testing-library/react";
+import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { BrowserPeekNode } from "@/components/browser-tile/browser-peek-tile";
 import type {
   MediaPeer,
@@ -10,6 +12,36 @@ import {
 } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 
 export { FakeStreamSession, FakeStreamClient };
+
+/** The `browser.screencast` line a current host serves; v1.5.4 serves `@2.1`. */
+export const CURRENT_SCREENCAST_LINE: SchemaVersion = { major: 2, minor: 2 };
+
+/** A sent pointer frame as its type and the JPEG frame and video epoch it names. */
+export function pointerAim(frame: Record<string, unknown>): readonly unknown[] {
+  return [frame.type, frame.castSequence, frame.viewportEpoch];
+}
+
+/**
+ * A stream client whose `browser.screencast` sessions negotiated `line`: the
+ * host's line decides what a tile may send it, such as a press the page moved
+ * under, which only a `@2.2` host refuses.
+ */
+export class ScreencastLineStreamClient extends FakeStreamClient {
+  private readonly line: SchemaVersion;
+
+  constructor(autoOpen: boolean, line: SchemaVersion) {
+    super(autoOpen);
+    this.line = line;
+  }
+
+  override subscribe(method: string, params: unknown): FakeStreamSession {
+    const session = super.subscribe(method, params);
+    if (method === "browser.screencast") {
+      session.negotiatedSchemaVersion = this.line;
+    }
+    return session;
+  }
+}
 
 /**
  * Shared `beforeEach`-populated state behind the tile's hook mocks below.
@@ -28,6 +60,7 @@ export const PEEK_NODE: BrowserPeekNode = {
   sessionId: "headless-1",
   tabId: "headless-tab-1",
   initialUrl: "http://localhost:3000",
+  runtimeRevision: 1,
 };
 
 /**
@@ -47,6 +80,7 @@ export function makeFreshPeekNode(
       sessionId: `${sessionPrefix}-${counter}`,
       tabId: "headless-tab-1",
       initialUrl: "http://localhost:3000",
+      runtimeRevision: 1,
     };
   };
 }
@@ -60,6 +94,26 @@ export function liveStream(hookState: {
     throw new Error("expected browser.sessions stream");
   }
   return stream;
+}
+
+/** An accepted host `dialogOpened`. Alert, so the prompt field is absent. */
+export function emitDialogOpened(
+  stream: FakeStreamSession,
+  generation: number,
+): void {
+  act(() => {
+    stream.emit(
+      {
+        kind: "dialogOpened",
+        hasBinaryPayload: false,
+        generation,
+        type: "alert",
+        message: "Page dialog",
+        defaultValue: "",
+      },
+      null,
+    );
+  });
 }
 
 export function tabHostIdModule(): { useTabHostId: () => string } {
@@ -99,23 +153,9 @@ export function hostStreamClientForModule(hookState: PeekHookState): {
 }
 
 /**
- * The `tile` control tier. `screencastRoleForShell` reads `browserView` off
- * the runner host and a bare test tree has no `RunnerHostProvider` at all, so
- * without this a peek suite renders the read-only `viewer` presentation (H12)
- * and there is no arm affordance left to drive.
- */
-export function tileRoleRunnerHostModule(): {
-  useRunnerHostOrNull: () => { browserView: object };
-} {
-  return { useRunnerHostOrNull: () => ({ browserView: {} }) };
-}
-
-/**
- * The runner bridge behind the toolbar's "open in default browser" affordance,
- * which only renders once a runner host exists - so it is exactly the suites
- * that declare the `tile` role above that need it. Stubbed rather than
- * provided, because the real hook is a react-query mutation and these trees
- * carry no `QueryClientProvider`.
+ * Stub for `useRunnerOpenExternalLink`. The real hook is a react-query
+ * mutation, and a peek tree that reaches it has no host wiring for that
+ * mutation.
  */
 export function runnerOpenExternalLinkModule(): {
   useRunnerOpenExternalLink: () => {
@@ -152,10 +192,12 @@ export function epicNestedFocusNavigationModule(): {
   };
 }
 
-/** Releases the screencast-armed store's held owner between tests. */
+/** Releases every screencast-armed owner between tests. */
 export function clearScreencastOwner(): void {
-  const store = useScreencastArmedStore.getState();
-  if (store.ownerId !== null) store.release(store.ownerId);
+  const ownerIds = [...useScreencastArmedStore.getState().owners.keys()];
+  for (const ownerId of ownerIds) {
+    useScreencastArmedStore.getState().release(ownerId);
+  }
 }
 
 /**

@@ -653,7 +653,7 @@ export function settleEvictedSendHostTier(): void {
 export function resetEvictedSendFixture(): void {
   installLegendListViewportMetrics();
   installLegendListTestClock();
-  publishEnvironmentArmScope(null);
+  publishEnvironmentArmScope(null, false);
   window.localStorage.clear();
   useAuthStore.setState({
     status: "signed-in",
@@ -693,7 +693,7 @@ export function resetEvictedSendFixture(): void {
 export function teardownEvictedSendFixture(): void {
   for (const unsubscribe of sentMessageUnsubscribers.splice(0)) unsubscribe();
   cleanup();
-  publishEnvironmentArmScope(null);
+  publishEnvironmentArmScope(null, false);
   toast.dismiss();
   __setChatStreamClientFactoryForTests(null);
   __getChatSessionRegistryForTests().disposeAll();

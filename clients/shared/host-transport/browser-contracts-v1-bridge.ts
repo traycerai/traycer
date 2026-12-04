@@ -1,9 +1,11 @@
-import type {
-  BrowserScreencastOpenRequest,
-  BrowserSessionInfo,
-  BrowserSessionsClientFrame,
-  BrowserSessionsServerFrame,
-  BrowserTabInfo,
+import {
+  projectBrowserCdpResultToV20,
+  projectElectronTabStateToV20,
+  type BrowserScreencastOpenRequest,
+  type BrowserSessionInfo,
+  type BrowserSessionsClientFrame,
+  type BrowserSessionsServerFrame,
+  type BrowserTabInfo,
 } from "@traycer/protocol/host/browser/contracts";
 import type {
   BrowserScreencastOpenRequestV10,
@@ -64,10 +66,20 @@ type PassedThroughClientFrameKind = Exclude<
   | "moveTab"
   | "electronTabLifecycleReady"
   | "electronTabLifecycleReadyOnDemand"
+  | "cdpResult"
   | "requestSnapshot"
   | "setViewport"
   | "reportViewport"
   | "electronViewportResult"
+  | "desktopDevToolsPort"
+  | "nativeCaptureRouteCapability"
+  | "nativeCaptureBindingCapability"
+  | "nativeCaptureStopped"
+  | "electronTabTakeover"
+  | "electronDialogOpened"
+  | "electronDialogClosed"
+  | "nativeGuestReleaseRouteCapability"
+  | "electronTabState"
 >;
 
 /**
@@ -260,6 +272,17 @@ export function projectBrowserSessionsClientFrameToV10(
     case "electronViewportResult":
     case "electronTabLifecycleReadyOnDemand":
     case "requestSnapshot":
+    // These exist from `browser.sessions@2.3`, and a `@1` host has a reader
+    // for none of them: it never starts a capture, and it learns no
+    // DevTools port.
+    case "desktopDevToolsPort":
+    case "nativeCaptureRouteCapability":
+    case "nativeCaptureBindingCapability":
+    case "nativeCaptureStopped":
+    case "electronTabTakeover":
+    case "electronDialogOpened":
+    case "electronDialogClosed":
+    case "nativeGuestReleaseRouteCapability":
       return { kind: "ignored" };
     case "setViewport":
     case "attachTab":
@@ -278,14 +301,30 @@ export function projectBrowserSessionsClientFrameToV10(
           coLocatedHostId: frame.coLocatedHostId,
         },
       };
+    case "cdpResult": {
+      // A `@1` host only ever asks for the 2.0 vocabulary, so a 2.3 result has
+      // no request to answer there.
+      const result = projectBrowserCdpResultToV20(frame.result);
+      return result === null
+        ? { kind: "ignored" }
+        : {
+            kind: "frame",
+            frame: {
+              kind: "cdpResult",
+              hasBinaryPayload: false,
+              requestId: frame.requestId,
+              result,
+            },
+          };
+    }
+    case "electronTabState":
+      return { kind: "frame", frame: projectElectronTabStateToV20(frame) };
     // Identical on both lines.
     case "openTab":
     case "closeTab":
     case "captureTabPreview":
-    case "cdpResult":
     case "electronTabProvisioned":
     case "electronTabCreateFailed":
-    case "electronTabState":
     case "primaryProfileCaptured":
     case "primaryProfileDelta":
     case "desktopIdentityAttest":

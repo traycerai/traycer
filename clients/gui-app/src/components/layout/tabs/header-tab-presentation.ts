@@ -4,7 +4,9 @@ import {
   type ChatIndicatorHostScope,
 } from "@/lib/notifications/chat-indicator-scopes";
 import { useMemo } from "react";
+import { shallow } from "zustand/shallow";
 import { useNotificationIndicators } from "@/hooks/notifications/use-notification-indicators-query";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { displayTitle } from "@/lib/display-title";
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
@@ -58,10 +60,14 @@ export interface HeaderTabIndicators {
 export function useHeaderTabIndicators(
   tabs: ReadonlyArray<HeaderTab>,
 ): HeaderTabIndicators {
-  const epicIds = useMemo(
+  // The ids keep their identity until they or their order change: the pin
+  // readings and the strip's row handlers are keyed on it, and `tabs` is
+  // rebuilt by any tab's change.
+  const derivedEpicIds = useMemo(
     () => tabs.flatMap((tab) => (tab.kind === "epic" ? [tab.epicId] : [])),
     [tabs],
   );
+  const epicIds = useStableValue(derivedEpicIds, shallow);
   const chatEpicIds = useLiveChatEpicIdsForEpics(epicIds);
   const chatIds = useMemo(() => Object.keys(chatEpicIds), [chatEpicIds]);
   const epicHostIds = useMemo(() => {

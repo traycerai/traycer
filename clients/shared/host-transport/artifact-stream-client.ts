@@ -8,11 +8,8 @@
  * frame, and a payload that contradicts the declaration is dropped rather than
  * reinterpreted.
  *
- * Frames are parsed with the `@1.2` union whatever minor the connection
- * negotiated. That is safe in the one direction it has to be: each minor is a
- * strict superset of the one before (`@1.1` adds the `bodySync` frame, `@1.2`
- * the `bodyMoved` code), and a host on a lower minor simply never sends what
- * the wider union adds.
+ * Parse with the negotiated minor so a field outside that minor has no effect
+ * on the document. `@1.3` adds `readOnly` to the `doc` frame.
  *
  * ## The attach is bound to ONE authority epoch, for life
  *
@@ -38,10 +35,17 @@
  * attach.
  */
 import {
+  ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR,
+  artifactSubscribeServerFrameSchemaV10,
+  artifactSubscribeServerFrameSchemaV11,
   artifactSubscribeServerFrameSchemaV12,
+  artifactSubscribeServerFrameSchemaV13,
+  artifactSubscribeServerFrameSchemaV14,
+  artifactSubscribeServerFrameSchemaV15,
   type ArtifactSubscribeClientFrameV10,
+  type ArtifactSubscribeClientFrameV16,
   type ArtifactSubscribeSeedOffer,
-  type ArtifactSubscribeServerFrameV12,
+  type ArtifactSubscribeServerFrameV15,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
@@ -53,10 +57,26 @@ import type { IStreamClient } from "./i-stream-client";
 
 export const ARTIFACT_SUBSCRIBE_METHOD = "artifact.subscribe";
 
-type ArtifactServerFrame<Kind extends ArtifactSubscribeServerFrameV12["kind"]> =
-  Extract<ArtifactSubscribeServerFrameV12, { readonly kind: Kind }>;
+const ARTIFACT_SERVER_FRAME_SCHEMAS = [
+  artifactSubscribeServerFrameSchemaV10,
+  artifactSubscribeServerFrameSchemaV11,
+  artifactSubscribeServerFrameSchemaV12,
+  artifactSubscribeServerFrameSchemaV13,
+  artifactSubscribeServerFrameSchemaV14,
+  artifactSubscribeServerFrameSchemaV15,
+];
 
-export type ArtifactDocFrame = ArtifactServerFrame<"doc">;
+type ArtifactServerFrame<Kind extends ArtifactSubscribeServerFrameV15["kind"]> =
+  Extract<ArtifactSubscribeServerFrameV15, { readonly kind: Kind }>;
+
+export type ArtifactDocFrame = ArtifactServerFrame<"doc"> & {
+  /**
+   * The minor this stream had agreed on when the seed arrived. Not on the
+   * wire: below `@1.2` a server serves a document from its old room, whatever
+   * the document's body has become since, and the seed itself cannot say so.
+   */
+  readonly servedMinor?: number;
+};
 export type ArtifactDocUpdateFrame = ArtifactServerFrame<"docUpdate">;
 export type ArtifactDocAckFrame = ArtifactServerFrame<"docAck">;
 export type ArtifactAwarenessFrame = ArtifactServerFrame<"awareness">;
@@ -113,6 +133,8 @@ export class ArtifactStreamClient {
   private readonly artifactId: string;
   private readonly callbacks: ArtifactStreamCallbacks;
   private closed = false;
+  private streamOpen = false;
+  private writableDocGuid: string | null = null;
 
   constructor(options: ArtifactStreamClientOptions) {
     this.artifactId = options.artifactId;
@@ -133,6 +155,10 @@ export class ArtifactStreamClient {
       this.handleServerFrame(envelope, binaryPayload);
     });
     this.session.onStatusChange((status, reason, retryCause, continuity) => {
+      this.streamOpen = status === "open";
+      if (!this.streamOpen && continuity !== "held") {
+        this.writableDocGuid = null;
+      }
       this.callbacks.onConnectionStatus(status, reason, retryCause, continuity);
     });
   }
@@ -152,6 +178,31 @@ export class ArtifactStreamClient {
       hasBinaryPayload: true,
     };
     this.session.sendClientFrame(frame, updateBytes);
+  }
+
+  /** States a read need on the current writable subscription. */
+  needPublishedSeq(docGuid: string, minPublishedSeq: number): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    if (
+      this.closed ||
+      !this.streamOpen ||
+      this.writableDocGuid !== docGuid ||
+      !Number.isSafeInteger(minPublishedSeq) ||
+      minPublishedSeq <= 0 ||
+      version?.major !== 1 ||
+      version.minor < ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR
+    ) {
+      return false;
+    }
+    const frame: ArtifactSubscribeClientFrameV16 = {
+      kind: "needPublishedSeq",
+      artifactId: this.artifactId,
+      docGuid,
+      minPublishedSeq,
+      hasBinaryPayload: false,
+    };
+    this.session.sendClientFrame(frame, null);
+    return true;
   }
 
   /** Presence for this body. Ephemeral: loss is correct, replay is wrong. */
@@ -177,9 +228,15 @@ export class ArtifactStreamClient {
     binaryPayload: Uint8Array | null,
   ): void {
     if (this.closed) return;
-    const parsed = artifactSubscribeServerFrameSchemaV12.safeParse(envelope);
+    const version = this.session.getNegotiatedSchemaVersion();
+    const schema =
+      (version === null
+        ? undefined
+        : ARTIFACT_SERVER_FRAME_SCHEMAS[version.minor]) ??
+      artifactSubscribeServerFrameSchemaV15;
+    const parsed = schema.safeParse(envelope);
     if (!parsed.success) return;
-    const frame = parsed.data;
+    const frame: ArtifactSubscribeServerFrameV15 = parsed.data;
     // The address invariant the contract STATES but cannot enforce: every
     // non-`pong` frame names the artifact it belongs to, and it must be this
     // stream's. Bodies share one multiplexed connection with every other open
@@ -198,7 +255,11 @@ export class ArtifactStreamClient {
         // zero-byte "seed" over a live replica is unrecoverable, so the frame
         // is dropped and the host's next emission is what recovers it.
         if (binaryPayload === null) return;
-        this.callbacks.onDoc(frame, binaryPayload);
+        this.writableDocGuid = frame.readOnly === true ? null : frame.docGuid;
+        this.callbacks.onDoc(
+          version === null ? frame : { ...frame, servedMinor: version.minor },
+          binaryPayload,
+        );
         return;
       }
       case "docUpdate": {
@@ -218,6 +279,7 @@ export class ArtifactStreamClient {
       }
       case "unavailable": {
         if (binaryPayload !== null) return;
+        this.writableDocGuid = null;
         this.callbacks.onUnavailable(frame);
         return;
       }

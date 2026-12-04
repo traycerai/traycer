@@ -93,21 +93,8 @@ export function ScreencastPixels(props: {
 }
 
 /**
- * The tile's half. ONE plane paints at a time, and the loader covers every gap
- * between two:
- *
- * ```
- *   loader ──video live──▶ VIDEO ──track death──▶ loader ──JPEG frames──▶ JPEG
- *   loader ──deadline/no-capability──▶ JPEG
- *   JPEG ──renegotiation──▶ loader ──▶ VIDEO
- * ```
- *
- * The `<img>` and the `<video>` share one overlay button and the same
- * `object-contain` geometry, so the overlay handlers, the arm ring and the
- * hit-test normalization are shared rather than duplicated per plane. The
- * `<video>` still mounts before it can paint - an element has to be in the tree
- * to decode - but it mounts over the LOADER: the host has stopped the JPEG cast
- * for the whole attempt, so there is no frame left underneath it.
+ * JPEG stays visible while an incoming track decodes. Both planes share the
+ * overlay and its hit-test geometry, which follows the plane on screen.
  */
 export function ScreencastSurface(props: {
   readonly session: ScreencastSession;
@@ -116,11 +103,7 @@ export function ScreencastSurface(props: {
   const { image, video } = session;
   const { imageRef, videoRef } = session.refs;
   const verb = useCoarsePointer() ? "Tap" : "Click";
-  // A `viewer` has no control to offer (H12): the host refuses its claims, so
-  // the loader must not invite a gesture that will never land.
-  const hint = session.readOnly
-    ? "You are watching this tab. Only the host's own window can control it."
-    : `${verb} the screencast to control this browser tab.`;
+  const hint = `${verb} the screencast to control this browser tab.`;
   return (
     <>
       <ScreencastPixels
@@ -128,9 +111,7 @@ export function ScreencastSurface(props: {
         imageAlt="Browser screencast"
         imageRef={imageRef}
         imageClassName={null}
-        onImageLoad={
-          image === null ? null : () => session.notePresented(image.sequence)
-        }
+        onImageLoad={image === null ? null : () => session.notePresented(image)}
         videoRef={videoRef}
         videoMounted={video.media !== null}
         videoActive={video.active}

@@ -22,6 +22,9 @@ import type {
   BrowserViewGuestViewportRequested,
   BrowserViewGuestDrawHoldRequested,
   BrowserViewGuestDrawHoldReleased,
+  BrowserViewGuestFrameRehideRequested,
+  BrowserViewGuestInputHeld,
+  BrowserViewPagePromptChange,
   LoginImportResult,
   LoginImportScan,
   LoginImportSource,
@@ -195,6 +198,11 @@ export function buildBrowserViewBridge(): { browserView: BrowserViewBridge } {
           RunnerHostEvent.browserViewTileFocused,
           handler,
         ),
+      onTileInteracted: (handler) =>
+        subscribe<BrowserViewTileKey>(
+          RunnerHostEvent.browserViewTileInteracted,
+          handler,
+        ),
       onSnapshotInvalidated: (handler) =>
         subscribe<BrowserViewSnapshotInvalidatedChange>(
           RunnerHostEvent.browserViewSnapshotInvalidated,
@@ -267,6 +275,36 @@ export function buildBrowserViewBridge(): { browserView: BrowserViewBridge } {
       reportGuestDrawHoldApplied: (input) =>
         invokeRunnerHost(
           RunnerHostInvoke.browserViewGuestDrawHoldApplied,
+          input,
+        ) as Promise<void>,
+      onGuestFrameRehideRequested: (handler) =>
+        subscribe<BrowserViewGuestFrameRehideRequested>(
+          RunnerHostEvent.browserViewGuestFrameRehideRequested,
+          handler,
+        ),
+      reportGuestFrameRehide: (input) =>
+        invokeRunnerHost(
+          RunnerHostInvoke.browserViewGuestFrameRehideResult,
+          input,
+        ) as Promise<void>,
+      onPagePromptChange: (handler) =>
+        subscribe<BrowserViewPagePromptChange>(
+          RunnerHostEvent.browserViewPagePromptChange,
+          handler,
+        ),
+      answerPagePrompt: (input) =>
+        invokeRunnerHost(
+          RunnerHostInvoke.browserViewPagePromptAnswer,
+          input,
+        ) as Promise<void>,
+      onGuestInputHeld: (handler) =>
+        subscribe<BrowserViewGuestInputHeld>(
+          RunnerHostEvent.browserViewGuestInputHeld,
+          handler,
+        ),
+      reportGuestHeldInput: (input) =>
+        invokeRunnerHost(
+          RunnerHostInvoke.browserViewGuestHeldInputReport,
           input,
         ) as Promise<void>,
       onAgentFocusSignal: (handler) =>

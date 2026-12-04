@@ -1,11 +1,14 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   CommandRecord,
   CommandResolution,
   CommandState,
 } from "@traycer-clients/shared/replica-runtime";
 import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
+import { openLoadedEpicSession } from "@/lib/registries/test-support/epic-session-swap-test-support";
 import { EpicSessionEndedError } from "@/stores/epics/open-epic/store";
+import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { PoolReplacementAbandonedWriteError } from "@/lib/local-epic-write-outcome";
 import {
   settleDetachedEpicTitleCommit,
   settleEpicTitleWrite,
@@ -68,6 +71,13 @@ function record(
 }
 
 describe("settleEpicTitleWrite", () => {
+  // Never mounted, so no session replaced it and no notice is owed.
+  let handle: OpenedStoreForTest;
+
+  beforeEach(() => {
+    handle = openLoadedEpicSession("epic-title-write-settlement");
+  });
+
   afterEach(() => {
     vi.mocked(reportableErrorToast).mockClear();
   });
@@ -77,7 +87,7 @@ describe("settleEpicTitleWrite", () => {
     try {
       settleEpicTitleWrite(
         Promise.reject(new EpicSessionEndedError("disposed")),
-        { onCommitted: () => {}, source: "test" },
+        { onCommitted: () => {}, source: "test", handle },
       );
       await drainRejections();
       // THE REDDENING ONE. A fulfillment-only `.then` leaves the rejection
@@ -102,6 +112,7 @@ describe("settleEpicTitleWrite", () => {
       {
         onCommitted,
         source: "test",
+        handle,
       },
     );
     await drainRejections();
@@ -121,6 +132,7 @@ describe("settleEpicTitleWrite", () => {
         throw new Error("committed work must not run for a rejected answer");
       },
       source: "Epic tabs",
+      handle,
     });
     await drainRejections();
     expect(reportableErrorToast).toHaveBeenCalledWith(
@@ -130,12 +142,34 @@ describe("settleEpicTitleWrite", () => {
     );
   });
 
+  it("reports a local pool-replacement abandonment once and skips committed effects", async () => {
+    const onCommitted = vi.fn();
+    settleEpicTitleWrite(
+      Promise.reject(new PoolReplacementAbandonedWriteError()),
+      { onCommitted, source: "Epic tabs", handle },
+    );
+    await drainRejections();
+
+    expect(onCommitted).not.toHaveBeenCalled();
+    expect(reportableErrorToast).toHaveBeenCalledTimes(1);
+    expect(reportableErrorToast).toHaveBeenCalledWith(
+      "Couldn't rename epic.",
+      undefined,
+      expect.objectContaining({
+        title: "Could not rename Epic",
+        message: null,
+        source: "Epic tabs",
+      }),
+    );
+  });
+
   it("does not swallow a rejection that is not the session ending", async () => {
     const capture = captureUnhandledRejections();
     try {
       settleEpicTitleWrite(Promise.reject(new Error("bridge exploded")), {
         onCommitted: () => {},
         source: "test",
+        handle,
       });
       await drainRejections();
       // The control for the arm above: cancellation is consumed, a genuine

@@ -34,6 +34,7 @@ it("drops the queued modal write when another window Clears before the host is a
     },
     sink: {
       applyUpsert: () => Promise.resolve(),
+      queueUpsert: () => Promise.resolve({ installed: Promise.resolve() }),
       applyDelete: () => undefined,
       applyCloudScope: () => undefined,
       rememberSynced: () => undefined,

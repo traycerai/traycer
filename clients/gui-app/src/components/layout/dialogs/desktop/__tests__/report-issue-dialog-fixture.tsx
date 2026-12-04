@@ -198,8 +198,10 @@ function createBaseRunnerHost(): IRunnerHost {
   return {
     browserView: null,
     sandboxArtifacts: null,
+    hostPageView: null,
     selectionAuthority: createInertSelectionAuthorityClient(),
     refreshHostFleet: () => Promise.resolve({ kind: "published" as const }),
+    fleetHoldsListing: () => false,
     onRegisteredHostsChange: () => null,
     signInUrl: "https://auth.example.invalid/sign-in",
     authnBaseUrl: "https://auth.example.invalid",

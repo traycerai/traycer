@@ -723,13 +723,7 @@ export function useLandingComposerActions(
       );
       const profile = useAuthStore.getState().profile;
 
-      const settings = buildChatRunSettings({
-        selection: toolbar.selection,
-        permission: toolbar.permission,
-        reasoning: toolbar.reasoning,
-        serviceTier: toolbar.serviceTier,
-        ultracode: toolbar.ultracode,
-      });
+      const settings = buildChatRunSettings(toolbar);
       if (settings.model.length === 0) {
         draftRuntimeRegistry.complete(attempt);
         return;

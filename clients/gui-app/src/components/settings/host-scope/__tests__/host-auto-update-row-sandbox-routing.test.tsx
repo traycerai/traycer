@@ -115,7 +115,7 @@ function hostItem(
 }
 
 function Row(props: { readonly item?: HostListItem }) {
-  const mutation = useUpdateHostVersionPolicy(HOST_ID);
+  const mutation = useUpdateHostVersionPolicy(HOST_ID, "toast");
   const writable = hostPolicyWritable(useHostPolicyWriteRoute(HOST_ID));
   return (
     <HostAutoUpdateRow
@@ -452,7 +452,7 @@ describe("HostAutoUpdateRow sandbox routing", () => {
           queryFn: refetchHostList,
         }),
       );
-      const mutation = useUpdateHostVersionPolicy(HOST_ID);
+      const mutation = useUpdateHostVersionPolicy(HOST_ID, "toast");
       const writable = hostPolicyWritable(useHostPolicyWriteRoute(HOST_ID));
       return query.data === undefined ? null : (
         <>

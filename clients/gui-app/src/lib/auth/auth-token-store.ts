@@ -1,3 +1,4 @@
+import { signOutSessionViaHttp } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
 import type {
   AccountCredentialDeletion,
   CredentialsMigrationOutcome,
@@ -79,9 +80,31 @@ export class AuthTokenStore {
     return this.enqueue(() => this.tokenStore.rotate(expected));
   }
 
-  /** Sign-out delete — the only file-destroying path from the app. */
-  delete(): Promise<void> {
-    return this.enqueue(() => this.tokenStore.delete());
+  /** Sign-out reserves its place before any network wait, ahead of later sign-ins. */
+  delete(authnBaseUrl: string | null): Promise<void> {
+    return this.enqueue(async () => {
+      await this.endServerSession(authnBaseUrl, null);
+      await this.tokenStore.delete();
+    });
+  }
+
+  /** Ends the stored session on the server when it is `accountId`'s, or any with null. */
+  private async endServerSession(
+    authnBaseUrl: string | null,
+    accountId: string | null,
+  ): Promise<void> {
+    if (authnBaseUrl === null) return;
+    try {
+      const stored = await this.tokenStore.get();
+      if (
+        stored !== null &&
+        (accountId === null || stored.user.id === accountId)
+      ) {
+        await signOutSessionViaHttp(authnBaseUrl, stored.refreshToken);
+      }
+    } catch {
+      // A failed read must not prevent the local delete attempt.
+    }
   }
 
   /**
@@ -97,18 +120,24 @@ export class AuthTokenStore {
     return this.enqueue(() => this.tokenStore.deleteIfToken(expectedToken));
   }
 
-  /** Explicit sign-out of one account. One backing operation, under the lock. */
+  /**
+   * Explicit sign-out of one account: its server session ends first when
+   * `authnBaseUrl` is given, then one backing operation removes it, under the lock.
+   */
   deleteIfAccount(
     accountId: string,
     pendingToken: string | null,
+    authnBaseUrl: string | null,
   ): Promise<AccountCredentialDeletion> {
-    return this.enqueue(
-      () =>
+    return this.enqueue(async () => {
+      await this.endServerSession(authnBaseUrl, accountId);
+      return (
         (pendingToken === null
           ? undefined
           : this.tokenStore.cancelPendingSignIn?.(accountId, pendingToken)) ??
-        this.tokenStore.deleteIfAccount(accountId),
-    );
+        this.tokenStore.deleteIfAccount(accountId)
+      );
+    });
   }
 
   get retiresAccountsInMain(): boolean {

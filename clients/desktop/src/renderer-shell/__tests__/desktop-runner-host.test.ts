@@ -321,6 +321,7 @@ function buildFakeBridge(
     hostTokens: {
       era: (_userId: string) => 0,
       signIn: (_userId: string) => FIXED_SIGN_IN_KEY,
+      signInEndsAt: (_userId: string) => null,
       obtain: async () => ({
         outcome: { kind: "no-sign-in" },
         era: 0,
@@ -914,6 +915,7 @@ function buildFakeBridge(
       onOpenTileRequest: (_handler) => ({ dispose: () => undefined }),
       onTileCommand: (_handler) => ({ dispose: () => undefined }),
       onTileFocused: (_handler) => ({ dispose: () => undefined }),
+      onTileInteracted: (_handler) => ({ dispose: () => undefined }),
       onSnapshotInvalidated: (_handler) => ({ dispose: () => undefined }),
       onOverlayTileRestored: (_handler) => ({ dispose: () => undefined }),
       onAnnotationEvent: (_handler) => ({ dispose: () => undefined }),
@@ -929,6 +931,12 @@ function buildFakeBridge(
       onGuestDrawHoldRequested: (_handler) => ({ dispose: () => undefined }),
       onGuestDrawHoldReleased: (_handler) => ({ dispose: () => undefined }),
       reportGuestDrawHoldApplied: async () => undefined,
+      onGuestFrameRehideRequested: (_handler) => ({ dispose: () => undefined }),
+      reportGuestFrameRehide: async () => undefined,
+      onPagePromptChange: (_handler) => ({ dispose: () => undefined }),
+      answerPagePrompt: async () => undefined,
+      onGuestInputHeld: (_handler) => ({ dispose: () => undefined }),
+      reportGuestHeldInput: async () => undefined,
       onAgentFocusSignal: (_handler) => ({ dispose: () => undefined }),
       reportAgentFocus: async () => undefined,
       reportAnnotationAttachResult: async () => undefined,
@@ -1905,6 +1913,20 @@ describe("DesktopRunnerHost.onLocalHostChange", () => {
       late.push(snapshot);
     });
     expect(late).toEqual([validSnapshot]);
+  });
+});
+
+describe("DesktopRunnerHost pool address", () => {
+  it("normalizes a missing poolBaseUrl from a legacy preload bridge", () => {
+    const fake = buildFakeBridge(null);
+    expect(Reflect.deleteProperty(fake.bridge, "poolBaseUrl")).toBe(true);
+    expect("poolBaseUrl" in fake.bridge).toBe(false);
+    const host = new DesktopRunnerHost({
+      bridge: fake.bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    expect(host.poolBaseUrl).toBe("");
   });
 });
 

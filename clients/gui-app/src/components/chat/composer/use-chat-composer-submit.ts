@@ -28,7 +28,11 @@ import {
 import { containsFileAttachments } from "@/lib/composer/file-attachments";
 import { NO_HOST_HELD_HASHES } from "@/lib/composer/host-held-image-hashes";
 import { submitHostHeldImageHashes } from "@/lib/composer/submit-host-held-image-hashes";
-import { captureComposerSubmitGeneration } from "@/lib/composer/composer-submit-generation";
+import {
+  captureComposerSubmitGeneration,
+  submitAccountChangedOnHost,
+  type ComposerSubmitAccount,
+} from "@/lib/composer/composer-submit-generation";
 import { reinlineRefusedSendContent } from "@/lib/drafts/draft-image-retry-content";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
 import {
@@ -395,7 +399,10 @@ export function useChatComposerSubmit(
    * what the ref was for. The tick is consumed by a ref rather than cleared,
    * because clearing state inside an effect body is its own rule.
    */
-  const submitReentrySource = useRef<ChatComposerSubmitSource | null>(null);
+  const submitReentry = useRef<{
+    readonly source: ChatComposerSubmitSource;
+    readonly account: ComposerSubmitAccount | null;
+  } | null>(null);
   const [submitReentryTick, setSubmitReentryTick] = useState(0);
   const handledSubmitReentryTick = useRef(0);
 
@@ -634,13 +641,7 @@ export function useChatComposerSubmit(
         // lets `appendImageAttachmentAtoms` pair each record with its crop.
         const { annotationRecords: liveAnnotationRecords } =
           readDraftSidecars(draftAddress);
-        const settings = buildChatRunSettings({
-          selection: toolbar.selection,
-          permission: toolbar.permission,
-          reasoning: toolbar.reasoning,
-          serviceTier: toolbar.serviceTier,
-          ultracode: toolbar.ultracode,
-        });
+        const settings = buildChatRunSettings(toolbar);
         const submittedContent = appendImageAttachmentAtoms(
           buildSubmittedChatJSONContent(
             sendableContent,
@@ -892,6 +893,10 @@ export function useChatComposerSubmit(
         return;
       }
 
+      const submittedAccount =
+        toolbar.catalog.defaultsSignedOutAccount === true
+          ? { ...toolbar.selection, hostId: targetHostId }
+          : null;
       annotationPrepFlight.current = true;
       setAnnotationPreparationPending(true);
       // The captured document is the only thing still naming these bytes if the
@@ -1026,7 +1031,7 @@ export function useChatComposerSubmit(
             // is written down: it holds by ARGUMENT about today's control flow,
             // not by construction, and the argument dies the day someone adds
             // an await to the fast path.
-            if (submitReentrySource.current === null) {
+            if (submitReentry.current === null) {
               submitReentryAttempt.current = 0;
             }
             return;
@@ -1049,7 +1054,7 @@ export function useChatComposerSubmit(
           // existed to produce - one send, current text. Recorded because the
           // direct call this replaced could not be dropped, so the property is
           // new.
-          submitReentrySource.current = source;
+          submitReentry.current = { source, account: submittedAccount };
           setSubmitReentryTick((tick) => tick + 1);
         },
       ).catch((error: unknown) => {
@@ -1122,11 +1127,21 @@ export function useChatComposerSubmit(
   useLayoutEffect(() => {
     if (submitReentryTick === handledSubmitReentryTick.current) return;
     handledSubmitReentryTick.current = submitReentryTick;
-    const source = submitReentrySource.current;
-    if (source === null) return;
-    submitReentrySource.current = null;
-    submitDraft(source);
-  }, [submitReentryTick, submitDraft]);
+    const reentry = submitReentry.current;
+    if (reentry === null) return;
+    submitReentry.current = null;
+    if (
+      reentry.account !== null &&
+      submitAccountChangedOnHost(reentry.account, {
+        ...toolbarStore.getState().selection,
+        hostId: targetHostId,
+      })
+    ) {
+      submitReentryAttempt.current = 0;
+      return;
+    }
+    submitDraft(reentry.source);
+  }, [submitReentryTick, submitDraft, targetHostId, toolbarStore]);
 
   const restartStagedConflict = useCallback(
     (pendingConflict: PendingSteerConflict): void => {

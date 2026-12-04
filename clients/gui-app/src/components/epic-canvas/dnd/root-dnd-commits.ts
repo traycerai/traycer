@@ -80,18 +80,16 @@ import {
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
+import { canReparentProjected } from "@/lib/reparent-projection-rules";
 import {
-  canReparentProjected,
-  type ProjectedReparentNode,
-} from "@/lib/reparent-projection-rules";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import {
-  routeChatWrite,
-  type ChatWriteRoute,
-} from "@/stores/epics/open-epic/chat-write-routing";
-import { readEpicDocRecordArms } from "@/stores/epics/open-epic/doc-record-arms";
+  agentReparentRoute,
+  readPoolAgentReparentBlocked,
+  reparentOwnerHostId,
+} from "@/components/epic-canvas/dnd/sidebar-agent-reparent-route";
 import { appLogger } from "@/lib/logger";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import { noticeWriteEndedWithReplacedSession } from "@/lib/registries/notice-write-ended-with-replaced-session";
+import { EpicSessionEndedError } from "@/stores/epics/open-epic/store";
 import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { epicNodeRefForNodeId } from "@/lib/epic-selectors";
 import { copyEpicSidebarTabState } from "@/lib/epics/copy-epic-sidebar-tab-state";
@@ -715,37 +713,6 @@ export interface SidebarReparentDropInput {
 }
 
 /**
- * Where an agent reparent goes: the RPC, or nowhere.
- *
- * An agent's parent pointer lives on the host's record plane. A chat that plane
- * will not address has NO route: on a host that serves it the doc is not the
- * authority, so a local write would lose to record-wins on the next answer and
- * read as an affordance that works while changing nothing. See
- * `chat-write-routing.ts`.
- */
-function agentReparentRoute(
-  state: OpenEpicState,
-  node: ProjectedReparentNode,
-  hostId: string | null,
-): ChatWriteRoute {
-  if (node.type !== "chat") return "unavailable";
-  return routeChatWrite({
-    chat: Object.hasOwn(state.chats.byId, node.id)
-      ? state.chats.byId[node.id]
-      : undefined,
-    docArm: readEpicDocRecordArms(hostId),
-  });
-}
-
-function reparentOwnerHostId(
-  state: OpenEpicState,
-  node: ProjectedReparentNode,
-  sessionHostId: string | null,
-): string | null {
-  return state.chats.byId[node.id]?.hostId ?? sessionHostId;
-}
-
-/**
  * Imperative reparent commit for a `sidebar-node` released on a reparent
  * target. Resolves the live epic session via the registry (`peek`, never
  * `acquire`), RE-RUNS `canReparent` against the projected tree (Decision D:
@@ -792,25 +759,25 @@ export async function commitSidebarReparentDrop(
   }
   // Judge addressability against the same host that will receive the write.
   const sessionHostId = getEpicSessionHandleHostId(handle);
-  const ownerHostId =
-    evaluation.node.family === "agent"
-      ? reparentOwnerHostId(state, evaluation.node, sessionHostId)
-      : sessionHostId;
-  if (evaluation.node.family === "agent") {
-    // A chat the host's record plane will not address has nowhere to go, so
-    // the drop is a silent cancel - this file's own rule for a move it cannot
-    // make - rather than a doc write the next record answer would erase. No
-    // overlay stamp either: an optimistic patch for a mutation that is never
-    // sent is a row that moves and then snaps back.
-    if (
-      agentReparentRoute(state, evaluation.node, ownerHostId) === "unavailable"
-    ) {
-      return;
-    }
+  const ownerHostId = reparentOwnerHostId(
+    state,
+    evaluation.node,
+    sessionHostId,
+  );
+  const agentRoute = agentReparentRoute(state, evaluation.node, ownerHostId);
+  // A chat the host's record plane will not address has nowhere to go, so the
+  // drop is a silent cancel - this file's own rule for a move it cannot make -
+  // rather than a doc write the next record answer would erase. No overlay
+  // stamp either: an optimistic patch for a mutation that is never sent is a
+  // row that moves and then snaps back.
+  if (agentRoute === "unavailable") return;
+  if (agentRoute === "registry-rpc") {
+    if (readPoolAgentReparentBlocked(agentRoute, ownerHostId)) return;
     // The agent family's parent pointer lives on the HOST's chat registry
     // row, not on the doc: a doc write would land on an entry that no longer
     // exists or, for a pre-migration entry, lose to the row in the union.
-    // `epic.reparentChat` routes by id on the host, and the record channel (push delta, else the poll) brings the moved pointer
+    // `epic.reparentChat` routes by id on the host, and the record channel
+    // (push delta, else the poll) brings the moved pointer
     // back into the tree. Refusals (`E_AGENT_NOT_LOCAL` for a row another
     // host owns) are the host's answer and are surfaced as a toast, the same
     // way the hook-based chat mutations surface theirs.
@@ -867,6 +834,11 @@ export async function commitSidebarReparentDrop(
         );
       }
     };
+    // The owner's lease can change while the worker prepares the overlay.
+    if (readPoolAgentReparentBlocked(agentRoute, ownerHostId)) {
+      void retire("failed");
+      return;
+    }
     void client
       .request("epic.reparentChat", {
         epicId: input.epicId,
@@ -905,31 +877,40 @@ export async function commitSidebarReparentDrop(
     // cancel by this file's own rule, and two reads of one tree disagreeing is
     // an internal invariant mismatch the user cannot act on.
     //
-    // The RESULT is discarded - the queue mints its id over the bridge and
-    // the surface reacts to the projected write-command list, so nothing
-    // here reads it - but the REJECTION is not. That distinction is the
-    // whole point of the `catch`: `enqueueWriteCommand` is async and rejects
-    // on a worker-handler or bridge-response fault, and a bare `void` turned
-    // every one of those into an unhandled rejection that also lost the only
-    // record that this drop recorded no command at all.
-    void handle.store
-      .getState()
-      .enqueueWriteCommand({
-        kind: "reparent-artifact",
-        artifactId: input.sourceNodeId,
-        parentId: input.newParentId,
-      })
-      .catch((error: unknown) => {
+    // The surface reacts to the projected write-command list; the RESULT, the
+    // id the queue mints over the bridge, is read only to follow the move
+    // across a session replaced under it, which ends the move's wait
+    // unanswered and is never listed by the successor's sync status. The
+    // REJECTION is handled in the same `then`: the submission is async and
+    // rejects on a worker-handler or bridge-response fault, and a bare `void`
+    // turned every one of those into an unhandled rejection that also lost the
+    // only record that this drop recorded no command at all.
+    const submission = handle.store.getState().submitWriteCommand({
+      kind: "reparent-artifact",
+      artifactId: input.sourceNodeId,
+      parentId: input.newParentId,
+    });
+    if (submission === "busy") return;
+    void submission.then(
+      (commandId) => {
+        if (commandId === null) return;
+        void handle.store
+          .getState()
+          .waitForWriteCommand(commandId)
+          .catch((error: unknown) => {
+            if (error instanceof EpicSessionEndedError)
+              noticeWriteEndedWithReplacedSession(handle);
+          });
+      },
+      (error: unknown) => {
         // No teardown arm here, deliberately. Teardown is already absorbed
-        // UPSTREAM: `enqueueWriteCommand` runs through
-        // `callOrNullOnTeardown`, which maps `BridgeDisposedError` to a
-        // `null` answer and rethrows everything else. So a rejection that
-        // reaches this point is by construction a genuine fault - a worker
-        // handler that threw, a bridge response that did not match - and
-        // every one of them is worth the log. (`EpicSessionEndedError` is
-        // raised only by `waitForWriteCommand`, never on this path, so a
-        // cancellation branch here would be unreachable code asserting a
-        // teardown story that belongs one layer down.)
+        // UPSTREAM: the submission runs through `callOrNullOnTeardown`, which
+        // maps `BridgeDisposedError` to a `null` answer and rethrows
+        // everything else. So a rejection that reaches this point is by
+        // construction a genuine fault - a worker handler that threw, a bridge
+        // response that did not match - and every one of them is worth the
+        // log. (`EpicSessionEndedError` is raised only by
+        // `waitForWriteCommand`, handled above.)
         //
         // Logged, never toasted - this file's own rule for a reparent that
         // does not commit, stated in the comment above.
@@ -942,7 +923,8 @@ export async function commitSidebarReparentDrop(
           },
           error,
         );
-      });
+      },
+    );
   }
   // Reveal the moved node under its new parent: a quick drop onto a collapsed
   // or previously-leaf row only flips `parentId`, and spring-load only fires

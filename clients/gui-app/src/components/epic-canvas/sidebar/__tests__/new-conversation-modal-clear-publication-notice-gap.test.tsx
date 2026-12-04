@@ -53,6 +53,7 @@ it("drops the queued modal write even while both notifications of an accepted Cl
     },
     sink: {
       applyUpsert: () => Promise.resolve(),
+      queueUpsert: () => Promise.resolve({ installed: Promise.resolve() }),
       applyDelete: () => undefined,
       applyCloudScope: () => undefined,
       rememberSynced: () => undefined,

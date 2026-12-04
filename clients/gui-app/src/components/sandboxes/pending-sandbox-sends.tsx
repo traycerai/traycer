@@ -76,7 +76,6 @@ import {
   mintPendingSandboxTerminalTile,
   type TerminalLaunchTarget,
 } from "@/components/epic-canvas/sidebar/new-terminal-tile-ref";
-import { findDefaultModel } from "@/components/home/data/landing-options";
 import { chatForkTargetSupport } from "@/components/chat/chat-fork-target";
 import { resolveBase64ByHash } from "@/components/home/hooks/use-landing-composer-actions";
 import {
@@ -85,10 +84,11 @@ import {
 } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
+import { useGuiHarnessesQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
 import {
-  useGuiHarnessesQueryForClient,
-  useGuiHarnessModelsQueryForClient,
-} from "@/hooks/harnesses/use-gui-harness-catalog";
+  useSandboxDefaultModel,
+  type SandboxDefaultModel,
+} from "@/hooks/sandboxes/use-sandbox-default-model";
 import {
   ChatOpencodeLineContext,
   useChatOpencodeLine,
@@ -173,6 +173,7 @@ import {
   returnPendingSandboxSendOnItsSandbox,
   pendingSandboxRecoveryDraftId,
   requestedAgentReadiness,
+  stagedChatAgentReadiness,
   type ReturnedPendingSandboxSend,
   type ReturnedSandboxPick,
   type RequestedAgentReadiness,
@@ -790,7 +791,7 @@ function executePendingReadiness(input: {
     PendingAgentReadiness,
     "readiness" | "profiles" | "removedProfiles"
   >;
-  readonly model: Pick<PendingDefaultModel, "model" | "refetch">;
+  readonly model: Pick<SandboxDefaultModel, "model" | "refetch">;
 }): void {
   const { decision, send, stage: current, client, requested, model } = input;
   const surfaceKey = pendingSendSurfaceKey(send.id);
@@ -806,7 +807,7 @@ function executePendingReadiness(input: {
       requested.readiness,
     );
   }
-  if (decision.effects.includes("fetch-model")) refetchModel();
+  if (decision.effects.includes("fetch-model")) void refetchModel();
   if (decision.effects.includes("report-not-sent")) notSent(surfaceKey);
   if (
     !decision.effects.includes("prepare") ||
@@ -841,12 +842,15 @@ function preparePendingReadySend(input: {
   const settings = {
     ...send.settings,
     model: input.model ?? send.settings.model,
-    profileId: resolveSeededProfileId(
-      send.settings.profileId,
-      input.profiles,
-      input.removedProfiles,
-      true,
-    ),
+    profileId:
+      send.request.kind === "chat"
+        ? send.settings.profileId
+        : resolveSeededProfileId(
+            send.settings.profileId,
+            input.profiles,
+            input.removedProfiles,
+            true,
+          ),
   };
   const hostId = stage.createdHostId;
   if (hostId === null) return;
@@ -877,12 +881,6 @@ interface PendingAgentReadiness {
   readonly refetch: () => void;
 }
 
-interface PendingDefaultModel {
-  readonly model: string | null;
-  readonly unavailable: boolean;
-  readonly refetch: () => void;
-}
-
 /** Delivery and explicit Retry observe the same destination query facts. */
 function usePendingDeliveryReadiness(
   send: PendingSandboxSend,
@@ -892,7 +890,7 @@ function usePendingDeliveryReadiness(
 ): {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly requested: PendingAgentReadiness;
-  readonly model: PendingDefaultModel;
+  readonly model: SandboxDefaultModel;
   readonly environment: PendingSendFacts;
 } {
   const client = useHostClientForHostId(stage?.createdHostId ?? null);
@@ -904,16 +902,18 @@ function usePendingDeliveryReadiness(
   const requested = useRequestedAgentOnHost(
     active ? client : null,
     active,
-    send.settings.harnessId,
+    send,
     opencodeLine,
   );
   const needsModel = send.settings.model.length === 0;
-  const model = useDefaultModelOnHost(
-    active && needsModel ? client : null,
-    send.settings.harnessId,
-    send.id,
-    stage?.createdHostId ?? null,
-  );
+  const model = useSandboxDefaultModel({
+    client: active && needsModel ? client : null,
+    hostId: stage?.createdHostId ?? null,
+    requestId: send.id,
+    harnessId: send.settings.harnessId,
+    profileId: send.request.kind === "chat" ? send.settings.profileId : null,
+    automatic: false,
+  });
   const environment = useMemo<PendingSendFacts>(
     () => ({
       ...sandbox,
@@ -938,28 +938,33 @@ function usePendingDeliveryReadiness(
 }
 
 /**
- * The requested agent's readiness on the sandbox's host, and the profiles
- * that host offers for it. Nothing is read until the sandbox is `active`.
+ * The agent's setup readiness on the sandbox. Requests with an inherited
+ * profile also resolve it here. Requests start once the sandbox is active.
  */
 function useRequestedAgentOnHost(
   client: HostClient<HostRpcRegistry> | null,
   active: boolean,
-  harnessId: GuiHarnessId,
+  send: PendingSandboxSend,
   opencodeLine: OpencodeLine | null,
 ): PendingAgentReadiness {
+  const { harnessId } = send.settings;
   const activity = { enabled: active, subscribed: active };
   const harnesses = useGuiHarnessesQueryForClient(client, activity);
   const providers = useProvidersListForClient(client, activity);
   const providerRows = providers.data?.providers;
+  const isNewChat = send.request.kind === "chat";
+  const launchReadiness = isNewChat
+    ? stagedChatAgentReadiness
+    : requestedAgentReadiness;
   const readiness = active
-    ? requestedAgentReadiness(
+    ? launchReadiness(
         harnessId,
         harnesses.data?.harnesses,
         providerRows,
         opencodeLine,
       )
     : null;
-  const providerId = guiHarnessIdToProviderId(harnessId);
+  const providerId = isNewChat ? null : guiHarnessIdToProviderId(harnessId);
   const profiles = useMemo(
     () =>
       providerId === null
@@ -979,58 +984,6 @@ function useRequestedAgentOnHost(
     void refetchProviders();
   }, [refetchHarnesses, refetchProviders]);
   return { readiness, profiles, removedProfiles, refetch };
-}
-
-/**
- * The model a send that named none goes with: the host's default for the
- * agent. `null` while it is not read yet, and always while `client` is
- * `null`, which is how a send that named its model reads nothing.
- */
-function useDefaultModelOnHost(
-  client: HostClient<HostRpcRegistry> | null,
-  harnessId: GuiHarnessId,
-  sendId: string,
-  hostId: string | null,
-): PendingDefaultModel {
-  const opencodeLine = useChatOpencodeLine();
-  const models = useGuiHarnessModelsQueryForClient(client, harnessId, null, {
-    profileId: null,
-    // Observe the shared cache; only the kernel's fetch-model effect reads it.
-    enabled: false,
-    subscribed: client !== null,
-  });
-  const model =
-    client === null
-      ? null
-      : (findDefaultModel(models.data?.models ?? [])?.slug ?? null);
-  const identity = `${sendId}:${hostId ?? ""}:${harnessId}:${opencodeLine ?? ""}`;
-  const [completed, setCompleted] = useState<string | null>(null);
-  const reading = useRef<string | null>(null);
-  const refetchModels = models.refetch;
-  const refetch = useCallback((): void => {
-    if (reading.current === identity) return;
-    reading.current = identity;
-    setCompleted(null);
-    // A negative shared cache is not a read for this send. Only completion
-    // of its own requested read can refuse a default model; positive cache
-    // entries remain usable immediately.
-    const finish = (): void => {
-      if (reading.current !== identity) return;
-      reading.current = null;
-      setCompleted(identity);
-    };
-    void refetchModels({ cancelRefetch: false }).then(finish, finish);
-  }, [identity, refetchModels]);
-  return {
-    model,
-    refetch,
-    unavailable:
-      completed === identity &&
-      client !== null &&
-      model === null &&
-      !models.isFetching &&
-      (models.isError || models.data !== undefined),
-  };
 }
 
 /**

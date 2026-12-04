@@ -23,6 +23,7 @@ import type {
   TeamChatAutoArchiveWriteResult,
 } from "@traycer-clients/shared/host-client/team-chat-auto-archive";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
+import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import type { WindowCaptureRect } from "../ipc-contracts/window-capture-types";
 import type { SandboxArtifactBridge } from "@traycer-clients/shared/platform/sandbox-artifacts";
 import type { NotificationFeedOccurrence } from "@traycer-clients/shared/notifications/feed-delivery";
@@ -267,13 +268,12 @@ import type { BrowserViewBridge } from "@traycer-clients/shared/platform/browser
 
 /**
  * Shape of the `window.runnerHost` object installed by the Electron preload
- * bridge. The preload hands back plain structured-clone-safe values, so the
- * shape here matches the preload bridge output exactly.
+ * bridge. An older preload can omit fields added to this shape.
  */
 export interface DesktopPreloadBridge {
   readonly authnBaseUrl: string;
   readonly relayBaseUrl: string;
-  readonly poolBaseUrl: string;
+  readonly poolBaseUrl?: string;
   // Runtime redirect_uri from main (dev loopback). Empty string when the build
   // uses the compile-time custom-scheme redirect (staging/prod).
   readonly authRedirectUri: string;
@@ -1057,6 +1057,7 @@ export class DesktopRunnerHost implements IRunnerHost {
   readonly trackpadScrollPhase: DesktopTrackpadScrollPhaseBridge | null;
   readonly browserView: BrowserViewBridge;
   readonly sandboxArtifacts: SandboxArtifactBridge;
+  readonly hostPageView = null;
   readonly hostManagement: IHostManagement | null;
   readonly hostTray: IHostTray | null;
   // Present in every launch mode: in `none` it is the only way back.
@@ -1093,7 +1094,7 @@ export class DesktopRunnerHost implements IRunnerHost {
     this.signInUrl = options.signInUrl;
     this.authnBaseUrl = options.bridge.authnBaseUrl;
     this.relayBaseUrl = options.bridge.relayBaseUrl;
-    this.poolBaseUrl = options.bridge.poolBaseUrl;
+    this.poolBaseUrl = options.bridge.poolBaseUrl ?? "";
     this.hasLocalHost = options.bridge.localHostCapability !== "none";
     this.windows = options.bridge.windows;
     this.accountCaches = options.bridge.windows.authSession.accountCaches;
@@ -1272,6 +1273,15 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   refreshHostFleet(): Promise<FleetRefreshOutcome> {
     return this.refreshSelectionFleet();
+  }
+
+  /**
+   * Never: main fetches every listing and the renderer receives a clone, so
+   * no listing object here is one main's fleet adopted.
+   */
+  fleetHoldsListing(listing: HostListResponse): boolean {
+    void listing;
+    return false;
   }
 
   /**

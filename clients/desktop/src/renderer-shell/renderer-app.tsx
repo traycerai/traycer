@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import {
   TraycerApp,
   hostRpcRegistry,
+  initializeWindowLineage,
   installTitleBarOverlayThemeSync,
   installWindowReloadDirtyPublisher,
 } from "@traycer-clients/gui-app";
@@ -40,6 +41,7 @@ export function bootstrap(): void {
       "window.runnerHost is not installed - preload failed to execute",
     );
   }
+  initializeWindowLineage(true);
 
   const menu = bridge.menu;
   if (typeof menu.setWindowReloadDirty === "function") {

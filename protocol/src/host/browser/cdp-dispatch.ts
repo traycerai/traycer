@@ -85,11 +85,47 @@ export async function dispatchCuratedCdp(
     case "cdpEvaluate":
     case "cdpCallFunctionOn":
       return remoteObjectResult(command.kind, await sendCommand(send, command));
+    case "cdpGetNavigationHistory": {
+      const response = requireRecord(
+        await sendCommand(send, command),
+        "Page.getNavigationHistory",
+      );
+      if (!Array.isArray(response.entries)) {
+        throw invalidResponse("Page.getNavigationHistory.entries");
+      }
+      return {
+        kind: command.kind,
+        ok: true,
+        currentIndex: requireSafeInteger(
+          response.currentIndex,
+          "Page.getNavigationHistory.currentIndex",
+        ),
+        entries: response.entries.map((value: unknown) => {
+          const entry = requireRecord(value, "Page.getNavigationHistory.entry");
+          return {
+            id: requireSafeInteger(
+              entry.id,
+              "Page.getNavigationHistory.entry.id",
+            ),
+            url: requireString(
+              entry.url,
+              "Page.getNavigationHistory.entry.url",
+            ),
+            title: nullableString(entry.title) ?? "",
+          };
+        }),
+      };
+    }
     case "cdpReleaseObject":
     case "cdpDispatchMouseEvent":
+    case "cdpDispatchPointerEvent":
     case "cdpInsertText":
+    case "cdpInsertNativeText":
     case "cdpDispatchKeyEvent":
+    case "cdpDispatchNativeKeyEvent":
     case "cdpSetDeviceMetricsOverride":
+    case "cdpNavigateToHistoryEntry":
+    case "cdpReload":
       await sendCommand(send, command);
       return { kind: command.kind, ok: true };
     case "cdpDescribeNode": {
@@ -136,7 +172,15 @@ function encodeCdpParams(command: BrowserCdpCommand): Record<string, unknown> {
   const params: Record<string, unknown> = {};
   for (const field of Object.keys(fields)) {
     const value = fields[field];
-    if (field === "kind" || field === "target" || value === null) continue;
+    // A native input's frame document is the desktop's check, not a CDP param.
+    if (
+      field === "kind" ||
+      field === "target" ||
+      field === "frameDocument" ||
+      value === null
+    ) {
+      continue;
+    }
     params[field] = value;
   }
   if (command.kind === "cdpCallFunctionOn") {
@@ -243,6 +287,14 @@ function requireString(value: unknown, field: string): string {
 
 function requireNumber(value: unknown, field: string): number {
   if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw invalidResponse(field);
+  }
+  return value;
+}
+
+/** For a field the result schema types `.int()`: a fractional id would pass decode here and fail the frame's parse instead. */
+function requireSafeInteger(value: unknown, field: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) {
     throw invalidResponse(field);
   }
   return value;

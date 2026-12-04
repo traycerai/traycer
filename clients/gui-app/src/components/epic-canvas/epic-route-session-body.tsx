@@ -1,3 +1,4 @@
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import { EpicPlainTerminalCreateOwner } from "@/components/epic-canvas/epic-plain-terminal-create-owner";
 import { EpicPlainTerminalTombstoneReconciler } from "@/components/epic-canvas/epic-plain-terminal-tombstone-reconciler";
@@ -63,8 +64,11 @@ function EpicRouteSessionEffects(props: EpicRouteSessionBodyProps) {
   const parked = useEpicParked(props.epicId);
   return (
     <>
-      {parked ? null : <EpicRecordSyncEffects epicId={props.epicId} />}
-      {props.active ? <EpicRouteActiveEffects {...props} /> : null}
+      {parked ? (
+        props.active && <EpicRouteActiveEffects {...props} poolChats={null} />
+      ) : (
+        <EpicRecordSyncEffects {...props} />
+      )}
       {/* Outside the `active` gate: a staged sandbox's send started in this
           tab finishes though the tab goes to the background. The modal host
           shows the modal only while the tab is active. */}
@@ -78,16 +82,22 @@ function EpicRouteSessionEffects(props: EpicRouteSessionBodyProps) {
   );
 }
 
-function EpicRecordSyncEffects(props: { readonly epicId: string }) {
+function EpicRecordSyncEffects(props: EpicRouteSessionBodyProps) {
   // Deliberately OUTSIDE the `props.active` gate: the record table backs the
   // sidebar tree and every open tile of this session, which keep rendering
   // while another tab is in front. A background epic that stopped hearing about
   // its own chats would lose the rows again the moment it was swept.
-  useEpicSyncChatRecords(props.epicId);
-  return null;
+  const poolChats = useEpicSyncChatRecords(props.epicId);
+  return props.active ? (
+    <EpicRouteActiveEffects {...props} poolChats={poolChats} />
+  ) : null;
 }
 
-function EpicRouteActiveEffects(props: EpicRouteSessionBodyProps) {
+function EpicRouteActiveEffects(
+  props: EpicRouteSessionBodyProps & {
+    readonly poolChats: readonly CloudChatSummary[] | null;
+  },
+) {
   useEpicRouteSynchronization({
     epicId: props.epicId,
     tabId: props.tabId,
@@ -96,6 +106,7 @@ function EpicRouteActiveEffects(props: EpicRouteSessionBodyProps) {
     focusThreadId: props.focusThreadId,
     focusPaneId: props.focusPaneId,
     focusTileInstanceId: props.focusTileInstanceId,
+    poolChats: props.poolChats,
   });
   return <EpicMigrationModal tabId={props.tabId} />;
 }

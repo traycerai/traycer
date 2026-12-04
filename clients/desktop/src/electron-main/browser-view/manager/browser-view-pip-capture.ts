@@ -6,6 +6,11 @@ import type {
   BrowserViewDrawHold,
   BrowserViewDrawHolds,
 } from "./browser-view-draw-holds";
+import type { BrowserViewGuestRest } from "./browser-view-guest-rest";
+import type {
+  BrowserViewGuestThrottling,
+  BrowserViewGuestThrottlingHold,
+} from "./browser-view-guest-throttling";
 
 const PIP_STOPPED = "PiP capture stopped before the frame was read.";
 
@@ -20,8 +25,16 @@ export class BrowserViewPipCapture {
   private capturingEntry: BrowserViewEntry | null = null;
   private capture: BrowserPipCapture | null = null;
   private drawHold: BrowserViewDrawHold | null = null;
+  private throttlingHold: {
+    readonly entry: BrowserViewEntry;
+    readonly hold: BrowserViewGuestThrottlingHold;
+  } | null = null;
 
-  constructor(private readonly drawHolds: BrowserViewDrawHolds) {}
+  constructor(
+    private readonly drawHolds: BrowserViewDrawHolds,
+    private readonly throttling: BrowserViewGuestThrottling,
+    private readonly rest: BrowserViewGuestRest,
+  ) {}
 
   isCapturing(entry: BrowserViewEntry): boolean {
     return this.capturingEntry === entry;
@@ -34,6 +47,7 @@ export class BrowserViewPipCapture {
     this.capture?.stall();
     this.capture = null;
     this.releaseDrawHold(this.drawHold);
+    this.throttlingHold = null;
   }
 
   start(
@@ -42,7 +56,7 @@ export class BrowserViewPipCapture {
     onFrame: (payload: PipCaptureIpcPayload) => void,
   ): boolean {
     this.stop();
-    entry.webContents.setBackgroundThrottling(false);
+    this.throttlingHold = { entry, hold: this.throttling.hold(entry) };
     const drawHold = this.drawHolds.hold(entry);
     this.drawHold = drawHold;
     const guest = entry.webContents;
@@ -55,7 +69,7 @@ export class BrowserViewPipCapture {
         if (!streaming()) return Promise.reject(new Error(PIP_STOPPED));
         return this.drawHolds.withHold(entry, () =>
           streaming()
-            ? guest.capturePage()
+            ? guest.capturePage(undefined, { stayHidden: false })
             : Promise.reject(new Error(PIP_STOPPED)),
         );
       },
@@ -76,30 +90,36 @@ export class BrowserViewPipCapture {
       }
       capture.stop();
       this.releaseDrawHold(drawHold);
-      this.restoreEntry(entry);
+      this.restoreEntry();
       throw err;
     }
     if (!capture.isCapturing() && this.capturingEntry === entry) {
       this.capturingEntry = null;
       this.capture = null;
       this.releaseDrawHold(drawHold);
-      this.restoreEntry(entry);
+      this.restoreEntry();
     }
     return capture.isCapturing();
   }
 
   stop(): void {
-    const entry = this.capturingEntry;
     this.capturingEntry = null;
     this.capture?.stop();
     this.capture = null;
     this.releaseDrawHold(this.drawHold);
-    if (entry !== null) this.restoreEntry(entry);
+    this.restoreEntry();
   }
 
-  private restoreEntry(entry: BrowserViewEntry): void {
-    if (entry.webContents.isDestroyed()) return;
-    entry.webContents.setBackgroundThrottling(true);
+  /**
+   * Called once the draw hold is back. When PiP was the guest's last reader,
+   * the guest is put back to sleep, as after any reader.
+   */
+  private restoreEntry(): void {
+    const throttled = this.throttlingHold;
+    this.throttlingHold = null;
+    if (throttled?.hold.release() === true) {
+      this.rest.afterHandBack(throttled.entry);
+    }
   }
 
   private releaseDrawHold(drawHold: BrowserViewDrawHold | null): void {

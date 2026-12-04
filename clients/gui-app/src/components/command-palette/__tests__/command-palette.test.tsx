@@ -87,6 +87,7 @@ describe("<CommandPalette />", () => {
   afterEach(() => {
     cleanup();
     resetStore();
+    vi.useRealTimers();
   });
 
   it("is closed by default and the list is not in the DOM", () => {
@@ -104,6 +105,32 @@ describe("<CommandPalette />", () => {
     // non-`/settings` route; assert it renders as a smoke test
     // that sources are wired.
     expect(await screen.findByText("Open App Settings")).not.toBeNull();
+  });
+
+  it("returns focus to the field that opened it when Escape closes it", async () => {
+    render(
+      wrap(
+        <>
+          <input aria-label="Page search" />
+          <div>app</div>
+        </>,
+      ),
+    );
+    const pageSearch = screen.getByRole("textbox", { name: "Page search" });
+    pageSearch.focus();
+
+    act(() => {
+      useCommandPaletteStore.getState().setOpen(true);
+    });
+    await screen.findByTestId("command-palette-list");
+
+    vi.useFakeTimers();
+    fireEvent.keyDown(getCommandSearchInput(), { key: "Escape" });
+
+    await act(async () => {
+      await vi.runAllTimersAsync();
+    });
+    expect(document.activeElement).toBe(pageSearch);
   });
 
   it("shows a selected row for hover and arrow-key navigation", async () => {

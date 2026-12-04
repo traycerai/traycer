@@ -2776,7 +2776,16 @@ export class AuthService
     });
   }
 
-  async signOut(): Promise<boolean> {
+  signOut(): Promise<boolean> {
+    return this.finishSignOut(true);
+  }
+
+  /** Session management already revoked this family (and its dependants). */
+  signOutAfterRevocation(): Promise<boolean> {
+    return this.finishSignOut(false);
+  }
+
+  private async finishSignOut(endServerSession: boolean): Promise<boolean> {
     if (this.isDisposed()) {
       return false;
     }
@@ -2811,6 +2820,7 @@ export class AuthService
       accountId,
       cancelling?.token ?? null,
       priorStatus,
+      endServerSession ? this.runnerHost.authnBaseUrl : null,
     );
     if (this.isDisposed()) {
       return false;
@@ -2830,12 +2840,18 @@ export class AuthService
     accountId: string | null,
     pendingToken: string | null,
     priorStatus: AuthStatus,
+    authnBaseUrl: string | null,
   ): Promise<"signed-out" | "stayed" | "failed"> {
-    if (accountId === null) return this.deleteUnscopedSignOut(priorStatus);
+    if (accountId === null)
+      return this.deleteUnscopedSignOut(priorStatus, authnBaseUrl);
     const generation = this.identityGeneration;
     let removed: AccountCredentialDeletion;
     try {
-      removed = await this.tokenStore.deleteIfAccount(accountId, pendingToken);
+      removed = await this.tokenStore.deleteIfAccount(
+        accountId,
+        pendingToken,
+        authnBaseUrl,
+      );
     } catch (error) {
       if (this.isIdentityCurrent(generation)) {
         this.restoreAfterFailedSignOut(priorStatus, error);
@@ -2859,9 +2875,10 @@ export class AuthService
 
   private async deleteUnscopedSignOut(
     priorStatus: AuthStatus,
+    authnBaseUrl: string | null,
   ): Promise<"signed-out" | "failed"> {
     try {
-      await this.tokenStore.delete();
+      await this.tokenStore.delete(authnBaseUrl);
     } catch (error) {
       this.restoreAfterFailedSignOut(priorStatus, error);
       return "failed";
@@ -2885,6 +2902,7 @@ export class AuthService
       }
       return;
     }
+    // Resume refresh so it can observe the server verdict after a failed delete.
     this.refreshScheduler.start();
   }
 

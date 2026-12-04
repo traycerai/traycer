@@ -367,7 +367,12 @@ describe("compatibility-state - compat verdict session anchoring (P5.2)", () => 
 
   it("T9/P5: a fresh successful probe reports a verdict anchored to the session live at resolution", async () => {
     const hostId = "desktop-t9";
-    transportEvidenceRelay.sessionEstablished(hostId, "s-t9", "local-ws");
+    transportEvidenceRelay.sessionEstablished(
+      hostId,
+      "s-t9",
+      "local-ws",
+      undefined,
+    );
 
     const { reportSpy, queryClient } = mount(
       hostId,
@@ -387,7 +392,12 @@ describe("compatibility-state - compat verdict session anchoring (P5.2)", () => 
 
   it("T10/P4: the held discriminator - a compat report must stay bound to the session it was produced on, never the CURRENT one", async () => {
     const hostId = "desktop-t10";
-    transportEvidenceRelay.sessionEstablished(hostId, "s-A", "local-ws");
+    transportEvidenceRelay.sessionEstablished(
+      hostId,
+      "s-A",
+      "local-ws",
+      undefined,
+    );
 
     let probes = 0;
     const reprobe = createDeferred<HostStatusResponse>();
@@ -406,7 +416,12 @@ describe("compatibility-state - compat verdict session anchoring (P5.2)", () => 
     // The connection cycles underneath: A tears down, B comes up.
     act(() => {
       transportEvidenceRelay.sessionLost(hostId, "s-A", "local-ws");
-      transportEvidenceRelay.sessionEstablished(hostId, "s-B", "local-ws");
+      transportEvidenceRelay.sessionEstablished(
+        hostId,
+        "s-B",
+        "local-ws",
+        undefined,
+      );
     });
 
     // A refetch starts and FAILS - the verdict is served HELD: `probe.data`
@@ -454,7 +469,12 @@ describe("compatibility-state - compat verdict session anchoring (P5.2)", () => 
 
   it("T11/P7: a terminal incompatible failure reports incompatible anchored to the session live at rejection", async () => {
     const hostId = "desktop-t11";
-    transportEvidenceRelay.sessionEstablished(hostId, "s-t11", "local-ws");
+    transportEvidenceRelay.sessionEstablished(
+      hostId,
+      "s-t11",
+      "local-ws",
+      undefined,
+    );
 
     const { reportSpy, queryClient } = mount(hostId, () => {
       throw terminalIncompatibleError();

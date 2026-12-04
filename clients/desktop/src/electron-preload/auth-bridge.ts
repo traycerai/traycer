@@ -123,7 +123,11 @@ import {
   type HostTokenSnapshotReply,
   type HostTokensBridgeSurface,
 } from "../ipc-contracts/host-token-types";
-import { readSyncNullableStringFor, readSyncNumberFor } from "./sync-bootstrap";
+import {
+  readSyncNullableNumberFor,
+  readSyncNullableStringFor,
+  readSyncNumberFor,
+} from "./sync-bootstrap";
 
 /**
  * Eagerly subscribe at module load so a cold-start browser-return deep link
@@ -870,7 +874,9 @@ export function buildHostTokensBridge(): HostTokensBridgeSurface {
       ),
     signIn: (userId) =>
       readSyncNullableStringFor(RunnerHostSync.hostTokensSignIn, userId),
-    obtain: (userId, hostId, fresh, expectedEra, owner) =>
+    signInEndsAt: (userId) =>
+      readSyncNullableNumberFor(RunnerHostSync.hostTokensSignInEndsAt, userId),
+    obtain: (userId, hostId, fresh, expectedEra, owner, replaces) =>
       invokeRunnerHost(
         RunnerHostInvoke.hostTokensObtain,
         userId,
@@ -878,6 +884,7 @@ export function buildHostTokensBridge(): HostTokensBridgeSurface {
         fresh,
         expectedEra,
         owner,
+        replaces,
       ) as Promise<HostTokenObtainReply>,
     renew: (userId, hostIds, expectedEra) =>
       invokeRunnerHost(

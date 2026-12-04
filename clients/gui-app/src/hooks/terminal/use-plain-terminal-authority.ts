@@ -83,8 +83,15 @@ interface ActivePlainTerminalStream {
   readonly scopeKey: string;
   readonly streamClient: IHostStreamClient<HostStreamRpcRegistry>;
   readonly transportKey: string | null;
+  readonly endpointUrl: string | null;
   readonly capabilityIncarnation: string;
   readonly release: () => void;
+}
+
+interface OpenedPlainTerminalStream {
+  readonly stream: PlainTerminalListStreamClient;
+  /** The stream itself ended; its client can outlive it. */
+  readonly hasClosed: () => boolean;
 }
 
 interface SharedPlainTerminalStreamOwner {
@@ -92,8 +99,10 @@ interface SharedPlainTerminalStreamOwner {
   readonly consumers: Map<symbol, symbol>;
   readonly streamClient: IHostStreamClient<HostStreamRpcRegistry>;
   readonly transportKey: string | null;
+  readonly endpointUrl: string | null;
+  /** The generation `opened` was opened under. */
   readonly capabilityIncarnation: string;
-  readonly stream: PlainTerminalListStreamClient;
+  readonly opened: OpenedPlainTerminalStream;
   readonly unpin: (() => void) | null;
 }
 
@@ -235,15 +244,24 @@ function useRetainedPlainTerminalTombstoneReconciliation(args: {
   ]);
 }
 
+/**
+ * A newer generation replaces only a stream that has ended, which the older
+ * host may have refused. One still open, or reconnecting, reaches the updated
+ * host on its own, and siblings are reading it.
+ */
 function sharedOwnerNeedsReplacement(
   owner: SharedPlainTerminalStreamOwner,
-  transportKey: string | null,
-  capabilityIncarnation: string,
+  next: Pick<
+    SharedPlainTerminalStreamOwner,
+    "transportKey" | "endpointUrl" | "capabilityIncarnation"
+  >,
 ): boolean {
   return (
-    owner.transportKey !== transportKey ||
-    owner.capabilityIncarnation !== capabilityIncarnation ||
-    owner.streamClient.isClosed()
+    owner.transportKey !== next.transportKey ||
+    owner.endpointUrl !== next.endpointUrl ||
+    owner.streamClient.isClosed() ||
+    (owner.capabilityIncarnation !== next.capabilityIncarnation &&
+      owner.opened.hasClosed())
   );
 }
 
@@ -253,8 +271,9 @@ function acquireSharedPlainTerminalStream(args: {
   readonly consumer: symbol;
   readonly streamClient: IHostStreamClient<HostStreamRpcRegistry>;
   readonly streamBinding: HostStreamClientBinding | null;
+  readonly endpointUrl: string | null;
   readonly capabilityIncarnation: string;
-  readonly open: () => PlainTerminalListStreamClient;
+  readonly open: () => OpenedPlainTerminalStream;
 }): () => void {
   let owners = sharedStreamOwners.get(args.queryClient);
   if (owners === undefined) {
@@ -265,25 +284,25 @@ function acquireSharedPlainTerminalStream(args: {
   const transportKey = args.streamBinding?.transportKey ?? null;
   const replaceOwner =
     owner !== undefined &&
-    sharedOwnerNeedsReplacement(
-      owner,
+    sharedOwnerNeedsReplacement(owner, {
       transportKey,
-      args.capabilityIncarnation,
-    );
+      endpointUrl: args.endpointUrl,
+      capabilityIncarnation: args.capabilityIncarnation,
+    });
   const existingConsumers = owner?.consumers ?? new Map<symbol, symbol>();
   if (replaceOwner && owner !== undefined) {
     // Mounted sibling leases transfer to the replacement owner. Their older
     // release closures can retire only the exact lease they acquired.
-    owner.stream.close();
+    owner.opened.stream.close();
     owner.unpin?.();
     owners.delete(args.ownerKey);
     owner = undefined;
   }
   if (owner === undefined) {
     args.streamBinding?.pin();
-    let stream: PlainTerminalListStreamClient;
+    let opened: OpenedPlainTerminalStream;
     try {
-      stream = args.open();
+      opened = args.open();
     } catch (error) {
       args.streamBinding?.unpin();
       throw error;
@@ -292,8 +311,9 @@ function acquireSharedPlainTerminalStream(args: {
       consumers: existingConsumers,
       streamClient: args.streamClient,
       transportKey,
+      endpointUrl: args.endpointUrl,
       capabilityIncarnation: args.capabilityIncarnation,
-      stream,
+      opened,
       unpin: args.streamBinding?.unpin ?? null,
     };
     owners.set(args.ownerKey, owner);
@@ -310,7 +330,7 @@ function acquireSharedPlainTerminalStream(args: {
     if (current.consumers.get(args.consumer) !== lease) return;
     current.consumers.delete(args.consumer);
     if (current.consumers.size > 0) return;
-    current.stream.close();
+    current.opened.stream.close();
     current.unpin?.();
     owners.delete(args.ownerKey);
     if (owners.size === 0) sharedStreamOwners.delete(args.queryClient);
@@ -327,6 +347,14 @@ export interface PlainTerminalAuthorityResult {
   readonly servingHostId: string | null;
   readonly canMutate: boolean;
   readonly query: UseQueryResult<PlainTerminalCollection, HostRpcError>;
+}
+
+/**
+ * The address the host is dialed at now. Only a host on this machine moves it
+ * under one `transportKey`.
+ */
+function useHostEndpointUrl(hostId: string): string | null {
+  return useHostDirectoryEntry(hostId)?.websocketUrl ?? null;
 }
 
 function plainTerminalStreamVersionCompatible(
@@ -348,13 +376,14 @@ export function usePlainTerminalAuthority(args: {
   readonly streamClient: IHostStreamClient<HostStreamRpcRegistry> | null;
   /** Pins a transient transport while the shared owner still has consumers. */
   readonly streamBinding?: HostStreamClientBinding | null;
-  /** Stable evidence for a genuine host/capability generation. */
+  /** Stable evidence for a genuine host/capability generation: its version. */
   readonly capabilityIncarnation: string;
 }): PlainTerminalAuthorityResult {
   const queryClient = useQueryClient();
   const activeStreamRef = useRef<ActivePlainTerminalStream | null>(null);
   const [streamConsumer] = useState(() => Symbol("plain-terminal-authority"));
   const transportKey = args.streamBinding?.transportKey ?? null;
+  const endpointUrl = useHostEndpointUrl(args.hostId);
   const epicId = args.scope.kind === "epic" ? args.scope.epicId : null;
   const stableScope = useMemo<PlainTerminalScope>(
     () =>
@@ -407,7 +436,7 @@ export function usePlainTerminalAuthority(args: {
   useHostCapabilityProbe({
     client: args.client,
     stale: unaryCapability.status !== "capable",
-    incarnation: [args.capabilityIncarnation],
+    incarnation: [args.capabilityIncarnation, endpointUrl],
   });
 
   const streamSupport = useStreamMethodSupportFor(
@@ -517,24 +546,18 @@ export function usePlainTerminalAuthority(args: {
       active.transportKey === transportKey;
     if (
       sameBaseIdentity &&
+      active.endpointUrl === endpointUrl &&
       active.capabilityIncarnation === args.capabilityIncarnation
     ) {
       return;
     }
-    const genuineIncarnationChange =
-      sameBaseIdentity &&
-      active.capabilityIncarnation !== args.capabilityIncarnation;
     if (
       streamClient === null ||
       unaryCapability.status !== "capable" ||
-      (!genuineIncarnationChange && streamSupport === "unsupported") ||
-      (!genuineIncarnationChange && !streamVersionCompatible)
+      (!sameBaseIdentity &&
+        (streamSupport === "unsupported" || !streamVersionCompatible))
     ) {
       return;
-    }
-    if (active !== null) {
-      active.release();
-      activeStreamRef.current = null;
     }
     const release = acquireSharedPlainTerminalStream({
       queryClient,
@@ -542,6 +565,7 @@ export function usePlainTerminalAuthority(args: {
       consumer: streamConsumer,
       streamClient,
       streamBinding: args.streamBinding ?? null,
+      endpointUrl,
       capabilityIncarnation: args.capabilityIncarnation,
       open: () => {
         let connectionEpisode = 0;
@@ -596,7 +620,7 @@ export function usePlainTerminalAuthority(args: {
             });
           }
         };
-        return new PlainTerminalListStreamClient({
+        const stream = new PlainTerminalListStreamClient({
           wsStreamClient: streamClient,
           servingHostId: args.hostId,
           scope: stableScope,
@@ -651,13 +675,18 @@ export function usePlainTerminalAuthority(args: {
             },
           },
         });
+        return { stream, hasClosed: () => connectionPhase === "closed" };
       },
     });
+    // After the acquire, which took this consumer's lease over: releasing
+    // first would close a stream this consumer alone holds and keeps.
+    active?.release();
     activeStreamRef.current = {
       hostId: args.hostId,
       scopeKey,
       streamClient,
       transportKey,
+      endpointUrl,
       capabilityIncarnation: args.capabilityIncarnation,
       release,
     };
@@ -666,6 +695,7 @@ export function usePlainTerminalAuthority(args: {
     args.streamClient,
     args.streamBinding,
     args.capabilityIncarnation,
+    endpointUrl,
     queryClient,
     queryKey,
     streamSupport,
@@ -720,7 +750,7 @@ export function useTabPlainTerminalAuthority(
     client,
     streamClient: streamBinding?.client ?? null,
     streamBinding,
-    capabilityIncarnation: `${target?.version ?? "unknown"}\u0000${target?.websocketUrl ?? "unreachable"}`,
+    capabilityIncarnation: target?.version ?? "unknown",
   });
 }
 
@@ -739,6 +769,6 @@ export function useHostPlainTerminalAuthority(args: {
     client,
     streamClient: streamBinding?.client ?? null,
     streamBinding,
-    capabilityIncarnation: `${target?.version ?? "unknown"}\u0000${target?.websocketUrl ?? "unreachable"}`,
+    capabilityIncarnation: target?.version ?? "unknown",
   });
 }

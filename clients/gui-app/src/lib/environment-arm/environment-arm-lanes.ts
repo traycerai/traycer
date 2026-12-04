@@ -68,8 +68,9 @@ interface Lane<State> {
  * The closes that END an arm rather than interrupt it: the viewer left the
  * environment, the task is not attached to it, or the pool cannot serve the
  * method. The arm then holds nothing - the member's own rows stand alone -
- * and is not reopened until a consumer acquires it again or something that
- * changes the answer reopens it (`reopen`).
+ * and is not reopened until a consumer acquires it again, something that
+ * changes the answer reopens it (`reopen`), or the pool host that could not
+ * serve it reports another version.
  */
 function endsTheArm(reason: StreamCloseReason | null): boolean {
   if (reason === null || reason.kind !== "fatalError") return false;
@@ -97,11 +98,7 @@ function openLane<State, Frame>(
   const reopen = connection.reconnect.openReopenLane(
     () => {
       if (session === null || session !== reopenFor) return;
-      // Cleared before the close, whose own status must not count.
-      const previous = session;
-      session = null;
-      previous.close();
-      openSession();
+      lane.replaceSession();
     },
     (reason) => !endsTheArm(reason),
   );
@@ -156,12 +153,9 @@ function openLane<State, Frame>(
         return;
       }
       if (status !== "closed") return;
-      if (endsTheArm(reason)) {
-        publish(spec.ended);
-        return;
-      }
       reopenFor = current;
       reopen.scheduleAfterClose(reason);
+      if (endsTheArm(reason)) publish(spec.ended);
     });
   }
   openSession();
