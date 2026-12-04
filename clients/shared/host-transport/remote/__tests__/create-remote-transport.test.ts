@@ -1464,10 +1464,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         token: "older-usable-stored-token",
         expiresAtMs: now + 3_600_000,
       };
-      const mintedToken: HostToken = {
-        token: "expired-failed-save-token",
-        expiresAtMs: now + 1_000,
-      };
       const backing = createMemoryHostTokenPersistence();
       await backing.update(
         () => new Map([[userId, new Map([[hostId, olderToken]])]]),
@@ -1496,7 +1492,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
           .resolve(
             relayGrantResponseForLifetime(
               "failed-save-expired-pass",
-              mintedToken.token,
+              "expired-failed-save-token",
               1,
               300,
             ),
@@ -1756,6 +1752,9 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         const redialStarted = pending.requestStarted(1).then(() => {
           redialArrived = true;
         });
+        // The refusal lands before the clock moves: past the open's own timeout
+        // it would be an ordinary loss, and the redial would present the token.
+        await settleNoise();
         while (!redialArrived) await vi.advanceTimersToNextTimerAsync();
         await redialStarted;
         const secondOpen = relay.received.next(
