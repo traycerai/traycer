@@ -36,7 +36,7 @@ import {
   reachableHost,
   teamEnvironments,
 } from "./mcp-skills-test-support";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { authnMcpServer } from "./team-environment-cloud-handlers";
 import {
   configurationItem,
@@ -104,7 +104,6 @@ afterEach(() => {
   resetTeamPageHarness();
   resetNegotiatedManifests();
   redialRemoteSessionsFor.mockReset();
-  useSelectionAuthorityStore.setState({ effectiveHostId: null });
 });
 
 /** The MCP-capable providers of the viewing host, in rail order. */
@@ -1441,8 +1440,14 @@ describe("The MCP servers page", () => {
           return providersList(request);
         },
       });
-      useSelectionAuthorityStore.setState({
-        effectiveHostId: mockLocalHostEntry.hostId,
+      const hostId = mockLocalHostEntry.hostId;
+      mountTestSelectionAuthority({
+        hosts: [
+          { hostId, kind: "local", teamOwned: false, route: "relay" as const },
+        ],
+        localHostId: hostId,
+        readyComputers: [hostId],
+        pool: "disabled",
       });
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
 

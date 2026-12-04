@@ -102,8 +102,8 @@ export interface ComposerToolbarCatalogScope {
   /**
    * The pin key a sandbox may be staged under for this composer, or `null` on
    * a surface that stages none. While one is staged the send runs on that
-   * sandbox with the person's own pick (`pickedRunSettings`), so the toolbar
-   * shows that pick rather than swapping it for one this host can run.
+   * sandbox, so the toolbar presents the staged agent even if this host
+   * cannot run it.
    */
   readonly stagedSurfaceKey: string | null;
   /**
@@ -235,6 +235,7 @@ export function useComposerToolbarStore(
       hostId,
       chatLineCarriesAutoMode,
       ultracodeCarried,
+      defaultsSignedOutAccount,
     }),
   );
   // The store's `onSettingsChange` is ALWAYS this recording wrapper, even when

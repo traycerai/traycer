@@ -51,6 +51,7 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/registry";
+import { STATUS_ONLY_FLOOR_MANIFEST } from "@traycer/protocol/host/status-only-floor";
 import { getLatestContract } from "@traycer/protocol/framework/versioned-rpc";
 import type { OpenFrameBearerSource } from "../../../shared/auth/bearer-source";
 import type { RefusalAwareAuthRevalidator } from "../../../shared/auth/bearer-revalidator";
@@ -103,6 +104,8 @@ import {
   clientCompatibilityRecoveryHint,
   compatRecoveryHint,
   effectiveUpgradeGuidance,
+  hostFloorRefusal,
+  isHostBelowCompatibilityFloor,
 } from "../host/compat-recovery";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
 
@@ -172,6 +175,8 @@ export async function callHostRpc<
   );
 }
 
+const releasedUpdateManifest = Symbol("released update manifest");
+
 /**
  * What a call needs beyond a method and its params. Every field is stated by
  * the caller; {@link PLAIN_DISPATCH} is the ordinary unary call.
@@ -193,6 +198,7 @@ export interface HostRpcDispatch {
    */
   readonly requiredHostMethodVersion: RequiredHostMethodVersion | null;
   readonly requiredLocalHostCapability?: string;
+  readonly [releasedUpdateManifest]?: true;
   /** Aborts the call (Ctrl+C during a long-poll), or null to let it run. */
   readonly signal: AbortSignal | null;
   /**
@@ -326,6 +332,15 @@ export async function callHostRpcWithAgentCredential<
   if (credential.kind === "outside-agent-session")
     return callHostRpcWithDispatch(method, params, dispatch);
   if (credential.kind === "none") {
+    const metadata = await readHostPidMetadata(config.environment);
+    if (
+      metadata !== null &&
+      isValidLocalHostWebsocketUrl(metadata.websocketUrl) &&
+      !publishedHostProcessGone(metadata)
+    ) {
+      const floorError = hostFloorRefusal("INCOMPATIBLE", metadata.version);
+      if (floorError !== null) throw floorError;
+    }
     if (isManagedCliAuth()) throw managedSignInRefusal();
     createCliLogger(config.environment).warn(
       "Host RPC blocked: the agent session carries no capability",
@@ -422,6 +437,40 @@ export async function callHostRpcAtEndpoint<
   );
 }
 
+type HostUpdateRpcMethod =
+  | "host.status"
+  | "lifecycle.claimShutdown"
+  | "lifecycle.commitShutdown"
+  | "lifecycle.releaseShutdown";
+
+/** The legacy floor is available only to local update and activation RPCs. */
+export function callHostUpdateRpcAtEndpoint<Method extends HostUpdateRpcMethod>(
+  method: Method,
+  params: RequestOfMethod<HostRpcRegistry, Method>,
+  endpoint: HostTransportEndpoint,
+  preflight: {
+    readonly auth: HostAuth;
+    readonly dispatch: HostRpcDispatch;
+  } | null,
+): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
+  if (preflight !== null) {
+    return callHostRpcAtResolvedEndpoint(
+      method,
+      params,
+      endpoint,
+      preflight.auth,
+      {
+        ...preflight.dispatch,
+        [releasedUpdateManifest]: true,
+      },
+    );
+  }
+  return callHostRpcAtExplicitEndpoint(method, params, endpoint, {
+    ...PLAIN_DISPATCH,
+    [releasedUpdateManifest]: true,
+  });
+}
+
 /** Send only on a connection whose own openAck advertises capability. */
 export async function callHostRpcAtEndpointRequiringCapability<
   Method extends keyof HostRpcRegistry & string,
@@ -462,7 +511,7 @@ export async function requireHostRpcCapabilityAtEndpoint(
     );
     const bearer = await session.tokens.hostBearerFor(endpoint.hostId, false);
     if (bearer === null) throw signedOutCliError();
-    const client = createLocalRpcClient(null, NO_RETRY_TRANSPORT_POLICY);
+    const client = createLocalRpcClient(null, NO_RETRY_TRANSPORT_POLICY, false);
     await client.requireHostCapability(
       { endpoint, bearer, abortSignal: new AbortController().signal },
       capability,
@@ -909,6 +958,7 @@ async function requestWithManagedHostAuth<
 function createLocalRpcClient(
   localDoor: LocalHostDoor | null,
   retryPolicy: TransportRetryPolicy,
+  useReleasedUpdateManifest: boolean,
 ): WsRpcClient<HostRpcRegistry> {
   return new WsRpcClient<HostRpcRegistry>({
     ...(localDoor === null
@@ -966,8 +1016,15 @@ function createLocalRpcClient(
     // kernel, and nothing that could act on a failover verdict.
     evidence: NO_TRANSPORT_EVIDENCE,
     clientIdentity: CLI_CLIENT_IDENTITY,
+    ...(useReleasedUpdateManifest
+      ? { oneShotOpenManifest: STATUS_ONLY_FLOOR_MANIFEST }
+      : {}),
   });
 }
+
+// Keep version evidence with the refusal that actually ended (or preceded)
+// this request. Reading pid metadata again could describe a replacement host.
+const refusalHostVersions = new WeakMap<HostRpcError, string>();
 
 async function requestWithHostToken<
   Method extends keyof HostRpcRegistry & string,
@@ -982,7 +1039,12 @@ async function requestWithHostToken<
   dispatch: HostRpcDispatch,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
   const logger = createCliLogger(config.environment);
-  const client = createLocalRpcClient(localDoor, retryPolicy);
+  const client = createLocalRpcClient(
+    localDoor,
+    retryPolicy,
+    dispatch[releasedUpdateManifest] === true &&
+      isHostBelowCompatibilityFloor(endpoint.hostVersion),
+  );
   const messenger = createRetryingMessenger<HostRpcRegistry>(
     createAuthAwareMessenger<HostRpcRegistry>(
       client,
@@ -1035,6 +1097,10 @@ async function requestWithHostToken<
     return response;
   } catch (err) {
     const error = errorFromUnknown(err);
+    const refusal = hostRpcErrorForReporting(err);
+    if (refusal instanceof HostRpcError && endpoint.hostVersion !== undefined) {
+      refusalHostVersions.set(refusal, endpoint.hostVersion);
+    }
     logger.debug("Host RPC failed; propagating to command boundary", {
       environment: config.environment,
       method,
@@ -1096,7 +1162,11 @@ export async function resolveEndpoint(): Promise<HostTransportEndpoint> {
     hostId: metadata.hostId,
     pid: metadata.pid,
   });
-  return { hostId: metadata.hostId, websocketUrl: metadata.websocketUrl };
+  return {
+    hostId: metadata.hostId,
+    websocketUrl: metadata.websocketUrl,
+    hostVersion: metadata.version,
+  };
 }
 
 async function resolveManagedEndpoint(): Promise<HostTransportEndpoint> {
@@ -1464,6 +1534,9 @@ function mapHostRpcError(err: HostRpcError): CliError {
       exitCode: 1,
     });
   }
+  const hostVersion = refusalHostVersions.get(err);
+  const floorError = hostFloorRefusal(err.code, hostVersion);
+  if (floorError !== null) return floorError;
   // Then by class rather than by code: the transport raises its own
   // failures as `RPC_ERROR` too, so the code cannot tell "the host answered
   // with an error" from "nothing answered". The class can. A connection that
@@ -1677,7 +1750,7 @@ function mapHostRpcError(err: HostRpcError): CliError {
     );
     return cliError({
       code: CLI_ERROR_CODES.HOST_INCOMPATIBLE,
-      message: `traycer: ${err.message} - ${epochHint ?? compatRecoveryHint(effectiveUpgradeGuidance(err.code, err.fatalDetails?.upgradeGuidance ?? null))}.`,
+      message: `traycer: ${err.message} - ${epochHint ?? compatRecoveryHint(effectiveUpgradeGuidance(err.code, err.fatalDetails?.upgradeGuidance ?? null, hostVersion))}.`,
       details: null,
       exitCode: 1,
     });

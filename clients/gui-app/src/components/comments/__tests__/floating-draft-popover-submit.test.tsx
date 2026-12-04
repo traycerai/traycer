@@ -11,7 +11,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
-import { EditorContent } from "@tiptap/react";
+import * as Y from "yjs";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -24,10 +24,11 @@ import type {
 import type { HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
+import { epicCollaboratorsQueryKey } from "@/hooks/epics/epic-collaborators-query-key";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { FloatingDraftPopover } from "@/components/comments/floating-draft-popover";
-import { ThreadAnchor } from "@/editor-core/extensions/thread-anchor";
 import { collaboratorEntry } from "@/lib/identity/__tests__/collaborator-fixture";
+import { ThreadAnchor } from "@/editor-core/extensions/thread-anchor";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -102,8 +103,8 @@ let queryClient: QueryClient;
 let epicHandle: OpenEpicStoreHandle;
 let hostClient: HostClient<HostRpcRegistry>;
 let artifactEditor: Editor;
+let bodyDoc: Y.Doc;
 let artifactElement: HTMLElement;
-let lifecycleEditor: Editor | null;
 let creates: RecordedCreate[];
 const onCreated = vi.fn<(threadId: string) => void>();
 
@@ -112,7 +113,6 @@ beforeEach(() => {
   floatingUiHarness.computePosition.mockClear();
   floatingUiHarness.autoUpdate.mockClear();
   creates = [];
-  lifecycleEditor = null;
   onCreated.mockReset();
   useAuthStore
     .getState()
@@ -166,6 +166,7 @@ beforeEach(() => {
   epicHandle.store.setState({ durabilityStatus: null });
 
   artifactElement = document.createElement("div");
+  bodyDoc = new Y.Doc();
   document.body.appendChild(artifactElement);
   artifactEditor = new Editor({
     element: artifactElement,
@@ -181,6 +182,7 @@ beforeEach(() => {
     draftId: "draft-1",
     tileId: TILE_ID,
     artifactId: ARTIFACT_ID,
+    bodyDoc,
     from: DRAFT_FROM,
     to: DRAFT_TO,
     quotedText: "commentable",
@@ -190,10 +192,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   cleanup();
-  if (lifecycleEditor !== null && !lifecycleEditor.isDestroyed) {
-    lifecycleEditor.destroy();
-  }
-  lifecycleEditor = null;
   if (!artifactEditor.isDestroyed) artifactEditor.destroy();
   artifactElement.remove();
   epicHandle.dispose();
@@ -227,27 +225,6 @@ async function renderPopover(): Promise<void> {
   await screen.findByRole("button", { name: /^Comment/ });
 }
 
-function popoverWithEditorView(editor: Editor, editorViewMounted: boolean) {
-  return (
-    <QueryClientProvider client={queryClient}>
-      <EpicSessionContext.Provider value={epicHandle}>
-        <section data-testid="draft-lifecycle-parent">
-          {editorViewMounted ? <EditorContent editor={editor} /> : null}
-          <FloatingDraftPopover
-            epicId={EPIC_ID}
-            hostClient={hostClient}
-            artifactType="spec"
-            artifactId={ARTIFACT_ID}
-            tileId={TILE_ID}
-            editor={editor}
-            onCreated={onCreated}
-          />
-        </section>
-      </EpicSessionContext.Provider>
-    </QueryClientProvider>
-  );
-}
-
 function submitButton(): HTMLElement {
   return screen.getByRole("button", { name: /^Comment/ });
 }
@@ -271,6 +248,35 @@ function paintedAnchors(): ReadonlyArray<{
       const threadId: unknown = mark.attrs.threadId;
       if (typeof threadId === "string") {
         anchors.push({ threadId, text: node.text ?? "" });
+      }
+    }
+  });
+  return anchors;
+}
+
+function paintedAnchorRanges(): ReadonlyArray<{
+  readonly threadId: string;
+  readonly text: string;
+  readonly from: number;
+  readonly to: number;
+}> {
+  const anchors: Array<{
+    threadId: string;
+    text: string;
+    from: number;
+    to: number;
+  }> = [];
+  artifactEditor.state.doc.descendants((node, from) => {
+    for (const mark of node.marks) {
+      if (mark.type.name !== "threadAnchor") continue;
+      const threadId: unknown = mark.attrs.threadId;
+      if (typeof threadId === "string") {
+        anchors.push({
+          threadId,
+          text: node.text ?? "",
+          from,
+          to: from + node.nodeSize,
+        });
       }
     }
   });
@@ -344,96 +350,76 @@ describe("<FloatingDraftPopover /> positioning lifecycle", () => {
     expect(replacement.style.transform).toBe("translate3d(20px, 30px, 0)");
   });
 
-  it("unmounts the draft presentation while detached and restores text without reopening mentions", async () => {
-    let position = { x: 20, y: 30 };
-    floatingUiHarness.computePosition.mockImplementation(() =>
-      Promise.resolve({
-        x: position.x,
-        y: position.y,
-        placement: "bottom-start",
-        strategy: "absolute",
-        middlewareData: {},
-      }),
-    );
-    floatingUiHarness.autoUpdate.mockReturnValue(() => undefined);
-    lifecycleEditor = new Editor({
-      extensions: [StarterKit, ThreadAnchor],
-      content: {
-        type: "doc",
-        content: [
-          {
-            type: "paragraph",
-            content: [{ type: "text", text: DOCUMENT_TEXT }],
-          },
-        ],
-      },
-    });
-    const artifactViewEditor = lifecycleEditor;
-    const view = render(popoverWithEditorView(artifactViewEditor, true));
-    await screen.findByRole("button", { name: /^Comment/ });
+  it("restores the pool's shared author text without reopening its mention list", async () => {
+    const persistedDraft = "Please review @Grace";
+    await renderPopover();
 
     await waitFor(() => {
-      const collaboratorResponseLoaded = queryClient
-        .getQueryCache()
-        .getAll()
-        .some((query) => {
-          const data: unknown = query.state.data;
-          if (
-            typeof data !== "object" ||
-            data === null ||
-            !("collaborators" in data)
-          ) {
-            return false;
-          }
-          return (
-            Array.isArray(data.collaborators) && data.collaborators.length === 1
-          );
-        });
+      const data: unknown = queryClient.getQueryData(
+        epicCollaboratorsQueryKey(mockLocalHostEntry.hostId, EPIC_ID, "user-1"),
+      );
+      const collaboratorResponseLoaded =
+        typeof data === "object" &&
+        data !== null &&
+        "collaborators" in data &&
+        Array.isArray(data.collaborators) &&
+        data.collaborators.length === 1;
       expect(collaboratorResponseLoaded).toBe(true);
     });
     const composer = composerEditorAt(0);
-    typeIntoEditor(composer, "Please review @Grace");
+    typeIntoEditor(composer, persistedDraft);
     await screen.findByRole("option", { name: /Grace Hopper/ });
     const initialListbox = screen.getByRole("listbox", {
       name: "Mention collaborator",
     });
     const initialDialog = screen.getByRole("dialog", { name: "New comment" });
-    await waitFor(() => {
-      expect(initialDialog.style.transform).toBe("translate3d(20px, 30px, 0)");
-    });
-    const persistedDraft = "Please review @Grace";
     expect(composer.getText()).toBe(persistedDraft);
-    expect(document.body.querySelector('[role="listbox"]')).toBe(
-      initialListbox,
-    );
-    expect(document.body.contains(initialDialog)).toBe(true);
-
-    const positionsBeforeRetirement =
-      floatingUiHarness.computePosition.mock.calls.length;
-    view.rerender(popoverWithEditorView(artifactViewEditor, false));
 
     await waitFor(() => {
+      const draft = useCommentThreadsStore.getState().draftByEpicId[EPIC_ID];
+      expect(draft?.composer?.dirty).toBe(true);
+      expect(JSON.stringify(draft?.composer?.content)).toContain(
+        persistedDraft,
+      );
+    });
+
+    act(() => artifactEditor.unmount());
+    await waitFor(() => {
+      expect(document.body.contains(initialDialog)).toBe(false);
+      expect(document.body.contains(initialListbox)).toBe(false);
       expect(
         document.body.querySelector('[data-slot="floating-draft-popover"]'),
       ).toBeNull();
       expect(document.body.querySelector('[role="listbox"]')).toBeNull();
     });
-    expect(document.body.contains(initialListbox)).toBe(false);
-    expect(view.getByTestId("draft-lifecycle-parent")).toBeTruthy();
+    const draftWhileDetached =
+      useCommentThreadsStore.getState().draftByEpicId[EPIC_ID];
+    expect(draftWhileDetached?.draftId).toBe("draft-1");
+    expect(draftWhileDetached?.bodyDoc).toBe(bodyDoc);
+    expect(draftWhileDetached?.composer?.dirty).toBe(true);
+    expect(JSON.stringify(draftWhileDetached?.composer?.content)).toContain(
+      persistedDraft,
+    );
 
-    position = { x: 40, y: 50 };
-    view.rerender(popoverWithEditorView(artifactViewEditor, true));
+    act(() => artifactEditor.mount(artifactElement));
     const restoredDialog = await screen.findByRole("dialog", {
       name: "New comment",
     });
     await waitFor(() => {
-      expect(
-        floatingUiHarness.computePosition.mock.calls.length,
-      ).toBeGreaterThan(positionsBeforeRetirement);
-      expect(restoredDialog.style.transform).toBe("translate3d(40px, 50px, 0)");
+      expect(composerEditorAt(0).getText()).toBe(persistedDraft);
+      expect(document.body.querySelector('[role="listbox"]')).toBeNull();
     });
+    expect(document.body.contains(restoredDialog)).toBe(true);
     const restoredComposer = composerEditorAt(0);
     expect(restoredComposer.getText()).toBe(persistedDraft);
+
+    act(() => {
+      restoredComposer.view.dom.blur();
+      restoredComposer.view.focus();
+    });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(restoredComposer.view.dom);
+    });
     expect(document.body.querySelector('[role="listbox"]')).toBeNull();
 
     typeIntoEditor(restoredComposer, " ");
@@ -552,6 +538,7 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     await waitFor(() => {
       expect(creates).toHaveLength(1);
     });
+    expect(createAt(0).request.quotedText).toBe("commentable");
 
     act(() => {
       artifactEditor.commands.insertContentAt(1, "Well, ");
@@ -564,6 +551,38 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     expect(paintedAnchors()).toEqual([
       { threadId: "thread-1", text: "commentable" },
     ]);
+    expect(paintedAnchorRanges()).toEqual([
+      {
+        threadId: "thread-1",
+        text: "commentable",
+        from: DRAFT_FROM + 6,
+        to: DRAFT_TO + 6,
+      },
+    ]);
+  });
+
+  it("keeps the submitted quote frozen and skips anchoring if it changes before the create ack", async () => {
+    await renderPopover();
+    typeIntoEditor(composerEditorAt(0), "looks good");
+
+    fireEvent.click(submitButton());
+    await waitFor(() => {
+      expect(creates).toHaveLength(1);
+    });
+    expect(createAt(0).request.quotedText).toBe("commentable");
+
+    act(() => {
+      artifactEditor.commands.insertContentAt(DRAFT_FROM + 4, "-changed");
+    });
+    createAt(0).answer.resolve({ threadId: "thread-invalidated" });
+
+    await waitFor(() => {
+      expect(onCreated).toHaveBeenCalledWith("thread-invalidated");
+    });
+    expect(useCommentThreadsStore.getState().draftByEpicId[EPIC_ID]).toBeNull();
+    expect(createAt(0).request.quotedText).toBe("commentable");
+    expect(paintedAnchors()).toEqual([]);
+    expect(paintedAnchorRanges()).toEqual([]);
   });
 
   it("finalizes the saved thread without an anchor when the quoted text is deleted while the create is pending", async () => {
@@ -593,21 +612,7 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
 
   it("keeps the saving draft's composer frozen when it remounts while its create is in flight", async () => {
     floatingUiHarness.autoUpdate.mockReturnValue(() => undefined);
-    lifecycleEditor = new Editor({
-      extensions: [StarterKit, ThreadAnchor],
-      content: {
-        type: "doc",
-        content: [
-          {
-            type: "paragraph",
-            content: [{ type: "text", text: DOCUMENT_TEXT }],
-          },
-        ],
-      },
-    });
-    const artifactViewEditor = lifecycleEditor;
-    const view = render(popoverWithEditorView(artifactViewEditor, true));
-    await screen.findByRole("button", { name: /^Comment/ });
+    await renderPopover();
     const original = composerEditorAt(0);
     typeIntoEditor(original, "saving comment");
 
@@ -616,13 +621,13 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
       expect(creates).toHaveLength(1);
     });
 
-    view.rerender(popoverWithEditorView(artifactViewEditor, false));
+    act(() => artifactEditor.unmount());
     await waitFor(() => {
       expect(
         document.body.querySelector('[data-slot="floating-draft-popover"]'),
       ).toBeNull();
     });
-    view.rerender(popoverWithEditorView(artifactViewEditor, true));
+    act(() => artifactEditor.mount(artifactElement));
     await screen.findByRole("dialog", { name: "New comment" });
 
     const remounted = composerEditorAt(0);
@@ -655,6 +660,7 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
         draftId: "draft-2",
         tileId: TILE_ID,
         artifactId: ARTIFACT_ID,
+        bodyDoc,
         from: 19,
         to: 24,
         quotedText: "world",
@@ -784,6 +790,7 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
         draftId: "draft-2",
         tileId: TILE_ID,
         artifactId: ARTIFACT_ID,
+        bodyDoc,
         from: 19,
         to: 24,
         quotedText: "world",

@@ -72,11 +72,21 @@ import type { EpicDocRecordArms } from "../projection-helpers";
 import type {
   PendingChatCreation,
   PendingChatCreationCloudRow,
+  RetainedChatCreation,
 } from "../pending-chat-creations";
+import {
+  applyPendingOverlayToArtifacts,
+  applyPendingOverlayToEpicHeader,
+} from "../pending-metadata-overlay";
 import { createEpicProjector, type EpicProjector } from "./epic-projector";
 import type { EpicRootEvent, EpicOutboundRequest } from "./epic-runtime-events";
 import type { EpicRecordsProjection } from "./epic-runtime-projection";
 import { projectedSlicesView } from "./projection-delivery";
+import {
+  EMPTY_OCCUPIED_WRITE_FIELDS,
+  writeFieldKey,
+  type OccupiedWriteFields,
+} from "../write-field-key";
 import { createHostCoverage, type HostCoverage } from "./host-coverage";
 import { createUnsyncedRootQueue } from "./unsynced-root-queue";
 import {
@@ -84,10 +94,19 @@ import {
   laneRawProjectionSources,
   type EpicLaneStateSlices,
 } from "./epic-lane-state-replica";
-import { createChatRecordTable } from "./chat-record-table";
+import {
+  createChatRecordTable,
+  type ChatRecordPublication,
+} from "./chat-record-table";
 import type { RetainedValueSize } from "@/stores/replica-memory/retained-value-size";
 import {
+  EMPTY_RECORD_STAND_INS,
+  type ChatsSlice,
+  type RecordStandIns,
+} from "../types";
+import {
   createMetadataOverlayStore,
+  type MetadataMutationSource,
   type MetadataOverlayStore,
 } from "./metadata-overlay-store";
 import {
@@ -102,6 +121,18 @@ import type { EpicSessionFacts } from "./session-facts";
 import { isWritablePermissionRole } from "./session-facts";
 import { deriveClassFreshness } from "./plane-freshness";
 import type { EpicWriteCommandIntent } from "./epic-write-command";
+import {
+  applyStructuralAdoptionOverlay,
+  captureAdoptionBaseline,
+  captureDependentAdoptionProof,
+  matchesAdoptionBaseline,
+  matchesDeleteConfirmation,
+  type ConfirmedStructuralWrite,
+  type DependentAdoptionProof,
+  type EpicWriteAdoptionBaseline,
+  type EpicWriteAdoptionRawState,
+  type StructuralWriteIntent,
+} from "./epic-write-adoption-baseline";
 
 export const EPIC_RECORDS_PLANE_ID = "epic-records";
 
@@ -114,6 +145,7 @@ const STREAM_ORIGIN = "stream";
 export const LOCAL_ORIGIN = "local";
 
 export interface EpicRecordsReplicaSources {
+  readonly epicId: string;
   readonly onRootDocChanged?: (updateBytes: number) => void;
   readonly onRootDocReplaced?: () => void;
   readonly onRetainedRowsChanged?: (size: RetainedValueSize) => void;
@@ -177,6 +209,22 @@ export interface EpicRecordsReplica extends Replica<
   readonly doc: Y.Doc;
   readonly awareness: Awareness;
   readonly overlay: MetadataOverlayStore;
+  captureWriteAdoptionBaseline(
+    intent: EpicWriteCommandIntent,
+  ): EpicWriteAdoptionBaseline | null;
+  captureDependentWriteAdoption(
+    intent: StructuralWriteIntent,
+    earlierIds: readonly string[],
+  ): DependentAdoptionProof | null;
+  validateWriteAdoption(
+    intent: EpicWriteCommandIntent,
+    baseline: EpicWriteAdoptionBaseline,
+  ): boolean;
+  validateEarlierWriteOverlays(
+    command: CommandRecord<EpicWriteCommandIntent>,
+    baseline: EpicWriteAdoptionBaseline,
+  ): boolean;
+  stampDependentWriteAdoption(input: DependentWriteAdoptionInput): boolean;
 
   // ── Snapshot sequencing (the runtime orders these against the other planes)
   /**
@@ -284,6 +332,20 @@ export interface EpicRecordsReplica extends Replica<
    */
   markChatRecordListNotAuthoritative(): void;
   beginPendingChatCreation(pending: PendingChatCreation): void;
+  carryPendingChatCreations(creations: readonly RetainedChatCreation[]): void;
+  /**
+   * The creations the chat table holds open now, for a session swap. Read by
+   * a bridge call, so the answer follows every command this replica applied
+   * before it.
+   */
+  readPendingChatCreations(): readonly RetainedChatCreation[];
+  /**
+   * Holds the chat rows a session this one replaced in place was showing,
+   * until this session's first list answer.
+   */
+  carryProvisionalRecords(chats: ChatsSlice, standIns: RecordStandIns): void;
+  /** Drops the provisional rows: the list read failed. */
+  retireProvisionalRecords(): void;
   clearPendingChatCreation(chatId: string): void;
   expirePendingChatCreationForCloudRow(row: PendingChatCreationCloudRow): void;
   republishRecordsForCurrentUser(): void;
@@ -344,6 +406,14 @@ export interface EpicRecordsReplica extends Replica<
   start(): void;
   /** Logical count of root updates the transport has not carried yet. */
   unsyncedQueueSize(): number;
+}
+
+interface DependentWriteAdoptionInput {
+  readonly commandId: string;
+  readonly intent: StructuralWriteIntent;
+  readonly proof: DependentAdoptionProof;
+  readonly confirmed: ReadonlyMap<string, ConfirmedStructuralWrite>;
+  readonly earlierIds: readonly string[];
 }
 
 export function createEpicRecordsReplica(
@@ -441,6 +511,7 @@ export function createEpicRecordsReplica(
     waiter.onChange();
   };
 
+  let standIns: RecordStandIns = EMPTY_RECORD_STAND_INS;
   function publish(patch: Partial<EpicRecordsProjection>): void {
     sink.publish({
       ...sink.read(),
@@ -456,7 +527,24 @@ export function createEpicRecordsReplica(
       chatIngestSeq: chatTable.ingestSeq(),
       chatSnapshotIncompleteSeq: chatTable.snapshotIncompleteSeq(),
       chatDeltaIncompleteSeq: chatTable.deltaIncompleteSeq(),
+      holdsPendingChatCreations: chatTable.holdsPendingCreations(),
+      recordStandIns: currentStandIns(),
     });
+  }
+
+  /** By reference while the table's stand-ins have not moved. */
+  function currentStandIns(): RecordStandIns {
+    const chat = chatTable.standIns();
+    if (
+      chat.pendingChatIds !== standIns.pendingChatIds ||
+      chat.provisionalChatSourceHosts !== standIns.provisionalChatSourceHosts
+    ) {
+      standIns = {
+        pendingChatIds: chat.pendingChatIds,
+        provisionalChatSourceHosts: chat.provisionalChatSourceHosts,
+      };
+    }
+    return standIns;
   }
 
   /**
@@ -523,10 +611,48 @@ export function createEpicRecordsReplica(
     getChatRecords: () => chatTable.current(),
     getDocArm,
     getPendingOverlay: () => overlay.overlay(),
-    onDeadMutations: (requestIds) => overlay.collectDead(requestIds),
+    hasHeldWrite: () => overlay.hasHeldWrite(),
+    onDeadMutations: (outcomes, state) => overlay.collectDead(outcomes, state),
   });
 
-  const projectorSink = projectedSlicesView(sink);
+  function occupiedWriteFields(
+    current: OccupiedWriteFields,
+  ): OccupiedWriteFields {
+    if (overlay.overlay().size === 0) return EMPTY_OCCUPIED_WRITE_FIELDS;
+    const next: Record<string, true> = {};
+    for (const entry of overlay.overlay().values()) {
+      if (entry.kind === "delete") continue;
+      const key = writeFieldKey(
+        entry.kind,
+        entry.kind === "epic-title" ? null : entry.nodeId,
+      );
+      next[key] = true;
+    }
+    const keys = Object.keys(next);
+    if (keys.length === 0) return EMPTY_OCCUPIED_WRITE_FIELDS;
+    return keys.length === Object.keys(current).length &&
+      keys.every((key) => current[key] === true)
+      ? current
+      : next;
+  }
+
+  function publishOccupiedWriteFields(): void {
+    const current = sink.read();
+    const next = occupiedWriteFields(current.occupiedWriteFields);
+    if (next !== current.occupiedWriteFields) {
+      sink.publish({ ...current, occupiedWriteFields: next });
+    }
+  }
+
+  const projectorSink = projectedSlicesView({
+    ...sink,
+    publish(next) {
+      sink.publish({
+        ...next,
+        occupiedWriteFields: occupiedWriteFields(next.occupiedWriteFields),
+      });
+    },
+  });
 
   /**
    * Republish the projection so a change to the pending overlay is visible. The
@@ -534,8 +660,8 @@ export function createEpicRecordsReplica(
    * chat-record channel makes when new rows land.
    */
   function republishForOverlay(): void {
-    if (!projector.isAttached()) return;
-    projector.projectFull();
+    if (projector.isAttached()) projector.projectFull();
+    else publishOccupiedWriteFields();
   }
 
   /**
@@ -624,6 +750,7 @@ export function createEpicRecordsReplica(
     const ingestSeqBefore = table.ingestSeq();
     const incompleteSeqBefore = table.snapshotIncompleteSeq();
     const deltaIncompleteSeqBefore = table.deltaIncompleteSeq();
+    const holdsCreationsBefore = chatTable.holdsPendingCreations();
     const publication = apply();
     const sizeAfter = retainedRecordSize();
     if (
@@ -639,11 +766,30 @@ export function createEpicRecordsReplica(
     if (
       table.ingestSeq() === ingestSeqBefore &&
       table.snapshotIncompleteSeq() === incompleteSeqBefore &&
-      table.deltaIncompleteSeq() === deltaIncompleteSeqBefore
+      table.deltaIncompleteSeq() === deltaIncompleteSeqBefore &&
+      chatTable.holdsPendingCreations() === holdsCreationsBefore
     ) {
       return;
     }
     publish({});
+  }
+
+  /**
+   * Run one pending-creation change and publish what it produced. Whether any
+   * creation is held is projected by {@link publish} and can move while the
+   * change gate holds - a stand-in retained or dropped behind a served row
+   * changes no slice - so that move is published on its own.
+   */
+  function publishPendingCreationChange(
+    apply: () => ChatRecordPublication | null,
+  ): void {
+    const holdsCreationsBefore = chatTable.holdsPendingCreations();
+    const publication = apply();
+    if (publication !== null) {
+      publishRecordSlice({ chatRecords: publication.chatRecords });
+      return;
+    }
+    if (chatTable.holdsPendingCreations() !== holdsCreationsBefore) publish({});
   }
 
   function retainedRecordSize(): RetainedValueSize {
@@ -1126,6 +1272,243 @@ export function createEpicRecordsReplica(
     return mutated;
   }
 
+  /**
+   * The pool's records lane owns the pre-overlay metadata. Keep its last
+   * authoritative rows available to capture a gesture during reconnect.
+   */
+  function readAdoptionRawState(): EpicWriteAdoptionRawState | null {
+    if (isDisposed() || attachedHead !== "lane") return null;
+    if (laneSlices.epicHeader === EMPTY_LANE_STATE_SLICES.epicHeader)
+      return null;
+    return {
+      taskId: sources.epicId,
+      title: laneSlices.epicHeader.title,
+      artifacts: laneSlices.artifacts,
+    };
+  }
+
+  function captureWriteAdoptionBaseline(
+    intent: EpicWriteCommandIntent,
+  ): EpicWriteAdoptionBaseline | null {
+    if (!isWritablePermissionRole(session.writeGateRole())) return null;
+    const raw = readAdoptionRawState();
+    if (raw === null) return null;
+    const baseline = captureAdoptionBaseline(raw, intent);
+    if (baseline === null || !matchesDeleteConfirmation(intent, baseline))
+      return null;
+    if (overlay.overlay().size === 0) return baseline;
+    // A gesture may depend on an earlier optimistic move or delete. The
+    // displayed metadata can veto that capture; its values cannot prove it.
+    const displayed = sink.read();
+    const displayedBaseline = captureAdoptionBaseline(
+      {
+        taskId: raw.taskId,
+        title: displayed.epic.title,
+        artifacts: displayed.artifacts,
+      },
+      intent,
+    );
+    return displayedBaseline !== null &&
+      matchesAdoptionBaseline(baseline, displayedBaseline)
+      ? baseline
+      : null;
+  }
+
+  function validateWriteAdoption(
+    intent: EpicWriteCommandIntent,
+    baseline: EpicWriteAdoptionBaseline,
+  ): boolean {
+    if (
+      !session.hasFreshRootSnapshotForOpenCycle() ||
+      !isWritablePermissionRole(session.permissionRole())
+    )
+      return false;
+    const raw = readAdoptionRawState();
+    if (raw === null) return false;
+    const current = captureAdoptionBaseline(raw, intent);
+    return current !== null && matchesAdoptionBaseline(baseline, current);
+  }
+
+  function validateEarlierWriteOverlays(
+    command: CommandRecord<EpicWriteCommandIntent>,
+    baseline: EpicWriteAdoptionBaseline,
+  ): boolean {
+    const raw = readAdoptionRawState();
+    if (raw === null) return false;
+    // A safe retry already has an optimistic stamp. Exclude its own effect
+    // while checking for the topology changes the earlier writes can hide.
+    const otherWrites = new Map(overlay.overlay());
+    otherWrites.delete(command.commandId);
+    const projected = captureAdoptionBaseline(
+      {
+        taskId: raw.taskId,
+        artifacts: applyPendingOverlayToArtifacts(raw.artifacts, otherWrites),
+        title: applyPendingOverlayToEpicHeader(
+          laneSlices.epicHeader,
+          otherWrites,
+        ).title,
+      },
+      command.intent,
+    );
+    return projected !== null && matchesAdoptionBaseline(baseline, projected);
+  }
+
+  function captureDependentWriteAdoption(
+    intent: StructuralWriteIntent,
+    earlierIds: readonly string[],
+  ): DependentAdoptionProof | null {
+    if (!isWritablePermissionRole(session.writeGateRole())) return null;
+    const raw = readAdoptionRawState();
+    if (raw === null) return null;
+    const displayed = sink.read();
+    const pending = overlay.overlay();
+    const earlier = earlierIds.flatMap((id) => {
+      const entry = pending.get(id);
+      return entry?.landed === false &&
+        (entry.kind === "reparent" || entry.kind === "delete")
+        ? [entry]
+        : [];
+    });
+    return captureDependentAdoptionProof(
+      raw,
+      {
+        taskId: raw.taskId,
+        title: displayed.epic.title,
+        artifacts: displayed.artifacts,
+      },
+      intent,
+      earlier,
+    );
+  }
+
+  function creditConfirmedPredecessors(
+    raw: EpicWriteAdoptionRawState,
+    proof: DependentAdoptionProof,
+    confirmed: ReadonlyMap<string, ConfirmedStructuralWrite>,
+  ): {
+    readonly current: EpicWriteAdoptionRawState;
+    readonly ids: ReadonlySet<string>;
+  } | null {
+    let current = raw;
+    const pending = overlay.overlay();
+    const credited = new Set<string>();
+    for (const id of proof.predecessorIds) {
+      const reply = confirmed.get(id);
+      if (reply === undefined) return null;
+      const entry = pending.get(id);
+      if (
+        !reply.unchangedSinceSend ||
+        entry?.landed !== true ||
+        (entry.kind !== "reparent" && entry.kind !== "delete")
+      ) {
+        continue;
+      }
+      // A landed delete may not hide a newly observed child which was not
+      // in the predecessor's own cascade at dispatch.
+      const baseline = captureAdoptionBaseline(current, reply.intent);
+      if (
+        baseline !== null &&
+        matchesAdoptionBaseline(reply.witness, baseline)
+      ) {
+        current = applyStructuralAdoptionOverlay(current, entry);
+        credited.add(id);
+      }
+    }
+    return { current, ids: credited };
+  }
+
+  function hasConflictingEarlierOverlay({
+    raw,
+    earlierIds,
+    confirmed,
+    creditedIds,
+    matchesWitness,
+  }: {
+    readonly raw: EpicWriteAdoptionRawState;
+    readonly earlierIds: readonly string[];
+    readonly confirmed: ReadonlyMap<string, ConfirmedStructuralWrite>;
+    readonly creditedIds: ReadonlySet<string>;
+    readonly matchesWitness: (state: EpicWriteAdoptionRawState) => boolean;
+  }): boolean {
+    // Earlier completed writes outside the named set cannot prove the
+    // witness. They can disprove it, for example by moving an unseen child in.
+    const pending = overlay.overlay();
+    let guarded = raw;
+    let otherOverlay = false;
+    for (const id of earlierIds) {
+      const isNamed = confirmed.has(id);
+      if (isNamed && !creditedIds.has(id)) continue;
+      const entry = pending.get(id);
+      if (
+        entry?.landed === true &&
+        (entry.kind === "reparent" || entry.kind === "delete")
+      ) {
+        guarded = applyStructuralAdoptionOverlay(guarded, entry);
+        if (!isNamed) otherOverlay = true;
+      }
+    }
+    return otherOverlay && !matchesWitness(guarded);
+  }
+
+  function stampDependentWriteAdoption({
+    commandId,
+    intent,
+    proof,
+    confirmed,
+    earlierIds,
+  }: DependentWriteAdoptionInput): boolean {
+    if (
+      !session.hasFreshRootSnapshotForOpenCycle() ||
+      !isWritablePermissionRole(session.permissionRole())
+    ) {
+      return false;
+    }
+    const raw = readAdoptionRawState();
+    if (raw === null) return false;
+    const credited = creditConfirmedPredecessors(raw, proof, confirmed);
+    if (credited === null) return false;
+    const matchesWitness = (state: EpicWriteAdoptionRawState): boolean => {
+      const candidate = captureAdoptionBaseline(state, intent);
+      return (
+        candidate !== null && matchesAdoptionBaseline(proof.witness, candidate)
+      );
+    };
+    if (!matchesWitness(credited.current)) return false;
+
+    if (
+      hasConflictingEarlierOverlay({
+        raw,
+        earlierIds,
+        confirmed,
+        creditedIds: credited.ids,
+        matchesWitness,
+      })
+    ) {
+      return false;
+    }
+
+    if (overlay.overlay().has(commandId)) return true;
+
+    // Stamp against the proven view. Display-only writes queued behind this
+    // command must not participate in its dispatch decision.
+    const stamp = {
+      requestId: commandId,
+      nodeId: intent.artifactId,
+      landed: false,
+    };
+    overlay.stamp(
+      intent.kind === "reparent-artifact"
+        ? {
+            ...stamp,
+            kind: "reparent",
+            parentId: intent.parentId,
+            baseline: proof.witness.parentId,
+          }
+        : { ...stamp, kind: "delete", baseline: true },
+    );
+    return true;
+  }
+
   // ── Overlay stamping ──────────────────────────────────────────────────────
 
   /**
@@ -1154,13 +1537,16 @@ export function createEpicRecordsReplica(
     requestId: string,
     nodeId: string,
     nextTitle: string,
-    artifactOnly: boolean,
+    source: MetadataMutationSource,
   ): string | null {
     if (isDisposed()) return null;
     const trimmed = nextTitle.trim();
     if (trimmed.length === 0) return null;
     if (!isWritablePermissionRole(session.writeGateRole())) return null;
-    if (artifactOnly && !Object.hasOwn(sink.read().artifacts.byId, nodeId)) {
+    if (
+      source === "queue" &&
+      !Object.hasOwn(sink.read().artifacts.byId, nodeId)
+    ) {
       return null;
     }
     const row = readUnionRow(nodeId);
@@ -1172,7 +1558,7 @@ export function createEpicRecordsReplica(
     // anyway, leaving the UI stuck on the landed value until a full row round
     // trip.
     if (row.title === trimmed) return null;
-    const baseline = overlay.baselineFor("rename", nodeId, row.title);
+    const baseline = overlay.baselineFor("rename", nodeId, row.title, source);
     overlay.stamp({
       kind: "rename",
       requestId,
@@ -1194,13 +1580,14 @@ export function createEpicRecordsReplica(
       commandIdFactory.next(),
       nodeId,
       nextTitle,
-      false,
+      "standalone",
     );
   }
 
   function beginEpicTitleMutationWithId(
     requestId: string,
     nextTitle: string,
+    source: MetadataMutationSource,
   ): string | null {
     if (isDisposed()) return null;
     const trimmed = nextTitle.trim();
@@ -1212,7 +1599,7 @@ export function createEpicRecordsReplica(
     // value.
     const displayed = sink.read().epic.title;
     if (displayed === trimmed) return null;
-    const baseline = overlay.baselineFor("epic-title", null, displayed);
+    const baseline = overlay.baselineFor("epic-title", null, displayed, source);
     return overlay.stamp({
       kind: "epic-title",
       requestId,
@@ -1223,18 +1610,25 @@ export function createEpicRecordsReplica(
   }
 
   function beginEpicTitleMutation(nextTitle: string): string | null {
-    return beginEpicTitleMutationWithId(commandIdFactory.next(), nextTitle);
+    return beginEpicTitleMutationWithId(
+      commandIdFactory.next(),
+      nextTitle,
+      "standalone",
+    );
   }
 
   function beginReparentMutationWithId(
     requestId: string,
     nodeId: string,
     newParentId: string | null,
-    artifactOnly: boolean,
+    source: MetadataMutationSource,
   ): string | null {
     if (isDisposed()) return null;
     if (!isWritablePermissionRole(session.writeGateRole())) return null;
-    if (artifactOnly && !Object.hasOwn(sink.read().artifacts.byId, nodeId)) {
+    if (
+      source === "queue" &&
+      !Object.hasOwn(sink.read().artifacts.byId, nodeId)
+    ) {
       return null;
     }
     // Validated against the projected tree, exactly as the write path is (4.3) -
@@ -1253,7 +1647,7 @@ export function createEpicRecordsReplica(
       requestId,
       nodeId,
       parentId: newParentId,
-      baseline: overlay.baselineFor("reparent", nodeId, row.parentId),
+      baseline: overlay.baselineFor("reparent", nodeId, row.parentId, source),
       landed: false,
     });
   }
@@ -1266,7 +1660,7 @@ export function createEpicRecordsReplica(
       commandIdFactory.next(),
       nodeId,
       newParentId,
-      false,
+      "standalone",
     );
   }
 
@@ -1288,7 +1682,12 @@ export function createEpicRecordsReplica(
       requestId,
       nodeId: intent.artifactId,
       status: intent.status,
-      baseline: overlay.baselineFor("status", intent.artifactId, row.status),
+      baseline: overlay.baselineFor(
+        "status",
+        intent.artifactId,
+        row.status,
+        "queue",
+      ),
       landed: false,
     });
     return true;
@@ -1319,7 +1718,7 @@ export function createEpicRecordsReplica(
             commandId,
             intent.artifactId,
             intent.title,
-            true,
+            "queue",
           ) !== null
         );
       case "delete-artifact":
@@ -1330,13 +1729,16 @@ export function createEpicRecordsReplica(
             commandId,
             intent.artifactId,
             intent.parentId,
-            true,
+            "queue",
           ) !== null
         );
       case "update-artifact-status":
         return stampArtifactStatus(commandId, intent);
       case "update-epic-title":
-        return beginEpicTitleMutationWithId(commandId, intent.title) !== null;
+        return (
+          beginEpicTitleMutationWithId(commandId, intent.title, "queue") !==
+          null
+        );
     }
   }
 
@@ -1347,6 +1749,11 @@ export function createEpicRecordsReplica(
     dataClass: "records",
     sink,
     overlay,
+    captureWriteAdoptionBaseline,
+    captureDependentWriteAdoption,
+    validateWriteAdoption,
+    validateEarlierWriteOverlays,
+    stampDependentWriteAdoption,
     get doc() {
       return doc;
     },
@@ -1422,6 +1829,7 @@ export function createEpicRecordsReplica(
       // RPC settled). The replica is dead, so nothing reads the map again;
       // clearing just guarantees no stamp outlives it.
       overlay.clear();
+      publishOccupiedWriteFields();
       projector.detach();
       destroyReplica(doc, awareness);
       coverage.destroy();
@@ -1477,6 +1885,8 @@ export function createEpicRecordsReplica(
     },
 
     clearLocalWritePaths(): void {
+      overlay.interruptWriteSend();
+      overlay.invalidateDeleteAssociations();
       unsynced.clear();
       // Access revoked. A client with no role cannot claim the host holds
       // anything for it, so coverage goes and divergence is asserted clean
@@ -1486,6 +1896,7 @@ export function createEpicRecordsReplica(
     },
 
     replaceReplica(): void {
+      overlay.interruptWriteSend();
       const localAwarenessState = awareness.getLocalState();
       const previousDoc = doc;
       const previousAwareness = awareness;
@@ -1579,23 +1990,51 @@ export function createEpicRecordsReplica(
 
     beginPendingChatCreation(pending): void {
       if (isDisposed()) return;
-      const publication = chatTable.beginPendingCreation(pending);
-      if (publication === null) return;
-      publishRecordSlice({ chatRecords: publication.chatRecords });
+      publishPendingCreationChange(() =>
+        chatTable.beginPendingCreation(pending),
+      );
+    },
+
+    readPendingChatCreations: () => chatTable.retainedCreations(),
+
+    carryProvisionalRecords(chats, carriedStandIns): void {
+      if (isDisposed()) return;
+      const publication = chatTable.carryProvisionalRows(
+        chats,
+        carriedStandIns,
+      );
+      if (publication !== null) {
+        publishRecordSlice({ chatRecords: publication.chatRecords });
+      }
+    },
+
+    retireProvisionalRecords(): void {
+      if (isDisposed()) return;
+      const publication = chatTable.retireProvisionalRows();
+      if (publication !== null) {
+        publishRecordSlice({ chatRecords: publication.chatRecords });
+      }
+    },
+
+    carryPendingChatCreations(creations): void {
+      if (isDisposed()) return;
+      publishPendingCreationChange(() =>
+        chatTable.carryPendingCreations(creations),
+      );
     },
 
     clearPendingChatCreation(chatId): void {
       if (isDisposed()) return;
-      const publication = chatTable.clearPendingCreation(chatId);
-      if (publication === null) return;
-      publishRecordSlice({ chatRecords: publication.chatRecords });
+      publishPendingCreationChange(() =>
+        chatTable.clearPendingCreation(chatId),
+      );
     },
 
     expirePendingChatCreationForCloudRow(row): void {
       if (isDisposed()) return;
-      const publication = chatTable.expirePendingCreationForCloudRow(row);
-      if (publication === null) return;
-      publishRecordSlice({ chatRecords: publication.chatRecords });
+      publishPendingCreationChange(() =>
+        chatTable.expirePendingCreationForCloudRow(row),
+      );
     },
 
     republishRecordsForCurrentUser(): void {
@@ -1673,7 +2112,9 @@ export function createEpicRecordsReplica(
     stampWriteCommand,
 
     detach(): void {
+      overlay.interruptWriteSend();
       overlay.dropLandedOnDetach();
+      publishOccupiedWriteFields();
       projector.detach();
     },
 

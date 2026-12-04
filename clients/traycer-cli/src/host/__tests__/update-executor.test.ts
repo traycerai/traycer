@@ -118,7 +118,7 @@ vi.mock("../../store/process-identity", () => ({
   getPublishedProcessIdentityVerdict: rpcMocks.identityVerdict,
 }));
 vi.mock("../../internal/host-rpc", () => ({
-  callHostRpcAtEndpoint: rpcMocks.callHostRpc,
+  callHostUpdateRpcAtEndpoint: rpcMocks.callHostRpc,
 }));
 
 import {

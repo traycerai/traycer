@@ -1,6 +1,7 @@
 import type { Disposable } from "../platform/uri-callback";
 import { liveRemoteSessionHostIds } from "../host-transport/remote/active-remote-sessions";
 import { forgetHostTokensOnSignOut } from "../auth/host-token-sign-out";
+import { startHostTokenRenewals } from "../auth/host-token-renewals";
 import type { IRunnerHost } from "../platform/runner-host";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import type {
@@ -10,7 +11,10 @@ import type {
 import type { IHostMessenger } from "../host-transport/host-messenger";
 import { HostClient, type IHostQueryInvalidator } from "./host-client";
 import { POOL_HOST_ID, type HostDirectoryEntry } from "./host-directory";
-import { settleProcessHostRpcTierPlan } from "./host-rpc-routing";
+import {
+  settleProcessHostRpcTierPlan,
+  type HostServingDecision,
+} from "./host-rpc-routing";
 import {
   installHostConnectionRegistrySource,
   resetHostConnectionRegistry,
@@ -98,6 +102,11 @@ export interface HostRuntimeOptions<Registry extends VersionedRpcRegistry> {
    * methods (the person's input devices) go, whatever the caller's target.
    */
   readonly selectedHostId: () => string | null;
+  /**
+   * The app's serving peer and what it negotiated, read at dispatch: decides
+   * where an account-wide call goes (`host-rpc-routing.ts`).
+   */
+  readonly servingDecision: () => HostServingDecision;
 }
 
 /**
@@ -178,6 +187,7 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
           options.directory.findById(POOL_HOST_ID),
         ),
         selectedHostId: options.selectedHostId,
+        serving: options.servingDecision,
       },
     });
   }
@@ -297,6 +307,26 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
       this.runnerHost.hostTokens,
     );
     this.disposables.push({ dispose: stopForgetting });
+    // After the local-host listener above, so a move is read once recorded.
+    const stopRenewals = startHostTokenRenewals({
+      tokens: this.runnerHost.hostTokens,
+      userId: () => provider.current()?.identity.userId ?? null,
+      localHostId: () => this.localHostId,
+      onAuthChanged: (listener) => provider.onChange(listener),
+      onLocalHostChanged: (listener) => {
+        const subscription = this.runnerHost.onLocalHostChange(listener);
+        return () => {
+          subscription.dispose();
+        };
+      },
+      onSystemResumed: (listener) => {
+        const subscription = this.runnerHost.onSystemResumed(listener);
+        return () => {
+          subscription.dispose();
+        };
+      },
+    });
+    this.disposables.push({ dispose: stopRenewals });
   }
 
   // Each renewal's place in this process's order, and the latest started for

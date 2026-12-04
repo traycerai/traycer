@@ -6,16 +6,19 @@ import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 
 interface SignOutService {
   readonly signOut: () => Promise<boolean>;
+  readonly signOutAfterRevocation: () => Promise<boolean>;
 }
 
 /** The question and its operation outlive the header/shell seat that draws them. */
 interface SignOutConfirmState {
   readonly open: boolean;
+  readonly operation: keyof SignOutService;
   readonly status: "idle" | "pending" | "failed";
   readonly setOpen: (next: boolean) => void;
   readonly signOut: (
     queryClient: QueryClient,
     auth: SignOutService,
+    operation: keyof SignOutService,
   ) => Promise<void>;
 }
 
@@ -26,28 +29,29 @@ let inFlightGeneration = 0;
 export const useSignOutConfirmStore = create<SignOutConfirmState>(
   (set, get) => ({
     open: false,
+    operation: "signOut",
     status: "idle",
     setOpen: (next) => {
       if (!next && get().status === "pending") return;
       if (next) set({ open: true });
       else set({ open: false, status: "idle" });
     },
-    signOut: (queryClient, auth) => {
+    signOut: (queryClient, auth, operationName) => {
       const generation = sessionGeneration;
       if (inFlight !== null) {
         if (inFlightGeneration === generation) return inFlight;
         set({ status: "pending" });
         return inFlight.then(() => {
           if (generation !== sessionGeneration) return;
-          return get().signOut(queryClient, auth);
+          return get().signOut(queryClient, auth, operationName);
         });
       }
       inFlightGeneration = generation;
-      set({ status: "pending" });
+      set({ status: "pending", operation: operationName });
       const mutation = queryClient.getMutationCache().build(queryClient, {
         mutationKey: authMutationKeys.signOut(),
         mutationFn: async () => {
-          if (!(await auth.signOut())) {
+          if (!(await auth[operationName]())) {
             throw new Error("Couldn't sign out. Please try again.");
           }
         },
@@ -89,6 +93,7 @@ useAuthStore.subscribe((state, previous) => {
     sessionGeneration += 1;
     useSignOutConfirmStore.setState({
       open: false,
+      operation: "signOut",
       status: "idle",
     });
   }

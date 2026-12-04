@@ -9,7 +9,7 @@ import {
   type StripItem,
 } from "@/stores/tabs/layout";
 import type { HeaderTab, TabRef } from "@/stores/tabs/types";
-import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
+import { resolveHostedTileOwningTab } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import type { TopLevelSurfaceActivator } from "@/components/layout/top-level-surface-activation-context";
 
 export interface HostedTopLevelActivationContext {
@@ -43,16 +43,19 @@ export function activateHostedTopLevelSurface(
 ): void {
   if (defaultPrevented || context.activate === null) return;
   if (!(target instanceof Element)) return;
-  const ownership = resolveHostedTileOwnership(target);
-  if (ownership === null) return;
-  const tab = context.tabsByRefKey.get(
-    tabRefKey({ kind: "epic", id: ownership.viewTabId }),
-  );
+  const owningTab = resolveHostedTileOwningTab(target);
+  if (owningTab === null) return;
+  const tab = context.tabsByRefKey.get(tabRefKey(owningTab));
   if (tab === undefined || refIsFocused(context.activeItem, tab)) return;
   context.activate(tab);
 }
 
+/**
+ * `owner` names the tile whose tab activates; `target` is what the person
+ * pressed or focused, which keeps its focus through the activation.
+ */
 type HostedTopLevelActivationClaim = (
+  owner: EventTarget | null,
   target: EventTarget | null,
   defaultPrevented: boolean,
 ) => void;
@@ -77,15 +80,21 @@ export function registerHostedTopLevelActivationClaims(
 }
 
 export function claimHostedTopLevelActivationFocus(
+  owner: EventTarget | null,
   target: EventTarget | null,
   defaultPrevented: boolean,
 ): void {
-  hostedTopLevelActivationClaims?.claimFocus(target, defaultPrevented);
+  hostedTopLevelActivationClaims?.claimFocus(owner, target, defaultPrevented);
 }
 
 export function claimHostedTopLevelActivationPointerDown(
+  owner: EventTarget | null,
   target: EventTarget | null,
   defaultPrevented: boolean,
 ): void {
-  hostedTopLevelActivationClaims?.claimPointerDown(target, defaultPrevented);
+  hostedTopLevelActivationClaims?.claimPointerDown(
+    owner,
+    target,
+    defaultPrevented,
+  );
 }

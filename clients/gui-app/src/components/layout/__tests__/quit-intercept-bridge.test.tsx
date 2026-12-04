@@ -27,7 +27,14 @@ import {
 import { appLogger } from "@/lib/logger";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicSessionRegistry } from "@/stores/epics/open-epic/session-registry";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
+import {
+  EMPTY_CHATS_SLICE,
+  EMPTY_RECORD_STAND_INS,
+} from "@/stores/epics/open-epic/types";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
 
 interface RunnerHostOnWindow {
@@ -53,6 +60,11 @@ interface FakeSessionState {
   writeCommands: readonly never[];
   hostTransportStatus: "open";
   snapshotMeta: { epicLight: { title: string } | null } | null;
+  // Read when one session replaces another: the successor takes over the rows
+  // the outgoing one was showing.
+  chats: OpenEpicState["chats"];
+  recordStandIns: OpenEpicState["recordStandIns"];
+  carryProvisionalRecords: () => void;
   discardUnsyncedEdits: () => void;
 }
 
@@ -71,6 +83,9 @@ function buildHandle(epicId: string, title: string): FakeHandle {
     writeCommands: [],
     hostTransportStatus: "open",
     snapshotMeta: { epicLight: { title } },
+    chats: EMPTY_CHATS_SLICE,
+    recordStandIns: EMPTY_RECORD_STAND_INS,
+    carryProvisionalRecords: () => undefined,
     discardUnsyncedEdits: () => {
       handle.discardCalls += 1;
       state.isDirty = false;

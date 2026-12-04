@@ -1238,7 +1238,8 @@ async function loadRealUpdater(
     showSimpleNotification: () => undefined,
   }));
   let credentialCalls = 0;
-  vi.doMock("../staging-release-auth", () => ({
+  vi.doMock("../staging-release-auth", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../staging-release-auth")>()),
     AUTHENTICATION_REQUIRED_MESSAGE: "staging authentication unavailable",
     cancelResponseBody: async (response: Response) => response.body?.cancel(),
     discardStagingUpdateToken: () => undefined,

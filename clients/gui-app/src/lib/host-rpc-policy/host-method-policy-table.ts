@@ -1113,6 +1113,19 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // "Open on this phone": `fifo`, never joined. Two views of one task send
+  // identical creates and each needs a grant of its own, and a release is a
+  // side effect that must not be answered with another call's result.
+  "loopbackGrant.create": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "loopbackGrant.release": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Dial-only, like `host.agent.createFromRemoteSender` below: the agent's
   // host calls these on the machine its browser realm lives on, never the
   // renderer. They are here because this table is exhaustive over the
@@ -2185,6 +2198,12 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   "providers.claudeAgentLaunch.get": { ...LATEST_SCHEDULING, poll: null },
   "providers.claudeAgentLaunch.set": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "providers.claudeArtifacts.get": { ...LATEST_SCHEDULING, poll: null },
+  "providers.claudeArtifacts.set": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,

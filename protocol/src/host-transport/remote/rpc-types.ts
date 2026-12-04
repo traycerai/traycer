@@ -456,20 +456,30 @@ export function markMayHaveReachedHost(error: HostRpcError): void {
   reachedHostFailures.add(error);
 }
 
-/**
- * Failures of an attempt that ended before any frame of it was written, for
- * the failure shape whose class and fields an unattested post-send drop also
- * has. Keyed by identity, like `reachedHostFailures`.
- */
-const neverSentFailures = new WeakSet<HostRpcError>();
+const REQUEST_NOT_SENT = Symbol("request-not-sent");
+
+/** Records a local decision made before this request could reach the wire. */
+export function markRequestNotSent<Failure extends HostRpcError>(
+  error: Failure,
+): Failure {
+  Object.defineProperty(error, REQUEST_NOT_SENT, { value: true });
+  return error;
+}
+
+/** A later unsent attempt cannot settle an earlier attempt that may have run. */
+export function wasRequestNotSent(error: HostRpcError): boolean {
+  return REQUEST_NOT_SENT in error && !reachedHostFailures.has(error);
+}
 
 /**
  * Records that the attempt `error` ended wrote nothing. It speaks for that
  * attempt alone: a layer that ends an episode whose earlier attempt was sent
- * hands on an error without the mark.
+ * hands on an error without the mark. The same mark as
+ * {@link markRequestNotSent}, so {@link mayHaveReachedHost} and
+ * {@link wasRequestNotSent} cannot disagree about one failure.
  */
 export function markNeverSent(error: HostRpcError): void {
-  neverSentFailures.add(error);
+  markRequestNotSent(error);
 }
 
 /**
@@ -497,7 +507,7 @@ export function markNeverSent(error: HostRpcError): void {
 export function mayHaveReachedHost(error: unknown): boolean {
   if (!(error instanceof HostRpcError)) return false;
   if (reachedHostFailures.has(error)) return true;
-  if (neverSentFailures.has(error)) return false;
+  if (wasRequestNotSent(error)) return false;
   if (error instanceof HostRequestAbortedError) return error.mayHaveDispatched;
   if (error instanceof RetryableTransportError) {
     return error.replaySafetyFromKey;
@@ -554,16 +564,18 @@ export function transportFailureBeforeSend(details: {
   readonly requestId: string;
   readonly method: string;
 }): HostTransportFailureError {
-  return new HostTransportFailureError({
-    code: "RPC_ERROR",
-    message: details.message,
-    requestId: details.requestId,
-    method: details.method,
-    fatalDetails: {
+  return markRequestNotSent(
+    new HostTransportFailureError({
       code: "RPC_ERROR",
-      reason: details.message,
-      incompatibleMethods: null,
-      upgradeGuidance: null,
-    },
-  });
+      message: details.message,
+      requestId: details.requestId,
+      method: details.method,
+      fatalDetails: {
+        code: "RPC_ERROR",
+        reason: details.message,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+    }),
+  );
 }
