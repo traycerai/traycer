@@ -1106,6 +1106,32 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
     },
     required: ["kind", "hostId", "hostName", "count"],
   },
+  skill_proposal: {
+    type: "object",
+    properties: {
+      kind: { type: "string", const: "skill_proposal" },
+      operation: { type: "string", const: "skill.proposal" },
+      title: { type: "string" },
+      message: { type: "string" },
+      environmentId: { type: "string", minLength: 1 },
+      proposalId: { type: "string", minLength: 1 },
+      skill: { type: "string", minLength: 1 },
+      state: {
+        type: "string",
+        enum: ["pending", "applied", "refused", "failed", "withdrawn"],
+      },
+    },
+    required: [
+      "kind",
+      "operation",
+      "title",
+      "message",
+      "environmentId",
+      "proposalId",
+      "skill",
+      "state",
+    ],
+  },
   feedback_draft: {
     type: "object",
     properties: {

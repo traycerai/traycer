@@ -746,6 +746,7 @@ export function hostOperationKnownCopy(
     // A bot's rows keep the copy their host or the server composed.
     case "bot_thread_verdict":
     case "bot_conversation":
+    case "skill_proposal":
       return null;
   }
 }
@@ -816,6 +817,7 @@ function knownTaskTitle(payload: HostNotificationKnownPayload): string | null {
     case "workspace_recovery":
     case "bot_thread_verdict":
     case "bot_conversation":
+    case "skill_proposal":
     case "browser_human_needed":
     case "secret_grant_request":
     case "secret_export_minted":
@@ -855,6 +857,7 @@ function knownAgentName(payload: HostNotificationKnownPayload): string | null {
     case "workspace_recovery":
     case "bot_thread_verdict":
     case "bot_conversation":
+    case "skill_proposal":
     case "browser_human_needed":
     case "secret_grant_request":
     case "secret_export_minted":
@@ -894,6 +897,7 @@ function knownChatTitle(payload: HostNotificationKnownPayload): string | null {
     case "workspace_recovery":
     case "bot_thread_verdict":
     case "bot_conversation":
+    case "skill_proposal":
     case "browser_human_needed":
     case "secret_grant_request":
     case "secret_export_minted":
@@ -938,6 +942,7 @@ function knownStoppedReason(
     case "workspace_recovery":
     case "bot_thread_verdict":
     case "bot_conversation":
+    case "skill_proposal":
     case "browser_human_needed":
     case "secret_grant_request":
     case "secret_export_minted":
@@ -981,6 +986,7 @@ function knownProviderId(
     case "workspace_recovery":
     case "bot_thread_verdict":
     case "bot_conversation":
+    case "skill_proposal":
     case "browser_human_needed":
     case "secret_grant_request":
     case "secret_export_minted":
@@ -1043,6 +1049,7 @@ function knownUnverified(payload: HostNotificationKnownPayload): boolean {
     case "workspace_recovery":
     case "bot_thread_verdict":
     case "bot_conversation":
+    case "skill_proposal":
     case "browser_human_needed":
     case "secret_grant_request":
     case "secret_export_minted":
@@ -1088,6 +1095,7 @@ function knownAgentStoppedPending(
     case "workspace_recovery":
     case "bot_thread_verdict":
     case "bot_conversation":
+    case "skill_proposal":
     case "browser_human_needed":
     case "secret_grant_request":
     case "secret_export_minted":

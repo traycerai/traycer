@@ -2720,6 +2720,11 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "environment.configuration.skills.decideProposal": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "environment.configuration.policy.put": {
     mode: "fifo",
     joinResponseTimeoutMs: null,

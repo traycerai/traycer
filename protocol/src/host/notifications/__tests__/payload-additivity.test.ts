@@ -34,6 +34,7 @@ import {
   hostNotificationSandboxNoticePayloadSchema,
   hostNotificationHooksRemovedPayloadSchema,
   hostNotificationFeedbackDraftPayloadSchema,
+  hostNotificationSkillProposalPayloadSchema,
   hostNotificationTeamPolicyAuthorityExpiredPayloadSchema,
   hostNotificationTeamPolicyUnappliedPayloadSchema,
   hostNotificationWorkspaceOperationFailedPayloadSchema,
@@ -90,6 +91,7 @@ const LIVE_PAYLOAD_SCHEMAS: Record<
   sandbox_notice: hostNotificationSandboxNoticePayloadSchema,
   notification_hooks_removed: hostNotificationHooksRemovedPayloadSchema,
   feedback_draft: hostNotificationFeedbackDraftPayloadSchema,
+  skill_proposal: hostNotificationSkillProposalPayloadSchema,
 };
 
 const KINDS = [
@@ -125,6 +127,7 @@ const KINDS = [
   "sandbox_notice",
   "notification_hooks_removed",
   "feedback_draft",
+  "skill_proposal",
 ] as const satisfies readonly HostNotificationKnownPayloadKind[];
 
 describe("host notification payload additivity", () => {

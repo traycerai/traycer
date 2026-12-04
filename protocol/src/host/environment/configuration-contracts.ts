@@ -619,6 +619,51 @@ export const environmentConfigurationSkillsRemoveV10 = defineRpcContract({
 });
 
 /**
+ * `environment.configuration.skills.decideProposal@1.0`: a person accepts or
+ * refuses an agent's proposed change to one of the environment's skills, on
+ * the host serving it. Only a person's own client sends it: an acceptance
+ * applies the change against the version it was proposed for, so `failed`
+ * says why it did not apply (the skill moved on, or its update policy holds
+ * it), and `not_pending` that it was decided, withdrawn or is unknown.
+ */
+export const environmentConfigurationSkillDecideProposalRequestSchema =
+  lazySchema(() =>
+    z.object({
+      environmentId: environmentIdSchema,
+      proposalId: z.string().min(1).max(128),
+      accept: z.boolean(),
+    }),
+  );
+export type EnvironmentConfigurationSkillDecideProposalRequest = z.infer<
+  typeof environmentConfigurationSkillDecideProposalRequestSchema
+>;
+export const environmentConfigurationSkillDecideProposalResponseSchema =
+  lazySchema(() =>
+    z.object({
+      outcome: z.enum([
+        "applied",
+        "refused",
+        "failed",
+        "not_pending",
+        "not_served",
+      ]),
+      /** Why it failed, in words for the person; `null` otherwise. */
+      reason: z.string().nullable(),
+    }),
+  );
+export type EnvironmentConfigurationSkillDecideProposalResponse = z.infer<
+  typeof environmentConfigurationSkillDecideProposalResponseSchema
+>;
+
+export const environmentConfigurationSkillsDecideProposalV10 =
+  defineRpcContract({
+    method: "environment.configuration.skills.decideProposal",
+    schemaVersion: { major: 1, minor: 0 } as const,
+    requestSchema: environmentConfigurationSkillDecideProposalRequestSchema,
+    responseSchema: environmentConfigurationSkillDecideProposalResponseSchema,
+  });
+
+/**
  * `environment.configuration.skills.setProviders@1.0`: the provider ids one
  * skill is switched off for, replacing the list, against the switches'
  * revision the editor read (null: none written yet), on its serving host.

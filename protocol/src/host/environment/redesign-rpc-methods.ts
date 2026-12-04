@@ -22,6 +22,7 @@ import {
   environmentConfigurationSkillsListV10,
   environmentConfigurationSkillsListV11,
   environmentConfigurationSkillsRemoveV10,
+  environmentConfigurationSkillsDecideProposalV10,
   environmentConfigurationSkillsRestoreBundledV10,
   environmentConfigurationSkillsSetPolicyV10,
   environmentConfigurationSkillsSetProvidersV10,
@@ -378,6 +379,19 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
           contract: environmentConfigurationSkillsListV11,
           upgradeFromPreviousVersion:
             environmentConfigurationSkillsListUpgradeV10ToV11,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "environment.configuration.skills.decideProposal": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: environmentConfigurationSkillsDecideProposalV10,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},

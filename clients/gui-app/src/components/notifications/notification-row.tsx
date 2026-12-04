@@ -22,6 +22,7 @@ import {
 } from "@/components/notifications/notification-indicator-tones";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { FeedbackDraftSendControl } from "@/components/notifications/feedback-draft-send-control";
+import { SkillProposalDecideControl } from "@/components/notifications/skill-proposal-decide-control";
 import { SecretGrantRequestCard } from "@/components/notifications/secret-grant-request-card";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -308,6 +309,17 @@ function notificationRowInlineControls(
       <SecretGrantRequestCard
         detail={secrets}
         resolved={row.resolvedAt !== null}
+      />
+    );
+  }
+  const skillProposal = row.skillProposal ?? null;
+  if (skillProposal !== null) {
+    // Only the host that raised the row serves the environment it applies in.
+    if (row.originHostId === null || originUnavailable) return null;
+    return (
+      <SkillProposalDecideControl
+        hostId={row.originHostId}
+        detail={skillProposal}
       />
     );
   }

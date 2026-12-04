@@ -41,6 +41,8 @@ export const environmentMutationKeys = {
     ["environment.configuration.skills.restoreBundled"] as const,
   configurationSkillsImport: () =>
     ["environment.configuration.skills.import"] as const,
+  configurationSkillsDecideProposal: () =>
+    ["environment.configuration.skills.decideProposal"] as const,
   configurationSkillsCheckUpdates: () =>
     ["environment.configuration.skills.state", "refresh"] as const,
   configurationPolicyPut: () =>

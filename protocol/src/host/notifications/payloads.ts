@@ -1198,6 +1198,42 @@ export type HostNotificationReadonlyAccessRetiredPayload = z.infer<
   typeof hostNotificationReadonlyAccessRetiredPayloadSchema
 >;
 
+/** The `operation` of a proposed change to an environment's skill. */
+export const HOST_OPERATION_SKILL_PROPOSAL = "skill.proposal";
+
+/** Where a skill proposal stands, as its row last recorded it. */
+export const SKILL_PROPOSAL_ROW_STATES = [
+  "pending",
+  "applied",
+  "refused",
+  "failed",
+  "withdrawn",
+] as const;
+
+/**
+ * `host.operation.finished` payload of a proposed change to one of an
+ * environment's skills that waits for a person: the row carries Accept and
+ * Refuse while it is `pending`, and the host rewrites it with the outcome
+ * once a person decides. Its copy is the common `title`/`message`.
+ */
+export const hostNotificationSkillProposalPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("skill_proposal"),
+      operation: z.literal(HOST_OPERATION_SKILL_PROPOSAL),
+      title: z.string(),
+      message: z.string(),
+      environmentId: idSchema,
+      proposalId: idSchema,
+      skill: idSchema,
+      state: z.enum(SKILL_PROPOSAL_ROW_STATES),
+    })
+    .catchall(z.unknown()),
+);
+export type HostNotificationSkillProposalPayload = z.infer<
+  typeof hostNotificationSkillProposalPayloadSchema
+>;
+
 export const hostNotificationKnownPayloadSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     hostNotificationChatStoppedPayloadSchema,
@@ -1232,6 +1268,7 @@ export const hostNotificationKnownPayloadSchema = lazySchema(() =>
     hostNotificationSandboxNoticePayloadSchema,
     hostNotificationHooksRemovedPayloadSchema,
     hostNotificationFeedbackDraftPayloadSchema,
+    hostNotificationSkillProposalPayloadSchema,
   ]),
 );
 export type HostNotificationKnownPayload = z.infer<
@@ -1299,7 +1336,8 @@ function payloadKindMatchesNotificationKind(
         payloadKind === "managed_command_delivery_parked" ||
         payloadKind === "workspace_recovery" ||
         payloadKind === "bot_thread_verdict" ||
-        payloadKind === "bot_conversation"
+        payloadKind === "bot_conversation" ||
+        payloadKind === "skill_proposal"
       );
     case "browser.human.needed":
       return payloadKind === "browser_human_needed";

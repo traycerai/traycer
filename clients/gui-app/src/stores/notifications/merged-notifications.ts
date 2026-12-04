@@ -126,6 +126,10 @@ import {
   type SecretsNotificationDetail,
 } from "@/lib/notifications/secrets-notification-detail";
 import {
+  skillProposalNotificationDetail,
+  type SkillProposalNotificationDetail,
+} from "@/lib/notifications/skill-proposal-notification-detail";
+import {
   isBotNotification,
   isDroppedNotification,
 } from "@/lib/notifications/dropped-notification-kinds";
@@ -153,6 +157,9 @@ export interface MergedNotificationRow {
    * expiry), read from its typed payload. Absent or `null` on every other
    * row, and on a secrets row whose payload this build cannot read. */
   readonly secrets?: SecretsNotificationDetail | null;
+  /** A skill proposal row's own facts (what Accept and Refuse are sent
+   * against, and where it stands). Absent or `null` on every other row. */
+  readonly skillProposal?: SkillProposalNotificationDetail | null;
   readonly hostKind: HostNotificationFeedEntry["kind"] | null;
   readonly appLocalKind: AppLocalNotificationEntry["kind"] | null;
   readonly globalEntry: NotificationEntry | null;
@@ -2729,6 +2736,7 @@ function rowFromHostEntryForOrigin(
     payload: payloadFromHostEntry(entry),
     agentSurface: agentSurfaceFromHostEntry(entry),
     secrets: secretsNotificationDetail(entry.kind, entry.payload),
+    skillProposal: skillProposalNotificationDetail(entry.kind, entry.payload),
     hostKind: entry.kind,
     appLocalKind: null,
     globalEntry: null,
@@ -2817,6 +2825,10 @@ export function rowFromCloudFeedRow(
     payload: payloadFromHostEntry(row.entry),
     agentSurface: agentSurfaceFromHostEntry(row.entry),
     secrets: secretsNotificationDetail(row.entry.kind, row.entry.payload),
+    skillProposal: skillProposalNotificationDetail(
+      row.entry.kind,
+      row.entry.payload,
+    ),
     hostKind: row.entry.kind,
     appLocalKind: null,
     globalEntry: null,
@@ -2989,7 +3001,8 @@ function agentSurfaceFromHostEntry(
 /**
  * Payload kinds whose row is complete on itself: a rotation, the team rows
  * and the environment rows name secrets, hosts and people, never a chat to
- * open. A bot's rows name a conversation nothing in the app opens.
+ * open. A bot's rows name a conversation nothing in the app opens. A skill
+ * proposal is decided on its row.
  */
 const ROW_COMPLETE_PAYLOAD_KINDS = [
   "secret_rotated",
@@ -3009,6 +3022,7 @@ const ROW_COMPLETE_PAYLOAD_KINDS = [
   "sandbox_notice",
   "bot_thread_verdict",
   "bot_conversation",
+  "skill_proposal",
 ] as const satisfies readonly HostNotificationKnownPayload["kind"][];
 
 type RowCompletePayload = Extract<

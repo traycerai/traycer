@@ -440,6 +440,9 @@ export const HOST_UNARY_RPC_ROUTES = {
   "environment.configuration.policy.put": "pool-only",
   // An import fetches a skill's source and writes it, which only a host
   // serving the configuration does: the page sends it to its viewing host.
+  // A decision on a skill proposal applies it on the host that raised the
+  // row, which serves the configuration: the row sends it to its origin host.
+  "environment.configuration.skills.decideProposal": "target-host",
   "environment.configuration.skills.import": "target-host",
   "environment.configuration.skills.list": "pool-only",
   "environment.configuration.skills.remove": "pool-only",
