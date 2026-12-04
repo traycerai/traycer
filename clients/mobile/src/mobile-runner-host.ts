@@ -2207,7 +2207,12 @@ class MobileTokenStore implements ITokenStore {
     }
     await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
     this.notifyAfterMutation();
-    return { kind: "deleted", accountId: stored.user.id, token: stored.token };
+    return {
+      kind: "deleted",
+      accountId: stored.user.id,
+      token: stored.token,
+      refreshToken: stored.refreshToken,
+    };
   }
 
   subscribe(listener: (change: TokenStoreChange) => void): Disposable {

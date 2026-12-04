@@ -351,7 +351,11 @@ export interface RemovedAccountCredentials {
  * `failed` is a commit that did not land; the file is unchanged.
  */
 export type AccountSignOutResult =
-  | ({ readonly kind: "deleted" } & RemovedAccountCredentials)
+  | ({
+      readonly kind: "deleted";
+      /** The removed pair's refresh token: its server session is this one. */
+      readonly refreshToken: string;
+    } & RemovedAccountCredentials)
   | { readonly kind: "kept"; readonly credentials: StoredCredentials }
   | { readonly kind: "absent" }
   | { readonly kind: "failed" };
@@ -1512,7 +1516,11 @@ export function createCredentialsMutationStore(
             ...(accountRetirement === undefined ? {} : { accountRetirement }),
           };
           if (restored === null) {
-            captured.decision = { kind: "deleted", ...removed };
+            captured.decision = {
+              kind: "deleted",
+              ...removed,
+              refreshToken: file.refreshToken,
+            };
             onRemoved(removed);
           } else {
             captured.decision = { kind: "kept", credentials: restored };

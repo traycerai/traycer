@@ -629,6 +629,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
           kind: "deleted",
           accountId: "user-1",
           token: a2.token,
+          refreshToken: a2.refreshToken,
         });
         await pair.main.flush();
         expect(await pair.file.store.get()).toBeNull();

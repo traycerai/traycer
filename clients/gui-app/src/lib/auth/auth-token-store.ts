@@ -83,28 +83,18 @@ export class AuthTokenStore {
   /** Sign-out reserves its place before any network wait, ahead of later sign-ins. */
   delete(authnBaseUrl: string | null): Promise<void> {
     return this.enqueue(async () => {
-      await this.endServerSession(authnBaseUrl, null);
+      if (authnBaseUrl !== null) {
+        try {
+          const stored = await this.tokenStore.get();
+          if (stored !== null) {
+            await signOutSessionViaHttp(authnBaseUrl, stored.refreshToken);
+          }
+        } catch {
+          // A failed read must not prevent the local delete attempt.
+        }
+      }
       await this.tokenStore.delete();
     });
-  }
-
-  /** Ends the stored session on the server when it is `accountId`'s, or any with null. */
-  private async endServerSession(
-    authnBaseUrl: string | null,
-    accountId: string | null,
-  ): Promise<void> {
-    if (authnBaseUrl === null) return;
-    try {
-      const stored = await this.tokenStore.get();
-      if (
-        stored !== null &&
-        (accountId === null || stored.user.id === accountId)
-      ) {
-        await signOutSessionViaHttp(authnBaseUrl, stored.refreshToken);
-      }
-    } catch {
-      // A failed read must not prevent the local delete attempt.
-    }
   }
 
   /**
@@ -121,8 +111,10 @@ export class AuthTokenStore {
   }
 
   /**
-   * Explicit sign-out of one account: its server session ends first when
-   * `authnBaseUrl` is given, then one backing operation removes it, under the lock.
+   * Explicit sign-out of one account, in one backing operation under the
+   * lock. With `authnBaseUrl`, the server session of the pair that operation
+   * removed ends too, and no other: another window or the CLI can replace the
+   * pair before the lock is taken.
    */
   deleteIfAccount(
     accountId: string,
@@ -130,13 +122,16 @@ export class AuthTokenStore {
     authnBaseUrl: string | null,
   ): Promise<AccountCredentialDeletion> {
     return this.enqueue(async () => {
-      await this.endServerSession(authnBaseUrl, accountId);
-      return (
-        (pendingToken === null
+      const cancelled =
+        pendingToken === null
           ? undefined
-          : this.tokenStore.cancelPendingSignIn?.(accountId, pendingToken)) ??
-        this.tokenStore.deleteIfAccount(accountId)
-      );
+          : this.tokenStore.cancelPendingSignIn?.(accountId, pendingToken);
+      const removed = await (cancelled ??
+        this.tokenStore.deleteIfAccount(accountId));
+      if (removed.kind === "deleted" && authnBaseUrl !== null) {
+        await signOutSessionViaHttp(authnBaseUrl, removed.refreshToken);
+      }
+      return removed;
     });
   }
 

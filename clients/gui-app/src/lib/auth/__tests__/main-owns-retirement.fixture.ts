@@ -1672,8 +1672,13 @@ export function accountCredentialDeletion(
   if (kind === "deleted") {
     const accountId = objectField(value, "accountId");
     const token = objectField(value, "token");
-    if (typeof accountId === "string" && typeof token === "string") {
-      return { kind, accountId, token };
+    const refreshToken = objectField(value, "refreshToken");
+    if (
+      typeof accountId === "string" &&
+      typeof token === "string" &&
+      typeof refreshToken === "string"
+    ) {
+      return { kind, accountId, token, refreshToken };
     }
   }
   if (kind === "kept") {

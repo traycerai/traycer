@@ -2334,6 +2334,8 @@ export type AccountCredentialDeletion =
       readonly kind: "deleted";
       readonly accountId: string;
       readonly token: string;
+      /** The removed pair's refresh token: its server session is this one. */
+      readonly refreshToken: string;
     }
   | { readonly kind: "kept"; readonly credentials: StoredCredentials }
   | { readonly kind: "absent" };

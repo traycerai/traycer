@@ -116,6 +116,7 @@ function makeBackingStore(initial: StoredCredentials | null): BackingStore {
         kind: "deleted" as const,
         accountId: removed.user.id,
         token: removed.token,
+        refreshToken: removed.refreshToken,
       });
     },
     subscribe: () => ({ dispose: () => undefined }),

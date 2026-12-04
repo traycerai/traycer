@@ -3462,7 +3462,7 @@ describe("AuthService", () => {
     });
     const signOut = service.signOut();
     await requestStarted.promise;
-    expect(await host.tokenStore.get()).not.toBeNull();
+    expect(await host.tokenStore.get()).toBeNull();
     expect(fetchSpy).toHaveBeenCalledWith(
       "http://localhost:5005/api/v3/auth/sign-out",
       expect.objectContaining({
@@ -3516,6 +3516,40 @@ describe("AuthService", () => {
     });
     expect(await host.tokenStore.get()).toEqual(
       expectedStored("new-token", "new-refresh"),
+    );
+  });
+
+  it("ends only the removed session when another writer signs the account in during sign-out", async () => {
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "old-token", refreshToken: "old-refresh" },
+      { ...DEFAULT_IDENTITY },
+    );
+    await service.start();
+    const requestStarted = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<Response>();
+    const revoked: string[] = [];
+    restoreFetch();
+    restoreFetch = installFetch((input, init) => {
+      if (String(input).endsWith("/auth/sign-out")) {
+        if (typeof init?.body === "string") revoked.push(init.body);
+        requestStarted.resolve();
+        return response.promise;
+      }
+      return okWithProfile();
+    });
+    const signOut = service.signOut();
+    await requestStarted.promise;
+    await host.tokenStore.signIn(
+      { token: "cli-token", refreshToken: "cli-refresh" },
+      { ...DEFAULT_IDENTITY },
+    );
+    response.resolve(new Response(null, { status: 204 }));
+    await signOut;
+
+    expect(revoked).toEqual([JSON.stringify({ refreshToken: "old-refresh" })]);
+    expect(await host.tokenStore.get()).toEqual(
+      expectedStored("cli-token", "cli-refresh"),
     );
   });
 

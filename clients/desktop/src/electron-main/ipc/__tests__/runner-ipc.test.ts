@@ -5187,6 +5187,8 @@ exit 1
             targetHostId: null,
             effectiveHostId: null,
             previousEffectiveHostId: null,
+            servingPeer: null,
+            noPeerPresentation: null,
             fleetMembership: {
               accountId: signedIn.profile?.userId,
               complete: false,

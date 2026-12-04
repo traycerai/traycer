@@ -1157,9 +1157,10 @@ async function installLandingHostDocument(
   const turn = nextLandingApplyTurn();
   onQueued?.();
   await turn;
+  // The owner first: the retirement check binds deletes to the current account.
+  if (!applyStillOwned(applyOwner, document)) return false;
   // Re-checked after the turn: a delete routed meanwhile retired it.
   if (rejectRetiredDraftDocument(document)) return false;
-  if (!applyStillOwned(applyOwner, document)) return false;
   // A re-key moves the row to this document's id; the row is live and its
   // hashes are rooted under the new identity.
   if (rekeyLandingTabInPlace(document)) return true;

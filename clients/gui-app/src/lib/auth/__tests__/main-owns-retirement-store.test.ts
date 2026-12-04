@@ -56,6 +56,7 @@ describe("main owns retirement: store ownership", () => {
           kind: "deleted",
           accountId: "user-1",
           token: "account-a-token",
+          refreshToken: "account-a-token-refresh",
         });
         pair.first.unmount();
 

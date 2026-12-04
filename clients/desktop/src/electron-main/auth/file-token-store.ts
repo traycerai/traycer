@@ -767,6 +767,7 @@ export class FileTokenStore {
         kind: "deleted",
         accountId: result.accountId,
         token: result.token,
+        refreshToken: result.refreshToken,
       };
     }
     if (result.kind === "kept") {

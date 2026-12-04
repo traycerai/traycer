@@ -1519,6 +1519,7 @@ export class MockRunnerHost implements IRunnerHost {
         kind: "deleted" as const,
         accountId: stored.user.id,
         token: stored.token,
+        refreshToken: stored.refreshToken,
       };
     },
     subscribe: (listener: (change: TokenStoreChange) => void): Disposable => {
