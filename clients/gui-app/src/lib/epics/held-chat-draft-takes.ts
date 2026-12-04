@@ -26,7 +26,7 @@ import {
   captureAccountWriteLifetime,
   currentDesktopClearRevision,
 } from "@/lib/persist/preference-storage";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import {
   selectInitialChatHandoff,
   useInitialChatHandoffStore,
@@ -40,9 +40,9 @@ type HeldChatDraftTakesDeps = Pick<
   "clientFor" | "subscribeClientChanges" | "windowStartedAt"
 >;
 
-function signedInAccount(): string | null {
+function localDraftAccount(): string | null {
   const auth = useAuthStore.getState();
-  return auth.status === "signed-in" ? (auth.profile?.userId ?? null) : null;
+  return admitsLocalPlane(auth.status) ? (auth.profile?.userId ?? null) : null;
 }
 
 /** Resume just the takes main read off disk and materialize durable hand-backs. */
@@ -58,7 +58,7 @@ export function startHeldChatDraftTakes(
   const reconcile = (): void => {
     scheduled = false;
     if (driver.signal.aborted) return;
-    const accountId = signedInAccount();
+    const accountId = localDraftAccount();
     if (accountId === null) return;
     const takes = readDesktopChatDraftTakes(accountId);
     if (takes === null) return;
@@ -69,7 +69,7 @@ export function startHeldChatDraftTakes(
       if (inFlight.has(key)) continue;
       const current = (): boolean =>
         !driver.signal.aborted &&
-        signedInAccount() === accountId &&
+        localDraftAccount() === accountId &&
         readDesktopChatDraftTakes(accountId)?.some(
           (entry) => takeKey(entry) === key && entry.returned === take.returned,
         ) === true;
@@ -118,7 +118,7 @@ export function startHeldChatDraftTakes(
             schedule();
           if (
             !take.returned &&
-            signedInAccount() === accountId &&
+            localDraftAccount() === accountId &&
             readDesktopChatDraftTakes(accountId)?.some(
               (entry) => takeKey(entry) === key && entry.returned,
             ) === true

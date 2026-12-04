@@ -1004,9 +1004,13 @@ it.each(["refusal", "reconnect", "accepted then reconnect"] as const)(
   },
 );
 
-it.each(["modal", "side chat"] as const)(
-  "returns a resumed %s opening after a complete host lookup at its saved deadline",
-  async (surface) => {
+it.each([
+  ["modal", "signed-in"],
+  ["side chat", "signed-in"],
+  ["modal", "unverified"],
+] as const)(
+  "returns a resumed %s opening at its saved deadline while %s",
+  async (surface, status) => {
     const { main, ledger, renderer } = await start();
     const destination = { ...target, ...address, chatId: "pending-opening" };
     const actionId = crypto.randomUUID();
@@ -1154,6 +1158,13 @@ it.each(["modal", "side chat"] as const)(
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     cleanup.push(() => vi.useRealTimers());
     vi.setSystemTime(sentAt + 5_000);
+    if (status === "unverified") {
+      const { useAuthStore } = await import("@/stores/auth/auth-store");
+      const auth = useAuthStore.getState();
+      if (auth.profile === null || auth.contextMetadata === null)
+        throw new Error("expected the saved identity");
+      auth.setUnverifiedSession(auth.profile, auth.contextMetadata);
+    }
     const stop = startHeldChatDraftTakes({
       windowStartedAt: Date.now(),
       clientFor: () => client,
