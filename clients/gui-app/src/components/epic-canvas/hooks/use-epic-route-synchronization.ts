@@ -55,6 +55,7 @@ import {
   type ChatOpenExpectationInstall,
   discardUnplacedChatOpenExpectation,
   installChatOpenExpectation,
+  openAgreesWithHeldExpectation,
   readChatOpenExpectation,
   useHeldChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
@@ -1466,7 +1467,8 @@ function routeOpenIntent(
 /**
  * Whether the route may open `intent` under the answer it holds, read where it
  * opens. An answer decided as reusing a tile open in this tab files no
- * expectation, so it opens only while this open still lands on that tile. An
+ * expectation, so it opens only while this open still lands on that tile and
+ * the expectation held at the address does not contradict it. An
  * answer with an expectation opens only while that expectation is held at the
  * address, installed here when a tile closing since the answer dropped it.
  */
@@ -1478,8 +1480,11 @@ function installAnswerExpectation(
   if (answer === null) return CHAT_OPEN_EXPECTATION_UNCHANGED;
   // Another owner's tile at the address: neither landed on nor opened beside.
   if (openTileHeldByOtherOwner(intent)) return CHAT_OPEN_EXPECTATION_REFUSED;
+  // A reuse answer files nothing, so it stands on the expectation held at
+  // the address only while that names the agent it answered.
   if (answer.expected === null) {
-    return openTileLandsOnOpenTile(intent)
+    return openTileLandsOnOpenTile(intent) &&
+      !answerContradictsHeldExpectation(epicId, answer)
       ? CHAT_OPEN_EXPECTATION_UNCHANGED
       : CHAT_OPEN_EXPECTATION_REFUSED;
   }
@@ -1488,6 +1493,22 @@ function installAnswerExpectation(
     answer.expected,
     answer.askedText,
   );
+}
+
+/** Whether a reuse answer contradicts the expectation held at its address now. */
+function answerContradictsHeldExpectation(
+  epicId: string,
+  answer: AgentFocusOpen,
+): boolean {
+  const held = readChatOpenExpectation({
+    epicId,
+    chatId: answer.target.id,
+    hostId: answer.target.hostId,
+  });
+  return !openAgreesWithHeldExpectation(held?.expected ?? null, {
+    ownerUserId: answer.ownerUserId,
+    publicId: answer.publicId,
+  });
 }
 
 /** The address an answer's expectation is held at; none for a reuse answer. */

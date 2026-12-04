@@ -153,6 +153,28 @@ describe("installing an open expectation for an open about to be placed", () => 
     expect(held?.checked).toBe(true);
   });
 
+  it("keeps an entry as it is when the same public id is installed in another letter case, and keeps the spelling it was filed with", () => {
+    const filed = { ownerUserId: "owner-1", publicId: "agt-Abc" };
+    installChatOpenExpectation(ADDRESS, filed, "agt-Abc");
+    markChatOpenExpectationChecked(ADDRESS, tokenOf(ADDRESS));
+    const held = readChatOpenExpectation(ADDRESS);
+
+    expect(
+      installChatOpenExpectation(
+        ADDRESS,
+        { ...filed, publicId: "AGT-abc" },
+        "AGT-abc",
+      ),
+    ).toEqual({ kind: "unchanged" });
+
+    expect(readChatOpenExpectation(ADDRESS)).toEqual(held);
+    expect(held).toMatchObject({
+      expected: filed,
+      askedText: "agt-Abc",
+      checked: true,
+    });
+  });
+
   it.each([
     ["another owner", { ...EXPECTED, ownerUserId: "owner-2" }],
     ["another public id", { ...EXPECTED, publicId: "agt-public-2" }],

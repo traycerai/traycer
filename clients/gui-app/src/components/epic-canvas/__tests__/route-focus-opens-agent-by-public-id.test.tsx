@@ -691,6 +691,20 @@ describe("a route that names an agent by its public id", () => {
     ).toBeNull();
   });
 
+  /** The tile at the address was opened under `held`, which a peer has checked. */
+  function holdCheckedExpectation(
+    held: { readonly ownerUserId: string; readonly publicId: string },
+    askedText: string,
+  ): ChatOpenExpectationEntry {
+    installChatOpenExpectation(CHAT_ADDRESS, held, askedText);
+    const entry = expectationOfTheChat();
+    if (entry === null) throw new Error("the expectation was not filed");
+    markChatOpenExpectationChecked(CHAT_ADDRESS, entry.token);
+    const checked = expectationOfTheChat();
+    if (checked === null) throw new Error("the expectation was lost");
+    return checked;
+  }
+
   describe("with the agent's chat listed by the task and its tile open in the route's tab, beside another tile", () => {
     /** The tab holds the chat's tile, then the bystander's, which is the one active; a second tab of the task is open behind it. */
     function seedTabsHoldingTheChat(): void {
@@ -741,6 +755,75 @@ describe("a route that names an agent by its public id", () => {
       ]);
       expect(instancesIn(OTHER_TAB_ID)).toEqual([]);
       expect(expectationOfTheChat()).toBeNull();
+    });
+
+    it.each([
+      [
+        "another owner's",
+        { ownerUserId: "owner-key-other", publicId: PUBLIC_ID },
+      ],
+      [
+        "the same owner's, for another public id",
+        { ownerUserId: OWNER_KEY, publicId: "agt-public-other" },
+      ],
+    ])(
+      "focuses nothing when %s expectation is held at the address when the route opens, though the answer reused the tile: the active tile and the entry are as they were",
+      async (_name, contradicting) => {
+        seedTabsHoldingTheChat();
+        let held: ChatOpenExpectationEntry | null = null;
+        // Filed after the answer reused the tile, before the route opens.
+        tileLeaves.armed = {
+          when: (request) => request.agentAnswer?.expected === null,
+          happens: () => {
+            held = holdCheckedExpectation(
+              contradicting,
+              contradicting.publicId,
+            );
+          },
+        };
+        const tilesBefore = instancesIn(TAB_ID).sort();
+        answerNow(agentAnswer(EPIC_ID));
+
+        mountWith(INTENT, listTheChat);
+
+        await answerHandled();
+        await act(async () => {
+          await Promise.resolve();
+        });
+        expect(held).not.toBeNull();
+        expect(activeArtifactId()).toBe(BYSTANDER_ID);
+        expect(instancesIn(TAB_ID).sort()).toEqual(tilesBefore);
+        expect(instancesIn(OTHER_TAB_ID)).toEqual([]);
+        expect(expectationOfTheChat()).toEqual(held);
+      },
+    );
+
+    it("still focuses the reused tile when the expectation held at the address names the answered agent, and leaves it as it was", async () => {
+      seedTabsHoldingTheChat();
+      let held: ChatOpenExpectationEntry | null = null;
+      tileLeaves.armed = {
+        when: (request) => request.agentAnswer?.expected === null,
+        happens: () => {
+          held = holdCheckedExpectation(
+            { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID.toUpperCase() },
+            PUBLIC_ID,
+          );
+        },
+      };
+      answerNow(agentAnswer(EPIC_ID));
+
+      mountWith(INTENT, listTheChat);
+
+      await waitFor(() => {
+        expect(activeArtifactId()).toBe(CHAT_ID);
+      });
+      expect(held).not.toBeNull();
+      expect(instancesIn(TAB_ID).sort()).toEqual([
+        "inst-bystander",
+        "inst-in-the-tab",
+      ]);
+      expect(expectationOfTheChat()).toEqual(held);
+      expect(toastError).not.toHaveBeenCalled();
     });
 
     it("opens a new tile with the expectation filed when that tile leaves the tab after the answer reused it and before the route opens it, and never opens one unexpected", async () => {
@@ -885,23 +968,6 @@ describe("a route that names an agent by its public id", () => {
       }
       expect(toastError).not.toHaveBeenCalled();
     });
-
-    /**
-     * The other tab's tile was opened under `held`, which a peer has checked,
-     * before the route's answer is published.
-     */
-    function holdCheckedExpectation(
-      held: { readonly ownerUserId: string; readonly publicId: string },
-      askedText: string,
-    ): ChatOpenExpectationEntry {
-      installChatOpenExpectation(CHAT_ADDRESS, held, askedText);
-      const entry = expectationOfTheChat();
-      if (entry === null) throw new Error("the expectation was not filed");
-      markChatOpenExpectationChecked(CHAT_ADDRESS, entry.token);
-      const checked = expectationOfTheChat();
-      if (checked === null) throw new Error("the expectation was lost");
-      return checked;
-    }
 
     it("opens nothing, spends nothing and leaves a different expectation held first byte for byte as it was, and opens on its own, installing its own, once that one goes with its tile", async () => {
       seedChatOnlyInAnotherTab();

@@ -441,7 +441,11 @@ function publishLease(lease: HostLeaseSnapshot): void {
 }
 
 function signIn(): void {
-  useAuthStore.setState({
+  signInTo(useAuthStore);
+}
+
+function signInTo(store: typeof useAuthStore): void {
+  store.setState({
     status: "signed-in",
     profile: {
       userId: CHAT_PROFILE_USER_ID,
@@ -2104,6 +2108,23 @@ describe("a tile holding an open expectation follows the line of the peer servin
   });
 });
 
+/** The pool and a team sandbox `ownerHostId`, both serving at the expectation line. */
+function servePool(ownerHostId: string): WireOpen[] {
+  const opened: WireOpen[] = [];
+  openTransportRef.fn = (servingHostId) => {
+    const client = new NegotiatingChatClient(
+      servingHostId,
+      () => CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
+      opened,
+    );
+    return { wsStreamClient: client, close: () => client.close() };
+  };
+  globalClientRef.value = buildGlobalClient();
+  hostEntryRef.value = ownableTeamSandbox();
+  readySessionHosts.value = new Set([ownerHostId]);
+  return opened;
+}
+
 describe("the session a chat tile's binding selected, as the tab reads it", () => {
   const EPIC_ID = "epic-1";
   const CHAT_ID = "chat-own-address";
@@ -2174,20 +2195,8 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
 
   /** A team sandbox and the pool, both serving at the expectation line. */
   function servePoolAndOwner(): WireOpen[] {
-    const opened: WireOpen[] = [];
     signIn();
-    openTransportRef.fn = (servingHostId) => {
-      const client = new NegotiatingChatClient(
-        servingHostId,
-        () => CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
-        opened,
-      );
-      return { wsStreamClient: client, close: () => client.close() };
-    };
-    globalClientRef.value = buildGlobalClient();
-    hostEntryRef.value = ownableTeamSandbox();
-    readySessionHosts.value = new Set([OWNER_HOST_ID]);
-    return opened;
+    return servePool(OWNER_HOST_ID);
   }
 
   interface TileRead {
@@ -2442,5 +2451,158 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
       const restored = await pooledTile(INSTANCE);
       expect(restored.result.current.address).toEqual(OWN);
     });
+  });
+});
+
+describe("the registry watches the canvas for its tile session record from the first record", () => {
+  const EPIC_ID = "epic-1";
+  /** One chat per tile, so no two tiles contend for one pooled session. */
+  const chatOf = (instanceId: string): string => `chat-of-${instanceId}`;
+  const OWNER_HOST_ID = teamSandboxEntry.hostId;
+  const TAB_ID = "tab-canvas-watch";
+  const OWNER_USER_ID = "owner-key-watch";
+
+  /** A registry module and the canvas store it imported, both evaluated anew. */
+  interface FreshRegistry {
+    readonly registry: typeof import("@/lib/registries/chat-session-registry");
+    readonly canvas: typeof useEpicCanvasStore;
+  }
+
+  afterEach(() => {
+    cleanup();
+    servingWitness?.dispose();
+    servingWitness = null;
+    hostEntryRef.value = null;
+    globalClientRef.value = null;
+    openTransportRef.fn = null;
+    readySessionHosts.value = new Set();
+    __resetChatOpenExpectationsForTests();
+    useAuthStore.setState({ profile: null, status: "signed-out" });
+  });
+
+  /**
+   * The registry as a window evaluates it for the first time: its record and
+   * its watch of the canvas start empty, and the canvas store is the one it
+   * imported.
+   */
+  async function freshRegistry(): Promise<FreshRegistry> {
+    vi.resetModules();
+    const registry = await import("@/lib/registries/chat-session-registry");
+    const { useEpicCanvasStore: canvas } =
+      await import("@/stores/epics/canvas/store");
+    const { useAuthStore: freshAuth } =
+      await import("@/stores/auth/auth-store");
+    onTestFinished(() => {
+      registry.disposeAllChatSessions();
+    });
+    signInTo(freshAuth);
+    return { registry, canvas };
+  }
+
+  function openTile(fresh: FreshRegistry, instanceId: string): void {
+    const store = fresh.canvas.getState();
+    if (store.tabsById[TAB_ID] === undefined) {
+      store.openEpicTabWithId(TAB_ID, EPIC_ID, "Task");
+    }
+    store.openTileInTab(
+      TAB_ID,
+      makeOpenableNodeRef({
+        id: chatOf(instanceId),
+        instanceId,
+        type: "chat",
+        name: "Fix the build",
+        hostId: OWNER_HOST_ID,
+      }),
+    );
+  }
+
+  function closeTile(fresh: FreshRegistry, instanceId: string): void {
+    const canvas = fresh.canvas.getState().canvasByTabId[TAB_ID];
+    const pane =
+      canvas === undefined
+        ? undefined
+        : collectPanes(canvas.root).find((candidate) =>
+            candidate.tabInstanceIds.includes(instanceId),
+          );
+    if (pane === undefined) throw new Error("the tile is on no pane");
+    act(() => {
+      fresh.canvas.getState().closeCanvasTab(TAB_ID, pane.id, instanceId);
+    });
+  }
+
+  /** A chat tile whose binding mounts while its tile is on a canvas. */
+  function mountTile(fresh: FreshRegistry, instanceId: string) {
+    const { useChatSessionHandle } = fresh.registry;
+    const useFreshCanvas = fresh.canvas;
+    function Binding(): null {
+      useChatSessionHandle(chatOf(instanceId), OWNER_HOST_ID, {
+        enabled: true,
+        instanceId,
+        ownerUserId: OWNER_USER_ID,
+        ownerPoolState: "offline",
+      });
+      return null;
+    }
+    function Tile(): ReactNode {
+      const onCanvas = useFreshCanvas((state) =>
+        Object.values(state.canvasByTabId).some(
+          (canvas) => canvas?.tilesByInstanceId[instanceId] !== undefined,
+        ),
+      );
+      return onCanvas ? <Binding /> : null;
+    }
+    return render(<Tile />, { wrapper });
+  }
+
+  function watchAddress(fresh: FreshRegistry, instanceId: string) {
+    const { useTileSessionAddress: useFreshAddress } = fresh.registry;
+    return renderHook(() => useFreshAddress(instanceId), { wrapper }).result;
+  }
+
+  const ownAddress = (instanceId: string) => ({
+    chatId: chatOf(instanceId),
+    tileInstanceId: instanceId,
+  });
+
+  it("drops the very first record when its tile leaves the canvas straight after it is stored", async () => {
+    const fresh = await freshRegistry();
+    servePool(OWNER_HOST_ID);
+    openTile(fresh, "inst-first");
+    const address = watchAddress(fresh, "inst-first");
+    mountTile(fresh, "inst-first");
+    await waitFor(() =>
+      expect(address.current).toEqual(ownAddress("inst-first")),
+    );
+
+    closeTile(fresh, "inst-first");
+
+    expect(address.current).toBeNull();
+  });
+
+  it("subscribes to the canvas once, however many sessions are recorded and however often one instance records again", async () => {
+    const fresh = await freshRegistry();
+    servePool(OWNER_HOST_ID);
+    // Spied after the import: only what recording subscribes is counted.
+    const subscribe = vi.spyOn(fresh.canvas, "subscribe");
+    const instances = ["inst-watch-a", "inst-watch-b", "inst-watch-c"];
+    const addresses = instances.map((id) => watchAddress(fresh, id));
+    for (const id of instances) openTile(fresh, id);
+
+    const mounted = instances.map((id) => mountTile(fresh, id));
+    await waitFor(() =>
+      expect(addresses.map((address) => address.current)).toEqual(
+        instances.map(ownAddress),
+      ),
+    );
+    // The same instance records again when its binding mounts anew.
+    mounted[0]?.unmount();
+    mountTile(fresh, "inst-watch-a");
+    await waitFor(() => expect(subscribe).toHaveBeenCalled());
+
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    for (const id of instances) closeTile(fresh, id);
+    expect(addresses.map((address) => address.current)).toEqual(
+      instances.map(() => null),
+    );
   });
 });

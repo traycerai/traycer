@@ -96,10 +96,11 @@ export const CHAT_OPEN_EXPECTATION_REFUSED: ChatOpenExpectationInstall = {
  * Holds `expected` at the address for an open about to be placed, called in
  * the same synchronous step that places it, and the only write that files one:
  * files it when none is held (a tile that closed since the open was decided
- * took its entry with it), keeps an equal one as it is (token, asked text and
- * checked state: a new token is a new session, and opening the same agent
- * again must not resubscribe a tile already open), and refuses when a
- * different one is held.
+ * took its entry with it), keeps an equal one as it is (token, asked text,
+ * checked state and the public id's spelling as first filed: a new token is a
+ * new session, and opening the same agent again must not resubscribe a tile
+ * already open; public ids are equal ignoring letter case), and refuses when
+ * a different one is held.
  */
 export function installChatOpenExpectation(
   address: ChatOpenAddress,
@@ -109,8 +110,11 @@ export function installChatOpenExpectation(
   const key = keyOf(address);
   const held = entries.get(key);
   if (held !== undefined) {
-    return held.expected.ownerUserId === expected.ownerUserId &&
-      held.expected.publicId === expected.publicId
+    const samePublicId =
+      held.expected.publicId === null || expected.publicId === null
+        ? held.expected.publicId === expected.publicId
+        : publicIdsEqual(held.expected.publicId, expected.publicId);
+    return held.expected.ownerUserId === expected.ownerUserId && samePublicId
       ? CHAT_OPEN_EXPECTATION_UNCHANGED
       : CHAT_OPEN_EXPECTATION_REFUSED;
   }
@@ -316,6 +320,30 @@ export function readChatOpenExpectation(
   address: ChatOpenAddress,
 ): ChatOpenExpectationEntry | null {
   return entries.get(keyOf(address)) ?? null;
+}
+
+/**
+ * Whether an open that states no expectation of its own may stand on `held`,
+ * the one filed at its address (`null`: none is). It may only when `held`
+ * names the open's owner and, where both state one, its public id (letter
+ * case ignored); anything else contradicts it, and the open places nothing.
+ */
+export function openAgreesWithHeldExpectation(
+  held: ChatOpenExpectation | null,
+  opened: ChatOpenExpectation,
+): boolean {
+  if (held === null) return true;
+  if (held.ownerUserId !== opened.ownerUserId) return false;
+  return (
+    held.publicId === null ||
+    opened.publicId === null ||
+    publicIdsEqual(held.publicId, opened.publicId)
+  );
+}
+
+/** Public ids name one agent whatever their letter case; storage ids do not. */
+function publicIdsEqual(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
 }
 
 function subscribe(listener: () => void): () => void {

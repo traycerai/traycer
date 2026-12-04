@@ -910,8 +910,11 @@ export interface OpenEpicState {
   applyChatRecordEvictions: (rows: readonly ChatRecordEvictionRow[]) => void;
   /**
    * Restates {@link OpenEpicState.chatRecordRefs} from the rows of an
-   * `epic.listChatRecords` SNAPSHOT, replacing every held value. Never called
-   * for the `unchanged` arm, which keeps them as they stand.
+   * `epic.listChatRecords` SNAPSHOT, merged against the request's dispatch
+   * sequence: a row a stream delta wrote after dispatch stays even when the
+   * snapshot omits it, and a chat removed after dispatch stays removed even
+   * when the snapshot lists it. Never called for the `unchanged` arm, which
+   * keeps them as they stand.
    */
   applyChatRecordRefs: (
     rows: readonly ChatRecordRefRow[],

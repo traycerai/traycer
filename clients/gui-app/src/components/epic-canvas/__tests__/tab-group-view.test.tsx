@@ -15,6 +15,7 @@ import {
   it,
   onTestFinished,
   vi,
+  type MockInstance,
 } from "vitest";
 import { useLayoutEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -4116,7 +4117,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
 describe("<TabGroupView /> a chat opened by address whose session closed fatally", () => {
   const ADDRESS = { epicId: "epic-1", chatId: CHAT.id, hostId: CHAT.hostId };
   const EXPECTED = { ownerUserId: "owner-b", publicId: "agt-public-1" };
-  const toastError = vi.spyOn(toast, "error");
+  let toastError!: MockInstance<typeof toast.error>;
 
   function holdExpectation(checked: boolean): string {
     installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
@@ -4131,7 +4132,7 @@ describe("<TabGroupView /> a chat opened by address whose session closed fatally
   }
 
   beforeEach(() => {
-    toastError.mockClear();
+    toastError = vi.spyOn(toast, "error");
     __resetChatOpenExpectationsForTests();
     testState.sessionHostId = CHAT.hostId;
     seedCanvas([CHAT], CHAT.instanceId);
@@ -4139,6 +4140,7 @@ describe("<TabGroupView /> a chat opened by address whose session closed fatally
 
   afterEach(() => {
     cleanup();
+    toastError.mockRestore();
     __resetChatOpenExpectationsForTests();
     testState.fatalCloseByChatId.clear();
     testState.sessionHostId = null;

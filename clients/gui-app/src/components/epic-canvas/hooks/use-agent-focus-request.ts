@@ -94,6 +94,8 @@ export type AgentFocusRequest =
       readonly askedText: string;
       /** The owner the answer verified; the opened tile is not tagged with it. */
       readonly ownerUserId: string;
+      /** The public id the answer stated. */
+      readonly publicId: string | null;
     }
   /** Answered, and it opens nothing here; the person has been told why. */
   | { readonly kind: "refused" };
@@ -507,12 +509,12 @@ function decideFocusOpen(input: {
         matchFor: () => input.listed,
         opensOntoOpenTile: () => input.answeredTileReused,
         heldByOtherOwner: () => input.answeredHeldByOtherOwner,
-        holdsExpectation: (held) =>
+        heldExpectation: (held) =>
           readChatOpenExpectation({
             epicId: input.epicId,
             chatId: held.identity.chatId,
             hostId: held.ownerHostId,
-          }) !== null,
+          })?.expected ?? null,
       },
       servingChatSubscribeVersion,
     });
@@ -533,6 +535,7 @@ function decideFocusOpen(input: {
         expected: decided.expected,
         askedText: input.askedText,
         ownerUserId: agent.identity.ownerUserId,
+        publicId: agent.publicId,
       };
     case "not-identified":
     case "open-elsewhere":

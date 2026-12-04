@@ -371,6 +371,7 @@ interface TileSessionEntry {
 }
 const tileSessionAddresses = new Map<string, TileSessionEntry>();
 const tileSessionListeners = new Set<() => void>();
+let canvasWatchInstalled = false;
 
 function notifyTileSessionAddresses(): void {
   for (const listener of [...tileSessionListeners]) listener();
@@ -389,6 +390,7 @@ function recordTileSessionAddress(
   instanceId: string,
   address: ChatSessionAddress,
 ): void {
+  watchCanvasForTileSessions();
   const held = tileSessionAddresses.get(instanceId)?.address;
   if (held !== undefined && sameSessionAddress(held, address)) return;
   tileSessionAddresses.set(instanceId, { epicId, address });
@@ -407,14 +409,23 @@ function dropTileSessionAddresses(
   if (dropped) notifyTileSessionAddresses();
 }
 
-useEpicCanvasStore.subscribe((state) => {
-  if (tileSessionAddresses.size === 0) return;
-  const onCanvas = (instanceId: string): boolean =>
-    Object.values(state.canvasByTabId).some(
-      (canvas) => canvas?.tilesByInstanceId[instanceId] !== undefined,
-    );
-  dropTileSessionAddresses((instanceId) => !onCanvas(instanceId));
-});
+/**
+ * Drops the record of every instance that has left every canvas. Installed
+ * once, by the first record before it is stored, and never removed, so no
+ * record is ever held unwatched; importing the registry subscribes to nothing.
+ */
+function watchCanvasForTileSessions(): void {
+  if (canvasWatchInstalled) return;
+  canvasWatchInstalled = true;
+  useEpicCanvasStore.subscribe((state) => {
+    if (tileSessionAddresses.size === 0) return;
+    const onCanvas = (instanceId: string): boolean =>
+      Object.values(state.canvasByTabId).some(
+        (canvas) => canvas?.tilesByInstanceId[instanceId] !== undefined,
+      );
+    dropTileSessionAddresses((instanceId) => !onCanvas(instanceId));
+  });
+}
 
 function subscribeTileSessionAddresses(listener: () => void): () => void {
   tileSessionListeners.add(listener);

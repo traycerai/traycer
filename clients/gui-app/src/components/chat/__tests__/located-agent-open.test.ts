@@ -3,7 +3,10 @@ import type {
   ReferencedAgent,
   ResolveAgentReferenceResponse,
 } from "@traycer/protocol/host/agent/reference";
-import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
+  type ChatOpenExpectation,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   decideAgentOpen,
@@ -16,6 +19,7 @@ import {
   type ListedAgentMatch,
   type OpenTaskView,
 } from "@/components/chat/located-agent-open";
+import { openAgreesWithHeldExpectation } from "@/lib/chats/chat-open-expectations";
 import {
   HOST_ID,
   answerListWith,
@@ -31,6 +35,11 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 const TASK = "task-1";
 const HOST = "host-1";
 const LIST = { source: "list", legacyWinner: false } as const;
+/** The expectation held at the address of `agent({})`: its own owner and public id. */
+const HELD_BY_AGENT: ChatOpenExpectation = {
+  ownerUserId: "owner-1",
+  publicId: "agt-public-1",
+};
 
 function agent(overrides: Partial<ReferencedAgent>): ReferencedAgent {
   return {
@@ -48,7 +57,7 @@ function openTask(listed: ListedAgentMatch, tileOpen: boolean): OpenTaskView {
     epicId: TASK,
     matchFor: () => listed,
     opensOntoOpenTile: () => tileOpen,
-    holdsExpectation: () => false,
+    heldExpectation: () => null,
     heldByOtherOwner: () => false,
   };
 }
@@ -93,7 +102,7 @@ describe("decideAgentOpen in another task", () => {
       epicId: "another-task",
       matchFor: () => "absent",
       opensOntoOpenTile: () => false,
-      holdsExpectation: () => false,
+      heldExpectation: () => null,
       heldByOtherOwner: () => false,
     };
 
@@ -212,7 +221,7 @@ describe("decideAgentOpen for an agent of the open task", () => {
         asked.push(opened);
         return false;
       },
-      holdsExpectation: () => false,
+      heldExpectation: () => null,
       heldByOtherOwner: () => false,
     };
     const answered = agent({});
@@ -241,7 +250,7 @@ describe("decideAgentChipClick", () => {
     readonly legacyWinner: boolean;
     readonly now: ResolveAgentReferenceResponse | null;
     readonly tileOpen: boolean;
-    readonly holdsExpectation: boolean;
+    readonly heldExpectation: ChatOpenExpectation | null;
     readonly servingChatSubscribeVersion: SchemaVersion | null;
   }): AgentOpenVerdict {
     return decideAgentChipClick({
@@ -251,7 +260,7 @@ describe("decideAgentChipClick", () => {
       now: input.now,
       openTask: {
         ...openTask(LISTED_SAME, input.tileOpen),
-        holdsExpectation: () => input.holdsExpectation,
+        heldExpectation: () => input.heldExpectation,
       },
       servingChatSubscribeVersion: input.servingChatSubscribeVersion,
     });
@@ -261,7 +270,7 @@ describe("decideAgentChipClick", () => {
     ...SHOWN_LIST,
     now: answer(agent({})),
     tileOpen: false,
-    holdsExpectation: false,
+    heldExpectation: null,
     servingChatSubscribeVersion: null,
   };
 
@@ -378,7 +387,7 @@ describe("decideAgentChipClick", () => {
         ...BASE,
         servingChatSubscribeVersion: BELOW,
         legacyWinner: true,
-        holdsExpectation: true,
+        heldExpectation: HELD_BY_AGENT,
       };
 
       expect(click(held)).toEqual({
@@ -393,7 +402,11 @@ describe("decideAgentChipClick", () => {
     });
 
     it("joins nothing when the open states its own expectation or focuses a tile, whatever the address holds", () => {
-      const held = { ...BASE, legacyWinner: true, holdsExpectation: true };
+      const held = {
+        ...BASE,
+        legacyWinner: true,
+        heldExpectation: HELD_BY_AGENT,
+      };
 
       expect(click({ ...held, servingChatSubscribeVersion: AT })).toMatchObject(
         { kind: "open-here", joinsHeldExpectation: false },
@@ -562,7 +575,7 @@ describe("decideOfflineAgentChipClick", () => {
         source: "list",
         legacyWinner: true,
         listed: "same",
-        holdsExpectation: false,
+        heldExpectation: null,
         heldByOtherOwner: false,
       }),
     ).toEqual({
@@ -577,7 +590,7 @@ describe("decideOfflineAgentChipClick", () => {
         source: "list",
         legacyWinner: true,
         listed: "same",
-        holdsExpectation: true,
+        heldExpectation: HELD_BY_AGENT,
         heldByOtherOwner: false,
       }),
     ).toEqual({
@@ -592,7 +605,7 @@ describe("decideOfflineAgentChipClick", () => {
         source: "list",
         legacyWinner: false,
         listed: "same",
-        holdsExpectation: false,
+        heldExpectation: null,
         heldByOtherOwner: false,
       }),
     ).toEqual({ kind: "not-checked" });
@@ -606,7 +619,7 @@ describe("decideOfflineAgentChipClick", () => {
           source: "list",
           legacyWinner: true,
           listed,
-          holdsExpectation: true,
+          heldExpectation: HELD_BY_AGENT,
           heldByOtherOwner: false,
         }),
       ).toEqual({ kind: "not-checked" });
@@ -620,7 +633,7 @@ describe("decideOfflineAgentChipClick", () => {
         source: "host",
         legacyWinner: true,
         listed: "same",
-        holdsExpectation: true,
+        heldExpectation: HELD_BY_AGENT,
         heldByOtherOwner: false,
       }),
     ).toEqual({ kind: "not-checked" });
@@ -633,7 +646,7 @@ describe("decideOfflineAgentChipClick", () => {
         source: "list",
         legacyWinner: true,
         listed: "same",
-        holdsExpectation: false,
+        heldExpectation: null,
         heldByOtherOwner: true,
       }),
     ).toEqual({ kind: "not-checked" });
@@ -807,5 +820,39 @@ describe("listedAgentMatch", () => {
       ).toBe("same");
       expect(listedAgentMatch(state, served, "fallback-host")).toBe("collides");
     });
+  });
+});
+
+describe("openAgreesWithHeldExpectation", () => {
+  const OWNER = "owner-1";
+  const PUBLIC_ID = "agt-public-1";
+
+  it.each([
+    {
+      name: "nothing is held",
+      held: null,
+      opened: { ownerUserId: OWNER, publicId: PUBLIC_ID },
+      agrees: true,
+    },
+    {
+      name: "the held one states no public id",
+      held: { ownerUserId: OWNER, publicId: null },
+      opened: { ownerUserId: OWNER, publicId: PUBLIC_ID },
+      agrees: true,
+    },
+    {
+      name: "the open states no public id",
+      held: { ownerUserId: OWNER, publicId: PUBLIC_ID },
+      opened: { ownerUserId: OWNER, publicId: null },
+      agrees: true,
+    },
+    {
+      name: "the owners differ and neither side states a public id",
+      held: { ownerUserId: OWNER, publicId: null },
+      opened: { ownerUserId: "owner-2", publicId: null },
+      agrees: false,
+    },
+  ])("is $agrees when $name", ({ held, opened, agrees }) => {
+    expect(openAgreesWithHeldExpectation(held, opened)).toBe(agrees);
   });
 });

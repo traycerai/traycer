@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
+import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useTracyTranscriptOrigin } from "@/components/bots/tracy-transcript-origin-context";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { reaskAgentReference } from "@/hooks/agent/use-agent-reference-query";
@@ -67,13 +68,13 @@ import {
 
 const METHOD = "agent.resolveReference";
 
-function addressHoldsExpectation(agent: ReferencedAgent): boolean {
+function heldExpectationAt(agent: ReferencedAgent): ChatOpenExpectation | null {
   return (
     readChatOpenExpectation({
       epicId: agent.identity.taskId,
       chatId: agent.identity.chatId,
       hostId: agent.ownerHostId,
-    }) !== null
+    })?.expected ?? null
   );
 }
 
@@ -306,7 +307,7 @@ export function useAgentAddressOpen(args: {
             shown,
             source,
             legacyWinner: readLegacyWinner(),
-            holdsExpectation: addressHoldsExpectation(shown),
+            heldExpectation: heldExpectationAt(shown),
             heldByOtherOwner: openTileHeldByOtherOwner(chatOpenIntent(shown)),
             listed:
               handle === null || canvasHostId === null
@@ -360,7 +361,7 @@ export function useAgentAddressOpen(args: {
                       ),
                     opensOntoOpenTile: (agent) =>
                       openTileLandsOnOpenTile(chatOpenIntent(agent)),
-                    holdsExpectation: addressHoldsExpectation,
+                    heldExpectation: heldExpectationAt,
                     heldByOtherOwner: (agent) =>
                       openTileHeldByOtherOwner(chatOpenIntent(agent)),
                   };

@@ -7,6 +7,7 @@ import {
   type ChatOpenExpectation,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
+import { openAgreesWithHeldExpectation } from "@/lib/chats/chat-open-expectations";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { listedOwnersOf } from "./use-listed-chat-rows";
 
@@ -80,8 +81,13 @@ export interface OpenTaskView {
    * dedupe step. A tile open only in another header tab does not count.
    */
   readonly opensOntoOpenTile: (agent: ReferencedAgent) => boolean;
-  /** Whether an expectation is filed at the agent's address now. */
-  readonly holdsExpectation: (agent: ReferencedAgent) => boolean;
+  /**
+   * The expectation filed at the agent's address now, or `null`, read in the
+   * step that decides and acts.
+   */
+  readonly heldExpectation: (
+    agent: ReferencedAgent,
+  ) => ChatOpenExpectation | null;
   /**
    * Whether the open's header tab holds a tile at the agent's address tagged
    * with another owner: the open is then not checked, and places nothing.
@@ -140,13 +146,14 @@ const NOT_CHECKED: AgentOpenVerdict = { kind: "not-checked" };
  *   the one open that is not exact.
  * - The task's own list holds this very agent and the open lands on its tile
  *   already open (`opensOntoOpenTile`): that tile is focused as it is, with no
- *   expectation.
+ *   expectation, unless the one held at the address contradicts it.
  * - A serving host whose `chat.subscribe` line is known and older than the
  *   expectation's would drop it unread. There the chip opens unpinned only
  *   when the list drew it and the app's old lookup names this same chat
  *   (`legacyWinner`); otherwise it is not checked. At an address whose
  *   expectation is already filed it opens under that one
- *   (`joinsHeldExpectation`), never clearing or weakening it.
+ *   (`joinsHeldExpectation`) only when that one agrees with this agent, never
+ *   clearing or weakening it; one that contradicts it is not checked.
  */
 export function decideAgentOpen(input: {
   readonly agent: ReferencedAgent;
@@ -173,16 +180,11 @@ export function decideAgentOpen(input: {
     return NOT_CHECKED;
   }
   if (listed === "same" && openTask.opensOntoOpenTile(agent)) {
-    return {
-      kind: "open-here",
-      agent,
-      expected: null,
-      joinsHeldExpectation: false,
-    };
+    return unpinnedOpen(agent, openTask.heldExpectation(agent), false);
   }
   if (lineBelowExpectation(input.servingChatSubscribeVersion)) {
     return input.source === "list" && input.legacyWinner && listed === "same"
-      ? legacyOpen(agent, openTask.holdsExpectation(agent))
+      ? legacyOpen(agent, openTask.heldExpectation(agent))
       : NOT_CHECKED;
   }
   return {
@@ -196,17 +198,30 @@ export function decideAgentOpen(input: {
   };
 }
 
-/** The open the app's old lookup stands on: unpinned, unless the address holds an expectation. */
+/** The open the app's old lookup stands on: unpinned, joining an expectation the address holds. */
 function legacyOpen(
   agent: ReferencedAgent,
-  holdsExpectation: boolean,
+  held: ChatOpenExpectation | null,
 ): AgentOpenVerdict {
-  return {
-    kind: "open-here",
-    agent,
-    expected: null,
-    joinsHeldExpectation: holdsExpectation,
+  return unpinnedOpen(agent, held, held !== null);
+}
+
+/**
+ * An open that states no expectation of its own: not checked when the one
+ * held at the address contradicts this agent, so it never stands on a check
+ * made for another.
+ */
+function unpinnedOpen(
+  agent: ReferencedAgent,
+  held: ChatOpenExpectation | null,
+  joinsHeldExpectation: boolean,
+): AgentOpenVerdict {
+  const opened = {
+    ownerUserId: agent.identity.ownerUserId,
+    publicId: agent.publicId,
   };
+  if (!openAgreesWithHeldExpectation(held, opened)) return NOT_CHECKED;
+  return { kind: "open-here", agent, expected: null, joinsHeldExpectation };
 }
 
 /**
@@ -252,21 +267,21 @@ export function decideAgentChipClick(input: {
  * holds that one row under the chat id with no collision (`listed`), which is
  * what the chip opened before the host could be asked. Anything else is not
  * checked. At an address whose expectation is already filed it opens under
- * that one (`holdsExpectation`).
+ * that one (`heldExpectation`) only when that one agrees with the chip's agent.
  */
 export function decideOfflineAgentChipClick(input: {
   readonly shown: ReferencedAgent;
   readonly source: AgentChipSource;
   readonly legacyWinner: boolean;
   readonly listed: ListedAgentMatch;
-  readonly holdsExpectation: boolean;
+  readonly heldExpectation: ChatOpenExpectation | null;
   readonly heldByOtherOwner: boolean;
 }): AgentOpenVerdict {
   if (input.heldByOtherOwner) return NOT_CHECKED;
   return input.source === "list" &&
     input.legacyWinner &&
     input.listed === "same"
-    ? legacyOpen(input.shown, input.holdsExpectation)
+    ? legacyOpen(input.shown, input.heldExpectation)
     : NOT_CHECKED;
 }
 
