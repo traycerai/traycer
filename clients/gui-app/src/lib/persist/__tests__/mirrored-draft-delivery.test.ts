@@ -37,6 +37,7 @@ import { UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT } from "../../../../../desktop/
 import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
+  pendingSend,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 
 import {
@@ -51,7 +52,7 @@ import {
 } from "./mirrored-draft-delivery-test-support";
 
 const harness = createMirroredDraftDeliveryHarness();
-const { openRenderer, start, cleanup } = harness;
+const { openRenderer, openRendererBeforeSnapshot, start, cleanup } = harness;
 
 it("holds a confirmed mirrored delivery through a failed ledger write and Clear", async () => {
   const { main, ledger, renderer } = await start();
@@ -1005,12 +1006,13 @@ it.each(["refusal", "reconnect", "accepted then reconnect"] as const)(
 );
 
 it.each([
-  ["modal", "signed-in"],
-  ["side chat", "signed-in"],
-  ["modal", "unverified"],
+  ["modal", "signed-in", "on time"],
+  ["side chat", "signed-in", "on time"],
+  ["modal", "unverified", "on time"],
+  ["modal", "signed-in", "after one timeout"],
 ] as const)(
-  "returns a resumed %s opening at its saved deadline while %s",
-  async (surface, status) => {
+  "returns a resumed %s opening at its saved deadline while %s (%s)",
+  async (surface, status, timing) => {
     const { main, ledger, renderer } = await start();
     const destination = { ...target, ...address, chatId: "pending-opening" };
     const actionId = crypto.randomUUID();
@@ -1121,12 +1123,18 @@ it.each([
     ).toMatchObject({ createdAt: sentAt, messageId });
     const afterModal =
       await import("@/stores/epics/new-conversation-modal-store");
-    const list = vi.fn(() => ({
+    const emptyList = {
       kind: "snapshot" as const,
       listStamp: null,
       chats: [],
       publicationRedirectRevision: null,
-    }));
+    };
+    const late = Promise.withResolvers<typeof emptyList>();
+    const list = vi.fn(
+      (): typeof emptyList | Promise<typeof emptyList> => emptyList,
+    );
+    if (timing === "after one timeout")
+      list.mockImplementationOnce(() => late.promise);
     const messenger = new MockHostMessenger({
       registry: hostRpcRegistry,
       requestId: () => crypto.randomUUID(),
@@ -1177,6 +1185,15 @@ it.each([
     ).toMatchObject([{ actionId, returned: false, resumed: true }]);
     await vi.advanceTimersByTimeAsync(1);
     expect(list).toHaveBeenCalledTimes(1);
+    if (timing === "after one timeout") {
+      await vi.advanceTimersByTimeAsync(1_001);
+      late.resolve(emptyList);
+      expect(
+        reader.port.readDesktopChatDraftTakes(target.accountId),
+      ).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(list).toHaveBeenCalledTimes(2);
+    }
     await restarted.flush();
     reopened.clock.advance(1_000);
     const restored =
@@ -1204,7 +1221,11 @@ it.each(["task chat", "queue edit", "task chat after lock release"] as const)(
     if (draftId === null) throw new Error("expected the draft");
     await main.flush();
     if (path === "queue edit")
-      submitTrackedQueueEdit(renderer, queueWithPrompt(MESSAGE_CONTENT));
+      submitTrackedQueueEdit(
+        renderer,
+        queueWithPrompt(MESSAGE_CONTENT),
+        "save",
+      );
     else dispatchCaptured(renderer);
     const take = renderer.port
       .readDesktopChatDraftTakes(target.accountId)
@@ -1226,7 +1247,12 @@ it.each(["task chat", "queue edit", "task chat after lock release"] as const)(
       new ManualSendsClock(),
     );
     harness.retirements = reopened;
-    const reader = await openRenderer(restarted, reopened, "cold-settlement");
+    const reader = await openRendererBeforeSnapshot(
+      restarted,
+      reopened,
+      "cold-settlement",
+      null,
+    );
     let messages: readonly Record<string, unknown>[] = [];
     const lookup = vi.fn(() => ({
       outcome: {
@@ -1342,7 +1368,12 @@ it.each(["task chat", "queue edit", "task chat after lock release"] as const)(
 async function dispatchSandboxFallback(
   main: DesktopStateTestMain,
   renderer: Renderer,
-): Promise<{ draftId: string; messageId: string; clientActionId: string }> {
+): Promise<{
+  draftId: string;
+  messageId: string;
+  clientActionId: string;
+  sandboxSendId: string;
+}> {
   const modal = await import("@/stores/epics/new-conversation-modal-store");
   modal.useNewConversationModalStore
     .getState()
@@ -1392,8 +1423,129 @@ async function dispatchSandboxFallback(
       draftDeliveries: drafts,
     })?.messageId,
   ).toBe(messageId);
-  return { draftId, messageId, clientActionId };
+  return { draftId, messageId, clientActionId, sandboxSendId };
 }
+
+it.each([
+  ["save", "previous prompt"],
+  ["save", "removed item"],
+  ["save", "edited prompt"],
+  ["steer", "previous prompt"],
+  ["steer", "removed item"],
+  ["steer", "edited prompt"],
+  ["steer", "removed item in a windowed transcript"],
+] as const)(
+  "settles a queue %s saved before restart when the live queue shows the %s",
+  async (intent, outcome) => {
+    const { main, ledger, renderer } = await start();
+    renderer.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, editedContent, null);
+    renderer.composer.recordComposerAuthoredEdit(address);
+    const { draftId } = renderer.composer.readComposerDraftSnapshot(address);
+    if (draftId === null) throw new Error("expected the edited draft");
+    await main.flush();
+    const actionId = submitTrackedQueueEdit(
+      renderer,
+      queueWithPrompt(MESSAGE_CONTENT),
+      intent,
+    );
+    await main.flush();
+    await ledger.close();
+    await main.quit();
+
+    const restarted = await DesktopStateTestMain.createIn(
+      main.directory,
+      new DesktopStateTestAuthSession(),
+      nodeDesktopStateFs,
+    );
+    harness.preferences = restarted;
+    const reopened = await LandingSendsTestMain.attach(
+      restarted.service,
+      restarted.directory,
+      new ManualSendsClock(),
+    );
+    harness.retirements = reopened;
+    const reader = await openRendererBeforeSnapshot(
+      restarted,
+      reopened,
+      "edit-after-restart",
+      null,
+    );
+    expect(
+      reader.port.readDesktopChatDraftTakes(target.accountId),
+    ).toMatchObject([
+      { actionId, queueEdit: true, returned: false, resumed: true },
+    ]);
+    const callbacks = reader.session.callbacks();
+    callbacks.onQueueChanged({
+      ...base,
+      kind: "queueChanged",
+      queue: { status: "idle", items: [] },
+    });
+    expect(
+      reader.port.readDesktopChatDraftTakes(target.accountId),
+    ).toHaveLength(1);
+
+    if (outcome === "removed item in a windowed transcript") {
+      callbacks.onConnectionStatus("open", null, null, null);
+      callbacks.onWindowedSnapshot(
+        windowedProofSnapshot({
+          rowCount: 1,
+          tailFromOrdinal: 0,
+          tailMessages: [unrelatedTailMessage],
+          queue: { status: "idle", items: [] },
+        }),
+      );
+      expect(
+        reader.port.readDesktopChatDraftTakes(target.accountId),
+      ).toHaveLength(1);
+      callbacks.onSkeletonChunk({
+        ...base,
+        kind: "skeletonChunk",
+        chunk: {
+          epoch: 1,
+          fromOrdinal: 0,
+          isFinal: true,
+          entries: [
+            {
+              rowId: unrelatedTailMessage.messageId,
+              createdAt: unrelatedTailMessage.timestamp,
+              role: "user",
+              byteLength: 64,
+              bodyDigest: "1",
+            },
+          ],
+        },
+      });
+    } else {
+      const queue: ChatQueueState =
+        outcome === "removed item"
+          ? { status: "idle", items: [] }
+          : queueWithPrompt(
+              outcome === "edited prompt" ? editedContent : MESSAGE_CONTENT,
+            );
+      reader.chat.emitLegacySnapshot(callbacks, identity, {
+        pendingFallback: undefined,
+        pendingReturn: undefined,
+        queue,
+      });
+    }
+    await restarted.flush();
+    reopened.clock.advance(1_000);
+    expect(reader.port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
+    expect(reopened.view().deliveries).toMatchObject([
+      { draftId, deleteTarget: target },
+    ]);
+    const replacement = reader.composer.readComposerDraftSnapshot(address);
+    if (outcome === "edited prompt") expect(replacement.draftId).toBeNull();
+    else {
+      expect(replacement.content).toEqual(editedContent);
+      expect(replacement.draftId).not.toBe(draftId);
+    }
+    expect(reader.session.sent).toEqual([]);
+  },
+);
 
 it("returns a refused sandbox fallback to its chat composer and owes the original modal row's delete", async () => {
   const { main, ledger, renderer } = await start();
@@ -1423,6 +1575,105 @@ it("returns a refused sandbox fallback to its chat composer and owes the origina
   expect(
     await readFile(join(main.directory, "landing-sends.json"), "utf8"),
   ).not.toContain(messageId);
+});
+
+it("keeps a bound sandbox take and mailbox until the composer batch is durable", async () => {
+  const { main, ledger } = await start();
+  const sends = await UndeliveredSendsTestMain.attach({
+    service: main.service,
+    folder: main.directory,
+    clock: ledger.clock,
+    fs: new FaultyLandingSendsFs(),
+    staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
+  });
+  const renderer = await openRendererBeforeSnapshot(
+    main,
+    ledger,
+    "sandbox",
+    sends,
+  );
+  renderer.chat.emitLegacySnapshot(renderer.session.callbacks(), identity, {
+    pendingFallback: undefined,
+    pendingReturn: undefined,
+  });
+  const { draftId, sandboxSendId } = await dispatchSandboxFallback(
+    main,
+    renderer,
+  );
+  const { markMintedUndeliveredSend } =
+    await import("@/lib/persist/undelivered-sends-port");
+  const { usePendingSandboxSendStore } =
+    await import("@/stores/sandboxes/pending-sandbox-send-store");
+  const { persistKey, STORE_KEYS } = await import("@/lib/persist");
+  const { recordMapStorageKey } = await import("@/lib/persist/keys");
+  const mailboxKey = recordMapStorageKey(
+    persistKey(STORE_KEYS.pendingSandboxSend),
+    sandboxSendId,
+  );
+  markMintedUndeliveredSend(mailboxKey);
+  usePendingSandboxSendStore.getState().add(
+    pendingSend({
+      id: sandboxSendId,
+      userId: target.accountId,
+      epicId: address.epicId,
+      request: { kind: "message", chatId: address.chatId },
+    }),
+  );
+  await main.flush();
+
+  expect(sends.read(mailboxKey)).not.toBeNull();
+  const reachedSave = vi.spyOn(main.service, "awaitDurable");
+  const { returnPendingSandboxMessage } =
+    await import("@/lib/sandboxes/pending-sandbox-send");
+  const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+  Object.defineProperty(navigator, "locks", {
+    configurable: true,
+    value: {
+      request: (
+        _name: string,
+        _options: LockOptions,
+        run: () => Promise<void>,
+      ) => run(),
+    },
+  });
+  const returning = returnPendingSandboxMessage(sandboxSendId, false, true);
+  try {
+    await vi.waitFor(() => expect(reachedSave).toHaveBeenCalled(), {
+      timeout: 1_000,
+    });
+    expect(ledger.view().deliveries).toEqual([]);
+    expect(
+      await readFile(join(main.directory, "landing-sends.json"), "utf8"),
+    ).toContain(sandboxSendId);
+    expect(
+      await readFile(join(main.directory, "undelivered-sends.json"), "utf8"),
+    ).toContain(sandboxSendId);
+
+    await main.flush();
+    expect(await returning).toMatchObject({
+      kind: "chat",
+      chatId: address.chatId,
+    });
+    expect(ledger.view().deliveries).toMatchObject([
+      { draftId, deleteTarget: target },
+    ]);
+    expect(usePendingSandboxSendStore.getState().sends).not.toHaveProperty(
+      sandboxSendId,
+    );
+    const replacement = renderer.composer.readComposerDraftSnapshot(address);
+    expect(replacement.content).toEqual(MESSAGE_CONTENT);
+    const reread = await openRenderer(main, ledger, "sandbox-return-reader");
+    expect(reread.composer.readComposerDraftSnapshot(address)).toMatchObject({
+      content: MESSAGE_CONTENT,
+      draftId: replacement.draftId,
+    });
+  } finally {
+    await main.flush();
+    await returning;
+    await sends.close();
+    if (originalLocks === undefined) Reflect.deleteProperty(navigator, "locks");
+    else Object.defineProperty(navigator, "locks", originalLocks);
+  }
 });
 
 it("shows a pending task-chat take once after restart and durably hands it back on refusal", async () => {
@@ -1912,6 +2163,7 @@ function queueWithPrompt(content: JsonContent): ChatQueueState {
 function submitTrackedQueueEdit(
   renderer: Renderer,
   queue: ChatQueueState,
+  intent: "save" | "steer",
 ): string {
   renderer.session
     .callbacks()
@@ -1926,7 +2178,7 @@ function submitTrackedQueueEdit(
       ...renderer.mirror.captureComposerDraftDeliveries(address, target.hostId),
     },
     settings: PICKED_SETTINGS,
-    intent: "save",
+    intent,
     steerRestartConfirmed: false,
     steerInitiatorId: "tile-1",
   });
@@ -1963,7 +2215,7 @@ it.each(["Clear with an unacknowledged upsert", "unread send ledger"])(
       undefined,
     );
     const queue = queueWithPrompt(MESSAGE_CONTENT);
-    const editId = submitTrackedQueueEdit(third, queue);
+    const editId = submitTrackedQueueEdit(third, queue, "save");
     third.session
       .callbacks()
       .onQueueChanged({ ...base, kind: "queueChanged", queue });
@@ -2066,7 +2318,7 @@ it.each([
       path === "replacement snapshot with an unread send ledger";
     if (path === "replacement snapshot after a failed association write")
       ledger.fs.failNext = "write";
-    submitTrackedQueueEdit(sender, original);
+    submitTrackedQueueEdit(sender, original, "save");
     sender.session
       .callbacks()
       .onQueueChanged({ ...base, kind: "queueChanged", queue: original });
@@ -2240,7 +2492,7 @@ async function startWindowedQueueEdit() {
   const { draftId } = sender.composer.readComposerDraftSnapshot(address);
   if (draftId === null) throw new Error("expected the edit draft");
   await main.flush();
-  submitTrackedQueueEdit(sender, queueWithPrompt(MESSAGE_CONTENT));
+  submitTrackedQueueEdit(sender, queueWithPrompt(MESSAGE_CONTENT), "save");
   sender.composer.detachComposerDraftAfterDispatch(address);
 
   const callbacks = sender.session.callbacks();

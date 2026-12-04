@@ -525,6 +525,13 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
     );
   };
 
+  async awaitDurable(request: { readonly requestId: string }) {
+    const answer = await this.service.awaitDurable(request);
+    return answer.outcome === "durable"
+      ? { outcome: answer.outcome, record: toPreferenceRecord(answer.record) }
+      : { outcome: answer.outcome };
+  }
+
   removeItem(request: {
     readonly requestId: string;
     readonly id: { readonly key: string; readonly accountId: string | null };

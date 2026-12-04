@@ -5160,6 +5160,121 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
     };
 
+    let completeQueue: {
+      readonly queue: OpenChatQueueState;
+      readonly epoch: number;
+      readonly fromSnapshot: boolean;
+    } | null = null;
+    let hasResumedQueueEdits = false;
+    const resumedQueueEditRows = new Map<
+      string,
+      { readonly ordinal: number; readonly release: () => void }
+    >();
+    const releaseResumedQueueEditRow = (messageId: string): void => {
+      const held = resumedQueueEditRows.get(messageId);
+      resumedQueueEditRows.delete(messageId);
+      held?.release();
+    };
+
+    const readResumedQueueEditRow = (
+      take: ChatDraftTakeProjection,
+      messageId: string,
+      state: ChatSessionState,
+      provesAbsence: boolean,
+    ): void => {
+      const window = state.transcriptWindow;
+      if (!window.skeletonComplete || window.invalidated) return;
+      // Both a regular prompt and a displayed steer use the user record's
+      // message ID as their row ID. A partial index cannot prove absence.
+      const ordinal = window.skeleton.findIndex(
+        (row) => row?.rowId === messageId,
+      );
+      if (ordinal === -1) {
+        releaseResumedQueueEditRow(messageId);
+        if (provesAbsence)
+          settleDesktopQueueEditDraft(take.scope, take.actionId, false);
+      } else if (resumedQueueEditRows.get(messageId)?.ordinal !== ordinal) {
+        releaseResumedQueueEditRow(messageId);
+        resumedQueueEditRows.set(messageId, {
+          ordinal,
+          release: state.holdTranscriptOrdinal(ordinal),
+        });
+      }
+    };
+
+    const settleResumedQueueEdit = (
+      take: ChatDraftTakeProjection,
+      proof: QueueEditDraftProof,
+      state: ChatSessionState,
+      evidence: NonNullable<typeof completeQueue>,
+    ): void => {
+      const { queue, fromSnapshot } = evidence;
+      const held = queuedEditContent(state.messages, queue, proof.messageId);
+      if (held === null && isWindowedTranscript(state)) {
+        readResumedQueueEditRow(take, proof.messageId, state, fromSnapshot);
+        return;
+      }
+      const fingerprint =
+        held === null ? undefined : queueEditHostContentFingerprint(held);
+      if (
+        fingerprint === null ||
+        (!fromSnapshot && fingerprint !== proof.fingerprint)
+      )
+        return;
+      settleDesktopQueueEditDraft(
+        take.scope,
+        take.actionId,
+        fingerprint === proof.fingerprint,
+      );
+      releaseResumedQueueEditRow(proof.messageId);
+    };
+
+    const reviewResumedQueueEdits = (): void => {
+      const state = get();
+      const scope = chatDraftScope;
+      const evidence = completeQueue;
+      if (
+        disposed ||
+        scope === null ||
+        !desktopLandingSends() ||
+        evidence === null ||
+        evidence.epoch !== connectionEpoch ||
+        state.connectionStatus !== "open" ||
+        state.access?.canAct !== true
+      )
+        return;
+      const takes = readDesktopChatDraftTakes(scope.accountId);
+      if (takes === null) return;
+      for (const messageId of resumedQueueEditRows.keys()) {
+        if (
+          !takes.some(
+            (take) =>
+              resumedQueueEditProof(take, scope)?.messageId === messageId,
+          )
+        )
+          releaseResumedQueueEditRow(messageId);
+      }
+      hasResumedQueueEdits = false;
+      for (const take of takes) {
+        const proof = resumedQueueEditProof(take, scope);
+        if (proof === undefined) continue;
+        hasResumedQueueEdits = true;
+        settleResumedQueueEdit(take, proof, state, evidence);
+      }
+    };
+
+    const observeCompleteQueue = (
+      queue: OpenChatQueueState,
+      fromSnapshot: boolean,
+    ): void => {
+      if (completeQueue?.epoch !== connectionEpoch) {
+        for (const messageId of resumedQueueEditRows.keys())
+          releaseResumedQueueEditRow(messageId);
+      }
+      completeQueue = { queue, epoch: connectionEpoch, fromSnapshot };
+      reviewResumedQueueEdits();
+    };
+
     const restorePendingDraftTakes = (): void => {
       if (chatDraftScope === null || !desktopLandingSends()) return;
       const takes = readDesktopChatDraftTakes(chatDraftScope.accountId);
@@ -5303,6 +5418,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             if (!disposed && get().snapshotLoaded) {
               restoreDisplacedChatDrafts();
               restorePendingDraftTakes();
+              reviewResumedQueueEdits();
             }
           });
         })
@@ -5857,6 +5973,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         };
       });
       if (opening) restorePendingDraftTakes();
+      observeCompleteQueue(frame.snapshot.queue, true);
       returnReconciledDraftSends(returnedDraftSends);
       returnReconciledQueueEdits(queueEditSettlement.settlements);
       // The retransmit itself, after the records are re-stamped. The same
@@ -7332,6 +7449,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // rows and their provenance land in ONE `set`.
       provenance: Pick<ChatSessionState, "transcriptHydrationSequence"> | null,
     ): void => {
+      const previousWindow = get().transcriptWindow;
       const records = hydratedRecords(window);
       noteQueueEditContent(records.messages, null);
       set({
@@ -7343,6 +7461,14 @@ export function createChatSessionStoreWithNotificationDependencies(
       });
       commitChatWindowBudget(window);
       reviewUnconfirmedQueueEdits();
+      if (
+        hasResumedQueueEdits &&
+        window.skeletonComplete &&
+        (!previousWindow.skeletonComplete ||
+          previousWindow.skeletonRevision !== window.skeletonRevision ||
+          resumedQueueEditRows.size > 0)
+      )
+        reviewResumedQueueEdits();
     };
 
     memory.chatWindows.attach({
@@ -10300,6 +10426,11 @@ export function createChatSessionStoreWithNotificationDependencies(
           sendWouldQueue: frame.sendWouldQueue ?? held.sendWouldQueue,
         }));
         reviewUnconfirmedQueueEdits();
+        if (
+          get().snapshotLoaded &&
+          get().transcriptBaselineEpoch === connectionEpoch
+        )
+          observeCompleteQueue(frame.queue, false);
       },
       onTurnStateChanged: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
@@ -13484,6 +13615,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       dispose: () => {
         if (disposed) return;
         stopDisplacedRecovery?.();
+        for (const messageId of resumedQueueEditRows.keys())
+          releaseResumedQueueEditRow(messageId);
         unsubscribeSendTimings?.();
         sendTimings.clear();
         // BEFORE `disposed = true` and before the store leaves
@@ -14607,6 +14740,36 @@ function setupFailedQueueRowRestore(
 
 /** See the identically-named constant in the seed-hold driver. */
 const EMPTY_SETUP_CARD_WINDOWS: ReadonlyArray<SetupCardWindowIdentity> = [];
+
+function resumedQueueEditProof(
+  take: ChatDraftTakeProjection,
+  scope: ChatDraftTakeProjection["scope"],
+): QueueEditDraftProof | undefined {
+  return take.resumed &&
+    take.queueEdit &&
+    !take.returned &&
+    take.scope.accountId === scope.accountId &&
+    take.scope.hostId === scope.hostId &&
+    take.scope.epicId === scope.epicId &&
+    take.scope.chatId === scope.chatId
+    ? take.queueEditProof
+    : undefined;
+}
+
+function queuedEditContent(
+  messages: readonly OpenMessage[],
+  queue: OpenChatQueueState,
+  messageId: string,
+): JsonContent | null {
+  const queued = queue.items.find(
+    (row) => row.kind === "prompt" && row.messageId === messageId,
+  );
+  if (queued?.kind === "prompt") return queued.message.content;
+  const recorded = messages.find(
+    (row) => row.role === "user" && row.messageId === messageId,
+  );
+  return recorded?.role === "user" ? recorded.message.content : null;
+}
 
 function pendingDraftTakeRunSettings(hostId: string): ChatRunSettings {
   const remembered = useComposerRunSettingsStore

@@ -11,6 +11,7 @@ import { buildUnrecordedPromptHandoff } from "@/lib/drafts/unrecorded-prompt-han
 import {
   readInitialChatAtDeadline,
   waitForLandingSendDeadline,
+  waitForLandingSendRetry,
   type HeldLandingSendsDeps,
   type HeldLandingSendClient,
 } from "@/lib/epics/held-landing-sends";
@@ -67,12 +68,18 @@ export function startHeldChatDraftTakes(
     for (const take of takes) {
       const key = takeKey(take);
       if (inFlight.has(key)) continue;
-      const current = (): boolean =>
-        !driver.signal.aborted &&
-        localDraftAccount() === accountId &&
-        readDesktopChatDraftTakes(accountId)?.some(
+      const current = (): boolean => {
+        if (driver.signal.aborted || localDraftAccount() !== accountId)
+          return false;
+        const served = readDesktopChatDraftTakes(accountId);
+        if (served === null) {
+          requested.delete(key);
+          return false;
+        }
+        return served.some(
           (entry) => takeKey(entry) === key && entry.returned === take.returned,
-        ) === true;
+        );
+      };
       if (
         !take.returned &&
         (requested.has(key) || (!take.resumed && !take.initialCreate))
@@ -90,24 +97,29 @@ export function startHeldChatDraftTakes(
           );
         }
         if (!current()) return;
-        const task = async (): Promise<void> => {
-          if (!current()) return;
+        const task = async (): Promise<boolean> => {
+          if (!current()) return false;
           if (take.returned) {
             await saveDisplacedTake(take, current);
-            return;
+            return false;
           }
           const client = deps.clientFor(take.scope.hostId);
-          if (client !== null) await askHost(take, client, deps, current);
+          return client === null ? false : askHost(take, client, deps, current);
         };
         const browser: { readonly locks?: LockManager } = navigator;
         const locks = browser.locks;
-        if (locks === undefined) await task();
-        else
-          await locks.request(
-            `traycer:chat-draft-take:${key}`,
-            { signal: driver.signal },
-            task,
-          );
+        for (let attempt = 0; current(); attempt += 1) {
+          const retry =
+            locks === undefined
+              ? await task()
+              : await locks.request(
+                  `traycer:chat-draft-take:${key}`,
+                  { signal: driver.signal },
+                  task,
+                );
+          if (!retry) return;
+          await waitForLandingSendRetry(attempt, driver.signal);
+        }
       };
       const work = run();
       void work
@@ -228,11 +240,12 @@ async function askHost(
   client: HeldLandingSendClient,
   deps: HeldChatDraftTakesDeps,
   current: () => boolean,
-): Promise<void> {
+): Promise<boolean> {
   const { epicId, chatId } = take.scope;
   if (take.initialCreate && !take.queueEdit) {
     const existence = await readInitialChatAtDeadline(take.scope, deps);
-    if (!current() || existence === "unknown") return;
+    if (!current()) return false;
+    if (existence === "unknown") return true;
     if (existence === "absent") {
       returnDesktopDraftTake(take.scope, take.messageId, {
         clientActionId: take.actionId,
@@ -240,7 +253,7 @@ async function askHost(
       const handoff = initialHandoffFor(take);
       if (handoff !== null && !current())
         useInitialChatHandoffStore.getState().consume(handoff);
-      return;
+      return false;
     }
   }
   // The replica can confirm exact recorded messages. A missing record may
@@ -255,10 +268,10 @@ async function askHost(
     outcome.chat.chatId !== take.scope.chatId ||
     outcome.chat.userId !== take.scope.accountId
   )
-    return;
+    return false;
   if (take.queueEdit) {
     noteRecordedQueueEdit(take, outcome.messages);
-    return;
+    return false;
   }
   if (
     outcome.messages.some(
@@ -266,6 +279,7 @@ async function askHost(
     )
   )
     observeDesktopChatDraftSends(take.scope, [take.messageId]);
+  return false;
 }
 
 function noteRecordedQueueEdit(

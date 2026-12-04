@@ -400,6 +400,12 @@ export interface DesktopPreferenceBridge {
     readonly edit?: PreferenceEdit;
     readonly clearRevision?: number;
   }): Promise<PreferenceWriteResult>;
+  awaitDurable?(request: {
+    readonly requestId: string;
+  }): Promise<
+    | { readonly outcome: "durable"; readonly record: PreferenceRecord }
+    | { readonly outcome: "owed" | "refused" | "unknown" }
+  >;
   removeItem(request: {
     readonly requestId: string;
     readonly id: PreferenceRecordId;
@@ -735,6 +741,29 @@ let backend: PreferenceBackend = localStorageBackend;
  */
 let desktopBridge: DesktopPreferenceBridge | null = null;
 let desktopPreferences: DesktopPreferences | null = null;
+/** Save a device edit when its result will replace another durable copy. */
+export async function saveDurableDeviceEdit(
+  key: string,
+  edit: PreferenceEdit,
+  clearRevision: number,
+): Promise<PreferenceRecord | null> {
+  const bridge = desktopBridge;
+  if (!DEVICE_KEYS.has(key) || bridge?.awaitDurable === undefined) return null;
+  const requestId = newRequestId();
+  const applied = await bridge.setItem({
+    requestId,
+    id: deviceId(key),
+    admissionId: null,
+    edit,
+    clearRevision,
+  });
+  if (applied.outcome === "refused") return null;
+  const saved = await bridge.awaitDurable({ requestId });
+  return saved.outcome === "durable" && desktopBridge === bridge
+    ? saved.record
+    : null;
+}
+
 /** Read main's accepted Clear without consuming either renderer notice. */
 export function currentDesktopClearRevision(): number | null {
   if (desktopBridge === null) return null;

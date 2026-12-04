@@ -292,7 +292,7 @@ export async function settleLandingSendOnce(
     if (signal?.aborted === true) return "stopped";
     const result = settleLandingSend({ draftId, stamp, outcome });
     if (result !== "unavailable") return result;
-    await waitFor(settlementRetryDelay(retries), signal);
+    await waitForLandingSendRetry(retries, signal);
   }
 }
 
@@ -624,7 +624,7 @@ async function settleImportedHandoff(
       // Keep the durable handoff when the destination or its retirement is held.
     }
     if (!current()) return;
-    await waitFor(settlementRetryDelay(retries), signal);
+    await waitForLandingSendRetry(retries, signal);
   }
 }
 
@@ -764,6 +764,14 @@ async function settleAtDeadline(
       readRetries += 1;
     }
   }
+}
+
+/** The same capped delay for retrying a landing or a first-message decision. */
+export function waitForLandingSendRetry(
+  attempt: number,
+  signal: AbortSignal | null,
+): Promise<void> {
+  return waitFor(settlementRetryDelay(attempt), signal);
 }
 
 /** Wait for the shared first-message deadline from the saved dispatch time. */

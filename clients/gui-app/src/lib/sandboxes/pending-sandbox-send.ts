@@ -85,7 +85,12 @@ import {
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import { draftTakeRecordKey } from "@traycer-clients/shared/draft-take-operations";
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
-import { preferenceStorage } from "@/lib/persist/preference-storage";
+import { saveDurableDeviceEdit } from "@/lib/persist/preference-storage";
+import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
+import {
+  landingDraftContentFingerprint,
+  serializeUnstampedMirroredDraft,
+} from "@traycer-clients/shared/landing-send-operations";
 import { landingDraftAdmission } from "@/lib/drafts/landing-draft-retirement";
 import type { ReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
@@ -916,26 +921,49 @@ function boundMessageReturnReason(
 /** A saved draft remains accessible when the chat or its composer cannot take it. */
 function boundMessageNeedsSavedDraft(
   send: PendingSandboxSend,
-  chatId: string,
   saveInDrafts: boolean,
+  occupied: boolean,
 ): boolean {
-  const current = selectComposerDraft(useComposerDraftStore.getState().drafts, {
-    epicId: send.epicId,
-    chatId,
-  });
   return (
     send.ended === true ||
     send.returnRequested?.saveInDrafts === true ||
     saveInDrafts ||
-    (current !== undefined &&
-      (contentIsSubmittable(current.content) ||
-        current.browserAnnotations.length > 0)) ||
+    occupied ||
     useLandingDraftStore
       .getState()
       .drafts.some(
         (draft) => draft.id === pendingSandboxRecoveryDraftId(send.id),
       )
   );
+}
+
+function planBoundComposerReturn(
+  send: PendingSandboxSend,
+  request: Extract<PendingSandboxSendRequest, { kind: "message" }>,
+  reason: string,
+) {
+  const drafts = useComposerDraftStore.getState();
+  const address = { epicId: send.epicId, chatId: request.chatId };
+  const qualified =
+    reason === "Your message wasn't sent."
+      ? send.content
+      : appendPromptQualification(send.content, `Unsent — ${reason}`);
+  const annotations = request.browserAnnotations ?? [];
+  const current = selectComposerDraft(drafts.drafts, address);
+  // The composer may have reached disk before the take could retire.
+  const alreadyRestored =
+    send.returnRequested?.saveInDrafts === false &&
+    current !== undefined &&
+    landingDraftContentFingerprint([
+      current.content,
+      current.browserAnnotations,
+    ]) === landingDraftContentFingerprint([qualified, annotations]);
+  const occupied =
+    current !== undefined &&
+    !alreadyRestored &&
+    (contentIsSubmittable(current.content) ||
+      current.browserAnnotations.length > 0);
+  return { address, qualified, annotations, alreadyRestored, occupied };
 }
 
 async function returnBoundMessage(
@@ -948,11 +976,12 @@ async function returnBoundMessage(
   const send = sends[id];
   const request = send.request;
   if (request.kind !== "message") return { kind: "none" };
-  const drafts = useComposerDraftStore.getState();
+  const reason = boundMessageReturnReason(send, request);
+  const plan = planBoundComposerReturn(send, request, reason);
   const toDraft = boundMessageNeedsSavedDraft(
     send,
-    request.chatId,
     saveInDrafts,
+    plan.occupied,
   );
   if (
     !usePendingSandboxSendStore.getState().beginReturn(id, toDraft, requested)
@@ -961,7 +990,6 @@ async function returnBoundMessage(
   // The decision recorded when the withdrawal began, this one's or an
   // earlier one's: a replay never decides again.
   const destination = recordedReturnDestination(id);
-  const reason = boundMessageReturnReason(send, request);
   const prepared = prepareDesktopSandboxDraftReturn(id, send.userId, null);
   if (prepared === "held") return { kind: "none" };
   if (prepared === "cleared") {
@@ -974,14 +1002,12 @@ async function returnBoundMessage(
     if (draftId === null) return { kind: "none" };
     returned = { kind: "landing-draft", draftId };
   } else {
-    const qualified =
-      reason === "Your message wasn't sent."
-        ? send.content
-        : appendPromptQualification(send.content, `Unsent — ${reason}`);
-    // The send's chat is in the send's task.
-    const address = { epicId: send.epicId, chatId: request.chatId };
-    drafts.replaceDraft(address, qualified, null);
-    drafts.restoreBrowserAnnotations(address, request.browserAnnotations ?? []);
+    const { address, qualified, annotations, alreadyRestored } = plan;
+    const drafts = useComposerDraftStore.getState();
+    if (!alreadyRestored) {
+      drafts.replaceDraft(address, qualified, null);
+      drafts.restoreBrowserAnnotations(address, annotations);
+    }
     const restored = selectComposerDraft(
       useComposerDraftStore.getState().drafts,
       address,
@@ -1046,7 +1072,7 @@ async function saveBoundComposerReturn(
 ): Promise<boolean> {
   const source = composerDraftTakeSource(address);
   if (source === undefined) return false;
-  const saved = await preferenceStorage.sendEdit(
+  const saved = await saveDurableDeviceEdit(
     draftTakeRecordKey(source.address),
     {
       version: CURRENT_PERSIST_VERSION,
@@ -1060,8 +1086,14 @@ async function saveBoundComposerReturn(
     },
     source.clearRevision,
   );
+  const value = saved?.value;
+  const state = isFieldRecord(value) ? value.state : null;
+  const drafts = isFieldRecord(state) ? state.drafts : null;
+  const expected = serializeUnstampedMirroredDraft(source.row);
   return (
-    saved.outcome !== "refused" &&
+    expected !== null &&
+    isFieldRecord(drafts) &&
+    serializeUnstampedMirroredDraft(drafts[source.address.key]) === expected &&
     boundReturnCurrent(send) &&
     finishDesktopSandboxDraftReturn(send.id, send.userId)
   );

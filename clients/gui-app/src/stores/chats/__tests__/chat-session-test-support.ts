@@ -1,4 +1,5 @@
 import type {
+  ChatQueueState,
   ChatSubscribeClientFrame,
   PendingFallback,
   PendingReturn,
@@ -27,6 +28,7 @@ export interface LegacyChatSessionHarness {
 }
 
 export interface ChatSessionTestState {
+  readonly queue?: ChatQueueState;
   readonly pendingFallback: PendingFallback | undefined;
   readonly pendingReturn: PendingReturn | undefined;
 }
@@ -114,7 +116,7 @@ export function emitLegacySnapshot(
         ownerUserId: identity.userId,
         canAct: true,
       },
-      queue: { status: "idle", items: [] },
+      queue: state.queue ?? { status: "idle", items: [] },
       runStatus: "idle",
       activeTurn: null,
       pendingApprovals: [],
