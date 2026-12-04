@@ -14,16 +14,22 @@
  * editor.
  */
 import { stubMainCallHandlers } from "@traycer-clients/shared/replica-runtime/worker/test-support/stub-main-call-handlers";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import * as Y from "yjs";
 import { createMainBridgeEndpoint } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
 import {
   createFakeBridgePair,
   type FakeBridgePair,
 } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
 import {
-  isMainToWorkerFrame,
-  type RuntimeWorkerCallKind,
-} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+  bodyTextInDoc,
+  bodyUpdateWithText,
+  createBodyObligationWorker,
+  openBodyObligationStore,
+  type BodyObligationWorker,
+  type BodyStoreHandle,
+} from "@/stores/epics/open-epic/test-support/body-obligation-worker";
+import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type {
   RuntimeScheduler,
   RuntimeTimer,
@@ -47,6 +53,8 @@ interface DemoteRecord {
   readonly generation: number;
   readonly docGuid: string;
   readonly bytes: readonly number[];
+  /** Model worker-side acceptance/release before the correlated reply arrives. */
+  accept?(): void;
   settle(answer: { accepted: boolean; settledBytes: number }): void;
   /**
    * Answer with an ERROR reply rather than a verdict, on a worker that stays
@@ -69,6 +77,11 @@ function createWorkerSide(
   docKeyFor: (artifactId: string) => string,
 ) {
   const demotes: DemoteRecord[] = [];
+  // The fake worker tracks whether the body's live hold/subscription exists.
+  // This lets one test separate worker acceptance from delivery of its reply.
+  const heldDocKeys = new Set<string>();
+  const pendingMaterializeReplies: Array<() => void> = [];
+  let holdNextMaterializeReply = false;
   // Counted, because "a re-acquire inside the window pays nothing" is a claim
   // about work NOT done - and the only honest way to assert that is a count.
   const materializes: string[] = [];
@@ -93,26 +106,47 @@ function createWorkerSide(
     };
     if (call.kind === "body/materialize") {
       materializes.push(call.request.artifactId);
-      respond({
-        docKey: docKeyFor(call.request.artifactId),
-        update: Uint8Array.from([1, 2, 3]),
-        // A granted materialize always names its document. The bridge refuses
-        // a guidless grant rather than installing a doc it could never demote.
-        docGuid: `guid-${call.request.artifactId}`,
-        seedMode: "full",
-        hostStateVector: null,
-        awarenessFrames: [],
-      });
+      const docKey = docKeyFor(call.request.artifactId);
+      heldDocKeys.add(docKey);
+      const reply = (): void => {
+        respond({
+          docKey,
+          update: Uint8Array.from([1, 2, 3]),
+          // A granted materialize always names its document. The bridge refuses
+          // a guidless grant rather than installing a doc it could never demote.
+          docGuid: `guid-${call.request.artifactId}`,
+          seedMode: "full",
+          hostStateVector: null,
+          awarenessFrames: [],
+        });
+      };
+      if (holdNextMaterializeReply) {
+        holdNextMaterializeReply = false;
+        pendingMaterializeReplies.push(reply);
+      } else {
+        reply();
+      }
       return;
     }
     if (call.kind === "body/demote") {
       const { docKey, generation, docGuid, update } = call.request;
+      let accepted = false;
       demotes.push({
         docKey,
         generation,
         docGuid,
         bytes: [...update],
+        accept: () => {
+          accepted = true;
+          heldDocKeys.delete(docKey);
+        },
         settle: (answer) => {
+          // A late result reports acceptance already applied by `accept`; it
+          // must not release a newer materialize that reused this doc key.
+          if (answer.accepted && !accepted) {
+            accepted = true;
+            heldDocKeys.delete(docKey);
+          }
           // The wire answer carries a REASON now, and the decoder refuses a
           // response missing it - correctly, since a verdict this side cannot
           // read is not one to act on. Filled here so the tests keep stating
@@ -128,7 +162,20 @@ function createWorkerSide(
       });
     }
   });
-  return { demotes, materializes, unsubscribe };
+  return {
+    demotes,
+    materializes,
+    heldDocKeys,
+    unsubscribe,
+    deferNextMaterializeReply(): void {
+      holdNextMaterializeReply = true;
+    },
+    replyNextMaterialize(): void {
+      const reply = pendingMaterializeReplies.shift();
+      if (reply === undefined) throw new Error("no materialize reply is held");
+      reply();
+    },
+  };
 }
 
 function createDocs(): MainThreadBodyDocs & {
@@ -534,42 +581,62 @@ describe("constraint 2 — a worker that dies mid-demote", () => {
   });
 });
 
-describe("constraint 3 — re-acquire before the ack wins locally", () => {
-  it("cancels the pending drop, does no round trip, and ignores the stale ack", async () => {
-    const { leases, docs, budget, worker, pair, scheduler } = setup();
-    const first = await leases.acquire("artifact-1", "linger");
+describe("re-acquire after worker acceptance but before the demote reply", () => {
+  it.each(["demote reply first", "fresh materialize reply first"] as const)(
+    "issues a fresh materialize and fences the old ack (%s)",
+    async (replyOrder) => {
+      const { leases, docs, budget, worker, scheduler } = setup();
+      const first = await leases.acquire("artifact-1", "linger");
 
-    if (first.kind !== "granted") throw new Error("expected a grant");
-    first.release();
-    // The linger sits between the release and the post now; a release is
-    // no longer the demote. See `BodyEntry.lingerTimer`.
-    scheduler.advance(LINGER_MS);
-    expect(worker.demotes).toHaveLength(1);
+      if (first.kind !== "granted") throw new Error("expected a grant");
+      first.release();
+      // The linger sits between the release and the post now; a release is
+      // no longer the demote. See `BodyEntry.lingerTimer`.
+      scheduler.advance(LINGER_MS);
+      expect(worker.demotes).toHaveLength(1);
 
-    const callsBefore = countCalls(pair, "body/materialize");
-    const second = await leases.acquire("artifact-1", "linger");
+      const oldDemote = worker.demotes[0];
+      if (oldDemote.accept === undefined) {
+        throw new Error("expected a demote that can accept before replying");
+      }
+      // The worker has accepted the demote and released its body subscription,
+      // but the result frame is still delayed in the fake port.
+      oldDemote.accept();
+      expect(worker.heldDocKeys.has("artifact-1")).toBe(false);
 
-    // Same document, handed straight back.
-    expect(grantedKey(second)).toBe("artifact-1");
-    expect(countCalls(pair, "body/materialize")).toBe(callsBefore);
-    expect(docs.installed).toEqual(["artifact-1"]);
-    // The re-acquire DISARMED the pending demote. This used to assert a
-    // `clearDemoting` budget call; that member is gone, and the fact it stood
-    // for lives on the entry's `demotingGeneration` - which this reads through
-    // the bridge's own seam rather than through the accountant.
-    expect(leases.unacknowledgedDemoteKeys()).not.toContain("artifact-1");
+      worker.deferNextMaterializeReply();
+      const secondAcquire = leases.acquire("artifact-1", "linger");
+      expect(worker.materializes).toEqual(["artifact-1", "artifact-1"]);
+      expect(worker.heldDocKeys.has("artifact-1")).toBe(true);
 
-    // The old demote's ack lands late. It names a generation the lease has
-    // outlived, so it must do nothing at all - dropping here takes the doc out
-    // from under an editor that is bound to it right now.
-    worker.demotes[0]?.settle({ accepted: true, settledBytes: 4_096 });
-    await Promise.resolve();
-    await Promise.resolve();
+      if (replyOrder === "demote reply first") {
+        oldDemote.settle({ accepted: true, settledBytes: 4_096 });
+        await Promise.resolve();
+        await Promise.resolve();
+        // The old generation must not drop the resident while its replacement
+        // materialize is still awaiting the worker's reply.
+        expect(docs.dropped).toEqual([]);
+        expect(docs.has("artifact-1")).toBe(true);
+        worker.replyNextMaterialize();
+      } else {
+        worker.replyNextMaterialize();
+      }
 
-    expect(docs.dropped).toEqual([]);
-    expect(docs.has("artifact-1")).toBe(true);
-    expect(budget.calls).not.toContain("settleCold:artifact-1:4096");
-  });
+      const second = await secondAcquire;
+      expect(grantedKey(second)).toBe("artifact-1");
+      if (replyOrder === "fresh materialize reply first") {
+        oldDemote.settle({ accepted: true, settledBytes: 4_096 });
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // The old reply cannot drop or settle cold the newly installed body.
+      expect(docs.dropped).toEqual([]);
+      expect(docs.has("artifact-1")).toBe(true);
+      expect(worker.heldDocKeys.has("artifact-1")).toBe(true);
+      expect(budget.calls).not.toContain("settleCold:artifact-1:4096");
+    },
+  );
 
   it("demotes again on the next release, under a fresh generation", async () => {
     const { leases, worker, docs, scheduler } = setup();
@@ -614,17 +681,6 @@ describe("constraint 4 — the encoded state is transferred, not copied by refer
     expect(worker.demotes[0]?.bytes).toEqual([10, 9, 9]);
   });
 });
-
-function countCalls(pair: FakeBridgePair, kind: RuntimeWorkerCallKind): number {
-  return pair.fromMain.filter((post) => {
-    const frame = post.delivered;
-    return (
-      isMainToWorkerFrame(frame) &&
-      frame.frame === "call" &&
-      frame.call.kind === kind
-    );
-  }).length;
-}
 
 describe("constraint 3 (legacy @1 arm) — a room-keyed re-acquire revives the same way", () => {
   it("disarms the pending demote when the re-acquire arrives through materialize", async () => {
@@ -1723,5 +1779,360 @@ describe("retryAwaitingBodies re-materializes with the artifact the caller names
     await settle();
 
     expect(materializeArtifactIds).toEqual(["a1", "a1"]);
+  });
+});
+
+const NAMED_ARTIFACT = "named-artifact-raced-grant";
+const namedRigs: Array<{
+  readonly handle: BodyStoreHandle;
+  readonly worker: BodyObligationWorker;
+}> = [];
+
+afterEach(() => {
+  for (const rig of namedRigs.splice(0)) {
+    rig.handle.dispose();
+    rig.worker.destroy();
+  }
+});
+
+function applyNamedProjection(
+  handle: BodyStoreHandle,
+  revision: number,
+  attachment: string,
+  docGuid: string,
+): void {
+  handle.projection.apply(
+    {
+      installedArm: "lanes",
+      artifactRooms: {
+        stateByArtifactId: { [NAMED_ARTIFACT]: "ready" },
+        bodySyncingByArtifactId: {},
+        attachmentByArtifactId: { [NAMED_ARTIFACT]: attachment },
+        docGuidByArtifactId: { [NAMED_ARTIFACT]: docGuid },
+      },
+      isDirty: false,
+    },
+    revision,
+  );
+}
+
+async function flushNamedBridge(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+describe("named body grants through the real app store", () => {
+  it.each([
+    ["demote reply first", "same GUID, changed bytes", "guid-raced-body"],
+    [
+      "fresh materialize reply first",
+      "same GUID, changed bytes",
+      "guid-raced-body",
+    ],
+    ["demote reply first", "different GUID", "guid-replaced-body"],
+    ["fresh materialize reply first", "different GUID", "guid-replaced-body"],
+  ] as const)(
+    "keeps the new seed and exact hold across %s (%s)",
+    async (replyOrder, _grantChange, nextGuid) => {
+      const pair = createFakeBridgePair("sync");
+      const worker = createBodyObligationWorker(pair);
+      worker.queueMaterialize({
+        docGuid: "guid-raced-body",
+        attachment: "attachment-raced-1",
+        update: bodyUpdateWithText(NAMED_ARTIFACT, "old resident"),
+      });
+      const { handle } = openBodyObligationStore(
+        pair,
+        `epic-raced-grant-${replyOrder}-${nextGuid}`,
+      );
+      namedRigs.push({ handle, worker });
+      applyNamedProjection(handle, 1, "attachment-raced-1", "guid-raced-body");
+
+      const firstLease = handle.store
+        .getState()
+        .acquireResidentArtifactBodyLease(NAMED_ARTIFACT, "immediate");
+      await firstLease.resident;
+      firstLease.release();
+      await flushNamedBridge();
+      expect(worker.endCalls).toHaveLength(1);
+      expect(worker.endCalls[0]?.kind).toBe("body/demote");
+      worker.acceptEndAtWorker(0);
+
+      worker.queueMaterialize({
+        docGuid: nextGuid,
+        attachment: "attachment-raced-2",
+        update: bodyUpdateWithText(NAMED_ARTIFACT, "new resident"),
+        defer: true,
+      });
+      applyNamedProjection(handle, 2, "attachment-raced-2", nextGuid);
+      const nextLease = handle.store
+        .getState()
+        .acquireResidentArtifactBodyLease(NAMED_ARTIFACT, "immediate");
+      expect(worker.materializeCalls).toHaveLength(2);
+
+      const oldEndRequest = worker.endCalls[0]?.request as {
+        readonly hold?: string;
+      };
+      expect(oldEndRequest.hold).toBe("hold-1");
+      const firstMaterialize = worker.materializeCalls[0]?.request as {
+        readonly binding?: string;
+      };
+      const secondMaterialize = worker.materializeCalls[1]?.request as {
+        readonly binding?: string;
+        readonly previousHold?: string | null;
+      };
+      expect(firstMaterialize.binding).toBeTruthy();
+      expect(secondMaterialize.binding).toBe(firstMaterialize.binding);
+      expect(secondMaterialize.previousHold).toBe("hold-1");
+
+      if (replyOrder === "demote reply first") {
+        worker.respondEnd(0, {
+          accepted: true,
+          settledBytes: 128,
+          reason: null,
+        });
+        await flushNamedBridge();
+        worker.replyMaterialize(0);
+      } else {
+        worker.replyMaterialize(0);
+        await nextLease.resident;
+        worker.respondEnd(0, {
+          accepted: true,
+          settledBytes: 128,
+          reason: null,
+        });
+      }
+      await nextLease.resident;
+      await flushNamedBridge();
+
+      const current = handle.store
+        .getState()
+        .getArtifactFragment(NAMED_ARTIFACT);
+      if (current === null || current.doc === null) {
+        throw new Error("new materialize lost its installed resident");
+      }
+      expect(current.doc).toBeInstanceOf(Y.Doc);
+      const currentText = JSON.stringify(current.toJSON());
+      expect(currentText).toContain("new resident");
+      if (nextGuid !== "guid-raced-body") {
+        expect(currentText).not.toContain("old resident");
+      }
+      const target = worker.targetsByAttachment.get("attachment-raced-2");
+      if (target === undefined)
+        throw new Error("new attachment was not seeded");
+      expect(bodyTextInDoc(target, NAMED_ARTIFACT)).toContain("new resident");
+
+      nextLease.release();
+      await flushNamedBridge();
+      expect(worker.endCalls).toHaveLength(2);
+      const currentEndRequest = worker.endCalls[1]?.request as {
+        readonly hold?: string;
+      };
+      expect(currentEndRequest.hold).toBe("hold-2");
+      worker.respondEnd(1, {
+        accepted: true,
+        settledBytes: 128,
+        reason: null,
+      });
+    },
+  );
+
+  it("skips an awaiting stale resident and makes cap progress on the next evictable body", async () => {
+    const hotRoomCap = 32;
+    const bulkIds = Array.from(
+      { length: hotRoomCap - 1 },
+      (_unused, index) => `named-cap-${index}`,
+    );
+    const firstBulkId = bulkIds.at(0);
+    if (firstBulkId === undefined) {
+      throw new Error("cap fixture needs at least one evictable body");
+    }
+    const pair = createFakeBridgePair("sync");
+    const worker = createBodyObligationWorker(pair);
+    worker.queueMaterialize({
+      docGuid: "guid-stale-resident",
+      attachment: "attachment-stale-1",
+      update: bodyUpdateWithText(NAMED_ARTIFACT, "old resident"),
+    });
+    worker.queueMaterialize({
+      docGuid: null,
+      attachment: null,
+      update: null,
+    });
+    // The retained room's re-seed, answered only once the cap has moved on:
+    // the worker still has no seed for the stale resident.
+    worker.queueMaterialize({
+      docGuid: null,
+      attachment: null,
+      update: null,
+      defer: true,
+    });
+    for (const artifactId of bulkIds) {
+      worker.queueMaterialize({
+        docGuid: `guid-${artifactId}`,
+        attachment: `attachment-${artifactId}`,
+        update: bodyUpdateWithText(artifactId, artifactId),
+      });
+    }
+    worker.queueMaterialize({
+      docGuid: "guid-cap-extra",
+      attachment: "attachment-cap-extra",
+      update: bodyUpdateWithText("named-cap-extra", "extra"),
+    });
+    const { handle } = openBodyObligationStore(pair, "epic-named-cap-progress");
+    namedRigs.push({ handle, worker });
+
+    const stateByArtifactId: Record<string, "ready"> = {
+      [NAMED_ARTIFACT]: "ready",
+      "named-cap-extra": "ready",
+    };
+    const attachmentByArtifactId: Record<string, string> = {
+      [NAMED_ARTIFACT]: "attachment-stale-1",
+      "named-cap-extra": "attachment-cap-extra",
+    };
+    const docGuidByArtifactId: Record<string, string> = {
+      [NAMED_ARTIFACT]: "guid-stale-resident",
+      "named-cap-extra": "guid-cap-extra",
+    };
+    for (const artifactId of bulkIds) {
+      stateByArtifactId[artifactId] = "ready";
+      attachmentByArtifactId[artifactId] = `attachment-${artifactId}`;
+      docGuidByArtifactId[artifactId] = `guid-${artifactId}`;
+    }
+    handle.projection.apply(
+      {
+        installedArm: "lanes",
+        artifactRooms: {
+          stateByArtifactId,
+          bodySyncingByArtifactId: {},
+          attachmentByArtifactId,
+          docGuidByArtifactId,
+        },
+        isDirty: false,
+      },
+      1,
+    );
+
+    const oldLease = handle.store
+      .getState()
+      .acquireResidentArtifactBodyLease(NAMED_ARTIFACT, "immediate");
+    await oldLease.resident;
+    oldLease.release();
+    await flushNamedBridge();
+    expect(worker.endCalls[0]?.kind).toBe("body/demote");
+    worker.acceptEndAtWorker(0);
+
+    const awaitingLease = handle.store
+      .getState()
+      .acquireResidentArtifactBodyLease(NAMED_ARTIFACT, "immediate");
+    await flushNamedBridge();
+    expect(worker.materializeCalls).toHaveLength(2);
+    worker.respondEnd(0, {
+      accepted: true,
+      settledBytes: 128,
+      reason: null,
+    });
+    await flushNamedBridge();
+    const oldDisplay = handle.store
+      .getState()
+      .getArtifactFragment(NAMED_ARTIFACT);
+    expect(JSON.stringify(oldDisplay?.toJSON())).toContain("old resident");
+
+    const awaitingResidentCancelled = awaitingLease.resident.then(
+      () => false,
+      () => true,
+    );
+    awaitingLease.release();
+    expect(await awaitingResidentCancelled).toBe(true);
+    await flushNamedBridge();
+    const awaitingReleaseIndex = worker.endCalls.findIndex(
+      (call) => call.kind === "body/release",
+    );
+    expect(awaitingReleaseIndex).toBeGreaterThanOrEqual(0);
+    const awaitingRelease = worker.endCalls.at(awaitingReleaseIndex);
+    const awaitingRequest = awaitingRelease?.request as {
+      readonly hold?: string;
+    };
+    expect(awaitingRequest.hold).toBe("hold-2");
+    worker.respondEnd(awaitingReleaseIndex, {
+      released: false,
+      reason: "pinned",
+    });
+    await flushNamedBridge();
+    // A room the worker retains follows its proof, so it asks for the
+    // current proof again. Its old display stays while that is in flight.
+    expect(worker.materializeCalls).toHaveLength(3);
+    expect(
+      JSON.stringify(
+        handle.store.getState().getArtifactFragment(NAMED_ARTIFACT)?.toJSON(),
+      ),
+    ).toContain("old resident");
+
+    for (const artifactId of bulkIds) {
+      const lease = handle.store
+        .getState()
+        .acquireResidentArtifactBodyLease(artifactId, "linger");
+      await lease.resident;
+      lease.release();
+    }
+    expect(
+      handle.store.getState().getArtifactFragment(firstBulkId),
+    ).not.toBeNull();
+
+    const extraLease = handle.store
+      .getState()
+      .acquireResidentArtifactBodyLease("named-cap-extra", "linger");
+    await extraLease.resident;
+    extraLease.release();
+    await flushNamedBridge();
+
+    const capDemoteIndex = worker.endCalls.findIndex((call) => {
+      if (call.kind !== "body/demote") return false;
+      const request = call.request as { readonly docKey?: string };
+      return request.docKey !== NAMED_ARTIFACT;
+    });
+    expect(capDemoteIndex).toBeGreaterThanOrEqual(0);
+    const capDemote = worker.endCalls.at(capDemoteIndex);
+    const capDemoteRequest = capDemote?.request as {
+      readonly docKey?: string;
+    };
+    expect(capDemoteRequest.docKey).toBe(firstBulkId);
+    worker.respondEnd(capDemoteIndex, {
+      accepted: true,
+      settledBytes: 128,
+      reason: null,
+    });
+    await flushNamedBridge();
+    expect(handle.store.getState().getArtifactFragment(firstBulkId)).toBeNull();
+    expect(
+      handle.store.getState().getArtifactFragment(NAMED_ARTIFACT),
+    ).not.toBeNull();
+    expect(
+      handle.store.getState().getArtifactFragment("named-cap-extra"),
+    ).not.toBeNull();
+
+    // The re-seed brings no seed either, and the worker refuses the end
+    // again. The stale display serves no window and nothing can make it
+    // current, so it goes rather than leaving the body reconnecting.
+    worker.replyMaterialize(0);
+    await flushNamedBridge();
+    const reseedReleaseIndex = worker.endCalls.findIndex(
+      (call) =>
+        call.kind === "body/release" &&
+        (call.request as { readonly hold?: string }).hold === "hold-3",
+    );
+    expect(reseedReleaseIndex).toBeGreaterThanOrEqual(0);
+    worker.respondEnd(reseedReleaseIndex, {
+      released: false,
+      reason: "pinned",
+    });
+    await flushNamedBridge();
+    expect(
+      handle.store.getState().isArtifactBodyReconnecting(NAMED_ARTIFACT),
+    ).toBe(false);
+    expect(
+      handle.store.getState().getArtifactFragment(NAMED_ARTIFACT),
+    ).toBeNull();
   });
 });

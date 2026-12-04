@@ -1,7 +1,14 @@
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useSyncExternalStore,
+} from "react";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { SimulatorPlatform } from "@traycer/protocol/host/simulator/schemas";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
+import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
 import {
   createSimulatorStreamController,
   prefersMjpegFirst,
@@ -49,8 +56,9 @@ export function useSimulatorStream(args: {
   readonly simulatorId: string;
   readonly platform: SimulatorPlatform;
   readonly visible: boolean;
+  readonly hostId: string;
 }): SimulatorStreamHandle {
-  const { client, epicId, simulatorId, platform, visible } = args;
+  const { client, epicId, simulatorId, platform, visible, hostId } = args;
   const sink = useMemo(() => createAttachableFrameSink(), []);
   const controller = useMemo(
     () =>
@@ -88,6 +96,12 @@ export function useSimulatorStream(args: {
     [controller],
   );
   const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+
+  const hostUpdateRetries = useRetryOnHostUpdate(hostId, () => state.terminal);
+  const restart = useEffectEvent(() => controller?.restart());
+  useEffect(() => {
+    if (hostUpdateRetries > 0) restart();
+  }, [hostUpdateRetries]);
 
   return { controller, state, sink };
 }

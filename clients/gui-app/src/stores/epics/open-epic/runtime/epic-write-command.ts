@@ -1,4 +1,7 @@
-import type { CommandSendFailure } from "@traycer-clients/shared/replica-runtime";
+import type {
+  CommandResolution,
+  CommandSendFailure,
+} from "@traycer-clients/shared/replica-runtime";
 
 /**
  * First re-drive delay for a host that refused a write because its idempotency
@@ -38,6 +41,21 @@ import {
   updateArtifactStatusRequestSchema,
   type UpdateArtifactStatusRequest,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  readEpicWriteAdoptionBaseline,
+  type DeleteAdoptionWitness,
+} from "./epic-write-adoption-baseline";
+
+export const UNCONFIRMED_WRITE_EXPIRY = "unconfirmed-write-expiry";
+
+export function isUnconfirmedWriteExpiry(
+  resolution: CommandResolution | null,
+): boolean {
+  return (
+    resolution?.kind === "superseded" &&
+    resolution.via === UNCONFIRMED_WRITE_EXPIRY
+  );
+}
 
 /** The statuses the command's own request takes, never a copy of them. */
 const requestStatusSchema = updateArtifactStatusRequestSchema.shape.status;
@@ -51,6 +69,7 @@ export type EpicWriteCommandIntent =
   | {
       readonly kind: "delete-artifact";
       readonly artifactId: string;
+      readonly confirmedWitness?: DeleteAdoptionWitness | null;
     }
   | {
       readonly kind: "reparent-artifact";
@@ -68,6 +87,20 @@ export type EpicWriteCommandIntent =
       readonly title: string;
       readonly updatedAt: number;
     };
+
+function readDeleteWriteIntent(
+  value: object,
+  artifactId: string,
+): EpicWriteCommandIntent | null {
+  const kind = "delete-artifact";
+  const supplied: unknown = Reflect.get(value, "confirmedWitness");
+  if (supplied === undefined) return { kind, artifactId };
+  if (supplied === null) return { kind, artifactId, confirmedWitness: null };
+  const witness = readEpicWriteAdoptionBaseline(supplied);
+  return witness?.kind === kind && witness.artifact.id === artifactId
+    ? { kind, artifactId, confirmedWitness: witness }
+    : null;
+}
 
 /**
  * The ARTIFACT-shaped intents: every one keyed by an `artifactId`.
@@ -90,7 +123,7 @@ function readArtifactIntent(
         ? { kind: "rename-artifact", artifactId, title }
         : null;
     case "delete-artifact":
-      return { kind: "delete-artifact", artifactId };
+      return readDeleteWriteIntent(value, artifactId);
     case "reparent-artifact": {
       const parentId: unknown = Reflect.get(value, "parentId");
       if (parentId !== null && typeof parentId !== "string") return null;
@@ -149,12 +182,17 @@ export function readWriteCommandIntent(
   return readArtifactIntent(value, kind);
 }
 
+export interface EpicWriteCommandSendReceipt {
+  readonly hostId: string;
+  readonly deleted?: boolean;
+}
+
 export interface EpicWriteCommandSender {
   currentHostId(): string | null;
   send(
     commandId: string,
     intent: EpicWriteCommandIntent,
-  ): Promise<{ readonly hostId: string }>;
+  ): Promise<EpicWriteCommandSendReceipt>;
 }
 
 export class EpicWriteCommandTransportUnavailableError extends Error {

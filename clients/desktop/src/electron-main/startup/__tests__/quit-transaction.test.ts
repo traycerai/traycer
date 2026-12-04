@@ -1,4 +1,8 @@
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { recordClaimPath } from "@traycer/protocol/config/record-claim";
 import type { DesktopPresenceOnExit } from "@traycer/protocol/config/desktop-presence";
 import type { HostLifecycleMode } from "@traycer/protocol/config/host-lifecycle-policy";
 import type {
@@ -32,6 +36,14 @@ vi.mock("../../app/logger", () => ({
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   describeLogError: (cause: unknown) => String(cause),
 }));
+
+import { log } from "../../app/logger";
+import { HostLifecyclePolicyStore } from "../../host/host-lifecycle-policy";
+import {
+  HostLifecycleService,
+  type HostLifecycleRecordWatch,
+  type HostLifecycleTransitionsController,
+} from "../../host/host-lifecycle-transitions";
 
 // The quit transaction (host-lifecycle-modes), driven through fakes for
 // every dependency. Every claim is asserted over the ORDERED event log the
@@ -207,6 +219,15 @@ interface Rig {
 }
 
 function buildRig(scenario: Scenario): Rig {
+  return buildRigWithForegroundReader(scenario, () =>
+    Promise.resolve(scenario.foregroundRun),
+  );
+}
+
+function buildRigWithForegroundReader(
+  scenario: Scenario,
+  readForegroundHostRun: () => Promise<boolean>,
+): Rig {
   const events: string[] = [];
   const stopRequests: StopHostRequest[] = [];
   const prompts: HostQuitPrompt[] = [];
@@ -335,7 +356,7 @@ function buildRig(scenario: Scenario): Rig {
     txs: new QuitTransactions({
       isRelaunchIntended: () => state.installing,
       isLocalHostRunning: () => Promise.resolve(scenario.isLocalHostRunning),
-      isForegroundHostRun: () => Promise.resolve(scenario.foregroundRun),
+      isForegroundHostRun: readForegroundHostRun,
       probeHostActivity: (): Promise<HostActivityProbe> => {
         probeCallCount += 1;
         if (scenario.probe === "reject") {
@@ -589,6 +610,121 @@ const QUITTING_TAIL = ["quiesce", "holdRelease"];
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+function makeRealRunReader(homeDir: string): {
+  readonly service: HostLifecycleService;
+  readonly store: HostLifecyclePolicyStore;
+} {
+  const store = new HostLifecyclePolicyStore({
+    hostHomeDir: homeDir,
+    pidMetadataFile: join(homeDir, "pid.json"),
+    ownPid: process.pid,
+    readOwnStartIdentity: () => Promise.resolve(null),
+    now: () => new Date("2026-12-03T00:00:00.000Z"),
+  });
+  const controller: HostLifecycleTransitionsController = {
+    convergeReady: async () => ({
+      kind: "ok",
+      value: { running: true, version: "1.0.0" },
+    }),
+    applyStaged: async () => ({
+      kind: "ok",
+      value: { appliedVersion: "1.0.0", runningActivated: true, applied: true },
+    }),
+    stopHost: async () => ({ kind: "stopped", forced: false }),
+    refreshServiceDefinition: async () => ({
+      kind: "ok",
+      value: { result: "current", appliesAt: null },
+    }),
+    quiesce: () => undefined,
+    holdAutomaticIntents: () => ({ release: () => undefined }),
+    deferMutationsUntil: () => undefined,
+  };
+  const records: HostLifecycleRecordWatch = {
+    watchLifecycleRecords: () => Promise.resolve(),
+    onLifecycleRecordsChanged: () => () => undefined,
+  };
+  return {
+    service: new HostLifecycleService({
+      store,
+      controller,
+      records,
+      localHostCapability: "managed",
+      pollIntervalMs: 3_600_000,
+    }),
+    store,
+  };
+}
+
+describe("quit uses the lifecycle service's fresh terminal-run read", () => {
+  it("keeps the host over an in-motion supervisor record", async () => {
+    const root = await mkdtemp(join(tmpdir(), "quit-terminal-record-"));
+    const homeDir = join(root, "host-home");
+    await mkdir(homeDir, { recursive: true });
+    const { service, store } = makeRealRunReader(homeDir);
+    const claimPath = recordClaimPath(store.supervisorPath, "release", {
+      pid: process.pid,
+      fingerprint: null,
+    });
+    await writeFile(claimPath, "writer has the record", "utf8");
+    vi.mocked(log.info).mockClear();
+
+    try {
+      const rig = buildRigWithForegroundReader(scenario({ mode: "ask" }), () =>
+        service.readRunIsTerminal(),
+      );
+      await quit(rig);
+      await vi.waitFor(() => expect(rig.counts.authorize).toBe(1));
+
+      expect(rig.prompts).toEqual([]);
+      expect(rig.stopRequests).toEqual([]);
+      expect(rig.events).toContain("verdict:keep");
+      expect(rig.events.at(-1)).toBe("authorize");
+      expect(log.info).toHaveBeenCalledWith("[host-quit] quit", {
+        mode: "ask",
+        reason: "foreground-run",
+      });
+    } finally {
+      service.dispose();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("takes the ordinary quit path over a lasting unreadable record", async () => {
+    const root = await mkdtemp(join(tmpdir(), "quit-terminal-record-"));
+    const homeDir = join(root, "host-home");
+    await mkdir(homeDir, { recursive: true });
+    const { service, store } = makeRealRunReader(homeDir);
+    await symlink("missing-target", store.supervisorPath);
+    vi.mocked(log.info).mockClear();
+
+    try {
+      const rig = buildRigWithForegroundReader(
+        scenario({
+          mode: "ask",
+          prompts: [
+            { via: "renderer", decision: { kind: "keep", remember: false } },
+          ],
+        }),
+        () => service.readRunIsTerminal(),
+      );
+      await quit(rig);
+      await vi.waitFor(() => expect(rig.counts.authorize).toBe(1));
+
+      expect(rig.prompts).toEqual([{ mode: "ask", round: "initial" }]);
+      expect(rig.stopRequests).toEqual([]);
+      expect(rig.events).toContain("verdict:keep");
+      expect(rig.events.at(-1)).toBe("authorize");
+      expect(log.info).not.toHaveBeenCalledWith("[host-quit] quit", {
+        mode: "ask",
+        reason: "foreground-run",
+      });
+    } finally {
+      service.dispose();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("user quit: background / none", () => {

@@ -123,6 +123,13 @@ function dispatchModL(target: EventTarget): KeyboardEvent {
   return event;
 }
 
+function releaseArmedOwners(): void {
+  const ownerIds = [...useScreencastArmedStore.getState().owners.keys()];
+  for (const ownerId of ownerIds) {
+    useScreencastArmedStore.getState().release(ownerId);
+  }
+}
+
 function addressInput(label: string): HTMLInputElement {
   const input = screen.getByRole("textbox", { name: `Address ${label}` });
   if (!(input instanceof HTMLInputElement)) {
@@ -135,15 +142,13 @@ describe("focusBrowserAddressForShortcut fallback through the real KeybindingPro
   beforeEach(() => {
     window.localStorage.clear();
     useKeybindingStore.setState({ bindings: getDefaultBindings() });
-    const store = useScreencastArmedStore.getState();
-    if (store.ownerId !== null) store.release(store.ownerId);
+    releaseArmedOwners();
   });
 
   afterEach(() => {
     cleanup();
     document.body.innerHTML = "";
-    const store = useScreencastArmedStore.getState();
-    if (store.ownerId !== null) store.release(store.ownerId);
+    releaseArmedOwners();
   });
 
   it("focuses and fully selects the address bar on mod+L when focus is unowned (body)", () => {

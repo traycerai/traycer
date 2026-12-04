@@ -331,10 +331,10 @@ function BrowserTabTileSurface(props: BrowserTabTileSurfaceProps) {
       sessionId: props.node.sessionId,
       tabId: props.node.tabId,
       initialUrl: props.tab.url,
+      runtimeRevision: props.session.runtime.revision,
     };
     return (
       <BrowserPeekTile
-        key={props.session.runtime.revision}
         scope={browserTileScope(props.placement)}
         node={peek}
         visible={props.visible}

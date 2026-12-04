@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import * as m from "motion/react-m";
+import { shallow } from "zustand/shallow";
 import { useAppearanceHeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import type { HeaderTab } from "@/stores/tabs/types";
 import { useHeaderTabDisplacementTransition } from "../tab-chrome-tokens";
@@ -22,9 +23,22 @@ import {
 import { SideSplitItem } from "./side-strip-split-item";
 import { SideStripTabRow } from "./side-strip-tab-row";
 import { StripAgentGroup } from "./strip-agent-group";
-import { memberRowOf } from "./strip-sections";
+import { memberRowOf, stripTabMembersEqual } from "./strip-sections";
 import { useStripTaskGroup } from "./strip-task-group";
 import { useSideTabJoin } from "./side-tab-join";
+
+/** `members` by what they draw, every other prop by identity. */
+function sideStripItemPropsEqual(
+  prev: SideStripItemProps,
+  next: SideStripItemProps,
+): boolean {
+  const { members: prevMembers, ...prevRest } = prev;
+  const { members: nextMembers, ...nextRest } = next;
+  return (
+    shallow(prevRest, nextRest) &&
+    stripTabMembersEqual(prevMembers, nextMembers)
+  );
+}
 
 /** One strip item, a lone tab or a split pair, with its reorder frame. */
 export const SideStripItem = memo(function SideStripItem(
@@ -34,7 +48,7 @@ export const SideStripItem = memo(function SideStripItem(
   if (item === null) return null;
   if (item.kind === "split") return <SideSplitItem {...props} item={item} />;
   return <SideTabItem {...props} tab={item.tab} />;
-});
+}, sideStripItemPropsEqual);
 
 /** A lone tab: its reorder frame, displaced along y, around its row. */
 function SideTabItem(

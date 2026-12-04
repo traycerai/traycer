@@ -1,3 +1,4 @@
+import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 import { useCallback } from "react";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicRenameChat } from "@/hooks/epic/use-epic-chat-mutations";
@@ -147,12 +148,13 @@ export function useSwitcherRename(
   // back to the switcher.
   return useCallback(
     (kind: SwitcherRowKind, nodeId: string, title: string): void => {
+      if (isProvisionalRecordRow(epicHandle.store.getState(), nodeId)) return;
       settleDetachedEpicMutation(
         commit(kind, nodeId, title),
         "mobile switcher",
         "rename commit",
       );
     },
-    [commit],
+    [commit, epicHandle],
   );
 }

@@ -13,7 +13,7 @@ export const localEntry: HostDirectoryEntry = {
   label: "Local",
   kind: "local",
   websocketUrl: "ws://127.0.0.1:4917/rpc",
-  version: "1.0.0",
+  version: "2.0.0",
   transportDialability: "dialable",
 };
 
@@ -26,7 +26,7 @@ export function remoteEntry(
     label: `label-${hostId}`,
     kind: "remote",
     websocketUrl: "wss://relay.test/attach",
-    version: "1.0.0",
+    version: "2.0.0",
     transportDialability: "dialable",
     publicKey: `pubkey-${hostId}`,
     relayFuseGrace: false,
@@ -37,7 +37,7 @@ export function remoteEntry(
       viewerReachability: "unknown",
       clientCloud: "ok",
       updateState: "current",
-      appVersion: "1.0.0",
+      appVersion: "2.0.0",
       lastSeenAt: null,
     },
   };

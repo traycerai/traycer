@@ -30,6 +30,7 @@
  * fires exactly ONCE per batch (a per-item loop fires N times) with a target
  * that is a genuine survivor / the unchanged current focus.
  */
+import { idleWriteAdmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import {
   cleanup,
   fireEvent,
@@ -343,6 +344,7 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
 }));
 
 vi.mock("@/lib/host/runtime", () => ({
+  useHostBinding: () => null,
   useHostClient: () => ({ getActiveHostId: () => "host-1" }),
   // The SPINE, a separate export.
   useHostRuntimeClient: () => ({ getActiveHostId: () => "host-1" }),
@@ -359,8 +361,7 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
 // The Mobile simulators panel's presence rule, asked for on every render of the
 // panel host. Left out for the same two reasons the search query above is: its
 // real hook issues a `simulator.status` host query, and it reads the host
-// binding through the `@/lib/host` barrel, whose `useHostBinding` this suite's
-// `@/lib/host/runtime` stub does not carry.
+// binding through the `@/lib/host` barrel. This fixture has no runtime binding.
 vi.mock(
   "@/components/epic-canvas/sidebar/use-simulator-panel-availability",
   () => ({
@@ -430,6 +431,7 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
     epicId: "epic-1",
     store: {
       getState: () => ({
+        ...idleWriteAdmission,
         deleteArtifact: testState.localDeleteArtifact,
         // The unread marker computes its variant from BOTH stores, reading
         // the tree non-reactively through this handle so a body-write stamp
@@ -637,6 +639,8 @@ function fakeEpicStoreState() {
             kind: record.type,
             status: record.status,
             title: record.name,
+            createdAt: 1,
+            parentId: record.parentId,
             updatedAt: 1,
           },
         ]),
@@ -812,10 +816,9 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     fireEvent.click(screen.getByTestId("confirm-action"));
 
     await waitFor(() => {
-      expect(testState.deleteArtifactMutate).toHaveBeenCalledWith({
-        epicId: EPIC_ID,
-        artifactId: "spec-root",
-      });
+      expect(testState.deleteArtifactMutate).toHaveBeenCalledWith(
+        confirmedRootSpecDelete("spec-root"),
+      );
     });
     expect(testState.navigateNested).toHaveBeenCalledWith(
       EPIC_ID,
@@ -852,10 +855,9 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     fireEvent.click(screen.getByTestId("confirm-action"));
 
     await waitFor(() => {
-      expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledWith({
-        epicId: EPIC_ID,
-        artifactId: "spec-c",
-      });
+      expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledWith(
+        confirmedRootSpecDelete("spec-c"),
+      );
     });
 
     // Exactly ONE route write for the whole batch - a per-item loop through
@@ -905,10 +907,9 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     fireEvent.click(screen.getByTestId("confirm-action"));
 
     await waitFor(() => {
-      expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledWith({
-        epicId: EPIC_ID,
-        artifactId: "spec-c",
-      });
+      expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledWith(
+        confirmedRootSpecDelete("spec-c"),
+      );
     });
 
     expect(testState.navigateNested).toHaveBeenCalledTimes(1);
@@ -930,6 +931,20 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     ).toBe("tab-d");
   });
 });
+
+function confirmedRootSpecDelete(artifactId: string) {
+  return {
+    epicId: EPIC_ID,
+    artifactId,
+    confirmedWitness: {
+      kind: "delete-artifact",
+      taskId: EPIC_ID,
+      artifact: { id: artifactId, kind: "spec", createdAt: 1 },
+      parentId: null,
+      descendants: [],
+    },
+  };
+}
 
 function seedSingleArtifact(): void {
   const specRoot = treeNode("spec-root", null, "Root spec", "spec");

@@ -38,6 +38,9 @@ dependencies {
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     // Custom Tabs, for the in-app sign-in sheet (AuthSessionPlugin.java).
     implementation "androidx.browser:browser:$androidxBrowserVersion"
+    // The web view a host's loopback page opens in (HostPageViewPlugin.java):
+    // its proxy override and per-view profile.
+    implementation "androidx.webkit:webkit:$androidxWebkitVersion"
     // The barcode plugin uses ionbarcode's @aar artifact, which omits its
     // transitive Gson dependency. Its model annotations must resolve in R8.
     implementation 'com.google.code.gson:gson:2.15.0'

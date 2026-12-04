@@ -234,7 +234,7 @@ describe("Desktop guarded final actuators", () => {
           unregisterHostLoginItemWithAttempt(
             capability,
             hostHomeDir,
-            join(hostHomeDir, "pid.json"),
+            { kind: "pid-file", path: join(hostHomeDir, "pid.json") },
             "production",
           ),
         ).rejects.toMatchObject({
@@ -257,7 +257,7 @@ describe("Desktop guarded final actuators", () => {
       unregisterHostLoginItemWithAttempt(
         forged,
         hostHomeDir,
-        join(hostHomeDir, "pid.json"),
+        { kind: "pid-file", path: join(hostHomeDir, "pid.json") },
         "production",
       ),
     ).rejects.toMatchObject({ verdict: "not-issued" });

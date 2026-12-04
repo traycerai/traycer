@@ -16,9 +16,15 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { usePublishBrowserGuestTile } from "@/components/epic-canvas/browser-guest/use-publish-browser-guest-tile";
 import { useRegisterVisibleBrowserTile } from "@/lib/browser-view/tiles/visible-tile-registry";
+import {
+  isWindowBackWithoutInput,
+  isWindowFocusRestore,
+} from "@/lib/browser-view/tiles/window-focus-restore";
 import { BrowserTileFindAdapterBridge } from "@/components/epic-canvas/renderers/browser-tile-find-adapter";
 import { BrowserTileCertificateInterstitial } from "@/components/epic-canvas/renderers/browser-tile-status-panels";
+import { OverGuestPage } from "@/components/browser-tile/over-guest-page";
 import { BrowserTileToolbar } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
+import { BrowserPromptCard } from "./browser-prompt-card";
 import { BrowserStartPage } from "./browser-start-page";
 import { useBrowserAddressShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
 import {
@@ -27,6 +33,7 @@ import {
   browserTileHostOwnsClose,
   browserTileKey,
   browserTileScope,
+  browserTileViewTabKind,
   type BrowserTilePlacement,
 } from "./browser-tile-placement";
 import {
@@ -37,8 +44,10 @@ import { PRIMARY_TILE_CHROME_CAPABILITIES } from "@/components/epic-canvas/rende
 import { useBrowserAnnotationSession } from "@/hooks/browser/use-browser-annotation-session";
 import { useElectronTabChrome } from "@/components/epic-canvas/renderers/use-electron-tile-chrome";
 import { isSameBrowserViewTile } from "@/lib/browser-view/tiles/browser-view-keys";
-import { focusBrowserGuest } from "@/lib/browser-view/guest/persistent-browser-guest-host";
-import { ignoreError } from "@/lib/browser-view/ignore-error";
+import {
+  focusBrowserGuest,
+  focusBrowserGuestOnceShown,
+} from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import { resolveTileOverlay } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
 import type { TileOverlaySurface } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
 import type {
@@ -317,6 +326,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     registrationId,
     instanceId: props.node.instanceId,
     viewTabId: tileKey.viewTabId,
+    viewTabKind: browserTileViewTabKind(placement),
     paneId: tileKey.paneId,
     presented: surfaceReady,
     tileKey,
@@ -433,15 +443,28 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     const subscription = browserView.onTileFocused((focusedTile) => {
       if (!isSameBrowserViewTile(focusedTile, tileKey)) return;
       // Native focus can arrive over IPC before the webview's DOM event.
-      // Hand off ownership before either viewport or pane activation commits.
+      // Hand off ownership before pane activation commits.
       handlePrimaryFocus(null);
-      claimViewport();
       onNativeTileFocused?.();
     });
     return () => {
       subscription.dispose();
     };
-  }, [browserView, onNativeTileFocused, tileKey, claimViewport]);
+  }, [browserView, onNativeTileFocused, tileKey]);
+
+  // The page's width follows the device last used, and a window coming back
+  // to the front hands focus to the guest without anyone using it - so the
+  // claim waits for a press, key or scroll in the guest, never for focus.
+  useEffect(() => {
+    if (browserView === null) return;
+    const subscription = browserView.onTileInteracted((interactedTile) => {
+      if (!isSameBrowserViewTile(interactedTile, tileKey)) return;
+      claimViewport();
+    });
+    return () => {
+      subscription.dispose();
+    };
+  }, [browserView, tileKey, claimViewport]);
 
   useEffect(() => {
     if (browserView === null) return;
@@ -483,9 +506,22 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     const next: AttemptedNavigation = { url, echoSeen: false };
     attemptedNavigationRef.current = next;
   }, []);
+  const { control } = props.binding;
+  const focusPage = useCallback((): void => {
+    focusBrowserGuest(registrationId);
+  }, [registrationId]);
+  // Enter in the address waits for the page to come on screen: a tile that
+  // goes, or comes to show another guest, drops the wait.
+  const cancelAddressHandOff = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    const handOff = cancelAddressHandOff;
+    return () => {
+      handOff.current();
+    };
+  }, [registrationId]);
   const chrome = useElectronTabChrome({
     profile: sessionProfile,
-    control: props.binding.control,
+    control,
     surfaceServices: attachedBrowserView,
     tileKey,
     initialUrl: props.node.url,
@@ -497,19 +533,12 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     canGoForward,
     zoomPercent,
     onAttemptedUrl: latchAttemptedUrl,
-    // Main records the hand-off as the person's before focus moves, so its
-    // agent-focus guard does not read the move as stray. Focus moves only if
-    // it is still where Enter was pressed: someone who went elsewhere while
-    // main answered keeps their choice.
-    focusPage: () => {
-      const control = props.binding.control;
-      const handedFrom = document.activeElement;
-      void control({ kind: "personFocusesPage" })
-        .then(() => {
-          if (document.activeElement !== handedFrom) return;
-          focusBrowserGuest(registrationId);
-        })
-        .catch(ignoreError);
+    focusPage: (from) => {
+      cancelAddressHandOff.current();
+      cancelAddressHandOff.current = focusBrowserGuestOnceShown(
+        registrationId,
+        from,
+      );
     },
   });
 
@@ -648,7 +677,13 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     <div
       className="flex h-full w-full flex-col bg-canvas text-foreground"
       onPointerDownCapture={viewport.onInteraction}
-      onFocusCapture={viewport.onInteraction}
+      onFocusCapture={(event) => {
+        // Focus the window hands around on its way back is nobody using the
+        // tile; only a press or a key is.
+        if (isWindowFocusRestore(event.target) || isWindowBackWithoutInput())
+          return;
+        viewport.onInteraction(event);
+      }}
       data-testid={`agent-browser-tile-${props.node.instanceId}`}
       ref={tileRef}
     >
@@ -703,11 +738,18 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
             onRetry={retryNavigation}
           />
         </div>
-        <BrowserTileCertificateInterstitial
-          certificateError={certificateError}
-          proceeding={certificateProceeding}
-          onProceed={proceedCertificate}
+        <BrowserPromptCard
+          shown={shouldAttachSurface(visible, showStartPage)}
+          registrationId={registrationId}
+          focusPage={focusPage}
         />
+        <OverGuestPage registrationId={registrationId}>
+          <BrowserTileCertificateInterstitial
+            certificateError={certificateError}
+            proceeding={certificateProceeding}
+            onProceed={proceedCertificate}
+          />
+        </OverGuestPage>
       </BrowserViewportFrame>
     </div>
   );
