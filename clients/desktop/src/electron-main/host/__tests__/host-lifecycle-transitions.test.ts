@@ -335,6 +335,22 @@ async function waitForPresence(
   });
 }
 
+/**
+ * A spy records a call when `writePresence` is entered; the file is written
+ * only once the promise that call returned settles. An index with no returned
+ * call fails the test.
+ */
+async function awaitWriteResult(
+  writeSpy: MockInstance<HostLifecyclePolicyStore["writePresence"]>,
+  callIndex: number,
+): Promise<void> {
+  const result = writeSpy.mock.results[callIndex];
+  if (result === undefined || result.type !== "return") {
+    throw new Error(`writePresence call ${callIndex + 1} did not return`);
+  }
+  await result.value;
+}
+
 /** A real-time pause that lets already-queued fire-and-forget work run. */
 function settle(): Promise<void> {
   return new Promise((resolve) => {
@@ -1282,6 +1298,7 @@ describe("presence retry", () => {
     await vi.waitFor(() => {
       expect(writeSpy).toHaveBeenCalledTimes(expectedCalls);
     });
+    await awaitWriteResult(writeSpy, expectedCalls - 1);
   }
 
   it("a launch presence that failed identity is retried on the next tick and lands with an attempts count", async () => {
@@ -1459,6 +1476,12 @@ describe("change detection keys on (rev, mode), not rev", () => {
     await vi.waitFor(() => {
       expect(writeSpy).toHaveBeenCalledWith("stop", 5);
     });
+    await awaitWriteResult(
+      writeSpy,
+      writeSpy.mock.calls.findIndex(
+        ([onExit, rev]) => onExit === "stop" && rev === 5,
+      ),
+    );
     const presence = await harness.store.readPresence();
     expect(presence?.onExit).toBe("stop");
     expect(presence?.policyRev).toBe(5);
