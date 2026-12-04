@@ -49,6 +49,12 @@ function retainedResizePlugin(oldResize: Plugin | undefined): Plugin | null {
   });
 }
 
+function fillEmptyProjection(projection: ProseMirrorNode): ProseMirrorNode {
+  return projection.childCount === 0
+    ? (projection.type.createAndFill() ?? projection)
+    : projection;
+}
+
 /** Prepare the successor from its own Yjs history, without writing either doc. */
 export function prepareCollaborationState(
   editor: Editor,
@@ -70,12 +76,13 @@ export function prepareCollaborationState(
   )
     return null;
   const mapping = new Map<Y.XmlElement, ProseMirrorNode>();
-  const doc = readArtifactDocument(binding.fragment, editor.schema, {
+  const projection = readArtifactDocument(binding.fragment, editor.schema, {
     omitElements: new Set(),
     trackNode: (element, node) => {
       mapping.set(element, node);
     },
   });
+  const doc = fillEmptyProjection(projection);
   doc.check();
   const syncResult: unknown = ySyncPlugin(binding.fragment, {
     mapping,

@@ -48,6 +48,8 @@ import {
 } from "@/hooks/artifacts/artifact-image-settlement-barrier";
 import type { EditorFocusHandover } from "./editor-focus-handover";
 
+const installingEditors = new WeakSet<Editor>();
+
 export interface PreparedEditorInstall {
   readonly install: () => void;
   readonly fallback: (error: unknown) => void;
@@ -264,6 +266,26 @@ export function useCollabTileEditor(
           titlePlaceholderText: latest.titlePlaceholder,
         }),
         Extension.create({
+          name: "artifactHandoffGuard",
+          addProseMirrorPlugins() {
+            const guardedEditor = this.editor;
+            return [
+              new Plugin({
+                filterTransaction(transaction) {
+                  if (
+                    installingEditors.has(guardedEditor) &&
+                    transaction.docChanged
+                  )
+                    throw new Error(
+                      "Document transaction during editor handoff",
+                    );
+                  return true;
+                },
+              }),
+            ];
+          },
+        }),
+        Extension.create({
           name: "artifactBodyWriteSeal",
           addProseMirrorPlugins() {
             return [
@@ -413,6 +435,8 @@ export function useCollabTileEditor(
     };
     const input = (event: Event) => {
       if (!(event instanceof InputEvent) || !composing.current) return;
+      // Interim IME input does not establish that the final DOM write landed.
+      if (event.isComposing) return;
       finalInput = true;
       childInput =
         event.target instanceof Element &&
@@ -504,6 +528,7 @@ export function useCollabTileEditor(
         return null;
       }
       const outgoing = editorYjsBinding(editor)?.doc;
+      const outgoingBinding = editorYjsBinding(editor);
       const previous = editor.state.doc;
       const scroller = scrollContainerRef?.current ?? null;
       const scrollTop = scroller?.scrollTop ?? 0;
@@ -522,24 +547,31 @@ export function useCollabTileEditor(
           if (!validate()) throw new Error("Stale editor handoff");
           status = "installed";
           focusHandover?.capture(editor);
-          editor.view.updateState(prepared.state);
-          for (const installChild of childInstalls) installChild();
-          transferArtifactEditorPresence(editor, binding.awareness, user);
-          publishFocusedCursor(editor, binding);
-          if (scroller !== null) {
-            scroller.scrollTop =
-              anchor === null
-                ? scrollTop
-                : scrollTop +
-                  editor.view.coordsAtPos(anchor.position).top -
-                  anchor.top;
+          installingEditors.add(editor);
+          try {
+            // Stop outgoing Yjs observers before ProseMirror retires cursor views.
+            outgoingBinding?.destroy();
+            editor.view.updateState(prepared.state);
+            for (const installChild of childInstalls) installChild();
+            transferArtifactEditorPresence(editor, binding.awareness, user);
+            publishFocusedCursor(editor, binding);
+            if (scroller !== null) {
+              scroller.scrollTop =
+                anchor === null
+                  ? scrollTop
+                  : scrollTop +
+                    editor.view.coordsAtPos(anchor.position).top -
+                    anchor.top;
+            }
+            notifyEditorHandoff(
+              editor,
+              outgoing === undefined
+                ? undefined
+                : { previous, outgoing, successor: binding.doc },
+            );
+          } finally {
+            installingEditors.delete(editor);
           }
-          notifyEditorHandoff(
-            editor,
-            outgoing === undefined
-              ? undefined
-              : { previous, outgoing, successor: binding.doc },
-          );
         },
         dispose: () => {
           if (status !== "prepared") return;

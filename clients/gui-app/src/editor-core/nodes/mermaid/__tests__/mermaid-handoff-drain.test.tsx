@@ -161,6 +161,17 @@ describe("Mermaid handoff drain", () => {
     expect(source.state.selection.main.anchor).toBe(11);
     expect(source.hasFocus).toBe(true);
     act(() => {
+      source.contentDOM.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "z",
+          ctrlKey: true,
+          bubbles: true,
+        }),
+      );
+    });
+    expect(source.state.doc.toString()).toBe("graph TD\n  X --> Y");
+    expect(successorUpdates).toBe(0);
+    act(() => {
       source.dispatch({ changes: { from: 11, insert: "!" } });
       expect(drainEditorInput(editor)).toBe(true);
     });
@@ -170,6 +181,50 @@ describe("Mermaid handoff drain", () => {
     });
     expect(source.state.doc.toString()).toBe("graph TD\n  !X --> Y");
     expect(JSON.stringify(nextFragment.toJSON())).toContain("!X --> Y");
+    const equalDoc = new Y.Doc();
+    const equalFragment = equalDoc.getXmlFragment("default");
+    const equalAwareness = new Awareness(equalDoc);
+    const equalSeed = new Editor({
+      extensions: buildArtifactExtensions({
+        doc: equalDoc,
+        fragment: equalFragment,
+        awareness: equalAwareness,
+        user,
+        onCommentShortcut: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+      }),
+    });
+    equalSeed.commands.insertContent({
+      type: "mermaidBlock",
+      attrs: { code: "graph TD\n  !X --> Y" },
+    });
+    equalSeed.destroy();
+    const equalPrepared = prepareCollaborationState(
+      editor,
+      { doc: equalDoc, fragment: equalFragment, awareness: equalAwareness },
+      user,
+    );
+    if (equalPrepared === null) throw new Error("Expected equal successor");
+    const equalChildren = prepareEditorChildHandoffs(
+      editor,
+      equalPrepared.state.doc,
+    );
+    if (equalChildren === null) throw new Error("Expected equal child handoff");
+    act(() => {
+      editor.view.updateState(equalPrepared.state);
+      for (const install of equalChildren) install();
+      transferArtifactEditorPresence(editor, equalAwareness, user);
+      source.contentDOM.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "z",
+          ctrlKey: true,
+          bubbles: true,
+        }),
+      );
+    });
+    expect(source.state.doc.toString()).toBe("graph TD\n  !X --> Y");
+    expect(JSON.stringify(equalFragment.toJSON())).toContain("!X --> Y");
     act(() => setArtifactEditorEditable(editor, false));
     expect(rendered.container.querySelector(".cm-content")).toBeNull();
     const saved = Y.encodeStateAsUpdate(nextDoc);
@@ -179,7 +234,9 @@ describe("Mermaid handoff drain", () => {
     editor.destroy();
     awareness.destroy();
     nextAwareness.destroy();
+    equalAwareness.destroy();
     doc.destroy();
     nextDoc.destroy();
+    equalDoc.destroy();
   });
 });

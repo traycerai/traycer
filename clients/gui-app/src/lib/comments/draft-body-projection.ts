@@ -107,6 +107,9 @@ export function carryDraftQuote(
       })
     )
       return candidate;
+    // A unique successor hit may be a different occurrence from the one
+    // selected in the outgoing document. Keep the draft unresolved instead.
+    if (findUniqueDraftQuote(previous, draft.quotedText) === null) return null;
   }
   return findUniqueDraftQuote(next, draft.quotedText);
 }

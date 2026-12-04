@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { registerEditorInputDrain } from "@/editor-core/editor-input-drain";
+import { observeEditorHandoff } from "@/editor-core/editor-handoff-events";
 import { beginArtifactImageSettlement } from "@/hooks/artifacts/artifact-image-settlement-barrier";
 import { artifactCaretAwarenessKey } from "@/editor-core/extensions/build-artifact-extensions";
 import {
@@ -23,6 +24,163 @@ function body(text: string) {
 }
 
 describe("collaborative tile editor handoff", () => {
+  it("rebuilds on the successor when a handoff listener throws", async () => {
+    const first = body("outgoing");
+    const second = body("successor");
+    const user = { name: "Synthetic", color: "#112233" };
+    const handoff: { current: EditorHandoff | null } = { current: null };
+    const hook = renderHook(() =>
+      useCollabTileEditor({
+        ...first,
+        editable: true,
+        user,
+        onCommentShortcut: null,
+        anchorScope: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+        registerHandoff: (value) => {
+          handoff.current = value;
+          return () => {
+            handoff.current = null;
+          };
+        },
+      }),
+    );
+    await waitFor(() => expect(hook.result.current).not.toBeNull());
+    const editor = hook.result.current;
+    if (editor === null || handoff.current === null)
+      throw new Error("Expected editor");
+    const prepared = handoff.current.prepareInstall(second);
+    if (prepared === null) throw new Error("Expected prepared handoff");
+    const stop = observeEditorHandoff(editor, () => {
+      throw new Error("Synthetic listener failure");
+    });
+    act(() => {
+      try {
+        prepared.install();
+      } catch (error) {
+        prepared.fallback(error);
+      }
+    });
+    stop();
+    await waitFor(() => expect(hook.result.current).not.toBe(editor));
+    expect(hook.result.current?.state.doc.textContent).toBe("successor");
+    hook.unmount();
+    first.awareness.destroy();
+    second.awareness.destroy();
+    first.doc.destroy();
+    second.doc.destroy();
+  });
+  it("detaches the old fragment before awareness teardown can mutate it", async () => {
+    const first = body("outgoing");
+    const second = body("successor");
+    const user = { name: "Synthetic", color: "#112233" };
+    const handoff: { current: EditorHandoff | null } = { current: null };
+    const hook = renderHook(() =>
+      useCollabTileEditor({
+        ...first,
+        editable: true,
+        user,
+        onCommentShortcut: null,
+        anchorScope: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+        registerHandoff: (value) => {
+          handoff.current = value;
+          return () => {
+            handoff.current = null;
+          };
+        },
+      }),
+    );
+    await waitFor(() => expect(hook.result.current).not.toBeNull());
+    const editor = hook.result.current;
+    if (editor === null || handoff.current === null)
+      throw new Error("Expected editor");
+    document.body.append(editor.view.dom);
+    act(() => editor.view.focus());
+    const prepared = handoff.current.prepareInstall(second);
+    if (prepared === null) throw new Error("Expected prepared handoff");
+    let callbacks = 0;
+    const onAwareness = () => {
+      callbacks += 1;
+      const paragraph = first.fragment.get(0);
+      if (!(paragraph instanceof Y.XmlElement))
+        throw new Error("Expected paragraph");
+      const text = paragraph.get(0);
+      if (!(text instanceof Y.XmlText)) throw new Error("Expected text");
+      text.insert(0, "late ");
+    };
+    first.awareness.on("update", onAwareness);
+    act(() => prepared.install());
+    first.awareness.off("update", onAwareness);
+    expect(callbacks).toBeGreaterThan(0);
+    expect(editor.state.doc.textContent).toBe("successor");
+    act(() => {
+      editor.commands.insertContent("!");
+    });
+    expect(second.fragment.toJSON()).toContain("successor");
+    expect(second.fragment.toJSON()).not.toContain("late outgoing");
+    hook.unmount();
+    first.awareness.destroy();
+    second.awareness.destroy();
+    first.doc.destroy();
+    second.doc.destroy();
+  });
+
+  it("falls back if teardown tries to dispatch a document transaction", async () => {
+    const first = body("outgoing");
+    const second = body("successor");
+    const user = { name: "Synthetic", color: "#112233" };
+    const handoff: { current: EditorHandoff | null } = { current: null };
+    const hook = renderHook(() =>
+      useCollabTileEditor({
+        ...first,
+        editable: true,
+        user,
+        onCommentShortcut: null,
+        anchorScope: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+        registerHandoff: (value) => {
+          handoff.current = value;
+          return () => {
+            handoff.current = null;
+          };
+        },
+      }),
+    );
+    await waitFor(() => expect(hook.result.current).not.toBeNull());
+    const editor = hook.result.current;
+    if (editor === null || handoff.current === null)
+      throw new Error("Expected editor");
+    document.body.append(editor.view.dom);
+    act(() => editor.view.focus());
+    const prepared = handoff.current.prepareInstall(second);
+    if (prepared === null) throw new Error("Expected prepared handoff");
+    const onAwareness = () =>
+      editor.view.dispatch(editor.view.state.tr.insertText("bad"));
+    first.awareness.on("update", onAwareness);
+    let fault: unknown;
+    act(() => {
+      try {
+        prepared.install();
+      } catch (error) {
+        fault = error;
+        prepared.fallback(error);
+      }
+    });
+    first.awareness.off("update", onAwareness);
+    expect(fault).toBeInstanceOf(Error);
+    await waitFor(() => expect(hook.result.current).not.toBe(editor));
+    expect(hook.result.current?.state.doc.textContent).toBe("successor");
+    expect(second.fragment.toJSON()).not.toContain("bad");
+    hook.unmount();
+    first.awareness.destroy();
+    second.awareness.destroy();
+    first.doc.destroy();
+    second.doc.destroy();
+  });
   it("keeps its editor and view through an editable flip and a registered swap", async () => {
     const first = body("Alpha one");
     const second = body("Alpha two");

@@ -144,9 +144,14 @@ export function MermaidNodeView(props: NodeViewProps) {
 
   const draftRef = useRef(draft);
   const sourceRef = useRef<EditorView | null>(null);
-  const setSourceView = useCallback((view: EditorView | null) => {
-    sourceRef.current = view;
-  }, []);
+  const resetSourceHistoryRef = useRef<(() => void) | null>(null);
+  const setSourceView = useCallback(
+    (view: EditorView | null, resetHistory: (() => void) | null) => {
+      sourceRef.current = view;
+      resetSourceHistoryRef.current = resetHistory ?? null;
+    },
+    [],
+  );
   const draftEdited = useRef(false);
   const pendingDraftRef = useRef(pendingDraft);
   const handleDraftChange = useCallback(
@@ -239,12 +244,16 @@ export function MermaidNodeView(props: NodeViewProps) {
       return () => {
         if (ref.current !== source)
           throw new Error("Diagram editor changed during handoff");
-        if (before === code) return;
-        source.dispatch({
-          changes: { from: 0, to: before.length, insert: code },
-          selection: { anchor, head },
-          annotations: ExternalChange.of(true),
-        });
+        if (before !== code)
+          source.dispatch({
+            changes: { from: 0, to: before.length, insert: code },
+            selection: { anchor, head },
+            annotations: ExternalChange.of(true),
+          });
+        const resetHistory = resetSourceHistoryRef.current;
+        if (resetHistory === null)
+          throw new Error("Diagram source history is unavailable");
+        resetHistory();
       };
     });
   }, [editing, editor, getPos]);

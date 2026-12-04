@@ -9,6 +9,7 @@ import {
 } from "../extensions/build-artifact-extensions";
 import { prepareCollaborationState } from "../prepare-collaboration-state";
 import { notifyEditorHandoff } from "../editor-handoff-events";
+import { setArtifactEditorEditable } from "../editor-editability";
 import { createArtifactEditorFindAdapter } from "@/components/epic-canvas/tile-find/artifact-editor-find-adapter";
 import {
   carryDraftQuote,
@@ -32,6 +33,41 @@ function body(text: string) {
 }
 
 describe("prepared collaboration state", () => {
+  it("projects an empty successor without writing it and accepts the first key", () => {
+    const outgoing = body("outgoing");
+    const doc = new Y.Doc();
+    const successor = {
+      doc,
+      fragment: doc.getXmlFragment("default"),
+      awareness: new Awareness(doc),
+    };
+    const user = { name: "Synthetic", color: "#112233" };
+    const editor = new Editor({
+      extensions: buildArtifactExtensions({
+        ...outgoing,
+        user,
+        onCommentShortcut: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+      }),
+    });
+    let updates = 0;
+    doc.on("update", () => {
+      updates += 1;
+    });
+    const prepared = prepareCollaborationState(editor, successor, user);
+    if (prepared === null) throw new Error("Expected prepared state");
+    editor.view.updateState(prepared.state);
+    expect(updates).toBe(0);
+    expect(editor.state.doc.childCount).toBe(1);
+    editor.commands.insertContent("x");
+    expect(successor.fragment.toJSON()).toContain("x");
+    editor.destroy();
+    outgoing.awareness.destroy();
+    successor.awareness.destroy();
+    outgoing.doc.destroy();
+    doc.destroy();
+  });
   it("installs without a transaction and sends the first edit and undo to the successor", () => {
     const outgoing = body("Alpha one");
     const successor = body("Alpha two");
@@ -335,6 +371,11 @@ describe("prepared collaboration state", () => {
     editor.view.updateState(prepared.state);
     notifyEditorHandoff(editor, undefined);
     expect(adapter.getSnapshot().total).toBe(2);
+    expect(adapter.getSnapshot().capabilities.has("replace")).toBe(true);
+    setArtifactEditorEditable(editor, false);
+    expect(adapter.getSnapshot().capabilities.has("replace")).toBe(false);
+    setArtifactEditorEditable(editor, true);
+    expect(adapter.getSnapshot().capabilities.has("replace")).toBe(true);
     unsubscribe();
     editor.destroy();
     first.awareness.destroy();
@@ -432,6 +473,46 @@ describe("prepared collaboration state", () => {
       from,
       to: draft.to,
     });
+    editor.destroy();
+    first.awareness.destroy();
+    next.awareness.destroy();
+    first.doc.destroy();
+    next.doc.destroy();
+  });
+
+  it("does not attach a removed repeated quote to a different occurrence", () => {
+    const first = body("same words, then same words");
+    const next = body("same words, then changed words");
+    const user = { name: "Synthetic", color: "#112233" };
+    const editor = new Editor({
+      extensions: buildArtifactExtensions({
+        ...first,
+        user,
+        onCommentShortcut: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+      }),
+    });
+    const previous = editor.state.doc;
+    const from = previous.textContent.lastIndexOf("same words") + 1;
+    const prepared = prepareCollaborationState(editor, next, user);
+    if (prepared === null) throw new Error("Expected prepared state");
+    expect(
+      carryDraftQuote(previous, prepared.state.doc, {
+        from,
+        to: from + 10,
+        quotedText: "same words",
+      }),
+    ).toBeNull();
+    prepared.dispose();
+    editor.commands.setContent("<p>same words, then </p>");
+    expect(
+      carryDraftQuote(previous, editor.state.doc, {
+        from,
+        to: from + 10,
+        quotedText: "same words",
+      }),
+    ).toBeNull();
     editor.destroy();
     first.awareness.destroy();
     next.awareness.destroy();

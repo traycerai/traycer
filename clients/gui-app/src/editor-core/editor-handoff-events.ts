@@ -2,7 +2,10 @@ import type { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type * as Y from "yjs";
 
-const EDITOR_HANDOFF = "artifact-editor-handoff";
+const listeners = new WeakMap<
+  Editor,
+  Set<(documents: EditorHandoffDocuments | undefined) => void>
+>();
 
 export interface EditorHandoffDocuments {
   readonly previous: ProseMirrorNode;
@@ -14,18 +17,22 @@ export function notifyEditorHandoff(
   editor: Editor,
   documents: EditorHandoffDocuments | undefined,
 ): void {
-  editor.view.dom.dispatchEvent(
-    new CustomEvent(EDITOR_HANDOFF, { detail: documents }),
-  );
+  for (const listener of listeners.get(editor) ?? []) listener(documents);
 }
 
 export function observeEditorHandoff(
   editor: Editor,
   listener: (documents: EditorHandoffDocuments | undefined) => void,
 ): () => void {
-  const root = editor.view.dom;
-  const handler = (event: Event) =>
-    listener((event as CustomEvent<EditorHandoffDocuments | undefined>).detail);
-  root.addEventListener(EDITOR_HANDOFF, handler);
-  return () => root.removeEventListener(EDITOR_HANDOFF, handler);
+  let entries = listeners.get(editor);
+  if (entries === undefined) {
+    entries = new Set();
+    listeners.set(editor, entries);
+  }
+  entries.add(listener);
+  const registered = entries;
+  return () => {
+    registered.delete(listener);
+    if (registered.size === 0) listeners.delete(editor);
+  };
 }

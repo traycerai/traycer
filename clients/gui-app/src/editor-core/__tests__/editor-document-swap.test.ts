@@ -57,7 +57,6 @@ describe("switching independent editor documents", () => {
     });
     if (prepared === null) throw new Error("Expected prepared successor");
     const updates: string[] = [];
-    const mutationSnapshots: string[] = [];
     let dispatchesDuringSwap = 0;
     const dispatch = view.dispatch.bind(view);
     view.dispatch = (transaction) => {
@@ -69,11 +68,7 @@ describe("switching independent editor documents", () => {
       updateState(state);
       updates.push(view.state.doc.textContent);
     };
-    const observer = new MutationObserver((records) => {
-      for (const record of records) {
-        mutationSnapshots.push(`${record.type}:${root.textContent}`);
-      }
-    });
+    const observer = new MutationObserver(() => {});
     observer.observe(root, {
       childList: true,
       characterData: true,
@@ -86,9 +81,6 @@ describe("switching independent editor documents", () => {
       color: "#112233",
     });
     const mutations = observer.takeRecords();
-    for (const record of mutations) {
-      mutationSnapshots.push(`${record.type}:${root.textContent}`);
-    }
     expect(editor.view).toBe(view);
     expect(view.dom).toBe(root);
     expect(view.state.doc.textContent).toBe("Alpha two");
@@ -100,11 +92,21 @@ describe("switching independent editor documents", () => {
     expect(updates.length).toBeGreaterThan(0);
     expect(updates.every((value) => value === "Alpha two")).toBe(true);
     expect(root.textContent).toBe("Alpha two");
-    expect(mutationSnapshots.length).toBe(mutations.length);
     expect(mutations.length).toBeGreaterThan(0);
     expect(
-      mutationSnapshots.every((snapshot) => snapshot.endsWith(":Alpha two")),
+      mutations.some(
+        (record) =>
+          record.type === "characterData" &&
+          record.oldValue === "Alpha one" &&
+          record.target.textContent === "Alpha two",
+      ),
     ).toBe(true);
+    expect(
+      mutations.filter(
+        (record) =>
+          record.type === "childList" && record.removedNodes.length > 0,
+      ),
+    ).toHaveLength(0);
     expect(dispatchesDuringSwap).toBe(0);
     expect(outgoing.awareness.getLocalState()).toMatchObject({ user: null });
     expect(successor.awareness.getLocalState()).toMatchObject({
