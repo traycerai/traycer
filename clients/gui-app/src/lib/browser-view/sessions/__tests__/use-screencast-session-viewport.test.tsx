@@ -219,7 +219,11 @@ function Harness(props: {
           data-testid="ime-input"
           {...session.imeHandlers}
         />
-        <input ref={imeSpareInputRef} {...session.imeHandlers} />
+        <input
+          ref={imeSpareInputRef}
+          data-testid="ime-spare"
+          {...session.imeHandlers}
+        />
       </div>
     </div>
   );
@@ -575,6 +579,19 @@ describe("useScreencastSession composition retirement", () => {
     vi.restoreAllMocks();
   });
 
+  const writeMarked = (proxy: HTMLInputElement, text: string): void => {
+    proxy.value = text;
+    fireEvent(
+      proxy,
+      new InputEvent("input", {
+        bubbles: true,
+        inputType: "insertCompositionText",
+        data: text,
+        isComposing: true,
+      }),
+    );
+  };
+
   it.each([2, 3])(
     "gates host composition frames on negotiated minor %i",
     (minor) => {
@@ -584,8 +601,13 @@ describe("useScreencastSession composition retirement", () => {
       });
       const view = render(<Harness client={harness.client} />);
       const input = view.getByTestId("ime-input");
-      if (!(input instanceof HTMLInputElement))
-        throw new Error("missing IME input");
+      const spare = view.getByTestId("ime-spare");
+      if (
+        !(
+          input instanceof HTMLInputElement && spare instanceof HTMLInputElement
+        )
+      )
+        throw new Error("missing IME inputs");
       if (minor === 2) vi.spyOn(console, "warn").mockImplementation(() => {});
       act(() => {
         harness.setStatus("open");
@@ -618,18 +640,6 @@ describe("useScreencastSession composition retirement", () => {
           },
         }),
       );
-      const writeMarked = (text: string): void => {
-        input.value = text;
-        fireEvent(
-          input,
-          new InputEvent("input", {
-            bubbles: true,
-            inputType: "insertCompositionText",
-            data: text,
-            isComposing: true,
-          }),
-        );
-      };
       const report = {
         kind: "compositionEnded",
         hasBinaryPayload: false,
@@ -638,15 +648,19 @@ describe("useScreencastSession composition retirement", () => {
         targetToken: "editable-original",
       } as const;
       fireEvent.compositionStart(input);
-      writeMarked("c");
+      writeMarked(input, "c");
       act(() => {
         harness.emitServerFrame({ ...report, armEpoch: 2 });
         harness.emitServerFrame({ ...report, compositionId: 2 });
         harness.emitServerFrame({ ...report, targetToken: "other-editable" });
       });
-      writeMarked("ca");
+      writeMarked(input, "ca");
+      writeMarked(input, "");
+      expect(document.activeElement).toBe(input);
+      writeMarked(input, "cat");
       act(() => harness.emitServerFrame(report));
-      writeMarked("cat");
+      const nextInput = minor === 3 ? spare : input;
+      expect(document.activeElement).toBe(nextInput);
       const overlay = view.getByTestId("overlay");
       const point = {
         pointerId: 1,
@@ -659,10 +673,11 @@ describe("useScreencastSession composition retirement", () => {
       fireEvent.pointerDown(overlay, { ...point, buttons: 1 });
       fireEvent.pointerUp(overlay, { ...point, buttons: 0 });
       fireEvent.compositionEnd(input, { data: "cat" });
-      fireEvent.compositionStart(input);
-      writeMarked("next");
+      fireEvent.compositionStart(nextInput);
+      writeMarked(nextInput, "cat");
       act(() => harness.emitServerFrame(report));
-      fireEvent.compositionEnd(input, { data: "next" });
+      expect(document.activeElement).toBe(nextInput);
+      fireEvent.compositionEnd(nextInput, { data: "cat" });
 
       const inputFrames = harness.sentClientFrames.filter(
         (frame) =>
@@ -675,7 +690,7 @@ describe("useScreencastSession composition retirement", () => {
           { kind: "insertText", text: "cat" },
           { kind: "pointer", type: "down", castSequence: 7 },
           { kind: "pointer", type: "up", castSequence: 7 },
-          { kind: "insertText", text: "next" },
+          { kind: "insertText", text: "cat" },
         ]);
       } else {
         expect(inputFrames).toMatchObject([
@@ -689,20 +704,133 @@ describe("useScreencastSession composition retirement", () => {
             compositionId: 1,
             operation: { kind: "update", text: "ca" },
           },
+          {
+            kind: "composition",
+            compositionId: 1,
+            operation: { kind: "update", text: "" },
+          },
+          {
+            kind: "composition",
+            compositionId: 1,
+            operation: { kind: "update", text: "cat" },
+          },
           { kind: "pointer", type: "down", castSequence: 7 },
           { kind: "pointer", type: "up", castSequence: 7 },
           {
             kind: "composition",
             compositionId: 2,
-            operation: { kind: "update", text: "next" },
+            operation: { kind: "update", text: "cat" },
           },
           {
             kind: "composition",
             compositionId: 2,
-            operation: { kind: "commit", text: "next" },
+            operation: { kind: "commit", text: "cat" },
           },
         ]);
       }
+    },
+  );
+
+  it.each(["IME", "outside"] as const)(
+    "retires a revoked word without taking control when focus is %s",
+    (focus) => {
+      const harness = createScreencastClientHarness("composition-revoked", {
+        major: 2,
+        minor: 3,
+      });
+      const view = render(<Harness client={harness.client} />);
+      const input = view.getByTestId("ime-input");
+      const spare = view.getByTestId("ime-spare");
+      if (
+        !(
+          input instanceof HTMLInputElement && spare instanceof HTMLInputElement
+        )
+      )
+        throw new Error("missing IME inputs");
+
+      act(() => {
+        harness.setStatus("open");
+        input.focus();
+        harness.emitServerFrame({
+          kind: "armed",
+          hasBinaryPayload: false,
+          armEpoch: 1,
+        });
+        harness.emitServerFrame({
+          kind: "compositionCapability",
+          hasBinaryPayload: false,
+          supported: true,
+          target: {
+            targetToken: "editable-original",
+            aim: { kind: "jpeg", castSequence: 7 },
+          },
+        });
+      });
+      fireEvent.compositionStart(input);
+      writeMarked(input, "cat");
+      if (focus === "outside") act(() => input.blur());
+
+      const revoked = {
+        kind: "revoked",
+        hasBinaryPayload: false,
+        cause: "stolen",
+        armEpoch: 1,
+      } as const;
+      const previousFrames = harness.sentClientFrames.length;
+      act(() => harness.emitServerFrame(revoked));
+
+      expect(document.activeElement).toBe(
+        focus === "IME" ? spare : document.body,
+      );
+      expect(harness.sentClientFrames.slice(previousFrames)).toEqual([]);
+
+      act(() => {
+        spare.blur();
+        spare.focus();
+        harness.emitServerFrame({
+          kind: "armed",
+          hasBinaryPayload: false,
+          armEpoch: 2,
+        });
+      });
+      fireEvent.compositionStart(spare);
+      writeMarked(spare, "cat");
+      act(() => harness.emitServerFrame(revoked));
+      fireEvent.compositionEnd(input, { data: "cat" });
+      fireEvent.compositionEnd(spare, { data: "cat" });
+
+      expect(document.activeElement).toBe(spare);
+      expect(
+        harness.sentClientFrames.filter((frame) => frame.kind === "arm"),
+      ).toEqual([
+        { kind: "arm", hasBinaryPayload: false, armEpoch: 1 },
+        { kind: "arm", hasBinaryPayload: false, armEpoch: 2 },
+      ]);
+      expect(
+        harness.sentClientFrames.filter(
+          (frame) =>
+            frame.kind === "composition" || frame.kind === "insertText",
+        ),
+      ).toMatchObject([
+        {
+          kind: "composition",
+          armEpoch: 1,
+          compositionId: 1,
+          operation: { kind: "update", text: "cat" },
+        },
+        {
+          kind: "composition",
+          armEpoch: 2,
+          compositionId: 2,
+          operation: { kind: "update", text: "cat" },
+        },
+        {
+          kind: "composition",
+          armEpoch: 2,
+          compositionId: 2,
+          operation: { kind: "commit", text: "cat" },
+        },
+      ]);
     },
   );
 });
