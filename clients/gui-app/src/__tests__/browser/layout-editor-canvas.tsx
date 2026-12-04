@@ -1,6 +1,7 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -28,6 +29,15 @@ import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
 import { rateLimitUsageResponseSchemaV40 } from "@traycer/protocol/host/rate-limit/schemas";
 import { RateLimitPollProvider } from "@/providers/rate-limit-poll-provider";
+import {
+  ResolvedThemeContext,
+  type ResolvedThemeContextValue,
+} from "@/providers/use-resolved-theme";
+import {
+  getActiveThemePreset,
+  getResolvedTheme,
+  subscribeResolvedTheme,
+} from "@/lib/theme-applier";
 import { createResourcesStore } from "@/stores/resources/resources-store";
 import { resourcesRegistry } from "@/stores/resources/resources-registry";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
@@ -46,8 +56,10 @@ import {
 } from "@/components/layout-editor/regions/region-facts";
 import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import { AppHeader } from "@/components/layout/header/app-header";
+import { MobileAppHeader } from "@/components/layout/header/mobile-app-header";
 import {
   appColumnChrome,
+  PHONE_SHELL_STRIP_CHROME,
   sideStripOwnsTitleBar,
 } from "@/components/layout/header/app-title-band-kind";
 import { useAppColumnChromeInput } from "@/components/layout/use-app-column-chrome-input";
@@ -204,8 +216,12 @@ import "@/components/layout-editor/layout-editor.css";
  * (the sample workspace's route sheet, or a task's panel and content sheets
  * with the real width handle between them), `&sidebar=left|right` and
  * `&view=layered|activity` seed the arrangement, `&account=1` signs a
- * fixture user in, so the foot draws the account row, and `&header=app` puts
- * the REAL `AppHeader` and its tab strip in the top placement's header slot. What cannot be
+ * fixture user in, so the foot draws the account row, `&header=app` puts
+ * the REAL `AppHeader` in the top placement's header slot, and
+ * `&header=loading` the one the host-loading gate draws at the window's top.
+ * The phone shell's strip form (`setStripForm`) is drawn as `app-shell.tsx`
+ * draws it: the phone shell's own column chrome, the strip at the left with
+ * no title bar of its own, and the phone header beside it. What cannot be
  * simulated here - native window controls,
  * real `env()` values, `-webkit-app-region`, the menu bar's native popups and
  * the signed-in foot - is the Staging pass's (tickets/12, "Staging checklist").
@@ -315,11 +331,12 @@ interface CanvasVariant {
   /** Which readings the header (the strip foot, beside a side strip) holds. */
   readonly readings: "none" | "usage" | "resource" | "both";
   /**
-   * `app` mounts the REAL `AppHeader` at the top placement, so its tab strip
-   * (Home, the seeded tabs and split pair, the new-tab button) is measured as
-   * it ships; `specimen` is the session-tab specimen the canvas phases use.
+   * `app` mounts the REAL `AppHeader` at the top placement, which draws the
+   * phone header in a narrow window; `loading` mounts it as the host-loading
+   * gate draws it; `specimen` is the session-tab specimen the canvas phases
+   * use.
    */
-  readonly header: "specimen" | "app";
+  readonly header: "specimen" | "app" | "loading";
   /**
    * `1` mounts the REAL Settings ▸ Layout panel where the editor would be
    * beside the live app column with its status bar, so a driver can
@@ -473,8 +490,9 @@ interface LayoutCanvasProbe {
    */
   readonly restoreLoadState: () => void;
   /**
-   * The strip as the phone shell draws it (`expanded` or `rail`), which keeps
-   * the open tabs' rows, or `null` for the desktop's task list.
+   * The window as the phone shell draws it with its strip (`expanded` or
+   * `rail`): the phone shell's column chrome and header, and a strip that
+   * keeps the open tabs' rows; `null` for the desktop's task list.
    * `restoreLoadState` puts the desktop's back.
    */
   readonly setStripForm: (form: MobileStripForm | null) => void;
@@ -533,11 +551,15 @@ function readVariant(): CanvasVariant {
     solo: params.get("solo") === "1",
     warm: params.get("warm") === "1",
     readings: readReadings(params.get("readings")),
-    header: params.get("header") === "app" ? "app" : "specimen",
+    header: readHeader(params.get("header")),
     settings: params.get("settings") === "1",
     panel: readPanel(params.get("panel")),
     pane: params.get("pane") === "full" ? "full" : "side",
   };
+}
+
+function readHeader(value: string | null): CanvasVariant["header"] {
+  return value === "app" || value === "loading" ? value : "specimen";
 }
 
 function readPanel(value: string | null): SettingsFixturePanel {
@@ -1319,9 +1341,16 @@ function restoreLoadedTabs(): void {
  * LV2-04 measured, reproduced. An opaque positioned strip on its own stacking
  * layer, flush with the column's top edge and both of its sides; an `outline`
  * on the column is painted underneath this, the shipped `::after` frame is not.
+ * In the phone shell's strip form the header is the phone header, whatever
+ * the load asked for: a strip form exists only while the phone header is
+ * active (`MobileStripFormScope`), so it is the one `AppHeader` draws there.
  */
-function FixtureHeader(): ReactNode {
+function FixtureHeader(props: {
+  readonly form: MobileStripForm | null;
+}): ReactNode {
+  if (props.form !== null) return <MobileAppHeader />;
   if (VARIANT.header === "app") return <AppHeader variant="app" />;
+  if (VARIANT.header === "loading") return <AppHeader variant="host-loading" />;
   return (
     <header
       data-fixture-header
@@ -1674,10 +1703,6 @@ function EpicSurfaceStandIn(): ReactNode {
  * shell computes them.
  */
 export function CanvasFixture(): ReactNode {
-  const [column, setColumn] = useState<HTMLDivElement | null>(null);
-  const chromeInput = useAppColumnChromeInput();
-  const chrome = appColumnChrome(chromeInput);
-  const stripEdge = sideTabStripEdge(chromeInput.placement);
   const form = useSyncExternalStore(subscribeStripForm, readStripForm);
 
   useEffect(() => {
@@ -1689,21 +1714,44 @@ export function CanvasFixture(): ReactNode {
 
   if (VARIANT.settings && VARIANT.pane === "full")
     return <SettingsFixturePane />;
+  // Over the whole window, as `MobileStripFormScope` is over the shell, so
+  // everything that asks for the strip's form or placement hears the same.
+  return (
+    <MobileStripFormContext value={form}>
+      <CanvasWindow form={form} />
+    </MobileStripFormContext>
+  );
+}
+
+/**
+ * The window under the strip form: in the phone shell's form the column takes
+ * the phone shell's chrome and the strip owns no title bar, as `app-shell.tsx`
+ * gives them.
+ */
+function CanvasWindow(props: {
+  readonly form: MobileStripForm | null;
+}): ReactNode {
+  const { form } = props;
+  const [column, setColumn] = useState<HTMLDivElement | null>(null);
+  const chromeInput = useAppColumnChromeInput();
+  const chrome =
+    form === null ? appColumnChrome(chromeInput) : PHONE_SHELL_STRIP_CHROME;
+  const stripEdge = sideTabStripEdge(chrome.placement);
   return (
     <div className="flex min-h-safe-dvh bg-canvas text-canvas-foreground">
       <RootDndProvider>
         <AppColumnFrame
           columnRef={setColumn}
           {...chrome}
-          header={<FixtureHeader />}
+          header={<FixtureHeader form={form} />}
           strip={
             stripEdge === null ? null : (
-              <MobileStripFormContext value={form}>
-                <SideTabStrip
-                  edge={stripEdge}
-                  ownsTitleBar={sideStripOwnsTitleBar(chromeInput)}
-                />
-              </MobileStripFormContext>
+              <SideTabStrip
+                edge={stripEdge}
+                ownsTitleBar={
+                  form === null && sideStripOwnsTitleBar(chromeInput)
+                }
+              />
             )
           }
           banners={null}
@@ -1815,6 +1863,36 @@ function FixtureRequestContext(props: {
   return ready ? props.children : null;
 }
 
+/**
+ * The resolved theme the app's `ThemeProvider` publishes, read off the same
+ * applier, for the phone header's controls. The provider itself is not
+ * mounted: it also sets the root font size from the UI font size setting,
+ * and these checks measure the shell at the stylesheet's own.
+ */
+function FixtureResolvedTheme(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  const resolvedTheme = useSyncExternalStore(
+    subscribeResolvedTheme,
+    getResolvedTheme,
+    getResolvedTheme,
+  );
+  const themePreset = useSyncExternalStore(
+    subscribeResolvedTheme,
+    getActiveThemePreset,
+    getActiveThemePreset,
+  );
+  const value = useMemo<ResolvedThemeContextValue>(
+    () => ({ resolvedTheme, themePreset }),
+    [resolvedTheme, themePreset],
+  );
+  return (
+    <ResolvedThemeContext.Provider value={value}>
+      {props.children}
+    </ResolvedThemeContext.Provider>
+  );
+}
+
 export function Providers(props: { readonly children: ReactNode }): ReactNode {
   return (
     <QueryClientProvider client={queryClient}>
@@ -1833,14 +1911,18 @@ export function Providers(props: { readonly children: ReactNode }): ReactNode {
           fallback={<div data-fixture-runtime-fallback />}
         >
           <LazyMotion features={domAnimation}>
-            <TooltipProvider>
-              {/* The app shell's usage poll, which is what fills the usage
+            <FixtureResolvedTheme>
+              <TooltipProvider>
+                {/* The app shell's usage poll, which is what fills the usage
                   tile's cache; the readings variants only. */}
-              <FixtureRequestContext>
-                {VARIANT.readings === "none" ? null : <RateLimitPollProvider />}
-                <SampleSceneProvider>{props.children}</SampleSceneProvider>
-              </FixtureRequestContext>
-            </TooltipProvider>
+                <FixtureRequestContext>
+                  {VARIANT.readings === "none" ? null : (
+                    <RateLimitPollProvider />
+                  )}
+                  <SampleSceneProvider>{props.children}</SampleSceneProvider>
+                </FixtureRequestContext>
+              </TooltipProvider>
+            </FixtureResolvedTheme>
           </LazyMotion>
         </HostRuntimeProvider>
       </RunnerHostProvider>
