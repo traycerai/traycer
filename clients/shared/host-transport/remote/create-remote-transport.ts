@@ -450,11 +450,13 @@ export function createRemoteHostTransport<
             detail: "the attach was retired before the relay pass was minted",
             context: "",
           };
-        const first = await mintInEra(signIn, era, stillAsked);
-        let minted =
-          first?.kind === "sign-in-rejected" && stillAsked()
-            ? await mintAfterSignInRefresh(first, era, sequence, stillAsked)
-            : first;
+        const recoverRefusal = (outcome: RelayPassMintOutcome | null) =>
+          outcome?.kind === "sign-in-rejected" && stillAsked()
+            ? mintAfterSignInRefresh(outcome, era, sequence, stillAsked)
+            : outcome;
+        let minted = await mintInEra(signIn, era, stillAsked).then(
+          recoverRefusal,
+        );
         if (
           attempt.leg === "dial" &&
           minted?.kind === "ok" &&
@@ -468,7 +470,9 @@ export function createRemoteHostTransport<
           minted =
             currentSignIn === null
               ? null
-              : await mintInEra(currentSignIn, era, stillAsked);
+              : await mintInEra(currentSignIn, era, stillAsked).then(
+                  recoverRefusal,
+                );
         }
         if (minted === null)
           return {
