@@ -57,10 +57,14 @@ function runFixture(
     const startupTimer = setTimeout(
       () => {
         stopFixture(
-          `fixture produced no result within ${mode === "remote-connect-stall" ? 50 : 10}s in ${mode}: ${output}`,
+          `fixture produced no result within ${mode === "remote-connect-stall" || mode === "remote-https-proxy-tls-stall" || mode === "remote-row-confirmation-lock" ? 50 : 10}s in ${mode}: ${output}`,
         );
       },
-      mode === "remote-connect-stall" ? 50_000 : 10_000,
+      mode === "remote-connect-stall" ||
+        mode === "remote-https-proxy-tls-stall" ||
+        mode === "remote-row-confirmation-lock"
+        ? 50_000
+        : 10_000,
     );
     const armExitDeadline = (): void => {
       if (resultSeen) return;
@@ -146,12 +150,39 @@ describe("task create process exit over a local remote host", () => {
     expect(result.output).not.toContain("exit stalled 15000ms");
   }, 20_000);
 
+  it("exits after released-row 401 recovery is cancelled while another process holds the credentials lock", async () => {
+    const result = await runFixture("remote-row-confirmation-lock");
+    expect(result.code, result.output).toBe(1);
+    expect(result.output).toContain('"code":"E_HOST_INCOMPATIBLE"');
+    expect(result.output).toContain("RELEASED_HOST_TOKEN_REFUSED");
+    expect(result.output).toContain("RELAY_OPEN_INDEX 0");
+    expect(result.output).not.toContain("RELAY_OPEN_INDEX 1");
+    expect(result.output).toContain("RELEASED_ROW_CONFIRMATION_401");
+    expect(result.output).toContain("SECOND_ATTACH_GRANT_TERMINAL_REFUSAL");
+    expect(result.output).toContain("HOST_DIRECTORY_READ 2");
+    expect(result.output).not.toContain("HOST_DIRECTORY_READ 3");
+    expect(result.output).toContain("CREDENTIALS_LOCK_STILL_HELD_AT_CLI_EXIT");
+    expect(result.output).not.toContain("exit stalled 15000ms");
+  }, 60_000);
+
   it("exits after a synthetic proxy stalls the CONNECT response", async () => {
     const result = await runFixture("remote-connect-stall");
     expect(result.code, result.output).toBe(1);
     expect(result.output).toContain("PROXY_CONNECT_HEADERS_WITHHELD");
     expect(result.output).toContain(
       "PROXY_CONNECT_STALL_CLIENT_TCP_CLOSED_PEER_OPEN",
+    );
+    expect(result.output).toContain('"status":"error"');
+    expect(result.output).not.toContain("exit stalled 15000ms");
+  }, 60_000);
+
+  it("closes the socket when an HTTPS proxy accepts TCP but stalls TLS", async () => {
+    const result = await runFixture("remote-https-proxy-tls-stall");
+    expect(result.code, result.output).toBe(1);
+    expect(result.output).toContain("PROXY_TLS_HANDSHAKE_STALLED");
+    expect(result.output).toContain("PROXY_TLS_CLIENT_HELLO_RECEIVED");
+    expect(result.output).toContain(
+      "PROXY_TLS_CONNECTOR_SOCKET_CLOSED_PROXY_OPEN",
     );
     expect(result.output).toContain('"status":"error"');
     expect(result.output).not.toContain("exit stalled 15000ms");

@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
-import { connect } from "node:net";
+import {
+  connect,
+  createServer as createTcpServer,
+  type Socket,
+} from "node:net";
 import type { Duplex } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
 import { getGlobalDispatcher, setGlobalDispatcher } from "undici";
@@ -144,6 +148,114 @@ describe("CLI stream WebSocket proxy routing", () => {
       for (const socket of upgradedSockets) socket.destroy();
       proxy.closeAllConnections();
       origin.closeAllConnections();
+      await Promise.all([
+        new Promise<void>((resolve) => proxy.close(() => resolve())),
+        new Promise<void>((resolve) => origin.close(() => resolve())),
+      ]);
+    }
+  });
+
+  it("closes a CONNECT tunnel when the wss origin TLS handshake is stalled", async () => {
+    const tunnelAuthorities: string[] = [];
+    const originSockets = new Set<Socket>();
+    const tunnelSockets = new Set<Duplex>();
+    let resolveTlsClientHello: () => void = () => undefined;
+    const tlsClientHello = new Promise<void>((resolve) => {
+      resolveTlsClientHello = resolve;
+    });
+    let resolveTunnelClosed: () => void = () => undefined;
+    const tunnelClosed = new Promise<void>((resolve) => {
+      resolveTunnelClosed = resolve;
+    });
+    let cleaningUp = false;
+    const origin = createTcpServer();
+    origin.on("connection", (socket) => {
+      originSockets.add(socket);
+      socket.once("data", resolveTlsClientHello);
+      socket.once("close", () => {
+        originSockets.delete(socket);
+        if (!cleaningUp) resolveTunnelClosed();
+      });
+    });
+    const proxy = createServer((_request, response) => {
+      response.writeHead(502).end();
+    });
+    proxy.on("connect", (request, client, head) => {
+      tunnelAuthorities.push(request.url ?? "");
+      const separator = (request.url ?? "").lastIndexOf(":");
+      const host = (request.url ?? "").slice(0, separator);
+      const port = Number((request.url ?? "").slice(separator + 1));
+      const upstream = connect(port, host, () => {
+        client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head.length > 0) upstream.write(head);
+        client.pipe(upstream);
+        upstream.pipe(client);
+      });
+      tunnelSockets.add(client);
+      tunnelSockets.add(upstream);
+      client.on("close", () => tunnelSockets.delete(client));
+      upstream.on("close", () => tunnelSockets.delete(upstream));
+      client.on("error", () => upstream.destroy());
+      upstream.on("error", () => client.destroy());
+    });
+
+    const originPort = await new Promise<number>((resolve) =>
+      origin.listen(0, "127.0.0.1", () => {
+        const address = origin.address();
+        if (address === null || typeof address === "string")
+          throw new Error("Expected a TCP listener");
+        resolve(address.port);
+      }),
+    );
+    const proxyPort = await listen(proxy);
+    const proxyUrl = `http://127.0.0.1:${proxyPort}`;
+    let socket: StreamWebSocketLike | undefined;
+
+    try {
+      process.env.HTTP_PROXY = proxyUrl;
+      process.env.http_proxy = "";
+      process.env.HTTPS_PROXY = proxyUrl;
+      process.env.https_proxy = "";
+      process.env.NO_PROXY = "";
+      process.env.no_proxy = "";
+      expect(installEnvProxyDispatcher(process.env)).toBe("HTTP_PROXY");
+      socket = createCliStreamWebSocketFactory().create(
+        `wss://127.0.0.1:${originPort}/stream`,
+        "interactive",
+      );
+
+      let helloDeadline: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          tlsClientHello,
+          new Promise<never>((_, reject) => {
+            helloDeadline = setTimeout(
+              () => reject(new Error("TLS ClientHello timed out")),
+              3_000,
+            );
+          }),
+        ]);
+      } finally {
+        if (helloDeadline !== undefined) clearTimeout(helloDeadline);
+      }
+      expect(tunnelAuthorities).toEqual([`127.0.0.1:${originPort}`]);
+      socket.close(1000, "cancel stalled TLS");
+      let closeDeadline: NodeJS.Timeout | undefined;
+      const timelyClose = await Promise.race([
+        tunnelClosed.then(() => true),
+        new Promise<boolean>((resolve) => {
+          closeDeadline = setTimeout(() => resolve(false), 1_000);
+        }),
+      ]);
+      if (closeDeadline !== undefined) clearTimeout(closeDeadline);
+      expect(timelyClose).toBe(true);
+      expect(origin.listening).toBe(true);
+    } finally {
+      cleaningUp = true;
+      socket?.close(1000, "test cleanup");
+      for (const tunnel of tunnelSockets) tunnel.destroy();
+      for (const originSocket of originSockets) originSocket.destroy();
+      proxy.closeAllConnections();
       await Promise.all([
         new Promise<void>((resolve) => proxy.close(() => resolve())),
         new Promise<void>((resolve) => origin.close(() => resolve())),

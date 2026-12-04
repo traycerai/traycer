@@ -1,10 +1,7 @@
 import type { Duplex } from "node:stream";
 import type { IncomingHttpHeaders } from "node:http";
-import {
-  Agent,
-  getGlobalDispatcher,
-  WebSocket as UndiciWebSocket,
-} from "undici";
+import type { Socket } from "node:net";
+import { Agent, buildConnector, WebSocket as UndiciWebSocket } from "undici";
 import type { Dispatcher } from "undici";
 import { createWhatwgStreamWebSocketFactoryWith } from "@traycer-clients/shared/host-transport/whatwg-stream-ws-factory";
 import type { IStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/ws-stream-factory";
@@ -92,18 +89,31 @@ function createCliWebSocket(url: string, local: boolean): WebSocket {
           },
         }),
       );
-  const ownedDispatcher = local
-    ? new Agent()
-    : createWebSocketProxyDispatcher();
+  // Undici returns the socket immediately, although its connector type exposes
+  // only the callback. Retain it while TCP or TLS is still being established.
+  const open = buildConnector({}) as (
+    options: buildConnector.Options,
+    callback: buildConnector.Callback,
+  ) => Socket;
+  const connectingSockets = new Set<Socket>();
+  const connect: buildConnector.connector = (options, callback) => {
+    const pending = open(options, callback);
+    connectingSockets.add(pending);
+    pending.once("close", () => connectingSockets.delete(pending));
+    if (retired) pending.destroy();
+  };
+  const ownedDispatcher =
+    (local ? null : createWebSocketProxyDispatcher(connect)) ??
+    new Agent({ connect });
   let retired = false;
   const retire = (): void => {
-    if (retired || ownedDispatcher === null) return;
+    if (retired) return;
     retired = true;
+    for (const pending of connectingSockets) pending.destroy();
+    connectingSockets.clear();
     void ownedDispatcher.destroy().catch(() => {});
   };
-  const dispatcher = (ownedDispatcher ?? getGlobalDispatcher()).compose(
-    interceptor,
-  );
+  const dispatcher = ownedDispatcher.compose(interceptor);
   let native: UndiciWebSocket;
   try {
     native = new UndiciWebSocket(url, { dispatcher });

@@ -1,5 +1,5 @@
 import { createServer, connect, type Socket } from "node:net";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -7,6 +7,11 @@ import { z } from "zod";
 import { FakeRelayHost } from "../../../../../../clients/shared/host-transport/remote/__tests__/fake-relay-host";
 import { hostRpcRegistry } from "../../../../../../protocol/src/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "../../../../../../protocol/src/host/released-floor";
+import {
+  acquireCredentialsLock,
+  type AcquireCredentialsLockResult,
+} from "../../../../../../protocol/src/config/credentials-lock";
+import type { FatalErrorDetails } from "../../../../../../protocol/src/framework/index";
 import {
   SERVES_EVERY_INSTALLED_MAJOR,
   splitConnectionManifest,
@@ -62,6 +67,8 @@ if (
     "remote-ping",
     "remote-connect",
     "remote-connect-stall",
+    "remote-https-proxy-tls-stall",
+    "remote-row-confirmation-lock",
     "local-no-close",
     "local-proxy-only",
     "local-rejected-upgrade",
@@ -81,6 +88,22 @@ const userId = "synthetic-user";
 const timestamp = "2024-01-01T00:00:00.000Z";
 const date = new Date(timestamp);
 const relay = new FakeRelayHost();
+const releasedHostRefusal: FatalErrorDetails = {
+  code: "UNAUTHORIZED",
+  reason: "released-host-token-refusal",
+  incompatibleMethods: null,
+  upgradeGuidance: null,
+};
+if (mode === "remote-row-confirmation-lock") {
+  relay.decideOpen = (_bearer, openIndex) => {
+    console.error(`RELAY_OPEN_INDEX ${openIndex}`);
+    if (openIndex === 0) {
+      console.error("RELEASED_HOST_TOKEN_REFUSED");
+      return { kind: "fatal", details: releasedHostRefusal };
+    }
+    return { kind: "ack" };
+  };
+}
 const manifests = splitConnectionManifest(
   hostRpcRegistry,
   RELEASED_FLOOR_METHOD_NAMES,
@@ -123,6 +146,9 @@ const host = {
     lastSeenAt: timestamp,
   },
   updatePolicy: "manual",
+  ...(mode === "remote-row-confirmation-lock"
+    ? { owner: { kind: "user", id: userId } }
+    : {}),
 };
 const userData = {
   user: {
@@ -159,11 +185,19 @@ const userData = {
   payAsYouGoUsage: { allowPayAsYouGo: false },
 };
 
+let hostDirectoryReads = 0;
+let attachGrantRequests = 0;
+const credentialsLockPath = join(root, ".traycer/cli/dev/credentials.lock");
+const heldCredentialsLock: { value: AcquireCredentialsLockResult | null } = {
+  value: null,
+};
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
-  fetch(request, serverHandle) {
+  async fetch(request, serverHandle) {
     const url = new URL(request.url);
+    if (mode === "remote-row-confirmation-lock")
+      console.error(`SYNTHETIC_HTTP ${request.method} ${url.pathname}`);
     if (
       (url.pathname === "/rpc" || url.pathname === "/attach") &&
       serverHandle.upgrade(request, {
@@ -176,9 +210,40 @@ const server = Bun.serve({
         headers: { "x-traycer-user-record-version": "2.0" },
       });
     }
-    if (url.pathname === "/api/v3/hosts")
+    if (url.pathname === "/api/v3/hosts") {
+      hostDirectoryReads += 1;
+      if (mode === "remote-row-confirmation-lock")
+        console.error(`HOST_DIRECTORY_READ ${hostDirectoryReads}`);
+      if (mode === "remote-row-confirmation-lock" && hostDirectoryReads === 2) {
+        heldCredentialsLock.value = await acquireCredentialsLock({
+          lockPath: credentialsLockPath,
+          reason: "synthetic-process-test-holder",
+          waitMs: 0,
+          pollIntervalMs: 25,
+          signal: null,
+        });
+        if (!heldCredentialsLock.value.acquired)
+          throw new Error("could not acquire synthetic credentials lock");
+        console.error("RELEASED_ROW_CONFIRMATION_401");
+        return Response.json(
+          { error: "synthetic expired directory token" },
+          { status: 401 },
+        );
+      }
       return Response.json({ hosts: [host] });
+    }
     if (url.pathname.endsWith("/attach-grant")) {
+      attachGrantRequests += 1;
+      if (
+        mode === "remote-row-confirmation-lock" &&
+        attachGrantRequests === 2
+      ) {
+        console.error("SECOND_ATTACH_GRANT_TERMINAL_REFUSAL");
+        return Response.json(
+          { code: "team_membership_required" },
+          { status: 403 },
+        );
+      }
       return Response.json({
         grant: "synthetic-grant",
         role: "client",
@@ -295,10 +360,10 @@ await writeFile(
     },
   }),
 );
-
 const sockets = new Set<Socket>();
 const clients: Socket[] = [];
 const clientCloseEvents: Promise<void>[] = [];
+let childClosed = false;
 const proxy = createServer((client) => {
   console.error("PROXY_TCP_ACCEPTED");
   clients.push(client);
@@ -309,6 +374,17 @@ const proxy = createServer((client) => {
     }),
   );
   sockets.add(client);
+  if (mode === "remote-https-proxy-tls-stall") {
+    console.error("PROXY_TLS_HANDSHAKE_STALLED");
+    client.once("data", () => console.error("PROXY_TLS_CLIENT_HELLO_RECEIVED"));
+    client.on("error", () => undefined);
+    client.on("close", () => {
+      if (!childClosed)
+        console.error("PROXY_TLS_CONNECTOR_SOCKET_CLOSED_PROXY_OPEN");
+      resolveClientClose();
+    });
+    return;
+  }
   const upstream = connect(server.port, "127.0.0.1");
   sockets.add(upstream);
   let closeWasSuppressed = false;
@@ -512,18 +588,36 @@ const environment = {
   TRAYCER_DEV_SERVER_BASE_URL: baseUrl,
   TRAYCER_DEV_CLOUD_UI_BASE_URL: baseUrl,
   TRAYCER_DEV_RELAY_BASE_URL:
-    mode === "remote-connect" || mode === "remote-connect-stall"
-      ? `ws://localhost:${server.port}/attach`
-      : `ws://127.0.0.1:${proxyPort}/attach`,
+    mode === "remote-row-confirmation-lock"
+      ? `ws://127.0.0.1:${server.port}/attach`
+      : mode === "remote-connect" || mode === "remote-connect-stall"
+        ? `ws://localhost:${server.port}/attach`
+        : mode === "remote-https-proxy-tls-stall" ||
+            mode === "remote-row-confirmation-lock"
+          ? `ws://localhost:${server.port}/attach`
+          : `ws://127.0.0.1:${proxyPort}/attach`,
   ...(mode === "remote-connect" ||
   mode === "remote-connect-stall" ||
+  mode === "remote-https-proxy-tls-stall" ||
   mode === "local-no-close" ||
   mode === "local-proxy-only"
     ? {
-        HTTP_PROXY: `http://127.0.0.1:${proxyPort}`,
-        http_proxy: `http://127.0.0.1:${proxyPort}`,
-        HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`,
-        https_proxy: `http://127.0.0.1:${proxyPort}`,
+        HTTP_PROXY:
+          mode === "remote-https-proxy-tls-stall"
+            ? `https://127.0.0.1:${proxyPort}`
+            : `http://127.0.0.1:${proxyPort}`,
+        http_proxy:
+          mode === "remote-https-proxy-tls-stall"
+            ? `https://127.0.0.1:${proxyPort}`
+            : `http://127.0.0.1:${proxyPort}`,
+        HTTPS_PROXY:
+          mode === "remote-https-proxy-tls-stall"
+            ? `https://127.0.0.1:${proxyPort}`
+            : `http://127.0.0.1:${proxyPort}`,
+        https_proxy:
+          mode === "remote-https-proxy-tls-stall"
+            ? `https://127.0.0.1:${proxyPort}`
+            : `http://127.0.0.1:${proxyPort}`,
         ...(mode === "local-proxy-only"
           ? {}
           : { NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" }),
@@ -548,10 +642,13 @@ const child = spawn(nodeBinary, [bundlePath, ...args], {
 });
 const childSafetyTimer = setTimeout(
   () => child.kill("SIGKILL"),
-  mode === "remote-connect-stall" ? 55_000 : 12_000,
+  mode === "remote-connect-stall" ||
+    mode === "remote-https-proxy-tls-stall" ||
+    mode === "remote-row-confirmation-lock"
+    ? 55_000
+    : 12_000,
 );
 childSafetyTimer.unref();
-let childClosed = false;
 let forceChildStop: NodeJS.Timeout | undefined;
 const terminateChild = (): void => {
   if (childClosed) return;
@@ -577,6 +674,14 @@ await new Promise<void>((resolveClose) => {
     resolveClose();
   });
 });
+const lockAtExit = heldCredentialsLock.value;
+if (lockAtExit !== null && lockAtExit.acquired) {
+  const remaining = await readFile(credentialsLockPath, "utf8");
+  if (!remaining.includes(lockAtExit.handle.nonce))
+    throw new Error("the synthetic credentials lock was not held at CLI exit");
+  console.error("CREDENTIALS_LOCK_STILL_HELD_AT_CLI_EXIT");
+  await lockAtExit.handle.release();
+}
 for (const client of clients) client.destroy();
 await Promise.all(clientCloseEvents);
 for (const socket of sockets) socket.destroy();

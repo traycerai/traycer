@@ -206,6 +206,7 @@ function deleteOnStoredSignIn(
   const lease = session.signInLease;
   const tokens = session.tokens;
   const hostId = endpoint.hostId;
+  const provisioning = new AbortController();
   return runLocalStream({
     tokens,
     // The host this endpoint already resolves to. Safe even where `endpoint` is
@@ -230,7 +231,7 @@ function deleteOnStoredSignIn(
         // rotation during the delete must not leave the mint on a dead bearer.
         bearer: () => readLeaseBearer(lease),
         diag: (message) => relayStatus(ctx, message),
-        signal: null,
+        signal: provisioning.signal,
         unavailableNote:
           "continuing without a host credential — it will stop working when this connection ends.",
         onUnauthorized: null,
@@ -266,7 +267,7 @@ function deleteOnStoredSignIn(
         session,
         judged,
       ),
-  });
+  }).finally(() => provisioning.abort());
 }
 
 /** The delete on one dial's client: the batch command, else the legacy stream. */

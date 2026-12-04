@@ -18,8 +18,8 @@ import {
   fetchTraycerModelsViaHttp,
   isSandboxAsleep,
   isSandboxTerminalState,
-  listSandboxesViaHttp,
-  runSandboxVerbViaHttp,
+  listSandboxesViaHttpWithSignal,
+  runSandboxVerbViaHttpWithSignal,
   type SandboxWakeBudget,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import { fetchTeamEnvironmentViaHttp } from "@traycer-clients/shared/host-client/sandbox-secrets";
@@ -249,11 +249,16 @@ export async function readyTaskSandbox(
   selection: SandboxRunSelection | null,
 ): Promise<HostListItem> {
   const proxy = await cliIapProxyToken();
-  const read = async () => {
-    const result = await listSandboxesViaHttp(
+  const wakeLifetime = new AbortController();
+  const read = async (signal: AbortSignal | null) => {
+    if (isAborted(signal)) return undefined;
+    const bearer = await checkedTaskBearer(cloud);
+    if (isAborted(signal)) return undefined;
+    const result = await listSandboxesViaHttpWithSignal(
       config.serverBaseUrl,
-      await checkedTaskBearer(cloud),
+      bearer,
       proxy,
+      signal,
     );
     return result.kind === "ok"
       ? (result.response.sandboxes.find(
@@ -261,7 +266,7 @@ export async function readyTaskSandbox(
         ) ?? null)
       : undefined;
   };
-  const initial = accepted ?? (await read());
+  const initial = accepted ?? (await read(null));
   if (initial === null || initial === undefined) throw unreachableTaskHost();
   if (selection !== null && !initial.frozen && isSandboxAsleep(initial.state)) {
     const catalogue = await fetchSandboxCatalogueViaHttp(
@@ -285,7 +290,7 @@ export async function readyTaskSandbox(
       frozen: initial.frozen,
     },
     wake: async (sandboxId, verb, timeoutMs) =>
-      runSandboxVerbViaHttp(
+      runSandboxVerbViaHttpWithSignal(
         config.serverBaseUrl,
         await checkedTaskBearer(cloud),
         proxy,
@@ -293,9 +298,10 @@ export async function readyTaskSandbox(
         verb,
         "send",
         timeoutMs,
+        wakeLifetime.signal,
       ),
     readFacts: async () => {
-      const row = await read();
+      const row = await read(wakeLifetime.signal);
       if (row === null) return null;
       if (row !== undefined) last = row;
       return { sandboxId: last.id, state: last.state, frozen: last.frozen };
@@ -307,7 +313,7 @@ export async function readyTaskSandbox(
       initial.state === "creating" ? CREATE_READY_TIMEOUT_MS : WAKE_TIMEOUT_MS,
       initial.wakeBudgetMs ?? 0,
     ),
-    startBudget: startWakeBudget,
+    startBudget: (ms) => startWakeBudget(ms, wakeLifetime),
   });
   switch (answer.kind) {
     case "awake":
@@ -367,12 +373,28 @@ export class TaskSandboxNeedsFreshKeyError extends CliError {
   }
 }
 
-function startWakeBudget(ms: number): SandboxWakeBudget {
+function isAborted(signal: AbortSignal | null): boolean {
+  return signal?.aborted === true;
+}
+
+function startWakeBudget(
+  ms: number,
+  lifetime: AbortController,
+): SandboxWakeBudget {
   let timer: NodeJS.Timeout | undefined;
   const elapsed = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, ms);
+    timer = setTimeout(() => {
+      resolve();
+      lifetime.abort();
+    }, ms);
   });
-  return { elapsed, cancel: () => clearTimeout(timer) };
+  return {
+    elapsed,
+    cancel: () => {
+      clearTimeout(timer);
+      lifetime.abort();
+    },
+  };
 }
 
 function sandboxError(message: string) {

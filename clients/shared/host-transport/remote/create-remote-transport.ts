@@ -25,6 +25,7 @@ import { RemoteHostMessenger } from "./remote-host-messenger";
 import { RemoteStreamClient } from "./remote-stream-client";
 import {
   mintRelayPassWithHostTokenViaHttp,
+  mintRelayPassWithHostTokenViaHttpWithSignal,
   type RelayPassMintOutcome,
 } from "./grant-client";
 import type { HostDoorObserver } from "../host-door-state";
@@ -87,6 +88,7 @@ export interface CreateRemoteTransportOptions<
   /** Serves the in-channel bearer AND (derived) the grant-mint user bearer. */
   readonly bearer: BearerSourceProvider;
   readonly beforeGrant?: (stillAsked: () => boolean) => Promise<boolean>;
+  readonly mintSignal?: AbortSignal;
   /**
    * The person's table of host-only tokens for live credential updates. Each
    * `OPEN` carries the host token bought for its attach, in `authz` v2 with
@@ -363,11 +365,18 @@ export function createRemoteHostTransport<
           options.hostTokens.era(options.userId) === era &&
           bearer() !== null &&
           canProvideBearer(source);
-        const outcome = await mintRelayPassWithHostTokenViaHttp(
-          options.authnBaseUrl,
-          options.hostId,
-          token,
-        );
+        const outcome = await (options.mintSignal === undefined
+          ? mintRelayPassWithHostTokenViaHttp(
+              options.authnBaseUrl,
+              options.hostId,
+              token,
+            )
+          : mintRelayPassWithHostTokenViaHttpWithSignal(
+              options.authnBaseUrl,
+              options.hostId,
+              token,
+              options.mintSignal,
+            ));
         if (!current()) return null;
         if (outcome.kind !== "ok" || !stillAsked()) return outcome;
         const own: Held = { token: outcome.hostToken, era };
@@ -383,15 +392,24 @@ export function createRemoteHostTransport<
             ) === null,
         });
         created.notifyBearerRotated();
-        await options.hostTokens
-          .adopt(
-            options.userId,
-            options.hostId,
-            outcome.hostToken,
-            era,
-            stillAsked,
-          )
-          .catch(() => undefined);
+        const adoption =
+          options.mintSignal === undefined
+            ? options.hostTokens.adopt(
+                options.userId,
+                options.hostId,
+                outcome.hostToken,
+                era,
+                stillAsked,
+              )
+            : options.hostTokens.adoptWithSignal?.(
+                options.userId,
+                options.hostId,
+                outcome.hostToken,
+                era,
+                stillAsked,
+                options.mintSignal,
+              );
+        await adoption?.catch(() => undefined);
         if (!current()) return null;
         // A save that settles with no announce for this host is pushed here,
         // as an announce is: the push at the mint may have carried a sign-in

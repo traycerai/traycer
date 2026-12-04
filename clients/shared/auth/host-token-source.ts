@@ -120,6 +120,7 @@ interface TableWrite {
   readonly era: number;
   readonly mayWrite: () => boolean;
   readonly replaces: string | null;
+  readonly signal?: AbortSignal;
 }
 
 // How a write ended: kept (`written`: false when the identical token was
@@ -392,6 +393,10 @@ export interface HostTokenPersistence {
   update(
     change: (table: HostTokenTable) => HostTokenTable,
   ): Promise<HostTokenTable>;
+  readonly updateWithSignal?: (
+    change: (table: HostTokenTable) => HostTokenTable,
+    signal: AbortSignal,
+  ) => Promise<HostTokenTable>;
   /** Supplies the current credential owner inside the same transaction. */
   readonly updateForCurrentUser?: (
     change: (table: HostTokenTable, userId: string | null) => HostTokenTable,
@@ -449,6 +454,14 @@ export interface HostTokenSource {
     era: number,
     stillWanted: () => boolean,
   ): Promise<boolean>;
+  readonly adoptWithSignal?: (
+    userId: string,
+    hostId: string,
+    token: HostToken,
+    era: number,
+    stillWanted: () => boolean,
+    signal: AbortSignal,
+  ) => Promise<boolean>;
   /** Advances their era at once. Authoritative persistence preserves a returning sign-in. */
   forgetUser(userId: string): Promise<void>;
   /** Bulk retirement can read the stored sign-in inside the token transaction. */
@@ -703,7 +716,7 @@ export function createHostTokenSource(deps: {
     // fenced by re-checking forever, and the token is this person's for this
     // host id whichever process answers; R1 drops a retired owner's effects
     // at the caller.
-    const reloaded = await deps.persistence.update((latest) => {
+    const change = (latest: HostTokenTable): HostTokenTable => {
       if (eraOf(userId) !== write.era || deps.mayStore?.(userId) === false) {
         decided.result = { kind: "era-moved" };
         return latest;
@@ -737,7 +750,15 @@ export function createHostTokenSource(deps: {
       forUser.set(hostId, token);
       next.set(userId, forUser);
       return next;
-    });
+    };
+    let reloaded: HostTokenTable;
+    if (write.signal === undefined)
+      reloaded = await deps.persistence.update(change);
+    else {
+      if (deps.persistence.updateWithSignal === undefined)
+        throw new Error("Cancellable host-token persistence is unavailable");
+      reloaded = await deps.persistence.updateWithSignal(change, write.signal);
+    }
     const { result } = decided;
     const before = heldFor(userId);
     table = reloaded;
@@ -855,6 +876,9 @@ export function createHostTokenSource(deps: {
         era,
         mayWrite: mayWriteFor(asker),
         replaces,
+        ...(signal !== null && deps.persistence.updateWithSignal !== undefined
+          ? { signal }
+          : {}),
       });
       if (written.kind === "kept")
         mintedToken.set(key, { token: outcome.token.token, signIn: mark });
@@ -1058,6 +1082,28 @@ export function createHostTokenSource(deps: {
       if (key.startsWith(`${userId}\u0000`)) storedIn.delete(key);
   };
 
+  const adoptToken = async (
+    userId: string,
+    hostId: string,
+    token: HostToken,
+    era: number,
+    stillWanted: () => boolean,
+    signal: AbortSignal | null,
+  ): Promise<boolean> => {
+    const aborted = (): boolean => signal?.aborted === true;
+    if (eraOf(userId) !== era || aborted()) return false;
+    await loaded;
+    if (aborted()) return false;
+    const written = await store(userId, hostId, token, {
+      era,
+      mayWrite: stillWanted,
+      replaces: null,
+      ...(signal === null ? {} : { signal }),
+    });
+    if (written.kind === "kept") mintedToken.delete(keyOf(userId, hostId));
+    return written.kind === "kept" && eraOf(userId) === era;
+  };
+
   return {
     hasAuthoritativeUserRead:
       deps.persistence.updateForCurrentUser !== undefined,
@@ -1129,18 +1175,10 @@ export function createHostTokenSource(deps: {
       };
     },
 
-    adopt: async (userId, hostId, token, era, stillWanted) => {
-      if (eraOf(userId) !== era) return false;
-      await loaded;
-      const written = await store(userId, hostId, token, {
-        era,
-        mayWrite: stillWanted,
-        replaces: null,
-      });
-      // Minted elsewhere: it stands for no sign-in this source knows.
-      if (written.kind === "kept") mintedToken.delete(keyOf(userId, hostId));
-      return written.kind === "kept" && eraOf(userId) === era;
-    },
+    adopt: (userId, hostId, token, era, stillWanted) =>
+      adoptToken(userId, hostId, token, era, stillWanted, null),
+    adoptWithSignal: (userId, hostId, token, era, stillWanted, signal) =>
+      adoptToken(userId, hostId, token, era, stillWanted, signal),
 
     forgetUser: async (userId) => {
       retireUser(userId);

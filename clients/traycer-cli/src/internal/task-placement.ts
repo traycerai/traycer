@@ -328,6 +328,7 @@ export async function openTaskPlacement(
     relayAttachUrl: config.relayBaseUrl,
     authnBaseUrl: auth.authnBaseUrl,
     hostPublicKey: entry.publicKey,
+    mintSignal: lifetime.signal,
     bearer: () => (hasSignIn() ? signIn.lease : null),
     cloudAuthorized: hasSignIn,
     beforeGrant: async (stillAsked) => {
@@ -345,8 +346,11 @@ export async function openTaskPlacement(
     opensReleasedWay: () =>
       liveEntry !== null && opensReleasedWay(liveEntry, userId),
     confirmRowBeforeSignIn: (attach) =>
-      confirmRowWithin(async (stillWaiting) => {
-        const current = (await readTaskHosts(cloud)).find(
+      confirmRowWithin(async (stillWaiting, ended) => {
+        const confirmation = new AbortController();
+        void ended.then(() => confirmation.abort());
+        const signal = AbortSignal.any([lifetime.signal, confirmation.signal]);
+        const current = (await readTaskHostsWithin(cloud, signal)).find(
           (host) => host.hostId === row.hostId,
         );
         if (!stillWaiting()) return;

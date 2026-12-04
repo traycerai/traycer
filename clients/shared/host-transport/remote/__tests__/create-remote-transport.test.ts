@@ -961,6 +961,28 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     };
   }
 
+  it("aborts a held attach-grant HTTP request when the transport lifetime ends", async () => {
+    const lifetime = new AbortController();
+    const pending = await startPendingRelayMintImpl(
+      "grant-http-abort-on-close",
+      { mintSignal: lifetime.signal },
+      null,
+    );
+    try {
+      await pending.requestStarted(0);
+      const requestSignal = pending.requestSignal(0);
+      if (requestSignal === null)
+        throw new Error("attach-grant request did not receive a signal");
+      expect(requestSignal.aborted).toBe(false);
+
+      lifetime.abort();
+
+      expect(requestSignal.aborted).toBe(true);
+    } finally {
+      closeAndRetire(pending.built.session);
+    }
+  });
+
   it("waits for pre-grant sign-in sync and mints with the same-user replacement", async () => {
     const preflight = deferred<boolean>();
     const pending = startGrantCallbackHarness(
@@ -1032,6 +1054,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     readonly source?: HostTokenSource;
     readonly persistence?: HostTokenPersistence;
     readonly opensReleasedWay?: () => boolean;
+    readonly mintSignal?: AbortSignal;
   };
 
   type PendingRelayMint = {
@@ -1045,6 +1068,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     readonly warnings: string[];
     readonly request: (index: number) => Deferred<Response>;
     readonly requestStarted: (index: number) => Promise<void>;
+    readonly requestSignal: (index: number) => AbortSignal | null;
   };
 
   const DEFAULT_PENDING_TOKEN_SOURCE: PendingTokenSource = {};
@@ -1195,6 +1219,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     type MintRequest = {
       readonly answer: Deferred<Response>;
       readonly started: Deferred<void>;
+      signal: AbortSignal | null;
     };
     const requests = new Map<number, MintRequest>();
     let fetchIndex = 0;
@@ -1204,6 +1229,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       const created = {
         answer: deferred<Response>(),
         started: deferred<void>(),
+        signal: null,
       };
       requests.set(index, created);
       return created;
@@ -1213,8 +1239,9 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     const requestStarted = (index: number): Promise<void> =>
       requestAt(index).started.promise;
     const warnings: string[] = [];
-    const fetchMock: typeof fetch = () => {
+    const fetchMock: typeof fetch = (_input, init) => {
       const current = requestAt(fetchIndex);
+      current.signal = init?.signal ?? null;
       current.started.resolve(undefined);
       fetchIndex += 1;
       return current.answer.promise;
@@ -1255,6 +1282,9 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         relay === null ? VALID_PUBLIC_KEY : e17Hex(relay.hostStaticPublicKey),
       bearer: () => bearerSource,
       hostTokens: tokens,
+      ...(tokenSource.mintSignal === undefined
+        ? {}
+        : { mintSignal: tokenSource.mintSignal }),
       door: null,
       showsNobodySignedIn: false,
       onState: (_refusedHostId, state) => states.push(state),
@@ -1285,6 +1315,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       warnings,
       request,
       requestStarted,
+      requestSignal: (index) => requestAt(index).signal,
     };
   }
 

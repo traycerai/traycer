@@ -50,6 +50,7 @@ export function createHostTokenFilePersistence(options: {
   const lockPath = `${cliCredentialsPath(options.environment)}.lock`;
   const update = async (
     change: (table: HostTokenTable) => HostTokenTable | Promise<HostTokenTable>,
+    signal: AbortSignal | null,
   ): Promise<HostTokenTable> => {
     const result = await withCredentialsLock(
       {
@@ -57,11 +58,12 @@ export function createHostTokenFilePersistence(options: {
         reason: "host-tokens",
         waitMs: options.lockWaitMs,
         pollIntervalMs: options.lockPollIntervalMs,
-        signal: null,
+        signal,
       },
       async () => {
         if (options.beforeChange !== undefined) await options.beforeChange();
         const latest = await readTable(path);
+        if (signal?.aborted === true) return latest;
         const replacement = change(latest);
         const next =
           replacement instanceof Promise ? await replacement : replacement;
@@ -77,7 +79,8 @@ export function createHostTokenFilePersistence(options: {
   const readCurrentUserId = options.readCurrentUserId;
   return {
     load: () => readTable(path),
-    update,
+    update: (change) => update(change, null),
+    updateWithSignal: (change, signal) => update(change, signal),
     ...(readCurrentUserId === undefined
       ? {}
       : {
@@ -87,7 +90,10 @@ export function createHostTokenFilePersistence(options: {
               userId: string | null,
             ) => HostTokenTable,
           ) =>
-            update(async (latest) => change(latest, await readCurrentUserId())),
+            update(
+              async (latest) => change(latest, await readCurrentUserId()),
+              null,
+            ),
         }),
   };
 }

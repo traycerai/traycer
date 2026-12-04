@@ -3,7 +3,10 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
-import { withCredentialsLock } from "@traycer/protocol/config/credentials-lock";
+import {
+  acquireCredentialsLock,
+  withCredentialsLock,
+} from "@traycer/protocol/config/credentials-lock";
 import {
   createHostTokenSource,
   createMemoryHostTokenPersistence,
@@ -96,6 +99,104 @@ function filePersistence(environment: string) {
 }
 
 describe("host-token file persistence", () => {
+  it("abandons a signal-aware update waiting behind a live credentials lock", async () => {
+    const environment = "host-token-file-abort-waiting-update";
+    const lockPath = `${cliCredentialsPath(environment)}.lock`;
+    const holderResult = await acquireCredentialsLock({
+      lockPath,
+      reason: "synthetic-holder",
+      waitMs: 0,
+      pollIntervalMs: 25,
+      signal: null,
+    });
+    if (!holderResult.acquired)
+      throw new Error("failed to acquire synthetic credentials lock");
+
+    const persistence = filePersistence(environment);
+    const updateWithSignal = persistence.updateWithSignal;
+    if (updateWithSignal === undefined)
+      throw new Error("host-token file persistence is not signal-aware");
+    const controller = new AbortController();
+    const pollTimer = vi.spyOn(globalThis, "setTimeout");
+    let changeCalled = false;
+    try {
+      const pending = updateWithSignal((table) => {
+        changeCalled = true;
+        return table;
+      }, controller.signal);
+
+      await vi.waitFor(
+        () =>
+          expect(pollTimer.mock.calls.some((call) => call[1] === 25)).toBe(
+            true,
+          ),
+        { timeout: 2_000 },
+      );
+      expect(existsSync(lockPath)).toBe(true);
+      controller.abort();
+
+      await expect(pending).rejects.toThrow(
+        "The credentials lock stayed busy; nothing was saved",
+      );
+      expect(existsSync(lockPath)).toBe(true);
+      expect(changeCalled).toBe(false);
+    } finally {
+      pollTimer.mockRestore();
+      await holderResult.handle.release();
+    }
+  }, 3_000);
+
+  it("aborts an asker's minted-token write while it waits behind the credentials lock", async () => {
+    const environment = "host-token-file-abort-ask-write";
+    const lockPath = `${cliCredentialsPath(environment)}.lock`;
+    const holderResult = await acquireCredentialsLock({
+      lockPath,
+      reason: "synthetic-holder",
+      waitMs: 0,
+      pollIntervalMs: 25,
+      signal: null,
+    });
+    if (!holderResult.acquired)
+      throw new Error("failed to acquire synthetic credentials lock");
+
+    const tokens = createHostTokenSource({
+      persistence: filePersistence(environment),
+      mint: async () => ({
+        kind: "ok",
+        token: { token: "synthetic-ask-token", expiresAtMs: 10_000 },
+      }),
+      signIn: () => "synthetic-sign-in",
+      now: () => 0,
+    });
+    const controller = new AbortController();
+    const pollTimer = vi.spyOn(globalThis, "setTimeout");
+    try {
+      const pending = tokens.obtain(USER_A, "computer-a", true, {
+        signal: controller.signal,
+        owner: null,
+      });
+
+      await vi.waitFor(
+        () =>
+          expect(pollTimer.mock.calls.some((call) => call[1] === 25)).toBe(
+            true,
+          ),
+        { timeout: 2_000 },
+      );
+      expect(existsSync(lockPath)).toBe(true);
+      controller.abort();
+
+      await expect(pending).rejects.toThrow(
+        "The credentials lock stayed busy; nothing was saved",
+      );
+      expect(existsSync(lockPath)).toBe(true);
+      expect(tokens.current(USER_A, "computer-a")).toBeNull();
+    } finally {
+      pollTimer.mockRestore();
+      await holderResult.handle.release();
+    }
+  }, 3_000);
+
   it("stores only per-user, per-host tokens and ends with private atomic replacement", async () => {
     const environment = "host-token-file-records";
     const persistence = filePersistence(environment);

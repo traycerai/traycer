@@ -1,5 +1,7 @@
 import {
+  Client,
   EnvHttpProxyAgent,
+  type buildConnector,
   getGlobalDispatcher,
   setGlobalDispatcher,
 } from "undici";
@@ -12,14 +14,20 @@ let installedOptions: {
 } | null = null;
 
 /** Give each CLI WebSocket its own cancellable proxy tunnel. */
-export function createWebSocketProxyDispatcher(): EnvHttpProxyAgent | null {
+export function createWebSocketProxyDispatcher(
+  connect: buildConnector.connector,
+): EnvHttpProxyAgent | null {
   if (
     installedProxy === null ||
     installedOptions === null ||
     getGlobalDispatcher() !== installedProxy
   )
     return null;
-  return new EnvHttpProxyAgent(installedOptions);
+  return new EnvHttpProxyAgent({
+    ...installedOptions,
+    connect,
+    clientFactory: (origin) => new Client(origin, { connect }),
+  });
 }
 
 /**

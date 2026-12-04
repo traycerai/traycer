@@ -20,10 +20,11 @@ import {
   ensureSandboxAwake,
   fetchSandboxCatalogueViaHttp,
   fetchTraycerModelsViaHttp,
-  listSandboxesViaHttp,
-  runSandboxVerbViaHttp,
+  listSandboxesViaHttpWithSignal,
+  runSandboxVerbViaHttpWithSignal,
   SANDBOX_WAKE_TIMEOUT_DETAIL,
   type SandboxCreateFetchResult,
+  type SandboxLifecycleVerbFetchResult,
 } from "../../../../shared/host-client/sandbox-control";
 import { fetchTeamEnvironmentViaHttp } from "../../../../shared/host-client/sandbox-secrets";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
@@ -71,8 +72,8 @@ vi.mock(
       fetchSandboxCatalogueViaHttp: vi.fn(),
       fetchTraycerModelsViaHttp: vi.fn(),
       createSandboxViaHttp: vi.fn(),
-      listSandboxesViaHttp: vi.fn(),
-      runSandboxVerbViaHttp: vi.fn(),
+      listSandboxesViaHttpWithSignal: vi.fn(),
+      runSandboxVerbViaHttpWithSignal: vi.fn(),
       ensureSandboxAwake: vi.fn((deps) => actual.ensureSandboxAwake(deps)),
     };
   },
@@ -92,8 +93,8 @@ vi.mock(
 const catalogueMock = vi.mocked(fetchSandboxCatalogueViaHttp);
 const modelsMock = vi.mocked(fetchTraycerModelsViaHttp);
 const createMock = vi.mocked(createSandboxViaHttp);
-const listMock = vi.mocked(listSandboxesViaHttp);
-const verbMock = vi.mocked(runSandboxVerbViaHttp);
+const listMock = vi.mocked(listSandboxesViaHttpWithSignal);
+const verbMock = vi.mocked(runSandboxVerbViaHttpWithSignal);
 const awakeMock = vi.mocked(ensureSandboxAwake);
 const teamEnvMock = vi.mocked(fetchTeamEnvironmentViaHttp);
 const waitMock = vi.mocked(waitForTaskHost);
@@ -259,6 +260,7 @@ function refusedAnswer(fields: {
 }
 
 beforeEach(() => {
+  listMock.mockReset();
   catalogueMock.mockResolvedValue({ kind: "ok", catalogue: catalogue() });
   teamEnvMock.mockResolvedValue({
     kind: "ok",
@@ -279,6 +281,17 @@ async function rejection(run: () => unknown): Promise<CliError> {
     throw error;
   }
   throw new Error("expected a CliError");
+}
+
+function deferred<T>(): {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+} {
+  let resolve = (_value: T): void => undefined;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
 }
 
 describe("planTaskSandbox", () => {
@@ -485,6 +498,76 @@ describe("createTaskSandbox", () => {
 });
 
 describe("readyTaskSandbox", () => {
+  it("aborts an in-flight wake verb when the wake budget expires", async () => {
+    vi.useFakeTimers();
+    const wakeStarted = deferred<void>();
+    const wakeResult = deferred<SandboxLifecycleVerbFetchResult>();
+    const wakeSignal: { value: AbortSignal | null } = { value: null };
+    verbMock.mockImplementation(
+      (_base, _bearer, _proxy, _id, _verb, _gesture, _timeout, signal) => {
+        wakeSignal.value = signal;
+        wakeStarted.resolve(undefined);
+        return wakeResult.promise;
+      },
+    );
+
+    try {
+      const pending = rejection(() =>
+        readyTaskSandbox(
+          taskCloud(TASK_CLOUD_EMAIL),
+          "host-sbx-1",
+          summary({ state: "suspended", hostId: "host-sbx-1" }),
+          null,
+        ),
+      );
+      await wakeStarted.promise;
+      await vi.advanceTimersByTimeAsync(120_000);
+
+      const error = await pending;
+      expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
+      expect(wakeSignal.value?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aborts an in-flight sandbox list poll when the wake budget expires", async () => {
+    vi.useFakeTimers();
+    const pollStarted = deferred<void>();
+    let pollSignal: AbortSignal | null | undefined;
+    listMock.mockImplementation((_url, _bearer, _proxy, signal) => {
+      pollSignal = signal;
+      return new Promise((resolve) => {
+        if (signal === null) throw new Error("poll signal was not provided");
+        signal.addEventListener(
+          "abort",
+          () => resolve({ kind: "unavailable", reason: "poll aborted" }),
+          { once: true },
+        );
+        pollStarted.resolve(undefined);
+      });
+    });
+
+    try {
+      const pending = rejection(() =>
+        readyTaskSandbox(
+          taskCloud(TASK_CLOUD_EMAIL),
+          "host-sbx-1",
+          summary({ state: "resuming", hostId: "host-sbx-1" }),
+          SANDBOX_SELECTION,
+        ),
+      );
+      await pollStarted.promise;
+      await vi.advanceTimersByTimeAsync(120_000);
+
+      const error = await pending;
+      expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
+      expect(pollSignal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not send a wake verb for an already awake sandbox", async () => {
     const accepted = summary({ state: "awake", hostId: "host-sbx-1" });
     expect(
