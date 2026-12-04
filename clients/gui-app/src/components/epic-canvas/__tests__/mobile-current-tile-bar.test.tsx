@@ -528,9 +528,12 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       renderInHeader(TERMINAL_TILE);
       const front = screen.getByTestId("mobile-front-tab");
       touch("pointerDown", front);
+      // The press opens nothing while it is held.
+      expect(screen.queryByTestId("mobile-open-tabs")).toBeNull();
       act(() => {
         vi.advanceTimersByTime(LONG_PRESS_MS);
       });
+      expect(screen.queryByTestId("mobile-open-tabs")).toBeNull();
       touch("pointerUp", front);
       fireEvent.click(front);
 
@@ -548,6 +551,31 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
           manualTitle: "Build log",
         },
       ]);
+    });
+
+    it("never edits after a mouse press that leaves the title and is released elsewhere", () => {
+      renderInHeader(SPEC_TILE);
+      const front = screen.getByTestId("mobile-front-tab");
+      fireEvent.pointerDown(front, {
+        pointerType: "mouse",
+        pointerId: 1,
+        isPrimary: true,
+        button: 0,
+        ctrlKey: false,
+      });
+      fireEvent.pointerLeave(front, { pointerType: "mouse", pointerId: 1 });
+      act(() => {
+        vi.advanceTimersByTime(LONG_PRESS_MS);
+      });
+      fireEvent.pointerUp(document.body, {
+        pointerType: "mouse",
+        pointerId: 1,
+        isPrimary: true,
+        button: 0,
+      });
+
+      expect(screen.queryByRole("textbox")).toBeNull();
+      expect(screen.queryByTestId("mobile-open-tabs")).toBeNull();
     });
 
     it("opens the tab list on a tap, and no edit", () => {

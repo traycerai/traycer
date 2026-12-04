@@ -203,6 +203,12 @@ function FrontTabButton(props: {
           onPointerMove={longPress.handlers.onPointerMove}
           onPointerUp={longPress.handlers.onPointerUp}
           onPointerCancel={longPress.handlers.onPointerCancel}
+          // A press that leaves the name is abandoned: its release lands
+          // elsewhere, where the hold would never hear of it.
+          onPointerLeave={() => {
+            longPress.cancel();
+            pressed.current = false;
+          }}
           onClick={() => {
             if (!rename.editable) return;
             const tapped = pressed.current;
