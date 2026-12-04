@@ -6,10 +6,11 @@ import {
   type Socket,
 } from "node:net";
 import type { Duplex } from "node:stream";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import type { StreamWebSocketLike } from "@traycer-clients/shared/host-transport/ws-stream-factory";
 import {
+  createCliWebSocketFactory,
   createCliLocalStreamWebSocketFactory,
   createCliStreamWebSocketFactory,
 } from "../cli-websocket";
@@ -70,6 +71,26 @@ describe("CLI stream WebSocket proxy routing", () => {
       else process.env[name] = value;
     }
   }
+
+  it("does not schedule a close grace timer for a synchronously closed CONNECTING socket", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    try {
+      const socket = createCliWebSocketFactory().create(
+        "ws://127.0.0.1:1/rpc",
+        "interactive",
+      );
+      await socket.dialStarted;
+      socket.close(1000, "cancel connecting socket");
+
+      expect(
+        setTimeoutSpy.mock.calls.filter(([, delay]) => delay === 500),
+      ).toHaveLength(0);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 
   it("bypasses HTTP_PROXY for local /stream and keeps proxy routing for relay /stream", async () => {
     const upgradePaths: string[] = [];

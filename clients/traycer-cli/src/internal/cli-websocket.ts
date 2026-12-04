@@ -138,7 +138,7 @@ function createCliWebSocket(url: string, local: boolean): WebSocket {
     } finally {
       if (connecting) retire();
     }
-    if (timer === null) {
+    if (!retired && timer === null) {
       timer = setTimeout(() => {
         timer = null;
         graceExpired = true;
