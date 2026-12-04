@@ -306,6 +306,39 @@ describe("useProvidersAwaitLogin overlay merge", () => {
     mocks.requestContext.current = null;
   });
 
+  it("keeps usage when a non-null login echo is not authenticated", async () => {
+    const { queryClient, wrapper } = makeWrapper();
+    const key = hostQueryKeys.method<HostRpcRegistry, "host.getRateLimitUsage">(
+      HOST_ID,
+      "host.getRateLimitUsage",
+      {
+        accountContext: { type: "PERSONAL" },
+        providerId: "copilot",
+        profileId: "managed-1",
+      },
+    );
+    queryClient.setQueryData(key, "previous usage");
+    const profile = legacyV21Profile();
+    mocks.requestWithOptions.mockResolvedValue({
+      state: v21Echo({
+        profiles: [
+          { ...profile, auth: { ...profile.auth, status: "unauthenticated" } },
+        ],
+      }),
+      existingProfileId: null,
+      codeRejected: false,
+    });
+    const { result } = renderHook(() => useProvidersAwaitLogin(), { wrapper });
+    await act(async () => {
+      await result.current.mutateAsync({
+        request: { providerId: "copilot", profileId: "managed-1" },
+        signal: new AbortController().signal,
+        readsProfileOutcome: false,
+      });
+    });
+    expect(queryClient.getQueryData(key)).toBe("previous usage");
+  });
+
   // Row 8 of the terminal-login contract table: the cached `terminalLogin`
   // capability (set by `providers.list`) must survive a login echo whose own
   // `loginCapability` is present but frozen-shaped (no `terminalLogin` key at
