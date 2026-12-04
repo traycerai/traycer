@@ -6,7 +6,7 @@ import {
 } from "@tiptap/core";
 import { ReactNodeViewRenderer } from "@tiptap/react";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
-import { yCursorPlugin } from "@tiptap/y-tiptap";
+import { yCursorPlugin, ySyncPluginKey } from "@tiptap/y-tiptap";
 import {
   canApplyBodyEdit,
   isUnsyncedExitFenceHeld,
@@ -54,6 +54,23 @@ const artifactNodeViews = new Map<string, () => NodeViewRenderer>([
   ["codeBlock", () => ReactNodeViewRenderer(ArtifactCodeBlockNodeView)],
 ]);
 
+/** A retiring binding must never write a state owned by its replacement. */
+export function guardArtifactSyncView(plugin: Plugin): Plugin {
+  const makeView = plugin.spec.view;
+  if (makeView === undefined) return plugin;
+  plugin.spec.view = (view) => {
+    const inner = makeView(view);
+    return {
+      update: (current, previous) => {
+        if (ySyncPluginKey.get(current.state) === plugin)
+          inner.update?.(current, previous);
+      },
+      destroy: () => inner.destroy?.(),
+    };
+  };
+  return plugin;
+}
+
 const ArtifactCollaboration = Collaboration.extend({
   addCommands() {
     const commands = this.parent?.();
@@ -67,8 +84,11 @@ const ArtifactCollaboration = Collaboration.extend({
     };
   },
   addProseMirrorPlugins() {
+    const plugins = this.parent?.() ?? [];
+    const sync = plugins.find((plugin) => plugin.spec.key === ySyncPluginKey);
+    if (sync !== undefined) guardArtifactSyncView(sync);
     return [
-      ...(this.parent?.() ?? []),
+      ...plugins,
       new Plugin({
         filterTransaction: (transaction) =>
           !transaction.docChanged ||

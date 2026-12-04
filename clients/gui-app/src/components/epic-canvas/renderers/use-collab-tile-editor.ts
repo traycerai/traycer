@@ -9,7 +9,10 @@ import {
 import { Extension } from "@tiptap/core";
 import { Plugin, TextSelection } from "@tiptap/pm/state";
 import * as Y from "yjs";
-import { ySyncPluginKey } from "@tiptap/y-tiptap";
+import {
+  absolutePositionToRelativePosition,
+  ySyncPluginKey,
+} from "@tiptap/y-tiptap";
 import type { Awareness } from "y-protocols/awareness";
 import {
   buildArtifactExtensions,
@@ -23,13 +26,21 @@ import {
   type CollaborationBinding,
   type PreparedCollaborationState,
 } from "@/editor-core/prepare-collaboration-state";
-import { drainEditorInput } from "@/editor-core/editor-input-drain";
+import {
+  drainEditorInput,
+  observeEditorChildChanges,
+  prepareEditorChildHandoffs,
+} from "@/editor-core/editor-input-drain";
+import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
+import { notifyEditorHandoff } from "@/editor-core/editor-handoff-events";
 import { carrySelection } from "@/editor-core/carry-selection";
+import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
 import { transferArtifactEditorPresence } from "@/editor-core/extensions/build-artifact-extensions";
 import { captureReportIssueError } from "@/lib/report-issue-error-capture";
 import type { EditorFocusHandover } from "./editor-focus-handover";
 
 export interface PreparedEditorInstall {
+  readonly validate: () => boolean;
   readonly install: () => void;
   readonly fallback: (error: unknown) => void;
   readonly dispose: () => void;
@@ -38,14 +49,56 @@ export interface PreparedEditorInstall {
 export interface EditorHandoff {
   readonly drain: () => boolean;
   readonly onInputSettled: (listener: () => void) => () => void;
+  readonly fallback: (binding: CollaborationBinding, error: unknown) => void;
   readonly prepareInstall: (
     binding: CollaborationBinding,
   ) => PreparedEditorInstall | null;
 }
 
+function publishFocusedCursor(
+  editor: Editor,
+  binding: CollaborationBinding,
+): void {
+  const sync = editorYjsBinding(editor);
+  if (!editor.view.hasFocus() || sync === null || sync.doc !== binding.doc)
+    return;
+  const anchor: unknown = absolutePositionToRelativePosition(
+    editor.state.selection.anchor,
+    sync.type,
+    sync.mapping,
+  );
+  const head: unknown = absolutePositionToRelativePosition(
+    editor.state.selection.head,
+    sync.type,
+    sync.mapping,
+  );
+  binding.awareness.setLocalStateField("cursor", { anchor, head });
+}
+
+function readScrollAnchor(
+  editor: Editor,
+  scroller: HTMLElement | null,
+  prepared: PreparedCollaborationState,
+) {
+  if (scroller === null || scroller.clientHeight <= 0) return null;
+  const rect = scroller.getBoundingClientRect();
+  const contentRect = editor.view.dom.getBoundingClientRect();
+  const point = editor.view.posAtCoords({
+    left: Math.max(rect.left, contentRect.left) + 1,
+    top: Math.max(rect.top, contentRect.top) + 1,
+  });
+  if (point === null) return null;
+  const oldPosition = TextSelection.near(editor.state.doc.resolve(point.pos));
+  return {
+    position: carrySelection(oldPosition, editor.state.doc, prepared.state.doc)
+      .head,
+    top: editor.view.coordsAtPos(point.pos).top,
+  };
+}
+
 function destroyFailedEditor(
   editor: Editor,
-  prepared: PreparedCollaborationState,
+  prepared: PreparedCollaborationState | null,
   recreate: () => void,
 ): void {
   try {
@@ -60,7 +113,7 @@ function destroyFailedEditor(
       editor.destroy();
     } finally {
       try {
-        prepared.dispose();
+        prepared?.dispose();
       } finally {
         recreate();
       }
@@ -248,7 +301,7 @@ export function useCollabTileEditor(
 
   useLayoutEffect(() => {
     if (editor !== null && !editor.isDestroyed)
-      editor.setEditable(editable && !latest.isWriteSealed(), false);
+      setArtifactEditorEditable(editor, editable && !latest.isWriteSealed());
   }, [editor, editable, latest]);
 
   useLayoutEffect(() => {
@@ -259,14 +312,31 @@ export function useCollabTileEditor(
     let transactions = 0;
     let finalInputBasis = 0;
     let childInput = false;
+    let childChanges = 0;
+    let childBasis = 0;
+    let domMutated = false;
     let settlementQueued = false;
+    const observer = new MutationObserver(() => {
+      if (composing.current) domMutated = true;
+    });
+    observer.observe(root, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+    const complete = () => {
+      composing.current = false;
+      if (!drainEditorInput(editor)) return;
+      for (const listener of inputSettledListeners.current) listener();
+    };
     const settle = () => {
       if (
         settlementQueued ||
         !composing.current ||
         !ended ||
         !finalInput ||
-        (transactions <= finalInputBasis && !childInput)
+        (transactions <= finalInputBasis &&
+          (!childInput || childChanges <= childBasis))
       )
         return;
       settlementQueued = true;
@@ -278,12 +348,11 @@ export function useCollabTileEditor(
           !finalInput ||
           editor.isDestroyed ||
           editor.view.composing ||
-          (transactions <= finalInputBasis && !childInput)
+          (transactions <= finalInputBasis &&
+            (!childInput || childChanges <= childBasis))
         )
           return;
-        composing.current = false;
-        if (!drainEditorInput(editor)) return;
-        for (const listener of inputSettledListeners.current) listener();
+        complete();
       });
     };
     const start = () => {
@@ -293,14 +362,34 @@ export function useCollabTileEditor(
       transactions = 0;
       finalInputBasis = 0;
       childInput = false;
+      childChanges = 0;
+      childBasis = 0;
+      domMutated = false;
+      observer.takeRecords();
     };
-    const end = () => {
+    const end = (event: CompositionEvent) => {
       ended = true;
       settle();
+      if (event.data === "")
+        queueMicrotask(() => {
+          if (observer.takeRecords().length > 0) domMutated = true;
+          if (
+            composing.current &&
+            ended &&
+            !finalInput &&
+            !domMutated &&
+            transactions === 0 &&
+            childChanges === 0 &&
+            !editor.isDestroyed &&
+            !editor.view.composing
+          )
+            complete();
+        });
     };
     const beforeInput = (event: Event) => {
       if (event instanceof InputEvent && composing.current) {
         finalInputBasis = transactions;
+        childBasis = childChanges;
         finalInput = false;
       }
     };
@@ -317,7 +406,11 @@ export function useCollabTileEditor(
     }: {
       transaction: import("@tiptap/pm/state").Transaction;
     }) => {
-      if (composing.current && tr.docChanged) {
+      if (
+        composing.current &&
+        tr.docChanged &&
+        tr.getMeta(ySyncPluginKey) === undefined
+      ) {
         transactions += 1;
         settle();
       }
@@ -327,12 +420,20 @@ export function useCollabTileEditor(
     root.addEventListener("beforeinput", beforeInput);
     root.addEventListener("input", input);
     editor.on("transaction", transaction);
+    const stopChildChanges = observeEditorChildChanges(editor, () => {
+      if (composing.current) {
+        childChanges += 1;
+        settle();
+      }
+    });
     return () => {
       root.removeEventListener("compositionstart", start);
       root.removeEventListener("compositionend", end);
       root.removeEventListener("beforeinput", beforeInput);
       root.removeEventListener("input", input);
       editor.off("transaction", transaction);
+      stopChildChanges();
+      observer.disconnect();
       composing.current = false;
     };
   }, [editor]);
@@ -353,41 +454,41 @@ export function useCollabTileEditor(
         return null;
       }
       if (prepared === null) return null;
+      let childInstalls: Array<() => void> | null;
+      try {
+        childInstalls = prepareEditorChildHandoffs(editor, prepared.state.doc);
+      } catch {
+        prepared.dispose();
+        return null;
+      }
+      if (childInstalls === null) {
+        prepared.dispose();
+        return null;
+      }
+      const outgoing = editorYjsBinding(editor)?.doc;
+      const previous = editor.state.doc;
       const scroller = scrollContainerRef?.current ?? null;
       const scrollTop = scroller?.scrollTop ?? 0;
       let anchor: { readonly position: number; readonly top: number } | null =
         null;
       try {
-        if (scroller !== null && scroller.clientHeight > 0) {
-          const rect = scroller.getBoundingClientRect();
-          const contentRect = editor.view.dom.getBoundingClientRect();
-          const point = editor.view.posAtCoords({
-            left: Math.max(rect.left, contentRect.left) + 1,
-            top: Math.max(rect.top, contentRect.top) + 1,
-          });
-          if (point !== null) {
-            const oldPosition = TextSelection.near(
-              editor.state.doc.resolve(point.pos),
-            );
-            anchor = {
-              position: carrySelection(
-                oldPosition,
-                editor.state.doc,
-                prepared.state.doc,
-              ).head,
-              top: editor.view.coordsAtPos(point.pos).top,
-            };
-          }
-        }
+        anchor = readScrollAnchor(editor, scroller, prepared);
       } catch {
         prepared.dispose();
         return null;
       }
+      let status: "prepared" | "installed" | "disposed" | "failed" = "prepared";
+      const validate = () => status === "prepared" && !editor.isDestroyed;
       return {
+        validate,
         install: () => {
+          if (!validate()) throw new Error("Stale editor handoff");
+          status = "installed";
           focusHandover?.capture(editor);
           editor.view.updateState(prepared.state);
+          for (const installChild of childInstalls) installChild();
           transferArtifactEditorPresence(editor, binding.awareness, user);
+          publishFocusedCursor(editor, binding);
           if (scroller !== null) {
             scroller.scrollTop =
               anchor === null
@@ -396,9 +497,21 @@ export function useCollabTileEditor(
                   editor.view.coordsAtPos(anchor.position).top -
                   anchor.top;
           }
+          notifyEditorHandoff(
+            editor,
+            outgoing === undefined
+              ? undefined
+              : { previous, outgoing, successor: binding.doc },
+          );
         },
-        dispose: prepared.dispose,
+        dispose: () => {
+          if (status !== "prepared") return;
+          status = "disposed";
+          prepared.dispose();
+        },
         fallback: (error) => {
+          if (status === "disposed" || status === "failed") return;
+          status = "failed";
           setFallbackBinding(binding);
           void error;
           destroyFailedEditor(editor, prepared, () =>
@@ -420,9 +533,28 @@ export function useCollabTileEditor(
       inputSettledListeners.current.delete(listener);
     };
   }, []);
+  const fallback = useCallback(
+    (binding: CollaborationBinding, error: unknown) => {
+      if (editor === null || editor.isDestroyed) return;
+      focusHandover?.capture(editor);
+      setFallbackBinding(binding);
+      void error;
+      destroyFailedEditor(editor, null, () =>
+        setGeneration((value) => value + 1),
+      );
+    },
+    [editor, focusHandover],
+  );
   useLayoutEffect(() => {
     if (editor === null || registerHandoff === undefined) return undefined;
-    return registerHandoff({ drain, onInputSettled, prepareInstall });
-  }, [drain, editor, onInputSettled, prepareInstall, registerHandoff]);
+    return registerHandoff({ drain, onInputSettled, prepareInstall, fallback });
+  }, [
+    drain,
+    editor,
+    fallback,
+    onInputSettled,
+    prepareInstall,
+    registerHandoff,
+  ]);
   return editor;
 }

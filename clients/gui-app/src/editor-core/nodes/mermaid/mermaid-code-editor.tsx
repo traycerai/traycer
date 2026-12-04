@@ -22,6 +22,7 @@ export interface MermaidCodeEditorProps {
    */
   readonly focusOnMount: boolean;
   readonly placeholder: string;
+  readonly onSourceView: (view: EditorView | null) => void;
 }
 
 /**
@@ -48,6 +49,8 @@ export function MermaidCodeEditor(props: MermaidCodeEditorProps) {
     props;
 
   const ref = useRef<ReactCodeMirrorRef>(null);
+  const { onSourceView } = props;
+  useEffect(() => () => onSourceView(null), [onSourceView]);
   const latestValueRef = useRef(value);
   useEffect(() => {
     latestValueRef.current = value;
@@ -114,6 +117,7 @@ export function MermaidCodeEditor(props: MermaidCodeEditorProps) {
     <div className="tc-node-mermaid__codemirror">
       <CodeMirror
         ref={ref}
+        onCreateEditor={onSourceView}
         value={value}
         height="100%"
         theme={cmTheme}

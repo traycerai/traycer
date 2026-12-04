@@ -1,6 +1,63 @@
 import type { Editor } from "@tiptap/core";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 
 const drains = new WeakMap<Editor, Set<() => boolean>>();
+const childHandoffs = new WeakMap<
+  Editor,
+  Set<(doc: ProseMirrorNode) => (() => void) | null>
+>();
+const childChangeListeners = new WeakMap<Editor, Set<() => void>>();
+
+export function notifyEditorChildChange(editor: Editor): void {
+  for (const listener of childChangeListeners.get(editor) ?? []) listener();
+}
+
+export function observeEditorChildChanges(
+  editor: Editor,
+  listener: () => void,
+): () => void {
+  let entries = childChangeListeners.get(editor);
+  if (entries === undefined) {
+    entries = new Set();
+    childChangeListeners.set(editor, entries);
+  }
+  entries.add(listener);
+  const registered = entries;
+  return () => {
+    registered.delete(listener);
+    if (registered.size === 0) childChangeListeners.delete(editor);
+  };
+}
+
+export function registerEditorChildHandoff(
+  editor: Editor,
+  prepare: (doc: ProseMirrorNode) => (() => void) | null,
+): () => void {
+  let entries = childHandoffs.get(editor);
+  if (entries === undefined) {
+    entries = new Set();
+    childHandoffs.set(editor, entries);
+  }
+  entries.add(prepare);
+  const registered = entries;
+  return () => {
+    registered.delete(prepare);
+    if (registered.size === 0) childHandoffs.delete(editor);
+  };
+}
+
+export function prepareEditorChildHandoffs(
+  editor: Editor,
+  doc: ProseMirrorNode,
+): Array<() => void> | null {
+  const installs: Array<() => void> = [];
+  for (const prepare of childHandoffs.get(editor) ?? []) {
+    const install = prepare(doc);
+    if (install === null) return null;
+    installs.push(install);
+  }
+  return installs;
+}
 
 /** A child editor registers its pending input while it is mounted. */
 export function registerEditorInputDrain(
