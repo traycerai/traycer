@@ -1,6 +1,7 @@
 import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
 import type { FileArtifactVersion } from "@traycer/protocol/host/epic/file-artifact-versions";
 import { readTabStripLayout } from "@/stores/tabs/store";
+import { forgetUnrestorableTileInstances } from "@/lib/canvas/unrestorable-tile-instances";
 import { captureHeaderLocation } from "@/lib/tab-recovery/header-layout";
 import {
   recordClosedHeaderTab,
@@ -3035,6 +3036,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           closeRetiringTiles(get, epicId, [], (tile) =>
             instanceIds.has(tile.instanceId),
           );
+          forgetUnrestorableTileInstances(instanceIds);
         },
 
         closeTilesOnHosts: (hostIds) => {

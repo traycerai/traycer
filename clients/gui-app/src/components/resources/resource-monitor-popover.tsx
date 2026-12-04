@@ -47,6 +47,7 @@ import type {
 import type { TaskLight } from "@traycer/protocol/host/epic/unary-schemas";
 import type { EpicNodeRecord } from "@/lib/artifacts/node-display";
 import { displayTitle } from "@/lib/display-title";
+import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
 import {
   useRegisteredEpicLiveAgents,
   type RegisteredEpicAgentRef,
@@ -4625,7 +4626,10 @@ function openResourceOwner(args: {
   // only reopen path for terminals, whose refs (cwd, title) cannot be rebuilt
   // from the resource snapshot or an artifact record.
   const closedTile = args.row.closedTile;
-  if (closedTile !== null) {
+  if (
+    closedTile !== null &&
+    !isTileInstanceUnrestorable(closedTile.node.instanceId)
+  ) {
     if (
       rejectClosedPlainTerminalRestore({
         queryClient,

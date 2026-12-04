@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
+import { markTileInstancesUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
 import type { TilePlacement } from "@/stores/epics/canvas/actions";
 import {
   useEpicCanvasStore,
@@ -166,16 +167,38 @@ function openChatTileInstances(
 
 /**
  * Retires the instances an unchecked entry was held for once its last tile has
- * gone, so none comes back from a reopen or Back/Forward unchecked. Deferred
- * out of the canvas store's notification, which it writes to.
+ * gone, so none comes back from a reopen or Back/Forward unchecked. They are
+ * unrestorable from this call on; the store write that removes their payloads
+ * is deferred out of the canvas store's notification, which it writes to.
  */
 function retireUncheckedInstances(
   epicId: string,
   instanceIds: ReadonlySet<string>,
 ): void {
+  markTileInstancesUnrestorable(instanceIds);
   queueMicrotask(() => {
     useEpicCanvasStore.getState().retireChatTileInstances(epicId, instanceIds);
   });
+}
+
+/**
+ * Adds the instances at `key` on either side of a canvas change to the ones its
+ * unchecked entry has been held for. A checked entry keeps none.
+ */
+function recordInstancesUnder(
+  key: string,
+  before: AddressTiles | undefined,
+  after: AddressTiles | undefined,
+): Set<string> {
+  const seen = instancesUnder.get(key) ?? new Set<string>();
+  for (const id of [
+    ...(before?.instanceIds ?? []),
+    ...(after?.instanceIds ?? []),
+  ]) {
+    seen.add(id);
+  }
+  instancesUnder.set(key, seen);
+  return seen;
 }
 
 let watchingTileCloses = false;
@@ -200,20 +223,15 @@ function watchTileClosesOnce(): void {
     const after = openChatTileInstances(state);
     let dropped = false;
     for (const [key, entry] of [...entries]) {
-      const seen = instancesUnder.get(key) ?? new Set<string>();
-      for (const id of [
-        ...(before.get(key)?.instanceIds ?? []),
-        ...(after.get(key)?.instanceIds ?? []),
-      ]) {
-        seen.add(id);
-      }
-      instancesUnder.set(key, seen);
+      const seen = entry.checked
+        ? null
+        : recordInstancesUnder(key, before.get(key), after.get(key));
       const lastTiles = before.get(key);
       if (lastTiles === undefined || after.has(key)) continue;
       entries.delete(key);
       instancesUnder.delete(key);
       dropped = true;
-      if (!entry.checked) retireUncheckedInstances(lastTiles.epicId, seen);
+      if (seen !== null) retireUncheckedInstances(lastTiles.epicId, seen);
     }
     if (dropped) notify();
   });
@@ -231,6 +249,7 @@ export function markChatOpenExpectationChecked(
   const held = entries.get(key);
   if (held === undefined || held.token !== token || held.checked) return;
   entries.set(key, { ...held, checked: true });
+  instancesUnder.delete(key);
   notify();
 }
 

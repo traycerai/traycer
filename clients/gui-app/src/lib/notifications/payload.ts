@@ -22,6 +22,7 @@ import {
 import { ensureSettingsTab } from "@/lib/commands/actions/open-system-tab";
 import { preservedTileRecordIsLive } from "@/lib/commands/actions/history-navigation";
 import { isOpenEpicChatPendingMove } from "@/lib/canvas/tile-open/open-tile";
+import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import {
   findOpenArtifactInTab,
@@ -1342,7 +1343,8 @@ function routeOpenChatNotification(
           return (
             node.id === chatId &&
             node.type === "chat" &&
-            (targetHostId === null || node.hostId === targetHostId)
+            (targetHostId === null || node.hostId === targetHostId) &&
+            !isTileInstanceUnrestorable(node.instanceId)
           );
         });
         return closed === undefined ? [] : [{ tabId, payload: closed }];
