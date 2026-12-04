@@ -94,6 +94,9 @@ describe("collaborative tile editor handoff", () => {
     const prepared = activeHandoff.prepareInstall(second);
     if (prepared === null) throw new Error("Expected prepared handoff");
     act(() => prepared.install());
+    hook.rerender({ editable: true, binding: first });
+    expect(hook.result.current).toBe(editor);
+    expect(view.state.doc.textContent).toBe("Alpha two");
     hook.rerender({ editable: true, binding: second });
     expect(activeHandoff.ownsBinding(first)).toBe(false);
     expect(activeHandoff.ownsBinding(second)).toBe(true);
@@ -106,6 +109,36 @@ describe("collaborative tile editor handoff", () => {
       view.dispatch(view.state.tr.insertText("!", 4));
     });
     expect(JSON.stringify(second.fragment.toJSON())).toContain("Alp!ha two");
+    hook.unmount();
+    first.awareness.destroy();
+    second.awareness.destroy();
+    first.doc.destroy();
+    second.doc.destroy();
+  });
+
+  it("rebuilds a registered editor when a document changes without an install", async () => {
+    const first = body("Alpha one");
+    const second = body("Alpha two");
+    const user = { name: "Synthetic", color: "#112233" };
+    const hook = renderHook(
+      ({ binding }) =>
+        useCollabTileEditor({
+          ...binding,
+          editable: true,
+          user,
+          onCommentShortcut: null,
+          anchorScope: null,
+          placeholderText: "Start",
+          titlePlaceholderText: "Title",
+          registerHandoff: () => () => {},
+        }),
+      { initialProps: { binding: first } },
+    );
+    await waitFor(() => expect(hook.result.current).not.toBeNull());
+    const previous = hook.result.current;
+    hook.rerender({ binding: second });
+    await waitFor(() => expect(hook.result.current).not.toBe(previous));
+    expect(hook.result.current?.state.doc.textContent).toBe("Alpha two");
     hook.unmount();
     first.awareness.destroy();
     second.awareness.destroy();

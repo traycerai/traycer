@@ -600,20 +600,14 @@ export function useCollabTileEditor(
     },
     [editor],
   );
-  const handoffRegistered = useRef(false);
   useLayoutEffect(() => {
     if (editor === null || registerHandoff === undefined) return undefined;
-    const unregister = registerHandoff({
+    return registerHandoff({
       ownsBinding,
       drain,
       onInputSettled,
       prepareInstall,
     });
-    handoffRegistered.current = unregister !== undefined;
-    return () => {
-      handoffRegistered.current = false;
-      unregister?.();
-    };
   }, [
     drain,
     editor,
@@ -622,9 +616,12 @@ export function useCollabTileEditor(
     prepareInstall,
     registerHandoff,
   ]);
+  const previousBodyProps = useRef({ doc, fragment });
   useLayoutEffect(() => {
-    if (editor === null || editor.isDestroyed || handoffRegistered.current)
-      return;
+    const previous = previousBodyProps.current;
+    previousBodyProps.current = { doc, fragment };
+    if (previous.doc === doc && previous.fragment === fragment) return;
+    if (editor === null || editor.isDestroyed) return;
     const current = editorYjsBinding(editor);
     if (current?.doc === doc && current.type === fragment) return;
     focusHandover?.capture(editor);
