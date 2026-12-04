@@ -431,6 +431,12 @@ describe("the successor holds what the old server confirmed", () => {
       await confirmWords(scenario, scenario.first, [
         { word: "first-word", position: 11 },
       ]);
+      scenario.first.answers = false;
+      scenario.first.answerPosition = 12;
+      scenario.type("second-word");
+      await scenario.settle();
+      expect(scenario.first.received()).toHaveLength(2);
+
       const candidate = await scenario.moveToNext({
         seed: bodyDoc(artifactId, [SEED], 7311),
         seedPosition: 10,
@@ -438,10 +444,21 @@ describe("the successor holds what the old server confirmed", () => {
       await scenario.settle();
       const originalGuid = candidate.guid;
 
-      scenario.first.refresh(
-        (fragment) => typeAtEnd(fragment, "outside-word"),
-        { publishedSeq: 12 },
-      );
+      expect(scenario.shownBy()).toBe(POOL_HOST_ID);
+      expect(positionRequests(candidate)).toEqual([
+        {
+          envelope: {
+            kind: "needPublishedSeq",
+            artifactId,
+            docGuid: originalGuid,
+            minPublishedSeq: 11,
+            hasBinaryPayload: false,
+          },
+          binaryPayload: null,
+        },
+      ]);
+
+      scenario.first.answers = true;
       await scenario.settle();
       expect(scenario.shownBy()).toBe(POOL_HOST_ID);
       expect(positionRequests(candidate)).toEqual([
@@ -509,6 +526,28 @@ describe("the successor holds what the old server confirmed", () => {
         },
       ]);
       expect(scenario.shownBy()).toBe(POOL_HOST_ID);
+
+      const requestsBeforeReconnect = positionRequests(candidate);
+      scenario.lose(candidate);
+      await scenario.settle();
+      expect(positionRequests(candidate)).toEqual(requestsBeforeReconnect);
+
+      scenario.reconnect(candidate);
+      await scenario.settle();
+      expect(positionRequests(candidate)).toEqual([
+        ...requestsBeforeReconnect,
+        {
+          envelope: {
+            kind: "needPublishedSeq",
+            artifactId,
+            docGuid: freshGuid,
+            minPublishedSeq: 12,
+            hasBinaryPayload: false,
+          },
+          binaryPayload: null,
+        },
+      ]);
+      expect(scenario.shownBy()).toBe(POOL_HOST_ID);
     });
 
     it("keeps the existing 30-second pool-send pause when a request has no answer", async () => {
@@ -520,15 +559,18 @@ describe("the successor holds what the old server confirmed", () => {
       );
       const { artifactId } = scenario;
       scenario.first.answers = false;
+      scenario.first.answerPosition = 10;
       scenario.type("first-word");
       await scenario.settle();
       expect(scenario.first.received()).toHaveLength(1);
 
+      const earliestPauseStart = Date.now();
       const candidate = await scenario.moveToNext({
         seed: bodyDoc(artifactId, [SEED], 7331),
         seedPosition: 9,
       });
       await scenario.settle();
+      const latestPauseStart = Date.now();
       expect(positionRequests(candidate)).toEqual([
         {
           envelope: {
@@ -543,17 +585,20 @@ describe("the successor holds what the old server confirmed", () => {
       ]);
       expect(scenario.shownBy()).toBe(POOL_HOST_ID);
 
+      scenario.first.answers = true;
+      await scenario.settle();
+      expect(scenario.first.received()).toHaveLength(1);
       scenario.type("queued-word");
       await scenario.settle();
       expect(scenario.first.received()).toHaveLength(1);
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(29_999);
-      });
-      await scenario.settle();
-      expect(scenario.first.received()).toHaveLength(1);
+      expect(Date.now()).toBeLessThan(earliestPauseStart + 30_000);
 
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(1);
+        const untilLatestDeadline = Math.max(
+          0,
+          latestPauseStart + 30_000 - Date.now(),
+        );
+        await vi.advanceTimersByTimeAsync(untilLatestDeadline + 1);
       });
       await scenario.settle();
       expect(scenario.first.received()).toHaveLength(2);

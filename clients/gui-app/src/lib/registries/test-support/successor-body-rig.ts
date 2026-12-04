@@ -733,6 +733,7 @@ export async function openProofScenario(
       const { server } = record;
       const lane = streamOf(record);
       if (lane === null) continue;
+      if (!seededLanes.has(lane)) lane.setStatus("open");
       if (!record.seeded || !seededLanes.has(lane)) {
         record.seeded = true;
         seededLanes.add(lane);

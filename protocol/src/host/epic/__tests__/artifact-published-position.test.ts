@@ -276,9 +276,9 @@ describe("artifact.subscribe@1.6 minimum published sequence", () => {
         "ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR",
       ),
     ).toBe(6);
-    expect(
-      Reflect.get(artifactSubscribeExports, "artifactSubscribeContractV16"),
-    ).toBe(contract);
+    expect(Reflect.get(artifactSubscribeExports, "artifactSubscribeV16")).toBe(
+      contract,
+    );
     expect(contract.schemaVersion).toEqual({
       major: 1,
       minor: 6,
