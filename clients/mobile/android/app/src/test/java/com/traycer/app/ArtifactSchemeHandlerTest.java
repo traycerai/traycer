@@ -200,12 +200,14 @@ public class ArtifactSchemeHandlerTest {
         throw new AssertionError("no later span requested for " + path);
     }
 
+    /** A cancelled body must fail its reader; a clean end would pass a cut file off as whole. */
     private static void assertIoException(Future<Void> reader) throws Exception {
         try {
             reader.get(WAIT_SECONDS, TimeUnit.SECONDS);
             fail("reader finished the body");
         } catch (ExecutionException finished) {
-            if (!(finished.getCause() instanceof IOException)) throw finished;
+            Throwable cause = finished.getCause();
+            if (!(cause instanceof IOException) || cause instanceof EOFException) throw finished;
         }
     }
 
