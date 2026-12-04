@@ -249,7 +249,7 @@ describe("ComposerPromptEditor document vs selection contract", () => {
     getJSONSpy.mockRestore();
   });
 
-  it("syncContent suppresses onDocumentChange even when content genuinely changes", async () => {
+  it("syncContent announces a computed caret without echoing projected content or a supplied selection", async () => {
     // A genuinely different document must exercise the projection guard.
     const onDocumentChange = vi.fn();
     const onSelectionChange = vi.fn();
@@ -285,6 +285,13 @@ describe("ComposerPromptEditor document vs selection contract", () => {
     const serialized = JSON.stringify(handle.getJSON());
     expect(serialized).toContain("replaced entirely");
     expect(serialized).not.toContain("original");
+
+    act(() => {
+      handle.syncContent(textDoc("new end"), null);
+    });
+
+    expect(onDocumentChange).not.toHaveBeenCalled();
+    expect(onSelectionChange.mock.calls).toEqual([[{ from: 8, to: 8 }]]);
   });
 
   it("resetContent starts a new undo history, so neither undo nor redo brings back what it replaced", async () => {

@@ -174,6 +174,7 @@ export interface ComposerPromptEditorHandle {
    * store (e.g. the chat draft store's resetEpoch bridge) before pushing it
    * into the live editor to match. An echoed `onDocumentChange` here would
    * double-count one external replacement as two document mutations.
+   * With no supplied selection, report the end caret chosen by the editor.
    */
   readonly syncContent: (
     content: JsonContent,
@@ -182,6 +183,7 @@ export interface ComposerPromptEditorHandle {
   /**
    * As {@link syncContent}, and the undo history starts again from this
    * document: for a clear, which no undo or redo may reverse.
+   * Resets do not report selection changes.
    */
   readonly resetContent: (
     content: JsonContent,
@@ -784,11 +786,16 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       content: JsonContent,
       selection: { readonly from: number; readonly to: number } | null,
     ) => {
+      if (editor === null) return;
       withEditorGuard(projectingContentRef, () =>
         applyContent(content, selection, false),
       );
+      if (selection === null) {
+        const { from, to } = editor.state.selection;
+        onSelectionChangeRef.current({ from, to });
+      }
     },
-    [applyContent],
+    [applyContent, editor],
   );
 
   const resetContent = useCallback(
