@@ -25,6 +25,7 @@ import {
 } from "@/lib/persist/landing-sends-port";
 import type {
   ChatDraftTakeProjection,
+  QueueEditDraftEvidence,
   QueueEditDraftProof,
 } from "@traycer-clients/shared/landing-send-operations";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
@@ -133,7 +134,7 @@ import {
   queueEditRecordForAction,
   queueEditRecordsInCustody,
   queueEditContentMatches,
-  queueEditDraftProof,
+  queueEditDraftEvidence,
   queueEditHostContentFingerprint,
   queueEditWorktreeIntent,
   answerQueueEditAwaitingConfirmation,
@@ -4310,7 +4311,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     readonly content: JsonContent;
     /** Non-null only on a line that carries it; see `submitQueueEdit`. */
     readonly worktreeIntent: WorktreeIntent | null;
-    readonly queueEditProof?: QueueEditDraftProof | undefined;
+    readonly queueEditProof?: QueueEditDraftEvidence | undefined;
     readonly draftDeliveries?: readonly DesktopDraftDelivery[] | undefined;
   }): string | null => {
     if (
@@ -5178,12 +5179,12 @@ export function createChatSessionStoreWithNotificationDependencies(
       state: ChatSessionState,
       take: ChatDraftTakeProjection,
     ): void => {
-      const { scope, queueEditProof: proof } = take;
-      if (proof !== undefined) {
+      const { scope } = take;
+      if (take.queueEdit) {
         settleDesktopQueueEditDraft(
           scope,
           take.actionId,
-          resumedQueueEditMatches(state, proof),
+          resumedQueueEditMatches(state, take),
         );
         return;
       }
@@ -5227,8 +5228,6 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (takes === null) return;
       for (const take of takes) {
         if (!matchesResumedDraftTake(take, scope)) continue;
-        const proof = take.queueEditProof;
-        if (take.queueEdit && proof === undefined) continue;
         if (!resumedDraftDeadlinePassed(take)) continue;
         settleResumedDraftTake(state, take);
       }
@@ -12782,7 +12781,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           queueEditProof:
             input.restore.draftDeliveries === undefined
               ? undefined
-              : queueEditDraftProof(
+              : queueEditDraftEvidence(
                   row.messageId,
                   input.content,
                   row.message.content,
@@ -14735,22 +14734,34 @@ function resumedSendMatches(
 
 function resumedQueueEditMatches(
   state: ChatSessionState,
-  proof: QueueEditDraftProof,
+  take: ChatDraftTakeProjection,
 ): boolean {
+  const proof = take.queueEditProof;
+  if (proof === undefined) return false;
+  const { messageId, fingerprint } = proof;
+  const submitted =
+    fingerprint === undefined
+      ? jsonContentRecordV100.schema.safeParse(
+          parseMirroredDraftRow(take.submitted)?.content,
+        )
+      : null;
+  const matches = (content: JsonContent): boolean =>
+    fingerprint === undefined
+      ? submitted?.success === true &&
+        queueEditContentMatches(submitted.data, content)
+      : queueEditHostContentFingerprint(content) === fingerprint;
   return (
     state.queue.items.some(
       (row) =>
         row.kind === "prompt" &&
-        row.messageId === proof.messageId &&
-        queueEditHostContentFingerprint(row.message.content) ===
-          proof.fingerprint,
+        row.messageId === messageId &&
+        matches(row.message.content),
     ) ||
     state.messages.some(
       (row) =>
         row.role === "user" &&
-        row.messageId === proof.messageId &&
-        queueEditHostContentFingerprint(row.message.content) ===
-          proof.fingerprint,
+        row.messageId === messageId &&
+        matches(row.message.content),
     )
   );
 }

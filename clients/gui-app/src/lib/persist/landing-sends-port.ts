@@ -18,6 +18,7 @@ import type {
   LandingSendsRequest,
   LandingSendsResponse,
   LandingSendsView,
+  QueueEditDraftEvidence,
   QueueEditDraftProof,
 } from "@traycer-clients/shared/landing-send-operations";
 import type {
@@ -515,7 +516,7 @@ export function trackDesktopQueueEditDraft(
   scope: ChatDraftSendScope | null,
   actionId: string,
   drafts: readonly DesktopDraftDelivery[] | undefined,
-  queueEditProof: QueueEditDraftProof | undefined,
+  queueEditProof: QueueEditDraftEvidence | undefined,
 ): boolean {
   return trackChatDraft(scope, actionId, drafts, {
     queueEdit: true,
@@ -532,7 +533,7 @@ function trackChatDraft(
     readonly clientActionId?: string;
     readonly retriesActionId?: string;
     readonly submissionFingerprint?: string;
-    readonly queueEditProof?: QueueEditDraftProof | undefined;
+    readonly queueEditProof?: QueueEditDraftEvidence | undefined;
   },
 ): boolean {
   if (bridge === null) return true;

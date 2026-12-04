@@ -144,6 +144,7 @@ type RetireDraftRequest = Extract<
 // The taken ID and its host route stay fixed through settlement.
 const trackedDraftSchema = desktopDraftDeliverySchema.extend({
   take: draftTakeSchema.optional(),
+  // Older ledgers recorded this separately from the delete target.
   hadHostCopy: z.literal(true).optional(),
 });
 const trackedChatSendSchema = chatDraftSendSchema.extend({
@@ -206,10 +207,7 @@ export interface LandingSendsLedger {
   unreadIndexRevision?(): number | null;
   unreadIndexAllowsSends?(): boolean;
   mirroredDraftOwner?(draftId: string): string | null;
-  keptChatDraftIsSafe?(
-    take: DraftTake,
-    owningHost: string | undefined,
-  ): boolean;
+  keptChatDraftIsSafe?(take: DraftTake): boolean;
   clearFence(): {
     readonly revision: number;
     readonly generation: number;
@@ -1265,7 +1263,6 @@ export class LandingSendStore {
           target:
             owner == null ? draft.target : { ...draft.target, hostId: owner },
           take,
-          ...(owner == null ? {} : { hadHostCopy: true }),
         });
       } else {
         drafts.push(draft);
@@ -1933,7 +1930,7 @@ export class LandingSendStore {
       ].flatMap((send) =>
         send.queueEdit === true &&
         sameChatDraftScope(send, scope) &&
-        send.queueEditProof !== undefined
+        send.queueEditProof?.fingerprint !== undefined
           ? [send.queueEditProof.messageId]
           : [],
       ),
@@ -1956,7 +1953,11 @@ export class LandingSendStore {
       ? new Map<string, QueueEditDraftProof>()
       : (this.unverifiedQueueEdits.get(key)?.proofs ??
         new Map<string, QueueEditDraftProof>());
-    for (const proof of proofs) observed.set(queueEditProofKey(proof), proof);
+    for (const proof of proofs)
+      observed.set(
+        queueEditProofKey(proof.messageId, proof.fingerprint),
+        proof,
+      );
     if (!known) this.unverifiedQueueEdits.set(key, { scope, proofs: observed });
     const actions = [
       ...this.knownChatSends,
@@ -1966,8 +1967,13 @@ export class LandingSendStore {
     ].flatMap((send) =>
       send.queueEdit === true &&
       sameChatDraftScope(send, scope) &&
-      send.queueEditProof !== undefined &&
-      observed.has(queueEditProofKey(send.queueEditProof))
+      send.queueEditProof?.fingerprint !== undefined &&
+      observed.has(
+        queueEditProofKey(
+          send.queueEditProof.messageId,
+          send.queueEditProof.fingerprint,
+        ),
+      )
         ? [send.messageId]
         : [],
     );
@@ -2057,7 +2063,7 @@ export class LandingSendStore {
         !sameChatDraftScope(send, scope)
       )
         continue;
-      for (const { draftId, target, take, hadHostCopy } of send.drafts) {
+      for (const { draftId, target, take } of send.drafts) {
         if (
           this.readyState().retirements.entries.has(draftId) ||
           this.takenDraftReceipts.has(draftId)
@@ -2066,10 +2072,7 @@ export class LandingSendStore {
         if (take !== undefined) {
           if (
             take.kept !== null &&
-            this.options.ledger.keptChatDraftIsSafe?.(
-              take,
-              hadHostCopy ? target.hostId : undefined,
-            ) === false
+            this.options.ledger.keptChatDraftIsSafe?.(take) === false
           ) {
             this.holdChatDelivery(scope, [send.messageId], queueEdit);
             this.scheduleRetirementRetry();
@@ -2120,7 +2123,7 @@ export class LandingSendStore {
         !this.readyState().chatSends.includes(send)
       )
         continue;
-      for (const { take, draftId, target, hadHostCopy } of send.drafts) {
+      for (const { take, draftId, target } of send.drafts) {
         if (
           take === undefined ||
           this.readyState().retirements.entries.has(draftId) ||
@@ -2171,16 +2174,9 @@ export class LandingSendStore {
             retry = true;
             continue;
           }
-          // An existing chat's composer is a durable destination even
-          // while no window has an editor mounted to publish its new ID.
-          const composerReturn =
-            send.returned === "slot" && take.address.kind === "chat-composer";
           if (
             (send.returned === "slot" || take.kept !== null) &&
-            this.options.ledger.keptChatDraftIsSafe?.(
-              take,
-              hadHostCopy && !composerReturn ? target.hostId : undefined,
-            ) === false
+            this.options.ledger.keptChatDraftIsSafe?.(take) === false
           ) {
             retry ||= mayRestore || send.returned === "saved";
             continue;
@@ -2225,7 +2221,7 @@ export class LandingSendStore {
     const handBack = boundChatHandBack(send, take);
     return (
       this.options.ledger.restoreChatDraftTake?.(handBack, true) !== true &&
-      this.options.ledger.keptChatDraftIsSafe?.(handBack, undefined) !== false
+      this.options.ledger.keptChatDraftIsSafe?.(handBack) !== false
     );
   }
 
@@ -3501,8 +3497,8 @@ function takenDelivery(
   };
 }
 
-function queueEditProofKey(proof: QueueEditDraftProof): string {
-  return JSON.stringify([proof.messageId, proof.fingerprint]);
+function queueEditProofKey(messageId: string, fingerprint: string): string {
+  return JSON.stringify([messageId, fingerprint]);
 }
 
 function sameChatDraftScope(
@@ -3535,7 +3531,7 @@ function sameChatDraftSubmission(
     return false;
   const hasWireProof =
     current.submissionFingerprint !== undefined ||
-    current.queueEditProof !== undefined;
+    current.queueEditProof?.fingerprint !== undefined;
   if (!hasWireProof && current.drafts.length !== requested.drafts.length)
     return false;
   return requested.drafts.every((draft) =>
