@@ -5,10 +5,35 @@ import type {
 } from "@traycer-clients/shared/preference-field-edits";
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
 import { appLogger } from "@/lib/logger";
+import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
 import {
   desktopPreferencesBridged,
+  isProjectingDraftRecord,
   preferenceStorage,
 } from "@/lib/persist/preference-storage";
+
+interface ProjectedMirrorDraft {
+  readonly draftId: string | null;
+  readonly generation: number;
+  readonly syncedGeneration: number;
+}
+
+export function mirrorNewlyProjectedDrafts(
+  name: string,
+  before: Readonly<Record<string, ProjectedMirrorDraft | undefined>>,
+  after: Readonly<Record<string, ProjectedMirrorDraft | undefined>>,
+): void {
+  if (!isProjectingDraftRecord(name)) return;
+  for (const [address, draft] of Object.entries(after)) {
+    if (
+      draft !== undefined &&
+      draft.draftId !== null &&
+      draft.draftId !== before[address]?.draftId &&
+      draft.generation > draft.syncedGeneration
+    )
+      notifyDraftLocalEdit(draft.draftId);
+  }
+}
 
 /**
  * Whether this window's unsent drafts are kept by the desktop's main process,

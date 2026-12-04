@@ -31,6 +31,7 @@ export function bindDesktopAccountRetirement(
     return new Set([...sends, ...landing, ...windows]);
   });
   records.landing.setAccountRetirementEvidence(ready);
+  records.landing.bindDraftAccountSession(session);
   records.windows.setAccountRetirementEvidence(ready);
   let sessionChangedWhileHeld = false;
   const resume = (projection: VerifiedDesktopAuthSessionSnapshot): void => {

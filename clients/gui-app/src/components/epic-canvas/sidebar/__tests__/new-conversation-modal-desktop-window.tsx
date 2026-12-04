@@ -1,4 +1,5 @@
 import type { ComponentType } from "react";
+import { Selection } from "@tiptap/pm/state";
 import { expect } from "vitest";
 import type { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import {
@@ -7,14 +8,6 @@ import {
 } from "@/lib/persist/__tests__/desktop-draft-window";
 import { testState } from "./new-conversation-modal-test-mocks";
 
-/**
- * The in-Epic new-conversation modal in a desktop window over `clearing`, a
- * main process. The REAL modal body and editor over the real drafts store,
- * loaded as the window loads them (after the window's launch, so the store
- * is the main process's). A suite imports `new-conversation-modal-test-mocks`
- * first, and opens one window per file: a second module graph in a file
- * keeps the first's mocked modules.
- */
 /**
  * The window's modal for `epic-1`, mounted with its editor ready, in a window
  * whose preferences are open, or attach only on the retry of a first open
@@ -25,12 +18,18 @@ export async function openModalWindow(
   mountAt:
     | "preferences-open"
     | "before-preferences-attach"
-    | { readonly install: () => Promise<void> },
+    | {
+        readonly install: () => Promise<void>;
+        readonly windowId?: string;
+        readonly keepDefaultMode?: true;
+      },
   setCleanup: (cleanup: () => void) => void,
 ) {
   let attachLate: (key: string) => Promise<void> = async () => {};
   if (mountAt !== "before-preferences-attach") {
-    await launchDesktopDraftWindow(clearing, "w2", null);
+    const windowId =
+      typeof mountAt === "object" ? (mountAt.windowId ?? "w2") : "w2";
+    await launchDesktopDraftWindow(clearing, windowId, null);
     if (typeof mountAt === "object") await mountAt.install();
   } else {
     ({ attach: attachLate } = await launchDesktopDraftWindowAttachingLate(
@@ -41,8 +40,8 @@ export async function openModalWindow(
   }
   const React = await import("react");
   const rtl = await import("@testing-library/react");
-  const { QueryClientProvider } = await import("@tanstack/react-query");
-  const { createAppQueryClient } = await import("@/lib/query-client");
+  const { QueryClient, QueryClientProvider } =
+    await import("@tanstack/react-query");
   const { SurfacePresentationBoundary } =
     await import("@/components/layout/surface-presentation-boundary");
   const { Dialog, DialogContent } = await import("@/components/ui/dialog");
@@ -58,14 +57,15 @@ export async function openModalWindow(
     await import("@/lib/composer/tiptap-json-content");
   const { persistKey, STORE_KEYS } = await import("@/lib/persist");
   const box = await import("@/components/bots/__tests__/bot-box-test-support");
-  useNewConversationModalStore.getState().setComposerMode("epic-1", "chat");
+  if (typeof mountAt !== "object" || mountAt.keepDefaultMode !== true)
+    useNewConversationModalStore.getState().setComposerMode("epic-1", "chat");
 
   const Modal: ComponentType = () => {
     const [transient] = React.useState(() => ({
       pickerStore: createComposerPickerStore(),
     }));
     const dismissPickerRef = React.useRef<(() => boolean) | null>(null);
-    const [queryClient] = React.useState(() => createAppQueryClient());
+    const [queryClient] = React.useState(() => new QueryClient());
     return (
       <QueryClientProvider client={queryClient}>
         <SurfacePresentationBoundary visible focused>
@@ -88,16 +88,45 @@ export async function openModalWindow(
       </QueryClientProvider>
     );
   };
-  setCleanup(rtl.cleanup);
-  rtl.render(<Modal />);
+  const previousInputs = new Set(
+    document.querySelectorAll<HTMLElement>("[contenteditable=true]"),
+  );
+  const { unmount } = rtl.render(<Modal />);
+  setCleanup(unmount);
   await rtl.waitFor(() => {
     expect(testState.editorRef?.current?.isReady()).toBe(true);
   });
-  const input = () => box.editableIn(document.body);
+  const editorRef = testState.editorRef;
+  const input = () => {
+    const found = [
+      ...document.querySelectorAll<HTMLElement>("[contenteditable=true]"),
+    ].find((element) => !previousInputs.has(element));
+    if (found === undefined) throw new Error("the modal editor is unavailable");
+    return found;
+  };
   return {
+    unmount,
     act: rtl.act,
-    submit: () => rtl.act(() => Promise.resolve(testState.bodySubmit?.())),
+    submit: () =>
+      rtl.act(() =>
+        Promise.resolve(
+          editorRef === null ? undefined : testState.submits.get(editorRef)?.(),
+        ),
+      ),
     type: (text: string) => box.typeInto(input(), text),
+    typeAuthor: (text: string) => {
+      const { view } = box.editorOf(input());
+      rtl.act(() => {
+        // jsdom has no contenteditable default insert. Give ProseMirror the
+        // text and the default transaction the browser input would provide.
+        const position = Selection.atEnd(view.state.doc).to;
+        const insert = () => view.state.tr.insertText(text, position);
+        const handled = view.someProp("handleTextInput", (handler) =>
+          handler(view, position, position, text, insert),
+        );
+        if (!handled) view.dispatch(insert());
+      });
+    },
     /** Undo, as the keyboard does. */
     undo: () => {
       rtl.act(() => {
@@ -115,7 +144,7 @@ export async function openModalWindow(
       });
     },
     editorText: (): string => {
-      const handle = testState.editorRef?.current ?? null;
+      const handle = editorRef?.current ?? null;
       if (handle === null) throw new Error("the modal's editor is not mounted");
       return extractPlainTextFromComposerJSONContent(handle.getJSON());
     },

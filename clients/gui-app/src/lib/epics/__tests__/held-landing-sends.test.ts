@@ -1636,13 +1636,9 @@ describe("a landing Send on the desktop", () => {
         ).toEqual(expected);
         expect(shownDrafts(renderer)).toEqual(expected.map(([id]) => id));
         if (versionEvidence === true) {
-          expect(
-            main.store.mirroredRetirement("identified-mirrored-draft"),
-          ).toMatchObject({
-            fingerprint: "submitted-version",
-            sentRevision: 2,
-            sentClearGeneration: 0,
-          });
+          expect(main.store.retiredState("identified-mirrored-draft")).toBe(
+            "live",
+          );
         }
         return;
       }

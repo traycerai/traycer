@@ -2,6 +2,7 @@ import {
   draftMirrorRequestLifetime,
   draftMirrorWriteIsCurrent,
   draftMirrorWriteSignal,
+  mirroredDraftWriteSignal,
 } from "./draft-mirror-write-lifetime";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { v4 as uuidv4 } from "uuid";
@@ -488,7 +489,7 @@ async function publishRestoredDraft(
   try {
     await putDraftBlobsForWrite(hostId, client, write, {
       ownerUserId: currentDraftBlobOwnerId(),
-      lifetime: signal,
+      lifetime: mirroredDraftWriteSignal(signal, write.draftId, write.kind),
     });
     // Blob upload yielded: a mounted session may now own this write.
     if (!draftMirrorWriteIsCurrent(signal) || !stillUnmounted()) return;

@@ -168,8 +168,13 @@ it("keeps a refused modal Send, then retires its owning host's draft on delivery
     chatId: "chat-created",
     initialTurnStarted: true,
   });
+  ledger.fs.failNext = "write";
   await modal.submit();
   expect(testState.createChat).toHaveBeenCalledTimes(1);
+  await modal.act(() => {
+    clock.advance(1_000);
+    return main.flush();
+  });
   expect(ledger.store.retiredState(offered.draftId)).toBe("retired");
   await modal.act(() => main.flush());
   expect(await readFile(record, "utf8")).not.toContain(offered.draftId);

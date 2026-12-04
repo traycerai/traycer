@@ -401,6 +401,160 @@ afterEach(async () => {
   windowsDirectory = "";
 });
 
+describe("landing draft folders during an import index hold", () => {
+  const hostId = "host-1";
+  const savedFolders = ["/last-folder", "/last-repo"];
+  const folder = (path: string) => ({
+    path,
+    name: path.slice(1),
+    repoIdentifier: null,
+    hostId,
+  });
+
+  async function launchWithHeldFolders(holdFolderRead: boolean): Promise<{
+    main: DesktopStateTestMain;
+    recover: () => Promise<void>;
+  }> {
+    const earlier = await launchMain();
+    await launchDesktopDraftWindow(earlier, "w0", null);
+    const { useWorkspaceFoldersStore } =
+      await import("@/stores/workspace/workspace-folders-store");
+    const savedHost = holdFolderRead ? "other-host" : hostId;
+    useWorkspaceFoldersStore.getState().addResolvedFolders(
+      savedHost,
+      savedFolders.map((path) => ({ ...folder(path), hostId: savedHost })),
+    );
+    await earlier.quit();
+
+    let readable = false;
+    let foldersReadable = !holdFolderRead;
+    const main = await DesktopStateTestMain.createIn(
+      directory,
+      new DesktopStateTestAuthSession(),
+      {
+        ...nodeDesktopStateFs,
+        readFile: (path) =>
+          (!readable && path.endsWith("/import.json")) ||
+          (!foldersReadable && path.endsWith("/workspace-folders.json"))
+            ? Promise.reject(
+                Object.assign(new Error("unreadable index"), {
+                  code: "EACCES",
+                }),
+              )
+            : nodeDesktopStateFs.readFile(path),
+      },
+    );
+    mains.push(main);
+    return {
+      main,
+      recover: async () => {
+        readable = true;
+        await main.flush();
+        if (!foldersReadable) {
+          foldersReadable = true;
+          await main.flush();
+        }
+      },
+    };
+  }
+
+  it.each(["sibling", "own", "sibling with late folder read"] as const)(
+    "uses recovered folder memory only for an untouched draft ($0 pick)",
+    async (picker) => {
+      vi.useRealTimers();
+      const { main, recover } = await launchWithHeldFolders(
+        picker === "sibling with late folder read",
+      );
+      const { disk, windows } = await openWindowFile(main);
+      await launchDesktopDraftWindow(main, "w2", null);
+      const w2 = (await import("@/stores/workspace/workspace-folders-store"))
+        .useWorkspaceFoldersStore;
+      await launchDesktopDraftWindow(main, "w0", null);
+      const {
+        applyLandingDraftDesktopProjection,
+        setLandingDraftDesktopProjectionBridge,
+        useLandingDraftStore,
+      } = await import("@/stores/home/landing-draft-store");
+      const { useWorkspaceFoldersStore, selectWorkspaceFoldersBucket } =
+        await import("@/stores/workspace/workspace-folders-store");
+      const { useSelectionAuthorityStore } =
+        await import("@/stores/host/selection-authority-store");
+      const { onPreferenceLedgerReady, preferenceLedgerHeld } =
+        await import("@/lib/persist/preference-storage");
+      const { createDesktopPerWindowProjectionBridge } =
+        await import("@/lib/windows/per-window-projection-debounce");
+      const projection = createDesktopPerWindowProjectionBridge({
+        update: (patch) => windows.update("w0", patch),
+      });
+      setLandingDraftDesktopProjectionBridge(projection);
+      applyLandingDraftDesktopProjection(windows.landingProjection("w0"));
+      useSelectionAuthorityStore.setState({
+        attached: true,
+        effectiveHostId: hostId,
+      });
+      const draft = useLandingDraftStore.getState();
+      const id = draft.createDraft(null);
+      draft.setDraftContent(id, doc("typed during the hold"), null);
+      const rows = () => useLandingDraftStore.getState().drafts;
+      const seed = () => {
+        for (const row of rows()) draft.seedUnseededDraft(row.id, hostId);
+      };
+      // Let the draft consume every folder broadcast before the next arrives,
+      // as a composer can do between Electron IPC deliveries.
+      const stopFolders = useWorkspaceFoldersStore.subscribe(seed);
+      const stopLedger = onPreferenceLedgerReady(seed);
+      const pickedFolder = folder("/picked");
+      let uneditedId = id;
+      try {
+        expect(preferenceLedgerHeld()).toBe(true);
+        if (picker !== "own") {
+          w2.getState().addResolvedFolders(hostId, [pickedFolder]);
+          w2.getState().removeFolder(hostId, pickedFolder.path);
+        } else {
+          useWorkspaceFoldersStore
+            .getState()
+            .addResolvedFolders(hostId, [pickedFolder]);
+          draft.addDraftResolvedFolders(id, [pickedFolder]);
+          uneditedId = draft.createDraft(null);
+        }
+        await projection.flush();
+        await recover();
+        await projection.flush();
+        await disk.flush();
+
+        const defaults =
+          picker === "sibling with late folder read" ? [] : savedFolders;
+        const remembered =
+          picker === "own" ? [...defaults, pickedFolder.path] : defaults;
+        expect(
+          selectWorkspaceFoldersBucket(
+            useWorkspaceFoldersStore.getState(),
+            hostId,
+          ).folders,
+        ).toEqual(remembered);
+        const reopened = (await openWindowFile(main)).windows.get(
+          "w0",
+        ).landingDrafts;
+        expect(reopened.find((row) => row.id === uneditedId)).toMatchObject({
+          workspace: { folders: remembered },
+        });
+        expect(reopened.find((row) => row.id === id)).toMatchObject({
+          content: doc("typed during the hold"),
+          workspace: {
+            folders: picker === "own" ? [pickedFolder.path] : remembered,
+          },
+        });
+      } finally {
+        stopLedger();
+        stopFolders();
+        projection.dispose();
+        setLandingDraftDesktopProjectionBridge(null);
+        await disk.flush();
+      }
+    },
+  );
+});
+
 describe("durable chat composer drafts", () => {
   it("brings a typed draft back after Chromium loses its Local Storage", async () => {
     const main = await launchMain();

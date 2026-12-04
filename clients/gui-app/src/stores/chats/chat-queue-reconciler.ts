@@ -19,6 +19,7 @@ import {
 } from "@/lib/composer/content-recovery";
 import type {
   AcceptedChatAction,
+  ChatSendRestore,
   ChatRestoreSlot,
   FailedSendRestorationState,
   PendingChatAction,
@@ -310,7 +311,7 @@ export type ReconcileSnapshotPatch = {
 export const WORKTREE_SUPERSEDED_STATEMENT =
   "Its staged worktree was taken by a later message and was not restored, so a resend runs against this chat's current worktree unless you pick one.";
 
-export interface UnrecoverableSend {
+export interface UnrecoverableSend extends ChatSendRestore {
   readonly clientActionId: string;
   readonly content: JsonContent;
   /**
@@ -414,7 +415,7 @@ function quotedDraftOf(content: JsonContent): string | null {
  * no restore can read back. So the document travels beside the notice, from
  * the one function that builds every last-copy notice there is.
  */
-export interface UnrecoverableSendPrompt {
+export interface UnrecoverableSendPrompt extends ChatSendRestore {
   readonly clientActionId: string;
   readonly content: JsonContent;
   /** The sidecar travels with the document; see {@link UnrecoverableSend}. */
@@ -435,6 +436,8 @@ export function unrecoverableSendPrompt(
     clientActionId: send.clientActionId,
     content: send.content,
     browserAnnotations: send.browserAnnotations,
+    ...(send.lifetime === undefined ? {} : { lifetime: send.lifetime }),
+    ...(send.mainDisplaced === true ? { mainDisplaced: true } : {}),
     reason: `${send.circumstance}.${deadSendAccountClauses(send.account, false)}`,
     reasonIsRemovedProfile: send.reasonIsRemovedProfile,
   };
@@ -1271,8 +1274,7 @@ export function reconcileSnapshotChange(
       if (next.failedSendRestoration !== null) {
         const reconnectLastCopy: UnrecoverableSend = {
           clientActionId: pending.clientActionId,
-          content: pending.restore.content,
-          browserAnnotations: pending.restore.browserAnnotations,
+          ...pending.restore,
           circumstance: "A message was not confirmed after reconnect",
           reasonIsRemovedProfile: false,
           account: {
@@ -1465,8 +1467,7 @@ function reconcileAcceptedSends(
       if (next.failedSendRestoration !== null) {
         const queuedLastCopy: UnrecoverableSend = {
           clientActionId: accepted.clientActionId,
-          content: accepted.restore.content,
-          browserAnnotations: accepted.restore.browserAnnotations,
+          ...accepted.restore,
           circumstance: "A queued message was not confirmed after reconnect",
           reasonIsRemovedProfile: false,
           account,
@@ -1704,8 +1705,8 @@ export function reconcileTurnSettled(
     )
     .map((message) => ({
       clientActionId: message.clientActionId,
+      ...message.restore,
       content: message.content,
-      browserAnnotations: message.restore.browserAnnotations,
       circumstance: "A message was not recorded before the turn stopped",
       reasonIsRemovedProfile: false,
       account: {

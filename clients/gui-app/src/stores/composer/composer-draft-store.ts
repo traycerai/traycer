@@ -1,7 +1,10 @@
 import {
+  authoredDesktopDraft,
+  desktopDraftTakeSource,
+} from "@/lib/persist/draft-take-source";
+import {
   desktopDraftDeliverySchema,
   serializeUnstampedMirroredDraft,
-  mirroredDraftFingerprint,
 } from "@traycer-clients/shared/landing-send-operations";
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
@@ -9,10 +12,7 @@ import {
   persistRouted,
   projectRoutedStore,
 } from "@/lib/persist/routed-persist";
-import {
-  preferenceStorage,
-  subscribeDraftsClear,
-} from "@/lib/persist/preference-storage";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import {
   desktopLandingDraftAdmission,
   type DesktopDraftDelivery,
@@ -21,6 +21,7 @@ import { deserializedEntries } from "@/lib/persist/serialized-entries";
 import {
   draftsServedByMainProcess,
   hydrateWhenDraftRecordServed,
+  mirrorNewlyProjectedDrafts,
   sendDraftEdit,
   sendDraftFieldEdits,
   servedDraftRecord,
@@ -34,6 +35,7 @@ import {
   persistedComposerDraftId,
   migratedLegacyComposerDraftId,
   mintDraftId,
+  mintSendableComposerDraftId,
 } from "@/lib/drafts/draft-ids";
 import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
 import {
@@ -71,8 +73,7 @@ export interface DraftSelection {
 }
 
 export interface DraftState {
-  readonly admittedRevision?: number | undefined;
-  readonly admittedClearGeneration?: number | undefined;
+  readonly draftEditId?: string | undefined;
   readonly returnedDraftDeliveries?:
     | readonly DesktopDraftDelivery[]
     | undefined;
@@ -438,15 +439,6 @@ function isDraftSelection(value: unknown): value is DraftSelection {
   );
 }
 
-const detachedComposerDrafts = new Map<
-  string,
-  {
-    readonly draftId: string;
-    readonly fingerprint: string;
-  }
->();
-subscribeDraftsClear(() => detachedComposerDrafts.clear());
-
 export const useComposerDraftStore = create<ComposerDraftStore>()(
   persistRouted(
     (set, get) => ({
@@ -609,8 +601,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
               [key]: {
                 ...current,
                 draftId,
-                admittedRevision: undefined,
-                admittedClearGeneration: undefined,
+                draftEditId: undefined,
                 hostRevision: 0,
                 ownerHostId: null,
                 origin: null,
@@ -802,22 +793,6 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           drafts,
           rowsServedAsHeld(persistedState, currentState.drafts),
         );
-        for (const [key, detached] of detachedComposerDrafts) {
-          const saved = drafts[key];
-          if (saved === undefined) {
-            if (desktopLandingDraftAdmission(detached.draftId) === "retired")
-              detachedComposerDrafts.delete(key);
-            continue;
-          }
-          if (
-            saved.draftId === detached.draftId &&
-            composerDraftFingerprint(saved) === detached.fingerprint
-          ) {
-            drafts[key] = currentState.drafts[key];
-          } else {
-            detachedComposerDrafts.delete(key);
-          }
-        }
         const { pendingSubmittedDraftDeletes, movedFences } =
           savedFences(persistedState);
         sendFenceMoves(movedFences);
@@ -832,8 +807,32 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
  * the window's own), and never a pasted image still pending, whose caret
  * goes with it.
  */
-export function composerDraftFingerprint(draft: DraftState): string {
-  return mirroredDraftFingerprint({ ...persistedDraftRow(draft) });
+export function composerDraftTakeSource(address: ChatDraftAddress) {
+  const draft = readComposerDraftSnapshot(address);
+  const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
+  return desktopDraftTakeSource(
+    { kind: "chat-composer", key: chatDraftKey(address) },
+    draft.draftId,
+    row,
+  );
+}
+
+export function recordComposerAuthoredEdit(address: ChatDraftAddress): void {
+  const key = chatDraftKey(address);
+  const draft = readComposerDraftSnapshot(address);
+  const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
+  const draftEditId = authoredDesktopDraft(
+    { kind: "chat-composer", key },
+    draft.draftId,
+    row,
+  );
+  if (draftEditId !== null)
+    useComposerDraftStore.setState((state) => ({
+      drafts: {
+        ...state.drafts,
+        [key]: { ...draft, draftEditId },
+      },
+    }));
 }
 
 function persistedDraftRow(draft: DraftState): DraftState {
@@ -937,16 +936,8 @@ function parsePersistedComposerDrafts(
       resetEpoch: normalizedLegacyResetEpoch(value) + 1,
       revision: normalizedLegacyRevision(value),
       draftId: persistedComposerDraftId(value, address.chatId),
-      ...(typeof value.admittedClearGeneration === "number"
-        ? {
-            admittedClearGeneration: normalizedNonNegative(
-              value.admittedClearGeneration,
-            ),
-          }
-        : {}),
-      ...(typeof value.admittedRevision === "number"
-        ? { admittedRevision: normalizedNonNegative(value.admittedRevision) }
-        : {}),
+      draftEditId:
+        typeof value.draftEditId === "string" ? value.draftEditId : undefined,
       hostRevision: normalizedNonNegative(value.hostRevision),
       lastTouchedAt: normalizedNonNegative(value.lastTouchedAt),
       generation: 1,
@@ -1014,12 +1005,6 @@ export function detachComposerDraftAfterDispatch(
   projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
     useComposerDraftStore.setState((state) => {
       const current = ensureDraft(state.drafts, key);
-      if (current.draftId !== null) {
-        detachedComposerDrafts.set(key, {
-          draftId: current.draftId,
-          fingerprint: composerDraftFingerprint(current),
-        });
-      }
       return {
         drafts: {
           ...state.drafts,
@@ -1043,13 +1028,13 @@ export function restoreComposerDraftIdentity(
   } | null,
   accountId: string | null,
 ): void {
-  const deliveries = restore?.draftDeliveries?.filter(
-    ({ target }) => target.accountId === accountId,
+  const deliveries = restore?.draftDeliveries?.flatMap(
+    ({ target, draftId, sourceChatId }) =>
+      target.accountId === accountId ? [{ draftId, target, sourceChatId }] : [],
   );
   if (deliveries === undefined || deliveries.length === 0) return;
   const key = writableChatDraftKey(address);
   if (key === null) return;
-  detachedComposerDrafts.delete(key);
   const original = deliveries.find(
     ({ sourceChatId, target }) =>
       sourceChatId === address.chatId && target.retract !== true,
@@ -1097,7 +1082,7 @@ function touchLocalComposerDraft(
   let draftId = "";
   useComposerDraftStore.setState((state) => {
     const current = ensureDraft(state.drafts, key);
-    draftId = current.draftId ?? mintDraftId();
+    draftId = current.draftId ?? mintSendableComposerDraftId();
     return {
       drafts: {
         ...state.drafts,
@@ -1499,6 +1484,13 @@ function normalizedNonNegative(value: unknown): number {
 }
 
 if (draftHome.kind === "desktop") {
+  useComposerDraftStore.subscribe((next, previous) => {
+    mirrorNewlyProjectedDrafts(
+      COMPOSER_DRAFTS_KEY,
+      previous.drafts,
+      next.drafts,
+    );
+  });
   hydrateWhenDraftRecordServed(COMPOSER_DRAFTS_KEY, () => {
     void useComposerDraftStore.persist.rehydrate();
   });
