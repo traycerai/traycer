@@ -2540,6 +2540,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const hasAdmitted = admittedLeases.some(
       (lease) =>
         this.isUsable(lease.hostId, admittedLeases) &&
+        (lease.status === "ready" ||
+          (this.isIncumbentHost(lease.hostId) &&
+            this.hasProvedAliveAtLeastOnce(lease.hostId))) &&
         (lease.hostId === targetHostId ||
           lease.hostId === localHostId ||
           this.isAutomaticCandidate(lease.hostId, admittedLeases)),
@@ -3319,6 +3322,19 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (cause === "activate" && effective === next.targetHostId) {
       this.departures.length = 0;
       return;
+    }
+    // A fulfilled entry preserves preference while its host is effective.
+    // If that host is left while still usable, it was not a departure: retire
+    // it and its lower-ranked history before processing the new selection.
+    if (
+      previous !== null &&
+      previous !== effective &&
+      this.isUsable(previous, leases)
+    ) {
+      const previousEntry = this.departures.findIndex(
+        (entry) => entry.hostId === previous,
+      );
+      if (previousEntry >= 0) this.departures.splice(previousEntry);
     }
     const returned = this.departures.findIndex(
       (entry) => entry.hostId === effective,

@@ -134,6 +134,98 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it("immediately serves a ready computer when the pool's fallback never answered", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: true,
+    });
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "dial",
+      hostId: "a",
+      attemptId: "a-success",
+      outcome: "success",
+      absentParkId: null,
+      transportKind: "remote-relay",
+      at: s.clock.now(),
+    });
+    expect(s.effective()).toBe("a");
+    s.refuse("a");
+    expect(s.effective()).toBe("b");
+    s.answer("a");
+    expect(s.effective()).toBe("a");
+    expect(s.servingPeer()).toEqual(computer("a"));
+    s.authority.dispose();
+  });
+
+  it("does not await a healthy prior return and still tracks a later local departure", async () => {
+    const s = scene({
+      hostIds: ["a", "b", "d"],
+      preferred: "d",
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.refuse("d");
+    s.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+    expect(s.effective()).toBe("a");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    expect(s.effective()).toBe("b");
+    s.answer("a");
+    s.clock.advance(RETURN_MS);
+    expect(s.effective()).toBe("a");
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "session",
+      hostId: "local",
+      sessionId: "local-old",
+      transition: "established",
+      transportKind: "local-ws",
+      hostInstanceId: "old",
+      at: s.clock.now(),
+    });
+    s.authority.fleet.publish(0, "local", [
+      fleetHost("a", "remote"),
+      fleetHost("b", "remote"),
+      fleetHost("d", "remote"),
+      fleetHost("local", "local"),
+    ]);
+    s.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+    expect(s.effective()).toBe("local");
+    expect(s.engine.snapshot().awaitedHostIds).toEqual(["d"]);
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "final-stop",
+      hostId: "local",
+      hostInstanceId: "old",
+      at: s.clock.now(),
+    });
+    expect(s.effective()).toBe("a");
+    expect(s.engine.snapshot().awaitedHostIds).toEqual(["d", "local"]);
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "session",
+      hostId: "local",
+      sessionId: "local-old",
+      transition: "lost",
+      transportKind: "local-ws",
+      at: s.clock.now(),
+    });
+    await Promise.resolve();
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "session",
+      hostId: "local",
+      sessionId: "local-new",
+      transition: "established",
+      transportKind: "local-ws",
+      hostInstanceId: "new",
+      at: s.clock.now(),
+    });
+    s.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+    expect(s.effective()).toBe("a");
+    s.clock.advance(RETURN_MS - FAILOVER_CANDIDATE_STABILITY_MS);
+    expect(s.effective()).toBe("local");
+    s.authority.dispose();
+  });
+
   it.each([false, true])(
     "does not hold an ineligible incumbent during the no-alternative return (pool %s)",
     (poolConfigured) => {
@@ -274,7 +366,7 @@ describe("return admission during other decisions", () => {
     s.clock.advance(CEILING_MS);
     expect(s.effective()).toBe("b");
     s.answer("a");
-    expect(s.effective()).toBe("b");
+    expect(s.effective()).toBe("a");
     s.engine.ingestEvidence(WINDOW, s.incarnationId, {
       kind: "dial",
       hostId: "b",
