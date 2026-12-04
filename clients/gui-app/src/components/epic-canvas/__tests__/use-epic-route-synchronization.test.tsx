@@ -2137,6 +2137,40 @@ describe("useEpicRouteSynchronization", () => {
       });
     });
 
+    it("reads the chats a result names a number of times that does not grow with the cloud's rows", async () => {
+      await withRealCanvas("Updated task", async ({ tabId, mount }) => {
+        testState.useRealResolver = true;
+        testState.records = [];
+        testState.cloudOwnerHostId = "host-1";
+        const listed = Array.from(
+          { length: 500 },
+          (_, index) => `cloud-${index}`,
+        );
+        testState.cloudChatIds = new Set(listed);
+        let reads = 0;
+        holdMigrationResult({
+          setAsideChatIds: new Proxy(
+            [{ ownerUserId: "user-1", chatId: "cloud-0" }],
+            {
+              get(target, key, receiver): unknown {
+                if (typeof key === "string" && /^\d+$/.test(key)) reads += 1;
+                return Reflect.get(target, key, receiver);
+              },
+            },
+          ),
+        });
+
+        mount(routeIntent(tabId, undefined, undefined));
+
+        await waitFor(() => {
+          expect(openedTileIds()).toEqual([
+            `published-chat:${EPIC_ID}:user-1:cloud-1`,
+          ]);
+        });
+        expect(reads).toBeLessThan(listed.length);
+      });
+    });
+
     it("keeps a landing made before the reason arrived", async () => {
       await landWith({
         chats: [{ ...kindlessBotChat("bot-1"), updatedAt: 1 }],

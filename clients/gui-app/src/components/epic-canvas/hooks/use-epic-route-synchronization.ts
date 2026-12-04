@@ -1117,34 +1117,34 @@ function landingCloudChatAmong(args: {
     if (owner !== null) leftOut.add(landingCloudChatKey(record.id, owner));
   }
   const cloudChats = cloudChatList?.chats ?? [];
+  const named = chatsNamedWithReason(epicState.chatMigration.result);
   for (const chat of cloudChats) {
-    if (
-      cloudChatNamedWithReason(chat, epicState.chatMigration.result, laneHostId)
-    ) {
-      leftOut.add(
-        landingCloudChatKey(chat.identity.chatId, chat.identity.ownerUserId),
-      );
-    }
+    if (chat.ownerHostId !== laneHostId) continue;
+    const key = landingCloudChatKey(
+      chat.identity.chatId,
+      chat.identity.ownerUserId,
+    );
+    if (named.has(key)) leftOut.add(key);
   }
   return landingCloudChat(cloudChats, leftOut);
 }
 
 /**
- * Whether the status lane's result names a listed chat of its host set aside
- * or unchecked, by the chat's own identity: a reason known before the chat's
- * record arrives. A listed chat's kind is not known, so the result's flag for
- * every kind-less chat is no reason here.
+ * The chats the status lane's result names set aside or unchecked, as
+ * {@link landingCloudChatKey} of their own identity: a reason known before the
+ * chat's record arrives, for a listed chat of the lane's host. A listed chat's
+ * kind is not known, so the result's flag for every kind-less chat is no
+ * reason here.
  */
-function cloudChatNamedWithReason(
-  chat: CloudChatSummary,
+function chatsNamedWithReason(
   result: ChatMigrationResult | null,
-  laneHostId: string | null,
-): boolean {
-  if (result === null || chat.ownerHostId !== laneHostId) return false;
-  const { chatId, ownerUserId } = chat.identity;
-  return [...result.setAsideChatIds, ...result.uncheckedChatIds].some(
-    (named) => named.chatId === chatId && named.ownerUserId === ownerUserId,
-  );
+): ReadonlySet<string> {
+  const named = new Set<string>();
+  if (result === null) return named;
+  for (const chat of [...result.setAsideChatIds, ...result.uncheckedChatIds]) {
+    named.add(landingCloudChatKey(chat.chatId, chat.ownerUserId));
+  }
+  return named;
 }
 
 /**
