@@ -33,12 +33,11 @@ import { prReviewThreadAnchor } from "./pr-conversation";
 import { formatPrCheckName } from "./pr-check-groups";
 
 /**
- * A chat or terminal agent a quote can be sent to. `id` is the composer draft
+ * A chat a quote can be sent to. `id` is the composer draft
  * key (`taskId`), which is what `appendQuoteToDraft` writes against.
  */
 export interface PrQuoteTarget {
   readonly id: string;
-  readonly kind: "chat" | "terminal-agent";
   readonly title: string;
   readonly updatedAt: number;
 }
@@ -173,8 +172,9 @@ export function buildPrDescriptionQuote(core: PrDetailCore): JsonContent {
  * so a PR quote and a transcript quote can never drift apart.
  */
 export function sendPrQuoteToTarget(
+  epicId: string,
   target: PrQuoteTarget,
   node: JsonContent,
 ): void {
-  appendQuoteToDraft(target.id, node);
+  appendQuoteToDraft({ epicId, chatId: target.id }, node);
 }

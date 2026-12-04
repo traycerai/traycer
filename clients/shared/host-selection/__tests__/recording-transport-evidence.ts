@@ -24,9 +24,22 @@ export type RecordedTransportEvidence =
       readonly transportKind: SelectionTransportKind;
     }
   | {
+      readonly kind: "hostAbsenceEnded";
+      readonly hostId: string;
+      readonly parkId: string;
+      readonly transportKind: SelectionTransportKind;
+    }
+  | {
       readonly kind: "dialRefusal";
       readonly hostId: string;
       readonly attemptId: string;
+      readonly transportKind: SelectionTransportKind;
+    }
+  | {
+      readonly kind: "dialHostAbsent";
+      readonly hostId: string;
+      readonly attemptId: string;
+      readonly parkId: string;
       readonly transportKind: SelectionTransportKind;
     }
   | {
@@ -104,6 +117,34 @@ export class RecordingTransportEvidence implements TransportEvidenceReporter {
       kind: "dialRefusal",
       hostId,
       attemptId,
+      transportKind,
+    });
+  }
+
+  reportDialHostAbsent(
+    hostId: string,
+    attemptId: string,
+    parkId: string,
+    transportKind: SelectionTransportKind,
+  ): void {
+    this.events.push({
+      kind: "dialHostAbsent",
+      hostId,
+      attemptId,
+      parkId,
+      transportKind,
+    });
+  }
+
+  reportHostAbsenceEnded(
+    hostId: string,
+    parkId: string,
+    transportKind: SelectionTransportKind,
+  ): void {
+    this.events.push({
+      kind: "hostAbsenceEnded",
+      hostId,
+      parkId,
       transportKind,
     });
   }

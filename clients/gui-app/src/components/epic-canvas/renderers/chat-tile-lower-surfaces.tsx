@@ -320,6 +320,7 @@ export interface ChatLowerQueueState {
 export interface ChatLowerComposerState {
   readonly sessionSettingsSeed: ChatRunSettings | null;
   readonly fallbackSettingsSeed: ChatRunSettings | null;
+  readonly defaultsSignedOutAccount?: boolean;
   readonly nodeId: string;
   readonly isActive: boolean;
   readonly mentionRoots: ReadonlyArray<string>;
@@ -332,7 +333,13 @@ export interface ChatLowerComposerState {
   /** `/btw` / `/side`: fork this chat and ask there (`startSideChat`). */
   readonly onSideChat: (input: ChatComposerSideChatInput) => boolean;
   readonly onClone: () => void;
-  readonly onSettingsChange: ((settings: ChatRunSettings) => void) | null;
+  readonly onSettingsChange:
+    | ((
+        settings: ChatRunSettings,
+        accountChosen: boolean,
+        displayedProfileId: string | null,
+      ) => void)
+    | null;
   /** The Location / Mode+branch / Environment chip cluster (+ context usage). */
   readonly workspaceControls: ReactNode;
   readonly workspaceAvailability: WorkspaceComposerAvailability;
@@ -592,6 +599,7 @@ export function ChatLowerInteractionSurfaces(
   const dockShown = dockDrawn(props.subagentView, keyboardFocusLayout);
   const chrome = useChatDockChrome({
     snapshotLoaded: props.runtime.snapshotLoaded,
+    epicId: props.epicId,
     chatId: props.chatId,
     restore: props.restoreContext,
     selfAgent: stopControls.self,
@@ -1279,6 +1287,7 @@ function LiveChatComposer(props: {
         model.queue.editingItem?.settings ?? model.composer.sessionSettingsSeed
       }
       fallbackSettingsSeed={model.composer.fallbackSettingsSeed}
+      defaultsSignedOutAccount={model.composer.defaultsSignedOutAccount}
       onSubmitMessage={onSubmitMessage}
       onSideChat={model.composer.onSideChat}
       onSettingsChange={model.composer.onSettingsChange}

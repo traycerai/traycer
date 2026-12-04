@@ -27,6 +27,7 @@ import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-s
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { __resetHostHeldImageHashesForTests } from "@/lib/composer/host-held-image-hashes";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 const resolveMocks = vi.hoisted(() => ({
   resolveDraftImageBytes: vi.fn<
@@ -136,7 +137,6 @@ function mountSubmit(
       serviceTier: "auto",
     },
     onSettingsChange: null,
-    tuiOnly: false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
     hostId: null,
@@ -145,6 +145,7 @@ function mountSubmit(
     (props: MountProps) =>
       useChatComposerSubmit({
         taskId,
+        draftAddress: epic1Chat(taskId),
         editorRef: { current: editor },
         pickerStore: createComposerPickerStore(),
         toolbarStore,
@@ -212,7 +213,7 @@ describe("F1: queue-edit submit intent invalidation", () => {
     act(() => {
       useComposerDraftStore
         .getState()
-        .replaceDraft(taskId, restoredDraft, null);
+        .replaceDraft(epic1Chat(taskId), restoredDraft, null);
       editor.setJSON(restoredDraft);
     });
 
@@ -292,10 +293,12 @@ describe("F1: queue-edit submit intent invalidation", () => {
     const typedDoc = docWithHashOnlyImage(IMAGE_HASH, "typing more");
     act(() => {
       editor.setJSON(typedDoc);
-      useComposerDraftStore.getState().setSnapshot(taskId, typedDoc, {
-        from: 1,
-        to: 2,
-      });
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(epic1Chat(taskId), typedDoc, {
+          from: 1,
+          to: 2,
+        });
     });
 
     await act(async () => {
@@ -351,7 +354,6 @@ describe("steering a queue edit that changes settings", () => {
         serviceTier: "auto",
       },
       onSettingsChange: null,
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       hostId: null,
@@ -359,6 +361,7 @@ describe("steering a queue edit that changes settings", () => {
     const hook = renderHook(() =>
       useChatComposerSubmit({
         taskId: "chat-queue-edit-steer",
+        draftAddress: epic1Chat("chat-queue-edit-steer"),
         editorRef: { current: editor.handle },
         pickerStore: createComposerPickerStore(),
         toolbarStore,

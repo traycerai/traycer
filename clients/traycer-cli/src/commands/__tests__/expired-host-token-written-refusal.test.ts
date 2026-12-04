@@ -25,6 +25,7 @@ import {
   callHostRpcWithDispatch,
   hostRpcToCliError,
   hostRpcWroteNoRequest,
+  isTransportFailureWithoutRefusal,
 } from "../../internal/host-rpc";
 import { isRefusalAfterRejectedSignIn } from "../../internal/sign-in-rejection";
 import type { CliSignInHandle } from "../../internal/cli-host-tokens";

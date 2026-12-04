@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
 import type { ModelOption } from "@/components/home/data/landing-options";
+import userEvent from "@testing-library/user-event";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -41,16 +42,20 @@ const host = vi.hoisted(() => ({
   /** The host's Traycer list, by slug and chip label. */
   traycerHostModels: [{ slug: "traycer-default", label: "traycer-default" }],
   createChat: vi.fn((_input: unknown): Promise<unknown> => Promise.resolve({})),
-  providers: [] as {
-    readonly providerId: string;
-    readonly auth: { readonly status: string };
-    readonly profiles: readonly {
-      readonly profileId: string;
-      readonly kind: string;
-      readonly enabled: boolean;
-      readonly auth: { readonly status: string };
-    }[];
-  }[],
+  providers: undefined as
+    | ReadonlyArray<{
+        readonly providerId: string;
+        readonly auth: { readonly status: string };
+        readonly profiles: readonly {
+          readonly profileId: string;
+          readonly kind: string;
+          readonly enabled: boolean;
+          readonly label?: string;
+          readonly auth: { readonly status: string };
+        }[];
+      }>
+    | undefined,
+  providersFetchStatus: "idle" as "idle" | "fetching" | "error",
 }));
 
 function modelOption(harnessId: GuiHarnessId, slug: string): ModelOption {
@@ -113,6 +118,16 @@ function cloudModelOptions() {
   return cloudCache.options;
 }
 
+vi.mock(
+  "@/hooks/sandboxes/use-task-sandbox-placement",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/sandboxes/use-task-sandbox-placement")
+    >()),
+    useTaskSandboxHost: () => null,
+  }),
+);
+
 vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
   useGuiHarnessesQueryForClient: () => ({ data: host.harnesses }),
   useGuiHarnessModelsQueryForClient: (_client: unknown, harnessId: string) => {
@@ -155,28 +170,28 @@ vi.mock("@/hooks/providers/use-resolved-seeded-profile-id", () => ({
   useResolvedSeededProfileId: (_harnessId: string, profileId: string | null) =>
     profileId,
 }));
-vi.mock("@/hooks/providers/use-providers-list-query", () => ({
-  useProvidersList: () => ({
-    status: "success" as const,
-    isStale: false,
-    data: { providers: host.providers },
-    isError: false,
-    isPending: false,
-    isSuccess: true,
-    isFetching: false,
-    fetchStatus: "idle" as const,
-  }),
-  useProvidersListForClient: () => ({
-    status: "success" as const,
-    isStale: false,
-    data: { providers: host.providers },
-    isError: false,
-    isPending: false,
-    isSuccess: true,
-    isFetching: false,
-    fetchStatus: "idle" as const,
-  }),
-}));
+vi.mock("@/hooks/providers/use-providers-list-query", () => {
+  const result = () => {
+    const status = host.providersFetchStatus;
+    const isError = status === "error";
+    const hasData = host.providers !== undefined;
+    return {
+      status: isError ? "error" : "success",
+      isStale: false,
+      data: hasData ? { providers: host.providers } : undefined,
+      isError,
+      isPending: false,
+      isSuccess: !isError,
+      isFetching: status === "fetching",
+      fetchStatus:
+        status === "fetching" ? ("fetching" as const) : ("idle" as const),
+    };
+  };
+  return {
+    useProvidersList: result,
+    useProvidersListForClient: result,
+  };
+});
 
 // The editor and toolbar chrome are held by their own suites; the body hands
 // back the real toolbar store the modal built.
@@ -189,6 +204,13 @@ vi.mock("@/components/home/composer/composer-body", () => ({
     };
     return (
       <>
+        <button
+          type="button"
+          disabled={!props.canSubmit}
+          onClick={props.onSubmit}
+        >
+          Send
+        </button>
         {props.workspaceControls}
         {props.topBanner}
       </>
@@ -249,9 +271,6 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
     mutateAsync: host.createChat,
   }),
 }));
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgentForClient: () => ({ isPending: false, create: vi.fn() }),
-}));
 vi.mock("@/lib/composer/repointed-staging-toast", () => ({
   toastRepointedStagingReset: () => undefined,
 }));
@@ -259,7 +278,6 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicPermissionRole: () => "owner",
   useEpicConnectionStatus: () => "open",
   useEpicNodeOwnerKind: () => "chat",
-  useEpicNodeWorkspaceFolders: () => [],
   useEpicTitle: () => "Epic",
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -297,7 +315,6 @@ vi.mock("@/hooks/worktree/use-owner-workspace-inheritance-seed", () => ({
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: () => ({
     chats: { byId: {}, allIds: [] },
-    tuiAgents: { byId: {}, allIds: [] },
   }),
 }));
 vi.mock("@/providers/use-runner-host", () => ({
@@ -398,7 +415,11 @@ import { createAppQueryClient } from "@/lib/query-client";
 import { NewConversationModalBody } from "../new-conversation-modal";
 import { NewConversationTransientContext } from "../new-conversation-transient-context";
 import { pickedRunSettings } from "@/lib/sandboxes/pending-sandbox-send";
-import { chipModelName } from "@/stores/composer/composer-toolbar-store";
+import {
+  chipModelName,
+  createComposerToolbarStore,
+} from "@/stores/composer/composer-toolbar-store";
+import { commitProfileSelection } from "@/stores/composer/commit-selection";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -539,7 +560,9 @@ beforeEach(() => {
   ];
   host.createChat.mockReset();
   host.providers = [];
+  host.providersFetchStatus = "idle";
   useStagedSandboxStore.setState({ bySurface: {} });
+  usePendingSandboxSendStore.setState({ sends: {} });
   useComposerHarnessMemoryStore.getState().resetForTests();
   useNewConversationModalStore.getState().resetForTests();
   useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
@@ -557,6 +580,62 @@ afterEach(() => {
 });
 
 describe("a new-conversation modal with a sandbox staged", () => {
+  it("waits for an uncached source account before capturing a staged send", async () => {
+    host.harnesses = {
+      harnesses: [
+        { id: "claude", available: true },
+        { id: "codex", available: true },
+      ],
+    };
+    host.cloudModels = ["gpt-6-astra"];
+    host.providers = undefined;
+    host.providersFetchStatus = "error";
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-a", username: "user-a" },
+      profile: {
+        userId: "user-a",
+        userName: "user-a",
+        email: "user-a@example.com",
+      },
+    });
+    useNewConversationModalStore.getState().setSettings(EPIC_ID, {
+      ...PICK,
+      profileId: null,
+    });
+    useNewConversationModalStore
+      .getState()
+      .setAccountFollowsDefault(EPIC_ID, true);
+    act(() => {
+      useStagedSandboxStore.getState().stage(SURFACE, NEW_STAGE);
+    });
+
+    const view = renderModal();
+    act(() => host.installEditor?.());
+    const send = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Send",
+    });
+    expect(send.disabled).toBe(true);
+    expect(host.createChat).not.toHaveBeenCalled();
+
+    host.providers = codexListing();
+    host.providersFetchStatus = "idle";
+    view.rerender(<Harness />);
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBe("codex-one"),
+    );
+    await waitFor(() => expect(send.disabled).toBe(false));
+
+    await userEvent.click(send);
+    await waitFor(() => {
+      const pending = Object.values(
+        usePendingSandboxSendStore.getState().sends,
+      ).at(0);
+      expect(pending?.settings.profileId).toBe("codex-one");
+    });
+    expect(host.createChat).not.toHaveBeenCalled();
+  });
+
   it("writes the kept pick to its draft and not to the harness memory, and shows it after a reload", async () => {
     const first = renderModal();
     await waitFor(() =>
@@ -684,6 +763,31 @@ function claudeListing(profileIds: readonly string[]) {
   ];
 }
 
+function codexListing() {
+  return [
+    {
+      providerId: "codex",
+      auth: { status: "unauthenticated" },
+      profiles: [
+        {
+          profileId: "terminal-login",
+          kind: "ambient",
+          enabled: true,
+          label: "Terminal",
+          auth: { status: "unauthenticated" },
+        },
+        ...["one", "two", "three", "four"].map((suffix) => ({
+          profileId: `codex-${suffix}`,
+          kind: "managed",
+          enabled: true,
+          label: `Codex ${suffix}`,
+          auth: { status: "authenticated" },
+        })),
+      ],
+    },
+  ];
+}
+
 function payloadAt(root: unknown, path: readonly string[]): unknown {
   let current = root;
   for (const key of path) {
@@ -710,6 +814,52 @@ function payloadProfileId(root: unknown, path: readonly string[]): string {
   return value;
 }
 
+/** The mounted composer's target-host memory, with no cross-host pick. */
+function rememberOnTarget(
+  tier: "this host's" | "the legacy",
+  profileId: string,
+): void {
+  if (tier === "the legacy") {
+    useComposerHarnessMemoryStore.setState((state) => ({
+      legacy: {
+        ...state.legacy,
+        lastProfileByHarness: { claude: profileId },
+      },
+    }));
+    return;
+  }
+  const hostId = toolbar().getState().catalog.hostId;
+  if (hostId === null) throw new Error("the modal has no target host");
+  useComposerHarnessMemoryStore
+    .getState()
+    .recordProfileSelection(hostId, "claude", profileId);
+}
+
+/** A person's account pick made in another composer, on `hostId`. */
+function pickProfileOnHost(hostId: string, profileId: string | null): void {
+  const store = createComposerToolbarStore({
+    purpose: "run",
+    reasoningFallback: "model-default",
+    seedKey: `pick-on-${hostId}`,
+    values: {
+      ultracode: false,
+      permission: "supervised",
+      selection: {
+        harnessId: "claude",
+        modelSlug: EMPTY_TERMINAL_SEED.model,
+        profileId: null,
+      },
+      reasoning: "low",
+      serviceTier: "",
+    },
+    onSettingsChange: null,
+    chatLineCarriesAutoMode: null,
+    ultracodeCarried: false,
+    hostId,
+  });
+  commitProfileSelection(store, profileId);
+}
+
 describe("a new conversation seeded on a signed-out Terminal login", () => {
   beforeEach(() => {
     useNewConversationModalStore.getState().resetForTests();
@@ -732,16 +882,91 @@ describe("a new conversation seeded on a signed-out Terminal login", () => {
     );
   });
 
-  it("keeps the Terminal login when two profiles are signed in", async () => {
+  it("selects the first signed-in profile when two are signed in and none was picked", async () => {
     host.providers = claudeListing(["profile-work", "profile-home"]);
     renderModal();
     await waitFor(() =>
-      expect(toolbar().getState().selection.harnessId).toBe("claude"),
+      expect(toolbar().getState().selection.profileId).toBe("profile-work"),
     );
-    expect(toolbar().getState().selection.profileId).toBeNull();
+    // An automatic account is not a pick.
+    expect(toolbar().getState().accountChosen).toBe(false);
+    expect(toolbar().getState().values.selection.profileId).toBeNull();
+    expect(
+      useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness,
+    ).toEqual({});
   });
 
+  it("selects the profile last picked for the harness on another host", async () => {
+    host.providers = claudeListing(["profile-work", "profile-home"]);
+    pickProfileOnHost("host-b", "profile-home");
+    renderModal();
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBe("profile-home"),
+    );
+  });
+
+  it("selects the first signed-in profile when the picked one is not on this host", async () => {
+    host.providers = claudeListing(["profile-work", "profile-home"]);
+    pickProfileOnHost("host-b", "profile-elsewhere");
+    renderModal();
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBe("profile-work"),
+    );
+  });
+
+  it.each(["this host's", "the legacy"] as const)(
+    "moves to %s remembered profile when it arrives after the list, until an explicit Terminal pick replaces it",
+    async (tier) => {
+      host.providers = claudeListing(["profile-work", "profile-home"]);
+      renderModal();
+      await waitFor(() =>
+        expect(toolbar().getState().selection.profileId).toBe("profile-work"),
+      );
+
+      act(() => {
+        rememberOnTarget(tier, "profile-home");
+      });
+      await waitFor(() =>
+        expect(toolbar().getState().selection.profileId).toBe("profile-home"),
+      );
+      expect(toolbar().getState().accountChosen).toBe(false);
+
+      // A newer explicit Terminal pick: unusable here, so the first row.
+      act(() => {
+        pickProfileOnHost("host-b", null);
+      });
+      await waitFor(() =>
+        expect(toolbar().getState().selection.profileId).toBe("profile-work"),
+      );
+    },
+  );
+
+  it.each(["this host's", "the legacy"] as const)(
+    "keeps %s remembered profile through a settings edit",
+    async (tier) => {
+      host.providers = claudeListing(["profile-work", "profile-home"]);
+      renderModal();
+      await waitFor(() =>
+        expect(toolbar().getState().selection.profileId).toBe("profile-work"),
+      );
+      act(() => {
+        rememberOnTarget(tier, "profile-home");
+      });
+      await waitFor(() =>
+        expect(toolbar().getState().selection.profileId).toBe("profile-home"),
+      );
+
+      act(() => {
+        toolbar().getState().setReasoning("high");
+      });
+
+      expect(draftSettings()?.reasoningEffort).toBe("high");
+      expect(toolbar().getState().selection.profileId).toBe("profile-home");
+    },
+  );
+
   it("keeps a Terminal login the person already chose", async () => {
+    pickProfileOnHost("host-b", "profile-work");
     useNewConversationModalStore
       .getState()
       .setSettings(EPIC_ID, EMPTY_TERMINAL_SEED);
@@ -810,6 +1035,81 @@ describe("a new conversation seeded on a signed-out Terminal login", () => {
     }
     expect(globalLastRun.profileId).toBeNull();
     expect(epicLastRun.profileId).toBeNull();
+  });
+
+  it("sends the shown Codex account to create and the initial handoff during provider refetch", async () => {
+    host.harnesses = {
+      harnesses: [
+        { id: "claude", available: true },
+        { id: "codex", available: true },
+      ],
+    };
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-a", username: "user-a" },
+      profile: {
+        userId: "user-a",
+        userName: "user-a",
+        email: "user-a@example.com",
+      },
+    });
+    host.providers = codexListing();
+    useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
+    useNewConversationModalStore
+      .getState()
+      .setSettings(EPIC_ID, { ...PICK, profileId: null });
+    useNewConversationModalStore
+      .getState()
+      .setAccountFollowsDefault(EPIC_ID, true);
+    host.createChat.mockResolvedValue({});
+    const view = renderModal();
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBe("codex-one"),
+    );
+
+    host.providersFetchStatus = "fetching";
+    view.rerender(<Harness />);
+    const selectionAtSend = { ...toolbar().getState().selection };
+
+    act(() => host.installEditor?.());
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(host.createChat).toHaveBeenCalledTimes(1));
+    const request = host.createChat.mock.calls[0]?.[0];
+    expect({
+      selectedProfile: selectionAtSend.profileId,
+      settings: {
+        harnessId: payloadAt(request, ["settings", "harnessId"]),
+        model: payloadAt(request, ["settings", "model"]),
+        profileId: payloadAt(request, ["settings", "profileId"]),
+      },
+      initialMessageSettings: {
+        harnessId: payloadAt(request, [
+          "initialMessage",
+          "settings",
+          "harnessId",
+        ]),
+        model: payloadAt(request, ["initialMessage", "settings", "model"]),
+        profileId: payloadAt(request, [
+          "initialMessage",
+          "settings",
+          "profileId",
+        ]),
+      },
+      initialMessageContent: payloadAt(request, ["initialMessage", "content"]),
+    }).toEqual({
+      selectedProfile: "codex-one",
+      settings: {
+        harnessId: "codex",
+        model: "gpt-6-astra",
+        profileId: "codex-one",
+      },
+      initialMessageSettings: {
+        harnessId: "codex",
+        model: "gpt-6-astra",
+        profileId: "codex-one",
+      },
+      initialMessageContent: DIRTY_CONTENT,
+    });
   });
 
   it("creates the chat on Terminal after another writer keeps the same Terminal account", async () => {

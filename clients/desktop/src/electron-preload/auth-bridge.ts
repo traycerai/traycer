@@ -55,6 +55,7 @@ import type {
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
   SandboxVerbGesture,
+  SandboxVersionPolicyFetchResult,
   SecretRequestDecideFetchResult,
   SecretRequestDecision,
   UpdateHostVersionPolicyFetchResult,
@@ -92,7 +93,11 @@ import {
   type HostTokenSnapshotReply,
   type HostTokensBridgeSurface,
 } from "../ipc-contracts/host-token-types";
-import { readSyncNullableStringFor, readSyncNumberFor } from "./sync-bootstrap";
+import {
+  readSyncNullableNumberFor,
+  readSyncNullableStringFor,
+  readSyncNumberFor,
+} from "./sync-bootstrap";
 
 /**
  * Eagerly subscribe at module load so a cold-start browser-return deep link
@@ -238,6 +243,11 @@ export interface AuthBridgeSurface {
     sandboxId: string,
     request: SandboxPatchRequest,
   ): Promise<SandboxVerbFetchResult>;
+  updateSandboxVersionPolicy(
+    bearerToken: string,
+    sandboxId: string,
+    input: UpdateHostVersionPolicyInput,
+  ): Promise<SandboxVersionPolicyFetchResult>;
   keepSandbox(
     bearerToken: string,
     sandboxId: string,
@@ -539,6 +549,14 @@ export function buildAuthBridge(): AuthBridgeSurface {
         request,
       ) as Promise<SandboxVerbFetchResult>,
 
+    updateSandboxVersionPolicy: (bearerToken, sandboxId, input) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.updateSandboxVersionPolicy,
+        bearerToken,
+        sandboxId,
+        input,
+      ) as Promise<SandboxVersionPolicyFetchResult>,
+
     keepSandbox: (bearerToken, sandboxId) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.keepSandbox,
@@ -714,7 +732,9 @@ export function buildHostTokensBridge(): HostTokensBridgeSurface {
       ),
     signIn: (userId) =>
       readSyncNullableStringFor(RunnerHostSync.hostTokensSignIn, userId),
-    obtain: (userId, hostId, fresh, expectedEra, owner) =>
+    signInEndsAt: (userId) =>
+      readSyncNullableNumberFor(RunnerHostSync.hostTokensSignInEndsAt, userId),
+    obtain: (userId, hostId, fresh, expectedEra, owner, replaces) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.hostTokensObtain,
         userId,
@@ -722,6 +742,7 @@ export function buildHostTokensBridge(): HostTokensBridgeSurface {
         fresh,
         expectedEra,
         owner,
+        replaces,
       ) as Promise<HostTokenObtainReply>,
     renew: (userId, hostIds, expectedEra) =>
       ipcRenderer.invoke(

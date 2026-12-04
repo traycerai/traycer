@@ -58,12 +58,10 @@ interface ChatRecordListAnswer {
    *    instead of on the server pool.
    *  - without `starterUserId` (the `@1.5` field), a chat on a team's
    *    computer never says who started it.
-   *  - without the bot facts (the `@1.7` fields), a thread draws as a bot
+   *  - without `pendingMove` (the `@1.7` field), a terminal agent the host is
+   *    still converting into a chat opens as one before it can be.
+   *  - without the bot facts (the `@1.8` fields), a thread draws as a bot
    *    and a mascot change waits for a reload.
-   *
-   * A host on an older minor upgrades with `head` absent, which the head
-   * plane treats as "nothing to say about the head" rather than as a
-   * retraction.
    *
    * `null` means the answer carried NO rows to apply - the `@1.3`
    * `unchanged` arm. Distinct from `[]`, which is the positive claim that

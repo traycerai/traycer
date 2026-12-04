@@ -13,7 +13,7 @@ import { HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE } from "@traycer/protocol/hos
 // R3: ownership is read through the gate (`readWindowsServiceTaskOwnership`),
 // not the removed `readOwnServiceRegistrationDisabled`; the not-owned axis
 // additionally reads the paired `supervisor.json` / `supervisor-run.json`
-// records (no process-identity probe - `readSupervisorRecord` +
+// records (no process-identity probe - `readSupervisorRecordProvingAbsence` +
 // `readSupervisorRunState` from `./lifecycle-files`).
 
 const CALLER_XML = (enabled: boolean): string =>
@@ -82,7 +82,7 @@ import { writeFile, rm } from "node:fs/promises";
 import type { ILogger } from "../../logger";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
 import {
-  readSupervisorRecord,
+  readSupervisorRecordProvingAbsence,
   readSupervisorRunState,
   type SupervisorRunAdmission,
 } from "../lifecycle-files";
@@ -122,7 +122,9 @@ vi.mock("../lifecycle-files", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lifecycle-files")>();
   return {
     ...actual,
-    readSupervisorRecord: vi.fn(actual.readSupervisorRecord),
+    readSupervisorRecordProvingAbsence: vi.fn(
+      actual.readSupervisorRecordProvingAbsence,
+    ),
     readSupervisorRunState: vi.fn(actual.readSupervisorRunState),
   };
 });
@@ -166,7 +168,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   rmSync(state.home, { recursive: true, force: true });
-  vi.mocked(readSupervisorRecord).mockClear();
+  vi.mocked(readSupervisorRecordProvingAbsence).mockClear();
   vi.mocked(readSupervisorRunState).mockClear();
   if (originalPlatform !== undefined) {
     Object.defineProperty(process, "platform", originalPlatform);
@@ -296,12 +298,14 @@ describe("refuseUpdateOverUnstartableService: not-owned axis (paired supervisor 
     value: SupervisorRunAdmission | "no-pair" | "mismatched-pid",
   ): void {
     if (value === "no-pair") {
-      vi.mocked(readSupervisorRecord).mockResolvedValue({ kind: "absent" });
+      vi.mocked(readSupervisorRecordProvingAbsence).mockResolvedValue({
+        kind: "absent",
+      });
       vi.mocked(readSupervisorRunState).mockResolvedValue({ kind: "absent" });
       return;
     }
     const pid = 4242;
-    vi.mocked(readSupervisorRecord).mockResolvedValue({
+    vi.mocked(readSupervisorRecordProvingAbsence).mockResolvedValue({
       kind: "valid",
       record: {
         v: 1,
@@ -392,7 +396,7 @@ describe("refuseUpdateOverUnstartableService: not-owned axis (paired supervisor 
 
   it("46b: supervisor.json valid but supervisor-run.json absent is an UNKNOWN admission - refused", async () => {
     state.ownership = { kind: "not-owned" };
-    vi.mocked(readSupervisorRecord).mockResolvedValue({
+    vi.mocked(readSupervisorRecordProvingAbsence).mockResolvedValue({
       kind: "valid",
       record: {
         v: 1,
@@ -414,7 +418,9 @@ describe("refuseUpdateOverUnstartableService: not-owned axis (paired supervisor 
 
   it("46d: supervisor.json invalid (garbage JSON) is an UNKNOWN admission - refused", async () => {
     state.ownership = { kind: "not-owned" };
-    vi.mocked(readSupervisorRecord).mockResolvedValue({ kind: "invalid" });
+    vi.mocked(readSupervisorRecordProvingAbsence).mockResolvedValue({
+      kind: "invalid",
+    });
     vi.mocked(readSupervisorRunState).mockResolvedValue({ kind: "absent" });
     const caught = await refusal(recordingLogger().logger);
     expect(caught).toBeInstanceOf(CliError);
@@ -458,7 +464,7 @@ describe("refuseUpdateOverUnstartableService: the copy follows the reason", () =
 
   function granted(): void {
     const pid = 4242;
-    vi.mocked(readSupervisorRecord).mockResolvedValue({
+    vi.mocked(readSupervisorRecordProvingAbsence).mockResolvedValue({
       kind: "valid",
       record: {
         v: 1,
@@ -536,7 +542,9 @@ describe("refuseUpdateOverUnstartableService: the copy follows the reason", () =
 
   it("no host, unconfirmed: the swap warning carries the unconfirmed copy and reason", async () => {
     state.ownership = { kind: "not-owned-unconfirmed" };
-    vi.mocked(readSupervisorRecord).mockResolvedValue({ kind: "absent" });
+    vi.mocked(readSupervisorRecordProvingAbsence).mockResolvedValue({
+      kind: "absent",
+    });
     vi.mocked(readSupervisorRunState).mockResolvedValue({ kind: "absent" });
     await ensurePidJsonAbsent();
     expect(await refusal(recordingLogger().logger)).toEqual({

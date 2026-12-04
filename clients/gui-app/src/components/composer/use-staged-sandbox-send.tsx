@@ -19,7 +19,6 @@ import {
 } from "@/components/composer/sandbox-setup-line";
 import { openStagedShapeSheet } from "@/components/composer/use-sandbox-staging";
 import type { TerminalLaunchTarget } from "@/components/epic-canvas/sidebar/new-terminal-tile-ref";
-import type { TerminalAgentLaunch } from "@/components/home/hooks/use-landing-composer-actions";
 import { useFolderlessTerminalTarget } from "@/components/epic-canvas/sidebar/use-folderless-terminal-target";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { useTeamBundleBalances } from "@/hooks/sandboxes/use-team-bundle-balances";
@@ -45,7 +44,7 @@ import {
   priceClause,
   stageBalanceMc,
   stagePrice,
-  stageProviderFor,
+  stageProviderForShape,
   stageSmallestShape,
   type StagePrice,
 } from "@/lib/sandboxes/sandbox-stage-model";
@@ -62,6 +61,7 @@ import {
   type StagedSandboxRunDeps,
 } from "@/lib/sandboxes/staged-sandbox-run";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
 import {
@@ -71,6 +71,8 @@ import {
 import {
   handoffOwnerLive,
   holdHandoffOwner,
+  markStagedSandboxInUse,
+  stagedSandboxMoveInFlight,
   readStagedSandbox,
   stagedCreateNeedsFreshKey,
   stagedSandboxRested,
@@ -78,6 +80,7 @@ import {
   useStagedSandboxStore,
   type HandoffOwnerWatch,
   type StagedSandbox,
+  type StagedChatLaunch,
 } from "@/stores/composer/staged-sandbox-store";
 
 /** A fallback label for older sends without a named stage. */
@@ -102,14 +105,10 @@ export interface StagedSandboxSend {
    * Called first by a terminal's start. `true` when the stage took it (phase
    * 1 started, or is already running): the surface starts nothing. `false`
    * when nothing is staged, or the stage is in its handoff and the surface's
-   * own start should run. A terminal agent's Start passes its launch, which
-   * the stage keeps for phase 2; a plain terminal passes `null`. A message
-   * sent to a stage is handed to its task instead (`handPendingSandboxSend`).
+   * own start should run. A plain terminal passes `null`. A Start Page send
+   * without a host for its task passes the captured chat launch.
    */
-  readonly intercept: (
-    messageText: string,
-    terminalLaunch: TerminalAgentLaunch | null,
-  ) => boolean;
+  readonly intercept: (chatLaunch: StagedChatLaunch | null) => boolean;
   /** The setup line, above the draft. */
   readonly line: ReactNode;
 }
@@ -208,6 +207,8 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
 
 /** What became of an explicit terminal ask on a surface's stage. */
 export type StagedTerminalAsk =
+  /** The draft transfer already owns this stage. */
+  | { readonly kind: "moving" }
   /** The stage took it: the terminal opens on the handoff. */
   | { readonly kind: "taken" }
   /** The stage's sandbox is awake already: open the terminal there now. */
@@ -257,6 +258,17 @@ export function openLandingStagedTerminal(
   windowSurfaceKey: string,
   runner: StagedSandboxRunner,
 ): StagedTerminalAsk {
+  if (stagedSandboxMoveInFlight(surfaceKey)) return { kind: "moving" };
+  const draftId = useLandingDraftStore.getState().activeDraftId;
+  const stage = readStagedSandbox(surfaceKey);
+  if (
+    draftId !== null &&
+    stage?.ownerId === null &&
+    stage.phase !== "handoff" &&
+    stage.target.kind === "new"
+  ) {
+    useStagedSandboxStore.getState().report(surfaceKey, { ownerId: draftId });
+  }
   const ask = startStagedTerminal(surfaceKey, (fresh) =>
     runner(surfaceKey, fresh, {
       taskId: null,
@@ -264,6 +276,7 @@ export function openLandingStagedTerminal(
     }),
   );
   if (ask.kind === "awake") {
+    markStagedSandboxInUse(surfaceKey, ask.hostId);
     const pinKey = stagedSandboxPinSurfaceKey(surfaceKey, windowSurfaceKey);
     useSurfaceHostSelectionStore.getState().setSelection(pinKey, ask.hostId);
     useLandingPanelStore.getState().requestTerminal(pinKey, ask.hostId);
@@ -308,6 +321,8 @@ export function useStagedSandboxSend(input: {
    * gone draft's boot without its send.
    */
   readonly claimsSend: boolean;
+  /** Refresh a refused captured launch before retrying the handoff. */
+  readonly retryHandoff?: () => Promise<void> | null;
   /** What the line calls taking the stage off, for this surface's host. */
   readonly chooseAnotherHostLabel: string;
 }): StagedSandboxSend {
@@ -317,6 +332,7 @@ export function useStagedSandboxSend(input: {
     taskId,
     ownerId,
     claimsSend,
+    retryHandoff,
     chooseAnotherHostLabel,
   } = input;
   const stage = useStagedSandbox(surfaceKey ?? "");
@@ -345,7 +361,9 @@ export function useStagedSandboxSend(input: {
       if (current !== null && !handoffOwnerLive(surfaceKey, current.ownerId)) {
         useStagedSandboxStore.getState().report(surfaceKey, {
           ownerId,
-          sendTaken: current.sendTaken || (claimsSend && !current.openTerminal),
+          sendTaken:
+            (current.sendTaken && (current.chatLaunch ?? null) === null) ||
+            (claimsSend && !current.openTerminal),
         });
       }
       run(fresh);
@@ -359,7 +377,19 @@ export function useStagedSandboxSend(input: {
     const current = readStagedSandbox(surfaceKey);
     if (current === null) return;
     if (handoffOwnerLive(surfaceKey, current.ownerId)) {
-      useStagedSandboxStore.getState().report(surfaceKey, { failure: null });
+      const proceed = (): void => {
+        if (
+          readStagedSandbox(surfaceKey) !== current ||
+          !handoffOwnerLive(surfaceKey, current.ownerId)
+        ) {
+          return;
+        }
+        useStagedSandboxStore.getState().report(surfaceKey, { failure: null });
+      };
+      const retry =
+        current.ownerId === ownerId ? (retryHandoff?.() ?? null) : null;
+      if (retry === null) proceed();
+      else void retry.then(proceed, proceed);
     } else if (claimsSend) {
       useStagedSandboxStore
         .getState()
@@ -367,7 +397,7 @@ export function useStagedSandboxSend(input: {
     } else {
       useStagedSandboxStore.getState().clear(surfaceKey);
     }
-  }, [claimsSend, ownerId, surfaceKey]);
+  }, [claimsSend, ownerId, retryHandoff, surfaceKey]);
   const newHost = useNewHostActions(
     surfaceKey,
     stage?.createdHostId ?? null,
@@ -376,13 +406,11 @@ export function useStagedSandboxSend(input: {
   );
 
   const intercept = useCallback(
-    (
-      _messageText: string,
-      terminalLaunch: TerminalAgentLaunch | null,
-    ): boolean => {
+    (chatLaunch: StagedChatLaunch | null): boolean => {
       if (surfaceKey === null) return false;
       const current = readStagedSandbox(surfaceKey);
       if (current === null) return false;
+      if (stagedSandboxMoveInFlight(surfaceKey)) return true;
       if (current.phase === "handoff") {
         // The resubmit on the new host was refused: this send is the
         // person's own, on the host the surface is already pinned to.
@@ -399,12 +427,12 @@ export function useStagedSandboxSend(input: {
       if (current.phase === "staged" || current.failure !== null) {
         useStagedSandboxStore
           .getState()
-          .report(surfaceKey, { ownerId, terminalLaunch, sendTaken: true });
+          .report(surfaceKey, { ownerId, chatLaunch, sendTaken: true });
         run(stagedCreateNeedsFreshKey(current));
       } else if (!current.sendTaken) {
         useStagedSandboxStore
           .getState()
-          .report(surfaceKey, { ownerId, terminalLaunch, sendTaken: true });
+          .report(surfaceKey, { ownerId, chatLaunch, sendTaken: true });
       }
       return true;
     },
@@ -444,8 +472,11 @@ export function useStagedSandboxSend(input: {
           actions={{
             onKeepWaiting: () => runFromLine(false),
             onCancel: () => useStagedSandboxStore.getState().cancel(surfaceKey),
-            onChooseAnotherHost: () =>
-              useStagedSandboxStore.getState().clear(surfaceKey),
+            onChooseAnotherHost: () => {
+              void useStagedSandboxStore
+                .getState()
+                .pick(surfaceKey, null, null);
+            },
             chooseAnotherHostLabel,
             onRetryCreation: () => runFromLine(true),
             onRetry: () => runFromLine(stagedCreateNeedsFreshKey(stage)),
@@ -564,7 +595,7 @@ export function useSetupLineFacts(
     const price = stagePrice(catalogue, shape);
     const smallest = stageSmallestShape(catalogue, shape);
     const region =
-      stageProviderFor(catalogue, shape.os)?.regions.find(
+      stageProviderForShape(catalogue, shape)?.regions.find(
         (candidate) => candidate.id === shape.region,
       ) ?? null;
     return {
@@ -625,11 +656,11 @@ function useSandboxGetStagedReadinessLine(
 
 /**
  * What a staged resubmit did: `true` its create went out, `false` it was
- * refused because no agent runs on the new host, or, while the send is still
- * being prepared (its images read and inlined), a promise of whether it
- * reached its create.
+ * refused because no agent runs on the new host, `"not-sent"` it can be
+ * retried, or, while the send is still being prepared (its images read and
+ * inlined), a promise of whether it reached its create.
  */
-export type StagedResubmit = boolean | Promise<boolean>;
+export type StagedResubmit = boolean | "not-sent" | Promise<boolean>;
 
 /**
  * The handoff each surface's resubmit is still being prepared for, so the
@@ -757,6 +788,10 @@ export function useStagedSandboxHandoff(input: {
     const outcome = submit();
     if (outcome === true) {
       useStagedSandboxStore.getState().clear(surfaceKey);
+      return;
+    }
+    if (outcome === "not-sent") {
+      settleResubmit(surfaceKey, handoffId, false);
       return;
     }
     if (outcome === false) {
@@ -896,6 +931,11 @@ export function useNewHostActions(
     onOpenTerminal:
       terminal === null || terminalTarget === null
         ? null
-        : (provenance) => terminal.open(terminalTarget, provenance),
+        : (provenance) => {
+            if (surfaceKey !== null && createdHostId !== null) {
+              markStagedSandboxInUse(surfaceKey, createdHostId);
+            }
+            terminal.open(terminalTarget, provenance);
+          },
   };
 }

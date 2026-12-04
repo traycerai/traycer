@@ -27,6 +27,7 @@ interface HostBindingMock {
       readonly dispose: () => void;
     };
     readonly getLocalEntry: () => null;
+    readonly findById: (hostId: string) => HostDirectoryEntry | null;
   };
 }
 const hostBindingMock = vi.hoisted((): { current: HostBindingMock | null } => ({
@@ -39,7 +40,11 @@ vi.mock("@/lib/host", async (importOriginal) => {
 
 const { mutateSpy } = vi.hoisted(() => ({ mutateSpy: vi.fn() }));
 vi.mock("@/hooks/auth/use-update-host-version-mutation", () => ({
-  useUpdateHostVersionPolicy: () => ({ mutate: mutateSpy, isPending: false }),
+  useUpdateHostVersionPolicy: () => ({
+    mutate: mutateSpy,
+    isPending: false,
+    error: null,
+  }),
 }));
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -66,6 +71,7 @@ import type {
   LocalHostCapability,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
@@ -103,6 +109,7 @@ function bindingWith(hostClient: unknown): HostBindingMock {
       list: () => Promise.resolve([]),
       onChange: () => ({ dispose: () => undefined }),
       getLocalEntry: () => null,
+      findById: () => null,
     },
   };
 }

@@ -1,3 +1,4 @@
+import { isSyncedProviderProfile as profileUsesRecord } from "@traycer-clients/shared/host-client/profile-record-actions";
 import type {
   ProviderProfile,
   ProvidersListResponse,
@@ -34,9 +35,7 @@ export function listOffersSignIns(
   return list?.offersSignIns === true;
 }
 
-export function profileUsesRecord(profile: ProviderProfile): boolean {
-  return profile.aliases !== undefined;
-}
+export { profileUsesRecord };
 
 export type RemovedProviderProfile = NonNullable<
   ProvidersListResponse["removedProfiles"]
@@ -158,8 +157,7 @@ export function profileDisplayLabel(profile: ProviderProfile): string {
 
 /**
  * A row-level admission verdict overlaid onto a profile row by a caller that
- * has its own reason to forbid picking a particular profile (e.g. the TUI
- * continue-under-another-profile dialog's bulk fork-admission preflight).
+ * has its own reason to forbid picking a particular profile.
  * Independent of a profile's own auth status - `profileRowStatusSuffix`
  * still renders "Signed out"/"Unavailable" alongside a `disabled` row.
  */

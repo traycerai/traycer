@@ -20,7 +20,7 @@ import type {
 } from "@traycer-clients/shared/host-update";
 import { readHostInstallRecord } from "../manifest/host-install";
 import type { Environment } from "../runner/environment";
-import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import { CLI_ERROR_CODES, cliError, type CliError } from "../runner/errors";
 import {
   withCliLock,
   type AcquireCliLockOptions,
@@ -254,11 +254,9 @@ export async function withCliSupervisorRelaunchSegment<T>(
 }
 
 /**
- * The supervisor's lifecycle teardown lock (`withLifecycleTeardownContender`)
- * with the CLI lock inside it, as `withCliUpdateContender` takes both. Over
- * `waiting-to-activate` it is admitted exactly where the relaunch above
- * would be, judged by the same reader: a teardown never stops a host no
- * start could bring back.
+ * The safe-park lifecycle lock with the CLI lock inside it. Teardown
+ * and explicit registration both require the same installed identity
+ * that the relaunch above would start over a `waiting-to-activate` park.
  */
 export async function withCliLifecycleTeardownSegment<T>(
   options: WithCliUpdateContenderOptions,
@@ -402,21 +400,11 @@ function unwrapContenderOutcome<T>(
         exitCode: 75,
       });
     case "nonterminal-attempt":
-      throw cliError({
-        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
-        message: `${
-          outcome.disposition === "yield"
-            ? "a host update attempt is in progress; this operation yielded to it"
-            : "a host update attempt is in progress; this maintenance operation is refused"
-        } (${describeNonterminalAttempt(outcome.record)})`,
-        details: {
-          reason: options.reason,
-          disposition: outcome.disposition,
-          attemptId: outcome.record.attemptId,
-          phase: outcome.record.phase,
-        },
-        exitCode: 75,
-      });
+      throw nonterminalCliAttemptError(
+        options.reason,
+        outcome.disposition,
+        outcome.record,
+      );
     case "record-fail-closed":
       throw cliError({
         code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
@@ -436,14 +424,34 @@ function unwrapContenderOutcome<T>(
   }
 }
 
+export function nonterminalCliAttemptError(
+  reason: string,
+  disposition: "yield" | "refuse",
+  record: HostUpdateAttemptRecord,
+): CliError {
+  const message =
+    disposition === "yield"
+      ? "a host update attempt is in progress; this operation yielded to it"
+      : "a host update attempt is in progress; this maintenance operation is refused";
+  return cliError({
+    code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+    message: `${message} (${describeNonterminalAttempt(record)})`,
+    details: {
+      reason,
+      disposition,
+      attemptId: record.attemptId,
+      phase: record.phase,
+    },
+    exitCode: 75,
+  });
+}
+
 /**
  * The way out, named in the refusal itself.
  *
- * The service-shaped commands refuse while a nonterminal attempt record
- * stands - `service install` and `host stop` over every one, `service start`
- * and `host ensure` over every one the supervisor's own relaunch would refuse
- * (`supervisorRelaunchDisposition`) - and the one command that resumes a
- * record - `host update` - is not among them.
+ * A service action may refuse over a nonterminal attempt even when the
+ * corresponding `host update` can resume it. Start and teardown consult
+ * the installed generation before acting over an activation park.
  * Without this clause an operator whose host is down beside a parked record
  * is sent from refusal to refusal (`host status` says "run host ensure", which
  * yields to the same record), which is how the 2026-09-27 staging host stayed

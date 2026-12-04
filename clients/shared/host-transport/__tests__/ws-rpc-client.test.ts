@@ -34,6 +34,7 @@ import {
   type ResponseOfMethod,
 } from "../host-messenger";
 import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
+import type { OpenFrameBearerSource } from "@traycer-clients/shared/auth/bearer-source";
 import {
   createRequestContext,
   identityFromAuthenticatedUser,
@@ -61,16 +62,21 @@ import {
 } from "../negotiated-manifest-registry";
 import { createAuthAwareMessenger } from "../auth-aware-messenger";
 import { createRetryingMessenger } from "../retrying-messenger";
-import type {
-  ClientFrame,
-  ClientOpenFrame,
-  ClientRequestFrame,
-  ClientFatalErrorFrame,
-  HostFrame,
-  HostOpenAckFrame,
+import { localShutdownRefusalSource } from "../local-shutdown-refusal";
+import {
+  UNARY_CAPABILITY_PERSISTENT_SESSION,
+  UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
+  type ClientFrame,
+  type ClientOpenFrame,
+  type ClientRequestFrame,
+  type ClientFatalErrorFrame,
+  type HostFrame,
+  type HostResponseFrame,
+  type HostOpenAckFrame,
 } from "@traycer/protocol/framework/ws-protocol";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
+import { wasUpdateRestartRefusedBeforeEntry } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import type { HostToken } from "@traycer-clients/shared/auth/host-token-store";
@@ -325,15 +331,18 @@ function mutableTokenAccess(
 ): {
   readonly access: HostTokenAccess;
   readonly setCurrent: (token: HostToken | null) => void;
+  readonly mintAttempts: () => number;
 } {
   let current = initial;
   let lastFailure: HostTokenMintFailure | null = null;
+  let mintAttempts = 0;
   return {
     access: {
       current: () => current,
       loaded: () => true,
       whenLoaded: () => Promise.resolve(),
       obtain: async () => {
+        mintAttempts += 1;
         const outcome =
           outcomes.shift() ??
           ({ kind: "unavailable", detail: "authn offline" } as const);
@@ -346,6 +355,7 @@ function mutableTokenAccess(
     setCurrent: (token) => {
       current = token;
     },
+    mintAttempts: () => mintAttempts,
   };
 }
 
@@ -353,11 +363,16 @@ function makeReleasedUnaryRig(input: {
   readonly row: ReleasedSignOnRow;
   readonly initialToken: HostToken | null;
   readonly outcomes: HostTokenMintOutcome[];
+  readonly hostAttestationWindowMs?: number;
+  readonly runningHostMintFor?: (
+    hostId: string,
+  ) => Promise<OpenFrameBearerSource | null> | null;
 }) {
   const mutable = mutableTokenAccess(input.initialToken, input.outcomes);
   const hosts = createReleasedHostMemory();
   const tokens = trackHostTokenMints(mutable.access, hosts);
   const { factory, sockets } = makeFactory();
+  const callerLifetime = new AbortController();
   let requestNumber = 0;
   let doorRefusals = 0;
   const client = new WsRpcClient<typeof testRegistry>({
@@ -370,9 +385,12 @@ function makeReleasedUnaryRig(input: {
     webSocketFactory: factory,
     dialTimeoutMs: 1_000,
     frameTimeoutMs: 1_000,
-    hostAttestationWindowMs: 0,
+    hostAttestationWindowMs: input.hostAttestationWindowMs ?? 0,
     evidence: NO_TRANSPORT_EVIDENCE,
     hostBearerFor: hostTokenBearerFor(tokens, () => undefined),
+    ...(input.runningHostMintFor === undefined
+      ? {}
+      : { runningHostMintFor: input.runningHostMintFor }),
     releasedSignOnFor: signInForLocalRow(() => input.row, null, tokens),
     releasedHosts: hosts,
     doorFor: () => ({
@@ -386,28 +404,38 @@ function makeReleasedUnaryRig(input: {
     forgetHeldRefusalFor: () =>
       tokens.forgetHeldRefused(RELEASED_TEST_USER, RELEASED_TEST_HOST),
   });
-  const authority = authorityForBearer(
-    new MutableBearerLease(RELEASED_TEST_SIGN_IN, RELEASED_TEST_USER),
-  );
+  const authority = {
+    ...authorityForBearer(
+      new MutableBearerLease(RELEASED_TEST_SIGN_IN, RELEASED_TEST_USER),
+    ),
+    abortSignal: callerLifetime.signal,
+  };
   return {
     client,
     sockets,
     tokens,
     hosts,
     doorRefusals: () => doorRefusals,
+    mintAttempts: mutable.mintAttempts,
     setCurrent: mutable.setCurrent,
-    start: async () => {
+    abortCaller: () => callerLifetime.abort(),
+    start: async (responseTimeoutMs: number | undefined) => {
       const previousCount = sockets.length;
-      const pending = client.request(
-        "host.status",
-        {},
-        {
-          replayMustBeKeyed: false,
-          requiredHostMethodVersion: null,
-          idempotencyKey: null,
-          authority,
-        },
-      );
+      const requestOptions = {
+        replayMustBeKeyed: false,
+        requiredHostMethodVersion: null,
+        idempotencyKey: null,
+        authority,
+      } as const;
+      const pending =
+        responseTimeoutMs === undefined
+          ? client.request("host.status", {}, requestOptions)
+          : client.requestWithResponseTimeout(
+              "host.status",
+              {},
+              responseTimeoutMs,
+              requestOptions,
+            );
       await vi.waitFor(
         () => expect(sockets).toHaveLength(previousCount + 1),
         RELEASED_WAIT,
@@ -482,8 +510,10 @@ function doorFatal(
     | "not_admitted"
     | "owner_sign_in"
     | "not_provisioned"
+    | "registering"
     | "token_expired",
   reason: string,
+  retryable: boolean,
 ): HostFrame {
   return {
     kind: "fatalError",
@@ -491,7 +521,7 @@ function doorFatal(
       code: "UNAUTHORIZED",
       reason,
       doorReason,
-      retryable: false,
+      retryable,
       incompatibleMethods: null,
       upgradeGuidance: null,
     },
@@ -688,6 +718,19 @@ type RecordedEvidenceCall =
       readonly transportKind: SelectionTransportKind;
     }
   | {
+      readonly method: "reportDialHostAbsent";
+      readonly hostId: string;
+      readonly attemptId: string;
+      readonly parkId: string;
+      readonly transportKind: SelectionTransportKind;
+    }
+  | {
+      readonly method: "reportHostAbsenceEnded";
+      readonly hostId: string;
+      readonly parkId: string;
+      readonly transportKind: SelectionTransportKind;
+    }
+  | {
       readonly method: "reportDialTimeout";
       readonly hostId: string;
       readonly attemptId: string;
@@ -775,6 +818,34 @@ class RecordingEvidence implements TransportEvidenceReporter {
     });
   }
 
+  reportDialHostAbsent(
+    hostId: string,
+    attemptId: string,
+    parkId: string,
+    transportKind: SelectionTransportKind,
+  ): void {
+    this.calls.push({
+      method: "reportDialHostAbsent",
+      hostId,
+      attemptId,
+      parkId,
+      transportKind,
+    });
+  }
+
+  reportHostAbsenceEnded(
+    hostId: string,
+    parkId: string,
+    transportKind: SelectionTransportKind,
+  ): void {
+    this.calls.push({
+      method: "reportHostAbsenceEnded",
+      hostId,
+      parkId,
+      transportKind,
+    });
+  }
+
   reportDialTimeout(
     hostId: string,
     attemptId: string,
@@ -836,6 +907,10 @@ class RecordingEvidence implements TransportEvidenceReporter {
 
 describe("WsRpcClient", () => {
   describe("released local unary probes", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
     const unavailable: HostTokenMintOutcome = {
       kind: "unavailable",
       detail: "authn offline",
@@ -848,12 +923,13 @@ describe("WsRpcClient", () => {
         outcomes: [unavailable, unavailable, unavailable],
       });
 
-      const first = await rig.start();
+      const first = await rig.start(undefined);
       expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
       first.socket.fireMessage(
         doorFatal(
           "not_provisioned",
           "Host is not provisioned - enroll this computer",
+          false,
         ),
       );
       await expect(first.pending).rejects.toSatisfy(
@@ -861,9 +937,11 @@ describe("WsRpcClient", () => {
           error instanceof HostRpcError &&
           error.message.includes("No host-only token is held for this host"),
       );
-      const second = await rig.start();
+      const second = await rig.start(undefined);
       expect(second.open.token).toBe(NO_HOST_TOKEN_PROBE);
-      second.socket.fireMessage(doorFatal("owner_sign_in", "sign-in invited"));
+      second.socket.fireMessage(
+        doorFatal("owner_sign_in", "sign-in invited", false),
+      );
       const invited = await socketAfter(rig.sockets, 2);
       const signIn = await openRecordedSocket(invited);
       expect(signIn.open.token).toBe(RELEASED_TEST_SIGN_IN);
@@ -886,23 +964,25 @@ describe("WsRpcClient", () => {
           outcomes: [unavailable, unavailable, unavailable],
         });
 
-        const first = await rig.start();
+        const first = await rig.start(undefined);
         expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
         first.socket.fireMessage(
-          doorFatal("owner_sign_in", "current computer invited sign-in"),
+          doorFatal("owner_sign_in", "current computer invited sign-in", false),
         );
         const invited = await socketAfter(rig.sockets, 1);
         expect((await openRecordedSocket(invited)).open.token).toBe(
           RELEASED_TEST_SIGN_IN,
         );
         invited.socket.fireMessage(
-          doorFatal(doorReason, "the invited sign-in was not taken"),
+          doorFatal(doorReason, "the invited sign-in was not taken", false),
         );
         await expect(first.pending).rejects.toBeInstanceOf(HostRpcError);
 
-        const next = await rig.start();
+        const next = await rig.start(undefined);
         expect(next.open.token).toBe(NO_HOST_TOKEN_PROBE);
-        next.socket.fireMessage(doorFatal("not_admitted", "not admitted"));
+        next.socket.fireMessage(
+          doorFatal("not_admitted", "not admitted", false),
+        );
         await expect(next.pending).rejects.toBeInstanceOf(HostRpcError);
       },
     );
@@ -914,10 +994,10 @@ describe("WsRpcClient", () => {
         outcomes: [unavailable, unavailable],
       });
 
-      const first = await rig.start();
+      const first = await rig.start(undefined);
       expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
       first.socket.fireMessage(
-        doorFatal("owner_sign_in", "current computer invited sign-in"),
+        doorFatal("owner_sign_in", "current computer invited sign-in", false),
       );
       const invited = await socketAfter(rig.sockets, 1);
       const open = await openRecordedSocket(invited);
@@ -940,15 +1020,440 @@ describe("WsRpcClient", () => {
         outcomes: [{ kind: "not-admitted" }],
       });
 
-      const first = await rig.start();
+      const first = await rig.start(undefined);
       expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
       first.socket.fireMessage(
-        doorFatal("owner_sign_in", "authn already answered not-admitted"),
+        doorFatal(
+          "owner_sign_in",
+          "authn already answered not-admitted",
+          false,
+        ),
       );
       await expect(first.pending).rejects.toBeInstanceOf(HostRpcError);
       expect(
         rig.sockets.map(({ sent }) => expectOpenFrame(sent[0] ?? "").token),
       ).toEqual([NO_HOST_TOKEN_PROBE]);
+    });
+
+    it("redials with a probe after registering, then follows the settled invitation", async () => {
+      const rig = makeReleasedUnaryRig({
+        row: { owner: { kind: "user", id: RELEASED_TEST_USER } },
+        initialToken: null,
+        outcomes: [unavailable, unavailable],
+      });
+
+      const first = await rig.start(undefined);
+      expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
+      const mintAttemptsBeforeRegistering = rig.mintAttempts();
+      first.socket.fireMessage(
+        doorFatal(
+          "registering",
+          "This computer does not know its owner yet",
+          true,
+        ),
+      );
+      const second = await socketAfter(rig.sockets, 1);
+      expect((await openRecordedSocket(second)).open.token).toBe(
+        NO_HOST_TOKEN_PROBE,
+      );
+      expect(rig.mintAttempts()).toBe(mintAttemptsBeforeRegistering);
+      expect(rig.doorRefusals()).toBe(0);
+      second.socket.fireMessage(
+        doorFatal("owner_sign_in", "sign-in invited", false),
+      );
+      const invited = await socketAfter(rig.sockets, 2);
+      expect((await openRecordedSocket(invited)).open.token).toBe(
+        RELEASED_TEST_SIGN_IN,
+      );
+      await completeReleasedStatusCall(invited, first.pending);
+      expect(rig.doorRefusals()).toBe(0);
+      expect(
+        rig.sockets.map(({ sent }) => expectOpenFrame(sent[0] ?? "").token),
+      ).toEqual([
+        NO_HOST_TOKEN_PROBE,
+        NO_HOST_TOKEN_PROBE,
+        RELEASED_TEST_SIGN_IN,
+      ]);
+    });
+
+    it("returns the existing no-token error when registering lasts through a unary response deadline", async () => {
+      vi.useFakeTimers();
+      const rig = makeReleasedUnaryRig({
+        row: { owner: { kind: "user", id: RELEASED_TEST_USER } },
+        initialToken: null,
+        outcomes: [unavailable],
+      });
+
+      const t0 = Date.now();
+      const first = await rig.start(25);
+      expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
+      const expectedNoToken = expect(first.pending).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof HostRpcError &&
+          error.message.includes("No host-only token is held for this host") &&
+          !error.message.includes("This computer does not know"),
+      );
+      let settled = false;
+      const observed = first.pending.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+      first.socket.fireMessage(
+        doorFatal(
+          "registering",
+          "This computer does not know its owner yet",
+          true,
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(Math.max(0, t0 + 24 - Date.now()));
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expectedNoToken;
+      await observed;
+      expect(rig.sockets).toHaveLength(1);
+      expect(first.recorded.sent.map(({ kind }) => kind)).toEqual(["open"]);
+      expect(rig.doorRefusals()).toBe(0);
+      expect(
+        rig.hosts
+          .currentInstance(RELEASED_TEST_HOST)
+          .registrationFor(RELEASED_TEST_USER)?.pending,
+      ).toBe(true);
+      expect(
+        rig.hosts.probeDeclined(RELEASED_TEST_USER, RELEASED_TEST_HOST),
+      ).toBe(false);
+    });
+
+    it("keeps the original deadline through a slow mint after registering settles", async () => {
+      vi.useFakeTimers();
+      let resolveSlowMint: (
+        source: OpenFrameBearerSource | null,
+      ) => void = () => {
+        throw new Error("slow mint resolver was not initialized");
+      };
+      const slowMint = new Promise<OpenFrameBearerSource | null>((resolve) => {
+        resolveSlowMint = resolve;
+      });
+      let markRunningMintEntered: () => void = () => {
+        throw new Error("running mint entry was not initialized");
+      };
+      const runningMintEntered = new Promise<void>((resolve) => {
+        markRunningMintEntered = resolve;
+      });
+      const rig = makeReleasedUnaryRig({
+        row: { owner: { kind: "user", id: RELEASED_TEST_USER } },
+        initialToken: null,
+        outcomes: [unavailable],
+        runningHostMintFor: () => {
+          markRunningMintEntered();
+          return slowMint;
+        },
+      });
+      let settled = false;
+
+      try {
+        const t0 = Date.now();
+        const first = await rig.start(500);
+        expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
+        const observedError = first.pending.then(
+          () => {
+            settled = true;
+            return null;
+          },
+          (error: unknown) => {
+            settled = true;
+            return error;
+          },
+        );
+
+        first.socket.fireMessage(
+          doorFatal(
+            "registering",
+            "This computer does not know its owner yet",
+            true,
+          ),
+        );
+        const second = await socketAfter(rig.sockets, 1);
+        expect((await openRecordedSocket(second)).open.token).toBe(
+          NO_HOST_TOKEN_PROBE,
+        );
+        await vi.advanceTimersByTimeAsync(Math.max(0, t0 + 499 - Date.now()));
+        expect(Date.now()).toBeLessThan(t0 + 500);
+        second.socket.fireMessage(
+          doorFatal("owner_sign_in", "sign-in invited", false),
+        );
+        await runningMintEntered;
+        expect(settled).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(Math.max(0, t0 + 500 - Date.now()));
+        expect(settled).toBe(true);
+        const error = await observedError;
+        expect(error).toBeInstanceOf(HostRpcError);
+        if (!(error instanceof HostRpcError))
+          throw new Error("the unary deadline did not return a host RPC error");
+        expect(error.message).toContain(
+          "No host-only token is held for this host",
+        );
+        expect(error.message).not.toContain("This computer does not know");
+        expect(rig.sockets).toHaveLength(2);
+        expect(second.sent.map(({ kind }) => kind)).toEqual(["open"]);
+        expect(rig.doorRefusals()).toBe(0);
+      } finally {
+        if (!settled) resolveSlowMint(null);
+        vi.useRealTimers();
+      }
+    });
+
+    it("returns the ambiguous response timeout when registering settles and the request was sent", async () => {
+      vi.useFakeTimers();
+      const rig = makeReleasedUnaryRig({
+        row: { owner: { kind: "user", id: RELEASED_TEST_USER } },
+        initialToken: null,
+        outcomes: [unavailable],
+      });
+      let settled = false;
+
+      const t0 = Date.now();
+      const first = await rig.start(500);
+      const observedError = first.pending.then(
+        () => {
+          settled = true;
+          return null;
+        },
+        (error: unknown) => {
+          settled = true;
+          return error;
+        },
+      );
+      expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
+      first.socket.fireMessage(
+        doorFatal(
+          "registering",
+          "This computer does not know its owner yet",
+          true,
+        ),
+      );
+
+      const second = await socketAfter(rig.sockets, 1);
+      expect((await openRecordedSocket(second)).open.token).toBe(
+        NO_HOST_TOKEN_PROBE,
+      );
+      await vi.advanceTimersByTimeAsync(Math.max(0, t0 + 350 - Date.now()));
+      expect(Date.now()).toBeLessThan(t0 + 500);
+      second.socket.fireMessage(
+        doorFatal("owner_sign_in", "sign-in invited", false),
+      );
+
+      const invited = await socketAfter(rig.sockets, 2);
+      expect((await openRecordedSocket(invited)).open.token).toBe(
+        RELEASED_TEST_SIGN_IN,
+      );
+      const requestSent = invited.socket.nextSend();
+      invited.socket.fireMessage(
+        openAckWithOptionalHostEcho({ major: 1, minor: 0 }),
+      );
+      await requestSent;
+      expect(invited.sent.map(({ kind }) => kind)).toEqual(["open", "request"]);
+      expect(Date.now()).toBeLessThan(t0 + 500);
+
+      await vi.advanceTimersByTimeAsync(Math.max(0, t0 + 499 - Date.now()));
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      const error = await observedError;
+      expect(error).toBeInstanceOf(HostTransportFailureError);
+      expect(error).not.toBeInstanceOf(RetryableTransportError);
+      expect(mayHaveReachedHost(error)).toBe(true);
+      if (!(error instanceof HostTransportFailureError))
+        throw new Error(
+          "the dispatched unary did not return a transport failure",
+        );
+      expect(error.message).toContain("frame timed out");
+      expect(error.message).not.toContain(
+        "No host-only token is held for this host",
+      );
+      expect(error.message).not.toContain("This computer does not know");
+      expect(rig.sockets).toHaveLength(3);
+      expect(invited.sent.map(({ kind }) => kind)).toEqual(["open", "request"]);
+    });
+
+    it.each([
+      { name: "success response", answer: "response" },
+      { name: "no-dispatch attestation", answer: "attestation" },
+      { name: "caller abort", answer: "caller-abort" },
+    ] as const)(
+      "keeps the one-shot request alive after registering deadline for $name",
+      async ({ answer }) => {
+        vi.useFakeTimers();
+        const responseTimeoutMs = 1_000;
+        const attestationWindowMs = 500;
+        const t0 = Date.now();
+        const rig = makeReleasedUnaryRig({
+          row: { owner: { kind: "user", id: RELEASED_TEST_USER } },
+          initialToken: null,
+          outcomes: [unavailable],
+          hostAttestationWindowMs: attestationWindowMs,
+        });
+        try {
+          const first = await rig.start(responseTimeoutMs);
+          const outcome = first.pending.then(
+            (result) => ({ kind: "resolved" as const, result }),
+            (error: unknown) => ({ kind: "rejected" as const, error }),
+          );
+          expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
+          first.socket.fireMessage(
+            doorFatal(
+              "registering",
+              "This computer does not know its owner yet",
+              true,
+            ),
+          );
+
+          const retryProbe = await socketAfter(rig.sockets, 1);
+          expect((await openRecordedSocket(retryProbe)).open.token).toBe(
+            NO_HOST_TOKEN_PROBE,
+          );
+          retryProbe.socket.fireMessage(
+            doorFatal("owner_sign_in", "sign-in invited", false),
+          );
+
+          const invited = await socketAfter(rig.sockets, 2);
+          expect((await openRecordedSocket(invited)).open.token).toBe(
+            RELEASED_TEST_SIGN_IN,
+          );
+          const requestSent = invited.socket.nextSend();
+          invited.socket.fireMessage(
+            openAckWithOptionalHostEcho({ major: 1, minor: 0 }),
+          );
+          await requestSent;
+          expect(invited.sent.map(({ kind }) => kind)).toEqual([
+            "open",
+            "request",
+          ]);
+          expect(Date.now()).toBeLessThan(t0 + responseTimeoutMs);
+
+          await vi.advanceTimersByTimeAsync(
+            Math.max(0, t0 + responseTimeoutMs - 1 - Date.now()),
+          );
+          expect(Date.now()).toBeLessThan(t0 + responseTimeoutMs);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(Date.now()).toBe(t0 + responseTimeoutMs);
+          expect(invited.socket.closed).toBeNull();
+
+          if (answer === "caller-abort") {
+            rig.abortCaller();
+            const result = await outcome;
+            expect(result.kind).toBe("rejected");
+            if (result.kind !== "rejected") {
+              throw new Error("caller abort unexpectedly resolved the request");
+            }
+            expect(result.error).toBeInstanceOf(HostRequestAbortedError);
+            if (!(result.error instanceof HostRequestAbortedError)) {
+              throw new Error("caller abort did not preserve its abort error");
+            }
+            expect(result.error.mayHaveDispatched).toBe(true);
+            expect(invited.socket.closed).toEqual({
+              code: 1000,
+              reason: "authority-aborted",
+            });
+            expect(vi.getTimerCount()).toBe(0);
+            return;
+          }
+
+          const requestFrame = expectRequestFrame(invited.sent[1] ?? "");
+          if (answer === "response") {
+            invited.socket.fireMessage({
+              kind: "response",
+              requestId: requestFrame.requestId,
+              method: requestFrame.method,
+              schemaVersion: requestFrame.schemaVersion,
+              result: { ready: true },
+              error: null,
+            });
+            await expect(outcome).resolves.toEqual({
+              kind: "resolved",
+              result: { ready: true },
+            });
+          } else {
+            invited.socket.fireMessage({
+              kind: "fatalError",
+              details: {
+                code: "RPC_REQUEST_TIMEOUT",
+                reason:
+                  "Timed out waiting for 'request' frame after openAck (30000ms)",
+                incompatibleMethods: null,
+                upgradeGuidance: null,
+                retryable: true,
+              },
+            });
+            const result = await outcome;
+            expect(result.kind).toBe("rejected");
+            if (result.kind !== "rejected") {
+              throw new Error("no-dispatch attestation unexpectedly resolved");
+            }
+            expect(result.error).toBeInstanceOf(RetryableTransportError);
+            expect(mayHaveReachedHost(result.error)).toBe(false);
+          }
+          expect(rig.sockets).toHaveLength(3);
+        } finally {
+          rig.abortCaller();
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it("returns the existing no-token error when registering arrives after the unary deadline", async () => {
+      vi.useFakeTimers();
+      const rig = makeReleasedUnaryRig({
+        row: { owner: { kind: "user", id: RELEASED_TEST_USER } },
+        initialToken: null,
+        outcomes: [unavailable],
+      });
+
+      const t0 = Date.now();
+      const first = await rig.start(25);
+      expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
+      const expectedNoToken = expect(first.pending).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof HostRpcError &&
+          error.message.includes("No host-only token is held for this host") &&
+          !error.message.includes("This computer does not know"),
+      );
+      let settled = false;
+      const observed = first.pending.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+
+      await vi.advanceTimersByTimeAsync(Math.max(0, t0 + 26 - Date.now()));
+      expect(settled).toBe(false);
+      first.socket.fireMessage(
+        doorFatal(
+          "registering",
+          "This computer does not know its owner yet",
+          true,
+        ),
+      );
+      await expectedNoToken;
+      await observed;
+      expect(rig.sockets).toHaveLength(1);
+      expect(first.recorded.sent.map(({ kind }) => kind)).toEqual(["open"]);
+      expect(rig.doorRefusals()).toBe(0);
+      expect(
+        rig.hosts
+          .currentInstance(RELEASED_TEST_HOST)
+          .registrationFor(RELEASED_TEST_USER)?.pending,
+      ).toBe(true);
+      expect(
+        rig.hosts.probeDeclined(RELEASED_TEST_USER, RELEASED_TEST_HOST),
+      ).toBe(false);
     });
 
     it("uses the host-only token on the call after invited sign-in admission", async () => {
@@ -965,10 +1470,10 @@ describe("WsRpcClient", () => {
         ],
       });
 
-      const invitedCall = await rig.start();
+      const invitedCall = await rig.start(undefined);
       expect(invitedCall.open.token).toBe(NO_HOST_TOKEN_PROBE);
       invitedCall.socket.fireMessage(
-        doorFatal("owner_sign_in", "current computer invited sign-in"),
+        doorFatal("owner_sign_in", "current computer invited sign-in", false),
       );
       const invited = await socketAfter(rig.sockets, 1);
       expect((await openRecordedSocket(invited)).open.token).toBe(
@@ -976,7 +1481,7 @@ describe("WsRpcClient", () => {
       );
       await completeReleasedStatusCall(invited, invitedCall.pending);
 
-      const nextCall = await rig.start();
+      const nextCall = await rig.start(undefined);
       expect(nextCall.open.token).toBe(freshToken);
       await completeReleasedStatusCall(nextCall.recorded, nextCall.pending);
       expect(
@@ -999,17 +1504,17 @@ describe("WsRpcClient", () => {
         outcomes: [unavailable, unavailable, unavailable],
       });
 
-      const attempt = await rig.start();
+      const attempt = await rig.start(undefined);
       expect(attempt.open.token).toBe(expired.token);
       attempt.socket.fireMessage(
-        doorFatal("token_expired", "held host-only token expired"),
+        doorFatal("token_expired", "held host-only token expired", false),
       );
       const probe = await socketAfter(rig.sockets, 1);
       expect((await openRecordedSocket(probe)).open.token).toBe(
         NO_HOST_TOKEN_PROBE,
       );
       probe.socket.fireMessage(
-        doorFatal("owner_sign_in", "current computer invited sign-in"),
+        doorFatal("owner_sign_in", "current computer invited sign-in", false),
       );
       const invited = await socketAfter(rig.sockets, 2);
       expect((await openRecordedSocket(invited)).open.token).toBe(
@@ -1040,19 +1545,25 @@ describe("WsRpcClient", () => {
         ],
       });
 
-      const first = await rig.start();
+      const first = await rig.start(undefined);
       expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
-      first.socket.fireMessage(doorFatal("not_admitted", "not admitted"));
+      first.socket.fireMessage(
+        doorFatal("not_admitted", "not admitted", false),
+      );
       await expect(first.pending).rejects.toBeInstanceOf(HostRpcError);
-      const admitted = await rig.start();
+      const admitted = await rig.start(undefined);
       expect(admitted.open.token).toBe("unary-admitted-host-token");
       await completeReleasedStatusCall(admitted.recorded, admitted.pending);
 
       rig.setCurrent(null);
-      const laterOutage = await rig.start();
+      const laterOutage = await rig.start(undefined);
       expect(laterOutage.open.token).toBe(NO_HOST_TOKEN_PROBE);
       laterOutage.socket.fireMessage(
-        doorFatal("not_admitted", "not admitted during the later outage"),
+        doorFatal(
+          "not_admitted",
+          "not admitted during the later outage",
+          false,
+        ),
       );
       await expect(laterOutage.pending).rejects.toBeInstanceOf(HostRpcError);
     });
@@ -1077,7 +1588,7 @@ describe("WsRpcClient", () => {
         ],
       });
 
-      const first = await rig.start();
+      const first = await rig.start(undefined);
       expect(first.open.token).toBe("held-expired-before-mint");
       const minted = await rig.tokens.obtain(
         RELEASED_TEST_USER,
@@ -1088,7 +1599,7 @@ describe("WsRpcClient", () => {
       expect(minted.kind).toBe("ok");
 
       first.socket.fireMessage(
-        doorFatal("token_expired", "expired held token"),
+        doorFatal("token_expired", "expired held token", false),
       );
       await expect(first.pending).rejects.toBeInstanceOf(HostRpcError);
 
@@ -1097,7 +1608,7 @@ describe("WsRpcClient", () => {
         expiresAtMs: Date.now() - 1,
       });
 
-      const afterExpiry = await rig.start();
+      const afterExpiry = await rig.start(undefined);
       expect(afterExpiry.open.token).toBe("minted-before-refusal-handled");
       await completeReleasedStatusCall(
         afterExpiry.recorded,
@@ -2046,6 +2557,7 @@ describe("WsRpcClient", () => {
           (method) =>
             method === "reportDialSuccess" ||
             method === "reportDialRefusal" ||
+            method === "reportDialHostAbsent" ||
             method === "reportDialTimeout" ||
             method === "reportDialIndeterminate",
         );
@@ -5078,6 +5590,774 @@ describe("WsRpcClient dispatch provenance of a failure after the request was sen
       expect(mayHaveReachedHost(error)).toBe(row.mayHaveReached);
     },
   );
+});
+
+describe("WsRpcClient update-restart refusal provenance", () => {
+  const updateRestartFatal: HostFrame = {
+    kind: "fatalError",
+    details: {
+      code: "HOST_RESTARTING",
+      reason: "host is restarting for an update",
+      retryable: true,
+      restartIntent: {
+        tombstoneId: "restart-update-1",
+        expiresAt: null,
+        cause: "update",
+      },
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    },
+  };
+
+  it.each(["update", undefined] as const)(
+    "marks the retryable OPEN refusal only for update cause %s",
+    async (cause) => {
+      const { factory, sockets } = makeFactory();
+      const client = new WsRpcClient<typeof testRegistry>({
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        registry: testRegistry,
+        requestId: () => "req-update-open-refusal",
+        webSocketFactory: factory,
+        dialTimeoutMs: 1_000,
+        frameTimeoutMs: 1_000,
+        hostAttestationWindowMs: 0,
+        evidence: NO_TRANSPORT_EVIDENCE,
+      });
+
+      const pending = client.request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: null,
+          authority: authorityForToken("token-abc"),
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      );
+      await flush();
+      const opened = sockets[0];
+      if (opened === undefined) throw new Error("expected the OPEN socket");
+      opened.socket.fireOpen();
+      await flush();
+      opened.socket.fireMessage({
+        kind: "fatalError",
+        details: {
+          ...updateRestartFatal.details,
+          restartIntent: {
+            tombstoneId: "restart-update-1",
+            expiresAt: null,
+            cause,
+          },
+        },
+      });
+
+      const error: unknown = await pending.then(
+        () => null,
+        (reason: unknown) => reason,
+      );
+
+      expect(error).toBeInstanceOf(RetryableTransportError);
+      expect(wasUpdateRestartRefusedBeforeEntry(error)).toBe(
+        cause === "update",
+      );
+      expect(mayHaveReachedHost(error)).toBe(false);
+      expect(opened.sent).toHaveLength(1);
+      expect(opened.sent[0]?.kind).toBe("open");
+    },
+  );
+
+  it("leaves a credential refusal unmarked even when it carries update intent", async () => {
+    const { factory, sockets } = makeFactory();
+    const client = new WsRpcClient<typeof testRegistry>({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: testRegistry,
+      requestId: () => "req-credential-update-intent",
+      webSocketFactory: factory,
+      dialTimeoutMs: 1_000,
+      frameTimeoutMs: 1_000,
+      hostAttestationWindowMs: 0,
+      evidence: NO_TRANSPORT_EVIDENCE,
+    });
+
+    const pending = client.request(
+      "host.echo",
+      { message: "hi" },
+      {
+        idempotencyKey: null,
+        authority: authorityForToken("token-abc"),
+        replayMustBeKeyed: false,
+        requiredHostMethodVersion: null,
+      },
+    );
+    await flush();
+    const opened = sockets[0];
+    if (opened === undefined) throw new Error("expected the OPEN socket");
+    opened.socket.fireOpen();
+    await flush();
+    opened.socket.fireMessage({
+      kind: "fatalError",
+      details: {
+        code: "HOST_RESTARTING",
+        reason: "host is restarting for an update",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "restart-update-1",
+          expiresAt: null,
+          cause: "update",
+        },
+        doorReason: "token_expired",
+      },
+    });
+
+    const error: unknown = await pending.then(
+      () => null,
+      (reason: unknown) => reason,
+    );
+
+    expect(error).toBeInstanceOf(RetryableTransportError);
+    expect(wasUpdateRestartRefusedBeforeEntry(error)).toBe(false);
+    expect(mayHaveReachedHost(error)).toBe(false);
+    expect(opened.sent).toHaveLength(1);
+    expect(opened.sent[0]?.kind).toBe("open");
+  });
+
+  it("drops a typed update refusal from a replaced process before the successor fails to open", async () => {
+    const { factory, sockets, nextSocket } = makeFactory();
+    const releasedHosts = createReleasedHostMemory();
+    const authority = authorityForToken("token-abc");
+    const { hostId } = authority.endpoint;
+    releasedHosts.observeInstance(hostId, "100");
+    const client = new WsRpcClient<typeof testRegistry>({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: testRegistry,
+      requestId: () => "req-replaced-update-open",
+      webSocketFactory: factory,
+      dialTimeoutMs: 1_000,
+      frameTimeoutMs: 1_000,
+      hostAttestationWindowMs: 0,
+      evidence: NO_TRANSPORT_EVIDENCE,
+      releasedHosts,
+    });
+    const firstDialed = nextSocket();
+    const result = client
+      .request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: null,
+          authority,
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      )
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    await firstDialed;
+    const previous = await socketAfter(sockets, 0);
+    await openRecordedSocket(previous);
+
+    releasedHosts.observeInstance(hostId, "200");
+    const nextDialed = nextSocket();
+    previous.socket.fireMessage(updateRestartFatal);
+    await nextDialed;
+    const successor = await socketAfter(sockets, 1);
+    successor.socket.fireClose(1006, "replacement disappeared", false);
+
+    const failure = await result;
+    expect(failure).toBeInstanceOf(RetryableTransportError);
+    expect(failure).toMatchObject({
+      message: expect.stringContaining("replacement disappeared"),
+      fatalDetails: null,
+    });
+    expect(wasUpdateRestartRefusedBeforeEntry(failure)).toBe(false);
+    expect(previous.sent.map(({ kind }) => kind)).toEqual(["open"]);
+    expect(successor.sent).toEqual([]);
+  });
+});
+
+function correlatedResponse(
+  request: ClientRequestFrame,
+  result: unknown | null,
+  error: HostResponseFrame["error"],
+): HostResponseFrame {
+  return {
+    kind: "response",
+    requestId: request.requestId,
+    method: request.method,
+    schemaVersion: request.schemaVersion,
+    result,
+    error,
+  };
+}
+
+async function openEchoRequest(
+  recorded: RecordedSocket,
+  ackCapabilities: readonly string[],
+): Promise<{
+  readonly open: ClientOpenFrame;
+  readonly request: ClientRequestFrame;
+}> {
+  const openSent = recorded.socket.nextSend();
+  recorded.socket.fireOpen();
+  await openSent;
+  const open = expectOpenFrame(recorded.sent[0]);
+  const requestSent = recorded.socket.nextSend();
+  recorded.socket.fireMessage(
+    openAckWithOptionalHostEchoAndCapabilities(
+      { major: 1, minor: 0 },
+      ackCapabilities,
+    ),
+  );
+  await requestSent;
+  const request = expectRequestFrame(recorded.sent[1]);
+  return { open, request };
+}
+
+describe("WsRpcClient local shutdown response refusals", () => {
+  it.each([
+    { label: "persistent", persistent: true },
+    { label: "one-shot", persistent: false },
+  ])(
+    "offers shutdown refusal on a $label OPEN and classifies its response",
+    async (mode) => {
+      const { factory, sockets, nextSocket } = makeFactory();
+      let requestNumber = 0;
+      const client = new WsRpcClient<typeof testRegistry>({
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        registry: testRegistry,
+        requestId: () => `req-shutdown-${(requestNumber += 1)}`,
+        webSocketFactory: factory,
+        dialTimeoutMs: 1_000,
+        frameTimeoutMs: 1_000,
+        hostAttestationWindowMs: 0,
+        evidence: NO_TRANSPORT_EVIDENCE,
+      });
+      const authority = authorityForToken("token-abc");
+
+      let refusalSocket: RecordedSocket;
+      let refusalRequest: ClientRequestFrame;
+      let refusalOpen: ClientOpenFrame;
+      if (mode.persistent) {
+        const socketReady = nextSocket();
+        const result = client
+          .request(
+            "host.echo",
+            { message: "hi" },
+            {
+              idempotencyKey: null,
+              authority,
+              replayMustBeKeyed: false,
+              requiredHostMethodVersion: null,
+            },
+          )
+          .then(
+            () => null,
+            (error: unknown) => error,
+          );
+        await socketReady;
+        refusalSocket = sockets[0];
+        if (refusalSocket === undefined) throw new Error("expected the socket");
+        const opened = await openEchoRequest(refusalSocket, [
+          UNARY_CAPABILITY_PERSISTENT_SESSION,
+        ]);
+        refusalOpen = opened.open;
+        refusalRequest = opened.request;
+        refusalSocket.socket.fireMessage(
+          correlatedResponse(refusalRequest, null, {
+            code: "HOST_RESTARTING",
+            message: "Host is restarting for an update",
+            retryable: true,
+            restartIntent: {
+              tombstoneId: "persistent-update-stop",
+              expiresAt: null,
+              cause: "update",
+            },
+          }),
+        );
+        const error = await result;
+        expect(error).toBeInstanceOf(RetryableTransportError);
+        expect(localShutdownRefusalSource(error)).toBe("response");
+        expect(wasUpdateRestartRefusedBeforeEntry(error)).toBe(true);
+        expect(mayHaveReachedHost(error)).toBe(false);
+      } else {
+        const firstReady = nextSocket();
+        const first = client.request(
+          "host.echo",
+          { message: "prime the legacy peer" },
+          {
+            idempotencyKey: null,
+            authority,
+            replayMustBeKeyed: false,
+            requiredHostMethodVersion: null,
+          },
+        );
+        await firstReady;
+        const firstSocket = sockets[0];
+        if (firstSocket === undefined)
+          throw new Error("expected the first socket");
+        const firstOpen = await openEchoRequest(firstSocket, []);
+        expect(firstOpen.open.capabilities).toContain(
+          UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
+        );
+        firstSocket.socket.fireMessage(
+          correlatedResponse(
+            firstOpen.request,
+            { echoed: "PRIME THE LEGACY PEER" },
+            null,
+          ),
+        );
+        await expect(first).resolves.toEqual({
+          echoed: "PRIME THE LEGACY PEER",
+        });
+
+        const secondReady = nextSocket();
+        const result = client
+          .request(
+            "host.echo",
+            { message: "hi" },
+            {
+              idempotencyKey: null,
+              authority,
+              replayMustBeKeyed: false,
+              requiredHostMethodVersion: null,
+            },
+          )
+          .then(
+            () => null,
+            (error: unknown) => error,
+          );
+        await secondReady;
+        refusalSocket = sockets[1];
+        if (refusalSocket === undefined)
+          throw new Error("expected the one-shot socket");
+        const opened = await openEchoRequest(refusalSocket, []);
+        refusalOpen = opened.open;
+        refusalRequest = opened.request;
+        refusalSocket.socket.fireMessage(
+          correlatedResponse(refusalRequest, null, {
+            code: "HOST_RESTARTING",
+            message: "Host is restarting for an update",
+            retryable: true,
+            restartIntent: {
+              tombstoneId: "one-shot-update-stop",
+              expiresAt: null,
+              cause: "update",
+            },
+          }),
+        );
+        const error = await result;
+        expect(error).toBeInstanceOf(RetryableTransportError);
+        expect(localShutdownRefusalSource(error)).toBe("response");
+        expect(wasUpdateRestartRefusedBeforeEntry(error)).toBe(true);
+        expect(mayHaveReachedHost(error)).toBe(false);
+      }
+
+      expect(refusalOpen.capabilities).toContain(
+        UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
+      );
+      expect(refusalOpen.capabilities).toContain(
+        mode.persistent
+          ? UNARY_CAPABILITY_PERSISTENT_SESSION
+          : UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
+      );
+      if (!mode.persistent) {
+        expect(refusalOpen.capabilities).not.toContain(
+          UNARY_CAPABILITY_PERSISTENT_SESSION,
+        );
+      }
+      expect(refusalSocket.sent.map(({ kind }) => kind)).toEqual([
+        "open",
+        "request",
+      ]);
+      expect(refusalRequest.method).toBe("host.echo");
+    },
+  );
+
+  it.each([
+    {
+      label: "response arrives while A is current",
+      replaceBeforeResponse: false,
+      hasReceipt: true,
+    },
+    {
+      label: "B is published before A's response arrives",
+      replaceBeforeResponse: true,
+      hasReceipt: false,
+    },
+  ])(
+    "keeps the refusal scoped to the process that answered: $label",
+    async (order) => {
+      const { factory, sockets, nextSocket } = makeFactory();
+      let requestNumber = 0;
+      const authority = authorityForToken("token-abc");
+      const hostId = authority.endpoint.hostId;
+      const releasedHosts = createReleasedHostMemory();
+      releasedHosts.observeInstance(hostId, "process-a");
+      const client = new WsRpcClient<typeof testRegistry>({
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        registry: testRegistry,
+        requestId: () => `req-host-order-${(requestNumber += 1)}`,
+        webSocketFactory: factory,
+        dialTimeoutMs: 1_000,
+        frameTimeoutMs: 1_000,
+        hostAttestationWindowMs: 0,
+        evidence: NO_TRANSPORT_EVIDENCE,
+        releasedHosts,
+      });
+
+      const firstDial = nextSocket();
+      const firstAttempt = client
+        .request(
+          "host.echo",
+          { message: "the update pick" },
+          {
+            idempotencyKey: null,
+            authority,
+            replayMustBeKeyed: false,
+            requiredHostMethodVersion: null,
+          },
+        )
+        .then(
+          () => null,
+          (error: unknown) => error,
+        );
+      await firstDial;
+      const predecessor = sockets[0];
+      if (predecessor === undefined)
+        throw new Error("expected process A's socket");
+      const opened = await openEchoRequest(predecessor, [
+        UNARY_CAPABILITY_PERSISTENT_SESSION,
+      ]);
+      const refusal = correlatedResponse(opened.request, null, {
+        code: "HOST_RESTARTING",
+        message: "Host is restarting for an update",
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "process-order-update",
+          expiresAt: null,
+          cause: "update",
+        },
+      });
+
+      if (order.replaceBeforeResponse) {
+        releasedHosts.observeInstance(hostId, "process-b");
+      }
+      predecessor.socket.fireMessage(refusal);
+      if (!order.replaceBeforeResponse) {
+        releasedHosts.observeInstance(hostId, "process-b");
+      }
+
+      const firstOutcome = await firstAttempt;
+      if (order.hasReceipt) {
+        expect(firstOutcome).toBeInstanceOf(RetryableTransportError);
+        expect(localShutdownRefusalSource(firstOutcome)).toBe("response");
+        expect(wasUpdateRestartRefusedBeforeEntry(firstOutcome)).toBe(true);
+        expect(mayHaveReachedHost(firstOutcome)).toBe(false);
+      } else {
+        expect(firstOutcome).toBeInstanceOf(HostTransportFailureError);
+        expect(localShutdownRefusalSource(firstOutcome)).toBeNull();
+        expect(wasUpdateRestartRefusedBeforeEntry(firstOutcome)).toBe(false);
+        expect(mayHaveReachedHost(firstOutcome)).toBe(true);
+      }
+      expect(sockets).toHaveLength(1);
+      expect(predecessor.sent.map(({ kind }) => kind)).toEqual([
+        "open",
+        "request",
+      ]);
+
+      const successorDial = nextSocket();
+      const successorStatus = client.request(
+        "host.status",
+        {},
+        {
+          idempotencyKey: null,
+          authority,
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      );
+      await successorDial;
+      const successor = sockets[1];
+      if (successor === undefined)
+        throw new Error("expected process B's socket");
+      const successorOpenSent = successor.socket.nextSend();
+      successor.socket.fireOpen();
+      await successorOpenSent;
+      const successorRequestSent = successor.socket.nextSend();
+      successor.socket.fireMessage(
+        openAckWithOptionalHostEchoAndCapabilities({ major: 1, minor: 0 }, [
+          UNARY_CAPABILITY_PERSISTENT_SESSION,
+        ]),
+      );
+      await successorRequestSent;
+      const status = expectRequestFrame(successor.sent[1]);
+      expect(status.method).toBe("host.status");
+      successor.socket.fireMessage({
+        kind: "response",
+        requestId: status.requestId,
+        method: status.method,
+        schemaVersion: status.schemaVersion,
+        result: { ready: true },
+        error: null,
+      });
+      await expect(successorStatus).resolves.toEqual({ ready: true });
+      expect(successor.sent.map(({ kind }) => kind)).toEqual([
+        "open",
+        "request",
+      ]);
+      expect(
+        successor.sent.filter((frame) => frame.kind === "request"),
+      ).toHaveLength(1);
+    },
+  );
+
+  it("ignores an update response for another request and refuses a mismatched method as an ordinary written failure", async () => {
+    const { factory, sockets, nextSocket } = makeFactory();
+    const client = new WsRpcClient<typeof testRegistry>({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: testRegistry,
+      requestId: () => "req-correlated-shutdown-response",
+      webSocketFactory: factory,
+      dialTimeoutMs: 1_000,
+      frameTimeoutMs: 1_000,
+      hostAttestationWindowMs: 0,
+      evidence: NO_TRANSPORT_EVIDENCE,
+    });
+    const authority = authorityForToken("token-abc");
+    const dialed = nextSocket();
+    const outcome = client
+      .request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: null,
+          authority,
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      )
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    await dialed;
+    const recorded = sockets[0];
+    if (recorded === undefined) throw new Error("expected the socket");
+    const opened = await openEchoRequest(recorded, [
+      UNARY_CAPABILITY_PERSISTENT_SESSION,
+    ]);
+    recorded.socket.fireMessage({
+      ...correlatedResponse(opened.request, null, {
+        code: "HOST_RESTARTING",
+        message: "Host is restarting for an update",
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "wrong-request-update",
+          expiresAt: null,
+          cause: "update",
+        },
+      }),
+      requestId: "different-request",
+    });
+    recorded.socket.fireMessage({
+      ...correlatedResponse(opened.request, null, {
+        code: "HOST_RESTARTING",
+        message: "Host is restarting for an update",
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "wrong-method-update",
+          expiresAt: null,
+          cause: "update",
+        },
+      }),
+      method: "host.status",
+    });
+    const error = await outcome;
+    expect(error).toBeInstanceOf(HostRpcError);
+    expect(error).not.toBeInstanceOf(RetryableTransportError);
+    expect(localShutdownRefusalSource(error)).toBeNull();
+    expect(wasUpdateRestartRefusedBeforeEntry(error)).toBe(false);
+    expect(mayHaveReachedHost(error)).toBe(true);
+  });
+
+  it.each([
+    {
+      label: "restart without an update cause",
+      error: {
+        code: "HOST_RESTARTING",
+        message: "Host is restarting",
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "plain-restart-response",
+          expiresAt: null,
+        },
+      },
+      source: "response",
+      marked: false,
+    },
+    {
+      label: "shutdown even with an update cause",
+      error: {
+        code: "HOST_SHUTTING_DOWN",
+        message: "Host is shutting down",
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "shutdown-with-update-cause",
+          expiresAt: null,
+          cause: "update",
+        },
+      },
+      source: "response",
+      marked: false,
+    },
+    {
+      label: "a credential door refusal carrying update intent",
+      error: {
+        code: "HOST_RESTARTING",
+        message: "Host is restarting for an update",
+        retryable: true,
+        doorReason: "token_expired",
+        restartIntent: {
+          tombstoneId: "credential-with-update-cause",
+          expiresAt: null,
+          cause: "update",
+        },
+      },
+      source: null,
+      marked: false,
+    },
+    {
+      label: "a non-retryable restart response carrying update intent",
+      error: {
+        code: "HOST_RESTARTING",
+        message: "Host is restarting for an update",
+        retryable: false,
+        restartIntent: {
+          tombstoneId: "non-retryable-update",
+          expiresAt: null,
+          cause: "update",
+        },
+      },
+      source: null,
+      marked: false,
+    },
+    {
+      label: "a restart error paired with a non-null result",
+      result: { echoed: "not a refusal" },
+      error: {
+        code: "HOST_RESTARTING",
+        message: "Host is restarting for an update",
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "update-with-result",
+          expiresAt: null,
+          cause: "update",
+        },
+      },
+      source: null,
+      marked: false,
+    },
+  ] as const)("does not over-classify $label", async (row) => {
+    const { factory, sockets, nextSocket } = makeFactory();
+    const client = new WsRpcClient<typeof testRegistry>({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: testRegistry,
+      requestId: () => "req-shutdown-control",
+      webSocketFactory: factory,
+      dialTimeoutMs: 1_000,
+      frameTimeoutMs: 1_000,
+      hostAttestationWindowMs: 0,
+      evidence: NO_TRANSPORT_EVIDENCE,
+    });
+    const authority = authorityForToken("token-abc");
+    const dialed = nextSocket();
+    const outcome = client
+      .request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: null,
+          authority,
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      )
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    await dialed;
+    const recorded = sockets[0];
+    if (recorded === undefined) throw new Error("expected the socket");
+    const opened = await openEchoRequest(recorded, [
+      UNARY_CAPABILITY_PERSISTENT_SESSION,
+    ]);
+    recorded.socket.fireMessage(
+      correlatedResponse(opened.request, row.result ?? null, row.error),
+    );
+    const error = await outcome;
+
+    expect(error).toBeInstanceOf(HostRpcError);
+    expect(error instanceof RetryableTransportError).toBe(row.error.retryable);
+    expect(localShutdownRefusalSource(error)).toBe(row.source);
+    expect(wasUpdateRestartRefusedBeforeEntry(error)).toBe(row.marked);
+    expect(mayHaveReachedHost(error)).toBe(false);
+  });
+
+  it("ignores a correlated update refusal with the wrong request id", async () => {
+    const { factory, sockets, nextSocket } = makeFactory();
+    const client = new WsRpcClient<typeof testRegistry>({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: testRegistry,
+      requestId: () => "req-wrong-id-is-ignored",
+      webSocketFactory: factory,
+      dialTimeoutMs: 1_000,
+      frameTimeoutMs: 1_000,
+      hostAttestationWindowMs: 0,
+      evidence: NO_TRANSPORT_EVIDENCE,
+    });
+    const authority = authorityForToken("token-abc");
+    const dialed = nextSocket();
+    const pending = client.request(
+      "host.echo",
+      { message: "hi" },
+      {
+        idempotencyKey: null,
+        authority,
+        replayMustBeKeyed: false,
+        requiredHostMethodVersion: null,
+      },
+    );
+    await dialed;
+    const recorded = sockets[0];
+    if (recorded === undefined) throw new Error("expected the socket");
+    const opened = await openEchoRequest(recorded, [
+      UNARY_CAPABILITY_PERSISTENT_SESSION,
+    ]);
+    recorded.socket.fireMessage({
+      ...correlatedResponse(opened.request, null, {
+        code: "HOST_RESTARTING",
+        message: "Host is restarting for an update",
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "not-the-pending-request",
+          expiresAt: null,
+          cause: "update",
+        },
+      }),
+      requestId: "another-request",
+    });
+    recorded.socket.fireMessage(
+      correlatedResponse(opened.request, { echoed: "HI" }, null),
+    );
+
+    await expect(pending).resolves.toEqual({ echoed: "HI" });
+    expect(recorded.sent.map(({ kind }) => kind)).toEqual(["open", "request"]);
+  });
 });
 
 describe("WsRpcClient negotiated-manifest publication", () => {

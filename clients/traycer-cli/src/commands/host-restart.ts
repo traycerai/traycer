@@ -1,19 +1,29 @@
+import type { ServiceStartOutcome } from "../service/start-confirmation";
+import { readWindowsRestartIncumbent } from "../host/windows-restart-incumbent";
 import {
   credentialProvisionForResult,
   formatCredentialProvisionNote,
   maybeProvisionCredential,
 } from "../host/install-auth";
-import { platform as osPlatform } from "node:os";
+import { platform as osPlatform, uptime } from "node:os";
 import {
   finalizePendingCliUpgrade,
+  pendingUpgradeStageState,
   type FinalizePendingCliUpgradeOutcome,
 } from "./cli-upgrade";
-import { writePostFinalizeMarkerFile } from "./cli-finalize-upgrade";
+import {
+  readCliManifest,
+  type CliPendingUpgrade,
+} from "../manifest/cli-manifest";
 import { assertHostNotBusy } from "../host/busy-check";
-import { attestInstallRuntime } from "../host/attested-install-runtime";
+import {
+  attestInstallRuntime,
+  type AttestedInstallRuntime,
+} from "../host/attested-install-runtime";
 import { refuseForegroundHostRun } from "../host/foreground-host-run";
 import { refuseUnlessRestartTarget } from "../host/restart-target-guard";
 import { noteStopTargetProgress, withStopTarget } from "../service/stop-target";
+import { releasedHostUpdateShutdown } from "../service/platforms/required-cooperative-stop";
 import type { HostStartOrigin } from "../host/lifecycle-origin";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
@@ -21,9 +31,19 @@ import {
   createServiceController,
   serviceJobIdFor,
   serviceLabelFor,
+  type RestartStop,
   type ServiceController,
   type ServiceLabel,
 } from "../service";
+import {
+  admitWindowsCliPublication,
+  publicWindowsCliDiagnostic,
+} from "../upgrade/windows-cli-publication";
+import { wouldDowngradeCli } from "../upgrade/downgrade-floor";
+import {
+  windowsCliEntryImage,
+  windowsCliEntryImageMatches,
+} from "../store/windows-cli-entry-image";
 import { withCliUpdateContenderContext } from "../host/update-contender";
 import {
   relaunchHostAfterRestartWithAttempt,
@@ -37,18 +57,25 @@ import {
   parkedActivationRelaunchable,
 } from "../host/parked-activation-relaunch";
 import type { WithCliUpdateContenderOptions } from "../host/update-contender";
-import { cliPostFinalizeMarkerPath } from "../store/paths";
+import { newCliPostFinalizeReceiptPath } from "../store/paths";
+import { WINDOWS_RESTORE_UNCONFIRMED } from "../service/windows-task-restoration";
 import {
+  connectWindowsRestartControl,
   defaultHelperArmWaitDeps,
   defaultSpawnImpl,
   defaultWriteImpl,
+  discardSupersededFinalizeStartFailures,
   reconcilePostFinalizeMarker,
   scheduleFinalizationHelper,
+  writePostFinalizeMarkerFile,
+  WINDOWS_RESTART_STOP_WAIT_MS,
   type HelperArmWaitDeps,
   type ReconcileOutcome,
   type ScheduleHelperResult,
   type SpawnImpl,
   type WriteImpl,
+  type WindowsHelperArmObservation,
+  HELPER_ARM_WAIT_MS,
 } from "../upgrade/finalize-helper";
 
 // `traycer host restart` - kicks the OS service so the supervisor
@@ -69,10 +96,8 @@ import {
 // is itself executing from the live `.exe`, so even after the
 // supervisor releases its lock, renameSync still fails with EBUSY.
 // For that case we hand off to a helper that waits for the CLI process
-// to exit and then completes the swap + service start asynchronously -
-// but only once the helper has confirmed it is running (`armed`). A
-// helper that cannot be confirmed leaves the start to this command. See
-// upgrade/finalize-helper.ts.
+// to exit and then attempts the swap asynchronously. Once armed, the helper
+// owns the service relaunch. See upgrade/finalize-helper.ts.
 //
 // A failed in-process finalize is non-fatal: the service is still
 // started, the pending state remains visible in Doctor, and the next
@@ -84,16 +109,11 @@ import {
 // it just started - the whole marker-reconcile -> stop -> finalize ->
 // start sequence runs inside ONE lock acquisition.
 //
-// `--if-idle` (hidden, internal - the CLI-owned activation mode): after
-// acquiring the lock, probe `assertHostNotBusy` before the disruptive
-// step; busy -> `E_HOST_BUSY`, the lock releases with nothing touched.
-// The only step between the probe and `controller.stop()` is
-// `reconcilePostFinalizeMarker`'s local file read - not the network or
-// long-running work the TOCTOU-floor principle guards against - so the
-// probe runs immediately before this call rather than being threaded
-// into `restartWithPendingCliUpgradeFinalize` itself. Plain `host
-// restart` (no `--if-idle`) skips the probe entirely, keeping today's
-// unconditional semantics for explicit user restarts.
+// `--if-idle` is an internal option that checks for busy work under the
+// lock before entering the restart flow. A plain restart skips that
+// preliminary check. The platform still asks for a shutdown claim on
+// Linux and CLI-owned macOS before signalling the service. A busy answer
+// refuses with `E_HOST_BUSY` before the service is stopped or relaunched.
 // `--force` (user-facing): skip the cooperative shutdown claim and kill the
 // host process before relaunching. The user explicitly accepted losing
 // running sessions and in-flight agent work; see `host stop --force` for the
@@ -170,7 +190,9 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
     }
     const label = serviceLabelFor(ctx.runtime.environment);
     const controller = createServiceController();
-    const locked = await withCliUpdateContenderContext(
+    const stopTimeout = Promise.withResolvers<never>();
+    let parentTimer: NodeJS.Timeout | undefined;
+    const restart = withCliUpdateContenderContext(
       {
         environment: ctx.runtime.environment,
         reason: "host-restart",
@@ -248,6 +270,9 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
           // does NOT match the installed bytes lands here too: the supervisor
           // would refuse that relaunch at spawn anyway, and a stop that says
           // so beats a "restart" that exits 0 having started nothing.
+          const shutdown = args.force
+            ? undefined
+            : await releasedHostUpdateShutdown(ctx.runtime.environment);
           await withStopTarget(
             "host restart",
             ctx.runtime.environment,
@@ -264,7 +289,7 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
                 },
                 controller,
                 label,
-                { force: args.force },
+                { force: args.force, ...shutdown },
                 "unconditional",
               ),
           );
@@ -276,6 +301,7 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
             attestation: await attestInstallRuntime(ctx.runtime.environment),
           };
         }
+        const prepared: { attestation?: AttestedInstallRuntime } = {};
         const result = await restartWithPendingCliUpgradeFinalizeWithAttempt(
           {
             environment: ctx.runtime.environment,
@@ -287,6 +313,37 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
             writeImpl: defaultWriteImpl,
             armWait: defaultHelperArmWaitDeps,
             force: args.force,
+            prepareWindowsStop: async () => {
+              prepared.attestation = await attestInstallRuntime(
+                ctx.runtime.environment,
+              );
+            },
+            reportWindowsHelper: (stage, message) => {
+              if (ctx.runtime.json)
+                ctx.progress({
+                  stage,
+                  message,
+                  percent: null,
+                  bytes: null,
+                  totalBytes: null,
+                  workUnits: null,
+                });
+            },
+            scheduleWindowsStopTimeout: (onTimeout) => {
+              clearTimeout(parentTimer);
+              if (onTimeout === null) return;
+              parentTimer = setTimeout(() => {
+                const failure = cliError({
+                  code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+                  message:
+                    "Refusing to report the host stopped. Retry, or end the Traycer host processes from Task Manager.",
+                  details: { label: label.id },
+                  exitCode: 1,
+                });
+                onTimeout(failure);
+                stopTimeout.reject(failure);
+              }, WINDOWS_RESTART_STOP_WAIT_MS);
+            },
           },
           capability,
           {
@@ -300,12 +357,26 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
         );
         return {
           kind: "restarted" as const,
-          jobId: await serviceJobIdFor(controller, label),
+          jobId:
+            prepared.attestation === undefined
+              ? await serviceJobIdFor(controller, label)
+              : label.id,
           result,
-          attestation: await attestInstallRuntime(ctx.runtime.environment),
+          attestation:
+            prepared.attestation ??
+            (await attestInstallRuntime(ctx.runtime.environment)),
         };
       },
     );
+    const locked = await Promise.race([restart, stopTimeout.promise]).finally(
+      () => clearTimeout(parentTimer),
+    );
+    const supervisorRelaunchingPid =
+      osPlatform() === "win32" &&
+      locked.kind === "restarted" &&
+      locked.result.windowsRelaunchOutcome?.kind === "supervisor-relaunching"
+        ? locked.result.windowsRelaunchOutcome.supervisorPid
+        : null;
     const restarted = locked.kind === "restarted";
     // A distinct fact from `restarted:false`. Both mean "no relaunch", but a
     // safe-stop STOPPED the service and this one deliberately did not touch
@@ -326,7 +397,9 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
             locked.parkMatchesInstall,
           );
     const credentialProvision =
-      restarted && !locked.result.helperOwnsServiceStart
+      restarted &&
+      supervisorRelaunchingPid === null &&
+      !locked.result.helperArmed
         ? await maybeProvisionCredential(ctx, "start", null)
         : null;
     const note = formatCredentialProvisionNote(credentialProvision);
@@ -339,11 +412,18 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
       data: {
         credentialProvision: credentialProvisionForResult(credentialProvision),
         restarted,
+        ...(supervisorRelaunchingPid === null
+          ? {}
+          : { supervisorRelaunchingPid }),
         deferredForParkedActivation,
         label: label.id,
-        cliUpgrade: restarted ? locked.result.finalize : null,
-        helper: restarted ? locked.result.helper : null,
-        markerReconcile: restarted ? locked.result.markerReconcile : null,
+        ...(restarted && osPlatform() === "win32"
+          ? windowsRestartUpgradeResult(locked.result)
+          : {
+              cliUpgrade: restarted ? locked.result.finalize : null,
+              helper: restarted ? locked.result.helper : null,
+              markerReconcile: restarted ? locked.result.markerReconcile : null,
+            }),
         installGeneration: locked.attestation.installGeneration,
         runtimeVersion: locked.attestation.runtimeVersion,
         runtimeWasNull: locked.attestation.runtimeWasNull,
@@ -364,6 +444,14 @@ interface RestartFinalizeArgs {
   readonly writeImpl: WriteImpl;
   readonly armWait: HelperArmWaitDeps;
   readonly force: boolean;
+  readonly prepareWindowsStop?: () => Promise<void>;
+  readonly reportWindowsHelper?: (
+    stage: string,
+    message: string | null,
+  ) => void;
+  readonly scheduleWindowsStopTimeout?: (
+    onTimeout: ((failure: Error) => void) | null,
+  ) => void;
 }
 
 export interface RestartFinalizeResult {
@@ -374,10 +462,12 @@ export interface RestartFinalizeResult {
   // Set when a prior helper attempt left a marker the host-restart
   // command consumed at the top of this run.
   readonly markerReconcile: ReconcileOutcome | null;
-  // True only when the helper ARMED - its script is running - and so
-  // owns starting the service. When true we deliberately skip the
-  // relaunch.
-  readonly helperOwnsServiceStart: boolean;
+  readonly helperFallback?: true;
+  /** Windows parent relaunch only. POSIX restart does not publish this observation. */
+  readonly windowsRelaunchOutcome?: ServiceStartOutcome;
+  // The helper acknowledged the completed stop and took the relaunch.
+  readonly helperArmed: boolean;
+  readonly swapCommitted?: boolean | null;
 }
 
 // Split out so tests can inject a controller stub + spawn/write stubs
@@ -402,35 +492,45 @@ async function restartWithPendingCliUpgradeFinalizeWithAttempt(
   return withStopTarget("host restart", args.environment, expectedHost, () =>
     restartWithActuators(args, {
       stop: async () => {
+        const shutdown = args.force
+          ? undefined
+          : await releasedHostUpdateShutdown(args.environment);
         const stopped = await stopHostForRestartWithAttempt(
           capability,
           contenderOptions,
           args.controller,
           args.label,
-          { force: args.force },
+          { force: args.force, ...shutdown },
           null,
         );
         noteStopTargetProgress("stop-ran");
         return stopped;
       },
-      relaunch: (stopped) =>
-        relaunchHostAfterRestartWithAttempt(
+      relaunch: async (stopped) => {
+        const startedAt = Date.now();
+        const outcome = await relaunchHostAfterRestartWithAttempt(
           capability,
           contenderOptions,
-          // The restart's relaunch leg: `maintenance` whoever asked for the
-          // restart, desktop or terminal (`host/lifecycle-origin.ts`).
           "maintenance",
           args.controller,
           args.label,
           stopped,
-        ),
+        );
+        if (args.platform === "win32" && outcome.kind === "started")
+          await discardSupersededFinalizeStartFailures(
+            args.environment,
+            startedAt,
+          );
+        return outcome;
+      },
     }),
   );
 }
 
 export interface RestartActuators {
-  stop(): Promise<import("../service").RestartStop>;
-  relaunch(stopped: import("../service").RestartStop): Promise<void>;
+  stop(): Promise<RestartStop>;
+  relaunch(stopped: RestartStop): Promise<ServiceStartOutcome | void>;
+  readonly connectWindowsRestart?: typeof connectWindowsRestartControl;
 }
 
 async function restartWithActuators(
@@ -443,6 +543,72 @@ async function restartWithActuators(
     environment: args.environment,
   });
 
+  if (args.platform === "win32") {
+    const manifest = await readCliManifest(args.environment);
+    const pending = manifest?.pendingUpgrade ?? null;
+    if (manifest !== null && pending !== null) {
+      const stage = await pendingUpgradeStageState(pending);
+      if (stage === "missing") {
+        const { refuseUnrecognizedWindowsRestartAction } =
+          await import("../service/platforms/windows");
+        await refuseUnrecognizedWindowsRestartAction(args.label);
+        const stopped = await actuators.stop();
+        const relaunchOutcome = await actuators.relaunch(stopped);
+        return {
+          finalize: {
+            status: "staged-binary-missing",
+            stagedVersion: pending.version,
+            stagedBinaryPath: pending.stagedBinaryPath,
+            livePath: manifest.binaryPath,
+          },
+          helper: null,
+          markerReconcile,
+          helperArmed: false,
+          ...(relaunchOutcome === undefined
+            ? {}
+            : { windowsRelaunchOutcome: relaunchOutcome }),
+        };
+      }
+      const finalisable =
+        (pending.allowDowngrade ||
+          !wouldDowngradeCli({
+            installedVersion: manifest.version,
+            candidateVersion: pending.version,
+          })) &&
+        stage === "ready";
+      const admitted = finalisable
+        ? await admitWindowsCliPublication({
+            label: args.label,
+            stagedBinaryPath: pending.stagedBinaryPath,
+            currentBinaryPath: manifest.binaryPath,
+            candidate: {
+              kind: "pending",
+              version: pending.version,
+              evidence: pending.windowsEvidence,
+            },
+          })
+        : null;
+      return restartWindowsWithPendingUpgrade(
+        args,
+        actuators,
+        markerReconcile,
+        { pending, binaryPath: manifest.binaryPath },
+        admitted?.sha256 ?? null,
+      );
+    }
+    const stopped = await actuators.stop();
+    const relaunchOutcome = await actuators.relaunch(stopped);
+    return {
+      finalize: { status: manifest === null ? "no-manifest" : "no-pending" },
+      helper: null,
+      markerReconcile,
+      helperArmed: false,
+      ...(relaunchOutcome === undefined
+        ? {}
+        : { windowsRelaunchOutcome: relaunchOutcome }),
+    };
+  }
+
   // `stopForRestart`, never `stop`: on a Desktop-managed machine a host whose
   // RPC endpoint is unreachable (or that outlived its own force-exit
   // watchdog) makes `stop` throw, and this command would exit before ever
@@ -450,90 +616,364 @@ async function restartWithActuators(
   // to repair. The restart half reports that as `forcedRecycle` instead, and
   // the relaunch below recycles the job rather than no-opping a kickstart
   // against a process that never left. A busy host still throws.
-  const stop = await actuators.stop();
+  const stopped = await actuators.stop();
+  return restartAfterStop(args, actuators, stopped, markerReconcile);
+}
 
+async function restartWindowsWithPendingUpgrade(
+  args: RestartFinalizeArgs,
+  actuators: RestartActuators,
+  markerReconcile: ReconcileOutcome,
+  upgrade: {
+    readonly pending: CliPendingUpgrade;
+    readonly binaryPath: string;
+  },
+  stagedSha256: string | null,
+): Promise<RestartFinalizeResult> {
+  await args.prepareWindowsStop?.();
+  const armStartedAt = performance.now();
+  const deadline = armStartedAt + HELPER_ARM_WAIT_MS;
+  const observed: Partial<
+    Record<
+      | WindowsHelperArmObservation
+      | "entry-checked"
+      | "incumbent-checked"
+      | "pipe-connected"
+      | "begin-confirmed",
+      number
+    >
+  > = {};
+  const elapsed = (): number => Math.round(performance.now() - armStartedAt);
+  const reportArmProof = (): void => {
+    args.reportWindowsHelper?.(
+      "windows-restart-arm-proof",
+      JSON.stringify({
+        elapsedMs: elapsed(),
+        entryCheckedMs: observed["entry-checked"] ?? null,
+        incumbentCheckedMs: observed["incumbent-checked"] ?? null,
+        launcherSpawnedMs: observed["launcher-spawned"] ?? null,
+        launcherExited: observed["launcher-exited"] !== undefined,
+        launcherExitedMs: observed["launcher-exited"] ?? null,
+        launcherSucceeded: observed["launcher-succeeded"] !== undefined,
+        sentinelsCheckedMs: observed["sentinels-checked"] ?? null,
+        armedSentinelObserved: observed["armed-sentinel"] !== undefined,
+        armedSentinelMs: observed["armed-sentinel"] ?? null,
+        refusalSentinelObserved: observed["refusal-sentinel"] !== undefined,
+        refusalSentinelMs: observed["refusal-sentinel"] ?? null,
+        pipeConnectedMs: observed["pipe-connected"] ?? null,
+        beginConfirmedMs: observed["begin-confirmed"] ?? null,
+      }),
+    );
+  };
+  const runner = windowsCliEntryImage();
+  const arm = async (): Promise<ScheduleHelperResult | null> => {
+    const entryMatches =
+      runner !== null &&
+      runner.sha256 !== null &&
+      (await windowsCliEntryImageMatches(runner.path));
+    observed["entry-checked"] = elapsed();
+    if (
+      runner === null ||
+      runner.sha256 === null ||
+      !entryMatches ||
+      performance.now() >= deadline
+    )
+      return null;
+    const incumbent = await readWindowsRestartIncumbent(args.environment);
+    observed["incumbent-checked"] = elapsed();
+    if (performance.now() >= deadline) return null;
+    return scheduleFinalizationHelper({
+      environment: args.environment,
+      stagedBinaryPath: upgrade.pending.stagedBinaryPath,
+      stagedSha256,
+      currentWindowsRunner: {
+        path: runner.path,
+        sha256: runner.sha256,
+        legacyDetached: upgrade.pending.windowsEvidence === undefined,
+      },
+      livePath: upgrade.binaryPath,
+      parentPid: args.parentPid,
+      parentExitTimeoutSeconds: HELPER_ARM_WAIT_MS / 1000,
+      platform: "win32",
+      spawnImpl: args.spawnImpl,
+      writeImpl: args.writeImpl,
+      armWait: args.armWait,
+      observeWindowsArm: (stage) => {
+        observed[stage] ??= elapsed();
+      },
+      incumbent,
+    });
+  };
+  let timer: number | NodeJS.Timeout | undefined;
+  const helper = await Promise.race([
+    arm().catch(() => null),
+    new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), HELPER_ARM_WAIT_MS);
+    }),
+  ]).finally(() => clearTimeout(timer));
+  const result: RestartFinalizeResult = {
+    finalize: {
+      status: "still-locked",
+      livePath: upgrade.binaryPath,
+      stagedBinaryPath: upgrade.pending.stagedBinaryPath,
+      handoff: {
+        stagedBinaryPath: upgrade.pending.stagedBinaryPath,
+        sha256: stagedSha256,
+        windowsEvidence: upgrade.pending.windowsEvidence,
+      },
+      errorMessage: "The CLI upgrade is still pending.",
+    },
+    helper,
+    markerReconcile,
+    helperArmed: false,
+  };
+
+  const parentFallback = async (
+    stopped: RestartStop,
+    reason: string,
+  ): Promise<RestartFinalizeResult> => {
+    args.reportWindowsHelper?.(reason, null);
+    args.reportWindowsHelper?.("windows-restart-helper-parent-fallback", null);
+    const relaunchOutcome = await actuators.relaunch(stopped);
+    return {
+      ...result,
+      helperFallback: true,
+      helper:
+        helper === null
+          ? null
+          : {
+              ...helper,
+              status: "failed",
+              errorMessage: "The CLI upgrade is still pending.",
+            },
+      swapCommitted: false,
+      ...(relaunchOutcome === undefined
+        ? {}
+        : { windowsRelaunchOutcome: relaunchOutcome }),
+    };
+  };
+
+  const fallbackBeforeStop = async (): Promise<RestartFinalizeResult> => {
+    reportArmProof();
+    // The helper has received no completed-stop frame and cannot run a worker.
+    const stopped = await actuators.stop();
+    return parentFallback(
+      stopped,
+      helper?.refusalReason === undefined
+        ? "windows-restart-helper-arm-failed"
+        : `windows-restart-helper-refused-${helper.refusalReason}`,
+    );
+  };
+  const handoff = helper?.restartHandoff;
+  if (
+    helper === null ||
+    helper.status !== "armed" ||
+    handoff === undefined ||
+    performance.now() >= deadline
+  )
+    return fallbackBeforeStop();
+
+  const connect =
+    actuators.connectWindowsRestart ?? connectWindowsRestartControl;
+  const control = await connect(handoff, deadline - performance.now()).catch(
+    () => null,
+  );
+  if (control === null) return fallbackBeforeStop();
+  observed["pipe-connected"] = elapsed();
+  try {
+    await control.begin();
+  } catch {
+    control.close();
+    return fallbackBeforeStop();
+  }
+  observed["begin-confirmed"] = elapsed();
+  reportArmProof();
+  let stopFailure: Error | null = null;
+  args.scheduleWindowsStopTimeout?.((failure) => {
+    stopFailure = failure;
+    control.close();
+  });
+  let stopped: RestartStop;
+  try {
+    stopped = await actuators.stop();
+  } catch (error) {
+    control.close();
+    throw error;
+  } finally {
+    args.scheduleWindowsStopTimeout?.(null);
+  }
+  if (stopFailure !== null) throw stopFailure;
+
+  // Once delivery is possible, only the helper may start. A lost reply
+  // cannot distinguish a dead helper from one that already took the start.
+  const stopConfirmedAt = performance.now();
+  const outcome =
+    stopped.stopIntent === undefined
+      ? "not-sent"
+      : await control
+          .stopped(Math.floor(uptime() * 1000), stopped.stopIntent.requestedAt)
+          .catch(() => "unconfirmed" as const);
+  control.close();
+  if (outcome === "not-sent") {
+    return parentFallback(stopped, "windows-restart-helper-handoff-not-sent");
+  }
+  if (outcome === "unconfirmed") {
+    args.reportWindowsHelper?.(
+      "windows-restart-helper-handoff-unconfirmed",
+      null,
+    );
+    throw cliError({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      message: WINDOWS_RESTORE_UNCONFIRMED,
+      details: { label: args.label.id },
+      exitCode: 1,
+    });
+  }
+  args.reportWindowsHelper?.("windows-restart-helper-armed", null);
+  const handedOff = { ...result, helperArmed: true };
+  // The commit admits only the swap. The helper has already taken the start.
+  const commitWait = HELPER_ARM_WAIT_MS - (performance.now() - stopConfirmedAt);
+  if (commitWait <= 0) return { ...handedOff, swapCommitted: false };
+  const committed = await Promise.race([
+    Promise.resolve()
+      .then(() => args.writeImpl(handoff.commitPath, String(handoff.helperPid)))
+      .then(
+        () => true,
+        () => false,
+      ),
+    new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), commitWait);
+    }),
+  ]).finally(() => clearTimeout(timer));
+  return { ...handedOff, swapCommitted: committed };
+}
+
+async function restartAfterStop(
+  args: RestartFinalizeArgs,
+  actuators: RestartActuators,
+  stop: RestartStop,
+  markerReconcile: ReconcileOutcome,
+): Promise<RestartFinalizeResult> {
   // 2. Try the in-process finalize. On POSIX this almost always works
   //    once the host supervisor releases the binary.
   const finalize = await finalizePendingCliUpgrade({
     environment: args.environment,
+    platform: args.platform,
   });
 
-  // 3. Windows-specific: if the live binary is still locked after stop
-  //    (because the *current CLI process* holds its own .exe), hand
-  //    the swap off to a helper. Once it has ARMED it starts the
-  //    service after the swap, so we deliberately do NOT relaunch here.
-  //    Any other outcome - it never ran, or not within the wait - falls
-  //    through to the relaunch below: a helper that never runs must not
-  //    leave the host stopped.
-  let helper: ScheduleHelperResult | null = null;
-  let helperOwnsServiceStart = false;
-  if (finalize.status === "still-locked" && args.platform === "win32") {
-    helper = await scheduleFinalizationHelper({
-      environment: args.environment,
-      stagedBinaryPath: finalize.stagedBinaryPath,
-      livePath: finalize.livePath,
-      parentPid: args.parentPid,
-      parentExitTimeoutSeconds: 60,
-      platform: args.platform,
-      spawnImpl: args.spawnImpl,
-      writeImpl: args.writeImpl,
-      armWait: args.armWait,
-    });
-    helperOwnsServiceStart = helper.status === "armed";
-  }
-
-  if (!helperOwnsServiceStart) {
-    // The in-process path can replace the binary successfully and then fail
-    // to update the manifest. Preserve the same `swapped` evidence as the
-    // detached helper so the next restart can reconcile the stale pending
-    // record instead of misclassifying the moved staged file as missing.
-    if (finalize.status === "manifest-update-failed") {
-      let relaunchError: unknown = null;
-      try {
-        await actuators.relaunch(stop);
-      } catch (err) {
-        relaunchError = err;
-      }
-      let markerWriteError: unknown = null;
-      try {
-        await writePostFinalizeMarkerFile(
-          cliPostFinalizeMarkerPath(args.environment),
-          {
-            status: "swapped",
-            attemptedAt: new Date().toISOString(),
-            livePath: finalize.livePath,
-            stagedBinaryPath: finalize.stagedBinaryPath,
-            errorMessage: finalize.errorMessage,
-            serviceStartError:
-              relaunchError === null
-                ? null
-                : relaunchError instanceof Error
-                  ? relaunchError.message
-                  : String(relaunchError),
-          },
-        );
-      } catch (err) {
-        markerWriteError = err;
-      }
-      // Preserve lifecycle failure precedence if both operations fail: the
-      // host is still down, which is more urgent than lost reconciliation
-      // evidence. A marker-only failure is still returned to the caller.
-      if (relaunchError !== null) throw relaunchError;
-      if (markerWriteError !== null) throw markerWriteError;
-    } else {
+  if (finalize.status === "manifest-update-failed") {
+    let relaunchError: unknown = null;
+    try {
       await actuators.relaunch(stop);
+    } catch (error) {
+      relaunchError = error;
     }
+    let markerWriteError: unknown = null;
+    try {
+      await writePostFinalizeMarkerFile(
+        newCliPostFinalizeReceiptPath(args.environment),
+        {
+          status: "swapped",
+          attemptedAt: new Date().toISOString(),
+          livePath: finalize.livePath,
+          stagedBinaryPath: finalize.stagedBinaryPath,
+          errorMessage: finalize.errorMessage,
+          serviceStartError:
+            relaunchError === null
+              ? null
+              : relaunchError instanceof Error
+                ? relaunchError.message
+                : String(relaunchError),
+        },
+      );
+    } catch (error) {
+      markerWriteError = error;
+    }
+    if (relaunchError !== null) throw relaunchError;
+    if (markerWriteError !== null) throw markerWriteError;
+  } else {
+    await actuators.relaunch(stop);
   }
-
   return {
     finalize,
-    helper,
+    helper: null,
     markerReconcile,
-    helperOwnsServiceStart,
+    helperArmed: false,
+  };
+}
+
+function windowsRestartUpgradeResult(result: RestartFinalizeResult) {
+  const { finalize, helper, markerReconcile } = result;
+  return {
+    cliUpgrade: {
+      status: finalize.status,
+      ...("version" in finalize && { version: finalize.version }),
+      ...("previousVersion" in finalize && {
+        previousVersion: finalize.previousVersion,
+      }),
+      ...("installedVersion" in finalize && {
+        installedVersion: finalize.installedVersion,
+      }),
+      ...("stagedVersion" in finalize && {
+        stagedVersion: finalize.stagedVersion,
+      }),
+      ...("errorMessage" in finalize && {
+        errorMessage: publicWindowsCliDiagnostic(
+          finalize.errorMessage,
+          "The CLI upgrade is still pending.",
+        ),
+      }),
+    },
+    helper:
+      helper === null
+        ? null
+        : {
+            status: helper.status,
+            helperPid: helper.helperPid,
+            ...(helper.refusalReason === undefined
+              ? {}
+              : { refusalReason: helper.refusalReason }),
+            errorMessage:
+              helper.errorMessage === null
+                ? null
+                : publicWindowsCliDiagnostic(
+                    helper.errorMessage,
+                    "The CLI upgrade helper did not arm.",
+                  ),
+          },
+    markerReconcile:
+      markerReconcile === null
+        ? null
+        : {
+            status: markerReconcile.status,
+            ...("version" in markerReconcile && {
+              version: markerReconcile.version,
+            }),
+            ...("previousVersion" in markerReconcile && {
+              previousVersion: markerReconcile.previousVersion,
+            }),
+            ...("errorMessage" in markerReconcile && {
+              errorMessage: publicWindowsCliDiagnostic(
+                markerReconcile.errorMessage,
+                "The prior CLI upgrade could not be confirmed.",
+              ),
+            }),
+            ...("serviceStartError" in markerReconcile && {
+              serviceStartError:
+                markerReconcile.serviceStartError === null
+                  ? null
+                  : "The prior service start could not be confirmed.",
+            }),
+          },
+    serviceRestore: null,
+    ...(result.swapCommitted === undefined
+      ? {}
+      : { swapCommitted: result.swapCommitted }),
   };
 }
 
 function humanForRestart(jobId: string, result: RestartFinalizeResult): string {
+  if (osPlatform() === "win32") return humanForWindowsRestart(jobId, result);
   const base = `requested restart for service '${jobId}'`;
   const reconcilePrefix = describeMarkerReconcile(result.markerReconcile);
   if (result.helper !== null && result.helper.status === "armed") {
@@ -565,6 +1005,72 @@ function humanForRestart(jobId: string, result: RestartFinalizeResult): string {
     case "no-manifest":
       return `${reconcilePrefix}${base}`;
   }
+}
+
+function humanForWindowsRestart(
+  jobId: string,
+  result: RestartFinalizeResult,
+): string {
+  const { cliUpgrade, helper, markerReconcile } =
+    windowsRestartUpgradeResult(result);
+  const prior: string[] = [];
+  switch (markerReconcile?.status) {
+    case "applied-swapped":
+      prior.push("The prior CLI upgrade finished.");
+      break;
+    case "applied-swap-failed":
+    case "marker-invalid":
+      if (markerReconcile.errorMessage !== undefined) {
+        prior.push(markerReconcile.errorMessage);
+      }
+      break;
+    case "applied-parent-still-alive":
+      prior.push("The prior helper timed out waiting for the CLI to exit.");
+      break;
+    case "stale-marker-discarded":
+      prior.push("Discarded a stale CLI upgrade marker.");
+  }
+  if (markerReconcile?.serviceStartError) {
+    prior.push(markerReconcile.serviceStartError);
+  }
+  const base = [...prior, `Requested restart for service '${jobId}'.`];
+  if (result.helperFallback) {
+    base.push("The CLI upgrade is still pending.");
+  } else if (helper?.status === "armed") {
+    if (result.swapCommitted === false) {
+      base.push("The CLI upgrade is still pending.");
+    } else if (result.swapCommitted !== null) {
+      base.push("The finalize helper will attempt the pending CLI upgrade.");
+    }
+  } else if (helper?.status === "failed") {
+    if (helper.errorMessage !== null) base.push(helper.errorMessage);
+    base.push("The CLI upgrade is still pending.");
+  } else {
+    switch (cliUpgrade.status) {
+      case "finalised":
+        base.push("The CLI upgrade finished.");
+        break;
+      case "still-locked":
+      case "publish-failed":
+        if (cliUpgrade.errorMessage !== undefined) {
+          base.push(cliUpgrade.errorMessage);
+        }
+        break;
+      case "staged-binary-missing":
+        base.push(
+          "The staged CLI is missing. Retry with 'traycer cli upgrade'.",
+        );
+        break;
+      case "installed-newer":
+        base.push("The installed CLI is newer than the staged upgrade.");
+        break;
+      case "manifest-update-failed":
+        base.push(
+          "The CLI was installed. Its manifest update is pending reconciliation.",
+        );
+    }
+  }
+  return base.join(" ");
 }
 
 function describeMarkerReconcile(reconcile: ReconcileOutcome | null): string {

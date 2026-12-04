@@ -7,13 +7,14 @@ import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
 import { QuoteSelectionPopover } from "../quote-selection-popover";
 import { quoteSnapshotIntoDraft } from "../quote-snapshot-into-draft";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import {
   useQuoteSelection,
   type QuoteSelectionSnapshot,
 } from "../use-quote-selection";
 
 function quoteIntoTaskDraft(snapshot: QuoteSelectionSnapshot): void {
-  quoteSnapshotIntoDraft("task-1", snapshot);
+  quoteSnapshotIntoDraft(epic1Chat("task-1"), snapshot);
 }
 
 // These tests isolate the stale-snapshot behaviour, not viewport clipping, so

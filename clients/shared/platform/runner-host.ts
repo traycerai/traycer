@@ -18,6 +18,7 @@ import type { TeamComputersResult } from "../host-client/team-computers";
 import type { TeamComputerInstallTokenResult } from "../host-client/team-computer-install";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxArtifactBridge } from "./sandbox-artifacts";
+import type { HostPageViewBridge } from "./host-page-view";
 import type {
   NotificationFeedDeliveryResult,
   NotificationFeedOccurrence,
@@ -59,6 +60,7 @@ import type {
   SandboxListFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
+  SandboxVersionPolicyFetchResult,
 } from "../host-client/sandbox-control";
 import type {
   VoiceAvailabilityFetchResult,
@@ -244,6 +246,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
 
   /** Serves mounted artifact files to sandbox frames, or null without a native scheme. */
   readonly sandboxArtifacts: SandboxArtifactBridge | null;
+
+  /** Opens a host's loopback page in a web view of this device's own, or null on shells without one. */
+  readonly hostPageView: HostPageViewBridge | null;
 
   /**
    * Browser-safe sign-in URL the shell wants `gui-app` to open when the
@@ -485,10 +490,10 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * throws: transport failures collapse into the discriminated result.
    *
    * This is a REGISTRY-only write, like the version policy above and unlike
-   * anything on `IHostManagement`: it needs no route to the machine, nothing on
-   * the machine changes, and the removal is not permanent — see
-   * `host-deregister-fetcher.ts` for exactly what the route does and why the
-   * confirmation copy has to say a live host comes back.
+   * anything on `IHostManagement`: it needs no route to the machine and nothing
+   * on the machine changes. The computer stays out of the account until a
+   * sign-in made on that computer after the removal; see
+   * `host-deregister-fetcher.ts` for exactly what the route does.
    */
   deregisterHostFromAccount(
     bearerToken: string,
@@ -581,6 +586,16 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     sandboxId: string,
     request: SandboxPatchRequest,
   ): Promise<SandboxVerbFetchResult>;
+  /**
+   * `PATCH /api/sandboxes/:id/update-policy`: a team sandbox's version
+   * policy, decided by the rule its stop and destroy use. Run where
+   * `patchSandbox` runs. Never throws.
+   */
+  updateSandboxVersionPolicy(
+    bearerToken: string,
+    sandboxId: string,
+    input: UpdateHostVersionPolicyInput,
+  ): Promise<SandboxVersionPolicyFetchResult>;
   keepSandbox(
     bearerToken: string,
     sandboxId: string,
@@ -993,6 +1008,25 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * what happened.
    */
   refreshHostFleet(): Promise<FleetRefreshOutcome>;
+
+  /**
+   * Whether the selection authority's fleet already stands on THIS listing:
+   * the very response object this runner host's own `listRegisteredHosts`
+   * resolved with, adopted for the identity generation that is still current.
+   * The host directory reads it as the fleet refresh that listing would
+   * otherwise ask for, so a listing the person can see is not reported as
+   * "Couldn't load your hosts" because a second read of the same registry
+   * failed.
+   *
+   * The proof is per listing and never outlives its identity: any other
+   * response object, including a later listing or a structured clone of this
+   * one, answers `false`, as does every listing once the identity generation
+   * moves. A shell whose listing crosses a process boundary (desktop: Electron
+   * main fetches, the renderer receives a clone) cannot adopt the object it
+   * returns and answers `false`, which keeps the directory on
+   * `refreshHostFleet` exactly as before.
+   */
+  fleetHoldsListing(listing: HostListResponse): boolean;
 
   /**
    * Subscribes to the shell's own registry reads, when the shell OWNS the
@@ -2738,6 +2772,16 @@ export type HostActivationState =
  */
 export type LocalAttemptLiveness = "live" | "interrupted" | "unknown";
 
+export type HostActivationDeferTarget =
+  | {
+      readonly kind: "host";
+      readonly attemptId: string;
+      readonly generation: number;
+      readonly sequence: number;
+      readonly installGeneration: string;
+    }
+  | { readonly kind: "desktop"; readonly generation: number };
+
 /**
  * The durable attempt record's facts, read from disk by desktop main.
  *
@@ -2764,6 +2808,7 @@ export interface LocalAttemptFacts {
   readonly attemptId: string;
   readonly generation: number;
   readonly sequence: number;
+  readonly activationInstallGeneration?: string;
   readonly targetVersion: string;
   readonly phase: HostUpdateAttemptPhase;
   // `HostUpdateAttemptContinuation` already includes `null`.
@@ -2810,6 +2855,7 @@ export interface LocalAttemptFacts {
 }
 
 export interface HostControllerStatus {
+  readonly activationPollGeneration?: number;
   /**
    * The durable attempt on THIS machine, or `null` when there is none or the
    * record could not be read.
@@ -3228,6 +3274,14 @@ export interface IHostManagement {
   // `busy` outcome here means "scheduled", not "refused". Ignored with
   // `force`, which supersedes a scheduled restart.
   readonly activateInstalled: (
+    force: boolean,
+    retryWhenIdle: boolean,
+  ) => Promise<MutationOutcome<ActivateInstalledOk>>;
+  readonly deferIdleActivation?: (
+    target: HostActivationDeferTarget,
+  ) => Promise<boolean>;
+  readonly activateIdleHandoff?: (
+    target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
     force: boolean,
     retryWhenIdle: boolean,
   ) => Promise<MutationOutcome<ActivateInstalledOk>>;

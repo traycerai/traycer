@@ -1,14 +1,37 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { spawn } from "node:child_process";
+import type { FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseHostLifecyclePolicyText } from "@traycer/protocol/config/host-lifecycle-policy";
+import type { RegularFileNoFollowRead } from "@traycer/protocol/config/host-update-attempt-fs";
+import {
+  readRecordProvingAbsence,
+  recordClaimPath,
+} from "@traycer/protocol/config/record-claim";
+import {
+  formatDarwinProcessStartIdentity,
+  type ProcessStartIdentity,
+} from "@traycer/protocol/host/lifecycle/process-start-identity";
 import type { SupervisorRecords } from "../lifecycle-files";
 
 // `store/paths` binds its home root from `os.homedir()` at module load. Keep
 // the environment mutation below, but redirect `homedir()` too - copied from
 // `src/doctor/__tests__/engine-service-stopped.test.ts`.
 const osHome = vi.hoisted(() => ({ current: "" }));
+const renameWindow = vi.hoisted(() => ({
+  target: null as string | null,
+  replacement: "",
+  intercepted: false,
+  proof: null as RegularFileNoFollowRead | null,
+}));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
@@ -44,9 +67,59 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.doUnmock("../../store/process-identity");
   vi.doUnmock("node:fs/promises");
+  renameWindow.target = null;
+  renameWindow.replacement = "";
+  renameWindow.intercepted = false;
+  renameWindow.proof = null;
 });
 
 const ENVIRONMENT = "production";
+
+async function exitedPid(): Promise<number> {
+  const child = spawn(process.execPath, ["-e", "process.exit(0)"]);
+  await new Promise<void>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", () => resolve());
+  });
+  if (child.pid === undefined) throw new Error("child process had no pid");
+  return child.pid;
+}
+
+function requireIdentity(
+  value: ProcessStartIdentity | null,
+): ProcessStartIdentity {
+  if (value === null) throw new Error("test fixture: identity was null");
+  return value;
+}
+
+const OWNER_IDENTITY = requireIdentity(
+  formatDarwinProcessStartIdentity("Sun Jul 6 12:00:00 2026"),
+);
+const RECYCLED_IDENTITY = requireIdentity(
+  formatDarwinProcessStartIdentity("Mon Jul 7 09:00:00 2026"),
+);
+
+function buildRecords(supervisorPid: number): SupervisorRecords {
+  return {
+    record: {
+      v: 1,
+      pid: supervisorPid,
+      cliVersion: "0.0.0-test",
+      capabilities: ["lifecycle-policy-v1"],
+      startedAt: "2026-09-24T00:00:00.000Z",
+    },
+    runState: {
+      v: 1,
+      supervisorPid,
+      supervisorStartIdentity: null,
+      admission: "foreground",
+      origin: null,
+      adopted: false,
+      lastPresence: null,
+      updatedAt: "2026-09-24T00:00:00.000Z",
+    },
+  };
+}
 
 describe("readHostLifecyclePolicy / effectiveModeOf", () => {
   it("reads absent when the policy file does not exist", async () => {
@@ -206,28 +279,6 @@ describe("writeHostLifecyclePolicyFromCli", () => {
 });
 
 describe("writeSupervisorRecords / removeSupervisorRecords", () => {
-  function buildRecords(supervisorPid: number): SupervisorRecords {
-    return {
-      record: {
-        v: 1,
-        pid: supervisorPid,
-        cliVersion: "0.0.0-test",
-        capabilities: ["lifecycle-policy-v1"],
-        startedAt: "2026-09-24T00:00:00.000Z",
-      },
-      runState: {
-        v: 1,
-        supervisorPid,
-        supervisorStartIdentity: null,
-        admission: "foreground",
-        origin: null,
-        adopted: false,
-        lastPresence: null,
-        updatedAt: "2026-09-24T00:00:00.000Z",
-      },
-    };
-  }
-
   it("removes both files when they name the same supervisor pid", async () => {
     const {
       writeSupervisorRecords,
@@ -248,7 +299,18 @@ describe("writeSupervisorRecords / removeSupervisorRecords", () => {
     expect((await readSupervisorRunState(ENVIRONMENT)).kind).toBe("absent");
   });
 
-  it("leaves both files intact when they name a different supervisor pid", async () => {
+  it("leaves both files intact without moving them when they name a different pid", async () => {
+    const renameSources: string[] = [];
+    vi.doMock("node:fs/promises", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:fs/promises")>();
+      return {
+        ...actual,
+        rename: async (source: string, destination: string) => {
+          renameSources.push(source);
+          await actual.rename(source, destination);
+        },
+      };
+    });
     const {
       writeSupervisorRecords,
       removeSupervisorRecords,
@@ -274,6 +336,8 @@ describe("writeSupervisorRecords / removeSupervisorRecords", () => {
     const runStateAfter = await fs.readFile(runStatePath, "utf8");
     expect(recordAfter).toBe(recordBefore);
     expect(runStateAfter).toBe(runStateBefore);
+    expect(renameSources).not.toContain(recordPath);
+    expect(renameSources).not.toContain(runStatePath);
   });
 
   it("does not throw when no supervisor files are present", async () => {
@@ -283,52 +347,208 @@ describe("writeSupervisorRecords / removeSupervisorRecords", () => {
     ).resolves.toBeUndefined();
   });
 
-  // A writer landing a NEWER record at the canonical path between the
-  // claim-rename and the restore-link must win; the restore must not clobber
-  // it. `link()` throws when the destination already exists, which is what
-  // makes the claimed-owner's `link` a no-op restore here.
-  it("restores only while the canonical name is still vacant", async () => {
-    const newerRunState = {
-      v: 1 as const,
-      supervisorPid: process.pid + 2,
-      supervisorStartIdentity: null,
-      admission: "foreground" as const,
-      origin: null,
-      adopted: false,
-      lastPresence: null,
-      updatedAt: "2026-09-24T00:05:00.000Z",
-    };
-    const newerRunStateText = `${JSON.stringify(newerRunState, null, 2)}\n`;
-
-    vi.doMock("node:fs/promises", async (importOriginal) => {
-      const actual = await importOriginal<typeof import("node:fs/promises")>();
-      return {
-        ...actual,
-        link: async (existingPath: string, newPath: string) => {
-          if (newPath.endsWith("supervisor-run.json")) {
-            await actual.writeFile(newPath, newerRunStateText);
-          }
-          return actual.link(existingPath, newPath);
-        },
+  it.each([
+    ["supervisor-run.json", "gone"],
+    ["supervisor.json", "gone"],
+    ["supervisor-run.json", "may still run"],
+    ["supervisor.json", "may still run"],
+  ] as const)(
+    "a %s that a successor replaces in the rename window reads as claimed aside, and a writer at the put-back removes its claim (successor %s)",
+    async (recordName, successor) => {
+      // A pid that has exited is gone; this process's parent may still run,
+      // and with no start identity recorded nothing proves it gone.
+      const successorPid =
+        successor === "gone" ? await exitedPid() : process.ppid;
+      const successorRunState = {
+        v: 1 as const,
+        supervisorPid: successorPid,
+        supervisorStartIdentity: null,
+        admission: "foreground" as const,
+        origin: null,
+        adopted: false,
+        lastPresence: null,
+        updatedAt: "2026-09-24T00:05:00.000Z",
       };
-    });
+      const successorRunStateText = `${JSON.stringify(successorRunState, null, 2)}\n`;
+      const thirdRunStateText = `${JSON.stringify(
+        {
+          ...successorRunState,
+          supervisorPid: process.pid + 3,
+        },
+        null,
+        2,
+      )}\n`;
+      const { hostHomeDir } = await import("../../store/paths");
+      const { supervisorRecordPath, serializeSupervisorRecord } =
+        await import("@traycer/protocol/config/supervisor-record");
+      const successorRecordText = serializeSupervisorRecord({
+        ...buildRecords(successorPid).record,
+        startIdentity: null,
+        admittedAs: "foreground",
+      });
+      const thirdRecordText = serializeSupervisorRecord({
+        ...buildRecords(process.pid + 3).record,
+        startIdentity: null,
+        admittedAs: "foreground",
+      });
+      const successorText =
+        recordName === "supervisor-run.json"
+          ? successorRunStateText
+          : successorRecordText;
+      const thirdText =
+        recordName === "supervisor-run.json"
+          ? thirdRunStateText
+          : thirdRecordText;
 
+      vi.doMock("node:fs/promises", async (importOriginal) => {
+        const actual =
+          await importOriginal<typeof import("node:fs/promises")>();
+        return {
+          ...actual,
+          rename: async (source: string, destination: string) => {
+            if (source === renameWindow.target && !renameWindow.intercepted) {
+              renameWindow.intercepted = true;
+              await actual.rm(source, { force: true });
+              await actual.writeFile(source, successorText);
+              await actual.rename(source, destination);
+              renameWindow.proof = await readRecordProvingAbsence(
+                source,
+                async () => false,
+              );
+              return;
+            }
+            await actual.rename(source, destination);
+          },
+          link: async (existingPath: string, newPath: string) => {
+            if (newPath === renameWindow.target) {
+              await actual.writeFile(newPath, thirdText);
+            }
+            return actual.link(existingPath, newPath);
+          },
+        };
+      });
+
+      const {
+        writeSupervisorRecords,
+        removeSupervisorRecords,
+        supervisorRunStatePath,
+      } = await import("../lifecycle-files");
+
+      await writeSupervisorRecords(ENVIRONMENT, buildRecords(process.pid));
+      const runStatePath = supervisorRunStatePath(ENVIRONMENT);
+      const target =
+        recordName === "supervisor-run.json"
+          ? runStatePath
+          : supervisorRecordPath(hostHomeDir(ENVIRONMENT));
+      renameWindow.target = target;
+
+      await removeSupervisorRecords(ENVIRONMENT, process.pid, "all");
+
+      const fs = await import("node:fs/promises");
+      expect(renameWindow.proof).toEqual({
+        kind: "unreadable",
+        cause: "record-claimed-aside",
+      });
+      expect(await fs.readFile(target, "utf8")).toBe(thirdText);
+      const claims = (await fs.readdir(dirname(target))).filter((name) =>
+        name.startsWith(`${recordName}.`),
+      );
+      expect(claims).toEqual([]);
+    },
+  );
+});
+
+describe("republishSupervisorRecords after giving records up", () => {
+  it("does not bring records back after an all removal", async () => {
     const {
       writeSupervisorRecords,
       removeSupervisorRecords,
+      republishSupervisorRecords,
       supervisorRunStatePath,
-      readSupervisorRunState,
     } = await import("../lifecycle-files");
-
-    const otherPid = process.pid + 1;
-    await writeSupervisorRecords(ENVIRONMENT, buildRecords(otherPid));
-
+    const { supervisorRecordPath } =
+      await import("@traycer/protocol/config/supervisor-record");
+    const { hostHomeDir } = await import("../../store/paths");
+    await writeSupervisorRecords(ENVIRONMENT, buildRecords(process.pid));
+    const runPath = supervisorRunStatePath(ENVIRONMENT);
+    const recordPath = supervisorRecordPath(hostHomeDir(ENVIRONMENT));
     await removeSupervisorRecords(ENVIRONMENT, process.pid, "all");
 
+    await republishSupervisorRecords(ENVIRONMENT);
+
     const fs = await import("node:fs/promises");
-    const runStatePath = supervisorRunStatePath(ENVIRONMENT);
-    expect(await fs.readFile(runStatePath, "utf8")).toBe(newerRunStateText);
-    expect((await readSupervisorRunState(ENVIRONMENT)).kind).toBe("valid");
+    await expect(fs.access(runPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.access(recordPath)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
+  it("does not replace an owed run state after keep-run-state removal", async () => {
+    const {
+      writeSupervisorRecords,
+      markSupervisorRunOwed,
+      removeSupervisorRecords,
+      republishSupervisorRecords,
+      supervisorRunStatePath,
+    } = await import("../lifecycle-files");
+    const { supervisorRecordPath } =
+      await import("@traycer/protocol/config/supervisor-record");
+    const { hostHomeDir } = await import("../../store/paths");
+    await writeSupervisorRecords(ENVIRONMENT, buildRecords(process.pid));
+    await markSupervisorRunOwed(ENVIRONMENT, process.pid);
+    const runPath = supervisorRunStatePath(ENVIRONMENT);
+    const recordPath = supervisorRecordPath(hostHomeDir(ENVIRONMENT));
+    const fs = await import("node:fs/promises");
+    const marked = await fs.readFile(runPath, "utf8");
+    await removeSupervisorRecords(ENVIRONMENT, process.pid, "keep-run-state");
+
+    await republishSupervisorRecords(ENVIRONMENT);
+
+    expect(await fs.readFile(runPath, "utf8")).toBe(marked);
+    expect(marked).toContain('"owesSuccessor": true');
+    await expect(fs.access(recordPath)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
+  it("keeps the owed mark a supervisor writes on its way out while the tick is judging it", async () => {
+    const other = 4242;
+    const exit = { mark: async (): Promise<void> => undefined };
+    vi.doMock("../../store/process-identity", async (importOriginal) => ({
+      ...(await importOriginal<
+        typeof import("../../store/process-identity")
+      >()),
+      getPublishedProcessIdentityVerdict: async () => {
+        await exit.mark();
+        return "dead" as const;
+      },
+    }));
+    const {
+      writeSupervisorRecords,
+      republishSupervisorRecords,
+      supervisorRunStatePath,
+    } = await import("../lifecycle-files");
+    const { supervisorRecordPath } =
+      await import("@traycer/protocol/config/supervisor-record");
+    const { hostHomeDir } = await import("../../store/paths");
+    const fs = await import("node:fs/promises");
+    const runPath = supervisorRunStatePath(ENVIRONMENT);
+    const recordPath = supervisorRecordPath(hostHomeDir(ENVIRONMENT));
+    await writeSupervisorRecords(ENVIRONMENT, buildRecords(process.pid));
+    const runState = buildRecords(other).runState;
+    const marked = JSON.stringify({ ...runState, owesSuccessor: true });
+    await fs.writeFile(runPath, JSON.stringify(runState));
+    exit.mark = async () => {
+      await fs.writeFile(runPath, marked);
+      await fs.rm(recordPath, { force: true });
+    };
+
+    await republishSupervisorRecords(ENVIRONMENT);
+
+    expect(await fs.readFile(runPath, "utf8")).toBe(marked);
+    await expect(fs.access(recordPath)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 });
 
@@ -589,7 +809,18 @@ describe("markSupervisorRunOwed", () => {
     expect(read).toEqual({ kind: "valid", record: runState(4242) });
   });
 
-  it("leaves a successor's run state byte-identical: a record naming another pid is not this exit's to mark", async () => {
+  it("leaves another pid's run state intact without moving it", async () => {
+    const renameSources: string[] = [];
+    vi.doMock("node:fs/promises", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:fs/promises")>();
+      return {
+        ...actual,
+        rename: async (source: string, destination: string) => {
+          renameSources.push(source);
+          await actual.rename(source, destination);
+        },
+      };
+    });
     const {
       writeSupervisorRecords,
       markSupervisorRunOwed,
@@ -606,9 +837,61 @@ describe("markSupervisorRunOwed", () => {
     await markSupervisorRunOwed(ENVIRONMENT, 4242);
 
     expect(await fs.readFile(path, "utf8")).toBe(before);
+    expect(renameSources).not.toContain(path);
     expect(
       (await fs.readdir(dirname(path))).filter((name) =>
         name.endsWith(".owed"),
+      ),
+    ).toEqual([]);
+  });
+
+  it("restores a successor that replaces the run state before the owed rename", async () => {
+    vi.doMock("node:fs/promises", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:fs/promises")>();
+      return {
+        ...actual,
+        rename: async (source: string, destination: string) => {
+          if (source === renameWindow.target && !renameWindow.intercepted) {
+            renameWindow.intercepted = true;
+            await actual.rm(source, { force: true });
+            await actual.writeFile(source, renameWindow.replacement);
+            await actual.rename(source, destination);
+            renameWindow.proof = await readRecordProvingAbsence(
+              source,
+              async () => false,
+            );
+            return;
+          }
+          await actual.rename(source, destination);
+        },
+      };
+    });
+    const {
+      writeSupervisorRecords,
+      markSupervisorRunOwed,
+      supervisorRunStatePath,
+    } = await import("../lifecycle-files");
+    const path = supervisorRunStatePath(ENVIRONMENT);
+    const successor = runState(5151);
+    const successorText = `${JSON.stringify(successor, null, 2)}\n`;
+    await writeSupervisorRecords(ENVIRONMENT, {
+      record: supervisorRecord(4242),
+      runState: runState(4242),
+    });
+    renameWindow.target = path;
+    renameWindow.replacement = successorText;
+
+    await markSupervisorRunOwed(ENVIRONMENT, 4242);
+
+    const fs = await import("node:fs/promises");
+    expect(renameWindow.proof).toEqual({
+      kind: "unreadable",
+      cause: "record-claimed-aside",
+    });
+    expect(await fs.readFile(path, "utf8")).toBe(successorText);
+    expect(
+      (await fs.readdir(dirname(path))).filter((name) =>
+        name.startsWith("supervisor-run.json."),
       ),
     ).toEqual([]);
   });
@@ -692,6 +975,129 @@ describe("writeSupervisorRecords stamps supervisor.json's startIdentity from the
     const raw = await readRawSupervisorRecordJson();
     expect(raw).toHaveProperty("startIdentity", null);
   });
+});
+
+describe("writeSupervisorRecords claim cleanup", () => {
+  it("removes dead and recycled-pid claims while keeping both live claim formats", async () => {
+    const { writeSupervisorRecords, supervisorRunStatePath } =
+      await import("../lifecycle-files");
+    const { ownPidStartFingerprintAsync, queryPidStartFingerprintAsync } =
+      await import("@traycer/protocol/config/credentials-lock");
+    const records = buildRecords(process.pid);
+    await writeSupervisorRecords(ENVIRONMENT, records);
+    const path = supervisorRunStatePath(ENVIRONMENT);
+    const deadPid = await exitedPid();
+    const dead = recordClaimPath(path, "release", {
+      pid: deadPid,
+      fingerprint: await queryPidStartFingerprintAsync(deadPid),
+    });
+    const fingerprint = await ownPidStartFingerprintAsync();
+    const held = recordClaimPath(path, "owed", {
+      pid: process.pid,
+      fingerprint,
+    });
+    const legacy = recordClaimPath(path, "inherit", {
+      pid: process.pid,
+      fingerprint: null,
+    });
+    writeFileSync(dead, "dead");
+    writeFileSync(held, "held");
+    writeFileSync(legacy, "legacy");
+    let recycled: string | null = null;
+    if (process.platform !== "win32") {
+      expect(fingerprint).not.toBeNull();
+      recycled = recordClaimPath(path, "release", {
+        pid: process.pid,
+        fingerprint: "different-process-start",
+      });
+      writeFileSync(recycled, "recycled");
+    }
+
+    await writeSupervisorRecords(ENVIRONMENT, records);
+
+    const fs = await import("node:fs/promises");
+    await expect(fs.access(dead)).rejects.toMatchObject({ code: "ENOENT" });
+    if (recycled !== null)
+      await expect(fs.access(recycled)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    await expect(fs.access(held)).resolves.toBeUndefined();
+    await expect(fs.access(legacy)).resolves.toBeUndefined();
+  });
+});
+
+describe("a record whose claimer died with it aside", () => {
+  it.each([
+    "desktop-presence.json",
+    "supervisor.json",
+    "supervisor-run.json",
+  ] as const)(
+    "%s is absent only once the process it names is gone",
+    async (name) => {
+      const {
+        readDesktopPresenceProvingAbsence,
+        readSupervisorRecordProvingAbsence,
+        readSupervisorRunStateProvingAbsence,
+        supervisorRunStatePath,
+      } = await import("../lifecycle-files");
+      const { desktopPresencePath, serializeDesktopPresence } =
+        await import("@traycer/protocol/config/desktop-presence");
+      const { serializeSupervisorRecord, supervisorRecordPath } =
+        await import("@traycer/protocol/config/supervisor-record");
+      const { hostHomeDir } = await import("../../store/paths");
+      const { ownProcessStartIdentityAsync } =
+        await import("../../store/process-identity");
+      const identity = requireIdentity(await ownProcessStartIdentityAsync());
+      const home = hostHomeDir(ENVIRONMENT);
+      const reader = {
+        "desktop-presence.json": {
+          path: desktopPresencePath(home),
+          text: (pid: number) =>
+            serializeDesktopPresence({
+              v: 1,
+              pid,
+              processStartIdentity: identity,
+              onExit: "stop",
+              policyRev: 1,
+              writtenAt: "2026-09-24T00:00:00.000Z",
+            }),
+          read: () => readDesktopPresenceProvingAbsence(ENVIRONMENT),
+        },
+        "supervisor.json": {
+          path: supervisorRecordPath(home),
+          text: (pid: number) =>
+            serializeSupervisorRecord({
+              ...buildRecords(pid).record,
+              startIdentity: null,
+              admittedAs: "foreground",
+            }),
+          read: () => readSupervisorRecordProvingAbsence(home),
+        },
+        "supervisor-run.json": {
+          path: supervisorRunStatePath(ENVIRONMENT),
+          text: (pid: number) => JSON.stringify(buildRecords(pid).runState),
+          read: () => readSupervisorRunStateProvingAbsence(ENVIRONMENT),
+        },
+      }[name];
+      const gone = await exitedPid();
+      const claim = recordClaimPath(reader.path, "release", {
+        pid: gone,
+        fingerprint: null,
+      });
+      mkdirSync(home, { recursive: true });
+
+      writeFileSync(claim, reader.text(process.pid));
+      const named = await reader.read();
+      writeFileSync(claim, reader.text(gone));
+      const departed = await reader.read();
+
+      expect(named).toEqual({
+        kind: "unreadable",
+        cause: "record-claimed-aside",
+      });
+      expect(departed).toEqual({ kind: "absent" });
+    },
+  );
 });
 
 // "The desktop leaves a host that a person started in a
@@ -827,6 +1233,19 @@ describe("readInheritableRunOwnership", () => {
     );
   }
 
+  async function expectOwedClaimRestored(): Promise<void> {
+    const { supervisorRunStatePath } = await import("../lifecycle-files");
+    const path = supervisorRunStatePath(ENVIRONMENT);
+    const fs = await import("node:fs/promises");
+    const raw: unknown = JSON.parse(await fs.readFile(path, "utf8"));
+    expect(raw).toHaveProperty("owesSuccessor", true);
+    expect(
+      (await fs.readdir(dirname(path))).filter((name) =>
+        name.endsWith(".inherit"),
+      ),
+    ).toEqual([]);
+  }
+
   function mockProbe(
     calls: ProbeCall[],
     verdict:
@@ -849,6 +1268,99 @@ describe("readInheritableRunOwnership", () => {
       };
     });
   }
+
+  it("keeps a refused owed claim, never deleting it, when its restore fails with EIO", async () => {
+    const calls: ProbeCall[] = [];
+    mockProbe(calls, "alive-same");
+    await writePredecessor({ adopted: true, identity: await validIdentity() });
+    const { supervisorRunStatePath } = await import("../lifecycle-files");
+    const path = supervisorRunStatePath(ENVIRONMENT);
+    vi.doMock("node:fs/promises", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:fs/promises")>();
+      return {
+        ...actual,
+        link: async (source: string, target: string) => {
+          if (target === path) {
+            const error = new Error("injected link failure");
+            return Promise.reject(Object.assign(error, { code: "EIO" }));
+          }
+          return actual.link(source, target);
+        },
+      };
+    });
+    vi.resetModules();
+    const { readInheritableRunOwnership: readUnderFailure } =
+      await import("../lifecycle-files");
+    expect(await readUnderFailure(ENVIRONMENT)).toBeNull();
+    const fs = await import("node:fs/promises");
+    const claim = (await fs.readdir(dirname(path))).find(
+      (name) =>
+        name.startsWith(`${basename(path)}.`) && name.endsWith(".inherit"),
+    );
+    expect(claim).toBeDefined();
+    if (claim === undefined) throw new Error("owed claim was not kept");
+    const kept: unknown = JSON.parse(
+      await fs.readFile(join(dirname(path), claim), "utf8"),
+    );
+    expect(kept).toHaveProperty("owesSuccessor", true);
+    expect(await fs.stat(path).catch(() => null)).toBeNull();
+  });
+
+  it("removes the inheritance claim when the name is taken at the put-back", async () => {
+    const successorText = `${JSON.stringify(
+      {
+        v: 1,
+        supervisorPid: process.ppid,
+        supervisorStartIdentity: null,
+        admission: "unattended",
+        origin: null,
+        adopted: false,
+        lastPresence: null,
+        updatedAt: "2026-09-24T00:05:00.000Z",
+      },
+      null,
+      2,
+    )}\n`;
+    const takenText = "taken at the put-back";
+    vi.doMock("node:fs/promises", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:fs/promises")>();
+      return {
+        ...actual,
+        rename: async (source: string, destination: string) => {
+          if (source === renameWindow.target && !renameWindow.intercepted) {
+            renameWindow.intercepted = true;
+            await actual.rm(source, { force: true });
+            await actual.writeFile(source, successorText);
+          }
+          await actual.rename(source, destination);
+        },
+        link: async (existingPath: string, newPath: string) => {
+          if (newPath === renameWindow.target) {
+            await actual.writeFile(newPath, takenText);
+          }
+          return actual.link(existingPath, newPath);
+        },
+      };
+    });
+    await writePredecessor({ adopted: false, identity: null });
+    const { readInheritableRunOwnership, supervisorRunStatePath } =
+      await import("../lifecycle-files");
+    const path = supervisorRunStatePath(ENVIRONMENT);
+    renameWindow.target = path;
+
+    expect(await readInheritableRunOwnership(ENVIRONMENT)).toBeNull();
+
+    const fs = await import("node:fs/promises");
+    expect(await fs.readFile(path, "utf8")).toBe(takenText);
+    const claims = (await fs.readdir(dirname(path))).filter((name) =>
+      name.startsWith("supervisor-run.json."),
+    );
+    expect(claims).toEqual([]);
+    await fs.rm(path);
+    expect(await readRecordProvingAbsence(path, async () => false)).toEqual({
+      kind: "absent",
+    });
+  });
 
   it.each(["dead", "alive-different"] as const)(
     "inherits ownership when the predecessor is %s, probing its pid and start identity",
@@ -892,6 +1404,7 @@ describe("readInheritableRunOwnership", () => {
         await import("../lifecycle-files");
       expect(await readInheritableRunOwnership(ENVIRONMENT)).toBeNull();
       expect(calls).toHaveLength(1);
+      await expectOwedClaimRestored();
     },
   );
 
@@ -902,6 +1415,7 @@ describe("readInheritableRunOwnership", () => {
     const { readInheritableRunOwnership } = await import("../lifecycle-files");
     expect(await readInheritableRunOwnership(ENVIRONMENT)).toBeNull();
     expect(calls).toHaveLength(0);
+    await expectOwedClaimRestored();
   });
 
   it("does not inherit, and does not probe, when the predecessor has no start identity", async () => {
@@ -911,6 +1425,195 @@ describe("readInheritableRunOwnership", () => {
     const { readInheritableRunOwnership } = await import("../lifecycle-files");
     expect(await readInheritableRunOwnership(ENVIRONMENT)).toBeNull();
     expect(calls).toHaveLength(0);
+    await expectOwedClaimRestored();
+  });
+
+  it("restores the owed state when its claimed contents fail the run-state parser", async () => {
+    const calls: ProbeCall[] = [];
+    mockProbe(calls, "dead");
+    await writePredecessor({ adopted: true, identity: await validIdentity() });
+    const { supervisorRunStatePath } = await import("../lifecycle-files");
+    const fs = await import("node:fs/promises");
+    const path = supervisorRunStatePath(ENVIRONMENT);
+    const raw: unknown = JSON.parse(await fs.readFile(path, "utf8"));
+    if (raw === null || typeof raw !== "object") {
+      throw new Error("run-state record should be an object");
+    }
+    await fs.writeFile(
+      path,
+      JSON.stringify({ ...raw, supervisorPid: "invalid" }),
+    );
+    vi.resetModules();
+    const { readInheritableRunOwnership } = await import("../lifecycle-files");
+
+    expect(await readInheritableRunOwnership(ENVIRONMENT)).toBeNull();
+    expect(calls).toHaveLength(0);
+    await expectOwedClaimRestored();
+  });
+
+  it("restores the owed state when reading the claimed run record fails", async () => {
+    const calls: ProbeCall[] = [];
+    mockProbe(calls, "dead");
+    await writePredecessor({ adopted: true, identity: await validIdentity() });
+    vi.doMock("node:fs/promises", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:fs/promises")>();
+      return {
+        ...actual,
+        open: async (...args: Parameters<typeof actual.open>) => {
+          if (String(args[0]).includes(".inherit")) {
+            throw new Error("claimed record read failed");
+          }
+          return actual.open(...args);
+        },
+      };
+    });
+    vi.resetModules();
+    const { readInheritableRunOwnership } = await import("../lifecycle-files");
+
+    expect(await readInheritableRunOwnership(ENVIRONMENT)).toBeNull();
+    expect(calls).toHaveLength(0);
+    await expectOwedClaimRestored();
+  });
+
+  it("restores the claim after the proving-absence read throws", async () => {
+    const calls: ProbeCall[] = [];
+    mockProbe(calls, "dead");
+    await writePredecessor({ adopted: true, identity: await validIdentity() });
+    const { supervisorRecordPath } =
+      await import("@traycer/protocol/config/supervisor-record");
+    const { hostHomeDir } = await import("../../store/paths");
+    const recordPath = supervisorRecordPath(hostHomeDir(ENVIRONMENT));
+    vi.doMock("node:fs/promises", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:fs/promises")>();
+      return {
+        ...actual,
+        open: async (...args: Parameters<typeof actual.open>) => {
+          if (String(args[0]) === recordPath)
+            throw new Error("proof read failed");
+          return actual.open(...args);
+        },
+      };
+    });
+    vi.resetModules();
+    const { readInheritableRunOwnership } = await import("../lifecycle-files");
+
+    expect(await readInheritableRunOwnership(ENVIRONMENT)).toBeNull();
+    expect(calls).toHaveLength(1);
+    await expectOwedClaimRestored();
+  });
+
+  it("does not replace a newer run state when restoring a refused claim", async () => {
+    const calls: ProbeCall[] = [];
+    mockProbe(calls, "alive-same");
+    await writePredecessor({ adopted: true, identity: await validIdentity() });
+    const { supervisorRunStatePath, writeSupervisorRecords } =
+      await import("../lifecycle-files");
+    const path = supervisorRunStatePath(ENVIRONMENT);
+    let newerWritten = false;
+    vi.doMock("../../store/process-identity", async (importOriginal) => {
+      const actual =
+        await importOriginal<typeof import("../../store/process-identity")>();
+      return {
+        ...actual,
+        verifyProcessIdentityAsync: async (target: ProbeCall) => {
+          calls.push(target);
+          await writeSupervisorRecords(
+            ENVIRONMENT,
+            buildRecords(PREDECESSOR_PID + 1),
+          );
+          newerWritten = true;
+          return "alive-same" as const;
+        },
+      };
+    });
+    vi.resetModules();
+    const { readInheritableRunOwnership } = await import("../lifecycle-files");
+
+    expect(await readInheritableRunOwnership(ENVIRONMENT)).toBeNull();
+    expect(newerWritten).toBe(true);
+    const fs = await import("node:fs/promises");
+    const raw: unknown = JSON.parse(await fs.readFile(path, "utf8"));
+    expect(raw).toHaveProperty("supervisorPid", PREDECESSOR_PID + 1);
+    expect(
+      (await fs.readdir(dirname(path))).filter((name) =>
+        name.endsWith(".inherit"),
+      ),
+    ).toEqual([]);
+  });
+
+  it("lets only one concurrent successor claim and inherit the owed run", async () => {
+    const identity = await validIdentity();
+    await writePredecessor({ adopted: true, identity });
+    let enteredProbe = (): void => undefined;
+    let releaseProbe = (): void => undefined;
+    const probeEntered = new Promise<void>((resolve) => {
+      enteredProbe = resolve;
+    });
+    const probeRelease = new Promise<void>((resolve) => {
+      releaseProbe = resolve;
+    });
+    const calls: ProbeCall[] = [];
+    vi.doMock("../../store/process-identity", async (importOriginal) => {
+      const actual =
+        await importOriginal<typeof import("../../store/process-identity")>();
+      return {
+        ...actual,
+        verifyProcessIdentityAsync: async (target: ProbeCall) => {
+          calls.push(target);
+          if (calls.length > 1) releaseProbe();
+          enteredProbe();
+          await probeRelease;
+          return "dead" as const;
+        },
+      };
+    });
+    vi.resetModules();
+    const { readInheritableRunOwnership } = await import("../lifecycle-files");
+
+    const first = readInheritableRunOwnership(ENVIRONMENT);
+    await probeEntered;
+    const second = await readInheritableRunOwnership(ENVIRONMENT);
+    releaseProbe();
+    const firstResult = await first;
+
+    expect(firstResult).toEqual({
+      adopted: true,
+      lastPresence: {
+        pid: 777,
+        onExit: "stop",
+        liveness: "alive",
+        observedAt: "2026-09-24T00:00:00.000Z",
+      },
+    });
+    expect(second).toBeNull();
+    expect(calls).toHaveLength(1);
+  });
+
+  it("refuses inheritance when another supervisor publishes during the PID probe", async () => {
+    const identity = await validIdentity();
+    await writePredecessor({ adopted: true, identity });
+    const { writeSupervisorRecords } = await import("../lifecycle-files");
+    const calls: ProbeCall[] = [];
+    vi.doMock("../../store/process-identity", async (importOriginal) => {
+      const actual =
+        await importOriginal<typeof import("../../store/process-identity")>();
+      return {
+        ...actual,
+        verifyProcessIdentityAsync: async (target: ProbeCall) => {
+          calls.push(target);
+          await writeSupervisorRecords(
+            ENVIRONMENT,
+            buildRecords(PREDECESSOR_PID + 1),
+          );
+          return "dead" as const;
+        },
+      };
+    });
+    vi.resetModules();
+    const { readInheritableRunOwnership } = await import("../lifecycle-files");
+
+    expect(await readInheritableRunOwnership(ENVIRONMENT)).toBeNull();
+    expect(calls).toHaveLength(1);
   });
 
   it("returns null for an absent or invalid run-state file", async () => {
@@ -924,6 +1627,41 @@ describe("readInheritableRunOwnership", () => {
     writeFileSync(path, "not json {");
     expect(await readInheritableRunOwnership(ENVIRONMENT)).toBeNull();
     expect(calls).toHaveLength(0);
+  });
+
+  it("does not claim a run state that was never marked owed", async () => {
+    const {
+      writeSupervisorRecords,
+      readInheritableRunOwnership,
+      supervisorRunStatePath,
+    } = await import("../lifecycle-files");
+    await writeSupervisorRecords(ENVIRONMENT, {
+      record: {
+        v: 1,
+        pid: PREDECESSOR_PID,
+        cliVersion: "0.0.0-test",
+        capabilities: ["lifecycle-policy-v1"],
+        startedAt: "2026-09-24T00:00:00.000Z",
+      },
+      runState: {
+        v: 1,
+        supervisorPid: PREDECESSOR_PID,
+        supervisorStartIdentity: null,
+        admission: "unattended",
+        origin: null,
+        adopted: true,
+        lastPresence: null,
+        updatedAt: "2026-09-24T00:00:00.000Z",
+      },
+    });
+
+    expect(await readInheritableRunOwnership(ENVIRONMENT)).toBeNull();
+    const path = supervisorRunStatePath(ENVIRONMENT);
+    expect(
+      (await (await import("node:fs/promises")).readdir(dirname(path))).filter(
+        (name) => name.endsWith(".inherit"),
+      ),
+    ).toEqual([]);
   });
 
   /** `supervisor.json` naming `pid`, through the real serializer - never
@@ -963,6 +1701,70 @@ describe("readInheritableRunOwnership", () => {
     expect(await readInheritableRunOwnership(ENVIRONMENT)).toBeNull();
   });
 
+  // Another supervisor publishes its records, through the real writer,
+  // between the reader's failed open of `supervisor.json` and the check
+  // after it. The record is there when inheritance decides, so the decision
+  // must not read it as absent. Skipped on Windows, whose reader looks with
+  // lstat before it opens, so this open is never the first look.
+  it.skipIf(process.platform === "win32")(
+    "a supervisor.json published between the failed open and the check after it is not inherited beside",
+    async () => {
+      mockProbe([], "dead");
+      await writePredecessor({
+        adopted: true,
+        identity: await validIdentity(),
+      });
+      const { supervisorRecordPath } =
+        await import("@traycer/protocol/config/supervisor-record");
+      const { hostHomeDir } = await import("../../store/paths");
+      const recordPath = supervisorRecordPath(hostHomeDir(ENVIRONMENT));
+      const published = { done: false };
+      vi.doMock("node:fs/promises", async (importOriginal) => {
+        const actual =
+          await importOriginal<typeof import("node:fs/promises")>();
+        const open = async (
+          ...args: Parameters<typeof actual.open>
+        ): Promise<FileHandle> => {
+          try {
+            return await actual.open(...args);
+          } catch (error) {
+            if (
+              !published.done &&
+              String(args[0]) === recordPath &&
+              (error as NodeJS.ErrnoException).code === "ENOENT"
+            ) {
+              published.done = true;
+              const { writeSupervisorRecords } =
+                await import("../lifecycle-files");
+              await writeSupervisorRecords(
+                ENVIRONMENT,
+                buildRecords(PREDECESSOR_PID + 1),
+              );
+            }
+            throw error;
+          }
+        };
+        return { ...actual, open };
+      });
+      vi.resetModules();
+      const { readInheritableRunOwnership } =
+        await import("../lifecycle-files");
+
+      const inherited = await readInheritableRunOwnership(ENVIRONMENT);
+
+      expect(published.done).toBe(true);
+      expect(inherited).toBeNull();
+      const { supervisorRunStatePath } = await import("../lifecycle-files");
+      const runStatePath = supervisorRunStatePath(ENVIRONMENT);
+      const fs = await import("node:fs/promises");
+      expect(
+        (await fs.readdir(dirname(runStatePath))).filter((name) =>
+          name.endsWith(".inherit"),
+        ),
+      ).toEqual([]);
+    },
+  );
+
   // A `supervisor.json` naming a DIFFERENT pid than the
   // run state's predecessor is just as much evidence the predecessor never
   // reached its own exit cleanup (a second supervisor's live record, or a
@@ -974,6 +1776,33 @@ describe("readInheritableRunOwnership", () => {
     await writeSupervisorJsonNaming(PREDECESSOR_PID + 1);
     const { readInheritableRunOwnership } = await import("../lifecycle-files");
     expect(await readInheritableRunOwnership(ENVIRONMENT)).toBeNull();
+    await expectOwedClaimRestored();
+  });
+
+  it("refuses inheritance while supervisor.json is held under a live claim", async () => {
+    mockProbe([], "dead");
+    const identity = await validIdentity();
+    await writePredecessor({ adopted: true, identity });
+    const { supervisorRecordPath } =
+      await import("@traycer/protocol/config/supervisor-record");
+    const { hostHomeDir } = await import("../../store/paths");
+    const { ownPidStartFingerprintAsync } =
+      await import("@traycer/protocol/config/credentials-lock");
+    const { recordClaimPath } =
+      await import("@traycer/protocol/config/record-claim");
+    const recordPath = supervisorRecordPath(hostHomeDir(ENVIRONMENT));
+    const held = recordClaimPath(recordPath, "release", {
+      pid: process.pid,
+      fingerprint: await ownPidStartFingerprintAsync(),
+    });
+    writeFileSync(held, "claim");
+
+    const { readInheritableRunOwnership } = await import("../lifecycle-files");
+    expect(await readInheritableRunOwnership(ENVIRONMENT)).toBeNull();
+    await expect(
+      (await import("node:fs/promises")).access(held),
+    ).resolves.toBeUndefined();
+    await expectOwedClaimRestored();
   });
 
   // A stop exit that DID reach `removeSupervisorRecords`

@@ -1,3 +1,4 @@
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
@@ -89,12 +90,12 @@ export async function captureCanvasAnnotationCrop(
  */
 export async function captureAndAttachCanvasAnnotation(
   input: CanvasAnnotationCapture & {
-    readonly chatId: string;
+    readonly address: ChatDraftAddress;
     readonly record: CanvasAnnotationRecord;
   },
 ): Promise<CanvasAnnotationRecord> {
   return attachCanvasAnnotation({
-    chatId: input.chatId,
+    address: input.address,
     record: input.record,
     crop: await captureCanvasAnnotationCrop(input),
   });

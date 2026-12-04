@@ -1,3 +1,9 @@
+import { signOutSessionViaHttp } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
+import { config } from "../config";
+import {
+  isManagedSignIn,
+  managedSignInRefusal,
+} from "../internal/managed-host-auth";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { clearDiskChatPartCache } from "../store/chat-part-cache";
@@ -16,16 +22,20 @@ import { forgetCliHostTokens } from "../internal/cli-host-tokens";
 //
 // Sign-out runs through the locked mutation store (§7): `signOut` deletes the
 // credentials file under the lock AND advances the tombstone, so a concurrent or
-// subsequent automatic `rotate` (a background monitor, the desktop app) can
+// subsequent automatic `rotate` (a running CLI command, the desktop app) can
 // never resurrect the signed-out session by re-spending a refresh token. A
 // pre-read reports whether a session actually existed so scripts can still
 // branch on `data.loggedOut`; a failed delete surfaces honestly (§5) instead of
 // the old best-effort path that reported "Not logged in." even when the file was
 // still on disk.
 export const logoutCommand: CommandFn = async (ctx): Promise<CommandResult> => {
+  if (isManagedSignIn()) throw managedSignInRefusal();
   const { hadSession, signedOutUserId, signOut } = await runWithCliStore(
     async (store) => {
       const before = await store.read();
+      if (before !== null) {
+        await signOutSessionViaHttp(config.authnBaseUrl, before.refreshToken);
+      }
       const outcome = await withCommitRetry(() => store.signOut(null), null);
       return {
         hadSession: before !== null,

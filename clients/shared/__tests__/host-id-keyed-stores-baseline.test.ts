@@ -72,15 +72,14 @@ const OWNER_KEYED: readonly string[] = [
 ];
 
 const BASELINE: Readonly<Record<string, BaselineEntry>> = {
-  "traycer-cli/src/commands/monitor.ts::countedHostId": {
-    class: "HOST-ID-LIFETIME",
-    reason:
-      "Ruling G4: the monitor's consecutive auth refreshes counted per host id, the 1.5.4 bound on refreshes",
-    ref: "cli-v1.5.4:clients/traycer-cli/src/commands/monitor.ts:504-519",
-  },
   "shared/host-selection/selection-authority-engine.ts::preferredHostId": {
     class: "NOT-AN-ANSWER",
     reason: "The person's preferred host, a selection, not a host answer",
+  },
+  "shared/host-selection/selection-authority-engine.ts::absentParks": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "This reporter's live relay parks, identified by connection id. Park end, fleet removal, ownership or direct-route change, and attachment retirement (including sign-out) clear them before another registration can inherit them.",
   },
   "shared/host-selection/selection-evidence-kernel.ts::sleptSessionFailures": {
     class: "NOT-AN-ANSWER",
@@ -131,6 +130,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
         "Electron browser-view bookkeeping (partitions, windows, requests), not a host or mint answer",
     },
   "desktop/src/electron-main/browser-view/debug/browser-frame-routes.ts::detachedChildSessionIds":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Electron browser-view bookkeeping (partitions, windows, requests), not a host or mint answer",
+    },
+  "desktop/src/electron-main/browser-view/debug/browser-debug-session.ts::claimedSessionIds":
     {
       class: "NOT-AN-ANSWER",
       reason:
@@ -240,6 +245,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "RULING",
     ruling: "G1",
   },
+  "shared/auth/host-token-renewals.ts::at": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Each renewable host id's due time, rebuilt from the held tokens on every call and dropped when it returns",
+  },
   "shared/auth/host-token-source.ts::mintedWith": {
     class: "RULING",
     ruling: "G4",
@@ -263,6 +273,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "NOT-AN-ANSWER",
     reason:
       "The sign-in the token held for a person and host was minted with, matched by the token itself; it labels that token for every asker and no purchase is read from it",
+  },
+  "shared/auth/host-token-source.ts::storedIn": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The local storage era of a token for a user and host id. Retiring the user clears the mark and advances the required era, so an old token is hidden before deletion lands.",
   },
   "shared/auth/host-token-source.ts::tokens": { class: "RULING", ruling: "G3" },
   "shared/auth/host-token-store.ts::table": { class: "RULING", ruling: "G3" },
@@ -511,6 +526,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "NOT-AN-ANSWER",
     reason: "Local record of what this command already wrote",
   },
+  "traycer-cli/src/host/lifecycle-files.ts::latestWrittenRecordText": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The text this process last wrote to each supervisor record, keyed by the file's path; it holds no host answer",
+  },
   "traycer-cli/src/internal/cli-host-tokens.ts::leases": {
     class: "NOT-AN-ANSWER",
     reason: "An object cache of bearer sources",
@@ -553,12 +573,13 @@ describe("host-id-keyed stores of host and mint answers", () => {
     expect(unlisted(BASELINE)).toEqual([]);
   });
 
-  it("fails when the monitor's per-host-id refresh counter is not listed, and passes when it is", () => {
-    const MONITOR = "traycer-cli/src/commands/monitor.ts::countedHostId";
-    expect(found.map((store) => store.key)).toContain(MONITOR);
-    const { [MONITOR]: _listed, ...without } = BASELINE;
+  it("fails when the stream client's per-host-id redial counter is not listed, and passes when it is", () => {
+    const COUNTER =
+      "shared/host-transport/ws-stream-client.ts::noProgressHostId";
+    expect(found.map((store) => store.key)).toContain(COUNTER);
+    const { [COUNTER]: _listed, ...without } = BASELINE;
     expect(unlisted(without)).toHaveLength(1);
-    expect(unlisted(without)[0]).toContain(MONITOR);
+    expect(unlisted(without)[0]).toContain(COUNTER);
     expect(unlisted(BASELINE)).toEqual([]);
   });
 

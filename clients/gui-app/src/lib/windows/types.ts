@@ -81,7 +81,6 @@ export interface DesktopPerWindowLandingDraft {
   /** Last content/selection edit time; drives LRU eviction on the renderer. */
   readonly lastTouchedAt: number;
   readonly settings: DesktopJsonValue | null;
-  readonly composerMode: string | null;
   readonly workspace: DesktopJsonValue | null;
   /**
    * Tab-strip membership. Older snapshots omit it (`null` = open).
@@ -103,6 +102,10 @@ export interface DesktopPerWindowLandingDraft {
    * reader that predates it drops the row.
    */
   readonly deviceOnly?: DesktopJsonValue;
+  /** The offer that opened a setup draft; present only while set. */
+  readonly sandboxSetupOrigin?: DesktopJsonValue;
+  /** The new sandbox a setup draft was opened staged for; present only while set. */
+  readonly sandboxSetupStage?: DesktopJsonValue;
 }
 
 export interface DesktopPerWindowSnapshot {

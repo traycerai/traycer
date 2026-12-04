@@ -1,6 +1,10 @@
 import { useEffect, useRef } from "react";
 
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import {
+  selectComposerDraft,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 
 /**
  * Restarts the pending-image rewrite whenever this composer gets a document it
@@ -38,13 +42,13 @@ import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
  * effect deleted, and had already drifted from it by one key.
  */
 export function useComposerReingestOnReplacement(args: {
-  readonly chatId: string;
+  readonly address: ChatDraftAddress;
   readonly editorReadyTick: number;
   readonly reingestPendingImages: () => void;
 }): void {
-  const { chatId, editorReadyTick, reingestPendingImages } = args;
+  const { address, editorReadyTick, reingestPendingImages } = args;
   const draftResetEpoch = useComposerDraftStore(
-    (state) => state.drafts[chatId]?.resetEpoch ?? 0,
+    (state) => selectComposerDraft(state.drafts, address)?.resetEpoch ?? 0,
   );
   const reingestedKeyRef = useRef<string | null>(null);
   useEffect(() => {

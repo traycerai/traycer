@@ -2,7 +2,13 @@ import { create } from "zustand";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import {
+  chatDraftKey,
+  writableChatDraftKey,
+  type ChatDraftAddress,
+} from "@/lib/drafts/chat-draft-address";
+import {
   readComposerDraftSnapshot,
+  selectComposerDraft,
   useComposerDraftStore,
   type DraftSelection,
 } from "@/stores/composer/composer-draft-store";
@@ -34,27 +40,34 @@ interface AppMessageDraft {
 }
 
 interface AppMessageDraftStore {
-  readonly byChat: Partial<Record<string, AppMessageDraft>>;
+  /** Keyed by `chatDraftKey`, like the drafts they sit in. */
+  readonly byDraft: Partial<Record<string, AppMessageDraft>>;
 }
 
 const useAppMessageDraftStore = create<AppMessageDraftStore>()(() => ({
-  byChat: {},
+  byDraft: {},
 }));
 
-function liveRecord(chatId: string): AppMessageDraft | null {
-  const record = useAppMessageDraftStore.getState().byChat[chatId] ?? null;
+function liveRecord(address: ChatDraftAddress): AppMessageDraft | null {
+  const record =
+    useAppMessageDraftStore.getState().byDraft[chatDraftKey(address)] ?? null;
   if (record === null) return null;
-  return readComposerDraftSnapshot(chatId).revision === record.revision
+  return readComposerDraftSnapshot(address).revision === record.revision
     ? record
     : null;
 }
 
-function setRecord(chatId: string, record: AppMessageDraft | null): void {
+function setRecord(
+  address: ChatDraftAddress,
+  record: AppMessageDraft | null,
+): void {
+  const key = writableChatDraftKey(address);
+  if (key === null) return;
   useAppMessageDraftStore.setState((state) => {
-    const byChat = { ...state.byChat };
-    if (record === null) delete byChat[chatId];
-    else byChat[chatId] = record;
-    return { byChat };
+    const byDraft = { ...state.byDraft };
+    if (record === null) delete byDraft[key];
+    else byDraft[key] = record;
+    return { byDraft };
   });
 }
 
@@ -70,12 +83,12 @@ function paragraphs(text: string): JsonContent[] {
 
 /** Puts an app's message into the chat's composer (see the module note). */
 export function insertAppMessageDraft(
-  chatId: string,
+  address: ChatDraftAddress,
   appName: string,
   text: string,
 ): void {
-  const live = liveRecord(chatId);
-  const current = readComposerDraftSnapshot(chatId);
+  const live = liveRecord(address);
+  const current = readComposerDraftSnapshot(address);
   const before =
     live !== null && live.appName === appName
       ? live.before
@@ -83,31 +96,37 @@ export function insertAppMessageDraft(
   // `null` selection: the composer takes the new content and focuses its end.
   useComposerDraftStore
     .getState()
-    .replaceDraft(chatId, appendBlocks(before.content, paragraphs(text)), null);
-  setRecord(chatId, {
+    .replaceDraft(
+      address,
+      appendBlocks(before.content, paragraphs(text)),
+      null,
+    );
+  setRecord(address, {
     appName,
-    revision: readComposerDraftSnapshot(chatId).revision,
+    revision: readComposerDraftSnapshot(address).revision,
     before,
   });
 }
 
 /** Puts the draft back as it was before the app's message, if untouched. */
-export function discardAppMessageDraft(chatId: string): void {
-  const live = liveRecord(chatId);
-  setRecord(chatId, null);
+export function discardAppMessageDraft(address: ChatDraftAddress): void {
+  const live = liveRecord(address);
+  setRecord(address, null);
   if (live === null) return;
   useComposerDraftStore
     .getState()
-    .replaceDraft(chatId, live.before.content, live.before.selection);
+    .replaceDraft(address, live.before.content, live.before.selection);
 }
 
 /** The app whose untouched message the chat's composer holds, if any. */
-export function useAppMessageDraftName(chatId: string): string | null {
+export function useAppMessageDraftName(
+  address: ChatDraftAddress,
+): string | null {
   const record = useAppMessageDraftStore(
-    (state) => state.byChat[chatId] ?? null,
+    (state) => state.byDraft[chatDraftKey(address)] ?? null,
   );
   const revision = useComposerDraftStore(
-    (state) => state.drafts[chatId]?.revision ?? 0,
+    (state) => selectComposerDraft(state.drafts, address)?.revision ?? 0,
   );
   return record !== null && record.revision === revision
     ? record.appName

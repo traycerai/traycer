@@ -64,6 +64,8 @@ import {
   pendingSend,
   providerRow,
 } from "./pending-send-fixtures";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 const SURFACE = "landing:window-1";
 
@@ -619,7 +621,6 @@ describe("handPendingSandboxSend", () => {
       sendTaken: true,
       ownerId: null,
       openTerminal: false,
-      terminalLaunch: null,
     });
   });
 
@@ -663,6 +664,74 @@ describe("returnPendingSandboxSend", () => {
     }
     return id;
   }
+
+  it("puts a setup task stopped in the background in Drafts with its origin and opener target", async () => {
+    const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: {
+        request: (
+          _name: string,
+          _options: LockOptions,
+          callback: () => Promise<void>,
+        ) => callback(),
+      },
+    });
+    let release: (() => void) | null = null;
+    try {
+      signInAsPendingSendOwner();
+      useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+      const setupOrigin = {
+        hostId: "setup-host",
+        epicId: "setup-offer",
+        environmentId: "environment-1",
+        repository: { owner: "acme", repo: "api" },
+      } as const;
+      const setupStage = { opened: NEW_TARGET, picked: null } as const;
+      const id = handPendingSandboxSend({
+        fromSurfaceKey: SURFACE,
+        epicId: "setup-offer",
+        request: { kind: "chat", parentId: null, placement: null },
+        content: MESSAGE_CONTENT,
+        sandboxSetupOrigin: setupOrigin,
+        sandboxSetupStage: setupStage,
+        text: "fix the login bug",
+        settings: PICKED_SETTINGS,
+        epicConfirmed: true,
+        now: 5_000,
+      });
+      if (id === null) throw new Error("expected the setup send to be handed");
+      useStagedSandboxStore.getState().report(pendingSendSurfaceKey(id), {
+        createdSandboxId: "sandbox-created-for-setup",
+        createdHostId: "setup-host",
+      });
+      const owner = holdPendingSandboxSendOwnership(id);
+      release = owner.release;
+      expect(await owner.ready).toBe(true);
+
+      const returned = returnPendingSandboxSendToDraft(id);
+
+      if (returned.kind !== "landing-draft")
+        throw new Error("expected the stopped setup task to return to Drafts");
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find((draft) => draft.id === returned.draftId),
+      ).toMatchObject({
+        closed: true,
+        returnedSandbox: null,
+        sandboxSetupOrigin: setupOrigin,
+        sandboxSetupStage: setupStage,
+      });
+    } finally {
+      release?.();
+      if (originalLocks === undefined) {
+        Reflect.deleteProperty(navigator, "locks");
+      } else {
+        Object.defineProperty(navigator, "locks", originalLocks);
+      }
+    }
+  });
 
   function contentWith(text: string) {
     return {
@@ -800,6 +869,46 @@ describe("returnPendingSandboxSend", () => {
         Object.defineProperty(navigator, "locks", originalLocks);
       }
     }
+  });
+
+  it("returns an unconfirmed setup send with its origin and opener target", () => {
+    signInAsPendingSendOwner();
+    const sandboxSetupOrigin = {
+      hostId: "setup-host",
+      epicId: "setup-offer",
+      environmentId: "environment-1",
+      repository: { owner: "acme", repo: "api" },
+    } as const;
+    const sandboxSetupStage = { opened: NEW_TARGET, picked: null } as const;
+    useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+    const id = handPendingSandboxSend({
+      fromSurfaceKey: SURFACE,
+      epicId: sandboxSetupOrigin.epicId,
+      request: { kind: "chat", parentId: null, placement: null },
+      content: MESSAGE_CONTENT,
+      sandboxSetupOrigin,
+      sandboxSetupStage,
+      text: "Set up this environment.",
+      settings: PICKED_SETTINGS,
+      epicConfirmed: false,
+      now: 5_000,
+    });
+    if (id === null) throw new Error("expected the setup send to be handed");
+
+    const returned = returnPendingSandboxSend(id);
+
+    if (returned.kind !== "landing-draft")
+      throw new Error("expected an unconfirmed setup send to create a draft");
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === returned.draftId),
+    ).toMatchObject({
+      closed: true,
+      returnedSandbox: null,
+      sandboxSetupOrigin,
+      sandboxSetupStage,
+    });
   });
 
   it("keeps an unconfirmed send that this no-lock window did not hand", () => {
@@ -1052,7 +1161,7 @@ describe("returnPendingSandboxSend", () => {
         landing: useLandingDraftStore.getState().drafts,
         composer: {},
         newChat: {},
-        openChatIds: new Set(),
+        openChatDraftKeys: new Set(),
         liveSessionHostIds: new Set(),
       });
       expect(rows).toEqual(
@@ -1115,7 +1224,9 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
     // Sibling suites leave a replacement draft in the modal store: this one
     // asserts the return touches none, so it starts from a clean one.
     useNewConversationModalStore.getState().resetForTests();
-    useComposerDraftStore.getState().replaceDraft(CHAT_ID, EMPTY_DOC, null);
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(epic1Chat(CHAT_ID), EMPTY_DOC, null);
     Object.defineProperty(navigator, "locks", {
       configurable: true,
       value: {
@@ -1144,9 +1255,10 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
     const returned = await returnPendingSandboxMessage("send-1", false, true);
 
     expect(returned).toMatchObject({ kind: "chat", chatId: CHAT_ID });
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
-      MESSAGE_CONTENT,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(CHAT_ID))]
+        ?.content,
+    ).toEqual(MESSAGE_CONTENT);
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
     expect(
@@ -1165,15 +1277,18 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
         },
       ],
     };
-    useComposerDraftStore.getState().replaceDraft(CHAT_ID, newer, null);
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(epic1Chat(CHAT_ID), newer, null);
     const release = await ownedMessageSend();
 
     const returned = await returnPendingSandboxMessage("send-1", false, true);
 
     expect(returned.kind).toBe("landing-draft");
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
-      newer,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(CHAT_ID))]
+        ?.content,
+    ).toEqual(newer);
     const saved = useLandingDraftStore.getState().drafts;
     expect(saved).toHaveLength(1);
     expect(saved[0]).toMatchObject({
@@ -1199,7 +1314,7 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
 
     beforeEach(() => {
       useComposerDraftStore.getState().replaceDraft(
-        CHAT_ID,
+        epic1Chat(CHAT_ID),
         {
           type: "doc",
           content: [
@@ -1739,7 +1854,6 @@ describe("the pick through the run toolbar store, as a sandbox's catalog answers
         serviceTier: "",
       },
       onSettingsChange: null,
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       hostId: "sbx-host",
@@ -1759,7 +1873,6 @@ describe("the pick through the run toolbar store, as a sandbox's catalog answers
       models: [model("claude", "claude-sonnet")],
       modelsLoaded: true,
       modelsFailed: false,
-      tuiOnly: false,
     });
 
     // The toolbar shows the first agent this host can run in Codex's place...

@@ -189,6 +189,7 @@ vi.mock("@/components/sandbox/sandbox-frame", () => ({
 
 const EPIC_ID = "epic-1";
 const CHAT_ID = "chat-1";
+const ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ID };
 const HOST_ID = "host-1";
 const BLOCK_ID = "block-1";
 const SERVER = "Sheets";
@@ -343,7 +344,7 @@ function renderRow(
           app={app}
           fallback={<div data-testid="ordinary-tool-row" />}
         />
-        <AppMessageDraftPill chatId={CHAT_ID} />
+        <AppMessageDraftPill draftAddress={ADDRESS} />
       </>,
     ),
   );
@@ -1217,7 +1218,7 @@ describe("<McpAppRow /> when the app asks to send a message", () => {
     await renderRunningApp(makeMcpRpc(), STAMP);
     const previous = paragraph("my own draft");
     act(() => {
-      useComposerDraftStore.getState().replaceDraft(CHAT_ID, previous, null);
+      useComposerDraftStore.getState().replaceDraft(ADDRESS, previous, null);
     });
     expect(screen.queryByTestId("app-message-draft-pill")).toBeNull();
 
@@ -1230,14 +1231,14 @@ describe("<McpAppRow /> when the app asks to send a message", () => {
 
     const pill = screen.getByTestId("app-message-draft-pill");
     expect(pill.textContent).toContain(`From the ${SERVER} app`);
-    const during = JSON.stringify(readComposerDraftSnapshot(CHAT_ID).content);
+    const during = JSON.stringify(readComposerDraftSnapshot(ADDRESS).content);
     expect(during).toContain("my own draft");
     expect(during).toContain("Summarise Q3");
 
     fireEvent.click(within(pill).getByRole("button", { name: /Discard/ }));
 
     expect(screen.queryByTestId("app-message-draft-pill")).toBeNull();
-    expect(readComposerDraftSnapshot(CHAT_ID).content).toEqual(previous);
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(previous);
   });
 
   it("keeps what the reader typed after an app message when another message arrives", async () => {
@@ -1245,7 +1246,7 @@ describe("<McpAppRow /> when the app asks to send a message", () => {
     act(() => {
       useComposerDraftStore
         .getState()
-        .replaceDraft(CHAT_ID, paragraph("draft A"), null);
+        .replaceDraft(ADDRESS, paragraph("draft A"), null);
     });
     await act(async () => {
       await askAsApp("ui/message", {
@@ -1255,9 +1256,9 @@ describe("<McpAppRow /> when the app asks to send a message", () => {
     });
     // The reader edits the draft after the app's text landed.
     act(() => {
-      const draft = readComposerDraftSnapshot(CHAT_ID);
+      const draft = readComposerDraftSnapshot(ADDRESS);
       useComposerDraftStore.getState().setSnapshot(
-        CHAT_ID,
+        ADDRESS,
         {
           ...draft.content,
           content: [
@@ -1281,7 +1282,7 @@ describe("<McpAppRow /> when the app asks to send a message", () => {
       });
     });
 
-    const after = JSON.stringify(readComposerDraftSnapshot(CHAT_ID).content);
+    const after = JSON.stringify(readComposerDraftSnapshot(ADDRESS).content);
     for (const part of ["draft A", "app text X", "my edit B", "app text Y"]) {
       expect(after).toContain(part);
     }
@@ -1292,7 +1293,7 @@ describe("<McpAppRow /> when the app asks to send a message", () => {
       }),
     );
     const discarded = JSON.stringify(
-      readComposerDraftSnapshot(CHAT_ID).content,
+      readComposerDraftSnapshot(ADDRESS).content,
     );
     expect(discarded).toContain("my edit B");
     expect(discarded).not.toContain("app text Y");
@@ -1316,7 +1317,7 @@ describe("<McpAppRow /> when the app asks to send a message", () => {
       });
     });
 
-    const after = JSON.stringify(readComposerDraftSnapshot(CHAT_ID).content);
+    const after = JSON.stringify(readComposerDraftSnapshot(ADDRESS).content);
     expect(after).toContain("from sheets");
     expect(after).toContain("from docs");
     expect(screen.getByTestId("app-message-draft-pill").textContent).toContain(
@@ -1335,7 +1336,7 @@ describe("<McpAppRow /> when the app asks to send a message", () => {
       });
     }
 
-    const after = JSON.stringify(readComposerDraftSnapshot(CHAT_ID).content);
+    const after = JSON.stringify(readComposerDraftSnapshot(ADDRESS).content);
     expect(after).not.toContain("first");
     expect(after).toContain("second");
   });

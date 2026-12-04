@@ -21,7 +21,7 @@ describe("decideChatSharingMenuEntry", () => {
     ).toEqual({ kind: "hidden" });
   });
 
-  it("hides the entry on terminal-agent rows", () => {
+  it("hides the entry on non-chat rows", () => {
     expect(
       decideChatSharingMenuEntry({
         supported: true,

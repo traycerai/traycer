@@ -8,8 +8,6 @@ on:
   pull_request:
   push:
     branches: [main]
-  # A manual trigger for a sparing branch run, when a check is actually
-  # needed before the merge (AGENTS.md, "When CI runs").
   workflow_dispatch:
     inputs:
       mirror_base_url:
@@ -47,6 +45,9 @@ jobs:
   # no dependencies and no Nx. `workspace-checks` is skipped here because its
   # checks are their own jobs below.
   static:
+    permissions:
+      contents: read
+      id-token: write
     name: static
     # A team PR into `main`, `integration/*` or `land/*` skips this job: the
     # merge to `main` runs it once. A fork PR, a bot PR and a PR into any
@@ -59,6 +60,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Authenticate the private tools mirror for the outage check
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'traycerai/traycer' && github.ref == 'refs/heads/main' && inputs.blackhole_github
+        uses: ./.github/actions/staging-ci-tools-reader
+        with:
+          mirror-base-url: ${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}
       - name: Prepare cold tools and optional GitHub blackhole
         id: ci_cold
         if: inputs.cold || inputs.blackhole_github
@@ -124,6 +130,9 @@ jobs:
   # guard's project, `scripts`, on its own files, so under Nx it would replay a
   # cached pass over a new git call elsewhere.
   format:
+    permissions:
+      contents: read
+      id-token: write
     name: format
     # A team PR into `main`, `integration/*` or `land/*` skips this job: the
     # merge to `main` runs it once. A fork PR, a bot PR and a PR into any
@@ -136,6 +145,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Authenticate the private tools mirror for the outage check
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'traycerai/traycer' && github.ref == 'refs/heads/main' && inputs.blackhole_github
+        uses: ./.github/actions/staging-ci-tools-reader
+        with:
+          mirror-base-url: ${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}
       - name: Prepare cold tools and optional GitHub blackhole
         id: ci_cold
         if: inputs.cold || inputs.blackhole_github
@@ -228,6 +242,7 @@ jobs:
             cache: .nx/react-compiler-cache
     # `actions: read` lets the push step below list this workflow's earlier runs.
     permissions:
+      id-token: write
       contents: read
       actions: read
     env:
@@ -278,6 +293,11 @@ jobs:
             base="$(git rev-list --max-parents=0 HEAD | tail -n 1)"
           fi
           echo "NX_BASE=${base}" >> "$GITHUB_ENV"
+      - name: Authenticate the private tools mirror for the outage check
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'traycerai/traycer' && github.ref == 'refs/heads/main' && inputs.blackhole_github
+        uses: ./.github/actions/staging-ci-tools-reader
+        with:
+          mirror-base-url: ${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}
       - name: Prepare cold tools and optional GitHub blackhole
         id: ci_cold
         if: inputs.cold || inputs.blackhole_github

@@ -859,14 +859,13 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
       usageSide: "right",
       resourceHost: "header",
       hiddenProviders: ["codex"],
-      providerLimits: {
-        cursor: { limitKeys: ["5h"] },
-        antigravity: { limitKeys: ["weekly"] },
-      },
       shownProfiles: { "host-1": { codex: ["profile-a", null] } },
       minimapSide: "left",
       mobileFooter: true,
       taskTabLayout: "shrink",
+    });
+    expect(state.arrangement.providerLimits).toEqual({
+      cursor: { limitKeys: ["5h"] },
     });
     expect(everyRailPanelId(state.arrangement.rail)).toEqual([
       "file-tree",

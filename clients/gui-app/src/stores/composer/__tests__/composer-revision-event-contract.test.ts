@@ -5,6 +5,8 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { createFakeComposerPromptEditorHandle } from "@/components/chat/composer/__tests__/composer-prompt-editor-handle-fixtures";
 import { useChatComposerDraft } from "@/components/chat/composer/use-chat-composer-draft";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 function textDoc(text: string): JsonContent {
   return {
@@ -36,8 +38,7 @@ describe("composer revision event contract", () => {
 
     renderHook(() =>
       useChatComposerDraft({
-        chatId: taskId,
-        epicId: "epic-1",
+        address: epic1Chat(taskId),
         hostId: "host-1",
         editorRef: { current: handle },
         editorReadyTick: 1,
@@ -49,21 +50,27 @@ describe("composer revision event contract", () => {
     act(() => {
       useComposerDraftStore
         .getState()
-        .setSnapshot(taskId, textDoc("before"), null);
+        .setSnapshot(epic1Chat(taskId), textDoc("before"), null);
       useComposerDraftStore
         .getState()
-        .replaceDraft(taskId, textDoc("restored"), null);
+        .replaceDraft(epic1Chat(taskId), textDoc("restored"), null);
     });
 
-    expect(useComposerDraftStore.getState().drafts[taskId]?.revision).toBe(2);
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))]
+        ?.revision,
+    ).toBe(2);
     expect(syncContent).toHaveBeenCalledTimes(1);
     expect(syncContent).toHaveBeenCalledWith(textDoc("restored"), null);
 
     act(() => {
       useComposerDraftStore
         .getState()
-        .setSelection(taskId, { from: 3, to: 3 }, "host-a");
+        .setSelection(epic1Chat(taskId), { from: 3, to: 3 }, "host-a");
     });
-    expect(useComposerDraftStore.getState().drafts[taskId]?.revision).toBe(2);
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))]
+        ?.revision,
+    ).toBe(2);
   });
 });

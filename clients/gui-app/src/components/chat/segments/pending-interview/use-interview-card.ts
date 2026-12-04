@@ -77,7 +77,8 @@ function digitFromEventKey(key: string): number | null {
 interface UseInterviewCardArgs {
   chatId: string;
   blockId: string;
-  epicId?: string | null;
+  // The task the chat is in: the stored answers are kept under it.
+  epicId: string;
   hostId?: string | null;
   questions: ReadonlyArray<InterviewQuestion>;
   // Whether this card's chat tab is the active one in its pane. Gates focus so
@@ -166,25 +167,20 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
   // so this selector never churns renders. `selectInterviewDraft` reads through
   // own-property checks so a `"__proto__"` id resolves to null, not the
   // prototype.
+  const draftAddress = useMemo(() => ({ epicId, chatId }), [epicId, chatId]);
   const storedDraft = useInterviewDraftStore((state) =>
-    selectInterviewDraft(state.draftsByChat, chatId, blockId),
+    selectInterviewDraft(state.draftsByAddress, draftAddress, blockId),
   );
   const saveStoredDraft = useInterviewDraftStore((state) => state.saveDraft);
   const clearStoredDraft = useInterviewDraftStore((state) => state.clearDraft);
-  const bindInterviewTarget = useInterviewDraftStore(
-    (state) => state.bindTarget,
-  );
 
   useEffect(() => {
     if (hostId === null || hostId === undefined) return;
-    bindInterviewDraftHost(chatId, blockId, hostId);
-    if (epicId !== null && epicId !== undefined) {
-      bindInterviewTarget(chatId, blockId, epicId);
-    }
+    bindInterviewDraftHost(draftAddress, blockId, hostId);
     return () => {
-      unbindInterviewDraftHost(chatId, blockId, hostId);
+      unbindInterviewDraftHost(draftAddress, blockId, hostId);
     };
-  }, [bindInterviewTarget, blockId, chatId, epicId, hostId]);
+  }, [blockId, draftAddress, hostId]);
 
   // The pager INDEX is canonical (persisted with the row); `step` is per-view
   // ephemeral animation direction and never persists.
@@ -299,7 +295,7 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
   // clobber it. The page index is clamped exactly like `safeIndex` so the two
   // are comparable.
   const readCanonicalState = () => {
-    const latest = readInterviewDraftSnapshot(chatId, blockId);
+    const latest = readInterviewDraftSnapshot(draftAddress, blockId);
     return {
       pageIndex: Math.min(
         Math.max(latest?.pageIndex ?? 0, 0),
@@ -316,10 +312,10 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
     nextDrafts: ReadonlyArray<DraftAnswer>,
   ) => {
     if (nextPageIndex === 0 && !nextDrafts.some(draftHasState)) {
-      clearStoredDraft(chatId, blockId);
+      clearStoredDraft(draftAddress, blockId);
       return;
     }
-    saveStoredDraft(chatId, blockId, {
+    saveStoredDraft(draftAddress, blockId, {
       pageIndex: nextPageIndex,
       answers: nextDrafts.map((draft, index) => {
         const question = questions.at(index);

@@ -70,8 +70,9 @@ export function useChatMessageDeliveryRestoreDriver(
     if (restoration === null) return;
     // Read live, never through a subscription: the draft that counts is the
     // one in the composer at the moment the prompt lands in it.
-    const draft = readComposerDraftSnapshot(nodeId).content;
-    replaceDraft(nodeId, mergedIntoDraft(restoration.content, draft), null);
+    const address = { epicId: handle.epicId, chatId: nodeId };
+    const draft = readComposerDraftSnapshot(address).content;
+    replaceDraft(address, mergedIntoDraft(restoration.content, draft), null);
     store.messageDeliveryRestored({
       messageId: restoration.messageId,
       expectedRevision: restoration.revision,
@@ -79,6 +80,7 @@ export function useChatMessageDeliveryRestoreDriver(
   }, [
     canAct,
     connectionStatus,
+    handle.epicId,
     handle.store,
     messageDelivery,
     nodeId,

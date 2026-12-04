@@ -42,7 +42,7 @@ interface UseBrowserAnnotationSessionArgs {
 export function useBrowserAnnotationSession(
   args: UseBrowserAnnotationSessionArgs,
 ): BrowserAnnotationSessionController {
-  const { browserView, tileKey, status } = args;
+  const { browserView, tileKey, status, epicId } = args;
   const route = useAnnotationRoute({
     epicId: args.epicId,
     tileInstanceId: tileKey.tileInstanceId,
@@ -76,14 +76,15 @@ export function useBrowserAnnotationSession(
     if (browserView === null) return;
     const subscription = browserView.onAnnotationAttached((change) => {
       if (!isEventForTile(change, tileKey)) return;
-      void ingestAttachedAnnotation(change, (input) =>
+      // The targets this tile offers are its task's chats (`useAnnotationRoute`).
+      void ingestAttachedAnnotation(epicId, change, (input) =>
         browserView.reportAnnotationAttachResult(input),
       );
     });
     return () => {
       subscription.dispose();
     };
-  }, [browserView, tileKey]);
+  }, [browserView, epicId, tileKey]);
 
   useEffect(() => {
     if (browserView === null || !isActive) return;
@@ -196,6 +197,7 @@ function applySessionEvent(
 }
 
 async function ingestAttachedAnnotation(
+  epicId: string,
   change: BrowserAnnotationAttachedIpcEvent,
   reportResult: BrowserViewBridge["reportAnnotationAttachResult"],
 ): Promise<void> {
@@ -203,7 +205,7 @@ async function ingestAttachedAnnotation(
   let status: "attached" | "failed" = "failed";
   try {
     const result = await attachBrowserAnnotation({
-      chatId: change.targetChatId,
+      address: { epicId, chatId: change.targetChatId },
       payload: change.payload,
       png: change.pngBytes,
     });

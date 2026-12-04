@@ -105,7 +105,9 @@ device. Android sets no `android:screenOrientation`.
 - `src/web/main.tsx` — mounts the shared GUI.
 - `capacitor.config.ts` — read by `cap sync`, which the release lanes run with
   `TRAYCER_MOBILE_ENV` set. A staging build marks its page inspectable there;
-  a production build must not.
+  a production build must not. No build writes plugin calls to the system log
+  (`loggingBehavior: "none"`): Capacitor's default logs their results in a
+  debug build, values read from secure storage included.
 - `src/sentry.ts` — crash-reporting options; `main.tsx` inits `@sentry/browser`
   with them first thing. The DSN is `TRAYCER_MOBILE_SENTRY_DSN` at build time
   (`""` = off, the local default); sourcemaps are emitted only when
@@ -134,13 +136,13 @@ device. Android sets no `android:screenOrientation`.
 ## Commands
 
 ```bash
-bun run --cwd clients/mobile compile | test | build:web | sync:ios | sync:android
+bun run --cwd clients/mobile build:web | sync:ios | sync:android
 bun run --cwd clients/mobile dev:ios -- --slot <slot>      # dev:android
 ```
 
-`compile` and `test` are whole-project runs. The commit hook compiles, and CI
-tests; run one yourself only to diagnose its failure (see the root
-`AGENTS.md`).
+Use the narrow local checks in the root `AGENTS.md`: from
+`clients/mobile`, run `bunx vitest run <path>` for one test file or
+`bun run compile` to diagnose a mobile compile failure.
 
 Normal entry points live in the internal repo: `make dev-gui-app` then
 `make dev-ios` / `make dev-android` (resolve the worktree's slot, install,

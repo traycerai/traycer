@@ -9,7 +9,7 @@ import {
 } from "vitest";
 import { cleanup, renderHook, act } from "@testing-library/react";
 import { resetRemoteResumeSweepForTest } from "@/lib/host/stream-wake-reconnect";
-import { StrictMode, useLayoutEffect, type ReactNode } from "react";
+import { StrictMode, useEffect, useLayoutEffect, type ReactNode } from "react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -34,6 +34,7 @@ import {
   remoteSessionRefCountForTest,
   type RemoteSessionIdentity,
 } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
+import { FakeStreamSession } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { REMOTE_SESSION_LINGER_MS } from "@traycer-clients/shared/host-transport/remote/config";
 import {
   hostRpcRegistry,
@@ -218,6 +219,7 @@ vi.mock(
 );
 
 import { HostStreamProvider } from "@/lib/host/stream-runtime";
+import { useHostStreamClientBindingFor } from "@/hooks/host/use-host-stream-client-for";
 import { retryHostDoor } from "@/lib/host/host-door-retry";
 import {
   adoptHostToken,
@@ -1094,8 +1096,8 @@ describe("HostStreamProvider", () => {
   // fails this test.
   //
   // The rotation is the one row move that NOTHING else in this provider
-  // observes: `hostTransportKey` is `(hostId, kind, version, websocketUrl)` and
-  // a rotation leaves all four byte-identical, so the transport-key projection
+  // observes: `hostTransportKey` is `(hostId, kind, websocketUrl, owner)` and a
+  // rotation leaves all four byte-identical, so the transport-key projection
   // cannot wake anyone. The registry's coarse arm is the only carrier, which is
   // exactly why it is compared field-wise including the public key.
   it("rebuilds and closes the client on a same-host remote public-key rotation, isolated from every other field", () => {
@@ -1201,6 +1203,141 @@ describe("HostStreamProvider", () => {
     });
     expect(result.current).toBe(first);
     expect(reconnectSpy).toHaveBeenCalledTimes(1);
+  });
+
+  describe("a browser tab on the window's own remote host", () => {
+    /**
+     * The app-wide provider over a tab that reads one screencast on its host.
+     * `publicKey` is the case's own: the session cache keeps another's warm.
+     */
+    function mountTab(publicKey: string) {
+      const row: RemoteHostDirectoryEntry = {
+        ...remoteTarget(publicKey),
+        owner: { kind: "user", id: "user-a" },
+      };
+      const session = fakeRemoteSession();
+      const streams: FakeStreamSession[] = [];
+      vi.spyOn(session, "subscribeWithParamsProvider").mockImplementation(
+        () => {
+          const stream = new FakeStreamSession();
+          streams.push(stream);
+          return stream;
+        },
+      );
+      const forceReconnect = vi.spyOn(session, "forceReconnect");
+      const wake = vi.spyOn(session, "wake");
+      const redialIfWaiting = vi.spyOn(session, "redialIfWaiting");
+      installRemoteTransport({ [publicKey]: session });
+      const directory = new TestHostDirectory();
+      directory.publishUnannounced([row]);
+      const client = buildClient(directory);
+      installDirectory(directory);
+      pointWindowAt(client, row.hostId);
+      const rendered = renderHook(
+        ({ target }: { readonly target: RemoteHostDirectoryEntry }) => {
+          const binding = useHostStreamClientBindingFor(target, null);
+          const client = binding?.client ?? null;
+          useEffect(() => {
+            if (client === null) return;
+            const stream = client.subscribe("browser.screencast", {
+              scope: { kind: "epic", epicId: "epic-1" },
+              sessionId: "session-1",
+              tabId: "tab-1",
+              maxWidth: 800,
+              maxHeight: 600,
+              quality: 80,
+              format: "jpeg",
+              role: "tile",
+              handoffToken: null,
+            });
+            return () => stream.close();
+          }, [client]);
+        },
+        { initialProps: { target: row }, wrapper },
+      );
+      return {
+        row,
+        session,
+        streams,
+        forceReconnect,
+        wake,
+        redialIfWaiting,
+        publish: (next: RemoteHostDirectoryEntry): void => {
+          act(() => directory.publish([next]));
+          rendered.rerender({ target: next });
+        },
+      };
+    }
+
+    it("keeps its session and its stream, unprobed, when the host reports another version", () => {
+      const tab = mountTab("pubkey-version");
+      expect(tab.streams).toHaveLength(1);
+
+      tab.publish({
+        ...tab.row,
+        version: "1.1.0",
+        remoteStatus: { ...tab.row.remoteStatus, appVersion: "1.1.0" },
+      });
+
+      expect(tab.streams).toHaveLength(1);
+      expect(tab.streams[0].closed).toBe(false);
+      expect(tab.session.closeCalls).toBe(0);
+      expect(tab.forceReconnect).not.toHaveBeenCalled();
+      expect(tab.wake).not.toHaveBeenCalled();
+      // Moves only a session that is waiting out a backoff.
+      expect(tab.redialIfWaiting).toHaveBeenCalledWith("host-version-change");
+    });
+
+    it("still redials the session when the host changes owner", () => {
+      const tab = mountTab("pubkey-owner");
+
+      tab.publish({
+        ...tab.row,
+        owner: { kind: "team", id: "team-a", name: "A" },
+      });
+
+      expect(tab.forceReconnect).toHaveBeenCalledExactlyOnceWith(
+        "host-endpoint-change",
+      );
+      expect(tab.streams.map((stream) => stream.closed)).toEqual([true, false]);
+    });
+  });
+
+  it("dials at once when the host reports another version while its stream is down", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeNativeWebSocket);
+    FakeNativeWebSocket.instances.length = 0;
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const { directory } = mountLocalHost();
+    runnerHostRef.host.hostTokens = await heldHostTokenSource(
+      FIXTURE_USER_ID,
+      mockLocalHostEntry.hostId,
+    );
+    const { result } = renderHook(() => useWsStreamClient(), { wrapper });
+    result.current?.subscribe("epic.subscribe", { epicId: "epic-1" });
+    await settle();
+    const first = FakeNativeWebSocket.instances[0];
+    first.fireOpen();
+    await vi.waitFor(() =>
+      expect(sentFramesOfKind(first, "open")).toHaveLength(1),
+    );
+    first.fireMessage(openAckFrame([], null));
+    await vi.waitFor(() =>
+      expect(sentFramesOfKind(first, "subscribe")).toHaveLength(1),
+    );
+    first.fireClose(1006, "abnormal");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeNativeWebSocket.instances).toHaveLength(1);
+
+    act(() => {
+      directory.publish([{ ...mockLocalHostEntry, version: "99.0.0" }]);
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(FakeNativeWebSocket.instances).toHaveLength(2);
+    result.current?.close("test-over");
   });
 
   it("stops stream work when the window points at no host and recreates it only on re-point", () => {

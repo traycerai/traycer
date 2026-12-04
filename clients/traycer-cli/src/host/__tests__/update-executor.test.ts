@@ -118,7 +118,7 @@ vi.mock("../../store/process-identity", () => ({
   getPublishedProcessIdentityVerdict: rpcMocks.identityVerdict,
 }));
 vi.mock("../../internal/host-rpc", () => ({
-  callHostRpcAtEndpoint: rpcMocks.callHostRpc,
+  callHostUpdateRpcAtEndpoint: rpcMocks.callHostRpc,
 }));
 
 import {
@@ -799,6 +799,7 @@ function claimOptions(
     // test in this file keeps asserting exactly the behaviour it always did.
     recoveredActivation: "park",
     afterRecovery: "report",
+    recoveryConclusions: "any",
     readRecoveryEvidence: () =>
       Promise.reject(new Error("recovery evidence not configured")),
     nowIso: () => "2026-01-01T00:00:00.000Z",
@@ -2355,6 +2356,7 @@ describe("runAttemptExecutorSegment - lock-scoped claim selection, reselect-vs-r
         // selector call.
         recoveredActivation: "execute",
         afterRecovery: "reselect",
+        recoveryConclusions: "any",
         request: async () => {
           selectorCalls += 1;
           if (selectorCalls === 1) {
@@ -2750,6 +2752,7 @@ describe("runAttemptExecutorSegment - lock-scoped claim selection, reselect-vs-r
       claimOptions(hostHomeDir, {
         request: selector,
         afterRecovery: "reselect",
+        recoveryConclusions: "any",
         readRecoveryEvidence: () =>
           Promise.resolve(
             observation({
@@ -2821,6 +2824,7 @@ describe("runAttemptExecutorSegment - lock-scoped claim selection, reselect-vs-r
         claimOptions(hostHomeDir, {
           request: selector,
           afterRecovery: "reselect",
+          recoveryConclusions: "any",
           readRecoveryEvidence: () =>
             Promise.resolve(
               observation({
@@ -2876,6 +2880,7 @@ describe("runAttemptExecutorSegment - lock-scoped claim selection, reselect-vs-r
         claimOptions(hostHomeDir, {
           request: selector,
           afterRecovery: "reselect",
+          recoveryConclusions: "any",
           readRecoveryEvidence: () =>
             Promise.resolve(
               observation({
@@ -2941,6 +2946,7 @@ describe("runAttemptExecutorSegment - lock-scoped claim selection, reselect-vs-r
       claimOptions(hostHomeDir, {
         request: selector,
         afterRecovery: "reselect",
+        recoveryConclusions: "any",
         readRecoveryEvidence: () =>
           Promise.resolve(
             observation({
@@ -3965,14 +3971,13 @@ describe("execute()'s complete() closure - fault points around the terminal writ
 // Three invariants, deliberately three separate loud failures:
 //
 //   1. Only the dedicated host-layer owners may import the executor directly:
-//      `host/update-run.ts` and `host/update-verify.ts`, an exact set.
+//      `host/update-run.ts`, `host/update-verify.ts` and
+//      `host/update-delivered-close.ts`, an exact set.
 //      Against every other module this is exactly as strong as the empty set
 //      was.
-//   2. No command surface may REACH it, even transitively, except the two thin
-//      shells that own a claim route: `commands/host-update.ts` and
-//      `commands/host-update-verify.ts`. Neither may import it directly, and
-//      `commands/host-update.ts` is stated separately because that direct
-//      import is the case this fence exists to stop.
+//   2. Only the listed command shells may reach the executor, and each
+//      reaches it through a host-layer owner. A command cannot import it
+//      directly, including when it hands off or withdraws a Desktop update.
 //   3. Rollout eligibility is NOT this gate's business. It belongs exclusively
 //      to `decideUpdateExecutorCohort`, which the cutover flipped to
 //      `eligible`: an authorized importer is now reachable AND live, where
@@ -3993,15 +3998,23 @@ describe("execute()'s complete() closure - fault points around the terminal writ
 const CLI_SRC_ROOT = join(__dirname, "..", "..");
 const FENCE_SOURCE_EXTENSIONS = new Set([".ts", ".js", ".cjs", ".mjs"]);
 const EXECUTOR_MODULE = join(CLI_SRC_ROOT, "host", "update-executor.ts");
+// `host/update-delivered-close.ts` is the third owner: the close a download
+// makes before it admits, which can write only `terminalize-complete`
+// (`recoveryConclusions: "delivered-only"`). `commands/host-download.ts`
+// reaches the executor through it and nothing else.
 const AUTHORIZED_EXECUTOR_OWNERS = [
+  "host/update-delivered-close.ts",
   "host/update-run.ts",
   "host/update-verify.ts",
 ];
 const AUTHORIZED_EXECUTOR_COMMANDS = [
+  "commands/host-activation-handoff.ts",
+  "commands/host-apply.ts",
+  "commands/host-download.ts",
+  "commands/host-install.ts",
   "commands/host-update-verify.ts",
   "commands/host-update.ts",
 ];
-const RELEASED_UPDATE_COMMAND = "commands/host-update.ts";
 
 interface ExecutorProvenance {
   /** Modules importing the executor directly, repo-relative and sorted. */
@@ -4235,15 +4248,14 @@ describe("update-executor.ts - shadow fence source boundary (structural)", () =>
     );
   });
 
-  it("no command surface reaches update-executor except the two thin shells, and NEITHER imports it directly - the host-update command reaches it only through host/update-run.ts", async () => {
+  it("only the listed command shells reach the executor and none can import it directly", async () => {
     const provenance = await executorProvenance();
     expect(
       provenance.reachers.filter((file) => file.startsWith("commands/")),
     ).toEqual([...AUTHORIZED_EXECUTOR_COMMANDS].sort());
-    // Stated separately from the set equality above so that the case this
-    // fence exists to stop names itself in the failure output: the released
-    // command may reach the executor through its owner, never by importing it.
-    expect(provenance.directImporters).not.toContain(RELEASED_UPDATE_COMMAND);
+    expect(
+      provenance.directImporters.filter((file) => file.startsWith("commands/")),
+    ).toEqual([]);
   });
 
   // F9: the specifier-extension bypass, pinned per written form.

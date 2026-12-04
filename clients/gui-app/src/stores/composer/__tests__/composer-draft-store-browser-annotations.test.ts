@@ -22,8 +22,10 @@ import {
   type DraftState,
 } from "../composer-draft-store";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
-const STORAGE_KEY = "traycer-gui-app:composer-drafts";
+const STORAGE_KEY = "traycer-gui-app:composer-drafts-by-task";
 
 const idbData = vi.hoisted(() => new Map<string, unknown>());
 
@@ -60,7 +62,7 @@ async function attachNamed(
 }> {
   const stub = createStubBrowserAnnotationPayloadFor(input);
   const result = await attachBrowserAnnotation({
-    chatId,
+    address: epic1Chat(chatId),
     payload: stub.payload,
     png: stub.png,
   });
@@ -82,7 +84,8 @@ async function attachNamed(
 }
 
 function draftOf(taskId: string): DraftState {
-  const draft = useComposerDraftStore.getState().drafts[taskId];
+  const draft =
+    useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))];
   expect(draft).toBeDefined();
   if (draft === undefined) {
     throw new Error(`missing draft ${taskId}`);
@@ -108,7 +111,7 @@ function persistedAnnotationOf(
   if (!isRecord(parsed.state.drafts)) {
     throw new Error("persist payload has no drafts");
   }
-  const draft = parsed.state.drafts[taskId];
+  const draft = parsed.state.drafts[chatDraftKey(epic1Chat(taskId))];
   if (!isRecord(draft) || !Array.isArray(draft.browserAnnotations)) {
     throw new Error(`persist draft ${taskId} has no browserAnnotations`);
   }
@@ -178,7 +181,9 @@ describe("composer draft store browserAnnotations", () => {
       imageHash: hash,
       droppedElementCount: 0,
     };
-    useComposerDraftStore.getState().addBrowserAnnotation("chat-add", record);
+    useComposerDraftStore
+      .getState()
+      .addBrowserAnnotation(epic1Chat("chat-add"), record);
 
     const draft = draftOf("chat-add");
     expect(draft.browserAnnotations).toEqual([record]);
@@ -202,7 +207,7 @@ describe("composer draft store browserAnnotations", () => {
       comment: "second copy must not land",
     });
     const result = await attachBrowserAnnotation({
-      chatId: "chat-dedupe",
+      address: epic1Chat("chat-dedupe"),
       payload: stub.payload,
       png: stub.png,
     });
@@ -226,7 +231,7 @@ describe("composer draft store browserAnnotations", () => {
 
     useComposerDraftStore
       .getState()
-      .removeBrowserAnnotation("chat-remove", attached.annotationId);
+      .removeBrowserAnnotation(epic1Chat("chat-remove"), attached.annotationId);
     scheduleLandingImageReconcile();
 
     expect(draftOf("chat-remove").browserAnnotations).toEqual([]);
@@ -251,12 +256,12 @@ describe("composer draft store browserAnnotations", () => {
       comment: "second card",
     });
     const first = await attachBrowserAnnotation({
-      chatId: "chat-share",
+      address: epic1Chat("chat-share"),
       payload: firstStub.payload,
       png: firstStub.png,
     });
     const second = await attachBrowserAnnotation({
-      chatId: "chat-share",
+      address: epic1Chat("chat-share"),
       payload: secondStub.payload,
       png: firstStub.png,
     });
@@ -272,7 +277,7 @@ describe("composer draft store browserAnnotations", () => {
 
     useComposerDraftStore
       .getState()
-      .removeBrowserAnnotation("chat-share", "ann-share-a");
+      .removeBrowserAnnotation(epic1Chat("chat-share"), "ann-share-a");
     scheduleLandingImageReconcile();
 
     expect(
@@ -284,7 +289,7 @@ describe("composer draft store browserAnnotations", () => {
 
     useComposerDraftStore
       .getState()
-      .removeBrowserAnnotation("chat-share", "ann-share-b");
+      .removeBrowserAnnotation(epic1Chat("chat-share"), "ann-share-b");
     scheduleLandingImageReconcile();
     await vi.waitFor(async () => {
       expect(hasLandingImageBytes(sharedHash)).toBe(false);
@@ -330,7 +335,7 @@ describe("composer draft store browserAnnotations", () => {
         version: 1,
         state: {
           drafts: {
-            "chat-persist": {
+            [chatDraftKey(epic1Chat("chat-persist"))]: {
               content: EMPTY_DOC,
               selection: null,
               browserAnnotations: [persistedRecord],
@@ -385,7 +390,7 @@ describe("composer draft store browserAnnotations", () => {
         version: 1,
         state: {
           drafts: {
-            "chat-legacy": {
+            [chatDraftKey(epic1Chat("chat-legacy"))]: {
               content: EMPTY_DOC,
               selection: null,
               resetEpoch: 0,
@@ -406,7 +411,7 @@ describe("composer draft store browserAnnotations", () => {
   it("Sidecar mutations never bump resetEpoch (the editor-document reset signal)", async () => {
     useComposerDraftStore
       .getState()
-      .setSnapshot("chat-epoch", EMPTY_DOC, { from: 1, to: 1 });
+      .setSnapshot(epic1Chat("chat-epoch"), EMPTY_DOC, { from: 1, to: 1 });
     const before = draftOf("chat-epoch");
 
     await attachNamed("chat-epoch", {
@@ -420,7 +425,7 @@ describe("composer draft store browserAnnotations", () => {
 
     useComposerDraftStore
       .getState()
-      .removeBrowserAnnotation("chat-epoch", "ann-epoch");
+      .removeBrowserAnnotation(epic1Chat("chat-epoch"), "ann-epoch");
     expect(draftOf("chat-epoch").browserAnnotations).toEqual([]);
     expect(draftOf("chat-epoch").resetEpoch).toBe(before.resetEpoch);
     expect(draftOf("chat-epoch").content).toEqual(before.content);
@@ -434,7 +439,7 @@ describe("composer draft store browserAnnotations", () => {
     // it.
     useComposerDraftStore
       .getState()
-      .setSnapshot("chat-cas", EMPTY_DOC, { from: 1, to: 1 });
+      .setSnapshot(epic1Chat("chat-cas"), EMPTY_DOC, { from: 1, to: 1 });
     const captured = draftOf("chat-cas").revision;
 
     await attachNamed("chat-cas", {
@@ -447,7 +452,7 @@ describe("composer draft store browserAnnotations", () => {
 
     useComposerDraftStore
       .getState()
-      .removeBrowserAnnotation("chat-cas", "ann-cas");
+      .removeBrowserAnnotation(epic1Chat("chat-cas"), "ann-cas");
     expect(draftOf("chat-cas").revision).toBe(captured + 2);
   });
 
@@ -460,11 +465,11 @@ describe("composer draft store browserAnnotations", () => {
     });
     useComposerDraftStore
       .getState()
-      .setSnapshot("chat-send", EMPTY_DOC, { from: 1, to: 1 });
+      .setSnapshot(epic1Chat("chat-send"), EMPTY_DOC, { from: 1, to: 1 });
     const before = draftOf("chat-send");
     expect(before.browserAnnotations).toHaveLength(1);
 
-    useComposerDraftStore.getState().clearDraft("chat-send");
+    useComposerDraftStore.getState().clearDraft(epic1Chat("chat-send"));
 
     const after = draftOf("chat-send");
     expect(after.browserAnnotations).toEqual([]);
@@ -482,17 +487,17 @@ describe("composer draft store browserAnnotations", () => {
       comment: "retry me",
     });
     const snapshot = draftOf("chat-reject").browserAnnotations;
-    useComposerDraftStore.getState().clearDraft("chat-reject");
+    useComposerDraftStore.getState().clearDraft(epic1Chat("chat-reject"));
     expect(draftOf("chat-reject").browserAnnotations).toEqual([]);
 
     useComposerDraftStore
       .getState()
-      .restoreBrowserAnnotations("chat-reject", snapshot);
+      .restoreBrowserAnnotations(epic1Chat("chat-reject"), snapshot);
     expect(draftOf("chat-reject").browserAnnotations).toEqual(snapshot);
 
     useComposerDraftStore
       .getState()
-      .restoreBrowserAnnotations("chat-reject", snapshot);
+      .restoreBrowserAnnotations(epic1Chat("chat-reject"), snapshot);
     expect(draftOf("chat-reject").browserAnnotations).toHaveLength(1);
     expect(draftOf("chat-reject").browserAnnotations[0]?.annotationId).toBe(
       attached.annotationId,
@@ -511,7 +516,7 @@ describe("composer draft store browserAnnotations", () => {
 
     useComposerDraftStore
       .getState()
-      .restoreBrowserAnnotations("chat-restore-api", existing);
+      .restoreBrowserAnnotations(epic1Chat("chat-restore-api"), existing);
 
     const after = draftOf("chat-restore-api");
     expect(after.browserAnnotations).toHaveLength(1);
@@ -577,7 +582,7 @@ describe("composer draft store browserAnnotations", () => {
       },
     });
 
-    useComposerDraftStore.getState().clearDraft("chat-m2");
+    useComposerDraftStore.getState().clearDraft(epic1Chat("chat-m2"));
     await vi.waitFor(() => {
       expect(draftOf("chat-m2").browserAnnotations).toEqual([]);
     });

@@ -29,6 +29,10 @@ import {
 import { withServiceInstallReport } from "../service/registration-repair";
 import { isServiceTaskNotOwnedError } from "../service/platforms/windows-task-gate";
 import {
+  releasedHostUpdateShutdown,
+  updateShutdownDeferred,
+} from "../service/platforms/required-cooperative-stop";
+import {
   createBytesOnlyInstallLifecycle,
   createServiceInstallLifecycle,
 } from "../service/install-lifecycle";
@@ -574,14 +578,16 @@ async function startOverUpdateAttempt(
             }
             if (
               !state.installed ||
-              !state.registered ||
               state.running ||
               !(await versionSatisfied(
                 state,
                 opts.satisfaction,
                 yankLookup,
                 opts.recordVersionOverride,
-              ))
+              )) ||
+              // The start's own question, not `status`: the manager may hold
+              // a registration loaded whose file is gone.
+              (await controller.relaunchRegistration(label)).kind === "none"
             ) {
               throw yielded;
             }
@@ -735,7 +741,10 @@ async function restartServiceOverStalledSupervisor(
           ) {
             return { kind: "result", result: noopResult(state) };
           }
-          if (!state.installed || !state.registered) {
+          if (
+            !state.installed ||
+            (await controller.relaunchRegistration(label)).kind === "none"
+          ) {
             throw supervisorRelaunchingError(
               opts,
               stalledSupervisorPid,
@@ -766,6 +775,13 @@ async function restartServiceOverStalledSupervisor(
             totalBytes: null,
             workUnits: null,
           });
+          if (
+            !opts.force &&
+            (await releasedHostUpdateShutdown(opts.runtime.environment)) !==
+              undefined
+          ) {
+            throw updateShutdownDeferred();
+          }
           await restartHostServiceWithAttempt(
             capability,
             contenderOptions,
@@ -1339,6 +1355,10 @@ async function commitInstall(
   // When the host owns service registration, install the bytes without service
   // bootstrap. On Windows, still stop the slot first so stale processes do not
   // keep the install directory open during the swap.
+  const shutdown =
+    opts.registerService && !opts.force
+      ? await releasedHostUpdateShutdown(opts.runtime.environment)
+      : undefined;
   const handle = opts.registerService
     ? createServiceInstallLifecycle({
         environment: opts.runtime.environment,
@@ -1351,6 +1371,7 @@ async function commitInstall(
         // denied the cooperative shutdown claim and `--force` aborted
         // anyway.
         force: opts.force,
+        ...(shutdown === undefined ? {} : { shutdown }),
         onWillStopHost: null,
         // `host ensure` provisions bytes; it drives no attempt record, so
         // it observes neither swap barrier.
@@ -1363,6 +1384,7 @@ async function commitInstall(
       : createBytesOnlyInstallLifecycle(
           controller,
           label,
+          opts.force,
           NO_INSTALL_PHASE_HOOKS,
         );
   opts.runtime.logger.debug("Host provisioning install lifecycle prepared", {
@@ -1386,6 +1408,7 @@ async function commitInstall(
     contenderOptions,
     opts.lifecycleOrigin,
     {
+      freshWindowsSlot: false,
       environment: opts.runtime.environment,
       staged,
       onProgress: progress,
@@ -1488,6 +1511,12 @@ async function runServiceRegister(
       allowSelfInvocation: opts.allowSelfInvocation,
     },
   );
+  if (
+    !opts.force &&
+    (await releasedHostUpdateShutdown(opts.runtime.environment)) !== undefined
+  ) {
+    throw updateShutdownDeferred();
+  }
   await installHostServiceWithAttempt(
     capability,
     contenderOptions,
@@ -1497,6 +1526,7 @@ async function runServiceRegister(
       label,
       cli,
       enableLinger: opts.enableLinger,
+      windowsBootRunLevel: null,
     },
   );
   const post = await readProvisionState(controller, label, opts.runtime);
@@ -1587,6 +1617,7 @@ async function runStart(
       opts.lifecycleOrigin,
       controller,
       label,
+      undefined,
     );
     // The service's supervisor is alive and relaunching its host: nothing was
     // started, and nothing is wrong with the definition, so there is nothing
@@ -1661,6 +1692,12 @@ async function runStart(
       override: null,
       allowSelfInvocation: opts.allowSelfInvocation,
     });
+    if (
+      !opts.force &&
+      (await releasedHostUpdateShutdown(opts.runtime.environment)) !== undefined
+    ) {
+      throw updateShutdownDeferred();
+    }
     let rewriteError: unknown = null;
     let rewriteKeptDisabled = false;
     try {
@@ -1674,6 +1711,7 @@ async function runStart(
             label,
             cli,
             enableLinger: opts.enableLinger,
+            windowsBootRunLevel: null,
           },
         ),
       );
@@ -1722,6 +1760,7 @@ async function runStart(
           opts.lifecycleOrigin,
           controller,
           label,
+          undefined,
         );
         // The rewrite's own launch reported failure, yet a supervisor it
         // started is alive now: that one brings the host up, so wait for it

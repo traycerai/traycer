@@ -603,6 +603,12 @@ class RecordingEvidence<
   reportDialRefusal(): void {
     this.refusals.push(Date.now());
   }
+
+  reportDialHostAbsent(): void {
+    this.refusals.push(Date.now());
+  }
+
+  reportHostAbsenceEnded(): void {}
 }
 
 type Session = RemoteSession<VersionedRpcRegistry, VersionedStreamRpcRegistry>;
@@ -1279,7 +1285,7 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
     expect(evidence.indeterminates).toBe(0);
   });
 
-  it("does not put a sign-in token in OPEN when the account switches during a queued attach", async () => {
+  it("sends no OPEN when the account switches during a queued attach", async () => {
     const provider = newProvider();
     signIn(provider, USER_A, "token-a");
     stubGrantEndpoint();
@@ -1297,12 +1303,10 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
     holders[0].fireClose(1006, "released");
     await untilOpenFrameOrDroppedLeg();
 
-    expect(relay.openBearers).toEqual([""]);
-    expect(relay.openAuthz).toEqual([
-      { v: OPEN_AUTHZ_SESSION_GRANT_VERSION, grant: "host-token-1" },
-    ]);
-    expect(mintAuthorizations).not.toContain("Bearer token-b");
-    expect(view.isReady()).toBe(true);
+    expect(relay.openBearers).toEqual([]);
+    expect(relay.openAuthz).toEqual([]);
+    expect(mintAuthorizations).toEqual(["Bearer token-a"]);
+    expect(view.isReady()).toBe(false);
     expect(view.isClosed()).toBe(false);
   });
 
@@ -1324,9 +1328,10 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
     holders[0].fireClose(1006, "released");
     await advanceUntil(() => relay.openBearers.length === 1, 5_000);
 
+    expect(mintAuthorizations).toEqual(["Bearer token-a", "Bearer token-a2"]);
     expect(relay.openBearers).toEqual([""]);
     expect(relay.openAuthz).toEqual([
-      { v: OPEN_AUTHZ_SESSION_GRANT_VERSION, grant: "host-token-1" },
+      { v: OPEN_AUTHZ_SESSION_GRANT_VERSION, grant: "host-token-2" },
     ]);
   });
 

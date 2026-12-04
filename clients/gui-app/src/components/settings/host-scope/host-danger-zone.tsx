@@ -126,22 +126,10 @@ function HostRemovalRow(props: {
  * actually does. It stamps `deregisteredAt` and clears the presence lease; it
  * does not revoke, does not touch the machine, and keeps the `hostId`.
  *
- * What happens to a host that is STILL RUNNING was got wrong once here, in the
- * optimistic direction, so it is traced rather than assumed. Its next heartbeat
- * 404s and it reads that as `not-registered`, which drops it to unprovisioned
- * and re-runs `reconcile()` — but reconcile finds the on-box device credential
- * still present and still matching this host id, so it takes
- * `adoptActiveCredential()` and RETURNS, before either enrollment source. It
- * never calls `registerHost()`, which is the only thing that would clear
- * `deregisteredAt`. The host therefore loops (adopt → beat → 404 → adopt) and
- * does not rejoin on its own.
- *
- * Signing in again on that machine does not help either, and the copy must not
- * suggest it: the interactive login path sits BELOW the same early return, so a
- * fresh `traycer login` is never consulted while a matching credential file
- * exists. Coming back requires the host to be set up again on that machine —
- * and because the row is deregistered rather than revoked, a re-enrollment
- * re-adopts the SAME id with its policy preserved.
+ * Afterwards the computer stays out of the account, even while it runs and
+ * holds its sign-in, until someone signs in on that computer after the
+ * removal; that sign-in brings back the same id with its name and settings.
+ * The sign-in service decides this when the host enrols, not the client.
  *
  * A successful removal hands the page back to the active host (`onRemoved`).
  * Otherwise Settings stays pinned to the id just removed, and the next list
@@ -194,7 +182,7 @@ function RemoveFromAccountRow(props: {
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         title={`Remove ${hostName} from this account?`}
-        description={`${hostName} stops appearing in your host list and stops reporting presence. Nothing on that computer changes - Traycer stays installed and no agents, history or credentials are deleted. It won't rejoin on its own, and signing in on that computer again won't bring it back: it has to be set up again there. Its host ID is kept, so setting it up again restores the same name and settings.`}
+        description={`${hostName} stops appearing in your host list and stops reporting presence. Nothing on that computer changes - Traycer stays installed and no agents, history or credentials are deleted. It won't rejoin on its own. Signing in again on that computer adds it back, with the same name and settings.`}
         cascadeSummary={null}
         actionLabel="Remove from account"
         isPending={removeFromAccount.isPending}

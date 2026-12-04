@@ -19,6 +19,7 @@ import {
 } from "@tanstack/react-router";
 import { LazyMotion, domAnimation } from "motion/react";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
@@ -134,6 +135,7 @@ import { tabItemId } from "@/stores/tabs/layout";
 import { type TabsStoreState, useTabsStore } from "@/stores/tabs/store";
 import { tabAppearance } from "@/stores/tabs/types";
 import { seedSideStripTabs } from "./side-tab-strip-seed";
+import { AgentsSettingsPanel } from "@/components/settings/panels/agents-settings-panel";
 import { LayoutSettingsPanel } from "@/components/settings/panels/layout-settings-panel";
 import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
 import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anchor-reveal";
@@ -320,11 +322,13 @@ interface CanvasVariant {
    * operate every setting there and read its effect on the product.
    */
   readonly settings: boolean;
-  /** Which settings panel the pane holds under `settings=1` (H2): `providers` for the side-by-side. */
-  readonly panel: "layout" | "providers";
+  /** Which settings panel the pane holds under `settings=1` (H2): `providers` for the side-by-side, `agents` for its tabs' scrolling. */
+  readonly panel: SettingsFixturePanel;
   /** `full` draws the settings pane ALONE, filling the window, so a width is the panel's own (H2). */
   readonly pane: "side" | "full";
 }
+
+type SettingsFixturePanel = "layout" | "providers" | "agents";
 
 interface LayoutCanvasProbe {
   readonly ready: boolean;
@@ -521,9 +525,13 @@ function readVariant(): CanvasVariant {
     readings: readReadings(params.get("readings")),
     header: params.get("header") === "app" ? "app" : "specimen",
     settings: params.get("settings") === "1",
-    panel: params.get("panel") === "providers" ? "providers" : "layout",
+    panel: readPanel(params.get("panel")),
     pane: params.get("pane") === "full" ? "full" : "side",
   };
+}
+
+function readPanel(value: string | null): SettingsFixturePanel {
+  return value === "providers" || value === "agents" ? value : "layout";
 }
 
 function readReadings(value: string | null): CanvasVariant["readings"] {
@@ -549,7 +557,7 @@ const INITIAL_VOICE_INPUT_ENABLED =
 const FIXTURE_LOCAL_HOST: LocalHostSnapshot = {
   hostId: "fixture-host-studio",
   websocketUrl: "ws://127.0.0.1:9/studio",
-  version: "1.2.3",
+  version: "2.0.0",
   pid: 1,
   systemHostName: "mac-studio.local",
   displayName: "Mac Studio",
@@ -562,7 +570,7 @@ const FIXTURE_REMOTE_HOSTS: readonly HostDirectoryEntry[] = [
     label: "build-vm-01.asia-south2-b.c.example-project.internal (staging)",
     kind: "remote",
     websocketUrl: "ws://127.0.0.1:9/builder",
-    version: "1.2.3",
+    version: "2.0.0",
     transportDialability: "dialable",
   },
   {
@@ -571,7 +579,7 @@ const FIXTURE_REMOTE_HOSTS: readonly HostDirectoryEntry[] = [
     label: "gpu-runner-02.us-central1-a.c.example-project.internal (nightly)",
     kind: "remote",
     websocketUrl: null,
-    version: "1.2.3",
+    version: "2.0.0",
     transportDialability: "not-dialable",
   },
 ];
@@ -746,7 +754,7 @@ function ProbeBackdrops(): ReactNode {
             setOpenBackdrop(null);
           }}
           onEscapeKeyDown={() => undefined}
-          onOpenAutoFocus={undefined}
+          focusOnOpen
         >
           {null}
         </PromotableModalFrame>
@@ -837,6 +845,26 @@ const FIXTURE_PROVIDERS = providersListResponseSchema.parse({
   })),
   native: null,
 });
+
+/** Longer than any window these specs open, so the Agents tabs must scroll. */
+const FIXTURE_GUIDE = Array.from(
+  { length: 120 },
+  (_, index) => `Guide line ${String(index + 1)}`,
+).join("\n");
+
+const FIXTURE_AGENT_DEFINITIONS = Array.from({ length: 12 }, (_, index) => ({
+  name: `definition-${String(index + 1)}`,
+  text: "Review the change.",
+  revision: 1,
+}));
+
+// `MockHostMessenger` runs no handshake, and the Definitions tab asks whether
+// its host has this method.
+if (VARIANT.panel === "agents") {
+  recordNegotiatedHostManifest(FIXTURE_LOCAL_HOST.hostId, {
+    "environment.agentDefinitions.list": { major: 1, minor: 0 },
+  });
+}
 
 const FIXTURE_RESETS_AT = Date.now() + 2 * 3_600_000;
 
@@ -956,7 +984,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     handlers: {
       "host.status": () => ({
         ready: true,
-        hostVersion: "1.2.3",
+        hostVersion: "2.0.0",
         protocolVersion: { major: 1, minor: 2 },
         busy: false,
         busySessionCount: 0,
@@ -980,6 +1008,13 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
       "providers.list": () => FIXTURE_PROVIDERS,
+      "agent.selectionGuide.getGlobal": () => ({
+        content: FIXTURE_GUIDE,
+        generatedDefaultContent: FIXTURE_GUIDE,
+      }),
+      "environment.agentDefinitions.list": () => ({
+        definitions: FIXTURE_AGENT_DEFINITIONS,
+      }),
       "host.getRateLimitUsage": (params) =>
         fixtureRateLimitUsage(params.providerId),
     },
@@ -1381,6 +1416,7 @@ function openEpicSurfaceSession() {
         hostId: "test-local-host",
         isTitleEditedByUser: false,
         docResident: false,
+        pendingMove: false,
         archivedAt: null,
         settings: null,
       };
@@ -1674,6 +1710,14 @@ export function CanvasFixture(): ReactNode {
   );
 }
 
+const SETTINGS_FIXTURE_PANELS: Readonly<
+  Record<SettingsFixturePanel, ReactNode>
+> = {
+  layout: <LayoutSettingsPanel />,
+  providers: <ProvidersSettingsPanel />,
+  agents: <AgentsSettingsPanel />,
+};
+
 /**
  * Settings ▸ Layout as the modal draws it: compact density, inside the
  * pane the reveal watcher scrolls, with that watcher mounted so a search
@@ -1694,11 +1738,7 @@ function SettingsFixturePane(): ReactNode {
             : "w-[36rem] max-w-[50vw] border-l",
         )}
       >
-        {VARIANT.panel === "providers" ? (
-          <ProvidersSettingsPanel />
-        ) : (
-          <LayoutSettingsPanel />
-        )}
+        {SETTINGS_FIXTURE_PANELS[VARIANT.panel]}
       </div>
     </SettingsDensityContext.Provider>
   );

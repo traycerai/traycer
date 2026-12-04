@@ -311,7 +311,6 @@ test("copying a sent message keeps every chip on its line", async () => {
   const copied = await copyText();
   expect(copied.trim()).toBe(EXAMPLE);
   expect(copied).not.toContain("\n");
-  expect(copied).not.toContain("KiB");
 });
 
 test("a copy across two sent messages and an agent reply keeps each message's chips on their line", async () => {
@@ -506,11 +505,6 @@ test("a phone selection copies each chip once, inside one message and across two
   const copied = await copyText();
   expect(copied.trim()).toBe(EXAMPLE);
   expect(copied).not.toContain("\n");
-  expect(copied).not.toContain("KiB");
-  expect(occurrences(copied, "notes.pdf")).toBe(1);
-  expect(occurrences(copied, "Image#1")).toBe(1);
-  expect(occurrences(copied, "/review")).toBe(1);
-  expect(occurrences(copied, "app.tsx")).toBe(1);
   const inside = await copyObservation();
   expect(inside.twins).toBe(true);
   expect(inside.labelHidden).toBe(true);
@@ -548,7 +542,6 @@ test("a selection that ends on a file chip's label copies the whole file", async
   );
   const copied = await copyText();
   expect(copied).toBe("see notes.pdf");
-  expect(copied).not.toContain("KiB");
 });
 
 test("a selection of a file chip's label copies the file name", async () => {
@@ -557,8 +550,6 @@ test("a selection of a file chip's label copies the file name", async () => {
   await selectSeeFile("label-only");
   const copied = await copyText();
   expect(copied).toBe("notes.pdf");
-  expect(copied).not.toContain("KiB");
-  expect(copied).not.toContain("see");
 });
 
 test("a selection that ends at the start of a file chip's twin leaves the file out", async () => {

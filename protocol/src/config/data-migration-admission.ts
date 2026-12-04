@@ -1,6 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, readdirSync, rmSync, statSync } from "node:fs";
-import { link, mkdir, open, rm, unlink } from "node:fs/promises";
+import {
+  link,
+  mkdir,
+  open,
+  rm,
+  unlink,
+  type FileHandle,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
@@ -190,7 +197,7 @@ type LockRead =
     };
 
 function readLockFileSync(path: string): LockRead {
-  const read = readRegularFileBytesNoFollowSync(path);
+  const read = readRegularFileBytesNoFollowSync(path, undefined);
   if (read.kind === "absent") return { kind: "gone" };
   if (read.kind === "not-regular") return { kind: "corrupt", raw: "" };
   const raw = read.bytes.toString("utf8");
@@ -229,8 +236,23 @@ async function tryCreateLock(
   holder: BootstrapLockHolder,
 ): Promise<boolean> {
   const tmp = `${path}.${randomUUID()}.tmp`;
+  let handle: FileHandle;
   try {
-    const handle = await open(tmp, "wx", 0o600);
+    handle = await open(tmp, "wx", 0o600);
+  } catch (error) {
+    const code = errorCode(error);
+    if (code === "EEXIST") return false;
+    if (code === "EPERM") {
+      throw new MigrationAdmissionError(
+        "bootstrap-unusable",
+        "Traycer cannot write to ~/.traycer-bootstrap. Restore write access and try again.",
+        null,
+      );
+    }
+    throw error;
+  }
+
+  try {
     try {
       await handle.writeFile(JSON.stringify(holder), "utf8");
       await handle.sync();
@@ -727,7 +749,7 @@ function listAdmissionEntryIds(bootstrapDir: string): string[] {
 
 function readAdmissionEntry(path: string): AdmissionEntry | null | "gone" {
   try {
-    const read = readRegularFileBytesNoFollowSync(path);
+    const read = readRegularFileBytesNoFollowSync(path, undefined);
     if (read.kind === "absent") return "gone";
     if (read.kind === "not-regular") return null;
     const parsed = admissionEntrySchema.safeParse(

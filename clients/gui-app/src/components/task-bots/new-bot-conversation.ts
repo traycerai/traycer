@@ -122,7 +122,6 @@ function unusedBotName(
 ): string {
   const census = censusOf({
     chatIds: state.chats.allIds,
-    terminalAgentIds: state.tuiAgents.allIds,
     artifactIds: taskArtifactIds(state),
   });
   const taken = new Set<string>();

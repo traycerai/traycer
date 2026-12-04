@@ -7,15 +7,29 @@ import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/index";
+import { AGENT_CREATE_TARGET_HOST_REQUIRED_HOST_VERSION } from "@traycer/protocol/host/registry";
 import { hostStatusV10 } from "@traycer/protocol/host/status/contracts";
+import { AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION } from "@traycer/protocol/host/registry";
 import { releasedMethodNames } from "@traycer/protocol/host/__tests__/__fixtures__/released-method-names";
 import {
+  RELEASED_FLOOR_METHOD_NAMES,
+  RELEASED_FLOOR_MINIMUM_EPOCH,
+} from "@traycer/protocol/host/released-floor";
+import {
+  STATUS_ONLY_FLOOR_MANIFEST,
+  STATUS_ONLY_METHOD,
+} from "@traycer/protocol/host/status-only-floor";
+import {
+  checkCompatibility,
   defineFallbackMethodDegrade,
   defineFloorAwareVersionedRpcRegistry,
   defineRpcContract,
 } from "@traycer/protocol/framework/index";
 import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
-import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capability-manifest";
+import {
+  SERVES_EVERY_INSTALLED_MAJOR,
+  splitConnectionManifest,
+} from "@traycer/protocol/framework/capability-manifest";
 import { CLIENT_SERVED_STREAM_MAJORS } from "../served-stream-majors";
 import {
   manifestFromSurface,
@@ -37,7 +51,11 @@ import type {
   WebSocketOpenEvent,
 } from "../ws-factory";
 import { WsRpcClient } from "../ws-rpc-client";
-import { HostRpcError, type HostRequestAuthority } from "../host-messenger";
+import {
+  HostMethodVersionUnsatisfiedError,
+  HostRpcError,
+  type HostRequestAuthority,
+} from "../host-messenger";
 import type {
   IStreamWebSocketFactory,
   StreamWebSocketLike,
@@ -61,20 +79,45 @@ import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/clie
  *
  * Gated on `PROTOCOL_BASELINE_SURFACES_DIR` (a directory of
  * `<label>.json` surfaces); skipped in normal local runs.
+ * `PROTOCOL_BASELINE_EPOCHS_PATH` names the client epoch each label's clients
+ * declare. A baseline below `RELEASED_FLOOR_MINIMUM_EPOCH` is admitted by a
+ * host built from this tree to `host.status` only, so it is driven against
+ * that surface rather than the full one.
  */
 const surfacesDir = process.env["PROTOCOL_BASELINE_SURFACES_DIR"];
+const epochsPath = process.env["PROTOCOL_BASELINE_EPOCHS_PATH"];
 
-function loadBaselines(): { label: string; surfacePath: string }[] {
+type Baseline = {
+  readonly label: string;
+  readonly surfacePath: string;
+  readonly clientEpoch: number;
+};
+
+function loadBaselines(): Baseline[] {
   if (surfacesDir === undefined || surfacesDir.length === 0) {
     return [];
   }
+  // A surface with no declared epoch could be driven against the wrong
+  // surface, so a missing epoch file is a broken gate, never a default.
+  if (epochsPath === undefined || epochsPath.length === 0) {
+    throw new Error(
+      "PROTOCOL_BASELINE_EPOCHS_PATH is required with PROTOCOL_BASELINE_SURFACES_DIR",
+    );
+  }
+  const epochs = z
+    .record(z.string(), z.number().int().positive())
+    .parse(JSON.parse(readFileSync(epochsPath, "utf8")));
   const found = readdirSync(surfacesDir)
     .filter((name) => name.endsWith(".json"))
     .sort()
-    .map((name) => ({
-      label: name.replace(/\.json$/, ""),
-      surfacePath: join(surfacesDir, name),
-    }));
+    .map((name) => {
+      const label = name.replace(/\.json$/, "");
+      const clientEpoch = epochs[label];
+      if (clientEpoch === undefined) {
+        throw new Error(`No client epoch for surface ${label}`);
+      }
+      return { label, surfacePath: join(surfacesDir, name), clientEpoch };
+    });
   // A named directory with no surface is a broken gate, never a skip.
   if (found.length === 0) {
     throw new Error(`No released surface in ${surfacesDir}`);
@@ -82,7 +125,13 @@ function loadBaselines(): { label: string; surfacePath: string }[] {
   return found;
 }
 
-const baselines = loadBaselines();
+const allBaselines = loadBaselines();
+const baselines = allBaselines.filter(
+  (baseline) => baseline.clientEpoch >= RELEASED_FLOOR_MINIMUM_EPOCH,
+);
+const statusOnlyBaselines = allBaselines.filter(
+  (baseline) => baseline.clientEpoch < RELEASED_FLOOR_MINIMUM_EPOCH,
+);
 
 function authorityForContext(ctx: RequestContext): HostRequestAuthority {
   return {
@@ -372,6 +421,66 @@ describe("host-v1.1.7 permission-mode downgrade protection", () => {
     expect(stub.sentFrames.map((frame) => frame.kind)).toEqual(["open"]);
   });
 
+  it("rejects agent.create@3.3 targetHost before sending to a host at 3.2", async () => {
+    const { client, sockets, authority } = createReleasedPeerClient(
+      "token-create-target-host-floor",
+      "req-create-target-host-floor",
+    );
+
+    const pending = client.request(
+      "agent.create",
+      {
+        senderAgentId: "agent-parent",
+        epicId: "epic-1",
+        name: null,
+        surface: null,
+        harnessId: null,
+        model: null,
+        agentMode: "regular",
+        reasoningEffort: null,
+        fastMode: null,
+        permissionMode: "full_access",
+        routing: null,
+        workspace: null,
+        profileSelection: { kind: "ambient" },
+        serviceTier: null,
+        targetHost: "Build box",
+        targetDefaultProfile: true,
+      },
+      {
+        idempotencyKey: null,
+        authority,
+        replayMustBeKeyed: false,
+        requiredHostMethodVersion:
+          AGENT_CREATE_TARGET_HOST_REQUIRED_HOST_VERSION,
+      },
+    );
+    await flush();
+    const stub = sockets[0];
+    stub.fireOpen();
+    await flush();
+    const open = stub.sentFrames[0];
+    if (open.kind !== "open") throw new Error("expected open frame");
+    stub.fireMessage({
+      kind: "openAck",
+      manifest: {
+        ...open.manifest,
+        "agent.create": { major: 3, minor: 2 },
+      },
+      optionalManifest: open.optionalManifest,
+    });
+
+    await expect(pending).rejects.toSatisfy((error: unknown) => {
+      return (
+        error instanceof HostMethodVersionUnsatisfiedError &&
+        error.code === "DOWNGRADE_UNSUPPORTED" &&
+        error.negotiated?.major === 3 &&
+        error.negotiated.minor === 2
+      );
+    });
+    expect(stub.sentFrames.map((frame) => frame.kind)).toEqual(["open"]);
+  });
+
   it("rejects agent.configure@2.0 before sending to released agent.configure@1.0", async () => {
     const { client, sockets, authority } = createReleasedPeerClient(
       "token-v1.1.7-configure",
@@ -420,6 +529,49 @@ describe("host-v1.1.7 permission-mode downgrade protection", () => {
         error.code === "DOWNGRADE_UNSUPPORTED" &&
         error.message.includes("Upgrade the host")
       );
+    });
+    expect(stub.sentFrames.map((frame) => frame.kind)).toEqual(["open"]);
+  });
+});
+
+describe("placed harness model lookup", () => {
+  it.each([
+    { targetHost: "Build box" },
+    { defaultModelFor: { workingDirectory: null } },
+  ])("refuses %j before sending to a host at 2.2", async (query) => {
+    const { client, sockets, authority } = createReleasedPeerClient(
+      "token-placed-models-floor",
+      "request-placed-models-floor",
+    );
+    const pending = client.request(
+      "agent.listHarnessModels",
+      { harnessId: "codex", epicId: null, senderAgentId: null, ...query },
+      {
+        idempotencyKey: null,
+        authority,
+        replayMustBeKeyed: false,
+        requiredHostMethodVersion:
+          AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
+      },
+    );
+    await flush();
+    const stub = sockets[0];
+    stub.fireOpen();
+    await flush();
+    const open = stub.sentFrames[0];
+    if (open.kind !== "open") throw new Error("expected open frame");
+    stub.fireMessage({
+      kind: "openAck",
+      manifest: {
+        ...open.manifest,
+        "agent.listHarnessModels": { major: 2, minor: 2 },
+      },
+      optionalManifest: open.optionalManifest,
+    });
+    await expect(pending).rejects.toMatchObject({
+      name: "HostMethodVersionUnsatisfiedError",
+      code: "DOWNGRADE_UNSUPPORTED",
+      negotiated: { major: 2, minor: 2 },
     });
     expect(stub.sentFrames.map((frame) => frame.kind)).toEqual(["open"]);
   });
@@ -787,6 +939,57 @@ describe.skipIf(baselines.length === 0)(
         expect(second.method).toBe(method);
 
         session.close();
+      });
+    }
+  },
+);
+
+/**
+ * The status-only half: a released client below the floor epoch opens a host
+ * built from this tree, takes `STATUS_ONLY_FLOOR_MANIFEST` as its `openAck`,
+ * and calls `host.status` alone. The host side of that (the epoch frame for
+ * every other method, `/stream` and remote mux refused) is the host's own
+ * test; what a released client decides is here.
+ */
+describe.skipIf(statusOnlyBaselines.length === 0)(
+  "released-baseline status-only admission (below the floor epoch)",
+  () => {
+    const { manifest: currentFloor } = splitConnectionManifest(
+      hostRpcRegistry,
+      RELEASED_FLOOR_METHOD_NAMES,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    for (const baseline of statusOnlyBaselines) {
+      it(`the status-only openAck passes the client mirror check of ${baseline.label}`, () => {
+        const { unary } = readBaselineManifests(baseline.surfacePath);
+        // The released client is the newer side of no method here, so the
+        // check needs no bridge from this tree's registry.
+        const result = checkCompatibility(
+          hostRpcRegistry,
+          unary,
+          STATUS_ONLY_FLOOR_MANIFEST,
+          "client",
+        );
+        expect(
+          result.ok,
+          result.ok ? undefined : JSON.stringify(result.details, null, 2),
+        ).toBe(true);
+      });
+
+      it(`this tree serves host.status to ${baseline.label}`, () => {
+        const { unary } = readBaselineManifests(baseline.surfacePath);
+        const theirs = unary[STATUS_ONLY_METHOD];
+        expect(theirs).toBeDefined();
+        const result = checkCompatibility(
+          hostRpcRegistry,
+          { [STATUS_ONLY_METHOD]: currentFloor[STATUS_ONLY_METHOD] },
+          { [STATUS_ONLY_METHOD]: theirs },
+          "host",
+        );
+        expect(
+          result.ok,
+          result.ok ? undefined : JSON.stringify(result.details, null, 2),
+        ).toBe(true);
       });
     }
   },

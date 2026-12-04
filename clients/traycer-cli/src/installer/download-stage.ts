@@ -51,6 +51,7 @@ import {
 } from "./install";
 import { hashFileSha256 } from "./sha256";
 import { installedFloorVersion } from "../host/store-format-floor";
+import { concludeDeliveredInterruptedAttempt } from "../host/update-delivered-close";
 import { refuseOlderHostWhileDataMoved } from "./moved-data-root-guard";
 import { invalidateAsideDir } from "./aside-dirs";
 import { renameWithRetry } from "./rename-retry";
@@ -348,6 +349,7 @@ async function ensureHostInstalledPrecondition(
 export async function downloadAndStageHost(
   opts: DownloadAndStageHostOptions,
 ): Promise<HostDownloadOutcome> {
+  await concludeDeliveredInterruptedAttempt(opts.environment);
   const contenderOptions = {
     environment: opts.environment,
     reason: "host-download",

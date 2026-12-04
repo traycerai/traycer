@@ -2,6 +2,7 @@ import type { RefObject } from "react";
 import { blurTextEntry } from "@/components/layout/shell/shell-gestures";
 import type { ComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { clearHostHeldImageHashes } from "@/lib/composer/host-held-image-hashes";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { submitComposerDraft } from "@/lib/drafts/draft-mirror-coordinator";
 import { isMobileApp } from "@/lib/mobile-app";
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
@@ -13,10 +14,11 @@ import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
  */
 export function clearChatComposerDraft(input: {
   readonly taskId: string;
+  readonly draftAddress: ChatDraftAddress;
   readonly pickerStore: ComposerPickerStore;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
 }): void {
-  void submitComposerDraft(input.taskId);
+  void submitComposerDraft(input.draftAddress);
   input.pickerStore.getState().reset();
   // The inherited queue-edit document is gone with the send, so its
   // host-custody claim goes with it. Hygiene only - a stale entry would leave

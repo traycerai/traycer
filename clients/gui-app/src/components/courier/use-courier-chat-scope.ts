@@ -78,7 +78,6 @@ function botFactsOf(
         classifiableChat(chat),
         censusOf({
           chatIds: s.chats.allIds,
-          terminalAgentIds: s.tuiAgents.allIds,
           artifactIds: taskArtifactIds(s),
         }),
       ),

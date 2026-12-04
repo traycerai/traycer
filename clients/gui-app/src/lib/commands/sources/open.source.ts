@@ -34,13 +34,11 @@ interface OpenerCategory {
 
 const OPENER_CATEGORIES: ReadonlyArray<OpenerCategory> = [
   {
-    // ONE Agent category. Chat and Terminal are interfaces within it, not peer
-    // collections - splitting them here restated an interface as an entity.
-    // `chat`/`chats`/`tui` stay as keywords so users who learned the old
-    // vocabulary still land here: the label moves, discoverability does not.
+    // ONE Agent category. `chat`/`chats` stay as keywords so users who
+    // learned the old vocabulary still land here.
     id: "agents",
     title: "Agents",
-    keywords: ["agent", "agents", "chat", "chats", "tui", "terminal"],
+    keywords: ["agent", "agents", "chat", "chats"],
     useItems: useAgentsOpenerItems,
   },
   {

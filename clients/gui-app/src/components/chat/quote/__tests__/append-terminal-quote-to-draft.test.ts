@@ -17,6 +17,7 @@ import {
   buildTerminalQuoteBlocks,
   type TerminalQuote,
 } from "../append-terminal-quote-to-draft";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 afterEach(() => {
   useComposerDraftStore.setState({ drafts: {} });
@@ -91,22 +92,23 @@ describe("appendTerminalQuoteToDraft", () => {
     useComposerDraftStore
       .getState()
       .replaceDraft(
-        "chat-1",
+        epic1Chat("chat-1"),
         { type: "doc", content: [paragraph("already typing")] },
         null,
       );
 
-    appendTerminalQuoteToDraft("chat-1", QUOTE);
+    appendTerminalQuoteToDraft(epic1Chat("chat-1"), QUOTE);
 
-    const blocks = readComposerDraftSnapshot("chat-1").content.content ?? [];
+    const blocks =
+      readComposerDraftSnapshot(epic1Chat("chat-1")).content.content ?? [];
     expect(blocks[0]).toEqual(paragraph("already typing"));
     expect(blocks[1]?.type).toBe("sourcedQuote");
     expect(blocks[2]?.content?.[0]?.type).toBe("mention");
   });
 
   it("leaves the caret after the chip and never sends", () => {
-    appendTerminalQuoteToDraft("chat-1", QUOTE);
-    const draft = readComposerDraftSnapshot("chat-1");
+    appendTerminalQuoteToDraft(epic1Chat("chat-1"), QUOTE);
+    const draft = readComposerDraftSnapshot(epic1Chat("chat-1"));
 
     // `selection: null` is the composer's focus-at-end signal, and the bumped
     // `resetEpoch` is what makes a mounted composer pick the quote up. Nothing
@@ -116,11 +118,14 @@ describe("appendTerminalQuoteToDraft", () => {
   });
 
   it("stacks repeat quotes without blank gaps between them", () => {
-    appendTerminalQuoteToDraft("chat-1", QUOTE);
-    appendTerminalQuoteToDraft("chat-1", { ...QUOTE, text: "second" });
+    appendTerminalQuoteToDraft(epic1Chat("chat-1"), QUOTE);
+    appendTerminalQuoteToDraft(epic1Chat("chat-1"), {
+      ...QUOTE,
+      text: "second",
+    });
 
     const types = (
-      readComposerDraftSnapshot("chat-1").content.content ?? []
+      readComposerDraftSnapshot(epic1Chat("chat-1")).content.content ?? []
     ).map((node) => node.type);
     expect(types).toEqual([
       "sourcedQuote",

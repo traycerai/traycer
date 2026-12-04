@@ -308,9 +308,49 @@ export function cloudRowIsViewersOwn(chat: CloudChatSummary): boolean {
   return chat.isOwnedByViewer;
 }
 
+/**
+ * Whether this cloud row proves a live chat tile bound to `tileHostId` still
+ * names an existing chat: the record-liveness question, never the
+ * published-copy fallback's, which stays on the viewer's own rows.
+ *
+ * The viewer's own row with the tile's id does, as before. So does a
+ * collaborator's row OWNED by the tile's host: a host mints its chat ids, so
+ * the same id on the same host is the same chat. That is the tile a
+ * collaborator's chat opens when its owner is the host serving this task. A
+ * collaborator's row on another host is a different chat that happens to share
+ * the id, and proves nothing.
+ */
+export function cloudRowKeepsChatTileLive(
+  chat: CloudChatSummary,
+  tileHostId: string,
+): boolean {
+  return cloudRowIsViewersOwn(chat) || chat.ownerHostId === tileHostId;
+}
+
 /** The cloud's content-activity clock for one chat row. */
 export function cloudChatLastActiveAt(chat: CloudChatSummary): number {
   return chat.publishedAt ?? chat.metadataUpdatedAt;
+}
+
+/**
+ * The cloud row a task lands on when this device holds no record of any of
+ * its chats: the viewer's own before a collaborator's, and the most recently
+ * active within each.
+ */
+export function landingCloudChat(
+  chats: readonly CloudChatSummary[],
+): CloudChatSummary | null {
+  let best: CloudChatSummary | null = null;
+  for (const chat of chats) {
+    if (best === null || landsBefore(chat, best)) best = chat;
+  }
+  return best;
+}
+
+function landsBefore(chat: CloudChatSummary, other: CloudChatSummary): boolean {
+  const own = cloudRowIsViewersOwn(chat);
+  if (own !== cloudRowIsViewersOwn(other)) return own;
+  return cloudChatLastActiveAt(chat) > cloudChatLastActiveAt(other);
 }
 
 /**

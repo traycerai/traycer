@@ -16,8 +16,10 @@ import {
   type Mock,
 } from "vitest";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
-import type { ProviderRateLimits } from "@traycer/protocol/host";
-import type { ProviderRateLimitEnvelope } from "@/lib/rate-limits/rate-limit-envelope";
+import type {
+  ProviderRateLimitEnvelope,
+  ProviderRateLimitSnapshot,
+} from "@/lib/rate-limits/rate-limit-envelope";
 import { NO_EPISODE } from "@/lib/rate-limits/rate-limit-envelope";
 import { envelopeFromRateLimits } from "@/lib/rate-limits/__tests__/rate-limit-envelope-fixtures";
 import { formatSettingsDate } from "@/lib/settings/settings-date";
@@ -59,7 +61,7 @@ const mocks = vi.hoisted(
 // A fresh, cold-start envelope wrapping a single response - matches what the
 // production `mapResponseToProviderRateLimitEnvelope` wrapper would produce
 // for a provider's first successful pull.
-function envelope(data: ProviderRateLimits): ProviderRateLimitEnvelope {
+function envelope(data: ProviderRateLimitSnapshot): ProviderRateLimitEnvelope {
   return envelopeFromRateLimits(data, Date.now());
 }
 
@@ -116,7 +118,7 @@ import {
 const CLAUDE_FIVE_HOUR_RESETS_AT = Date.now() + 60 * 60 * 1000;
 const CLAUDE_SEVEN_DAY_RESETS_AT = Date.now() + 2 * 24 * 60 * 60 * 1000;
 
-const CLAUDE_RATE_LIMITS: ProviderRateLimits = {
+const CLAUDE_RATE_LIMITS: ProviderRateLimitSnapshot = {
   provider: "claude-code",
   available: true,
   // The SDK reports this as a lowercase token ("max"), but the settings card
@@ -142,7 +144,7 @@ const CODEX_PRIMARY_RESETS_AT = Date.now() + 3 * 60 * 60 * 1000;
 const CODEX_SECONDARY_RESETS_AT = Date.now() + 4 * 24 * 60 * 60 * 1000;
 const CODEX_SPEND_LIMIT_RESETS_AT = Date.now() + 5 * 24 * 60 * 60 * 1000;
 
-const CODEX_RATE_LIMITS: ProviderRateLimits = {
+const CODEX_RATE_LIMITS: ProviderRateLimitSnapshot = {
   provider: "codex",
   available: true,
   // Real Codex `PlanType` values are lowercase tokens ("plus"), but the

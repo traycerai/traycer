@@ -1,8 +1,8 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  selectOpenChatIds,
-  useOpenChatIds,
+  selectOpenChatDraftKeys,
+  useOpenChatDraftKeys,
 } from "@/stores/epics/canvas/canvas-selectors";
 import {
   useEpicCanvasStore,
@@ -13,6 +13,8 @@ import type {
   EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import { group, pane } from "./canvas-test-fixtures";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 const HOST = "host-a";
 
@@ -50,6 +52,17 @@ function canvasOf(
   };
 }
 
+function keyOf(chatId: string): string {
+  return chatDraftKey(epic1Chat(chatId));
+}
+
+/** Every view tab in `tabIds` belongs to the task `epic-1`. */
+function tabsOf(tabIds: ReadonlyArray<string>): EpicCanvasStore["tabsById"] {
+  return Object.fromEntries(
+    tabIds.map((tabId) => [tabId, { tabId, epicId: "epic-1", name: tabId }]),
+  );
+}
+
 // Every tab in the map is in the header strip unless a test overrides
 // `openTabOrder` on the result: that order, not the canvas map, is what makes
 // a tab visible, and it is what the selector walks.
@@ -59,11 +72,12 @@ function stateWith(
   return {
     ...useEpicCanvasStore.getState(),
     canvasByTabId,
+    tabsById: tabsOf(Object.keys(canvasByTabId)),
     openTabOrder: Object.keys(canvasByTabId),
   };
 }
 
-describe("selectOpenChatIds", () => {
+describe("selectOpenChatDraftKeys", () => {
   it("finds chat refs nested in split trees, across every view tab", () => {
     // tab-1: a 2-deep split - one chat in the outer pane, one in a nested
     // group's pane, plus a spec that must not be collected.
@@ -81,12 +95,14 @@ describe("selectOpenChatIds", () => {
     const chatC = chatRef("chat-c");
     const tab2 = canvasOf([chatC], pane("p-3", [chatC.instanceId]));
 
-    const ids = selectOpenChatIds(stateWith({ "tab-1": tab1, "tab-2": tab2 }));
+    const ids = selectOpenChatDraftKeys(
+      stateWith({ "tab-1": tab1, "tab-2": tab2 }),
+    );
 
-    expect([...ids].sort()).toEqual(["chat-a", "chat-b", "chat-c"]);
+    expect([...ids].sort()).toEqual(["chat-a", "chat-b", "chat-c"].map(keyOf));
   });
 
-  it("collapses the same chat open in two tiles to one id, and ignores a tab with no canvas", () => {
+  it("collapses the same chat open in two tiles to one key, and ignores a tab with no canvas", () => {
     const first = chatRef("chat-dup");
     const second: EpicCanvasTileRef = {
       ...first,
@@ -97,15 +113,15 @@ describe("selectOpenChatIds", () => {
       pane("p-1", [first.instanceId, second.instanceId]),
     );
 
-    const ids = selectOpenChatIds(
+    const ids = selectOpenChatDraftKeys(
       stateWith({ "tab-1": canvas, "tab-2": undefined }),
     );
 
-    expect([...ids]).toEqual(["chat-dup"]);
+    expect([...ids]).toEqual([keyOf("chat-dup")]);
   });
 
   it("is empty when nothing is open", () => {
-    expect(selectOpenChatIds(stateWith({})).size).toBe(0);
+    expect(selectOpenChatDraftKeys(stateWith({})).size).toBe(0);
   });
 
   it("leaves out a chat whose tab was closed - the canvas outlives the strip", () => {
@@ -119,9 +135,9 @@ describe("selectOpenChatIds", () => {
     // Exactly what `closeTab` leaves behind: the tab is gone from
     // `openTabOrder` and `canvasByTabId["tab-2"]` is deliberately KEPT so
     // reopening restores it. Walking the map badged that chat `Open`.
-    const ids = selectOpenChatIds({ ...base, openTabOrder: ["tab-1"] });
+    const ids = selectOpenChatDraftKeys({ ...base, openTabOrder: ["tab-1"] });
 
-    expect([...ids]).toEqual(["chat-visible"]);
+    expect([...ids]).toEqual([keyOf("chat-visible")]);
   });
 
   it("answers in a stable order regardless of where the walk met each tile", () => {
@@ -137,15 +153,19 @@ describe("selectOpenChatIds", () => {
       pane("p-1", [chatB.instanceId, chatA.instanceId]),
     );
 
-    expect([...selectOpenChatIds(stateWith({ "tab-1": forward }))]).toEqual([
-      ...selectOpenChatIds(stateWith({ "tab-1": reversed })),
-    ]);
+    expect([
+      ...selectOpenChatDraftKeys(stateWith({ "tab-1": forward })),
+    ]).toEqual([...selectOpenChatDraftKeys(stateWith({ "tab-1": reversed }))]);
   });
 });
 
-describe("useOpenChatIds", () => {
+describe("useOpenChatDraftKeys", () => {
   afterEach(() => {
-    useEpicCanvasStore.setState({ canvasByTabId: {}, openTabOrder: [] });
+    useEpicCanvasStore.setState({
+      canvasByTabId: {},
+      tabsById: {},
+      openTabOrder: [],
+    });
   });
 
   it("keeps the same Set across a pane reorder that changes no membership", () => {
@@ -159,12 +179,13 @@ describe("useOpenChatIds", () => {
           pane("p-1", [chatA.instanceId, chatB.instanceId]),
         ),
       },
+      tabsById: tabsOf(["tab-1"]),
       openTabOrder: ["tab-1"],
     });
 
-    const { result } = renderHook(() => useOpenChatIds());
+    const { result } = renderHook(() => useOpenChatDraftKeys());
     const before = result.current;
-    expect([...before]).toEqual(["chat-a", "chat-b"]);
+    expect([...before]).toEqual(["chat-a", "chat-b"].map(keyOf));
 
     // Dragging a tab within its pane: same chats open, different traversal
     // order. Without the sort this handed `useShallow` a permuted array and
@@ -191,10 +212,11 @@ describe("useOpenChatIds", () => {
       canvasByTabId: {
         "tab-1": canvasOf([chatA], pane("p-1", [chatA.instanceId])),
       },
+      tabsById: tabsOf(["tab-1"]),
       openTabOrder: ["tab-1"],
     });
 
-    const { result } = renderHook(() => useOpenChatIds());
+    const { result } = renderHook(() => useOpenChatDraftKeys());
     const before = result.current;
 
     const chatB = chatRef("chat-b");
@@ -211,6 +233,6 @@ describe("useOpenChatIds", () => {
     });
 
     expect(result.current).not.toBe(before);
-    expect([...result.current]).toEqual(["chat-a", "chat-b"]);
+    expect([...result.current]).toEqual(["chat-a", "chat-b"].map(keyOf));
   });
 });

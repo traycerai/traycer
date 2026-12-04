@@ -28,7 +28,6 @@ import {
   type StatusBarScheduledTransientRead,
 } from "@/hooks/rate-limits/use-status-bar-rate-limit-segments";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
-import { rateLimitCapableProviderIdSchema } from "@traycer/protocol/host/rate-limit";
 import {
   useRateLimitPopoverStore,
   type RateLimitPopoverRevealTarget,
@@ -48,7 +47,10 @@ import {
   releaseManualRateLimitRetry,
   reserveManualRateLimitRetry,
 } from "@/lib/rate-limits/rate-limit-read-ledger";
-import { rateLimitFetchLane } from "@/lib/rate-limit-providers";
+import {
+  isRateLimitCapableProvider,
+  rateLimitFetchLane,
+} from "@/lib/rate-limit-providers";
 import { TRANSIENT_RATE_LIMIT_RETRY_DELAY_MS } from "@/lib/rate-limits/rate-limit-timing";
 import { cn } from "@/lib/utils";
 
@@ -497,13 +499,11 @@ function statusBarSegmentAtClick(
   if (!(target instanceof Element)) return null;
   const segment = target.closest("[data-provider-id]");
   if (segment === null) return null;
-  const providerId = rateLimitCapableProviderIdSchema.safeParse(
-    segment.getAttribute("data-provider-id"),
-  );
-  if (!providerId.success) return null;
+  const providerId = segment.getAttribute("data-provider-id");
+  if (!isRateLimitCapableProvider(providerId)) return null;
   const profileId = segment.getAttribute("data-profile-id") ?? "";
   return {
-    providerId: providerId.data,
+    providerId,
     profileId: profileId === "" ? null : profileId,
   };
 }

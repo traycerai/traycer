@@ -1,3 +1,14 @@
+import {
+  isTargetAnswer,
+  mayHaveReachedHost,
+  wasUpdateRestartRefusedBeforeEntry,
+  type HostRpcError,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
+import { isCredentialRefusal } from "@traycer/protocol/host-transport/door-refusal";
+import {
+  hostRefusalOf,
+  isAdmittingAnswer,
+} from "@traycer-clients/shared/host-transport/host-door-state";
 import { useEffect, useState } from "react";
 import type {
   HostStatusInstall,
@@ -57,6 +68,7 @@ import {
   useHostUpdateCheckQuery,
   useHostUpdateContinue,
   useHostUpdateInstall,
+  isDispatchOutcomeUnknown,
   type BoundDispatchResponse,
 } from "@/components/settings/panels/host-overview-rpc";
 import {
@@ -65,6 +77,8 @@ import {
 } from "@/hooks/host/use-host-negotiated-method-version";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import {
+  isSilentHostError,
+  showPreSendTransportNotice,
   toastFromHostError,
   toastFromHostErrorWithDetail,
 } from "@/lib/host-error-toast";
@@ -90,6 +104,25 @@ function comparisonBaseline(
 ): string | null {
   if (activationDebt !== null) return activationDebt.installedVersion;
   return runningVersion;
+}
+
+function showUpdateRestartRefusal(
+  error: HostRpcError,
+  hostName: string,
+): boolean {
+  if (
+    !wasUpdateRestartRefusedBeforeEntry(error) ||
+    mayHaveReachedHost(error) ||
+    isTargetAnswer(error) ||
+    isAdmittingAnswer(error) ||
+    isSilentHostError(error) ||
+    error.code === "UNAUTHORIZED"
+  )
+    return false;
+  const refusal = hostRefusalOf(error);
+  if (refusal !== null && isCredentialRefusal(refusal)) return false;
+  showPreSendTransportNotice(`${hostName} is already installing an update.`);
+  return true;
 }
 
 /**
@@ -170,6 +203,13 @@ export function useHostOverviewUpdates(input: {
   readonly checkDegrade: OverviewDegradeReason | null;
   readonly installDegrade: OverviewDegradeReason | null;
   readonly busy: boolean;
+  /**
+   * Whether this person may change this host's version at all: for a team's
+   * sandbox the server's verdict, the one the Auto-update switch takes
+   * (`hostPolicyWritable`). `false` disables Update now and every Install,
+   * and withdraws the staged-wait force and both bound dispatches.
+   */
+  readonly writable: boolean;
   /**
    * THIS machine's host was started in a terminal: the version picker's line
    * in place of its installs (`hostForegroundUpdateLine`), or `null`.
@@ -258,6 +298,7 @@ export function useHostOverviewUpdates(input: {
     hostId: input.hostId,
     hostName,
     incarnation: input.incarnation,
+    writable: input.writable,
     beforeDispatch: () => setForceRefusal(null),
     onAccepted: () => setInstallFailure(null),
   });
@@ -369,8 +410,19 @@ export function useHostOverviewUpdates(input: {
         // (`deferred`, `busy`) arrives as a plain `RPC_ERROR` whose message IS
         // the reason - a host started in a terminal, say - and the bare
         // fallback sentence would drop it.
-        onError: (error) =>
-          toastFromHostErrorWithDetail(error, "Couldn't start the update."),
+        onError: (error) => {
+          if (isDispatchOutcomeUnknown(error)) {
+            presentIndeterminateDispatch({
+              reason: null,
+              hostName,
+              onAccepted: () => setInstallFailure(null),
+            });
+            return;
+          }
+          if (!showUpdateRestartRefusal(error, hostName)) {
+            toastFromHostErrorWithDetail(error, "Couldn't start the update.");
+          }
+        },
       },
     );
   };
@@ -578,6 +630,10 @@ export function useHostOverviewUpdates(input: {
     // The confirmation that precedes it is the panel's (the ellipsis on
     // "Force update…" is a promise); this is only the dispatch.
     installForce: (version, acceptStoreFormatLoss, onSettled) => {
+      if (!input.writable) {
+        onSettled();
+        return;
+      }
       // Re-read the exact version named by the confirmation. A catalog poll
       // can withdraw it or project a refusal after the offer was opened.
       const refusal = describeForceUpdateRefusal({
@@ -612,6 +668,7 @@ export function useHostOverviewUpdates(input: {
       updatableVersion,
       installing: dispatching,
       busy: input.busy,
+      writable: input.writable,
       onCheck: runCheck,
       onUpdateLatest: () => {
         if (updatableVersion !== null) {
@@ -649,6 +706,7 @@ export function useHostOverviewUpdates(input: {
       ),
       installingVersion,
       disabled: input.busy,
+      writable: input.writable,
       foregroundUpdateLine: input.foregroundUpdateLine,
       onInstall: (version, acceptStoreFormatLoss) =>
         install(version, false, acceptStoreFormatLoss, null),
@@ -921,7 +979,7 @@ function describeInstallRefusal(
  * parked update because the catalog has since moved, which is exactly the
  * state a park needs to be resumable out of.
  *
- * `null` means the host does not advertise that method.
+ * `null` means the method is unavailable or writes are withheld.
  * `useHostSupportsMethod` fails closed on a manifest it has not seen, so the
  * page keeps its legacy routes until a handshake positively proves the method
  * present — never dispatching something the transport would refuse.
@@ -931,6 +989,8 @@ function useBoundUpdateDispatches(input: {
   readonly hostId: string | null;
   readonly hostName: string;
   readonly incarnation: string;
+  /** The page's `writable`: `false` withholds both verbs, as it does Install. */
+  readonly writable: boolean;
   /** Clears the page's stale Force refusal, as an install's dispatch does. */
   readonly beforeDispatch: () => void;
   /** Clears the transient CLI-failure notice on any answer that ran. */
@@ -988,18 +1048,31 @@ function useBoundUpdateDispatches(input: {
             onAccepted: input.onAccepted,
           });
         },
-        onError: (error) =>
-          toastFromHostError(error, "Couldn't start the update."),
+        onError: (error) => {
+          if (isDispatchOutcomeUnknown(error)) {
+            presentIndeterminateDispatch({
+              reason: null,
+              hostName: input.hostName,
+              onAccepted: input.onAccepted,
+            });
+            return;
+          }
+          if (!showUpdateRestartRefusal(error, input.hostName)) {
+            toastFromHostError(error, "Couldn't start the update.");
+          }
+        },
       },
     );
   };
   return {
-    activate: supportsActivate
-      ? (variables) => dispatch(activateMutation, variables)
-      : null,
-    continueAttempt: supportsContinue
-      ? (variables) => dispatch(continueMutation, variables)
-      : null,
+    activate:
+      input.writable && supportsActivate
+        ? (variables) => dispatch(activateMutation, variables)
+        : null,
+    continueAttempt:
+      input.writable && supportsContinue
+        ? (variables) => dispatch(continueMutation, variables)
+        : null,
     pending: activateMutation.isPending || continueMutation.isPending,
   };
 }
@@ -1017,6 +1090,8 @@ export interface HostOverviewUpdatesSummary {
   readonly updatableVersion: string | null;
   readonly installing: boolean;
   readonly busy: boolean;
+  /** See the hook's `writable` input: `false` disables Update now. */
+  readonly writable: boolean;
   readonly onCheck: () => void;
   readonly onUpdateLatest: () => void;
 }
@@ -1883,6 +1958,30 @@ function stickyDegradeFor(
   return null;
 }
 
+/**
+ * A dispatch that may or may not have started: the host spawned a detached CLI
+ * and cannot attribute a durable attempt to this call, or the request may have
+ * reached the host and no answer could be read.
+ *
+ * NOT a success and NOT a failure. An update may well be running, so this must
+ * not read as "nothing happened"; equally it may not read as "updating", because
+ * nothing here can name what would be updating.
+ *
+ * `onAccepted()` clears the transient CLI-failure state, which is correct: no
+ * CLI failure was reported. The accepted latch is the mutation hook's to decide.
+ *
+ * The live answer comes from `host.status.updateOperation`, which is the
+ * negotiated route for progress.
+ */
+function presentIndeterminateDispatch(input: {
+  readonly reason: string | null;
+  readonly hostName: string;
+  readonly onAccepted: () => void;
+}): void {
+  input.onAccepted();
+  toast.info(describeIndeterminateDispatch(input.reason, input.hostName));
+}
+
 function handleInstallOutcome(input: {
   readonly outcome:
     | "accepted"
@@ -1925,23 +2024,11 @@ function handleInstallOutcome(input: {
     return;
   }
   if (input.outcome === "dispatch-indeterminate") {
-    // NOT a success and NOT a failure — the host spawned a detached CLI and
-    // cannot attribute a durable attempt to this call. An update may well be
-    // running, so this must not read as "nothing happened"; equally it may not
-    // read as "updating", because nothing here can name what would be updating.
-    //
-    // `onAccepted()` clears the transient CLI-failure state, which is correct:
-    // the CLI did not fail to run. It does NOT arm the accepted latch — that
-    // lives in `useHostUpdateInstall` and is deliberately reserved for
-    // `accepted`, since a 60s lockout over an outcome nobody can attribute
-    // would freeze the very controls a person would use to find out.
-    //
-    // The live answer comes from `host.status.updateOperation`, which is the
-    // negotiated route for progress and is unaffected by this arm.
-    input.onAccepted();
-    toast.info(
-      describeIndeterminateDispatch(input.indeterminateReason, input.hostName),
-    );
+    presentIndeterminateDispatch({
+      reason: input.indeterminateReason,
+      hostName: input.hostName,
+      onAccepted: input.onAccepted,
+    });
     return;
   }
   if (
@@ -2147,8 +2234,11 @@ function handleBoundDispatchOutcome(input: {
     return;
   }
   if (input.response.outcome === "dispatch-indeterminate") {
-    input.onAccepted();
-    toast.info(describeIndeterminateDispatch(input.response.reason, hostName));
+    presentIndeterminateDispatch({
+      reason: input.response.reason,
+      hostName,
+      onAccepted: input.onAccepted,
+    });
     return;
   }
   // `cli-failed`, whose `reason` is non-nullable on this schema — the whole

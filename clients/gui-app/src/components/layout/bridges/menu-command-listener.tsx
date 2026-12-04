@@ -157,8 +157,13 @@ export function MenuCommandListener() {
   const handleActivateOutcome = useCallback(
     (outcome: MutationOutcome<ActivateInstalledOk>): void => {
       if (outcome.kind === "ok") {
-        Analytics.getInstance().track(AnalyticsEvent.HostUpdateSucceeded, null);
-        toast.success("Host activated");
+        if (outcome.value.activated) {
+          Analytics.getInstance().track(
+            AnalyticsEvent.HostUpdateSucceeded,
+            null,
+          );
+          toast.success("Host activated");
+        }
         setBusy(null);
         invalidateHostUpdateQueries();
         return;
@@ -240,7 +245,7 @@ export function MenuCommandListener() {
         signOut: () => {
           void useSignOutConfirmStore
             .getState()
-            .signOut(queryClient, authService);
+            .signOut(queryClient, authService, "signOut");
         },
         navigateSettings: () => {
           // Signed out there is no tab host to open Settings in:

@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { XIcon } from "lucide-react";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { useOverlayDragSuppressionRef } from "@/stores/layout/title-bar-drag-store";
+import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
 
 function Sheet({ ...props }: React.ComponentProps<typeof SheetPrimitive.Root>) {
   return <SheetPrimitive.Root data-slot="sheet" {...props} />;
@@ -54,6 +55,7 @@ function SheetContent({
   children,
   side = "right",
   showCloseButton = true,
+  onCloseAutoFocus,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   side?: "top" | "right" | "bottom" | "left";
@@ -63,12 +65,15 @@ function SheetContent({
   // portal; the root keeps its open state and it re-presents on return.
   const concealed = usePortalConcealed();
   const contentRef = useOverlayDragSuppressionRef(ref);
+  const { ref: focusReturnRef, onCloseAutoFocus: returnFocusOnClose } =
+    useOverlayFocusReturn(contentRef, onCloseAutoFocus);
   if (concealed) return null;
   return (
     <SheetPortal>
       <SheetOverlay />
       <SheetPrimitive.Content
-        ref={contentRef}
+        ref={focusReturnRef}
+        onCloseAutoFocus={returnFocusOnClose}
         data-slot="sheet-content"
         data-side={side}
         data-close-button={showCloseButton}

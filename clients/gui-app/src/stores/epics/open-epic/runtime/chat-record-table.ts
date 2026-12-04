@@ -6,7 +6,7 @@ import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runt
  *
  * The reconciliation itself - the request-time fence, the per-row revision
  * guard, the absorbing retractions, the one gated recompute - lives in
- * {@link createRecordTable} and is shared with the terminal-agent twin. What is
+ * {@link createRecordTable}. What is
  * here is what the shared algorithm cannot know: that a chat record's identity
  * composes its owner, that a removal frame is addressed more coarsely than
  * that, and that this plane holds stand-ins for creations no record has come
@@ -14,7 +14,7 @@ import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runt
  */
 import type {
   ChatRecordRemovalReason,
-  ChatRecordSummaryV11,
+  ChatRecordSummaryV17,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
@@ -91,7 +91,7 @@ export interface ChatRecordTable {
   /** The delta twin - see {@link RecordTable.deltaIncompleteSeq}. */
   deltaIncompleteSeq(): number;
   applyRecords(
-    records: readonly ChatRecordSummaryV11[],
+    records: readonly ChatRecordSummaryV17[],
     issuedAtSeq: number | null,
   ): ChatRecordPublication | null;
   /**
@@ -141,10 +141,8 @@ export interface ChatRecordTable {
  * viewer's chat vanishing from their own sidebar.
  */
 function recordKey(ownerUserId: string, chatId: string): string {
-  // {@link ownerScopedRowKey} holds the encoding and the argument for it; both
-  // record planes key through it, which is what stops this one from drifting
-  // from the terminal-agent table's again. It matters more here than there by
-  // one degree: this key also indexes `pendingCreations`, so a collision can
+  // {@link ownerScopedRowKey} holds the encoding and the argument for it.
+  // This key also indexes `pendingCreations`, so a collision can
   // retire the wrong pending stand-in as well as evict the wrong row.
   return ownerScopedRowKey(ownerUserId, chatId);
 }
@@ -514,7 +512,7 @@ export function createChatRecordTable(
     snapshotIncompleteSeq: () => table.snapshotIncompleteSeq(),
     deltaIncompleteSeq: () => table.deltaIncompleteSeq(),
 
-    // `@1.1` states the home for every row it carries, so the answer is
+    // The list states the home for every row it carries, so the answer is
     // authoritative and the held row takes it verbatim.
     applyRecords: (records, issuedAtSeq) => {
       answeredForViewer = getCurrentUserId();

@@ -10,6 +10,7 @@ import type {
   HostTokenRenewal,
 } from "@traycer-clients/shared/auth/host-token-source";
 import { forgetHostTokensOnSignOut } from "@traycer-clients/shared/auth/host-token-sign-out";
+import { startHostTokenRenewals } from "@traycer-clients/shared/auth/host-token-renewals";
 import { listTeamComputersViaHttp } from "@traycer-clients/shared/host-client/team-computers";
 import { mintTeamComputerInstallTokenViaHttp } from "@traycer-clients/shared/host-client/team-computer-install";
 import { releaseTeamComputerViaHttp } from "@traycer-clients/shared/host-client/team-computer-release";
@@ -66,6 +67,7 @@ import {
   openSandboxAutomationViaHttp,
   patchSandboxViaHttp,
   runSandboxVerbViaHttp,
+  updateSandboxVersionPolicyViaHttp,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   isVoiceName,
@@ -173,6 +175,10 @@ function hostTokenOf(value: unknown): HostToken {
  */
 function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
   const tokens = bridge.hostTokens;
+  const readSignedInUser = async (): Promise<string | null> =>
+    (await bridge.authTokenStore.get())?.user.id ?? null;
+  let confirmedChanges = 0;
+  let confirmSignedInUser: (userId: string | null) => void = () => undefined;
   // A window may ask before its refreshed sign-in reaches main: the ask then waits for
   // main's next sign-in change, one per person, a newer one answering the older
   // `already-current`. One from before a sign-out answers `superseded` and never mints.
@@ -208,6 +214,31 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
   bridge.disposeFns.push(() => {
     for (const stop of Array.from(waitingRenewals.values())) stop();
   });
+  // Main's streams (the jar, the local inventory, native capture) outlive
+  // every window, so main renews their tokens itself.
+  bridge.disposeFns.push(
+    startHostTokenRenewals({
+      tokens,
+      userId: () => {
+        const session = bridge.authSession.get();
+        return session.verified ? (session.profile?.userId ?? null) : null;
+      },
+      localHostId: () => bridge.options.host.getSnapshot()?.hostId ?? null,
+      onAuthChanged: (listener) => {
+        bridge.authSession.on("change", listener);
+        return () => {
+          bridge.authSession.off("change", listener);
+        };
+      },
+      onLocalHostChanged: (listener) => {
+        bridge.options.host.on("change", listener);
+        return () => {
+          bridge.options.host.off("change", listener);
+        };
+      },
+      onSystemResumed: (listener) => bridge.onSystemResumed(listener),
+    }),
+  );
   // Each handler compares the era a window names and starts the source's work in one
   // step, so nothing begun in an earlier era is kept.
   bridge.handleSync(RunnerHostSync.hostTokensEra, (_event, userId: unknown) => {
@@ -221,6 +252,13 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
       return tokens.signInKey(userId);
     },
   );
+  bridge.handleSync(
+    RunnerHostSync.hostTokensSignInEndsAt,
+    (_event, userId: unknown) => {
+      assertString(userId, "hostTokensSignInEndsAt.userId");
+      return tokens.signInEndsAt(userId);
+    },
+  );
   bridge.handleInvoke(
     RunnerHostInvoke.hostTokensObtain,
     async (
@@ -230,34 +268,53 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
       fresh: unknown,
       expectedEra: unknown,
       owner: unknown,
+      replaces: unknown,
     ): Promise<HostTokenObtainReply> => {
       assertString(userId, "hostTokensObtain.userId");
       assertString(hostId, "hostTokensObtain.hostId");
       assertBoolean(fresh, "hostTokensObtain.fresh");
       assertNumber(expectedEra, "hostTokensObtain.expectedEra");
+      // Absent from a caller that held nothing to replace.
+      const replacing = replaces === undefined ? null : replaces;
+      if (replacing !== null)
+        assertString(replacing, "hostTokensObtain.replaces");
       const asked = obtainOwnerOf(owner);
+      // A renewal (fresh, no owner) of a token main has since replaced, by
+      // its own renewal or another window's: the newer one is the answer, and
+      // nothing is minted again for a token no longer held.
+      const holding = tokens.current(userId, hostId);
+      const replacedBy =
+        fresh &&
+        asked === null &&
+        replacing !== null &&
+        holding !== null &&
+        holding.token !== replacing
+          ? holding
+          : null;
       // This ask's own: nothing else records under it.
       const mintOwner =
         asked === null ? null : { hostId, observed: asked.observed };
       let outcome: HostTokenMintOutcome;
       try {
         outcome =
-          tokens.era(userId) === expectedEra
-            ? await tokens.obtain(
-                userId,
-                hostId,
-                fresh,
-                mintOwner === null
-                  ? { signal: null, owner: null }
-                  : {
-                      signal: null,
-                      owner: mintOwner,
-                      // Main's own observation, read at the write.
-                      observedNow: () =>
-                        processReleasedHosts.currentInstance(hostId).observed,
-                    },
-              )
-            : { kind: "superseded" };
+          tokens.era(userId) !== expectedEra
+            ? { kind: "superseded" }
+            : replacedBy !== null
+              ? { kind: "ok", token: replacedBy }
+              : await tokens.obtain(
+                  userId,
+                  hostId,
+                  fresh,
+                  mintOwner === null
+                    ? { signal: null, owner: null }
+                    : {
+                        signal: null,
+                        owner: mintOwner,
+                        // Main's own observation, read at the write.
+                        observedNow: () =>
+                          processReleasedHosts.currentInstance(hostId).observed,
+                      },
+                );
       } catch (cause) {
         // A mint main's source failed and recorded as unavailable (a token it
         // could not save): the window is told what main recorded, so an
@@ -352,7 +409,16 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
     RunnerHostInvoke.hostTokensForgetUser,
     async (_event, userId: unknown): Promise<HostTokenEraReply> => {
       assertString(userId, "hostTokensForgetUser.userId");
-      await tokens.forgetUser(userId);
+      if (tokens.hasAuthoritativeUserRead === true) {
+        // A renderer can observe the same departure as main, or report it
+        // after the account has returned. Only main's confirmed transition
+        // advances the era. Discard any read overtaken by its watcher.
+        const startedAt = confirmedChanges;
+        const current = await readSignedInUser();
+        if (confirmedChanges === startedAt) confirmSignedInUser(current);
+      } else {
+        await tokens.forgetUser(userId);
+      }
       return { era: tokens.era(userId) };
     },
   );
@@ -389,12 +455,16 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
   bridge.disposeFns.push(
     forgetHostTokensOnSignOut(
       {
-        current: async () =>
-          (await bridge.authTokenStore.get())?.user.id ?? null,
-        onChange: (listener) =>
-          bridge.authTokenStore.subscribe((change) => {
-            listener(change.present ? change.userId : null);
-          }),
+        current: readSignedInUser,
+        onChange: (listener) => {
+          confirmSignedInUser = (userId) => {
+            confirmedChanges += 1;
+            listener(userId);
+          };
+          return bridge.authTokenStore.subscribe((change) => {
+            confirmSignedInUser(change.present ? change.userId : null);
+          });
+        },
       },
       tokens,
     ),
@@ -846,6 +916,26 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         await iapProxyToken(),
         sandboxId,
         parsedRequest,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.updateSandboxVersionPolicy,
+    async (
+      _event,
+      bearerToken: unknown,
+      sandboxId: unknown,
+      input: unknown,
+    ) => {
+      assertString(bearerToken, "updateSandboxVersionPolicy.bearerToken");
+      assertString(sandboxId, "updateSandboxVersionPolicy.sandboxId");
+      return updateSandboxVersionPolicyViaHttp(
+        config.serverBaseUrl,
+        bearerToken,
+        await iapProxyToken(),
+        sandboxId,
+        parseUpdateHostVersionPolicyInput(input),
       );
     },
   );

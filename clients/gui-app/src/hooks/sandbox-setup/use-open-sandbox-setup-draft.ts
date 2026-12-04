@@ -23,6 +23,7 @@ import {
   useLandingDraftStore,
   type SandboxSetupDraftOrigin,
 } from "@/stores/home/landing-draft-store";
+import type { SandboxSetupDraftStage } from "@/lib/sandboxes/sandbox-setup-draft-stage";
 
 type OfferOrigin = Omit<SandboxSetupDraftOrigin, "environmentId">;
 
@@ -82,6 +83,14 @@ export function useOpenSandboxSetupDraft(
     const provider = stageProviderForShape(catalogue, shape);
     if (provider === null) return null;
 
+    const target: SandboxSetupDraftStage["opened"] = {
+      kind: "new",
+      configuration,
+      shape,
+      name: "",
+      wakeString: wakeString(provider.suspendFidelity),
+    };
+
     return (message, origin, attachment) => {
       const draftId = mintDraftId();
       const installed = useLandingDraftStore.getState().installLandingDraft({
@@ -108,11 +117,11 @@ export function useOpenSandboxSetupDraft(
         selection: null,
         lastTouchedAt: Date.now(),
         settings: null,
-        composerMode: "chat",
         workspace: emptyLandingDraftWorkspaceSnapshot(),
         closed: false,
         returnedSandbox: null,
         namedHostId: null,
+        sandboxSetupStage: { opened: target, picked: null },
         ...(attachment === null
           ? {}
           : { sandboxSetupFixFile: attachment.source }),
@@ -129,13 +138,7 @@ export function useOpenSandboxSetupDraft(
       if (!installed) return;
       useStagedSandboxStore
         .getState()
-        .stage(landingDraftOwnSurfaceKey(draftId), {
-          kind: "new",
-          configuration,
-          shape,
-          name: "",
-          wakeString: wakeString(provider.suspendFidelity),
-        });
+        .stage(landingDraftOwnSurfaceKey(draftId), target);
       beforeOpen?.();
       openLandingDraft(navigate, draftId);
     };

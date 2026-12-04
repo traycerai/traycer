@@ -106,20 +106,4 @@ describe("useOpenA2AMessagePeer", () => {
       },
     });
   });
-
-  it("prepares a terminal-agent tile for a cross-task TUI peer", () => {
-    const { result } = renderHook(() => useOpenA2AMessagePeer());
-
-    result.current(
-      peer({ epicId: "epic-2", hostId: "host-2", surface: "tui" }),
-      "Cross Terminal",
-    );
-
-    const call = mocks.activateTabIntent.mock.calls.at(0);
-    if (call === undefined) throw new Error("activateTabIntent was not called");
-    expect(call[1]).toMatchObject({
-      preparation: { node: { type: "terminal-agent", hostId: "host-2" } },
-    });
-    expect(mocks.openTile).not.toHaveBeenCalled();
-  });
 });

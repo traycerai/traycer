@@ -349,7 +349,8 @@ function LiveMcpApp(props: LiveMcpAppProps) {
         promptsRef.current = { ...promptsRef.current, approval: pending };
         setApproval(pending);
       }),
-    insertDraft: (text) => insertAppMessageDraft(chatId, app.server, text),
+    insertDraft: (text) =>
+      insertAppMessageDraft({ epicId, chatId }, app.server, text),
     requestDisplayMode: (mode) => {
       if (mode === "fullscreen") return enterFullscreen() ? mode : "inline";
       if (mode === "inline") leaveFullscreen();

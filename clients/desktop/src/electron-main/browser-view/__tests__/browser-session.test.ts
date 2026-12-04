@@ -168,6 +168,19 @@ class FakePolicySession {
     this.usbProtectedClassesHandler = handler;
   }
 
+  readonly preloadScripts: {
+    readonly type: "frame";
+    readonly filePath: string;
+  }[] = [];
+
+  registerPreloadScript(script: {
+    readonly type: "frame";
+    readonly filePath: string;
+  }): string {
+    this.preloadScripts.push(script);
+    return "preload";
+  }
+
   setBluetoothPairingHandler(
     handler:
       | ((
@@ -557,6 +570,13 @@ describe("browser view session policy", () => {
     expect(isolatedSession.devicePermissionHandler?.({})).toBe(false);
     expect(isolatedSession.usbProtectedClassesHandler?.({})).toEqual([]);
     expect(isolatedSession.downloadListeners).toHaveLength(1);
+    expect(
+      isolatedSession.preloadScripts.map(({ type, filePath }) => ({
+        type,
+        file: basename(filePath),
+      })),
+    ).toEqual([{ type: "frame", file: "guest-prompt.js" }]);
+    expect(electronState.defaultSession?.preloadScripts).toEqual([]);
     expect(electronState.defaultSession?.permissionRequestHandler).toBeNull();
     expect(electronState.defaultSession?.permissionCheckHandler).toBeNull();
     expect(electronState.defaultSession?.downloadListeners).toEqual([]);

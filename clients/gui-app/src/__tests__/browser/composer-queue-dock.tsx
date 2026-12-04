@@ -135,6 +135,7 @@ export function ComposerQueueDockFixture(): ReactElement {
   const backgroundVisible = false;
   const chrome = useChatDockChrome({
     snapshotLoaded: true,
+    epicId: SAMPLE_EPIC_ID,
     chatId: SAMPLE_CHAT_ID,
     restore,
     selfAgent,

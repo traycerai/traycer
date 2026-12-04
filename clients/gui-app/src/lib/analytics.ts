@@ -352,8 +352,7 @@ export type AnalyticsProviderOperation =
   | "enabled"
   | "env_override"
   | "profile"
-  | "selection"
-  | "terminal_args";
+  | "selection";
 
 export type AnalyticsProvider =
   | "amp"
@@ -401,7 +400,6 @@ export type AnalyticsSetting =
   | "claudeSessionName"
   | "codeFontFamily"
   | "codeFontSize"
-  | "composerMode"
   | "contextIndicatorStyle"
   | "defaultEditor"
   | "defaultPermission"
@@ -621,9 +619,6 @@ export enum AnalyticsEvent {
   TerminalOpened = "terminal_opened",
   TerminalRenamed = "terminal_renamed",
   TerminalKilled = "terminal_killed",
-  TerminalAgentLaunched = "terminal_agent_launched",
-  TerminalAgentForked = "terminal_agent_forked",
-  TerminalAgentStopped = "terminal_agent_stopped",
   AgentStopped = "agent_stopped",
   VoiceEnabled = "voice_enabled",
   VoiceDisabled = "voice_disabled",
@@ -682,8 +677,7 @@ export type AnalyticsTargetKind =
   | "diff"
   | "file"
   | "task"
-  | "terminal"
-  | "terminal_agent";
+  | "terminal";
 
 export function analyticsTargetForCanvasTileType(
   tileType: string,
@@ -693,8 +687,6 @@ export function analyticsTargetForCanvasTileType(
       return "chat";
     case "terminal":
       return "terminal";
-    case "terminal-agent":
-      return "terminal_agent";
     case "workspace-file":
       return "file";
     case "git-diff":
@@ -825,14 +817,14 @@ export interface AnalyticsEventProperties {
   readonly [AnalyticsEvent.SubscriptionRefreshed]: SourceProperties;
   readonly [AnalyticsEvent.SubscriptionManagementOpened]: SourceProperties;
   readonly [AnalyticsEvent.TaskCreationStarted]: SourceProperties & {
-    readonly mode: "chat" | "terminal_agent";
+    readonly mode: "chat";
     readonly workspace_count: number;
   };
   readonly [AnalyticsEvent.TaskCreated]: {
-    readonly mode: "chat" | "terminal_agent";
+    readonly mode: "chat";
   };
   readonly [AnalyticsEvent.TaskCreationFailed]: BlockedProperties & {
-    readonly mode: "chat" | "terminal_agent";
+    readonly mode: "chat";
   };
   readonly [AnalyticsEvent.TaskOpened]: SourceProperties;
   readonly [AnalyticsEvent.TaskRenamed]: SourceProperties;
@@ -1131,13 +1123,6 @@ export interface AnalyticsEventProperties {
   readonly [AnalyticsEvent.TerminalKilled]: {
     readonly kind: "agent" | "shell";
   };
-  readonly [AnalyticsEvent.TerminalAgentLaunched]: SourceProperties & {
-    readonly harness: AnalyticsHarness;
-  };
-  readonly [AnalyticsEvent.TerminalAgentForked]: SourceProperties & {
-    readonly harness: AnalyticsHarness;
-  };
-  readonly [AnalyticsEvent.TerminalAgentStopped]: SourceProperties;
   readonly [AnalyticsEvent.AgentStopped]: SourceProperties & {
     readonly cascade: boolean;
   };
@@ -1564,7 +1549,6 @@ const ANALYTICS_SETTINGS = new Set<string>(
     claudeSessionName: true,
     codeFontFamily: true,
     codeFontSize: true,
-    composerMode: true,
     contextIndicatorStyle: true,
     defaultEditor: true,
     defaultPermission: true,
@@ -1649,7 +1633,6 @@ const ANALYTICS_TARGETS = new Set<string>([
   "file",
   "task",
   "terminal",
-  "terminal_agent",
 ]);
 
 const ANALYTICS_COUNT_BUCKETS = new Set<string>([
@@ -1777,7 +1760,6 @@ const EVENT_PROPERTY_KEYS = new Map<AnalyticsEvent, ReadonlyArray<string>>([
       AnalyticsEvent.SetupScriptsOpened,
       AnalyticsEvent.SetupScriptsRetryStarted,
       AnalyticsEvent.ChatOpened,
-      AnalyticsEvent.TerminalAgentStopped,
       AnalyticsEvent.VoiceEnabled,
       AnalyticsEvent.VoiceDisabled,
       AnalyticsEvent.VoiceDictationStarted,
@@ -2043,10 +2025,6 @@ const EVENT_PROPERTY_KEYS = new Map<AnalyticsEvent, ReadonlyArray<string>>([
     [AnalyticsEvent.TerminalRenamed, AnalyticsEvent.TerminalKilled],
     ["kind"],
   ),
-  ...eventKeyEntries(
-    [AnalyticsEvent.TerminalAgentLaunched, AnalyticsEvent.TerminalAgentForked],
-    ["source", "harness"],
-  ),
   ...eventKeyEntries([AnalyticsEvent.AgentStopped], ["source", "cascade"]),
   ...eventKeyEntries(
     [AnalyticsEvent.VoiceDictationStopped],
@@ -2207,7 +2185,6 @@ const EXACT_PROPERTY_VALUES: {
     "env_override",
     "profile",
     "selection",
-    "terminal_args",
   ]),
   decode_bucket: new Set(["1_to_5s", "over_5s", "under_1s"]),
   duration_bucket: new Set(["10_to_30s", "over_30s", "under_10s"]),
@@ -2318,7 +2295,7 @@ const EVENT_EXACT_PROPERTY_VALUES = new Map<string, ReadonlySet<string>>([
       AnalyticsEvent.TaskCreationFailed,
     ],
     "mode",
-    new Set(["chat", "terminal_agent"]),
+    new Set(["chat"]),
   ),
   ...eventValueEntries(
     [AnalyticsEvent.HostSetupStarted, AnalyticsEvent.HostSetupSucceeded],

@@ -4,12 +4,15 @@
  * or doubled run from starting a second Task.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createEpicRequestSchemaV13 } from "@traycer/protocol/host/epic/unary-schemas";
+import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/foundation";
 import {
   markMayHaveReachedHost,
+  markNeverSent,
   mayHaveReachedHost,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { IWebSocketFactory } from "../../../../shared/host-transport/ws-factory";
@@ -17,6 +20,7 @@ import { buildTaskCreateCommand } from "../task-create";
 import { resolveHostAuth } from "../../internal/host-auth";
 import {
   callHostRpcAtResolvedEndpoint,
+  parseUserInput,
   resolveEndpoint,
 } from "../../internal/host-rpc";
 import {
@@ -280,6 +284,9 @@ interface Flags {
   readonly permissionMode: string | null;
   readonly profile: string | null;
   readonly idempotencyKey: string | null;
+  readonly host: string | null;
+  readonly sandbox: boolean;
+  readonly team: string | null;
 }
 
 const FLAGS: Flags = {
@@ -293,10 +300,37 @@ const FLAGS: Flags = {
   permissionMode: null,
   profile: null,
   idempotencyKey: null,
+  host: null,
+  sandbox: false,
+  team: null,
 };
 
 function run(overrides: Partial<Flags>) {
   return buildTaskCreateCommand({ ...FLAGS, ...overrides })(ctx());
+}
+
+function unversionedLocalFingerprint(): string {
+  const settings = parseUserInput(chatRunSettingsSchema, {
+    ultracode: false,
+    harnessId: "claude",
+    model: "claude-sonnet-4-5",
+    permissionMode: "full_access",
+    reasoningEffort: null,
+    serviceTier: null,
+    agentMode: "regular",
+    profileId: null,
+  });
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        "",
+        FLAGS.message,
+        FLAGS.workspaces,
+        FLAGS.repos,
+        settings,
+      ]),
+    )
+    .digest("hex");
 }
 
 async function rejection(promise: Promise<unknown>): Promise<CliError> {
@@ -505,11 +539,25 @@ describe("task create: refusals that create nothing", () => {
     },
   );
 
-  it("requires --harness and --model", async () => {
+  it("refuses --sandbox together with --host before reading the sign-in", async () => {
+    const error = await rejection(run({ sandbox: true, host: "box" }));
+    expect(error.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
+    expect(error.message).toContain("--sandbox");
+    expect(error.message).toContain("--host");
+    expect(authMock).not.toHaveBeenCalled();
+    expect(rpcMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses --team without --sandbox before reading the sign-in", async () => {
+    const error = await rejection(run({ team: "acme" }));
+    expect(error.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
+    expect(error.message).toContain("--sandbox --team");
+    expect(authMock).not.toHaveBeenCalled();
+    expect(rpcMock).not.toHaveBeenCalled();
+  });
+
+  it("requires --harness", async () => {
     expect((await rejection(run({ harness: null }))).code).toBe(
-      CLI_ERROR_CODES.INVALID_ARGUMENT,
-    );
-    expect((await rejection(run({ model: null }))).code).toBe(
       CLI_ERROR_CODES.INVALID_ARGUMENT,
     );
     expect(rpcMock).not.toHaveBeenCalled();
@@ -566,6 +614,28 @@ describe("task create --idempotency-key", () => {
       alreadyCreated: true,
     });
     expect(second.exitCode).toBe(0);
+  });
+
+  it("replays an unversioned local keyed record from the old digest", async () => {
+    const path = taskCreateKeyRecordPath(
+      keysDir.current,
+      person.userId,
+      "legacy-1",
+    );
+    await writeTaskCreateKey(path, {
+      state: "done",
+      taskId: "task-legacy",
+      agentId: "chat-legacy",
+      fingerprint: unversionedLocalFingerprint(),
+      writtenAt: Date.now(),
+    });
+    const result = await run({ idempotencyKey: "legacy-1" });
+    expect(result.data).toMatchObject({
+      taskId: "task-legacy",
+      agentId: "chat-legacy",
+      alreadyCreated: true,
+    });
+    expect(epicCreateCalls()).toHaveLength(0);
   });
 
   it("gives two concurrent runs of one key one Task: the second waits on the lock and reads done", async () => {
@@ -695,6 +765,22 @@ describe("task create --idempotency-key", () => {
     expect(await recordFiles()).toEqual([]);
   });
 
+  it("reports a session closed before the frame left as not created, with no may-have-been-created note", async () => {
+    const error = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "Remote session is closed",
+      requestId: "req-1",
+      method: "epic.create",
+      fatalDetails: null,
+    });
+    markNeverSent(error);
+    failFirstCreate(error);
+    const rejected = await rejection(run({ idempotencyKey: "slot-1" }));
+    expect(rejected.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+    expect(rejected.message).not.toContain("may have been created");
+    expect(await recordFiles()).toEqual([]);
+  });
+
   it.each([
     [
       "a host error after the resolver may have committed",
@@ -753,7 +839,7 @@ describe("task create --idempotency-key", () => {
   it("sends nothing when the intent cannot be written", async () => {
     writeKeyMock.mockRejectedValueOnce(new Error("EROFS"));
     await expect(run({ idempotencyKey: "slot-1" })).rejects.toThrow();
-    expect(rpcMock).not.toHaveBeenCalled();
+    expect(epicCreateCalls()).toHaveLength(0);
   });
 
   it("names the created Task and the record when the done record cannot be written", async () => {
@@ -821,12 +907,12 @@ describe("task create --idempotency-key", () => {
       throw new Error("EIO");
     });
     await expect(run({ idempotencyKey: "slot-1" })).rejects.toThrow("EIO");
-    expect(rpcMock).not.toHaveBeenCalled();
+    expect(epicCreateCalls()).toHaveLength(0);
     expect(await recordFiles()).toEqual([]);
 
     const rerun = await run({ idempotencyKey: "slot-1" });
     expect(rerun.data).toMatchObject({ alreadyCreated: false });
-    expect(rpcMock).toHaveBeenCalledTimes(2);
+    expect(epicCreateCalls()).toHaveLength(1);
   });
 
   it("does not tell the user to delete a record it cannot read back after a failed done write", async () => {
@@ -1059,8 +1145,24 @@ describe("task create: a signed-out Terminal login", () => {
     return written.fingerprint;
   }
 
-  it("sends the one signed-in profile when no --profile was given", async () => {
-    listThenCreate([signedIn]);
+  it("sends the first enabled signed-in profile in the host's order when no --profile was given", async () => {
+    const [ambient, work] = signedIn.profiles;
+    listThenCreate([
+      {
+        ...signedIn,
+        profiles: [
+          ambient,
+          { ...work, profileId: "profile-off", enabled: false },
+          {
+            ...work,
+            profileId: "profile-out",
+            auth: { status: "unauthenticated" },
+          },
+          work,
+          { ...work, profileId: "profile-home" },
+        ],
+      },
+    ]);
     await run({});
     expect(sentRequest(0).chat?.initialMessage?.settings.profileId).toBe(
       "profile-work",

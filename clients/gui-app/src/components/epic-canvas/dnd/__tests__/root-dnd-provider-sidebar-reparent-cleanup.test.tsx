@@ -1,10 +1,8 @@
 /**
- * The provider's cleanup structure in `handleDragEnd`
- * (`root-dnd-provider.tsx`): the end-of-drag cleanup - `dragEnded()` included
- * - runs in a `finally` around the `commitSidebarReparentDrop` call, so a
- * throw out of the commit cannot wedge the store mid-drag with stale refs
- * until the tree remounts. The commit is a stub that throws: this test's
- * subject is the provider's cleanup, not any reason a commit might fail.
+ * `handleDragEnd` (`root-dnd-provider.tsx`) wraps `commitSidebarReparentDrop`
+ * in try/catch/finally so a throw out of the commit still runs the end-of-drag
+ * cleanup, `dragEnded()` included. This file forces that throw and proves the
+ * drag still ends. The subject is the provider's cleanup structure.
  *
  * Drives the REAL `RootDndProvider` with a real dnd-kit pointer gesture
  * (mirrors `root-dnd-provider-t9-round4.test.tsx`) - a `sidebar-node` drag

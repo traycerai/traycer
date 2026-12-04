@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { useComposerDraftStore } from "../composer-draft-store";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
-const STORAGE_KEY = "traycer-gui-app:composer-drafts";
+const STORAGE_KEY = "traycer-gui-app:composer-drafts-by-task";
 
 function pendingB64ImageDoc(): JsonContent {
   return {
@@ -84,7 +86,9 @@ describe("composer draft store: base64 strip at the persist boundary", () => {
   it("persists a hash-only shape while the in-memory draft keeps the pending b64 node", () => {
     const taskId = "chat-with-pending-image";
     const content = pendingB64ImageDoc();
-    useComposerDraftStore.getState().setSnapshot(taskId, content, null);
+    useComposerDraftStore
+      .getState()
+      .setSnapshot(epic1Chat(taskId), content, null);
 
     // The write already happened synchronously via zustand's persist
     // middleware subscription; drive partialize directly too, matching what
@@ -96,8 +100,11 @@ describe("composer draft store: base64 strip at the persist boundary", () => {
     if (partialized === undefined) return;
 
     // (a) The PERSISTED shape carries no b64content anywhere.
-    expect(containsB64String(partialized.drafts[taskId])).toBe(false);
-    const persistedContent = partialized.drafts[taskId]?.content;
+    expect(
+      containsB64String(partialized.drafts[chatDraftKey(epic1Chat(taskId))]),
+    ).toBe(false);
+    const persistedContent =
+      partialized.drafts[chatDraftKey(epic1Chat(taskId))]?.content;
     expect(persistedContent).toBeDefined();
     expect(JSON.stringify(persistedContent)).not.toContain("b64content");
 
@@ -105,12 +112,15 @@ describe("composer draft store: base64 strip at the persist boundary", () => {
     // for the b64 absence property, proving the seam that fires the write
     // matches what we drove directly above.
     const fromStorage = persistedDraftsFromLocalStorage();
-    expect(containsB64String(fromStorage[taskId])).toBe(false);
+    expect(
+      containsB64String(fromStorage[chatDraftKey(epic1Chat(taskId))]),
+    ).toBe(false);
 
     // (c) The LIVE in-memory store still holds the original pending b64
     // node — it is the ingest job's work token, and stripping it in memory
     // would break the background ingest / remount re-entry.
-    const live = useComposerDraftStore.getState().drafts[taskId];
+    const live =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))];
     expect(live).toBeDefined();
     if (live === undefined) return;
     expect(containsB64String(live.content)).toBe(true);
@@ -130,7 +140,7 @@ describe("composer draft store: base64 strip at the persist boundary", () => {
     const caret = { from: 4, to: 4 };
     useComposerDraftStore
       .getState()
-      .setSnapshot(pendingId, pendingB64ImageDoc(), caret);
+      .setSnapshot(epic1Chat(pendingId), pendingB64ImageDoc(), caret);
 
     const options = useComposerDraftStore.persist.getOptions();
     const partialized = options.partialize?.(useComposerDraftStore.getState());
@@ -138,17 +148,22 @@ describe("composer draft store: base64 strip at the persist boundary", () => {
     if (partialized === undefined) return;
 
     // Stripped: the caret cannot be trusted against the shorter document.
-    expect(partialized.drafts[pendingId]?.selection).toBeNull();
+    expect(
+      partialized.drafts[chatDraftKey(epic1Chat(pendingId))]?.selection,
+    ).toBeNull();
     // ...and the in-memory draft still has both the node and the caret, which
     // is what the live editor is actually pointing at.
-    const live = useComposerDraftStore.getState().drafts[pendingId];
+    const live =
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey(epic1Chat(pendingId))
+      ];
     expect(live?.selection).toEqual(caret);
     expect(containsB64String(live?.content)).toBe(true);
 
     // The CONTROL: nothing pending, nothing removed, caret preserved.
     const cleanId = "chat-caret-with-nothing-to-strip";
     useComposerDraftStore.getState().setSnapshot(
-      cleanId,
+      epic1Chat(cleanId),
       {
         type: "doc",
         content: [
@@ -158,7 +173,9 @@ describe("composer draft store: base64 strip at the persist boundary", () => {
       caret,
     );
     const afterClean = options.partialize?.(useComposerDraftStore.getState());
-    expect(afterClean?.drafts[cleanId]?.selection).toEqual(caret);
+    expect(
+      afterClean?.drafts[chatDraftKey(epic1Chat(cleanId))]?.selection,
+    ).toEqual(caret);
   });
 
   it("carries a hash-only node through the persisted shape unchanged (nothing to strip)", () => {
@@ -184,13 +201,19 @@ describe("composer draft store: base64 strip at the persist boundary", () => {
         },
       ],
     };
-    useComposerDraftStore.getState().setSnapshot(taskId, content, null);
+    useComposerDraftStore
+      .getState()
+      .setSnapshot(epic1Chat(taskId), content, null);
 
     const options = useComposerDraftStore.persist.getOptions();
     const partialized = options.partialize?.(useComposerDraftStore.getState());
     expect(partialized).toBeDefined();
     if (partialized === undefined) return;
-    expect(partialized.drafts[taskId]?.content).toEqual(content);
-    expect(containsB64String(partialized.drafts[taskId])).toBe(false);
+    expect(
+      partialized.drafts[chatDraftKey(epic1Chat(taskId))]?.content,
+    ).toEqual(content);
+    expect(
+      containsB64String(partialized.drafts[chatDraftKey(epic1Chat(taskId))]),
+    ).toBe(false);
   });
 });

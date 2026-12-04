@@ -12,6 +12,8 @@ import {
   dropComposerAbsentFromList,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 const EMPTY = {
   type: "doc" as const,
@@ -42,24 +44,8 @@ describe("composer draft host-mirror bookkeeping", () => {
     resetDraftMirrorCoordinatorForTests();
   });
 
-  it("renames the store key to chatId and withholds upserts until targetEpicId is bound", () => {
-    bindComposerDraftHost("chat-1", "host-a");
-    // Typed, not `EMPTY`: an empty draft with no host row is withheld by its
-    // own rule (`isNeverTypedEmptyComposerDraft`), which would make the
-    // `targetEpicId` gate below pass for the wrong reason.
-    useComposerDraftStore.getState().setSnapshot("chat-1", TYPED, null);
-    expect(collectDraftMirrorDirtyWrites("host-a")).toEqual([]);
-    useComposerDraftStore.getState().bindTarget("chat-1", "epic-1");
-    const dirty = collectDraftMirrorDirtyWrites("host-a");
-    expect(dirty).toHaveLength(1);
-    expect(dirty[0]?.write.kind).toBe("chat-composer");
-    expect(dirty[0]?.write.target.epicId).toBe("epic-1");
-    expect(dirty[0]?.write.target.chatId).toBe("chat-1");
-    expect(collectComposerDirtyWrites()[0]?.chatId).toBe("chat-1");
-  });
-
   it("mirrors a draft carrying a canvas annotation without the annotation, which stays in the local store", () => {
-    bindComposerDraftHost("chat-canvas", "host-a");
+    bindComposerDraftHost(epic1Chat("chat-canvas"), "host-a");
     const canvasAnnotation = canvasAnnotationRecordSchema.parse({
       kind: "browser-annotation",
       annotationId: "canvas-ann-1",
@@ -78,9 +64,8 @@ describe("composer draft host-mirror bookkeeping", () => {
       imageHash: null,
     });
     const store = useComposerDraftStore.getState();
-    store.setSnapshot("chat-canvas", TYPED, null);
-    store.bindTarget("chat-canvas", "epic-1");
-    store.addBrowserAnnotation("chat-canvas", canvasAnnotation);
+    store.setSnapshot(epic1Chat("chat-canvas"), TYPED, null);
+    store.addBrowserAnnotation(epic1Chat("chat-canvas"), canvasAnnotation);
 
     const dirty = collectDraftMirrorDirtyWrites("host-a");
 
@@ -90,15 +75,16 @@ describe("composer draft host-mirror bookkeeping", () => {
     expect(serialized).not.toContain("canvas-ann-1");
     expect(serialized).not.toContain("canvas-only comment");
     expect(
-      useComposerDraftStore.getState().drafts["chat-canvas"]
-        ?.browserAnnotations,
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey(epic1Chat("chat-canvas"))
+      ]?.browserAnnotations,
     ).toEqual([canvasAnnotation]);
   });
 
   it("does not clear typed content when another host's list omits the draft", () => {
     useComposerDraftStore.setState({
       drafts: {
-        "chat-x": {
+        [chatDraftKey(epic1Chat("chat-x"))]: {
           content: TYPED,
           selection: { from: 1, to: 8 },
           browserAnnotations: [],
@@ -106,7 +92,6 @@ describe("composer draft host-mirror bookkeeping", () => {
           revision: 2,
           draftId: "draft-x",
           hostRevision: 4,
-          targetEpicId: "epic-1",
           lastTouchedAt: 1,
           generation: 1,
           syncedGeneration: 1,
@@ -122,27 +107,38 @@ describe("composer draft host-mirror bookkeeping", () => {
     dropComposerAbsentFromList(
       "host-b",
       new Set(),
-      new Map([["chat-x", "host-a"]]),
+      new Map([[chatDraftKey(epic1Chat("chat-x")), "host-a"]]),
     );
-    const draft = useComposerDraftStore.getState().drafts["chat-x"];
+    const draft =
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey(epic1Chat("chat-x"))
+      ];
     expect(draft?.content).toEqual(TYPED);
     expect(draft?.resetEpoch).toBe(3);
     expect(draft?.hostRevision).toBe(4);
   });
 
   it("clears a stale second-window editor when the host delete frame arrives", () => {
-    useComposerDraftStore.getState().setSnapshot("chat-window-b", TYPED, {
-      from: 1,
-      to: 8,
-    });
-    const before = useComposerDraftStore.getState().drafts["chat-window-b"];
+    useComposerDraftStore
+      .getState()
+      .setSnapshot(epic1Chat("chat-window-b"), TYPED, {
+        from: 1,
+        to: 8,
+      });
+    const before =
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey(epic1Chat("chat-window-b"))
+      ];
     if (before?.draftId === null || before?.draftId === undefined) {
       throw new Error("missing draft id");
     }
 
     applyComposerHostDelete(before.draftId);
 
-    const after = useComposerDraftStore.getState().drafts["chat-window-b"];
+    const after =
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey(epic1Chat("chat-window-b"))
+      ];
     expect(after?.content).toEqual(EMPTY);
     expect(after?.resetEpoch).toBe(before.resetEpoch + 1);
   });
@@ -177,7 +173,7 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
   it("does not collect a dirty draft that is empty and has never been typed into", () => {
     useComposerDraftStore.setState({
       drafts: {
-        "chat-empty": {
+        [chatDraftKey(epic1Chat("chat-empty"))]: {
           content: EMPTY,
           selection: null,
           browserAnnotations: [],
@@ -186,7 +182,6 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
           revision: 0,
           draftId: "draft-empty",
           hostRevision: 0,
-          targetEpicId: "epic-1",
           lastTouchedAt: 1,
           generation: 1,
           syncedGeneration: 0,
@@ -206,7 +201,7 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
   it("collects the same draft once it has typed content", () => {
     useComposerDraftStore.setState({
       drafts: {
-        "chat-empty": {
+        [chatDraftKey(epic1Chat("chat-empty"))]: {
           content: TYPED,
           selection: null,
           browserAnnotations: [],
@@ -214,7 +209,6 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
           revision: 1,
           draftId: "draft-empty",
           hostRevision: 0,
-          targetEpicId: "epic-1",
           lastTouchedAt: 1,
           generation: 1,
           syncedGeneration: 0,
@@ -230,7 +224,7 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
 
     const dirty = collectComposerDirtyWrites();
     expect(dirty).toHaveLength(1);
-    expect(dirty[0]?.chatId).toBe("chat-empty");
+    expect(dirty[0]?.address.chatId).toBe("chat-empty");
     expect(dirty[0]?.draft.content).toEqual(TYPED);
   });
 
@@ -241,7 +235,7 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
   it("still collects an erased draft whose first upsert never acked", () => {
     useComposerDraftStore.setState({
       drafts: {
-        "chat-synced": {
+        [chatDraftKey(epic1Chat("chat-synced"))]: {
           content: EMPTY,
           selection: null,
           browserAnnotations: [],
@@ -249,7 +243,6 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
           revision: 2,
           draftId: "draft-synced",
           hostRevision: 0,
-          targetEpicId: "epic-1",
           lastTouchedAt: 1,
           generation: 2,
           syncedGeneration: 1,
@@ -265,7 +258,7 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
 
     const dirty = collectComposerDirtyWrites();
     expect(dirty).toHaveLength(1);
-    expect(dirty[0]?.chatId).toBe("chat-synced");
+    expect(dirty[0]?.address.chatId).toBe("chat-synced");
     expect(dirty[0]?.draft.content).toEqual(EMPTY);
   });
 });
@@ -334,7 +327,6 @@ describe("collectComposerDirtyWrites: pending inline image node race rule", () =
       revision: 1,
       draftId: "draft-pending-image",
       hostRevision: 0,
-      targetEpicId: "epic-1",
       lastTouchedAt: 1,
       generation: 1,
       syncedGeneration: 0,
@@ -351,7 +343,10 @@ describe("collectComposerDirtyWrites: pending inline image node race rule", () =
 
   it("does not collect a draft while it still holds a pending (b64content) image node", () => {
     useComposerDraftStore.setState({
-      drafts: { "chat-pending": draftWith(WITH_PENDING_IMAGE) },
+      drafts: {
+        [chatDraftKey(epic1Chat("chat-pending"))]:
+          draftWith(WITH_PENDING_IMAGE),
+      },
     });
 
     expect(collectComposerDirtyWrites()).toEqual([]);
@@ -359,11 +354,14 @@ describe("collectComposerDirtyWrites: pending inline image node race rule", () =
 
   it("collects the same draft once the rewrite has landed (hash-only)", () => {
     useComposerDraftStore.setState({
-      drafts: { "chat-pending": draftWith(WITH_HASH_ONLY_IMAGE) },
+      drafts: {
+        [chatDraftKey(epic1Chat("chat-pending"))]:
+          draftWith(WITH_HASH_ONLY_IMAGE),
+      },
     });
 
     const dirty = collectComposerDirtyWrites();
     expect(dirty).toHaveLength(1);
-    expect(dirty[0]?.chatId).toBe("chat-pending");
+    expect(dirty[0]?.address.chatId).toBe("chat-pending");
   });
 });

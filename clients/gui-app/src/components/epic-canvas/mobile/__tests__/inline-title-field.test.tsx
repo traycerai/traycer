@@ -144,6 +144,18 @@ describe("<InlineTitleField />", () => {
     expect(onCommit).toHaveBeenCalledWith("New title");
   });
 
+  it.each([
+    ["while composing", { isComposing: true }],
+    ["as Safari reports it", { keyCode: 229 }],
+  ])("leaves an IME-confirming Enter to the composition %s", (_name, init) => {
+    render(<InlineTitleField {...DEFAULT_PROPS} />);
+    const input = openEdit();
+    fireEvent.change(input, { target: { value: "Half typed" } });
+    fireEvent.keyDown(input, { key: "Enter", ...init });
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(screen.getByTestId("title-field-input")).toBe(input);
+  });
+
   it("Escape cancels the edit without committing and restores the button", () => {
     render(<InlineTitleField {...DEFAULT_PROPS} />);
     const input = openEdit();

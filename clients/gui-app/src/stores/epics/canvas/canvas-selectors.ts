@@ -7,6 +7,7 @@
  */
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import type { EpicNodeRecord } from "@/lib/artifacts/node-display";
 import {
   type EpicCanvasTileRef,
@@ -146,14 +147,6 @@ export interface TileRefLivenessCheck {
   readonly hasLiveRecord: (id: string) => boolean;
   readonly isCloudKnown: (id: string) => boolean;
   readonly recordListAuthorizesChatAbsence: boolean;
-  /**
-   * Whether `epic.listTuiAgents` has answered, so a same-host terminal agent's
-   * absence is evidence. A doc entry or a push delta can add a row, and a delta
-   * can retract one it names, but only the answered list can show that a row
-   * which never arrived is gone, so before the answer a missing row says
-   * nothing about the agent.
-   */
-  readonly recordListAuthorizesTuiAgentAbsence: boolean;
 }
 
 /**
@@ -172,7 +165,7 @@ export interface TileRefLivenessCheck {
  * together, and this is what makes that structural instead of aspirational.
  */
 export function isHostAuthoritativeRef(ref: EpicCanvasTileRef): boolean {
-  return ref.type === "chat" || ref.type === "terminal-agent";
+  return ref.type === "chat";
 }
 
 export function isTileRefRecordLive(
@@ -190,14 +183,7 @@ export function isTileRefRecordLive(
   // Its record is HOST-AUTHORITATIVE - it lives in the owner host's own
   // registry - so a cross-host live tab legitimately has no local record, and
   // reaping it here is what turned those clicks into silent no-ops.
-  //
-  // Terminal agents joined that population in the roster's phase 2. Before it
-  // they were doc-shared, so a projection miss really did mean deleted on any
-  // host; now this device may hold a REPLICA of an agent bound to another of
-  // the user's machines, and a replica arrives on the feed's schedule - so a
-  // cold open, or any window before the inbox has caught up, would read as
-  // "remotely deleted" and auto-close a tile whose agent is alive on its own
-  // host. Artifacts are still doc-shared and still excluded.
+  // Artifacts are doc-shared and excluded.
   //
   // Mirrors `isRemotelyDeleted` in `tab-group-view.tsx`: the two
   // record-liveness gates must agree, or a click opens a tile the surface
@@ -211,9 +197,6 @@ export function isTileRefRecordLive(
   }
   if (pendingCreateArtifactIds.has(ref.id)) return true;
   if (hasLiveRecord(ref.id)) return true;
-  if (ref.type === "terminal-agent") {
-    return !liveness.recordListAuthorizesTuiAgentAbsence;
-  }
   if (ref.type !== "chat") return false;
   if (isCloudKnown(ref.id)) return true;
   return !liveness.recordListAuthorizesChatAbsence;
@@ -287,7 +270,7 @@ export function useActiveTileRef(
  * Same active-tile resolution and filtering as
  * {@link makeSelectActiveEpicArtifactId}, but returns the ref itself rather
  * than just its id - callers that need to discriminate the active tile's
- * kind (e.g. "chat" vs "terminal-agent" for support-context capture) would
+ * kind (e.g. "chat" vs an artifact for support-context capture) would
  * otherwise have to re-walk the pane tree.
  */
 export function makeSelectActiveEpicArtifactRef(tabId: string | undefined) {
@@ -538,25 +521,28 @@ export function useOpenTileContentIds(
   }, [tiles]);
 }
 
-const EMPTY_CHAT_IDS: ReadonlySet<string> = new Set();
+const EMPTY_CHAT_KEYS: ReadonlySet<string> = new Set();
 
 /**
- * Chat ids open as a tile ANYWHERE in this window - every view tab IN THE
- * HEADER STRIP, every pane, background strip tabs included (a click away, not
- * somewhere else). The drafts list reads it to mark a row `Open`, which is a
- * question about the whole window rather than the tab the popover happens to
- * be in.
+ * Chats open as a tile ANYWHERE in this window - every view tab IN THE HEADER
+ * STRIP, every pane, background strip tabs included (a click away, not
+ * somewhere else) - as `chatDraftKey`s of the chat in its tab's task. The
+ * drafts list reads it to mark a row `Open`, which is a question about the
+ * whole window rather than the tab the popover happens to be in. The task is
+ * part of the key because two tasks can each hold a chat with the same id.
  *
  * Content ids, not instance ids: the same chat can be open in two tiles and
  * the caller wants one answer.
  */
-export function selectOpenChatIds(state: EpicCanvasStore): ReadonlySet<string> {
-  const ids = collectOpenChatIdList(state);
-  return ids.length === 0 ? EMPTY_CHAT_IDS : new Set(ids);
+export function selectOpenChatDraftKeys(
+  state: EpicCanvasStore,
+): ReadonlySet<string> {
+  const keys = collectOpenChatDraftKeyList(state);
+  return keys.length === 0 ? EMPTY_CHAT_KEYS : new Set(keys);
 }
 
 // The list form exists for the hook below: `useShallow` compares an ARRAY
-// element-wise, so the memoized Set is rebuilt only when the ids really move.
+// element-wise, so the memoized Set is rebuilt only when the keys really move.
 // SORTED for exactly that reason - the walk yields traversal order, so
 // dragging a tab within its pane (or between panes) would otherwise hand the
 // shallow compare a permuted array with identical membership and mint a new
@@ -566,28 +552,31 @@ export function selectOpenChatIds(state: EpicCanvasStore): ReadonlySet<string> {
 // the tab from the order and deliberately keeps its canvas so reopening can
 // restore it, so a walk over the map badges chats in tabs the user closed.
 // Background tabs are unaffected - they are still in the order.
-function collectOpenChatIdList(state: EpicCanvasStore): ReadonlyArray<string> {
-  const ids = new Set<string>();
+function collectOpenChatDraftKeyList(
+  state: EpicCanvasStore,
+): ReadonlyArray<string> {
+  const keys = new Set<string>();
   for (const tabId of state.openTabOrder) {
     const canvas = state.canvasByTabId[tabId];
-    if (canvas === undefined) continue;
+    const epicId = state.tabsById[tabId]?.epicId;
+    if (canvas === undefined || epicId === undefined) continue;
     for (const pane of collectPanes(canvas.root)) {
       for (const instanceId of pane.tabInstanceIds) {
         const ref = canvas.tilesByInstanceId[instanceId];
         if (ref === undefined || ref.type !== "chat") continue;
-        ids.add(ref.id);
+        keys.add(chatDraftKey({ epicId, chatId: ref.id }));
       }
     }
   }
-  return [...ids].sort();
+  return [...keys].sort();
 }
 
-/** {@link selectOpenChatIds} as a hook, stable by CONTENTS across renders. */
-export function useOpenChatIds(): ReadonlySet<string> {
-  const ids = useEpicCanvasStore(useShallow(collectOpenChatIdList));
+/** {@link selectOpenChatDraftKeys} as a hook, stable by CONTENTS across renders. */
+export function useOpenChatDraftKeys(): ReadonlySet<string> {
+  const keys = useEpicCanvasStore(useShallow(collectOpenChatDraftKeyList));
   return useMemo(
-    () => (ids.length === 0 ? EMPTY_CHAT_IDS : new Set(ids)),
-    [ids],
+    () => (keys.length === 0 ? EMPTY_CHAT_KEYS : new Set(keys)),
+    [keys],
   );
 }
 

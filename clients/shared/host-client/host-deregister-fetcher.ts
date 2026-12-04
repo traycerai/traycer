@@ -11,19 +11,13 @@ import { composeRequestAbort, untilAborted } from "../auth/request-abort";
  * WHAT THE ROUTE ACTUALLY DOES, because the UI copy has to be true of it:
  * it stamps `deregisteredAt` and drops the host's liveness record. It does NOT
  * revoke. The `hostId` survives, so nothing about the machine changes and no
- * data is deleted; the row simply stops being listed (`GET /api/v3/hosts`
- * filters `deregisteredAt: null`) and the host's own periodic call to the cloud
- * starts being rejected as not-registered.
+ * data is deleted; the row stops being listed (`GET /api/v3/hosts` filters
+ * `deregisteredAt: null`).
  *
- * A live host does NOT come back on its own, and the copy must not imply it
- * does. It reads that rejection as "not registered" and loops adopt → check in
- * → rejected → adopt, because nothing on that path calls `registerHost()` — the
- * only thing that would clear `deregisteredAt`. Signing in again on the machine
- * does not help either: the interactive login sits below the same early
- * return, so a fresh `traycer login` is never consulted while a matching
- * credential file exists. Coming back requires setting the host up again on
- * that machine, and because the row is deregistered rather than revoked, the
- * re-enrollment re-adopts the SAME id with its policy preserved.
+ * The computer then stays out of the account, even while it runs and holds its
+ * sign-in, until someone signs in on that computer after the removal; that
+ * sign-in brings back the same id with its name and settings. The sign-in
+ * service decides this when the host enrols, not the client.
  *
  * Deliberately never called "deregister" in user-facing copy: the GUI already
  * uses that word for OS-SERVICE deregistration (`HostController.deregisterService`),

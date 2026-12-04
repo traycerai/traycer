@@ -1,14 +1,21 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   afterEach,
   beforeEach,
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { WorktreeBindingSelectorRowV12 } from "@traycer/protocol/host";
 
@@ -60,16 +67,37 @@ vi.mock(
     useSandboxStaging: () => null,
   }),
 );
-vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
-  useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
-}));
+vi.mock(
+  "@/components/composer/use-staged-sandbox-send",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/composer/use-staged-sandbox-send")
+    >()),
+    useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
+  }),
+);
 // No sandbox is staged here, so the picker names no sandbox host to read.
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
-  useHostDirectoryEntry: () => null,
+  useHostDirectoryEntry: (hostId: string | null) =>
+    hostId === "host-new" ? { hostId } : null,
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () => null,
+  useHostClientForHostId: (hostId: string | null) =>
+    hostId === "host-new" ? hostId : null,
 }));
+vi.mock("@/lib/host/transport-key", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/host/transport-key")>();
+  return {
+    ...actual,
+    dialableHostEndpoint: (
+      entry: Parameters<typeof actual.dialableHostEndpoint>[0],
+    ) =>
+      entry?.hostId === "host-new"
+        ? "staged-sandbox-endpoint"
+        : actual.dialableHostEndpoint(entry),
+  };
+});
 
 vi.mock("@/hooks/agent/use-host-reachability", () => ({
   useHostReachability: () => ({
@@ -108,7 +136,8 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-1",
 }));
 
-vi.mock("@/lib/host", () => ({
+vi.mock("@/lib/host", async () => ({
+  ...(await vi.importActual<typeof import("@/lib/host")>("@/lib/host")),
   useHostBinding: () => ({
     directory: {
       refresh: () => Promise.resolve([]),
@@ -118,6 +147,7 @@ vi.mock("@/lib/host", () => ({
 }));
 
 import { MobileNewTerminalDialog } from "../mobile-new-terminal-dialog";
+import { NewTerminalStagedHandoff } from "@/components/epic-canvas/sidebar/new-terminal-staged-handoff";
 import { notifyStagedTerminalLaunch } from "@/components/epic-canvas/sidebar/new-terminal-staged-launch";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { hasTerminalPendingCreate } from "@/lib/terminals/pending-create-identity";
@@ -133,6 +163,23 @@ import {
   peekEpicTerminalDurableCreate,
   resetEpicTerminalDurableCreatesForTests,
 } from "@/lib/terminals/epic-terminal-durable-create-coordinator";
+import {
+  tabSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
+import {
+  readStagedSandbox,
+  useStagedSandboxStore,
+} from "@/stores/composer/staged-sandbox-store";
+import { runStagedSandbox } from "@/lib/sandboxes/staged-sandbox-run";
+import { sandboxMutationKeys } from "@/lib/query-keys";
+import {
+  created,
+  harness as stagedSandboxHarness,
+  listOf,
+  PERSONAL_NEW,
+  row,
+} from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
 
 const SEARCH_PLACEHOLDER = "Search repo, branch, or path…";
 
@@ -213,6 +260,43 @@ function renderDialogForLaunch(): {
   return { tabId, onOpenChange };
 }
 
+function DismissibleDialog(props: {
+  readonly tabId: string;
+  readonly onOpenChange: Mock<(open: boolean) => void>;
+  readonly onLaunched: (() => void) | null;
+}): ReactNode {
+  const [open, setOpen] = useState(true);
+  return (
+    <MobileNewTerminalDialog
+      epicId="epic-1"
+      tabId={props.tabId}
+      open={open}
+      onOpenChange={(nextOpen) => {
+        props.onOpenChange(nextOpen);
+        setOpen(nextOpen);
+      }}
+      onLaunched={props.onLaunched}
+    />
+  );
+}
+
+function renderDialogForDismissal(onLaunched: (() => void) | null): {
+  readonly tabId: string;
+  readonly onOpenChange: Mock<(open: boolean) => void>;
+} {
+  const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+  const onOpenChange = vi.fn();
+  render(
+    <DismissibleDialog
+      tabId={tabId}
+      onOpenChange={onOpenChange}
+      onLaunched={onLaunched}
+    />,
+    { wrapper: TestProviders },
+  );
+  return { tabId, onOpenChange };
+}
+
 function tabTiles(tabId: string): ReadonlyArray<EpicCanvasTileRef> {
   const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
   if (canvas === undefined) return [];
@@ -260,12 +344,16 @@ describe("<MobileNewTerminalDialog />", () => {
     };
     stubCoarsePointer(false);
     resetCanvas();
+    useStagedSandboxStore.setState({ bySurface: {} });
+    useSurfaceHostSelectionStore.getState().resetForTests();
   });
 
   afterEach(() => {
     bindingsQuery.current = null;
     cleanup();
     resetEpicTerminalDurableCreatesForTests();
+    useStagedSandboxStore.setState({ bySurface: {} });
+    useSurfaceHostSelectionStore.getState().resetForTests();
   });
 
   it("closes, and closes the sheet, when its tab launches the staged sandbox's terminal", () => {
@@ -288,6 +376,76 @@ describe("<MobileNewTerminalDialog />", () => {
     notifyStagedTerminalLaunch("tab-1");
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(onLaunched).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops a known create on explicit dialog dismissal and never launches it later", async () => {
+    const onLaunched = vi.fn();
+    const { tabId, onOpenChange } = renderDialogForDismissal(onLaunched);
+    const surfaceKey = tabSurfaceKey("new-terminal", tabId);
+    const settingsRequested = Promise.withResolvers<void>();
+    const settingsAnswer = Promise.withResolvers<"unsupported">();
+    onTestFinished(() => settingsAnswer.resolve("unsupported"));
+    const { auth, deps } = stagedSandboxHarness(
+      {
+        lists: [listOf(row({ state: "awake", guestConfigured: true }))],
+      },
+      true,
+      Date.now(),
+    );
+    const stop = vi.spyOn(auth, "runSandboxVerb");
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    useStagedSandboxStore.getState().report(surfaceKey, { sendTaken: true });
+    const running = runStagedSandbox(
+      surfaceKey,
+      false,
+      { taskId: null, resume: false },
+      {
+        ...deps,
+        readSettings: () => {
+          settingsRequested.resolve();
+          return settingsAnswer.promise;
+        },
+      },
+    );
+    await settingsRequested.promise;
+    expect(readStagedSandbox(surfaceKey)?.createdSandboxId).toBe(
+      created.accepted.sandboxId,
+    );
+    render(<NewTerminalStagedHandoff epicId="epic-1" tabId={tabId} />, {
+      wrapper: TestProviders,
+    });
+
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    await vi.waitFor(() => {
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+      expect(
+        screen.queryByTestId("mobile-epic-new-terminal-dialog"),
+      ).toBeNull();
+      const mutation = deps.queryClient.getMutationCache().find({
+        mutationKey: sandboxMutationKeys.releaseStop(
+          created.accepted.sandboxId,
+        ),
+      });
+      expect(mutation?.state.status).toBe("success");
+    });
+    expect(stop).toHaveBeenCalledExactlyOnceWith(
+      created.accepted.sandboxId,
+      "stop",
+      null,
+      expect.any(Number),
+    );
+
+    await act(async () => {
+      settingsAnswer.resolve("unsupported");
+      await running;
+    });
+
+    expect(readStagedSandbox(surfaceKey)).toBeNull();
+    expect(onLaunched).not.toHaveBeenCalled();
+    expect(tabTiles(tabId).filter((tile) => tile.type === "terminal")).toEqual(
+      [],
+    );
   });
 
   it("caps its height and pins Launch outside the scrolled region", () => {

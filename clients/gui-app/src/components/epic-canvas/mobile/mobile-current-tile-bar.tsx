@@ -5,14 +5,24 @@ import {
   MobileTileLabel,
   type MobileTileLabelParts,
 } from "@/components/epic-canvas/mobile/mobile-tile-label";
+import type { TerminalTabControl } from "@/components/epic-canvas/canvas/use-terminal-tab-control";
+import { useRenameCanvasTab } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
+import { InlineTitleField } from "@/components/epic-canvas/mobile/inline-title-field";
+import { tileRenameKind } from "@/components/epic-canvas/mobile/use-switcher-rename";
 import { Button } from "@/components/ui/button";
 import { SquareStack } from "lucide-react";
+import { useChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
+import { useTerminalRenameFor } from "@/hooks/terminal/use-terminal-rename-for-mutation";
 import { useChatStreamSyncState } from "@/hooks/chats/use-chat-stream-sync-state";
 import { usePublishSurfaceSync } from "@/hooks/sync/use-publish-surface-sync";
 import { useStreamSyncingSpell } from "@/hooks/sync/use-stream-syncing-spell";
 import { SURFACE_SYNC_RANK } from "@/stores/sync/surface-sync-store";
 import { NO_STREAM_SYNCING_SPELL } from "@/lib/sync/stream-syncing-state";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import { useEpicNodeHostId, useEpicPermissionRole } from "@/lib/epic-selectors";
+import { isEditableRole } from "@/lib/epic-permissions";
+import type { HostRpcRegistry } from "@/lib/host";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
 interface MobileCurrentTileBarProps {
@@ -44,12 +54,14 @@ interface MobileCurrentTileBarProps {
  * In the `bar` form under the phone's header it draws no row: the header names
  * the tile, and the name opens the task's open tabs. In the `bar` form under
  * the desktop chrome it is the tile bar, with no BETWEEN-tile navigation; the
- * minimap moves within the tile already on screen, and the title is a label,
- * never a control: a tap on this bar is almost always a reach for the tile
- * below it. Renaming a tile lives in the switcher row's actions menu.
+ * minimap moves within the tile already on screen. A tap on the title does
+ * nothing, because a tap on this bar is almost always a reach for the tile
+ * below it; press and hold renames the tile in place, as the task title above
+ * it does, for every kind with a name of its own and an editor's permission.
  *
  * Everywhere wider it is the pane's header, and the sheet is opened from here:
- * a Switch tab control past the minimap, and the name itself.
+ * a Switch tab control past the minimap, and the name itself. Renaming there
+ * stays in the sheet row's actions menu.
  *
  * Its icon and title are the tile's {@link MobileTileLabel}.
  */
@@ -122,14 +134,8 @@ function MobileCurrentTileBarBody(
     );
   }
   const { icon } = label;
-  const title = (
-    <span
-      data-testid="mobile-current-tile-title"
-      className="min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground"
-    >
-      {label.title}
-    </span>
-  );
+  const titleClassName =
+    "min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground";
 
   return (
     <div
@@ -147,7 +153,17 @@ function MobileCurrentTileBarBody(
         {onSwitch === null ? (
           <>
             {icon}
-            {title}
+            <MobileTileTitleField
+              // Per tile: a draft must never commit to the tile selected next.
+              key={tile.instanceId}
+              epicId={epicId}
+              tabId={tabId}
+              tile={tile}
+              title={label.title}
+              terminalControl={label.terminalControl}
+              terminalHostClient={label.terminalHostClient}
+              className={titleClassName}
+            />
           </>
         ) : (
           <Button
@@ -162,7 +178,12 @@ function MobileCurrentTileBarBody(
             onClick={onSwitch}
           >
             {icon}
-            {title}
+            <span
+              data-testid="mobile-current-tile-title"
+              className={titleClassName}
+            >
+              {label.title}
+            </span>
           </Button>
         )}
         <ContentMinimapButton tileInstanceId={tile.instanceId} />
@@ -182,5 +203,68 @@ function MobileCurrentTileBarBody(
         {trailing}
       </div>
     </div>
+  );
+}
+
+/**
+ * The bar's title, renamed in place on a hold: the canvas tab rename for agents
+ * and artifacts, the host authority for a raw terminal (nothing while it is
+ * still deciding, the legacy `terminal.rename` only off a capable host). Its
+ * own component so the pane header, which never renames, reads none of it.
+ */
+function MobileTileTitleField(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly tile: EpicCanvasTileRef;
+  readonly title: string;
+  readonly terminalControl: TerminalTabControl | null;
+  readonly terminalHostClient: HostClient<HostRpcRegistry> | null;
+  readonly className: string;
+}) {
+  const { epicId, tabId, tile, terminalControl, terminalHostClient } = props;
+  const canMutate = isEditableRole(useEpicPermissionRole());
+  // A chat the host's chat store cannot address must not become EDITABLE:
+  // refusing at commit would discard what was typed. A same-id row on another
+  // host cannot decide this tile's editability; its owning host validates.
+  const projectedHostId = useEpicNodeHostId(tile.id);
+  const matchesProjection =
+    projectedHostId === null || projectedHostId === tile.hostId;
+  const chatWriteRoute = useChatWriteRoute(
+    tile.type === "chat" && matchesProjection,
+    tile.id,
+  );
+  const terminalRenamable =
+    terminalControl === null ||
+    terminalControl.mode === "legacy" ||
+    (terminalControl.mode === "capable" && terminalControl.canMutate);
+  const rename = useRenameCanvasTab(epicId, tabId);
+  const { mutate: renameLegacyTerminal } =
+    useTerminalRenameFor(terminalHostClient);
+  const commit = (next: string): void => {
+    if (tile.type !== "terminal") {
+      rename(tile, next);
+      return;
+    }
+    if (terminalControl?.mode === "capable") {
+      terminalControl.rename(next);
+      return;
+    }
+    if (terminalControl?.mode === "unknown") return;
+    renameLegacyTerminal({ sessionId: tile.id, title: next });
+  };
+  const editable =
+    tileRenameKind(tile) !== null &&
+    canMutate &&
+    chatWriteRoute !== "unavailable" &&
+    terminalRenamable;
+  return (
+    <InlineTitleField
+      value={props.title}
+      editable={editable}
+      onCommit={commit}
+      inputLabel="Tab title"
+      testId="mobile-current-tile-title"
+      className={props.className}
+    />
   );
 }

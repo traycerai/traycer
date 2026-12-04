@@ -28,7 +28,11 @@ import {
 import { containsFileAttachments } from "@/lib/composer/file-attachments";
 import { NO_HOST_HELD_HASHES } from "@/lib/composer/host-held-image-hashes";
 import { submitHostHeldImageHashes } from "@/lib/composer/submit-host-held-image-hashes";
-import { captureComposerSubmitGeneration } from "@/lib/composer/composer-submit-generation";
+import {
+  captureComposerSubmitGeneration,
+  submitAccountChangedOnHost,
+  type ComposerSubmitAccount,
+} from "@/lib/composer/composer-submit-generation";
 import { reinlineRefusedSendContent } from "@/lib/drafts/draft-image-retry-content";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
 import {
@@ -77,9 +81,12 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatComposerSubmitInput } from "./chat-composer";
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 import { clearChatComposerDraft } from "./clear-chat-composer-draft";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 
 interface UseChatComposerSubmitArgs {
   readonly taskId: string;
+  /** This composer's chat in its task: where its draft is kept. */
+  readonly draftAddress: ChatDraftAddress;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly pickerStore: ComposerPickerStore;
   /**
@@ -117,9 +124,9 @@ interface UseChatComposerSubmitArgs {
   readonly hasPendingApprovals: boolean;
   readonly sendDisabled: boolean | undefined;
   /**
-   * The composer's own reason for `sendDisabled`, the same text its tooltip
-   * and status line carry. A submit refused because send is disabled says it
-   * once, so Enter is never silent. `null` when there is nothing to say.
+   * The reason shown in the composer's tooltip or status line. An attempted
+   * send blocked by `sendDisabled` or `workspaceBlocked` shows it once.
+   * `null` when there is no hint.
    */
   readonly sendDisabledHint: string | null;
   /**
@@ -233,6 +240,7 @@ export function useChatComposerSubmit(
 ): ChatComposerSubmitResult {
   const {
     taskId,
+    draftAddress,
     editorRef,
     pickerStore,
     toolbarStore,
@@ -264,21 +272,22 @@ export function useChatComposerSubmit(
     connectionStatus,
     sendDisabled,
     sendDisabledHint,
+    workspaceBlocked,
   });
   useLayoutEffect(() => {
     liveSendBlockRef.current = {
       connectionStatus,
       sendDisabled,
       sendDisabledHint,
+      workspaceBlocked,
     };
-  }, [connectionStatus, sendDisabled, sendDisabledHint]);
+  }, [connectionStatus, sendDisabled, sendDisabledHint, workspaceBlocked]);
   // When the last refused-submit line was written, for the window above.
   const lastRefusedSubmitLogAt = useRef<number | null>(null);
-  // Whether a refusal now would write a line: send is disabled and the window
-  // from the last line has passed. Asked BEFORE any work done for the log's
-  // sake, so a refused submit that would not log reads nothing.
+  // Check the live block and throttle before reading the draft for a refusal.
   const refusedSubmitLogDue = useCallback((): boolean => {
-    if (liveSendBlockRef.current.sendDisabled !== true) return false;
+    const { sendDisabled, workspaceBlocked } = liveSendBlockRef.current;
+    if (sendDisabled !== true && !workspaceBlocked) return false;
     const last = lastRefusedSubmitLogAt.current;
     return last === null || Date.now() - last >= REFUSED_SUBMIT_LOG_WINDOW_MS;
   }, []);
@@ -287,8 +296,6 @@ export function useChatComposerSubmit(
       if (!refusedSubmitLogDue()) return;
       lastRefusedSubmitLogAt.current = Date.now();
       const live = liveSendBlockRef.current;
-      // `sendDisabled` folds viewer role, profile and stream state, so the
-      // message is neutral and `connectionStatus` + `reason` discriminate.
       // Ids and a status only - never the draft, and no account identifier.
       appLogger.info("[composer] submit refused: send disabled", {
         chatId: taskId,
@@ -389,15 +396,18 @@ export function useChatComposerSubmit(
    * what the ref was for. The tick is consumed by a ref rather than cleared,
    * because clearing state inside an effect body is its own rule.
    */
-  const submitReentrySource = useRef<ChatComposerSubmitSource | null>(null);
+  const submitReentry = useRef<{
+    readonly source: ChatComposerSubmitSource;
+    readonly account: ComposerSubmitAccount | null;
+  } | null>(null);
   const [submitReentryTick, setSubmitReentryTick] = useState(0);
   const handledSubmitReentryTick = useRef(0);
 
   // Shared by the send and the side-chat paths so a refused one leaves the
   // text in place on both.
   const clearAcceptedDraft = useCallback((): void => {
-    clearChatComposerDraft({ taskId, pickerStore, editorRef });
-  }, [editorRef, pickerStore, taskId]);
+    clearChatComposerDraft({ taskId, draftAddress, pickerStore, editorRef });
+  }, [draftAddress, editorRef, pickerStore, taskId]);
 
   const finalizeSend = useCallback(
     (input: ChatComposerSubmitInput): boolean => {
@@ -428,15 +438,16 @@ export function useChatComposerSubmit(
       // mirror can replace it meanwhile; `revision` moves on every real
       // change (see `DraftState.revision`), and a newer draft is not the
       // sent text, so it stays.
-      const sentRevision = readComposerDraftSnapshot(taskId).revision;
+      const sentRevision = readComposerDraftSnapshot(draftAddress).revision;
       void accepted.then((confirmed) => {
         if (!confirmed) return;
-        if (readComposerDraftSnapshot(taskId).revision !== sentRevision) return;
+        if (readComposerDraftSnapshot(draftAddress).revision !== sentRevision)
+          return;
         clearAcceptedDraft();
       });
       return true;
     },
-    [appendMessage, clearAcceptedDraft, onSubmitMessage, taskId],
+    [appendMessage, clearAcceptedDraft, draftAddress, onSubmitMessage, taskId],
   );
 
   // The conditions that block a live submit, shared verbatim between the live
@@ -508,9 +519,7 @@ export function useChatComposerSubmit(
   const submitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
       // The checks that decide whether there is a message to send at all. A
-      // blocked submit runs them too, for the log's sake only: a refusal is
-      // worth a line when a sendable message was refused, not when Enter was
-      // pressed on an empty composer.
+      // blocked submit runs them too, so an empty composer raises no notice.
       //
       // Split from the model gate below: an unresolved model slug (catalog
       // not answered yet, which a fresh tab on a reconnecting host is) says
@@ -526,7 +535,7 @@ export function useChatComposerSubmit(
         // editor finishes initializing from that same stale initial content.
         if (editor === null || !editor.isReady()) return null;
         if (annotationPrepFlight.current) return null;
-        const { annotationRecords } = readDraftSidecars(taskId);
+        const { annotationRecords } = readDraftSidecars(draftAddress);
         const editorContent = editor.getJSON();
         const contentText =
           extractPlainTextFromComposerJSONContent(editorContent);
@@ -608,14 +617,8 @@ export function useChatComposerSubmit(
         // therefore describes the records read back on this line, which is what
         // lets `appendImageAttachmentAtoms` pair each record with its crop.
         const { annotationRecords: liveAnnotationRecords } =
-          readDraftSidecars(taskId);
-        const settings = buildChatRunSettings({
-          selection: toolbar.selection,
-          permission: toolbar.permission,
-          reasoning: toolbar.reasoning,
-          serviceTier: toolbar.serviceTier,
-          ultracode: toolbar.ultracode,
-        });
+          readDraftSidecars(draftAddress);
+        const settings = buildChatRunSettings(toolbar);
         const submittedContent = appendImageAttachmentAtoms(
           buildSubmittedChatJSONContent(
             sendableContent,
@@ -840,7 +843,7 @@ export function useChatComposerSubmit(
       // draft stands - and the user's next Enter goes through.
       const intent = {
         queueEditTargetId,
-        resetEpoch: readComposerDraftSnapshot(taskId).resetEpoch,
+        resetEpoch: readComposerDraftSnapshot(draftAddress).resetEpoch,
       };
       // The draft this submit is FOR, by its OTHER carrier. `resetEpoch` above
       // answers "is this still the same submit"; this answers "is this still the
@@ -853,7 +856,7 @@ export function useChatComposerSubmit(
       // attached or taken back during the read moves it, the same as a
       // keystroke, and neither needs a guard of its own.
       const generation = captureComposerSubmitGeneration(
-        () => readComposerDraftSnapshot(taskId).revision,
+        () => readComposerDraftSnapshot(draftAddress).revision,
       );
 
       if (annotationRecords.length === 0 && pendingImageHashes.length === 0) {
@@ -867,6 +870,10 @@ export function useChatComposerSubmit(
         return;
       }
 
+      const submittedAccount =
+        toolbar.catalog.defaultsSignedOutAccount === true
+          ? { ...toolbar.selection, hostId: targetHostId }
+          : null;
       annotationPrepFlight.current = true;
       setAnnotationPreparationPending(true);
       // The captured document is the only thing still naming these bytes if the
@@ -935,7 +942,7 @@ export function useChatComposerSubmit(
               // item's destination. The only plain abort here.
               if (
                 queueEditTargetIdRef.current !== intent.queueEditTargetId ||
-                readComposerDraftSnapshot(taskId).resetEpoch !==
+                readComposerDraftSnapshot(draftAddress).resetEpoch !==
                   intent.resetEpoch
               ) {
                 return;
@@ -1001,7 +1008,7 @@ export function useChatComposerSubmit(
             // is written down: it holds by ARGUMENT about today's control flow,
             // not by construction, and the argument dies the day someone adds
             // an await to the fast path.
-            if (submitReentrySource.current === null) {
+            if (submitReentry.current === null) {
               submitReentryAttempt.current = 0;
             }
             return;
@@ -1024,7 +1031,7 @@ export function useChatComposerSubmit(
           // existed to produce - one send, current text. Recorded because the
           // direct call this replaced could not be dropped, so the property is
           // new.
-          submitReentrySource.current = source;
+          submitReentry.current = { source, account: submittedAccount };
           setSubmitReentryTick((tick) => tick + 1);
         },
       ).catch((error: unknown) => {
@@ -1051,6 +1058,7 @@ export function useChatComposerSubmit(
       // returns. Listing them would rebuild the callback for values it no
       // longer reads.
       clearAcceptedDraft,
+      draftAddress,
       editorRef,
       finalizeSend,
       onSideChat,
@@ -1096,11 +1104,21 @@ export function useChatComposerSubmit(
   useLayoutEffect(() => {
     if (submitReentryTick === handledSubmitReentryTick.current) return;
     handledSubmitReentryTick.current = submitReentryTick;
-    const source = submitReentrySource.current;
-    if (source === null) return;
-    submitReentrySource.current = null;
-    submitDraft(source);
-  }, [submitReentryTick, submitDraft]);
+    const reentry = submitReentry.current;
+    if (reentry === null) return;
+    submitReentry.current = null;
+    if (
+      reentry.account !== null &&
+      submitAccountChangedOnHost(reentry.account, {
+        ...toolbarStore.getState().selection,
+        hostId: targetHostId,
+      })
+    ) {
+      submitReentryAttempt.current = 0;
+      return;
+    }
+    submitDraft(reentry.source);
+  }, [submitReentryTick, submitDraft, targetHostId, toolbarStore]);
 
   const restartStagedConflict = useCallback(
     (pendingConflict: PendingSteerConflict): void => {
@@ -1188,7 +1206,7 @@ export function useChatComposerSubmit(
       const staged = pendingConflict;
       const intent = {
         queueEditTargetId: queueEditTargetIdRef.current,
-        resetEpoch: readComposerDraftSnapshot(taskId).resetEpoch,
+        resetEpoch: readComposerDraftSnapshot(draftAddress).resetEpoch,
       };
       void reinlineRefusedSendContent({
         content: staged.content,
@@ -1209,7 +1227,8 @@ export function useChatComposerSubmit(
           // replaced, across this newly added wait.
           if (
             queueEditTargetIdRef.current !== intent.queueEditTargetId ||
-            readComposerDraftSnapshot(taskId).resetEpoch !== intent.resetEpoch
+            readComposerDraftSnapshot(draftAddress).resetEpoch !==
+              intent.resetEpoch
           ) {
             return;
           }
@@ -1247,6 +1266,7 @@ export function useChatComposerSubmit(
     }
     restartStagedConflict(pendingConflict);
   }, [
+    draftAddress,
     getDraftBlobBridgeSupported,
     noteRefusedSubmit,
     pendingConflict,
@@ -1314,8 +1334,10 @@ interface ComposerDraftSidecars {
  * The draft's non-document sidecar array, read live. Both the pre-flight read
  * and the post-async finalize go through here so they can never diverge.
  */
-function readDraftSidecars(taskId: string): ComposerDraftSidecars {
-  const draft = readComposerDraftSnapshot(taskId);
+function readDraftSidecars(
+  draftAddress: ChatDraftAddress,
+): ComposerDraftSidecars {
+  const draft = readComposerDraftSnapshot(draftAddress);
   return { annotationRecords: draft.browserAnnotations };
 }
 

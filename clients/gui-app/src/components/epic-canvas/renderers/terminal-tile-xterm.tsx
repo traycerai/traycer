@@ -197,9 +197,8 @@ export interface TerminalXtermHostProps {
    * persistent xterm engine cached across unmount when true, so splitting a
    * pane / switching tabs / reopening does not dispose the `Terminal` and lose
    * its scrollback. Mirrors the lease-free retention rules in
-   * `TerminalSessionRegistry`: a running terminal-agent's handle is kept warm
-   * indefinitely and a running plain terminal's lingers for the release-linger
-   * window, and in both cases the session store's writer keeps pointing at
+   * `TerminalSessionRegistry`: a running terminal's handle lingers for the
+   * release-linger window, and the session store's writer keeps pointing at
    * this engine - so the engine must outlive the unmount with it, or the
    * reattach would render blank (the host snapshot was already consumed).
    * Exited sessions pass false: their handle is torn down with the tile, and

@@ -178,7 +178,7 @@ export function sourceToTileRef(
   }
   if (source.kind === ACTIVE_AGENT_DND_TYPE) {
     // The payload preserves the agent's bound host; never substitute the app's
-    // currently selected host for a chat or terminal-agent tile.
+    // currently selected host for a chat tile.
     return makeOpenableNodeRef({ ...source.agent, instanceId: uuidv4() });
   }
   return null;
@@ -688,11 +688,12 @@ export interface SidebarReparentDropInput {
  * (Decision D: this closes the drag-over->drag-end TOCTOU), then enqueues the
  * artifact's `reparent-artifact` write command.
  *
- * Only an artifact moves: a chat or terminal agent is never nested under
- * another, nor moved to the top level, by a drag (the preview offers no such
- * drop either). Silent no-op when the session is gone, the node is not an
- * artifact, or the re-check fails - matching the "invalid drop = silent
- * cancel" rule.
+ * Only an artifact moves: a chat is never nested under another, nor moved to
+ * the top level, by a drag (the preview offers no such drop either). Silent
+ * no-op when the session is gone, the node is not an artifact, or the re-check
+ * fails - matching the "invalid drop = silent cancel" rule. `handleDragEnd`
+ * ends the drag in a `finally`, so no escape from this function can strand the
+ * session.
  */
 export function commitSidebarReparentDrop(
   input: SidebarReparentDropInput,

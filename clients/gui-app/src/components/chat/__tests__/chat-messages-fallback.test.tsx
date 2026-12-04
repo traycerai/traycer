@@ -989,10 +989,15 @@ function ManualSwitchTrigger(props: {
     hostId: HOST_ID,
   });
   const client = useHostClientForHostId(HOST_ID);
-  const { mutate } = useFallbackRunManualRung(client, CHAT_ID, publish, {
-    inlineMenuOpen: false,
-    publishUnattended,
-  });
+  const { mutate } = useFallbackRunManualRung(
+    client,
+    { epicId: EPIC_ID, chatId: CHAT_ID },
+    publish,
+    {
+      inlineMenuOpen: false,
+      publishUnattended,
+    },
+  );
   return (
     <button
       type="button"

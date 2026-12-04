@@ -18,6 +18,7 @@ import {
   type ProfileRateLimitSeverity,
 } from "@/lib/rate-limits/rate-limit-scope-match";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
+import { isProviderUsageAllowed } from "@/lib/rate-limit-providers";
 import {
   useProfileRoutedModels,
   type ModelForProfile,
@@ -366,7 +367,11 @@ export function useProfileRateLimitSwitchPrompt(input: {
   const dismissPromptKey = useRateLimitSwitchPromptDismissalsStore(
     (state) => state.dismiss,
   );
-  const providerId = providerCliIdForHarness(harnessId);
+  const harnessProviderId = providerCliIdForHarness(harnessId);
+  const providerId =
+    harnessProviderId !== null && isProviderUsageAllowed(harnessProviderId)
+      ? harnessProviderId
+      : null;
   const enabled = active && providerId !== null;
   const query = useProvidersListForClient(client, {
     enabled,

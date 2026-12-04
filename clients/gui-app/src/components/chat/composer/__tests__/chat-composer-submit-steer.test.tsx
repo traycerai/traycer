@@ -18,6 +18,7 @@ import {
 import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import { appLogger } from "@/lib/logger";
 import type { Attachment } from "@/lib/composer/types";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 /**
  * Drift-gating branch of `useChatComposerSubmit` (decision 6).
@@ -694,7 +695,6 @@ function mountSubmit(input: MountSubmitInput): {
       serviceTier: "",
     },
     onSettingsChange: null,
-    tuiOnly: false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
     hostId: null,
@@ -712,6 +712,7 @@ function mountSubmit(input: MountSubmitInput): {
     (props: MountSubmitHookProps) =>
       useChatComposerSubmit({
         taskId: "task-steer-1",
+        draftAddress: epic1Chat("task-steer-1"),
         editorRef,
         pickerStore,
         toolbarStore,

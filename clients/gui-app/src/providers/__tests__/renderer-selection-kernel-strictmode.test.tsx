@@ -56,8 +56,18 @@ function buildAuthority(): TestAuthority {
     identityGeneration: 0,
     localHostId: LOCAL_HOST_ID,
     hosts: [
-      { hostId: LOCAL_HOST_ID, kind: "local", teamOwned: false },
-      { hostId: REMOTE_HOST_ID, kind: "remote", teamOwned: false },
+      {
+        hostId: LOCAL_HOST_ID,
+        kind: "local",
+        teamOwned: false,
+        route: "direct",
+      },
+      {
+        hostId: REMOTE_HOST_ID,
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      },
     ],
   });
   const engine = new SelectionAuthorityEngineImpl({

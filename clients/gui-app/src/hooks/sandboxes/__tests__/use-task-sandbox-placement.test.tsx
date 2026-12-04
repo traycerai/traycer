@@ -1,0 +1,131 @@
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
+import {
+  hostOptionsFixture,
+  hostScopeOptionFixture,
+} from "@/components/settings/host-scope/host-scope-fixture";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import { sandboxSummaryFixture } from "./sandbox-fixtures";
+import {
+  readStagedSandbox,
+  useStagedSandboxStore,
+  type StagedSandboxTarget,
+} from "@/stores/composer/staged-sandbox-store";
+import {
+  useStageTaskSandboxDefault,
+  useTaskSandboxHost,
+} from "@/hooks/sandboxes/use-task-sandbox-placement";
+
+const fixture = vi.hoisted(() => ({
+  nodes: new Set<string>(),
+  task: { kind: "none" } as TaskHostsView,
+  hosts: [] as HostScopeOption[],
+}));
+
+vi.mock("@/hooks/epic/use-epic-node-host-ids", () => ({
+  useEpicNodeHostIds: () => fixture.nodes,
+}));
+vi.mock("@/hooks/epic/use-task-hosts-view", () => ({
+  useTaskHostsView: () => fixture.task,
+}));
+vi.mock("@/components/settings/host-scope/use-host-options", () => ({
+  useHostOptions: () => hostOptionsFixture({ hosts: fixture.hosts }),
+}));
+
+const TASK = "task";
+const SURFACE = "new-terminal";
+const HOST = "sandbox-host";
+const SUMMARY = sandboxSummaryFixture({ hostId: HOST, state: "stopped" });
+const STOPPED = hostScopeOptionFixture({
+  hostId: HOST,
+  isLocalMachine: false,
+  connectable: false,
+  kind: "sandbox",
+  sandbox: {
+    state: "stopped",
+    frozen: false,
+    teamOwned: false,
+    ownerKind: "unknown",
+    summary: SUMMARY,
+  },
+});
+
+afterEach(() => {
+  useStagedSandboxStore.getState().clear(SURFACE);
+  fixture.nodes = new Set();
+  fixture.task = { kind: "none" };
+  fixture.hosts = [];
+});
+
+describe("the task's sandbox placement", () => {
+  it("uses the published agent host that a different principal did not project locally", () => {
+    fixture.task = {
+      kind: "hosts",
+      hosts: [
+        {
+          hostId: HOST,
+          label: null,
+          principal: { kind: "team", id: "team" },
+          reach: "other_principal",
+          sandboxEnd: null,
+        },
+      ],
+    };
+    fixture.hosts = [STOPPED];
+    const { result, rerender } = renderHook(() => useTaskSandboxHost(TASK));
+    expect(result.current).toBe(STOPPED);
+    fixture.nodes = new Set(["different-agent-computer"]);
+    rerender();
+    expect(result.current).toBeNull();
+  });
+
+  it("leaves the first action staged while the sole sandbox is stopped", () => {
+    fixture.nodes = new Set([HOST]);
+    fixture.hosts = [STOPPED];
+    renderHook(() => {
+      useStageTaskSandboxDefault(SURFACE, useTaskSandboxHost(TASK));
+    });
+    expect(readStagedSandbox(SURFACE)).toMatchObject({
+      phase: "staged",
+      target: {
+        kind: "existing",
+        hostId: HOST,
+        sandboxId: SUMMARY.id,
+        verb: "start",
+      },
+    });
+  });
+
+  it("drops an unused default when the picker closes before the sandbox wakes", () => {
+    const { unmount } = renderHook(() =>
+      useStageTaskSandboxDefault(SURFACE, STOPPED),
+    );
+    expect(readStagedSandbox(SURFACE)?.target).toMatchObject({
+      hostId: HOST,
+      verb: "start",
+    });
+    unmount();
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+  });
+
+  it("keeps an explicit choice when the task default becomes unavailable", () => {
+    const explicit: StagedSandboxTarget = {
+      kind: "existing",
+      hostId: "other-sandbox",
+      sandboxId: "other-sandbox-id",
+      name: "Explicit pick",
+      configuration: { kind: "personal" },
+      verb: "resume",
+    };
+    const initialProps: { host: HostScopeOption | null } = { host: STOPPED };
+    const { rerender } = renderHook(
+      ({ host }: { host: HostScopeOption | null }) =>
+        useStageTaskSandboxDefault(SURFACE, host),
+      { initialProps },
+    );
+    act(() => useStagedSandboxStore.getState().stage(SURFACE, explicit));
+    rerender({ host: null });
+    expect(readStagedSandbox(SURFACE)?.target).toBe(explicit);
+  });
+});

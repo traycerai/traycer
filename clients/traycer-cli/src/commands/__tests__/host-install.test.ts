@@ -400,6 +400,7 @@ import {
   type PreparedTeamTokenInstall,
 } from "../../host/team-install-token";
 import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
+import { config } from "../../config";
 import type { CommandContext } from "../../runner/runner";
 import type { HostInstallRecord } from "../../manifest/host-install";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
@@ -420,7 +421,6 @@ import {
   inlineSignIn,
   inlineSignInCredentials,
   MINT_FAILURES,
-  MINT_URL,
   MINTED_ENVIRONMENT_ID,
   MINTED_TOKEN,
   MINTED_TOKEN_FILE,
@@ -761,7 +761,7 @@ describe("buildHostInstallCommand", () => {
       "team/acme",
       expect.objectContaining({
         preflight: { state: "signed-in", reason: null },
-        inlineSignInToken: null,
+        inlineSignIn: null,
       }),
       ctx.progress,
     );
@@ -891,6 +891,7 @@ describe("buildHostInstallCommand", () => {
       "production",
       prepared,
       TEAM_INSTALL_RECEIPT_WAIT_MS,
+      "environment-acme",
     );
     expect(signInPreflight).not.toHaveBeenCalled();
     expect(personalProvision).not.toHaveBeenCalled();
@@ -1124,7 +1125,9 @@ describe("buildHostInstallCommand", () => {
 
     expect(mocks.completeTeamInstallMock).toHaveBeenCalledWith(
       "acme",
-      expect.objectContaining({ inlineSignInToken: "inline-team-token" }),
+      expect.objectContaining({
+        inlineSignIn: { token: "inline-team-token", userId: "member-1" },
+      }),
       ctx.progress,
     );
   });
@@ -1196,7 +1199,7 @@ describe("buildHostInstallCommand", () => {
 
       expect(mintRequests).toEqual([
         {
-          url: MINT_URL,
+          url: `${config.authnBaseUrl}/api/v3/hosts/team-install-tokens`,
           authorization: `Bearer ${inlineToken}`,
           body: { environmentId: MINTED_ENVIRONMENT_ID },
         },
@@ -1219,6 +1222,7 @@ describe("buildHostInstallCommand", () => {
           tokenHash: createHash("sha256").update(MINTED_TOKEN).digest("hex"),
         },
         TEAM_INSTALL_RECEIPT_WAIT_MS,
+        "team/acme",
       );
       expect(result.human).toContain("This computer belongs to acme.");
       expect(result.exitCode).toBe(0);
@@ -1469,19 +1473,6 @@ describe("buildHostInstallCommand", () => {
     expect(bytesOnlyLifecycle.afterSwap).not.toHaveBeenCalled();
     // No service action is reported - activation remains a separate step.
     expect(result.data).toMatchObject({ serviceLifecycle: null });
-  });
-
-  it("rejects --no-service-register on Windows before staging or touching a live host", async () => {
-    mocks.currentInstallPlatformMock.mockReturnValue("win32");
-
-    await expect(
-      buildHostInstallCommand(baseArgs({ noServiceRegister: true }))(fakeCtx()),
-    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.INVALID_ARGUMENT });
-
-    expect(mocks.stageHostInstallSourceMock).not.toHaveBeenCalled();
-    expect(mocks.commitHostInstallSourceMock).not.toHaveBeenCalled();
-    expect(mocks.createServiceInstallLifecycleMock).not.toHaveBeenCalled();
-    expect(mocks.createBytesOnlyInstallLifecycleMock).not.toHaveBeenCalled();
   });
 
   it("rejects --force combined with --if-idle before staging anything (mutually exclusive: one refuses on busy work, the other kills it)", async () => {

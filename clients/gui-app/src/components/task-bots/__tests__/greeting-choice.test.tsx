@@ -8,7 +8,7 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type { RenameChatRequest } from "@traycer/protocol/host/epic/unary-schemas";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV18 } from "@traycer/protocol/host/epic/chat-records";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
@@ -57,6 +57,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 
 const TASK_ID = "task-greeting-choice";
 const BOT_ID = "bot-greeting-choice";
+const BOT_DRAFT = { epicId: TASK_ID, chatId: BOT_ID } as const;
 const OWNER_ID = "viewer-greeting-choice";
 const CHOICE = "Review the latest changes";
 const MODEL = "claude-sonnet";
@@ -185,8 +186,8 @@ interface Options {
 
 function chatRow(
   hostId: string,
-  overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+  overrides: Partial<ChatRecordSummaryV18>,
+): ChatRecordSummaryV18 {
   return {
     chatId: BOT_ID,
     ownerUserId: OWNER_ID,
@@ -204,6 +205,7 @@ function chatRow(
     origin: "own",
     docResident: false,
     evicted: false,
+    pendingMove: false,
     ...overrides,
   };
 }
@@ -294,7 +296,6 @@ async function mountGreeting(options: Options): Promise<Greeting> {
       serviceTier: "",
     },
     onSettingsChange: null,
-    tuiOnly: false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
     hostId,
@@ -309,8 +310,7 @@ async function mountGreeting(options: Options): Promise<Greeting> {
   function MessageBox(): ReactNode {
     const [editorReadyTick, setEditorReadyTick] = useState(0);
     const draft = modules.useChatComposerDraft({
-      chatId: BOT_ID,
-      epicId: TASK_ID,
+      address: BOT_DRAFT,
       hostId,
       editorRef,
       editorReadyTick,
@@ -331,7 +331,7 @@ async function mountGreeting(options: Options): Promise<Greeting> {
       const text = modules.composerDisplayPlainText(editor.getJSON()).trim();
       if (text === "") return;
       sent.push(text);
-      modules.useComposerDraftStore.getState().clearDraft(BOT_ID);
+      modules.useComposerDraftStore.getState().clearDraft(BOT_DRAFT);
       editor.clear();
     }, []);
     const sendGate = useRef({

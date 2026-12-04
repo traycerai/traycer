@@ -10,6 +10,12 @@ import type { ClaimedComputersResult } from "@traycer-clients/shared/auth/claime
 import type { HostDoorState } from "@traycer-clients/shared/host-transport/host-door-state";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import type { AuthService } from "@/lib/auth/auth-service";
+import {
+  markSignIn,
+  signInMovedSince,
+  subscribeSignInMoved,
+  type SignInMark,
+} from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import type { HostClaimFacts } from "@/lib/host/window-narration";
 import { authQueryKeys } from "@/lib/query-keys";
@@ -21,6 +27,8 @@ interface StateReads {
   readonly pending: Set<string>;
   readonly finished: Set<string>;
   readonly failed: Set<string>;
+  /** Where the sign-in stood when this state last sent each team's read. */
+  readonly sentAt: Map<string, SignInMark>;
   readonly listeners: Set<() => void>;
   version: number;
 }
@@ -51,6 +59,7 @@ function readsOf(
     pending: new Set(),
     finished: new Set(),
     failed: new Set(),
+    sentAt: new Map(),
     listeners: new Set(),
     version: 0,
   };
@@ -90,11 +99,42 @@ function claimedComputersOptions(
     staleTime: Number.POSITIVE_INFINITY,
     gcTime: Number.POSITIVE_INFINITY,
     retry: false,
-    queryFn: ({ signal }): Promise<ClaimedComputersResult> =>
-      auth === null
-        ? Promise.resolve({ kind: "unauthorized" })
-        : auth.listClaimedComputers(environmentId, signal),
+    // Sent only under `userId`'s own sign-in. A read still out when the
+    // sign-in becomes someone else's is abandoned, so it answers as one that
+    // did not get through, never with their claims, and the state that sent
+    // it reads again once the sign-in is theirs (`rereadIfMoved`). The
+    // answer is handed on as the service gives it: a step added after it
+    // lets an earlier state's answer draw before a later one lands.
+    queryFn: ({ signal }): Promise<ClaimedComputersResult> => {
+      if (
+        auth === null ||
+        userId === null ||
+        auth.currentAuthEra().identity !== userId
+      )
+        return Promise.resolve({ kind: "unauthorized" });
+      const out = new AbortController();
+      const abandon = (): void => out.abort();
+      signal.addEventListener("abort", abandon, { once: true });
+      // Only a new sign-in or sign-out changes whose sign-in it is.
+      const stopWatching = auth
+        .getRequestContextProvider()
+        .onChange((_context, era) => {
+          if (era.identity !== userId) abandon();
+        });
+      const read = auth.listClaimedComputers(environmentId, out.signal);
+      const settled = (): void => {
+        stopWatching();
+        signal.removeEventListener("abort", abandon);
+      };
+      void read.then(settled, settled);
+      return read;
+    },
   });
+}
+
+/** An answer that names no claims because the read did not get through. */
+function isFailedClaimRead(answer: ClaimedComputersResult): boolean {
+  return answer.kind === "unauthorized" || answer.kind === "failed";
 }
 
 function untilNoReadInFlight(
@@ -140,6 +180,9 @@ async function readTeamForState(
   for (;;) {
     if (!isLive()) return false;
     joinRead(query, reads);
+    // A read this call joins was sent earlier, so its older mark is kept.
+    if (queryClient.isFetching(exact) === 0)
+      reads.sentAt.set(environmentId, markSignIn(target.auth));
     try {
       const answersBefore = query.state.dataUpdateCount;
       await queryClient.fetchQuery({ ...options, staleTime: 0 });
@@ -177,12 +220,12 @@ function startTeamRead(target: TeamReadTarget, environmentId: string): void {
   const isLive = (): boolean => isCurrentDoorState(target.state);
   void readTeamForState(target, environmentId).then(
     (answered) => {
-      if (answered) settle(reads, "finished", environmentId);
+      if (answered) settleRead(target, environmentId, "finished");
       else reads.pending.delete(environmentId);
     },
     (error: unknown) => {
       if (!(error instanceof CancelledError)) {
-        settle(reads, "failed", environmentId);
+        settleRead(target, environmentId, "failed");
         return;
       }
       reads.pending.delete(environmentId);
@@ -192,12 +235,82 @@ function startTeamRead(target: TeamReadTarget, environmentId: string): void {
   );
 }
 
+/**
+ * A held failure read again after the sign-in moved. Until its answer lands it
+ * stays settled as it was, so the cover does not change in between.
+ */
+function rereadTeam(target: TeamReadTarget, environmentId: string): void {
+  const { reads } = target;
+  if (reads.pending.has(environmentId)) return;
+  reads.pending.add(environmentId);
+  // A read cancelled with no answer asked nothing: the held failure keeps the
+  // mark it was read at, so a remount with the sign-in unchanged asks again.
+  const failedAt = reads.sentAt.get(environmentId);
+  void readTeamForState(target, environmentId).then(
+    (answered) => {
+      if (answered) settleRead(target, environmentId, "finished");
+      else reads.pending.delete(environmentId);
+    },
+    (error: unknown) => {
+      if (!(error instanceof CancelledError)) {
+        settleRead(target, environmentId, "failed");
+        return;
+      }
+      reads.pending.delete(environmentId);
+      if (failedAt === undefined) reads.sentAt.delete(environmentId);
+      else reads.sentAt.set(environmentId, failedAt);
+      // A remount that came before this ran found the read pending and asked
+      // nothing, so the held failure is asked here while it has a consumer.
+      if (isCurrentDoorState(target.state) && reads.listeners.size > 0)
+        rereadIfMoved(target, environmentId);
+    },
+  );
+}
+
+/**
+ * A move that came while the read was out finds it pending and leaves it, so
+ * a failure is read again here when the sign-in moved after this state sent
+ * it.
+ */
+function settleRead(
+  target: TeamReadTarget,
+  environmentId: string,
+  outcome: "finished" | "failed",
+): void {
+  settle(target.reads, outcome, environmentId);
+  rereadIfMoved(target, environmentId);
+}
+
+/** A held failure whose sign-in moved after this state sent its read. */
+function rereadIfMoved(target: TeamReadTarget, environmentId: string): void {
+  const sent = target.reads.sentAt.get(environmentId);
+  if (
+    sent !== undefined &&
+    heldFailure(target, environmentId) &&
+    signInMovedSince(target.auth, sent, target.userId)
+  )
+    rereadTeam(target, environmentId);
+}
+
+/** A failed read, or an answer that names no claims because it did not get through. */
+function heldFailure(target: TeamReadTarget, environmentId: string): boolean {
+  const { reads, queryClient, auth, userId } = target;
+  if (reads.failed.has(environmentId)) return true;
+  if (!reads.finished.has(environmentId)) return false;
+  const answer = queryClient.getQueryData<ClaimedComputersResult>(
+    authQueryKeys.claimedComputers(auth, userId, environmentId),
+  );
+  return answer !== undefined && isFailedClaimRead(answer);
+}
+
 function settle(
   reads: StateReads,
   outcome: "finished" | "failed",
   environmentId: string,
 ): void {
   reads.pending.delete(environmentId);
+  reads.finished.delete(environmentId);
+  reads.failed.delete(environmentId);
   reads[outcome].add(environmentId);
   reads.version += 1;
   for (const listener of reads.listeners) listener();
@@ -317,6 +430,32 @@ export function useHostClaim(
           void queryClient.cancelQueries({ queryKey, exact: true });
       }
     };
+  }, [auth, claimedState, queryClient, reads, teams, userId]);
+
+  // A team read that failed is held for the state, with nothing to retry it.
+  useEffect(() => {
+    if (
+      claimedState === null ||
+      reads === null ||
+      auth === null ||
+      userId === null
+    )
+      return;
+    const target: TeamReadTarget = {
+      queryClient,
+      auth,
+      userId,
+      reads,
+      state: claimedState,
+    };
+    // A move with nothing mounted to hear it is caught here, on mounting.
+    const rereadMoved = (): void => {
+      for (const { environmentId } of teams)
+        rereadIfMoved(target, environmentId);
+    };
+    const unsubscribe = subscribeSignInMoved(auth, rereadMoved);
+    rereadMoved();
+    return unsubscribe;
   }, [auth, claimedState, queryClient, reads, teams, userId]);
 
   if (claimedState === null || reads === null) return null;

@@ -1,5 +1,5 @@
 import {
-  nonDefaultServiceTiersForModel,
+  selectableServiceTiersForModel,
   normalizeServiceTierForModel,
 } from "@/components/home/data/landing-options";
 import type { ServiceTierFooterConfig } from "@/components/home/pickers/harness-model-picker-footers";
@@ -9,7 +9,7 @@ export function stepServiceTier(
   config: ServiceTierFooterConfig | null,
 ): boolean {
   if (config === null) return false;
-  const options = nonDefaultServiceTiersForModel(config.selectedModel);
+  const options = selectableServiceTiersForModel(config.selectedModel);
   if (options.length === 0) return false;
   const current = normalizeServiceTierForModel(
     config.value,

@@ -1,3 +1,4 @@
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { locateElement } from "@traycer/html-source";
 import type {
   CanvasAnnotationRecord,
@@ -149,12 +150,12 @@ export function canvasWindowCaptureBridge(): WindowCaptureBridge | null {
  * sidecar through chat.subscribe@1.32 and chat-sync@1.10.
  */
 export async function attachCanvasAnnotation(input: {
-  readonly chatId: string;
+  readonly address: ChatDraftAddress;
   readonly record: CanvasAnnotationRecord;
   readonly crop: ImageBytes | null;
 }): Promise<CanvasAnnotationRecord> {
   const record = await prepareCanvasAnnotationCrop(input.record, input.crop);
-  useComposerDraftStore.getState().addBrowserAnnotation(input.chatId, record);
+  useComposerDraftStore.getState().addBrowserAnnotation(input.address, record);
   return record;
 }
 

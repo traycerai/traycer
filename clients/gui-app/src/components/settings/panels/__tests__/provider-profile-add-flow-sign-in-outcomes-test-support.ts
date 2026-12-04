@@ -90,6 +90,7 @@ import {
 } from "@traycer-clients/shared/test-fixtures/provider-sign-in-request-test-support";
 
 const HOST_ID = "host-add-flow";
+const PROFILE_ENVIRONMENT_ID = "environment-profile-fixture";
 export const PROFILE_ID = "work";
 const PROFILE_LABEL = "Work";
 export const MINTED_PROFILE_ID = "minted-1";
@@ -174,6 +175,7 @@ export const ADD_FLOW_DEFAULTS = {
   awaitAnswers: [],
   authService: null,
   recordEnvironment: false,
+  listEnvironmentId: undefined,
 } satisfies {
   readonly echoedProfiles: readonly ProviderProfile[] | undefined;
   readonly echoedExistingProfileId: string | null | undefined;
@@ -196,6 +198,7 @@ export const ADD_FLOW_DEFAULTS = {
   readonly awaitAnswers: readonly AwaitResponse[];
   readonly authService: AuthService | null;
   readonly recordEnvironment: boolean;
+  readonly listEnvironmentId: string | undefined;
 };
 
 afterEach(() => {
@@ -336,7 +339,11 @@ export function listBody(
     native: null,
   };
   if (offers === "absent" || offers === "10.11") return body;
-  return { ...body, offersSignIns: offers };
+  return {
+    ...body,
+    offersSignIns: offers,
+    ...(offers ? { profileRecordsEnvironmentId: PROFILE_ENVIRONMENT_ID } : {}),
+  };
 }
 
 function startedBody(): StartResponse {
@@ -362,6 +369,9 @@ export function nothingChanged(
     refusal: null,
     installation: null,
     profileOutcome: outcome,
+    ...(outcome?.kind === "signed-in" || outcome?.kind === "already-signed-in"
+      ? { profileOutcomeEnvironmentId: PROFILE_ENVIRONMENT_ID }
+      : {}),
   };
 }
 
@@ -404,6 +414,7 @@ function echoedAwait(
 ): AwaitResponse {
   const base = setEnabledEcho().state;
   return {
+    ...nothingChanged(outcome),
     state: {
       ...base,
       auth: {
@@ -415,10 +426,6 @@ function echoedAwait(
       profiles: [...echoed],
     },
     existingProfileId,
-    codeRejected: false,
-    refusal: null,
-    installation: null,
-    profileOutcome: outcome,
   };
 }
 
@@ -448,6 +455,7 @@ export function renderAddFlow(input: {
   readonly awaitAnswers: readonly AwaitResponse[];
   readonly authService: AuthService | null;
   readonly recordEnvironment: boolean;
+  readonly listEnvironmentId: string | undefined;
 }): AddFlowHarness {
   const calls: RecordedCall[] = [];
   const created = vi.fn<(profileId: string) => void>();
@@ -462,6 +470,12 @@ export function renderAddFlow(input: {
   let renameFailures = input.renameFailures;
   let released = false;
   const failuresAfterAwait = input.listFailuresAfterAwait;
+  const readList = (profiles: readonly ProviderProfile[]): ListResponse => {
+    const result = listBody(input.offers, profiles, input.codePaste);
+    return input.listEnvironmentId === undefined
+      ? result
+      : { ...result, profileRecordsEnvironmentId: input.listEnvironmentId };
+  };
   const { client, messenger } = buildEnvironmentClient({
     hostId: HOST_ID,
     handlers: {
@@ -474,18 +488,11 @@ export function renderAddFlow(input: {
           }
           if (input.holdListRefresh && listsAfterAwait === 1) {
             return new Promise<ListResponse>((resolve) => {
-              releaseList = () =>
-                resolve(
-                  listBody(input.offers, input.profilesAfter, input.codePaste),
-                );
+              releaseList = () => resolve(readList(input.profilesAfter));
             });
           }
         }
-        return listBody(
-          input.offers,
-          awaitStarted ? profilesAfter : input.profilesBefore,
-          input.codePaste,
-        );
+        return readList(awaitStarted ? profilesAfter : input.profilesBefore);
       },
       "providers.startLogin": (params) => {
         calls.push({ method: "providers.startLogin", params });
@@ -598,7 +605,7 @@ export function renderAddFlow(input: {
   recordNegotiatedHostManifest(HOST_ID, {
     "providers.list": {
       major: 10,
-      minor: input.offers === "10.11" || input.offers === "absent" ? 11 : 12,
+      minor: input.offers === "10.11" || input.offers === "absent" ? 11 : 14,
     },
     "providers.startLogin": {
       major: 1,
@@ -606,7 +613,7 @@ export function renderAddFlow(input: {
     },
     "providers.awaitLogin": {
       major: 2,
-      minor: input.offers === "10.11" || input.offers === "absent" ? 2 : 5,
+      minor: input.offers === "10.11" || input.offers === "absent" ? 2 : 6,
     },
     "providers.cancelLogin": { major: 1, minor: 2 },
     "providers.submitLoginCode": { major: 1, minor: 0 },
@@ -638,8 +645,7 @@ export function renderAddFlow(input: {
   if (input.seedCache) {
     queryClient.setQueryData(
       LIST_KEY,
-      input.cacheSeed ??
-        listBody(input.offers, input.profilesBefore, input.codePaste),
+      input.cacheSeed ?? readList(input.profilesBefore),
     );
   }
   useProviderProfileAddFlowStore

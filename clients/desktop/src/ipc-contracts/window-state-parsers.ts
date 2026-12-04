@@ -128,6 +128,8 @@ export function parseLandingDraft(
   }
   const returnedSandbox = parseJsonValue(obj.returnedSandbox) ?? null;
   const sandboxSetupFixFile = parseJsonValue(obj.sandboxSetupFixFile);
+  const sandboxSetupOrigin = parseJsonValue(obj.sandboxSetupOrigin);
+  const sandboxSetupStage = parseJsonValue(obj.sandboxSetupStage);
   return {
     id: obj.id,
     content: content ?? null,
@@ -138,8 +140,6 @@ export function parseLandingDraft(
         ? obj.lastTouchedAt
         : 0,
     settings: parseJsonValue(obj.settings) ?? null,
-    composerMode:
-      typeof obj.composerMode === "string" ? obj.composerMode : null,
     workspace: parseJsonValue(obj.workspace) ?? null,
     closed: typeof obj.closed === "boolean" ? obj.closed : null,
     ...(returnedSandbox === null ? {} : { returnedSandbox }),
@@ -151,6 +151,8 @@ export function parseLandingDraft(
       : {}),
     ...(sandboxSetupFixFile === undefined ? {} : { sandboxSetupFixFile }),
     ...(deviceOnlyRow ? { deviceOnly } : {}),
+    ...(sandboxSetupOrigin === undefined ? {} : { sandboxSetupOrigin }),
+    ...(sandboxSetupStage === undefined ? {} : { sandboxSetupStage }),
   };
 }
 

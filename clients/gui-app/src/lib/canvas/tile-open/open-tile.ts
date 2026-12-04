@@ -18,12 +18,20 @@ import type {
   NestedFocusProvenance,
 } from "@/lib/epic-nested-focus-navigation";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { isChatPendingMove } from "@/stores/epics/open-epic/projection-helpers";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-import type { PipOrigin } from "@/lib/browser-view/pip/pip-store";
+import {
+  releasePipForCanvas,
+  type PipOrigin,
+} from "@/lib/browser-view/pip/pip-store";
 import { executeTileOpen } from "./execute-tile-open";
-import type { EpicCanvasState } from "@/stores/epics/canvas/types";
+import {
+  isBrowserSessionTileRef,
+  type EpicCanvasState,
+} from "@/stores/epics/canvas/types";
 import type { MobileTileOpenSlots, TileOpenIntent } from "./intent";
 import type { MobileTileOpenTarget } from "./mobile-tile-open-target-context";
 import { resolveTileOpen } from "./resolve-tile-open";
@@ -119,6 +127,7 @@ export function openTileWithNavigation(
   navigateNested: NavigateNestedFocus,
   options: OpenTileOptions,
 ): NestedFocusTarget | null {
+  if (opensPendingMove(intent)) return null;
   // Resolve the header tab FIRST: for an `{ epicId }` target this can create
   // one, and the resolver needs THAT tab's canvas.
   const tabId = resolveHeaderTabId(intent, options.createTab);
@@ -164,13 +173,15 @@ export function openTileWithNavigation(
   ) {
     markTileOpenRequested(plan.existingInstanceId);
   }
+  const epicId = store.tabsById[tabId]?.epicId ?? null;
+  releaseFloatClaimedByCanvas(intent, epicId);
   const target = executeTileOpen({
     plan,
     node: intent.node,
     source: intent.source,
     store,
     navigateNested,
-    epicId: store.tabsById[tabId]?.epicId ?? null,
+    epicId,
     pipOrigin: options.pipOrigin,
     provenance: options.provenance,
     adoptHtmlVersion: intent.adoptHtmlVersion === true,
@@ -181,6 +192,62 @@ export function openTileWithNavigation(
     markTileOpenRequested(target.tileInstanceId);
   }
   return target;
+}
+
+/**
+ * Whether the intent opens an agent the host is still converting from a
+ * terminal agent into a chat. Such an open is refused without creating or
+ * focusing anything, so no caller - a row, a link, a graph node, a
+ * notification, the palette - can start a session on it.
+ *
+ * Read from the epic's open session, the projection the sidebar renders. An
+ * epic with no open session yet is left to the chat tile's own gate, which
+ * holds a pending chat's session closed once the tile mounts.
+ */
+function opensPendingMove(intent: TileOpenIntent): boolean {
+  const { node } = intent;
+  if (node.type !== "chat") return false;
+  const epicId =
+    "epicId" in intent.target
+      ? intent.target.epicId
+      : useEpicCanvasStore.getState().tabsById[intent.target.tabId]?.epicId;
+  if (epicId === undefined) return false;
+  return isOpenEpicChatPendingMove(epicId, node.id);
+}
+
+/**
+ * Whether the epic's open session lists this agent as pending its move into
+ * chats. `false` when the epic has no open session: the chat tile's own gate
+ * holds a pending chat's session closed once the tile mounts.
+ */
+export function isOpenEpicChatPendingMove(
+  epicId: string,
+  chatId: string,
+): boolean {
+  const handle = getOpenEpicRegistry().peek(epicId);
+  if (handle === null) return false;
+  return isChatPendingMove(handle.store.getState().chats, chatId);
+}
+
+/**
+ * A tab an open claims for the canvas leaves its float: a float of it, or one
+ * still converting, would otherwise take it back off the canvas once its
+ * first frame lands. A tab still being created has no float to leave.
+ */
+function releaseFloatClaimedByCanvas(
+  intent: TileOpenIntent,
+  epicId: string | null,
+): void {
+  const { node } = intent;
+  if (
+    intent.landsOnCanvas !== true ||
+    epicId === null ||
+    !isBrowserSessionTileRef(node) ||
+    node.sessionId === null
+  ) {
+    return;
+  }
+  releasePipForCanvas(epicId, node);
 }
 
 function resolveHeaderTabId(

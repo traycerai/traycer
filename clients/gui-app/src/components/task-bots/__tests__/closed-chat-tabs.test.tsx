@@ -18,7 +18,7 @@ import {
 } from "@traycer/protocol/host/index";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV18 } from "@traycer/protocol/host/epic/chat-records";
 import type { SetChatArchivedRequest } from "@traycer/protocol/host/epic/unary-schemas";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import { ClosedChatTabsWatcher } from "@/components/task-bots/closed-chat-tabs";
@@ -47,6 +47,7 @@ import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 vi.mock("sonner", () => ({
   toast: {
@@ -119,8 +120,8 @@ const MESSAGE: JsonContent = {
 
 function chatRow(
   chatId: string,
-  overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+  overrides: Partial<ChatRecordSummaryV18>,
+): ChatRecordSummaryV18 {
   return {
     chatId,
     ownerUserId: OWNER_ID,
@@ -138,6 +139,7 @@ function chatRow(
     origin: "own",
     docResident: false,
     evicted: false,
+    pendingMove: false,
     ...overrides,
   };
 }
@@ -359,7 +361,7 @@ async function settle(): Promise<void> {
   });
 }
 
-async function putRows(rows: readonly ChatRecordSummaryV17[]): Promise<void> {
+async function putRows(rows: readonly ChatRecordSummaryV18[]): Promise<void> {
   const state = fixture.epic.store.getState();
   state.applyChatRecords(rows, state.peekChatIngestSeq());
   await settle();
@@ -445,12 +447,13 @@ describe("a new bot's tab closing", () => {
 
     const storageKey = useComposerDraftStore.persist.getOptions().name;
     if (storageKey === undefined) throw new Error("the draft store is unnamed");
+    const address = { epicId: TASK_ID, chatId: "bot-typed-elsewhere" };
     localStorage.setItem(
       storageKey,
       JSON.stringify({
         state: {
           drafts: {
-            "bot-typed-elsewhere": {
+            [chatDraftKey(address)]: {
               content: {
                 type: "doc",
                 content: [
@@ -469,9 +472,7 @@ describe("a new bot's tab closing", () => {
       }),
     );
     expect(
-      isEmptyLandingDraftContent(
-        readComposerDraftSnapshot("bot-typed-elsewhere").content,
-      ),
+      isEmptyLandingDraftContent(readComposerDraftSnapshot(address).content),
     ).toBe(true);
 
     closeTile(instanceId);

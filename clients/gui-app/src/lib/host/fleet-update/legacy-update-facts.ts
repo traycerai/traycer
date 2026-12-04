@@ -36,9 +36,8 @@ export interface LegacyUpdateFacts {
   readonly stagedWait: {
     readonly stagedVersion: string;
     /**
-     * From the SAME `host.status` read as `busy`. `null` when the host is busy
-     * but counts no session — a claim, not work — so the sentence stays
-     * unquantified rather than promising that "0 sessions" will finish.
+     * From the same `host.status` read as `busy`. A busy host can have no
+     * counted sessions when a shell or another kind of work holds it.
      */
     readonly blockingSessionCount: number | null;
   } | null;

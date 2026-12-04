@@ -10244,7 +10244,6 @@ describe("ChatMessages scroll policy", () => {
       await hideWithCollapsedScrollBox(first.rerenderWith);
       const publishedAtHide = peekSavedChatTabState(closedIdentity);
       expect(publishedAtHide?.anchorMessageId).toBe(survivingId);
-      expect(publishedAtHide?.anchorMessageId).not.toBe(missingId);
 
       const held = holdListCommands();
       try {

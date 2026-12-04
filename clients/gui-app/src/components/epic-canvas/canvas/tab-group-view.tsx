@@ -38,7 +38,11 @@ import {
   useCloudChatHasCloudAuthorization,
   useCloudChatList,
 } from "@/hooks/chats/use-cloud-chat-queries";
-import { cloudRowIsViewersOwn } from "@/lib/chats/unified-chat-list";
+import {
+  cloudRowIsViewersOwn,
+  cloudRowKeepsChatTileLive,
+} from "@/lib/chats/unified-chat-list";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   PaneActivationFocusIntentContext,
   registerHostedPaneActivationClaim,
@@ -59,14 +63,11 @@ import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
 import {
   useEpicArtifact,
   useEpicChatRecordListAuthoritative,
-  useEpicTuiAgentRecordListAuthoritative,
   useEpicChatRetraction,
-  useEpicTuiAgentRetraction,
   useEpicPermissionRole,
   useEpicSnapshotLoaded,
   type EpicArtifactProjection,
   type EpicChatProjection,
-  type EpicTuiAgentProjection,
 } from "@/lib/epic-selectors";
 import { EpicNodeTile } from "@/components/epic-canvas/renderers/epic-node-tile";
 import { MobileDrawerVisibleTilePaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
@@ -142,8 +143,8 @@ function positionFor(
 function panelIdForTabType(
   tabType: EpicCanvasTileRef["type"] | undefined,
 ): LeftPanelId {
-  // A terminal agent's row is with the task's terminals, under Open.
-  if (tabType === "terminal" || tabType === "terminal-agent") {
+  // A terminal's row is with the task's terminals, under Open.
+  if (tabType === "terminal") {
     return "terminals";
   }
   if (tabType === TILE_KIND_GIT_DIFF) return "git-diff";
@@ -879,14 +880,32 @@ function useChatTabServing(
   };
 }
 
+/**
+ * Whether the cloud list attests a same-host chat tile's chat, when the tab
+ * asked it at all (`asked`: a record-less chat on this host). Wider than the
+ * fallback row: a collaborator's chat owned by this host opens here as a live
+ * tile, and its row keeps that tile open, but it is never served as this tab's
+ * published copy.
+ */
+function cloudListKeepsTileLive(
+  asked: boolean,
+  list: {
+    readonly data: { readonly chats: readonly CloudChatSummary[] } | undefined;
+  },
+  tile: EpicCanvasTileRef,
+): boolean {
+  if (!asked) return false;
+  return (list.data?.chats ?? []).some(
+    (chat) =>
+      chat.identity.chatId === tile.id &&
+      cloudRowKeepsChatTileLive(chat, tile.hostId),
+  );
+}
+
 function usePublishedChatFallbackRef(args: {
   readonly activeTab: EpicCanvasTileRef;
   readonly epicId: string;
-  readonly liveArtifact:
-    | EpicArtifactProjection
-    | EpicChatProjection
-    | EpicTuiAgentProjection
-    | null;
+  readonly liveArtifact: EpicArtifactProjection | EpicChatProjection | null;
   readonly activeHostId: string | null;
 }): {
   /**
@@ -1010,7 +1029,11 @@ function usePublishedChatFallbackRef(args: {
     fallbackRef,
     ownerHostLabel,
     bannerReason,
-    isCloudKnown: cloudChatRecord !== null,
+    isCloudKnown: cloudListKeepsTileLive(
+      wantsCloudChatFallback,
+      cloudChats,
+      activeTab,
+    ),
     cloudListAuthorizesChatAbsence: cloudChatListAuthorizesRecordSweep(
       cloudChats,
       cloudChatsCloudAuthorized,
@@ -1027,23 +1050,15 @@ function usePublishedChatFallbackRef(args: {
  * exists (the deleted-node body, with its Close), a REVOKED one still exists
  * and is simply not this viewer's to read any more.
  *
- * A terminal agent answers `deleted` alone: `revoked` says nothing about whether
- * the agent exists, and the revoked surface is chat-shaped, so that tile keeps
- * its own banner. Other tabs answer `null` without the store ever being asked
- * about them. Extracted from `ActiveTabBody` rather than inlined for the same
- * reason `resolveChatFallbackDecision` is - that function mixes hook calls with
+ * Other tabs answer `null` without the store ever being asked about them.
+ * Extracted from `ActiveTabBody` rather than inlined for the same reason
+ * `resolveChatFallbackDecision` is - that function mixes hook calls with
  * branching and sits one conditional under this repo's lint ceiling.
  */
 function useTabRetraction(
   activeTab: EpicCanvasTileRef,
 ): ChatRecordRemovalReason | null {
-  const chatRetraction = useEpicChatRetraction(
-    activeTab.type === "chat" ? activeTab.id : null,
-  );
-  const agentRetraction = useEpicTuiAgentRetraction(
-    activeTab.type === "terminal-agent" ? activeTab.id : null,
-  );
-  return agentRetraction === "deleted" ? "deleted" : chatRetraction;
+  return useEpicChatRetraction(activeTab.type === "chat" ? activeTab.id : null);
 }
 
 /**
@@ -1062,8 +1077,6 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   const role = useEpicPermissionRole();
   const snapshotLoaded = useEpicSnapshotLoaded();
   const chatRecordListAuthoritative = useEpicChatRecordListAuthoritative();
-  const tuiAgentRecordListAuthoritative =
-    useEpicTuiAgentRecordListAuthoritative();
   const liveArtifact = useEpicArtifact(activeTab.id);
   // The projection feeding `liveArtifact` is served by the EPIC SESSION's
   // host - NOT the app-wide active one, which is what this comment used to
@@ -1124,7 +1137,6 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
         isCloudKnown,
         cloudListAuthorizesChatAbsence,
         recordListAuthorizesChatAbsence: chatRecordListAuthoritative,
-        recordListAuthorizesTuiAgentAbsence: tuiAgentRecordListAuthoritative,
         retractedAsDeleted: tabRetraction === "deleted",
       });
   const isActive = role !== null && props.selected && props.globallyActive;
@@ -1331,11 +1343,7 @@ function DeletedArtifactBody(props: DeletedArtifactBodyProps): ReactNode {
 interface ComputeIsRemoteDeletedArgs {
   readonly snapshotLoaded: boolean;
   readonly leafArtifact: EpicNodeRef | null;
-  readonly liveArtifact:
-    | EpicArtifactProjection
-    | EpicChatProjection
-    | EpicTuiAgentProjection
-    | null;
+  readonly liveArtifact: EpicArtifactProjection | EpicChatProjection | null;
   readonly isSelfDeleted: boolean;
   /**
    * Symmetric counterpart to `isSelfDeleted`: the local user just initiated
@@ -1357,12 +1365,10 @@ interface ComputeIsRemoteDeletedArgs {
   readonly cloudListAuthorizesChatAbsence: boolean;
   /** Whether the local record list has answered for this epic session. */
   readonly recordListAuthorizesChatAbsence: boolean;
-  /** The terminal-agent twin: `epic.listTuiAgents` has answered. */
-  readonly recordListAuthorizesTuiAgentAbsence: boolean;
   /**
-   * The record plane said this chat or terminal agent was DELETED (a `remove`
-   * or `tuiRemove` delta whose reason is `deleted`), as opposed to merely
-   * absent from a projection.
+   * The record plane said this chat was DELETED (a `remove`
+   * delta whose reason is `deleted`), as opposed to merely absent from a
+   * projection.
    */
   readonly retractedAsDeleted: boolean;
 }
@@ -1380,9 +1386,6 @@ function recordListsAnsweredFor(
   args: ComputeIsRemoteDeletedArgs,
 ): boolean {
   if (ref.type === "chat") return chatAbsenceIsAuthoritative(args);
-  if (ref.type === "terminal-agent") {
-    return args.recordListAuthorizesTuiAgentAbsence;
-  }
   return true;
 }
 
@@ -1416,8 +1419,7 @@ function computeIsRemoteDeleted(args: ComputeIsRemoteDeletedArgs): boolean {
   // host's registry - so a cross-host live tab (a reachable owner's row
   // opened from the unified sidebar) must not read as "remotely deleted".
   //
-  // Terminal agents joined that population in the roster's phase 2: this
-  // device may now hold a REPLICA of an agent bound to another of the user's
+  // This device may hold a REPLICA of an agent bound to another of the user's
   // machines, and a replica arrives on the record feed's schedule, so any
   // window before the inbox has caught up would otherwise close a tile whose
   // agent is alive on its own host. Artifacts stay doc-shared and stay out.

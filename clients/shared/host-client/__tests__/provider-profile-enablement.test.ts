@@ -58,7 +58,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
       null,
     );
 
-    expect(result).toEqual({ kind: "ok" });
+    expect(result).toEqual({ kind: "ok", enabled: null });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
       "https://authn.example.test/api/v3/environments/environment-1/items?kind=managed_profile",
@@ -162,7 +162,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("validates only the matched item's object value and adds enabled", async () => {
+  it("adds enabled to the matched item and returns the state authn confirms", async () => {
     const profileWithoutEnabled = {
       kind: "managed_profile",
       key: ITEM_KEY,
@@ -181,7 +181,9 @@ describe("setProfileRecordEnabledViaHttp", () => {
         200,
         JSON.stringify({ items: [unrelatedScalarItem, profileWithoutEnabled] }),
       ),
-      response(204, ""),
+      Response.json({
+        item: { value: { ...profileWithoutEnabled.value, enabled: true } },
+      }),
     );
     vi.stubGlobal("fetch", fetchMock);
 
@@ -195,7 +197,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
       null,
     );
 
-    expect(result).toEqual({ kind: "ok" });
+    expect(result).toEqual({ kind: "ok", enabled: true });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const [, writeInit] = fetchMock.mock.calls[1] as [URL, RequestInit];
     expect(JSON.parse(String(writeInit.body))).toEqual({

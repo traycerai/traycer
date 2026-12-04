@@ -2,6 +2,11 @@ import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import {
   SANDBOX_REFUSAL_CODE_FROZEN,
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
+  SANDBOX_REFUSAL_CODE_NOT_FOUND,
+  SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE,
+  SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
+  SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
+  SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   SANDBOX_REFUSAL_CODE_VERB_NOT_AVAILABLE,
   sandboxAutomationOpenResponseSchema,
   sandboxAutomationResponseSchema,
@@ -11,6 +16,7 @@ import {
   sandboxLifecycleVerbResponseSchema,
   sandboxListResponseSchema,
   sandboxRefusalBodySchema,
+  sandboxUpdatePolicyResponseSchema,
   userSandboxCostSchema,
   type SandboxAutomationOpenTarget,
   type SandboxAutomationResponse,
@@ -33,6 +39,10 @@ import {
 } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import { z } from "zod";
 import { isRedirectAnswer } from "../auth/redirect-answer";
+import type {
+  HostVersionPolicyResult,
+  UpdateHostVersionPolicyInput,
+} from "./host-version-policy-fetcher";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 
 /**
@@ -91,6 +101,7 @@ export type SandboxControlFailure =
       readonly code: string;
       /** The code's own detail (`shape_not_offered`'s bound, the gate's verdict). */
       readonly reason: string | null;
+      readonly failureCode?: string | null;
       readonly shortfallMc: number | null;
       readonly creditSource?: SandboxCreditSource | null;
       readonly newRateMcPerHour: number | null;
@@ -136,7 +147,13 @@ export type SandboxCostFetchResult =
 
 export type SandboxCreateFetchResult =
   | { readonly kind: "ok"; readonly accepted: SandboxCreateAccepted }
-  | SandboxControlFailure;
+  | (SandboxControlFailure & {
+      /** A failed or interrupted create can still name the row it made. */
+      readonly createdSandbox?: {
+        readonly sandboxId: string;
+        readonly hostId: string;
+      };
+    });
 
 export type SandboxAutomationFetchResult =
   | { readonly kind: "ok"; readonly automation: SandboxAutomationResponse }
@@ -176,6 +193,11 @@ export type SandboxLifecycleVerbFetchResult =
       readonly settled: boolean;
       readonly state: HostSandboxState | null;
     }
+  | SandboxControlFailure;
+
+/** The sandbox host's version policy as its registry row now holds it. */
+export type SandboxVersionPolicyFetchResult =
+  | { readonly kind: "ok"; readonly result: HostVersionPolicyResult }
   | SandboxControlFailure;
 
 /** The two lifecycle verbs a client calls to wake a sandbox before dialing. */
@@ -338,6 +360,9 @@ function failureOf(status: number, body: unknown): SandboxControlFailure {
       status,
       code: refusal.data.code,
       reason: refusal.data.reason ?? null,
+      ...(refusal.data.failureCode === undefined
+        ? {}
+        : { failureCode: refusal.data.failureCode }),
       shortfallMc: refusal.data.shortfallMc ?? null,
       creditSource: refusal.data.creditSource ?? null,
       newRateMcPerHour: refusal.data.newRateMcPerHour ?? null,
@@ -676,6 +701,34 @@ export async function openSandboxAutomationViaHttp(
   };
 }
 
+/** These create replies follow replay and report a refusal or a failed row. */
+export function createAnswerNeedsFreshKey(
+  failure: SandboxControlFailure,
+): boolean {
+  if (failure.kind !== "refused") return false;
+  switch (failure.code) {
+    case SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT:
+      return failure.status === 402;
+    case SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED:
+      return failure.status === 400;
+    case SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE:
+      return failure.status === 503;
+    case SANDBOX_REFUSAL_CODE_NOT_FOUND:
+      // These callers send a person's create with no creating host. The route's
+      // earlier sandbox_not_found requires an inaccessible creating sandbox.
+      return failure.status === 404;
+    case SANDBOX_REFUSAL_CODE_PROVIDER_FAILED:
+      return failure.status === 502;
+    default:
+      return false;
+  }
+}
+
+const createRefusalRowSchema = z.object({
+  sandboxId: z.string().regex(SANDBOX_ID_PATTERN),
+  hostId: z.string().min(1),
+});
+
 /** `POST /api/sandboxes`: `202` with the sandbox and host ids. */
 export async function createSandboxViaHttp(
   serverBaseUrl: string,
@@ -694,7 +747,26 @@ export async function createSandboxViaHttp(
     proxyToken,
   );
   if (raw.kind === "network-error") return raw;
-  if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
+  if (!isSuccess(raw.status)) {
+    const failure = failureOf(raw.status, raw.body);
+    if (
+      failure.kind === "refused" &&
+      (failure.code === SANDBOX_REFUSAL_CODE_PROVIDER_FAILED ||
+        failure.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT)
+    ) {
+      const row = createRefusalRowSchema.safeParse(raw.body);
+      if (row.success) {
+        return {
+          ...failure,
+          createdSandbox: {
+            sandboxId: row.data.sandboxId,
+            hostId: row.data.hostId,
+          },
+        };
+      }
+    }
+    return failure;
+  }
   const parsed = sandboxCreateAcceptedSchema.safeParse(raw.body);
   if (!parsed.success) {
     return {
@@ -763,6 +835,49 @@ export async function patchSandboxViaHttp(
   if (raw.kind === "network-error") return raw;
   if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
   return { kind: "ok", settled: raw.status !== 202 };
+}
+
+/**
+ * `PATCH /api/sandboxes/:id/update-policy`: the sandbox host's Auto-update
+ * switch, Update now or Apply now, for whoever may stop or destroy it. The
+ * body is authn's version-policy body (an `undefined` field is left out, so
+ * left unchanged).
+ */
+export async function updateSandboxVersionPolicyViaHttp(
+  serverBaseUrl: string,
+  bearerToken: string,
+  proxyToken: string | null,
+  sandboxId: string,
+  input: UpdateHostVersionPolicyInput,
+): Promise<SandboxVersionPolicyFetchResult> {
+  if (!SANDBOX_ID_PATTERN.test(sandboxId)) return INVALID_SANDBOX_ID;
+  const raw = await call(
+    sandboxesUrl(serverBaseUrl, `/${sandboxId}/update-policy`),
+    {
+      method: "PATCH",
+      body: JSON.stringify(input),
+      timeoutMs: SANDBOX_CONTROL_FETCH_TIMEOUT_MS,
+    },
+    bearerToken,
+    proxyToken,
+  );
+  if (raw.kind === "network-error") return raw;
+  if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
+  const parsed = sandboxUpdatePolicyResponseSchema.safeParse(raw.body);
+  if (!parsed.success) {
+    return {
+      kind: "network-error",
+      detail: "the control plane's update-policy answer did not parse",
+    };
+  }
+  return {
+    kind: "ok",
+    result: {
+      hostId: parsed.data.hostId,
+      updatePolicy: parsed.data.updatePolicy,
+      desiredVersion: parsed.data.desiredVersion,
+    },
+  };
 }
 
 /**
@@ -856,6 +971,12 @@ const SANDBOX_TERMINAL_STATES: ReadonlySet<HostSandboxState> = new Set([
   "failed",
 ]);
 
+export function isSandboxTerminalState(
+  state: HostSandboxState | null,
+): boolean {
+  return state !== null && SANDBOX_TERMINAL_STATES.has(state);
+}
+
 /**
  * Whether a row's stored out-of-credits flag is in effect. The registry and
  * the sandbox list keep a row's last `frozen` value after it is destroyed, so
@@ -867,7 +988,7 @@ export function isSandboxFrozenInEffect(
   state: HostSandboxState | null,
   frozen: boolean,
 ): boolean {
-  return frozen && (state === null || !SANDBOX_TERMINAL_STATES.has(state));
+  return frozen && !isSandboxTerminalState(state);
 }
 
 /** What the host list says about one sandbox right now. */
@@ -958,9 +1079,12 @@ function withinBudget<T>(
   });
 }
 
+export const SANDBOX_WAKE_TIMEOUT_DETAIL =
+  "the sandbox did not report awake in time";
+
 const WAKE_TIMED_OUT: SandboxWakeOutcome = {
   kind: "failed",
-  detail: "the sandbox did not report awake in time",
+  detail: SANDBOX_WAKE_TIMEOUT_DETAIL,
 };
 
 /**
@@ -968,7 +1092,7 @@ const WAKE_TIMED_OUT: SandboxWakeOutcome = {
  * (`IRunnerHost.sandboxControlUnavailableReason`). Staging's traycer-server,
  * which serves the sandbox control plane, is fronted by Google IAP, and a
  * call that carries the user's bearer alone is refused before it reaches the
- * server. Only the desktop's main process holds an IAP credential (see
+ * server. The staging desktop and CLI hold a packaged IAP credential (see
  * {@link call}); a WebView cannot send one.
  */
 export const SANDBOXES_UNAVAILABLE_IN_STAGING =

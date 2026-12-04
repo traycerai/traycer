@@ -8,6 +8,7 @@ import type {
   SandboxCatalogueReadinessRequest,
 } from "@traycer/protocol/host/sandbox-control";
 import type { AuthService } from "@/lib/auth/auth-service";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -18,7 +19,7 @@ import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbo
 const SANDBOX_CATALOGUE_STALE_MS = 10 * 60_000;
 
 export function sandboxCatalogueQueryOptions(
-  auth: AuthService | null,
+  auth: Pick<AuthService, "getSandboxCatalogue"> | null,
   userId: string | null,
   enabled: boolean,
   context: SandboxCatalogueReadinessRequest | null,
@@ -32,6 +33,7 @@ export function sandboxCatalogueQueryOptions(
   }
   return queryOptions<SandboxCatalogue>({
     queryKey: sandboxQueryKeys.catalogue(auth, userId, context),
+    meta: signInReadMeta(userId, null),
     queryFn: async () => {
       const result = await auth.getSandboxCatalogue(context);
       if (result.kind === "ok") {

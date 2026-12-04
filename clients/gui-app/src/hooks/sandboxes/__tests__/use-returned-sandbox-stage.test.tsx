@@ -4,7 +4,7 @@
  * of its own, and a deleted draft takes it along.
  */
 import { act, cleanup, render, renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument } from "@traycer/protocol/host";
 import {
@@ -18,6 +18,12 @@ import {
   type ReturnedSandbox,
   type StoredReturnedSandbox,
 } from "@/lib/sandboxes/returned-sandbox";
+import { runStagedSandbox } from "@/lib/sandboxes/staged-sandbox-run";
+import {
+  created,
+  deferredCreateHarness,
+  PERSONAL_NEW,
+} from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
 import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import {
   readStagedSandbox,
@@ -281,6 +287,43 @@ describe("a draft's record written while no composer shows it", () => {
 
     expect(readStagedSandbox(SURFACE)).toBeNull();
   });
+
+  it("keeps the restored create key when its replay is replaced after unmount", async () => {
+    const requestId = "restored-create-key";
+    const returned: ReturnedSandbox = {
+      target: PERSONAL_NEW,
+      clientRequestId: requestId,
+    };
+    act(() => {
+      const drafts = useNewConversationModalStore.getState();
+      drafts.setContent(EPIC_ID, MESSAGE);
+      drafts.setReturnedSandbox(EPIC_ID, returned);
+    });
+    const composer = renderHook(() =>
+      useNewConversationReturnedSandbox(EPIC_ID, null),
+    );
+    expect(readStagedSandbox(SURFACE)).toMatchObject({
+      clientRequestId: requestId,
+      keptCreateRequestId: requestId,
+    });
+
+    const pending = deferredCreateHarness(Date.now(), "creating");
+    const stop = vi.spyOn(pending.auth, "runSandboxVerb");
+    const running = runStagedSandbox(
+      SURFACE,
+      false,
+      { taskId: null, resume: false },
+      pending.deps,
+    );
+    await pending.createDispatched;
+    composer.unmount();
+    await useStagedSandboxStore.getState().pick(SURFACE, LOCAL_PICK, null);
+    pending.resolveCreate(created);
+    await running;
+
+    expect(pending.auth.requests[0]?.clientRequestId).toBe(requestId);
+    expect(stop).not.toHaveBeenCalled();
+  });
 });
 
 describe("a newer destination marked while an older one is shown", () => {
@@ -392,7 +435,6 @@ describe("useLandingReturnedSandbox", () => {
       selection: null,
       lastTouchedAt: Date.now(),
       settings: null,
-      composerMode: "chat",
       workspace: emptyLandingDraftWorkspaceSnapshot(),
       closed: false,
       returnedSandbox: null,

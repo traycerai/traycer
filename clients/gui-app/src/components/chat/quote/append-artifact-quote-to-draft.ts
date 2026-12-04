@@ -8,6 +8,7 @@ import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   createEmptyNewConversationContent,
   useNewConversationModalStore,
@@ -78,12 +79,12 @@ export function buildArtifactQuoteBlocks(
  * caret after the chip.
  */
 export function appendArtifactQuoteToDraft(
-  chatId: string,
+  address: ChatDraftAddress,
   quote: ArtifactQuote,
 ): void {
-  const draft = readComposerDraftSnapshot(chatId);
+  const draft = readComposerDraftSnapshot(address);
   const next = appendBlocks(draft.content, buildArtifactQuoteBlocks(quote));
-  useComposerDraftStore.getState().replaceDraft(chatId, next, null);
+  useComposerDraftStore.getState().replaceDraft(address, next, null);
 }
 
 /**

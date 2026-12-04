@@ -3,12 +3,14 @@ import {
   blobHashesFromContent,
   composerDraftWrite,
   interviewDraftWrite,
+  portableComposerFromLocal,
   requiredChatTarget,
 } from "@/lib/drafts/draft-write-codec";
 import { applyInterviewHostDocument } from "@/stores/composer/interview-draft-store";
 import { readInterviewDraftSnapshot } from "@/stores/composer/interview-draft-store";
 import type { DraftDocument } from "@traycer/protocol/host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 const HASH = "ab".repeat(32);
 
@@ -29,6 +31,19 @@ function imageDoc(hash: string): JsonContent {
   };
 }
 
+describe("portable composer writes", () => {
+  it("saves a wire draft with composerMode chat", () => {
+    expect(
+      portableComposerFromLocal({
+        content: imageDoc(HASH),
+        selection: null,
+        runSettings: null,
+        closed: false,
+      }).composerMode,
+    ).toBe("chat");
+  });
+});
+
 describe("interview answers across the host round-trip", () => {
   it("keeps questionIdentity and selectedOptionIndices on both legs", () => {
     const target = requiredChatTarget({
@@ -44,7 +59,6 @@ describe("interview answers across the host round-trip", () => {
       draft: {
         draftId: "draft-rt",
         hostRevision: 0,
-        targetEpicId: "epic-1",
         lastTouchedAt: 7,
         generation: 1,
         syncedGeneration: 0,
@@ -101,7 +115,10 @@ describe("interview answers across the host round-trip", () => {
       },
     };
     applyInterviewHostDocument(document);
-    const restored = readInterviewDraftSnapshot("chat-rt", "block-rt");
+    const restored = readInterviewDraftSnapshot(
+      epic1Chat("chat-rt"),
+      "block-rt",
+    );
     expect(restored?.answers[0]).toEqual({
       questionIdentity: "q-1",
       selected: ["Beta"],
@@ -128,7 +145,6 @@ describe("draft write codec", () => {
       content: imageDoc(HASH),
       selection: null,
       runSettings: null,
-      composerMode: "chat",
       workspace: null,
       closed: false,
       supersedes: "ancestor-1",

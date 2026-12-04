@@ -173,6 +173,30 @@ describe.skipIf(process.platform === "win32")(
       expect(run.progress[0]?.files).toBe(2);
     });
 
+    it("copies retained teardown identities as ordinary slot-relative bytes", async () => {
+      const state = await setup();
+      const relative = "host/dev-runs/slot-a/teardown-processes.json";
+      const source = underRoot(state.sourceRoot, relative);
+      await mkdir(join(state.sourceRoot, "host/dev-runs/slot-a"), {
+        recursive: true,
+      });
+      const bytes = JSON.stringify({
+        v: 1,
+        processes: [{ pid: 23, startIdentity: "linux:fixture-boot 80" }],
+      });
+      await writeFile(source, bytes, { mode: 0o600 });
+      const inventory = await freezeContentInventory({
+        sourceRoot: state.sourceRoot,
+        migrationId: MIGRATION_ID,
+        providerRoots: [],
+        signal: new AbortController().signal,
+      });
+      await copy({ ...state, inventory }, plain());
+      const destination = underRoot(state.destinationRoot, relative);
+      expect(await readFile(destination, "utf8")).toBe(bytes);
+      expect((await lstat(destination)).mode & 0o777).toBe(0o600);
+    });
+
     it("writes through the after-copy-file checkpoint once per copied file", async () => {
       const state = await setup();
       const { run } = await copy(state, plain());

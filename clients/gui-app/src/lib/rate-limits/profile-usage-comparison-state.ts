@@ -88,10 +88,7 @@ export interface ProfileUsageComparisonEntry {
    *  lane (claude-code / codex / grok) it passes `force: false`, so it no-ops
    *  on still-fresh cache and lets the host serve its gauge inside its floors -
    *  including the long one it keeps after a Claude `usage_fetch_failed` -
-   *  instead of re-tripping a server-side penalty window. The httpFetch lane
-   *  always refetches, but its call is a cheap direct HTTP read; antigravity is
-   *  the one provider there with managed profiles, so the only one this
-   *  automatic check reaches on that lane. */
+   *  instead of re-tripping a server-side penalty window. */
   readonly ensureFresh: () => Promise<void>;
 }
 

@@ -38,8 +38,8 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { getBasename } from "@/lib/path/cross-platform-path";
 
-/** The tree node kinds a composer accepts as a drop: chats, agents, artifacts. */
-type EntityNodeKind = "chat" | "terminal-agent" | EpicArtifactKind;
+/** The tree node kinds a composer accepts as a drop: chats and artifacts. */
+type EntityNodeKind = "chat" | EpicArtifactKind;
 
 function entityMentionAttachment(args: {
   readonly nodeKind: EntityNodeKind;
@@ -51,7 +51,7 @@ function entityMentionAttachment(args: {
   let artifactType: EpicArtifactKind | null;
   let contextType: EntityMentionContextType;
   let path: string;
-  if (args.nodeKind === "chat" || args.nodeKind === "terminal-agent") {
+  if (args.nodeKind === "chat") {
     artifactType = null;
     contextType = args.nodeKind;
     path = `${args.nodeKind}:${args.epicId}/${args.entityId}`;
@@ -74,9 +74,9 @@ function entityMentionAttachment(args: {
     artifactId: artifactType === null ? null : args.entityId,
     artifactType,
     chatId: args.nodeKind === "chat" ? args.entityId : null,
-    terminalAgentId: args.nodeKind === "terminal-agent" ? args.entityId : null,
+    terminalAgentId: null,
     // Terminals are not draggable into a composer - the tree drag sources are
-    // chats, terminal agents, and artifacts.
+    // chats and artifacts.
     terminalId: null,
     botId: null,
     botTrunkChatId: null,
@@ -103,19 +103,7 @@ function sidebarNodeMention(
   const state = handle.store.getState();
   const record = epicTreeRecordForNodeId(state, source.nodeId, source.hostId);
   if (record === null || record.hostId !== source.hostId) return null;
-  if (
-    record.type === "terminal-agent" &&
-    Object.hasOwn(state.tuiAgents.byId, source.nodeId) &&
-    state.tuiAgents.byId[source.nodeId].harnessId === "cursor"
-  ) {
-    return null;
-  }
-  if (
-    record.type !== "chat" &&
-    record.type !== "terminal-agent" &&
-    !isEpicArtifactKind(record.type)
-  )
-    return null;
+  if (record.type !== "chat" && !isEpicArtifactKind(record.type)) return null;
   return entityMentionAttachment({
     nodeKind: record.type,
     epicId: source.epicId,
@@ -174,12 +162,7 @@ function activeAgentMention(
   >,
   targetHostId: string,
 ): MentionAttachment | null {
-  if (
-    source.agent.hostId !== targetHostId ||
-    source.agent.harnessId === "cursor"
-  ) {
-    return null;
-  }
+  if (source.agent.hostId !== targetHostId) return null;
   return entityMentionAttachment({
     nodeKind: source.agent.type,
     epicId: source.epicId,

@@ -1,6 +1,6 @@
 import {
   findReasoningLabel,
-  nonDefaultServiceTiersForModel,
+  selectableServiceTiersForModel,
   type ModelOption,
   type ReasoningLevel,
   type ReasoningLevelOption,
@@ -115,7 +115,7 @@ function ModelSettingsFooter(props: ModelSettingsFooterProps) {
   const serviceTiers =
     serviceTier === null
       ? []
-      : nonDefaultServiceTiersForModel(serviceTier.selectedModel);
+      : selectableServiceTiersForModel(serviceTier.selectedModel);
   const hasReasoningOptions =
     reasoning !== null && reasoning.options.length > 0;
   if (serviceTiers.length === 0 && !hasReasoningOptions && !maxMode)

@@ -40,25 +40,19 @@ for everything else, including every other browser RPC.
 ```bash
 # from clients/desktop/
 bun run dev           # shell + renderer only
-bun run compile       # type-check (no emit)
-bun run build         # main + renderer (no package)
+bun run compile       # diagnose a desktop compile failure only
+bun run build         # main + renderer, when changing packaging
 bun run package       # electron-builder
 bun run package:dir   # unpacked smoke build
-bun run test
+bunx vitest run <path> # one test file
 
 # end-to-end (repo root, macOS/Linux) — production cloud + released host
 make dev-desktop
 make dev-desktop VERSION=1.2.3
 ```
 
-`compile`, `build` and `test` above are whole-project runs. The commit hook
-compiles, and CI builds and tests; run one yourself only to diagnose its
-failure (see the root `AGENTS.md`).
-
-**Commits:** don't manually run `compile` / `build` / `lint` / `format` before
-committing — repo-root `pre-commit` already runs the affected checks (see root
-`AGENTS.md`). Tests are CI, not the hook. Re-run checks only when diagnosing
-failures.
+The commit hook runs the affected checks. Use the root `AGENTS.md` narrow
+local checks and watch automatic CI.
 
 ## Layout
 
@@ -113,7 +107,26 @@ failures.
   Reload are native menu commands with explicit targeting through the owning
   window's `focusedFrame` (`menu/reload-focused-page.ts`). Do not restore their
   Electron roles: `getFocusedWebContents()` can select an unrelated retained
-  webview because guest `isFocused()` reflects the root view's focus. Editing
+  webview because guest `isFocused()` reflects the root view's focus. While a
+  remote device holds a page's dialog, Chromium drops the keys and scrolls at
+  that guest, and the app page takes them in its place
+  (`clients/gui-app/src/lib/browser-view/guest/persistent-browser-guest-host.ts`).
+  The same policy holds there: the app hears only the app-forwarded chords,
+  main runs the browser-scoped ones, and Reload targets the guest
+  (`app/held-guest-focus.ts`), from a card drawn over the page too. Off
+  macOS a registered menu accelerator fires only for a key the focused page,
+  the app's or a tile guest's, leaves unconsumed, so a page or terminal that
+  takes Ctrl+R keeps it, and Reload's Ctrl+R runs only while a tile has the
+  focus. A DevTools client's key that carries a native key code comes back
+  the same way, so each key-down going to a page sets whether that page
+  ignores menu shortcuts (the entry factory's `before-input-event` for a
+  tile, agent-focus's `onAppKey` for the app page): a DevTools client's key
+  sets it, and the person's clears it. The setting belongs to the page, not
+  the key, so a DevTools client's key and the person's into one page can
+  race, the person's clearing it before the client's key comes back. The
+  app's own agent key commands carry no native key code, so Chromium never
+  hands them up. While a guest's focus is held,
+  `MenuController` runs Reload for that key itself. Editing
   roles (cut/copy/paste, select-all) remain native.
   Help → Toggle Developer Tools is app-scoped and resolves a registered
   Traycer window in `MenuController`; never use the guest-focused Electron
@@ -337,6 +350,18 @@ failures.
   captured frame it receives, once, in order): a frame whose budget ran out
   keeps its slot until its late ack absorbs it, so that ack cannot satisfy
   the next capture's slot and count a host that never acked THAT jar.
+- **A captured native tab's dialogs ride a private Electron listener.** While a
+  remote device watches a desktop-app tab (`nativeCapture.open`), the guest's
+  `alert` and `confirm` go through `browser-view/capture/native-dialog-relay.ts`,
+  which stands in for Electron's own `"-run-dialog"` listener and listens to
+  `"-cancel-dialogs"`: the dialog is held while the remote owner answers it, and
+  shown with the desktop's own box otherwise. It swaps only when exactly one
+  built-in listener is present; otherwise nothing is relayed and the capture
+  reads `blocked` while a dialog is open. The shape is pinned against the
+  installed Electron by
+  `browser-view/capture/__tests__/native-dialog-relay-electron-shape.test.ts`:
+  an Electron bump that fails it means re-verifying the relay, not updating
+  the expected string.
 - Never build `Tray` from `nativeImage.createEmpty()` (invisible tray).
 - No Electron-native SQLite / `better-sqlite3` rebuilds in this shell — host owns
   app-assets DB.

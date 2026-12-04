@@ -24,7 +24,6 @@ import {
   summarizeTaskBots,
   taskChatRowOf,
   threadsOf,
-  type TaskAgentLink,
   type TaskBotSummary,
   type TaskChatRow,
 } from "@/components/task-bots/task-panel/task-bots-model";
@@ -68,8 +67,6 @@ const CARD_BOT_LIMIT = 4;
 
 const STATE_RANK = { "needs-you": 0, working: 1, failed: 2, idle: 3 } as const;
 
-const NO_AGENTS: ReadonlyArray<TaskAgentLink> = [];
-
 interface TaskCardTask {
   readonly id: string;
   readonly title: string;
@@ -112,10 +109,6 @@ function OpenTaskCard(props: {
   readonly handle: OpenEpicStoreHandle;
 }): ReactNode {
   const chats = useStore(props.handle.store, (state) => state.chats);
-  const terminalAgents = useStore(
-    props.handle.store,
-    (state) => state.tuiAgents,
-  );
   const artifacts = useStore(props.handle.store, (state) => state.artifacts);
   const deletedArtifacts = useStore(
     props.handle.store,
@@ -133,20 +126,10 @@ function OpenTaskCard(props: {
     }
     return list;
   }, [chats]);
-  const links = useMemo(() => {
-    const list: TaskAgentLink[] = [];
-    for (const id of terminalAgents.allIds) {
-      if (!Object.hasOwn(terminalAgents.byId, id)) continue;
-      const agent = terminalAgents.byId[id];
-      list.push({ id: agent.id, parentId: agent.parentId });
-    }
-    return list;
-  }, [terminalAgents]);
   return (
     <TaskCardView
       task={props.task}
       chats={rows}
-      terminalAgents={links}
       artifactIds={artifactIds}
       loading={false}
       unavailable={false}
@@ -207,41 +190,12 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
     }
     return list;
   }, [records.data, viewerId]);
-  // A chat's terminal-agent parent keeps it a child here as on the open card.
-  // A computer that cannot list them leaves the card on its chats alone.
-  const terminalRecords = useHostQuery({
-    cacheKeyIdentity: [viewerId, "task-hover-card"],
-    client,
-    method: "epic.listTuiAgents",
-    params: {
-      epicId: props.task.id,
-      hasDocReplica: GUI_PROJECTS_EPIC_DOC_REPLICA,
-      knownRevision: null,
-    },
-    options: {
-      enabled: viewerId.length > 0,
-      staleTime: 10_000,
-      retry: (failureCount, error) =>
-        error.code !== "E_HOST_UNSUPPORTED" && failureCount < 2,
-    },
-  });
-  const links = useMemo(() => {
-    const data = terminalRecords.data;
-    if (data === undefined || data.kind !== "snapshot") return NO_AGENTS;
-    return data.tuiAgents.map((agent): TaskAgentLink => ({
-      id: agent.tuiAgentId,
-      parentId: agent.parentId,
-    }));
-  }, [terminalRecords.data]);
   // The viewer is unknown only while the app starts, so the card waits for
   // it. A query that cannot run for want of a computer to ask has nothing on
   // the way, so it reads as unavailable rather than loading.
   const viewerKnown = viewerId.length > 0;
   const data = records.data;
   const fetching = records.fetchStatus === "fetching";
-  const terminalsArriving =
-    terminalRecords.data === undefined &&
-    terminalRecords.fetchStatus === "fetching";
   const unavailable =
     viewerKnown &&
     (client === null ||
@@ -251,11 +205,8 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
     <TaskCardView
       task={props.task}
       chats={rows}
-      terminalAgents={links}
       artifactIds={null}
-      loading={
-        !viewerKnown || (data === undefined && fetching) || terminalsArriving
-      }
+      loading={!viewerKnown || (data === undefined && fetching)}
       unavailable={unavailable}
       sessionHostId={hostId ?? ""}
     />
@@ -299,7 +250,6 @@ function startThreadWhenReady(task: TaskCardTask, bot: TaskChatRow): void {
 interface TaskCardViewProps {
   readonly task: TaskCardTask;
   readonly chats: ReadonlyArray<TaskChatRow>;
-  readonly terminalAgents: ReadonlyArray<TaskAgentLink>;
   /** `null` for a task that is not open, whose artifacts are not known. */
   readonly artifactIds: ReadonlyArray<string> | null;
   readonly loading: boolean;
@@ -329,7 +279,6 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
     () =>
       summarizeTaskBots({
         chats: props.chats,
-        terminalAgents: props.terminalAgents,
         artifactIds: props.artifactIds,
         activity,
         needsYou: needsYouByChat(needsYouPrompts, task.id),
@@ -340,7 +289,6 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
       needsYouPrompts,
       props.artifactIds,
       props.chats,
-      props.terminalAgents,
       failures,
       task.id,
     ],

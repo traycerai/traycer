@@ -97,8 +97,11 @@ import {
   type RespondLinkLoginFetchResult,
 } from "@traycer-clients/shared/auth/link-login";
 import type { MintHostCredentialRequest } from "@traycer/protocol/auth/devices-sessions";
+import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import {
   fetchRegisteredHostsViaHttp,
+  isWithinRelayFuseGrace,
+  relayFleetRoute,
   type HostListFetchResult,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
@@ -151,6 +154,7 @@ import type {
   TrayEpic,
   TrayIndicatorState,
 } from "@traycer-clients/shared/platform/runner-host";
+import type { HostPageViewBridge } from "@traycer-clients/shared/platform/host-page-view";
 import {
   createInProcessSelectionAuthority,
   InMemoryAuthorityIdentitySource,
@@ -166,7 +170,11 @@ import {
   type PreferredHostSaveResult,
   type PreferredHostStore,
 } from "@traycer-clients/shared/host-selection/selection-authority-engine";
-import type { SelectionAuthorityClient } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import type {
+  HostFleetEntry,
+  HostFleetRoute,
+  SelectionAuthorityClient,
+} from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import {
   createSandboxViaHttp,
@@ -180,6 +188,7 @@ import {
   openSandboxAutomationViaHttp,
   patchSandboxViaHttp,
   runSandboxVerbViaHttp,
+  updateSandboxVersionPolicyViaHttp,
   type SandboxAutomationFetchResult,
   type SandboxAutomationOpenFetchResult,
   type SandboxCatalogueFetchResult,
@@ -189,6 +198,7 @@ import {
   type SandboxListFetchResult,
   type SandboxLifecycleVerbFetchResult,
   type SandboxVerbFetchResult,
+  type SandboxVersionPolicyFetchResult,
   type TraycerModelsFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
@@ -245,6 +255,8 @@ import {
   type DeliveredNotificationsPluginSlice,
 } from "./delivered-notifications";
 import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
+import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
+import type { CredentialCommit } from "./push-binding";
 
 /**
  * One selection-fleet member: a host id, whether it is a sandbox and whether
@@ -254,6 +266,43 @@ export interface FleetHostRow {
   readonly hostId: string;
   readonly sandbox: boolean;
   readonly teamOwned: boolean;
+  /** `HostFleetEntry.route`. */
+  readonly route: HostFleetRoute;
+}
+
+/** The fleet rows one registry listing describes. */
+function fleetRowsOfListing(
+  response: HostListResponse,
+): readonly FleetHostRow[] {
+  const nowMs = Date.now();
+  return response.hosts.map((host) => ({
+    hostId: host.hostId,
+    sandbox: host.kind === "sandbox",
+    teamOwned: host.owner?.kind === "team",
+    route: relayFleetRoute(
+      host.status.connectivity,
+      isWithinRelayFuseGrace(host.status, nowMs),
+    ),
+  }));
+}
+
+function sameFleetHosts(
+  left: readonly HostFleetEntry[],
+  right: readonly HostFleetEntry[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((entry, index) => {
+      const other = right[index];
+      return (
+        other !== undefined &&
+        entry.hostId === other.hostId &&
+        entry.kind === other.kind &&
+        entry.teamOwned === other.teamOwned &&
+        entry.route === other.route
+      );
+    })
+  );
 }
 
 export interface MobileRunnerHostOptions {
@@ -381,6 +430,12 @@ export interface MobileRunnerHostOptions {
    */
   readonly appBadge: { readonly plugin: AppBadgePluginSlice | null } | null;
   /**
+   * Opens a host's loopback page in the phone's own web view
+   * (`host-page-view.ts`), or `null` where there is no native shell (the dev
+   * web entry, tests).
+   */
+  readonly hostPageView: HostPageViewBridge | null;
+  /**
    * The OS list of delivered notifications (see `delivered-notifications.ts`),
    * or `null` where there is none (the dev web entry, tests).
    */
@@ -450,6 +505,7 @@ export class MobileRunnerHost implements IRunnerHost {
   // No local host, so no lifecycle policy to configure.
   readonly hostLifecycle = null;
   readonly browserView = null;
+  readonly hostPageView: HostPageViewBridge | null;
   readonly sandboxArtifacts = Capacitor.isNativePlatform()
     ? new MobileSandboxArtifacts(
         SandboxArtifacts,
@@ -484,6 +540,20 @@ export class MobileRunnerHost implements IRunnerHost {
   private readonly networkPath = new MobileNetworkPathWatcher(
     this.systemResume,
   );
+  /**
+   * How many fleet reads (`refreshHostFleet`, `listRegisteredHosts`) have
+   * started; each read's ordinal.
+   */
+  private fleetReadsStarted = 0;
+  /** The ordinal of the newest read that published, or 0. */
+  private newestPublishedFleetRead = 0;
+  /**
+   * Each listing `adoptListing` put in front of the authority, keyed by the
+   * response object `listRegisteredHosts` resolved with, to the identity
+   * generation it was adopted under. Weak, so a listing nobody holds any more
+   * takes its acknowledgement with it; see `fleetHoldsListing`.
+   */
+  private readonly adoptedListings = new WeakMap<HostListResponse, number>();
   /**
    * The in-window selection authority (the "shell with no main process"
    * binding the contract names): the SAME engine desktop mounts in Electron
@@ -528,9 +598,16 @@ export class MobileRunnerHost implements IRunnerHost {
     this.voiceAudio = options.voiceAudio;
     this.deviceDictation = options.deviceDictation;
     this.notifications = buildNotifications(options.pushRegistration);
+    const hostPageView = options.hostPageView;
+    this.hostPageView = hostPageView;
     this.tokenStore = new MobileTokenStore(
       this.secureStorage,
       options.authnBaseUrl,
+      hostPageView === null
+        ? null
+        : () => {
+            void hostPageView.close();
+          },
     );
     this.hostTokens = createHostTokenSource({
       persistence: createSecureStorageHostTokenPersistence(
@@ -650,9 +727,15 @@ export class MobileRunnerHost implements IRunnerHost {
    * so a fetch that raced an identity transition is dropped rather than
    * stamped onto the new account - `superseded`. A read that fails or throws
    * publishes nothing - `unavailable`; the authority keeps the fleet it had.
+   *
+   * Reads overlap (this, the identity edge, and every directory listing -
+   * see `listRegisteredHosts`), and they finish in any order. A read that
+   * finishes after a LATER-started read has already published is dropped as
+   * `published`: the authority holds the newer fleet (see `publishFleetRead`).
    */
   async refreshHostFleet(): Promise<FleetRefreshOutcome> {
     const identity = this.selectionIdentity.current();
+    const read = this.startFleetRead();
     let rows: readonly FleetHostRow[] | null;
     try {
       rows = await this.resolveFleetHostIds();
@@ -665,16 +748,44 @@ export class MobileRunnerHost implements IRunnerHost {
     if (this.selectionIdentity.current().generation !== identity.generation) {
       return { kind: "superseded" };
     }
-    this.selectionFleet.publish(
-      identity.generation,
-      null,
-      rows.map((row) => ({
-        hostId: row.hostId,
-        kind: row.sandbox ? ("sandbox" as const) : ("remote" as const),
-        teamOwned: row.teamOwned,
-      })),
-    );
+    this.publishFleetRead(read, identity.generation, rows);
     return { kind: "published" };
+  }
+
+  private startFleetRead(): number {
+    this.fleetReadsStarted += 1;
+    return this.fleetReadsStarted;
+  }
+
+  /**
+   * Publishes one read's rows, unless a LATER-started read has already
+   * published: publishing the older rows over the newer would make the fleet,
+   * and the pick made from it, depend on which response came back last rather
+   * than on which was read last. Rows equal to the published fleet publish
+   * nothing, so a poll that changes nothing costs the authority nothing.
+   */
+  private publishFleetRead(
+    read: number,
+    generation: number,
+    rows: readonly FleetHostRow[],
+  ): void {
+    if (read < this.newestPublishedFleetRead) return;
+    this.newestPublishedFleetRead = read;
+    const hosts = rows.map((row) => ({
+      hostId: row.hostId,
+      kind: row.sandbox ? ("sandbox" as const) : ("remote" as const),
+      teamOwned: row.teamOwned,
+      route: row.route,
+    }));
+    const current = this.selectionFleet.snapshot();
+    if (
+      current.identityGeneration === generation &&
+      current.localHostId === null &&
+      sameFleetHosts(current.hosts, hosts)
+    ) {
+      return;
+    }
+    this.selectionFleet.publish(generation, null, hosts);
   }
 
   /**
@@ -707,11 +818,7 @@ export class MobileRunnerHost implements IRunnerHost {
     if (result.kind !== "ok") {
       return null;
     }
-    return result.response.hosts.map((host) => ({
-      hostId: host.hostId,
-      sandbox: host.kind === "sandbox",
-      teamOwned: host.owner?.kind === "team",
-    }));
+    return fleetRowsOfListing(result.response);
   }
 
   beginAuthAttempt(): void {
@@ -728,10 +835,81 @@ export class MobileRunnerHost implements IRunnerHost {
     return validateAuthTokenIdentityAccessOnly(this.authnBaseUrl, token);
   }
 
-  listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult> {
+  /**
+   * Every registry listing the app reads also refreshes the authority's
+   * fleet, so the fleet and the directory stand on the SAME observation: a
+   * host the directory now lists online is ranked online for the authority's
+   * pick by that very response, not by a second read that may have seen it
+   * differently. Fenced like `refreshHostFleet`, and adopted only for the
+   * account the authority is scoped to: the bearer must be the stored one,
+   * for the identity and generation the read started under. The dev entry's
+   * fleet adds a loopback host the registry does not list, so it keeps its
+   * own discovery.
+   */
+  async listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult> {
+    const identity = this.selectionIdentity.current();
+    const read = this.startFleetRead();
     // In-process shell: no CORS boundary to escape, so the shared HTTP helper
     // runs directly (browser/dev parity with the validator above).
-    return fetchRegisteredHostsViaHttp(this.authnBaseUrl, bearerToken);
+    const result = await fetchRegisteredHostsViaHttp(
+      this.authnBaseUrl,
+      bearerToken,
+    );
+    if (result.kind === "ok" && this.fleetHostIds === null) {
+      await this.adoptListing(read, identity, bearerToken, result.response);
+    }
+    return result;
+  }
+
+  /**
+   * Publishes a listing's fleet when it was read for the account the
+   * authority is scoped to. Fails closed: if the stored credential cannot be
+   * read, nothing is published and the caller still gets its listing - the
+   * fleet keeps what it had, and the next listing tries again.
+   */
+  private async adoptListing(
+    read: number,
+    identity: { identityKey: string | null; generation: number },
+    bearerToken: string,
+    response: HostListResponse,
+  ): Promise<void> {
+    let storedUserId: string | null;
+    try {
+      const stored = await this.tokenStore.get();
+      storedUserId =
+        stored !== null && stored.token === bearerToken ? stored.user.id : null;
+    } catch {
+      return;
+    }
+    if (
+      storedUserId === null ||
+      storedUserId !== identity.identityKey ||
+      this.selectionIdentity.current().generation !== identity.generation
+    ) {
+      return;
+    }
+    this.publishFleetRead(
+      read,
+      identity.generation,
+      fleetRowsOfListing(response),
+    );
+    // Recorded whether the rows published, matched the fleet, or lost to a
+    // later read that already published: in each case the authority holds
+    // this identity's fleet at least as new as this listing.
+    this.adoptedListings.set(response, identity.generation);
+  }
+
+  /**
+   * `IRunnerHost.fleetHoldsListing`: true only for a response object this
+   * host's own `listRegisteredHosts` adopted, and only while the identity
+   * generation it was adopted under is still current. A later listing is a
+   * different object, so its own adoption (or the lack of one) decides it.
+   */
+  fleetHoldsListing(listing: HostListResponse): boolean {
+    return (
+      this.adoptedListings.get(listing) ===
+      this.selectionIdentity.current().generation
+    );
   }
 
   listUserSessions(
@@ -1155,6 +1333,20 @@ export class MobileRunnerHost implements IRunnerHost {
       null,
       sandboxId,
       request,
+    );
+  }
+
+  updateSandboxVersionPolicy(
+    bearerToken: string,
+    sandboxId: string,
+    input: UpdateHostVersionPolicyInput,
+  ): Promise<SandboxVersionPolicyFetchResult> {
+    return updateSandboxVersionPolicyViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      sandboxId,
+      input,
     );
   }
 
@@ -1678,11 +1870,25 @@ function isMissingStorageItem(error: unknown): boolean {
  */
 class MobileTokenStore implements ITokenStore {
   private readonly listeners = new Set<(change: TokenStoreChange) => void>();
+  private readonly commitListeners = new Set<
+    (commit: CredentialCommit) => void
+  >();
   private revision = 0;
+  private commitSeq = 0;
+  /**
+   * Every write, delete and announced read runs on this chain in call order,
+   * so each commit's sequence number and value are those of the write that
+   * resolved, never of a read that started earlier and resolved later.
+   */
+  private chain: Promise<void> = Promise.resolve();
+  private beforeDestructiveChange:
+    | ((current: StoredCredentials) => Promise<void>)
+    | null = null;
 
   constructor(
     private readonly secureStorage: ISecureStorage,
     private readonly authnBaseUrl: string,
+    private readonly onSignInEnded: (() => void) | null,
   ) {}
 
   subscribeSignInStorageLow(): Disposable {
@@ -1703,12 +1909,15 @@ class MobileTokenStore implements ITokenStore {
     tokens: StoredAuthTokens,
     identity: StoredCredentialsIdentity,
   ): Promise<SignInSaveResult> {
-    await this.write({
-      token: tokens.token,
-      refreshToken: tokens.refreshToken,
-      savedAt: new Date().toISOString(),
-      user: identity,
-    });
+    await this.write(
+      {
+        token: tokens.token,
+        refreshToken: tokens.refreshToken,
+        savedAt: new Date().toISOString(),
+        user: identity,
+      },
+      null,
+    );
     return "saved";
   }
 
@@ -1781,7 +1990,35 @@ class MobileTokenStore implements ITokenStore {
       refreshToken: refreshed.refreshToken,
       savedAt: new Date().toISOString(),
     };
-    await this.write(next);
+    // The refresh was a network round trip: a sign-out or another sign-in may
+    // have committed meanwhile. The rotated pair is written only over the
+    // exact pair it rotated, re-checked on the chain immediately before the
+    // write, so an old completion can never bring a signed-out login back.
+    const written = await this.write(
+      next,
+      (current) =>
+        current !== null &&
+        current.user.id === stored.user.id &&
+        current.token === stored.token,
+    );
+    if (!written) {
+      const now = await this.get();
+      if (now === null) {
+        return {
+          outcome: "deleted",
+          pair: null,
+          diskPressure: null,
+          rejection: null,
+        };
+      }
+      return {
+        outcome:
+          now.user.id === expected.userId ? "superseded" : "user-mismatch",
+        pair: now,
+        diskPressure: null,
+        rejection: null,
+      };
+    }
     return {
       outcome: "applied",
       pair: next,
@@ -1791,20 +2028,31 @@ class MobileTokenStore implements ITokenStore {
   }
 
   async delete(): Promise<void> {
-    await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
-    this.notifyAfterMutation();
+    await this.serialize(async () => {
+      const current = await this.get();
+      if (current !== null) {
+        await this.prepareDestructiveChange(current);
+      }
+      await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
+      this.onSignInEnded?.();
+      this.commit(null, true);
+    });
   }
 
   // Single-window store: no cross-process writers exist on mobile, so a
-  // read-compare-delete here is already the store's own authority.
+  // read-compare-delete on the chain is already the store's own authority.
   async deleteIfToken(expectedToken: string): Promise<"deleted" | "kept"> {
-    const stored = await this.get();
-    if (stored === null || stored.token !== expectedToken) {
-      return "kept";
-    }
-    await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
-    this.notifyAfterMutation();
-    return "deleted";
+    return this.serialize(async () => {
+      const stored = await this.get();
+      if (stored === null || stored.token !== expectedToken) {
+        return "kept";
+      }
+      await this.prepareDestructiveChange(stored);
+      await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
+      this.onSignInEnded?.();
+      this.commit(null, true);
+      return "deleted";
+    });
   }
 
   subscribe(listener: (change: TokenStoreChange) => void): Disposable {
@@ -1816,13 +2064,54 @@ class MobileTokenStore implements ITokenStore {
     };
   }
 
+  /**
+   * Every committed credential state, in commit order, with the value the
+   * commit wrote (push registration's native transitions,
+   * `push-registration.ts`).
+   */
+  subscribeCommits(listener: (commit: CredentialCommit) => void): Disposable {
+    this.commitListeners.add(listener);
+    return {
+      dispose: () => {
+        this.commitListeners.delete(listener);
+      },
+    };
+  }
+
+  /**
+   * Announces the stored state as a commit, on the chain: startup
+   * reconciliation, ordered against every write that follows it.
+   */
+  announceCurrent(): Promise<void> {
+    return this.serialize(async () => {
+      // A read, not a change: commit listeners hear it, the change feed not.
+      this.commit(await this.get(), false);
+    });
+  }
+
+  /**
+   * Runs before a delete, or a write that replaces one login with another,
+   * with the login about to go: push registration stages that login's
+   * sign-out cleanup ahead of the change. A failure never blocks the change.
+   */
+  setBeforeDestructiveChange(
+    hook: ((current: StoredCredentials) => Promise<void>) | null,
+  ): void {
+    this.beforeDestructiveChange = hook;
+  }
+
   async migrateLegacyCredentials(
     legacy: StoredAuthTokens,
   ): Promise<CredentialsMigrationOutcome> {
     // Same branches as the shared mock: an existing credential wins, an
     // absent one adopts the spent legacy pair after a real probe + refresh.
-    const existing = await this.get();
-    if (existing !== null) {
+    // The empty state is read on the chain with its commit number, so any
+    // commit meanwhile (a sign-in, and a sign-out after it) wins below.
+    const start = await this.serialize(async () => ({
+      existing: await this.get(),
+      seq: this.commitSeq,
+    }));
+    if (start.existing !== null) {
       return "file-wins";
     }
     const probe = await validateAuthTokenIdentityAccessOnceAbortable({
@@ -1842,21 +2131,83 @@ class MobileTokenStore implements ITokenStore {
     });
     if (refreshed.kind === "network-error") return "retryable";
     if (refreshed.kind === "rejected") return "terminal-dead";
-    await this.write({
-      token: refreshed.token,
-      refreshToken: refreshed.refreshToken,
-      savedAt: new Date().toISOString(),
-      user: credentialsIdentityFromAuthenticatedUser(probe.user),
-    });
-    return "committed";
+    // Two network round trips: any commit meanwhile wins exactly as an
+    // existing credential does above, even one that left the store empty.
+    const written = await this.write(
+      {
+        token: refreshed.token,
+        refreshToken: refreshed.refreshToken,
+        savedAt: new Date().toISOString(),
+        user: credentialsIdentityFromAuthenticatedUser(probe.user),
+      },
+      (current) => current === null && this.commitSeq === start.seq,
+    );
+    return written ? "committed" : "file-wins";
   }
 
-  private async write(credentials: StoredCredentials): Promise<void> {
-    await this.secureStorage.set(
-      MOBILE_TOKEN_STORE_KEY,
-      JSON.stringify(credentials),
+  /**
+   * Writes `credentials` on the chain when `guard` (if any) accepts the
+   * stored value at that moment; false when it did not.
+   */
+  private async write(
+    credentials: StoredCredentials,
+    guard: ((current: StoredCredentials | null) => boolean) | null,
+  ): Promise<boolean> {
+    return this.serialize(async () => {
+      const current = await this.get();
+      if (guard !== null && !guard(current)) {
+        return false;
+      }
+      if (current !== null && !sameLogin(current, credentials)) {
+        await this.prepareDestructiveChange(current);
+      }
+      await this.secureStorage.set(
+        MOBILE_TOKEN_STORE_KEY,
+        JSON.stringify(credentials),
+      );
+      if (current !== null && current.user.id !== credentials.user.id) {
+        this.onSignInEnded?.();
+      }
+      this.commit(credentials, true);
+      return true;
+    });
+  }
+
+  private async prepareDestructiveChange(
+    current: StoredCredentials,
+  ): Promise<void> {
+    const hook = this.beforeDestructiveChange;
+    if (hook === null) return;
+    try {
+      await hook(current);
+    } catch (error) {
+      // Push cleanup is best-effort: signing out must never fail because of it.
+      console.warn("[push] staging the sign-out cleanup failed", error);
+    }
+  }
+
+  /** Records a commit: its listeners hear it now, in order; the change feed after. */
+  private commit(
+    credentials: StoredCredentials | null,
+    changed: boolean,
+  ): void {
+    this.commitSeq += 1;
+    const commit: CredentialCommit = { seq: this.commitSeq, credentials };
+    for (const listener of this.commitListeners) {
+      listener(commit);
+    }
+    if (changed) {
+      this.notifyAfterMutation();
+    }
+  }
+
+  private serialize<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.chain.then(run);
+    this.chain = result.then(
+      () => undefined,
+      () => undefined,
     );
-    this.notifyAfterMutation();
+    return result;
   }
 
   // Self-writes notify on a microtask so the caller's apply path finishes
@@ -1877,6 +2228,14 @@ class MobileTokenStore implements ITokenStore {
       });
     });
   }
+}
+
+/** The same login: one account and one session family (a refresh keeps both). */
+function sameLogin(a: StoredCredentials, b: StoredCredentials): boolean {
+  return (
+    a.user.id === b.user.id &&
+    readAccessTokenFamilyId(a.token) === readAccessTokenFamilyId(b.token)
+  );
 }
 
 function parseStoredCredentials(raw: string | null): StoredCredentials | null {

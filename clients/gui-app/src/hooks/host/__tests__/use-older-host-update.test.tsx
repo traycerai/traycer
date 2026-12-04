@@ -104,7 +104,8 @@ import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { olderHostUpdateVariant } from "@/lib/host/window-narration";
 
-// The detail carries a different minimum from the floor so a passing assertion cannot be copied from the prop.
+// The floor is mocked above, and the detail carries yet another minimum, so a
+// request that still named either could not pass as the newest.
 
 const HOST_ID = "host-remote";
 const TEST_FLOOR = "2.0.0";
@@ -117,7 +118,7 @@ const OLDER_HOST: SelectionIncompatibility = {
 };
 
 const AUTHN = "http://localhost:5005";
-const FLOOR_PATCH_BODY = JSON.stringify({ desiredVersion: TEST_FLOOR });
+const LATEST_PATCH_BODY = JSON.stringify({ desiredVersion: "latest" });
 
 type PatchAnswer = "ok" | "invalid" | "network-error" | "not-found";
 
@@ -133,7 +134,9 @@ interface OpenedRuntime {
 
 const opened: OpenedRuntime[] = [];
 
-function host154(updateState: "pending" | "current"): RemoteHostDirectoryEntry {
+function host154(
+  updateState: "pending" | "current" | "required",
+): RemoteHostDirectoryEntry {
   const base = remoteEntry(HOST_ID, null);
   return {
     ...base,
@@ -181,7 +184,7 @@ function installPolicyFetch(): void {
           JSON.stringify({
             host_id: HOST_ID,
             update_policy: "manual",
-            desired_version: TEST_FLOOR,
+            desired_version: "latest:4645de30-aef5-4d84-ae00-f492080a4de7",
           }),
           {
             status: 200,
@@ -361,11 +364,11 @@ function updateButton(): HTMLButtonElement {
   return button;
 }
 
-function expectFloorPatch(): void {
+function expectLatestPatch(): void {
   expect(patchCalls).toEqual([
     {
       url: `${AUTHN}/api/v3/hosts/${HOST_ID}`,
-      body: FLOOR_PATCH_BODY,
+      body: LATEST_PATCH_BODY,
     },
   ]);
 }
@@ -431,7 +434,7 @@ describe("useOlderHostUpdate remote write", () => {
     },
   );
 
-  it("patches the test floor from a shell with no host management, and does not dial", async () => {
+  it("asks a remote host for its newest version from a shell with no host management, and does not dial", async () => {
     await renderSignedIn(
       {
         localHostId: null,
@@ -446,11 +449,11 @@ describe("useOlderHostUpdate remote write", () => {
     await waitFor(() => {
       expect(patchCalls).toHaveLength(1);
     });
-    expectFloorPatch();
+    expectLatestPatch();
     expectNoDial();
   });
 
-  it("patches the test floor on desktop when the host is not this machine", async () => {
+  it("asks a remote host for its newest version on desktop when the host is not this machine", async () => {
     const applyCalls: Array<readonly [string, boolean]> = [];
     const applyStaged: IHostManagement["applyStaged"] = (trigger, force) => {
       applyCalls.push([trigger, force]);
@@ -477,7 +480,7 @@ describe("useOlderHostUpdate remote write", () => {
     await waitFor(() => {
       expect(patchCalls).toHaveLength(1);
     });
-    expectFloorPatch();
+    expectLatestPatch();
     expect(applyCalls).toEqual([]);
     expectNoDial();
   });
@@ -518,7 +521,7 @@ describe("useOlderHostUpdate remote write", () => {
     ["network-error", "Couldn't reach Traycer to update this host."],
     ["not-found", "This host is no longer available."],
   ] as const)(
-    "reports the existing %s auth error without an inline remote failure or dial",
+    "reports the %s request failure inline without dialing",
     async (kind, message) => {
       patchAnswer = kind;
       await renderSignedIn(
@@ -533,16 +536,55 @@ describe("useOlderHostUpdate remote write", () => {
       updateButton().click();
 
       await waitFor(() => {
-        expect(authErrorToast.show).toHaveBeenCalledWith(
-          expect.objectContaining({ message }),
-          "Couldn't update this host.",
-        );
+        expect(screen.getByRole("alert").textContent).toBe(message);
       });
-      expect(screen.queryByTestId("host-ensure-failure-message")).toBeNull();
-      expectFloorPatch();
+      expect(authErrorToast.show).not.toHaveBeenCalled();
+      expectLatestPatch();
       expectNoDial();
     },
   );
+
+  it("shows the local host's busy answer where the update was requested", async () => {
+    const applyStaged: IHostManagement["applyStaged"] = () =>
+      Promise.resolve({
+        kind: "busy",
+        continuation: "retry-with-force",
+        message: "The host has work in progress. Try again when it finishes.",
+      });
+    await renderSignedIn(
+      { localHostId: HOST_ID, entry: null, applyStaged },
+      undefined,
+    );
+
+    updateButton().click();
+
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "The host has work in progress. Try again when it finishes.",
+    );
+    expect(patchCalls).toEqual([]);
+  });
+
+  it("acknowledges a running host when the apply placed no new bytes", async () => {
+    const applyStaged: IHostManagement["applyStaged"] = () =>
+      Promise.resolve({
+        kind: "ok",
+        value: {
+          appliedVersion: TEST_FLOOR,
+          runningActivated: true,
+          applied: false,
+        },
+      });
+    await renderSignedIn(
+      { localHostId: HOST_ID, entry: null, applyStaged },
+      undefined,
+    );
+
+    updateButton().click();
+
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Host is running. Checking its version.",
+    );
+  });
 
   it("keeps a local apply failure inline", async () => {
     const applyStaged: IHostManagement["applyStaged"] = () =>
@@ -572,7 +614,7 @@ describe("useOlderHostUpdate remote write", () => {
     expectNoDial();
   });
 
-  it("does not fabricate Update pending when the directory row is not pending", async () => {
+  it("acknowledges the latest request independently of the directory status", async () => {
     await renderSignedIn(
       {
         localHostId: null,
@@ -587,11 +629,29 @@ describe("useOlderHostUpdate remote write", () => {
     await waitFor(() => {
       expect(patchCalls).toHaveLength(1);
     });
-    expectFloorPatch();
+    expectLatestPatch();
     await waitFor(() => {
       expect(updateButton().disabled).toBe(false);
     });
+    expect(screen.getByRole("status").textContent).toMatch(
+      /Update requested.*waits for running work to finish/,
+    );
     expect(screen.queryByText("Update pending")).toBeNull();
+    expectNoDial();
+  });
+
+  it("explains that a host below authn's support floor will update after check-in and idle", async () => {
+    await renderSignedIn(
+      { localHostId: null, entry: host154("required"), applyStaged: null },
+      undefined,
+    );
+
+    updateButton().click();
+
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Update required. The host will update after it checks in and its running work finishes.",
+    );
+    expectLatestPatch();
     expectNoDial();
   });
 
@@ -625,7 +685,7 @@ describe("useOlderHostUpdate remote write", () => {
     await waitFor(() => {
       expect(patchCalls).toHaveLength(1);
     });
-    expectFloorPatch();
+    expectLatestPatch();
     expectNoDial();
   });
 
@@ -667,7 +727,7 @@ describe("useOlderHostUpdate remote write", () => {
     expectNoDial();
   });
 
-  it("reports missing runtime binding through the existing auth toast without inline failure or dial", async () => {
+  it("explains a missing sign-in at the gate without dialing", async () => {
     const runnerHost = new MockRunnerHost({
       signInUrl: "https://auth.traycer.invalid/sign-in",
       authnBaseUrl: AUTHN,
@@ -683,12 +743,11 @@ describe("useOlderHostUpdate remote write", () => {
     updateButton().click();
 
     await waitFor(() => {
-      expect(authErrorToast.show).toHaveBeenCalledWith(
-        expect.objectContaining({ message: "Sign in to update this host." }),
-        "Couldn't update this host.",
+      expect(screen.getByRole("alert").textContent).toBe(
+        "Sign in to update this host.",
       );
     });
-    expect(screen.queryByTestId("host-ensure-failure-message")).toBeNull();
+    expect(authErrorToast.show).not.toHaveBeenCalled();
     expect(patchCalls).toEqual([]);
     expectNoDial();
   });

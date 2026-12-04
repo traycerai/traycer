@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   __resetTabSyncCoordinatorForTesting,
@@ -16,6 +24,10 @@ import {
   retireLandingDraft,
 } from "@/lib/drafts/landing-draft-retirement";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  readStagedSandbox,
+  useStagedSandboxStore,
+} from "@/stores/composer/staged-sandbox-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
@@ -37,7 +49,14 @@ import {
 } from "@/stores/tabs/strip-motion";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { readTabStripLayout, useTabsStore } from "@/stores/tabs/store";
+import { tabSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import type { TabRef } from "@/stores/tabs/types";
+import {
+  created,
+  deferredCreateHarness,
+  PERSONAL_NEW,
+  SANDBOX_ID,
+} from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
 
 function resetStores(): void {
   useTabsStore.setState({
@@ -52,6 +71,7 @@ function resetStores(): void {
   });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  useStagedSandboxStore.setState({ bySurface: {} });
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
   resetLandingDraftRetirementsForTests();
@@ -320,6 +340,62 @@ describe("tab recovery through the command coordinator", () => {
     ]);
     expect(useTabsStore.getState().activeItemId).toBe(tabItemId(refB));
     expect(useEpicCanvasStore.getState().openTabOrder).toContain(taskA);
+  });
+
+  it("retires a task's terminal-tab create on its confirmed close", async () => {
+    const taskTabId = useEpicCanvasStore
+      .getState()
+      .openEpicTab("epic-terminal-close", "Task");
+    const ref: TabRef = { kind: "epic", id: taskTabId };
+    seedStrip([ref], ref);
+    const surfaceKey = tabSurfaceKey("new-terminal", taskTabId);
+    const pending = deferredCreateHarness(Date.now(), "awake");
+    const settingsRequested = Promise.withResolvers<void>();
+    const settingsAnswer = Promise.withResolvers<"unsupported">();
+    const stop = vi.spyOn(pending.auth, "runSandboxVerb").mockResolvedValue({
+      kind: "ok",
+      settled: false,
+      state: "stopped",
+    });
+    const stage = useStagedSandboxStore.getState();
+    stage.stage(surfaceKey, PERSONAL_NEW);
+    const { runStagedSandbox: runActual } = await vi.importActual<
+      typeof import("@/lib/sandboxes/staged-sandbox-run")
+    >("@/lib/sandboxes/staged-sandbox-run");
+    const deps = {
+      ...pending.deps,
+      readSettings: () => {
+        settingsRequested.resolve();
+        return settingsAnswer.promise;
+      },
+    };
+    const running = runActual(
+      surfaceKey,
+      false,
+      { taskId: "epic-terminal-close", resume: false },
+      deps,
+    );
+    await pending.createDispatched;
+    pending.resolveCreate(created);
+    await settingsRequested.promise;
+    expect(readStagedSandbox(surfaceKey)?.createdSandboxId).toBe(SANDBOX_ID);
+    onTestFinished(() => settingsAnswer.resolve("unsupported"));
+
+    expect(tabCommandCoordinator.closeRefAfterConfirmed(ref)).toBe(true);
+
+    expect(
+      useStagedSandboxStore.getState().bySurface[surfaceKey],
+    ).toBeUndefined();
+    await vi.waitFor(() => {
+      expect(stop).toHaveBeenCalledExactlyOnceWith(
+        SANDBOX_ID,
+        "stop",
+        null,
+        expect.any(Number),
+      );
+    });
+    settingsAnswer.resolve("unsupported");
+    await running;
   });
 
   it("uses the strip item index for a direct close of an epic inside a split", () => {

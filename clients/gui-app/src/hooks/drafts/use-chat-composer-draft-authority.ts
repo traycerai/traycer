@@ -1,6 +1,8 @@
 import { useCallback } from "react";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   composerDraftRowIsForeign,
+  selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import {
@@ -17,17 +19,20 @@ import {
  * the fresh row. Nothing is shown.
  */
 export function useChatComposerDraftAuthority(args: {
-  readonly chatId: string;
+  readonly address: ChatDraftAddress;
   readonly tabHostId: string;
 }): DraftAuthorityControl {
-  const { chatId, tabHostId } = args;
+  const { address, tabHostId } = args;
   const isForeign = useCallback((): boolean => {
-    const row = useComposerDraftStore.getState().drafts[chatId];
+    const row = selectComposerDraft(
+      useComposerDraftStore.getState().drafts,
+      address,
+    );
     if (row === undefined || row.draftId === null) return false;
     return composerDraftRowIsForeign(row, tabHostId);
-  }, [chatId, tabHostId]);
+  }, [address, tabHostId]);
   const fork = useCallback((): void => {
-    useComposerDraftStore.getState().detachDraftIdentity(chatId);
-  }, [chatId]);
+    useComposerDraftStore.getState().detachDraftIdentity(address);
+  }, [address]);
   return useDraftAuthorityControl({ isForeign, fork });
 }

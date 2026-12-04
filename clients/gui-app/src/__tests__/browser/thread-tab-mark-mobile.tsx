@@ -77,6 +77,7 @@ function chat(
     userId: OWNER_ID,
     ownedByViewer: true,
     hostId: HOST_ID,
+    pendingMove: false,
     isTitleEditedByUser: false,
     docResident: false,
     archivedAt: null,

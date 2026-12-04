@@ -11,6 +11,7 @@ import {
   appendQuoteToDraft,
   buildQuoteBlockquote,
 } from "../append-quote-to-draft";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 afterEach(() => {
   useComposerDraftStore.setState({ drafts: {} });
@@ -205,12 +206,12 @@ describe("appendQuoteToDraft", () => {
     const taskId = "task-1";
     useComposerDraftStore
       .getState()
-      .setSnapshot(taskId, doc([paragraph("hello")]), null);
+      .setSnapshot(epic1Chat(taskId), doc([paragraph("hello")]), null);
     const quote = buildQuoteBlockquote({ text: "quoted", fenceLanguage: null });
 
-    appendQuoteToDraft(taskId, quote);
+    appendQuoteToDraft(epic1Chat(taskId), quote);
 
-    const draft = readComposerDraftSnapshot(taskId);
+    const draft = readComposerDraftSnapshot(epic1Chat(taskId));
     expect(draft.content).toEqual(
       doc([paragraph("hello"), quote, emptyParagraph()]),
     );
@@ -222,9 +223,9 @@ describe("appendQuoteToDraft", () => {
     const taskId = "task-2";
     const quote = buildQuoteBlockquote({ text: "quoted", fenceLanguage: null });
 
-    appendQuoteToDraft(taskId, quote);
+    appendQuoteToDraft(epic1Chat(taskId), quote);
 
-    const draft = readComposerDraftSnapshot(taskId);
+    const draft = readComposerDraftSnapshot(epic1Chat(taskId));
     expect(draft.content).toEqual(doc([quote, emptyParagraph()]));
   });
 
@@ -233,10 +234,10 @@ describe("appendQuoteToDraft", () => {
     const first = buildQuoteBlockquote({ text: "one", fenceLanguage: null });
     const second = buildQuoteBlockquote({ text: "two", fenceLanguage: null });
 
-    appendQuoteToDraft(taskId, first);
-    appendQuoteToDraft(taskId, second);
+    appendQuoteToDraft(epic1Chat(taskId), first);
+    appendQuoteToDraft(epic1Chat(taskId), second);
 
-    const draft = readComposerDraftSnapshot(taskId);
+    const draft = readComposerDraftSnapshot(epic1Chat(taskId));
     expect(draft.content).toEqual(doc([first, second, emptyParagraph()]));
     expect(draft.resetEpoch).toBe(2);
   });

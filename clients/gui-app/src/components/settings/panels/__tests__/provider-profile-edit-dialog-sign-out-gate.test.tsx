@@ -23,7 +23,12 @@ import {
 } from "@testing-library/react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRpcError,
+  HostTransportFailureError,
+  RetryableTransportError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import { HOST_RESTARTING_FATAL_CODE } from "@traycer/protocol/framework/ws-protocol";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -34,19 +39,14 @@ import { DEFAULT_PROVIDER_NATIVE_CAPABILITIES } from "@traycer/protocol/host/pro
 
 const fixture = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
+  /** Whether the host is still in this window's directory. */
+  hostListed: true,
   hostId: "mock-local",
   supportsSignOut: false,
   offersSignIns: false,
   listScope: undefined as ProvidersListResponse["scope"],
   environments: undefined as EnvironmentListResponseV11 | undefined,
-  bindingAnswer: "bound" as
-    | "bound"
-    | "own_settings"
-    | "pending"
-    | "failed"
-    | "cached-bound-error"
-    | "empty",
-  bindingRefetch: vi.fn(),
+  profileRecordsEnvironmentId: undefined as string | undefined,
   hostBinding: (): EnvironmentHostReadResponseV11 => {
     throw new Error("no host binding answer");
   },
@@ -115,41 +115,16 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
 vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({
   useHostNegotiatedMethodVersion: () => ({ major: 1, minor: 0 }),
 }));
-vi.mock("@/hooks/environment/use-environment-host-read-query", () => ({
-  useEnvironmentHostReadQuery: () => {
-    if (fixture.bindingAnswer === "own_settings")
-      return { kind: "own_settings" };
-    if (fixture.bindingAnswer === "pending") return { kind: "pending" };
-    if (fixture.bindingAnswer === "failed") {
-      return { kind: "failed", retry: vi.fn() };
-    }
-    if (fixture.bindingAnswer === "cached-bound-error") {
-      return {
-        kind: "binding",
-        query: {
-          data: { environment: { environmentId: "bound-environment" } },
-          isError: true,
-          refetch: fixture.bindingRefetch,
-        },
-      };
-    }
-    return {
-      kind: "binding",
-      query: {
-        data:
-          fixture.bindingAnswer === "bound"
-            ? { environment: { environmentId: "bound-environment" } }
-            : undefined,
-        refetch: fixture.bindingRefetch,
-      },
-    };
-  },
-}));
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersList: () => ({
-    data: fixture.offersSignIns
-      ? { offersSignIns: true, scope: fixture.listScope }
-      : undefined,
+    data:
+      fixture.offersSignIns || fixture.profileRecordsEnvironmentId !== undefined
+        ? {
+            offersSignIns: fixture.offersSignIns,
+            profileRecordsEnvironmentId: fixture.profileRecordsEnvironmentId,
+            scope: fixture.listScope,
+          }
+        : undefined,
   }),
 }));
 vi.mock(
@@ -212,8 +187,9 @@ import { ProfileEditDialog } from "@/components/settings/panels/provider-profile
 import {
   profilePersonActionCopy,
   profilePersonActionLabel,
-} from "@/components/settings/panels/profile-person-action-copy";
+} from "@traycer-clients/shared/providers/profile-person-action-copy";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { hostQueryKeys } from "@/lib/query-keys";
 
 type CredentialHome = NonNullable<ProviderProfile["credentialHome"]>;
 
@@ -539,6 +515,7 @@ function renderDialog(current: ProviderProfile) {
       <TooltipProvider>
         <ProfileEditDialog
           state={providerState(current)}
+          profileRecordsEnvironmentId={fixture.profileRecordsEnvironmentId}
           profile={current}
           profiles={[current]}
           canOauth={false}
@@ -574,7 +551,9 @@ function installSignOutClient() {
     registry: hostRpcRegistry,
     invalidator: { invalidateHostScope: () => undefined },
     findHostById: (hostId) =>
-      hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+      fixture.hostListed && hostId === mockLocalHostEntry.hostId
+        ? mockLocalHostEntry
+        : null,
     messenger,
   });
   spine.setRequestContext(
@@ -597,6 +576,7 @@ function storedToastTitles(): unknown[] {
 describe("<ProfileEditDialog /> sign-out gate", () => {
   beforeEach(() => {
     fixture.client = null;
+    fixture.hostListed = true;
     fixture.supportsSignOut = false;
     fixture.supportChecks = [];
     fixture.openChanges = [];
@@ -606,8 +586,7 @@ describe("<ProfileEditDialog /> sign-out gate", () => {
     fixture.offersSignIns = false;
     fixture.listScope = undefined;
     fixture.environments = undefined;
-    fixture.bindingAnswer = "bound";
-    fixture.bindingRefetch.mockReset();
+    fixture.profileRecordsEnvironmentId = undefined;
     fixture.auth.signOutProfileRecord.mockReset().mockResolvedValue({
       kind: "ok",
       profileId: "profile-work",
@@ -626,6 +605,7 @@ describe("<ProfileEditDialog /> sign-out gate", () => {
     cleanup();
     toast.dismiss();
     fixture.client = null;
+    vi.restoreAllMocks();
   });
 
   it("hides sign out when the host has not negotiated the method", () => {
@@ -734,11 +714,15 @@ describe("<ProfileEditDialog /> sign-out gate", () => {
     expect(fixture.authnRequests).toEqual([]);
   });
 
-  it("offers the record action without local credentials or legacy host support", async () => {
+  it("signs out in the listed environment when the host cannot offer sign-ins", async () => {
+    fixture.profileRecordsEnvironmentId = "listed-environment";
     fixture.supportsSignOut = false;
-    fixture.offersSignIns = true;
     const messenger = installSignOutClient();
-    const mirrorProfile = { ...profile(undefined, undefined), aliases: [] };
+    const mirrorProfile = {
+      ...profile(undefined, undefined),
+      environmentProfileId: "profile-work",
+      aliases: [],
+    };
     renderDialog(mirrorProfile);
 
     fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
@@ -757,54 +741,34 @@ describe("<ProfileEditDialog /> sign-out gate", () => {
       expect(fixture.auth.signOutProfileRecord).toHaveBeenCalledTimes(1),
     );
     expect(fixture.auth.signOutProfileRecord).toHaveBeenCalledWith(
-      "bound-environment",
+      "listed-environment",
       "claude-code",
       "profile-work",
       null,
     );
     expect(messenger.calls).toEqual([]);
-    expect(fixture.bindingRefetch).not.toHaveBeenCalled();
     await waitFor(() => expect(fixture.openChanges).toEqual([false]));
   });
 
-  it.each(["own_settings", "pending", "failed", "empty"] as const)(
-    "fails closed with existing copy when the record binding is %s",
-    async (bindingAnswer) => {
-      fixture.offersSignIns = true;
-      fixture.bindingAnswer = bindingAnswer;
-      const messenger = installSignOutClient();
-      renderDialog({ ...profile(undefined, undefined), aliases: [] });
-
-      fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
-      fireEvent.click(screen.getByTestId("confirm-action"));
-
-      await waitFor(() =>
-        expect(storedToastTitles()).toContain("Couldn't sign out."),
-      );
-      expect(fixture.auth.signOutProfileRecord).not.toHaveBeenCalled();
-      expect(fixture.bindingRefetch).not.toHaveBeenCalled();
-      expect(messenger.calls).toEqual([]);
-      expect(fixture.openChanges).toEqual([]);
-    },
-  );
-
-  it("fails closed when a cached binding is present but its query failed", async () => {
+  it("asks for an update when a record list has no environment witness", async () => {
     fixture.offersSignIns = true;
-    fixture.bindingAnswer = "cached-bound-error";
     const messenger = installSignOutClient();
-    renderDialog({ ...profile(undefined, undefined), aliases: [] });
+    renderDialog({
+      ...profile(undefined, undefined),
+      environmentProfileId: "profile-work",
+      aliases: [],
+    });
 
     fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
     fireEvent.click(screen.getByTestId("confirm-action"));
 
     await waitFor(() =>
-      expect(storedToastTitles()).toContain("Couldn't sign out."),
+      expect(storedToastTitles()).toContain(
+        "This needs a newer Traycer host. Update the host to continue.",
+      ),
     );
     expect(fixture.auth.signOutProfileRecord).not.toHaveBeenCalled();
-    expect(fixture.auth.removeProfileRecord).not.toHaveBeenCalled();
-    expect(fixture.bindingRefetch).not.toHaveBeenCalled();
     expect(messenger.calls).toEqual([]);
-    expect(fixture.openChanges).toEqual([]);
   });
 
   it("tells the person to refresh when the connection changed, and leaves the retry to them", async () => {
@@ -1256,6 +1220,137 @@ describe("<ProfileEditDialog /> sign-out gate", () => {
         "host signOutProfile",
       ]);
     });
+
+    it("ends signed out, reporting nothing, when the host never answers after the disconnect landed", async () => {
+      fixture.authnAnswer = modelAuthn(liveFamily(SPEND_SCOPE_KEY));
+      const invalidated = vi.spyOn(QueryClient.prototype, "invalidateQueries");
+      const messenger = installOrderedSignOutClient();
+      messenger.setHandlers({
+        "environment.host.read": () => fixture.hostBinding(),
+        "providers.signOutProfile": () => {
+          fixture.order.push("host signOutProfile");
+          throw new HostTransportFailureError({
+            code: "RPC_ERROR",
+            message: "synthetic connection lost",
+            requestId: "req-sign-out-host-away",
+            method: "providers.signOutProfile",
+            fatalDetails: null,
+          });
+        },
+      });
+      renderDialog(unmappedBrokeredProfile(SPEND_SCOPED_IDENTITY));
+
+      confirmSignOut();
+
+      await waitFor(() => expect(fixture.openChanges).toEqual([false]));
+      expect(fixture.authnRequests).toEqual([ITEMS_READ, disconnectAt(4812)]);
+      expect(fixture.order).toEqual([
+        "authn GET",
+        "authn DELETE",
+        "host signOutProfile",
+      ]);
+      expect(storedToastTitles()).toEqual([]);
+      expect(invalidated).toHaveBeenCalledWith({
+        queryKey: hostQueryKeys.methodScope(
+          mockLocalHostEntry.hostId,
+          "providers.list",
+        ),
+      });
+    });
+
+    it("ends signed out, reporting nothing, when the host leaves this window's directory after the disconnect landed", async () => {
+      const authn = modelAuthn(liveFamily(SPEND_SCOPE_KEY));
+      fixture.authnAnswer = (request) => {
+        if (request.method === "DELETE") fixture.hostListed = false;
+        return authn(request);
+      };
+      installOrderedSignOutClient();
+      renderDialog(unmappedBrokeredProfile(SPEND_SCOPED_IDENTITY));
+
+      confirmSignOut();
+
+      await waitFor(() => expect(fixture.openChanges).toEqual([false]));
+      expect(fixture.order).toEqual(["authn GET", "authn DELETE"]);
+      expect(storedToastTitles()).toEqual([]);
+    });
+
+    it("ends signed out, reporting nothing, when the host restarts during the sign-out after the disconnect landed", async () => {
+      fixture.authnAnswer = modelAuthn(liveFamily(SPEND_SCOPE_KEY));
+      const messenger = installOrderedSignOutClient();
+      messenger.setHandlers({
+        "environment.host.read": () => fixture.hostBinding(),
+        "providers.signOutProfile": () => {
+          fixture.order.push("host signOutProfile");
+          throw new HostRpcError({
+            code: "RPC_ERROR",
+            message: "synthetic restart",
+            requestId: "req-sign-out-restart",
+            method: "providers.signOutProfile",
+            fatalDetails: {
+              code: HOST_RESTARTING_FATAL_CODE,
+              reason: "synthetic restart",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+              retryable: true,
+            },
+          });
+        },
+      });
+      renderDialog(unmappedBrokeredProfile(SPEND_SCOPED_IDENTITY));
+
+      confirmSignOut();
+
+      await waitFor(() => expect(fixture.openChanges).toEqual([false]));
+      expect(fixture.order).toEqual([
+        "authn GET",
+        "authn DELETE",
+        "host signOutProfile",
+      ]);
+      expect(storedToastTitles()).toEqual([]);
+    });
+
+    it("keeps the dialog open when the host refuses at its door after the disconnect landed", async () => {
+      fixture.authnAnswer = modelAuthn(liveFamily(SPEND_SCOPE_KEY));
+      const refusal = {
+        code: "UNAUTHORIZED",
+        reason: "synthetic keys unavailable",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+        doorReason: "keys_unavailable",
+      } as const;
+      const messenger = installOrderedSignOutClient();
+      messenger.setHandlers({
+        "environment.host.read": () => fixture.hostBinding(),
+        "providers.signOutProfile": () => {
+          fixture.order.push("host signOutProfile");
+          throw new RetryableTransportError({
+            code: "UNAUTHORIZED",
+            message: refusal.reason,
+            requestId: "req-sign-out-door",
+            method: "providers.signOutProfile",
+            fatalDetails: refusal,
+            doorRefusal: refusal,
+            replaySafetyFromKey: false,
+          });
+        },
+      });
+      renderDialog(unmappedBrokeredProfile(SPEND_SCOPED_IDENTITY));
+
+      confirmSignOut();
+
+      await waitFor(() =>
+        expect(
+          screen.getByTestId<HTMLButtonElement>("confirm-action").disabled,
+        ).toBe(false),
+      );
+      expect(fixture.order).toEqual([
+        "authn GET",
+        "authn DELETE",
+        "host signOutProfile",
+      ]);
+      expect(fixture.openChanges).toEqual([]);
+    });
   });
 });
 
@@ -1295,12 +1390,14 @@ function recordRowWithFolder(presence: EnvironmentPresence): ProviderProfile {
       ...credentialHome("self-sufficient"),
       environmentPresence: presence,
     }),
+    environmentProfileId: "profile-work",
     aliases: [],
   };
 }
 
 const RECORD_ROW_WITHOUT_FOLDER: ProviderProfile = {
   ...profile(undefined, undefined),
+  environmentProfileId: "profile-work",
   aliases: [],
 };
 
@@ -1310,7 +1407,7 @@ describe("<ProfileEditDialog /> record sign-out and remove name the environment"
     fixture.offersSignIns = true;
     fixture.listScope = undefined;
     fixture.environments = undefined;
-    fixture.bindingAnswer = "bound";
+    fixture.profileRecordsEnvironmentId = undefined;
   });
 
   afterEach(() => {

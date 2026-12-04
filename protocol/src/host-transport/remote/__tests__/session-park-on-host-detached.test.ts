@@ -38,7 +38,11 @@ import {
   NOISE_HANDSHAKE_TIMEOUT_MS,
   SESSION_OPEN_ACK_TIMEOUT_MS,
 } from "../config";
-import { RetryableTransportError } from "../rpc-types";
+import {
+  HostTransportFailureError,
+  mayHaveReachedHost,
+  RetryableTransportError,
+} from "../rpc-types";
 import type { AttachGrantProvider } from "../grant";
 import { RemoteSession, type RemoteSessionEvidence } from "../session";
 
@@ -72,6 +76,12 @@ const REFUSAL_ID = /^(remote-\d+)#(\d+)-no-host-(\d+)$/;
 const MINUTE_MS = 60_000;
 /** Past the open-ack deadline several times over. */
 const WELL_PAST_OPEN_ACK_TIMEOUT_MS = SESSION_OPEN_ACK_TIMEOUT_MS * 4;
+/**
+ * The first three backoff waits of a never-ready session, then the fourth, with
+ * `Math.random` pinned to 0.5: three quarters of 1 s, 2 s, 4 s and 8 s.
+ */
+const FAILED_DIAL_WAITS_MS = [750, 1_500, 3_000] as const;
+const NEXT_RUNG_WAIT_MS = 6_000;
 
 const emptyRpcRegistry: VersionedRpcRegistry = defineVersionedRpcRegistry({});
 const emptyStreamRegistry: VersionedStreamRpcRegistry =
@@ -109,6 +119,11 @@ class FakeSocket implements StreamWebSocketLike {
     this.closeCalls += 1;
   }
 
+  /** The leg dies under the session. */
+  drop(): void {
+    this.onclose?.({ code: 1006, reason: "drop", wasClean: false });
+  }
+
   deliverControl(type: "host_detached" | "host_attached"): void {
     this.onmessage?.({ type: "text", data: JSON.stringify({ type }) });
   }
@@ -131,8 +146,28 @@ class FakeRelay {
     readonly bytes: Uint8Array;
   } | null = null;
 
+  private readonly binarySendListeners = new Set<() => void>();
+
   get hostStaticPublicKey(): Uint8Array {
     return this.hostKeys.publicKey;
+  }
+
+  /**
+   * The `legNumber`th leg (1-based) once it has sent its Noise initiator.
+   * Unlike `vi.waitFor`, awaiting this never moves the fake clock.
+   */
+  initiatorSentOn(legNumber: number): Promise<FakeSocket> {
+    return new Promise((resolve) => {
+      const check = (): void => {
+        const socket = this.sockets[legNumber - 1];
+        if (socket !== undefined && socket.binarySends.length > 0) {
+          this.binarySendListeners.delete(check);
+          resolve(socket);
+        }
+      };
+      this.binarySendListeners.add(check);
+      check();
+    });
   }
 
   readonly factory: IStreamWebSocketFactory = {
@@ -175,6 +210,9 @@ class FakeRelay {
         });
       }
       return;
+    }
+    for (const listener of this.binarySendListeners) {
+      listener();
     }
     if (this.hostless) {
       queueMicrotask(() => {
@@ -221,6 +259,14 @@ function hostAuth(): RemoteSessionAuth {
 
 interface EvidenceSpies {
   readonly evidence: RemoteSessionEvidence;
+  readonly reportDialHostAbsent: Mock<
+    RemoteSessionEvidence["reportDialHostAbsent"]
+  >;
+  /** The connection that parked and reported the host absent is gone. */
+  readonly reportHostAbsenceEnded: Mock<
+    RemoteSessionEvidence["reportHostAbsenceEnded"]
+  >;
+  /** A parked host is reported absent, never as an ordinary refusal. */
   readonly reportDialRefusal: Mock<RemoteSessionEvidence["reportDialRefusal"]>;
   /** Fake-clock time of each refusal, index-aligned with its mock calls. */
   readonly refusalTimes: number[];
@@ -233,11 +279,14 @@ interface EvidenceSpies {
 function buildEvidence(): EvidenceSpies {
   const reportDialSuccess = vi.fn<RemoteSessionEvidence["reportDialSuccess"]>();
   const refusalTimes: number[] = [];
-  const reportDialRefusal = vi.fn<RemoteSessionEvidence["reportDialRefusal"]>(
-    () => {
-      refusalTimes.push(Date.now());
-    },
-  );
+  const reportDialHostAbsent = vi.fn<
+    RemoteSessionEvidence["reportDialHostAbsent"]
+  >(() => {
+    refusalTimes.push(Date.now());
+  });
+  const reportDialRefusal = vi.fn<RemoteSessionEvidence["reportDialRefusal"]>();
+  const reportHostAbsenceEnded =
+    vi.fn<RemoteSessionEvidence["reportHostAbsenceEnded"]>();
   const reportDialIndeterminate =
     vi.fn<RemoteSessionEvidence["reportDialIndeterminate"]>();
   return {
@@ -246,10 +295,14 @@ function buildEvidence(): EvidenceSpies {
       sessionLost: vi.fn<RemoteSessionEvidence["sessionLost"]>(),
       reportDialSuccess,
       reportDialRefusal,
+      reportDialHostAbsent,
+      reportHostAbsenceEnded,
       reportDialIndeterminate,
       reportRestartIntent:
         vi.fn<RemoteSessionEvidence["reportRestartIntent"]>(),
     },
+    reportDialHostAbsent,
+    reportHostAbsenceEnded,
     reportDialRefusal,
     refusalTimes,
     reportDialIndeterminate,
@@ -297,6 +350,11 @@ function buildSession(
   });
 }
 
+type ParkedSession = RemoteSession<
+  VersionedRpcRegistry,
+  VersionedStreamRpcRegistry
+>;
+
 /** One parsed `<scope>#<generation>-no-host-<n>` refusal attempt id. */
 interface NoHostRefusal {
   readonly scope: string;
@@ -306,14 +364,16 @@ interface NoHostRefusal {
 
 /** Every refusal reported so far; fails on any id that is not a no-host id. */
 function noHostRefusals(spies: EvidenceSpies): NoHostRefusal[] {
-  return spies.reportDialRefusal.mock.calls.map(
-    ([hostId, attemptId, transportKind]) => {
+  return spies.reportDialHostAbsent.mock.calls.map(
+    ([hostId, attemptId, parkId, transportKind]) => {
       expect(hostId).toBe(HOST_ID);
       expect(transportKind).toBe("remote-relay");
       const match = REFUSAL_ID.exec(attemptId);
       if (match === null) {
         throw new Error(`unexpected refusal attempt id ${attemptId}`);
       }
+      // The park is the connection; its refusals number from 1 within it.
+      expect(attemptId).toBe(`${parkId}-no-host-${match[3]}`);
       return {
         scope: match[1] ?? "",
         generation: Number(match[2]),
@@ -368,6 +428,44 @@ function expectStillOneParkedSocket(
   expect(relay.sockets[0]?.closeCalls).toBe(0);
   expect(spies.reportDialIndeterminate).not.toHaveBeenCalled();
   expect(spies.reportDialSuccess).not.toHaveBeenCalled();
+}
+
+/**
+ * Drops `socket` and proves the redial waits exactly `waitMs`. A dial's first
+ * act is its grant request, made in the call that starts it.
+ */
+async function expectRedialAfterDrop(
+  grants: Mock<AttachGrantProvider>,
+  socket: FakeSocket,
+  waitMs: number,
+): Promise<void> {
+  const requested = grants.mock.calls.length;
+  socket.drop();
+  await vi.advanceTimersByTimeAsync(waitMs - 1);
+  expect(grants).toHaveBeenCalledTimes(requested);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(grants).toHaveBeenCalledTimes(requested + 1);
+}
+
+/**
+ * An outage raises the backoff: three dials in a row lose their leg
+ * mid-handshake, then the fourth parks for an absent computer. The next failure
+ * is due `NEXT_RUNG_WAIT_MS`.
+ */
+async function parkAfterFailedDials(
+  relay: FakeRelay,
+  session: ParkedSession,
+  grants: Mock<AttachGrantProvider>,
+): Promise<FakeSocket> {
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
+  relay.hostless = false;
+  session.start();
+  for (const [index, waitMs] of FAILED_DIAL_WAITS_MS.entries()) {
+    const leg = await relay.initiatorSentOn(index + 1);
+    relay.hostless = index === FAILED_DIAL_WAITS_MS.length - 1;
+    await expectRedialAfterDrop(grants, leg, waitMs);
+  }
+  return relay.initiatorSentOn(FAILED_DIAL_WAITS_MS.length + 1);
 }
 
 interface CallOutcome {
@@ -428,9 +526,10 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
       // to the Noise initiator) added nothing.
       expect(refusalNumbers(spies, 1)).toEqual([1]);
       const [first] = noHostRefusals(spies);
-      expect(spies.reportDialRefusal).toHaveBeenCalledWith(
+      expect(spies.reportDialHostAbsent).toHaveBeenCalledWith(
         HOST_ID,
         `${first?.scope}#1-no-host-1`,
+        `${first?.scope}#1`,
         "remote-relay",
       );
 
@@ -452,6 +551,7 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
       expectStillOneParkedSocket(relay, spies);
       expect(session.isClosed()).toBe(false);
       expect(session.isReady()).toBe(false);
+      expect(spies.reportDialRefusal).not.toHaveBeenCalled();
     } finally {
       session.close();
     }
@@ -484,7 +584,7 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
       expect(session.isClosed()).toBe(false);
       expect(session.isReady()).toBe(false);
       expect(grants).toHaveBeenCalledTimes(1);
-      expect(spies.reportDialRefusal).not.toHaveBeenCalled();
+      expect(spies.reportDialHostAbsent).not.toHaveBeenCalled();
 
       // Once this attempt fails, only a recorded force (not a retry of a
       // wait that did not yet exist) could bring the next dial forward.
@@ -498,7 +598,7 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
   });
 
   it("arms nothing when the authority closes the session from inside the refusal report", async () => {
-    // `reportDialRefusal` hands control to the selection authority
+    // `reportDialHostAbsent` hands control to the selection authority
     // synchronously, and a verdict that retires this host can close this very
     // session before the call returns - this report may be the one that
     // confirms the host dead. Teardown has cleared every timer by then; the
@@ -507,7 +607,7 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
     const spies = buildEvidence();
     const grants = okGrantProvider();
     const session = buildSession(relay, spies.evidence, grants);
-    spies.reportDialRefusal.mockImplementationOnce(() => {
+    spies.reportDialHostAbsent.mockImplementationOnce(() => {
       session.close();
     });
     try {
@@ -576,7 +676,7 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
       await vi.waitFor(() => {
         expect(relay.sockets[0]?.binarySends).toHaveLength(2);
       });
-      expect(spies.reportDialRefusal).not.toHaveBeenCalled();
+      expect(spies.reportDialHostAbsent).not.toHaveBeenCalled();
 
       relay.sockets[0]?.deliverControl("host_detached");
       expect(refusalNumbers(spies, 1)).toEqual([1]);
@@ -621,9 +721,7 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
       // The host announces itself (the relay's one `host_attached` site) but
       // is still hostless for the NEXT attach, which therefore parks again.
       relay.sockets[0]?.deliverControl("host_attached");
-      // The redial waits out its first backoff rung (1 s, jittered), and its
-      // dial passes through real async work (key import).
-      await vi.advanceTimersByTimeAsync(5_000);
+      // The dial passes through real async work (key import).
       await vi.waitFor(() => {
         expect(relay.sockets).toHaveLength(2);
       });
@@ -637,6 +735,164 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
       expect(second.slice(0, 3)).toEqual([1, 2, 3]);
       expect(relay.sockets).toHaveLength(2);
       expect(session.isClosed()).toBe(false);
+    } finally {
+      session.close();
+    }
+  });
+
+  it("dials in the host_attached call that ends a park, arming no backoff and spending no rung", async () => {
+    const relay = new FakeRelay();
+    const spies = buildEvidence();
+    const grants = okGrantProvider();
+    const session = buildSession(relay, spies.evidence, grants);
+    try {
+      const parked = await parkAfterFailedDials(relay, session, grants);
+      expect(refusalNumbers(spies, 4)).toEqual([1]);
+      const requested = grants.mock.calls.length;
+      const attachedAt = Date.now();
+
+      relay.hostless = false;
+      parked.deliverControl("host_attached");
+
+      expect(grants).toHaveBeenCalledTimes(requested + 1);
+      // The park's timers went with its connection, and no backoff replaced
+      // them.
+      expect(vi.getTimerCount()).toBe(0);
+      const redial = await relay.initiatorSentOn(5);
+      expect(Date.now()).toBe(attachedAt);
+      expect(parked.closeCalls).toBe(1);
+
+      // That dial failing is a real failure, due the wait that was next before
+      // the computer came back.
+      await expectRedialAfterDrop(grants, redial, NEXT_RUNG_WAIT_MS);
+    } finally {
+      session.close();
+    }
+  });
+
+  it("waits out the raised backoff when a parked leg drops instead", async () => {
+    const relay = new FakeRelay();
+    const spies = buildEvidence();
+    const grants = okGrantProvider();
+    const session = buildSession(relay, spies.evidence, grants);
+    try {
+      const parked = await parkAfterFailedDials(relay, session, grants);
+      expect(refusalNumbers(spies, 4)).toEqual([1]);
+
+      await expectRedialAfterDrop(grants, parked, NEXT_RUNG_WAIT_MS);
+    } finally {
+      session.close();
+    }
+  });
+
+  it.each([
+    [
+      "the session is closed",
+      (_relay: FakeRelay, session: ParkedSession) => {
+        session.close();
+      },
+    ],
+    [
+      "host_attached rebuilds it",
+      (relay: FakeRelay) => {
+        relay.sockets[0]?.deliverControl("host_attached");
+      },
+    ],
+    [
+      "a reconnect is forced",
+      (_relay: FakeRelay, session: ParkedSession) => {
+        session.forceReconnect("retry");
+      },
+    ],
+    [
+      "the socket drops",
+      (relay: FakeRelay) => {
+        relay.sockets[0]?.onclose?.({
+          code: 1006,
+          reason: "drop",
+          wasClean: false,
+        });
+      },
+    ],
+  ])(
+    "reports the absence ended exactly once when a parked connection ends because %s",
+    async (_cause, endConnection) => {
+      const relay = new FakeRelay();
+      const spies = buildEvidence();
+      const session = buildSession(relay, spies.evidence, okGrantProvider());
+      try {
+        await startParked(relay, session);
+        await advanceToSinceFirstRefusal(spies, 31_000);
+        expect(refusalNumbers(spies, 1)).toEqual([1, 2, 3]);
+        expect(spies.reportHostAbsenceEnded).not.toHaveBeenCalled();
+
+        endConnection(relay, session);
+        await vi.advanceTimersByTimeAsync(5_000);
+
+        expect(spies.reportHostAbsenceEnded).toHaveBeenCalledTimes(1);
+        const reportedPark = spies.reportDialHostAbsent.mock.calls[0]?.[2];
+        expect(reportedPark).toMatch(/^remote-\d+#1$/);
+        expect(spies.reportHostAbsenceEnded).toHaveBeenCalledWith(
+          HOST_ID,
+          reportedPark,
+          "remote-relay",
+        );
+      } finally {
+        session.close();
+      }
+    },
+  );
+
+  it("ends the park only after the ordinary refusal that reports the loss of its connection, naming the park it reported", async () => {
+    const relay = new FakeRelay();
+    const spies = buildEvidence();
+    const session = buildSession(relay, spies.evidence, okGrantProvider());
+    try {
+      await startParked(relay, session);
+      await advanceToSinceFirstRefusal(spies, 16_000);
+      expect(refusalNumbers(spies, 1)).toEqual([1, 2]);
+      const reportedPark = spies.reportDialHostAbsent.mock.calls[0]?.[2];
+
+      relay.sockets[0]?.onclose?.({
+        code: 1006,
+        reason: "drop",
+        wasClean: false,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(spies.reportDialRefusal).toHaveBeenCalledTimes(1);
+      expect(spies.reportDialIndeterminate).not.toHaveBeenCalled();
+      expect(spies.reportHostAbsenceEnded).toHaveBeenCalledTimes(1);
+      expect(spies.reportHostAbsenceEnded).toHaveBeenCalledWith(
+        HOST_ID,
+        reportedPark,
+        "remote-relay",
+      );
+      expect(spies.reportDialRefusal.mock.invocationCallOrder[0]).toBeLessThan(
+        spies.reportHostAbsenceEnded.mock.invocationCallOrder[0] ?? 0,
+      );
+    } finally {
+      session.close();
+    }
+  });
+
+  it("reports no absence ended for a connection that never parked", async () => {
+    const relay = new FakeRelay();
+    relay.hostless = false;
+    relay.answerHandshake = true;
+    const spies = buildEvidence();
+    const session = buildSession(relay, spies.evidence, okGrantProvider());
+    try {
+      session.start();
+      await vi.waitFor(() => {
+        expect(relay.sockets[0]?.binarySends).toHaveLength(2);
+      });
+      expect(spies.reportDialHostAbsent).not.toHaveBeenCalled();
+
+      session.close();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(spies.reportHostAbsenceEnded).not.toHaveBeenCalled();
     } finally {
       session.close();
     }
@@ -692,6 +948,47 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
     }
   });
 
+  /**
+   * `close()` before a frame is enqueued: `HostTransportFailureError`, no
+   * verdict, "Remote session is closed", and it did not reach the host.
+   */
+  function expectClosedBeforeSend(error: unknown): void {
+    expect(error).toBeInstanceOf(HostTransportFailureError);
+    expect(error).not.toBeInstanceOf(RetryableTransportError);
+    expect(error).toMatchObject({
+      message: "Remote session is closed",
+      fatalDetails: null,
+    });
+    expect(mayHaveReachedHost(error)).toBe(false);
+  }
+
+  it("rejects a call parked before ready, when close() runs, as never sent", async () => {
+    const relay = new FakeRelay();
+    const spies = buildEvidence();
+    const session = buildSession(relay, spies.evidence, okGrantProvider());
+    const outcome = trackOutcome(hostStatusCall(session));
+    expect(outcome.settled).toBe(false);
+
+    session.close();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(outcome.settled).toBe(true);
+    expectClosedBeforeSend(outcome.error);
+  });
+
+  it("rejects a call issued on an already-closed session as never sent", async () => {
+    const relay = new FakeRelay();
+    const spies = buildEvidence();
+    const session = buildSession(relay, spies.evidence, okGrantProvider());
+    session.close();
+
+    const outcome = trackOutcome(hostStatusCall(session));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(outcome.settled).toBe(true);
+    expectClosedBeforeSend(outcome.error);
+  });
+
   it("keeps the relay leg alive while parked: the re-auth loop mints a grant and sends reauth on the SAME socket", async () => {
     const relay = new FakeRelay();
     const spies = buildEvidence();
@@ -745,9 +1042,10 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
       await vi.advanceTimersByTimeAsync(0);
 
       expect(refusalNumbers(spies, 2)).toEqual([1]);
-      expect(spies.reportDialRefusal).toHaveBeenLastCalledWith(
+      expect(spies.reportDialHostAbsent).toHaveBeenLastCalledWith(
         HOST_ID,
         expect.stringMatching(/^remote-\d+#2-no-host-1$/),
+        expect.stringMatching(/^remote-\d+#2$/),
         "remote-relay",
       );
       // The old generation's cadence stopped with its socket.

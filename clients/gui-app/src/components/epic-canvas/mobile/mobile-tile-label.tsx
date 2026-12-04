@@ -13,6 +13,8 @@ import {
 import { useThreadTabTitle } from "@/components/epic-canvas/canvas/use-thread-tab-title";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import type { HostRpcRegistry } from "@/lib/host";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { parseHttpUrl } from "@/lib/browser-view/browser-tab-display";
 import {
   useEpicTabDisplayTitle,
@@ -33,6 +35,13 @@ export interface MobileTileLabelParts {
    * a terminal the person named; `null` for every other tile.
    */
   readonly detail: string | null;
+  /** A terminal's host authority, for renaming it; `null` for every other tile. */
+  readonly terminalControl: TerminalTabControl | null;
+  /**
+   * The bound host's client for a terminal on a host without the plain verbs,
+   * for its legacy rename; `null` otherwise.
+   */
+  readonly terminalHostClient: HostClient<HostRpcRegistry> | null;
 }
 
 interface MobileTileLabelProps {
@@ -179,6 +188,8 @@ function TileLabelBody(props: {
       browserPresentation === null
         ? (terminalControl?.hiddenProcessName ?? null)
         : browserAddress(browserPresentation.url),
+    terminalControl,
+    terminalHostClient,
   });
 }
 

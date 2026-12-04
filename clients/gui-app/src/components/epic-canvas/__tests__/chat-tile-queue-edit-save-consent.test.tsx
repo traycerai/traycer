@@ -10,8 +10,8 @@ import {
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type {
-  ChatRecordSummaryV12,
   ChatRecordSummaryV17,
+  ChatRecordSummaryV18,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   selectorCapture,
@@ -53,7 +53,7 @@ afterEach(cleanUpQueueEditTileTest);
 
 /** The chat's record, labelled an agent's, as the migration publishes it. */
 function labelAgent(): void {
-  const record: ChatRecordSummaryV12 & Pick<ChatRecordSummaryV17, "chatKind"> =
+  const record: ChatRecordSummaryV17 & Pick<ChatRecordSummaryV18, "chatKind"> =
     {
       chatId: CHAT_ARTIFACT.id,
       ownerUserId: "owner-1",
@@ -71,6 +71,8 @@ function labelAgent(): void {
       origin: "own",
       docResident: false,
       head: null,
+      evicted: false,
+      pendingMove: false,
       chatKind: "agent",
     };
   const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);

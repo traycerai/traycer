@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ChatRecordSummaryV11 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import {
   createRecordTable,
@@ -10,8 +10,8 @@ import { createChatRecordTable } from "../runtime/chat-record-table";
 const EPIC_ID = "epic-record-table-memory-accounting";
 
 function chatRecord(
-  overrides: Partial<ChatRecordSummaryV11>,
-): ChatRecordSummaryV11 {
+  overrides: Partial<ChatRecordSummaryV17>,
+): ChatRecordSummaryV17 {
   return {
     chatId: "chat-accounting",
     ownerUserId: "owner-accounting",
@@ -28,6 +28,8 @@ function chatRecord(
     visibility: "private",
     origin: "own",
     docResident: false,
+    evicted: false,
+    pendingMove: false,
     ...overrides,
   };
 }

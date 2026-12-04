@@ -1,3 +1,7 @@
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { ownProcessStartIdentityAsync } from "../../store/process-identity";
+import { hostPidMetadataPath } from "../../store/paths";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import type {
   CompetingRegistrationRetirement,
@@ -11,7 +15,7 @@ import {
   type BootstrapServiceOptions,
   type ServiceInstallLifecycleState,
 } from "../install-lifecycle";
-import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
+import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
 import { NO_INSTALL_PHASE_HOOKS, type SwapLockRecovery } from "../../installer";
 import { makeBarrierGate } from "../../__tests__/support/barrier-gate";
 import { epochMicrosNow } from "../platforms/windows";
@@ -28,6 +32,56 @@ const mocks = vi.hoisted(() => ({
   killLingeringSlotProcessesMock: vi.fn(),
   describeSlotLockHoldersMock: vi.fn(),
 }));
+
+it("refuses the Windows update lifecycle before stop when the task file is hidden", async () => {
+  const {
+    createWindowsController,
+    setWindowsDefinitionDepsForTests,
+    setWindowsTaskHiddenProbeForTests,
+  } = await vi.importActual<typeof import("../platforms/windows")>(
+    "../platforms/windows",
+  );
+  const queryTaskXml = vi.fn(async () => ({ kind: "absent" as const }));
+  const hiddenTaskFile = vi.fn(async () => true);
+  const run = vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 }));
+  const onWillStopHost = vi.fn();
+  const controller = createWindowsController(run, { now: () => 0 });
+  mocks.createServiceControllerMock.mockReturnValue({
+    ...controller,
+    status: makeController("not-installed").controller.status,
+  });
+  mocks.serviceLabelForMock.mockReturnValue(label);
+  setWindowsTaskHiddenProbeForTests(hiddenTaskFile);
+  setWindowsDefinitionDepsForTests({
+    queryTaskXml,
+    predictCli: async () => {
+      throw new Error("unexpected definition prediction");
+    },
+    resolveCli: async () => {
+      throw new Error("unexpected CLI resolution");
+    },
+  });
+  try {
+    const { lifecycle, state } = createServiceInstallLifecycle({
+      environment: "production",
+      bootstrap: null,
+      force: false,
+      onWillStopHost,
+      hooks: NO_INSTALL_PHASE_HOOKS,
+    });
+    await expect(lifecycle.beforeSwap()).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_DEFINITION_REFRESH_FAILED,
+    });
+    expect(queryTaskXml).toHaveBeenCalledTimes(2);
+    expect(hiddenTaskFile).toHaveBeenCalledTimes(2);
+    expect(onWillStopHost).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+    expect(state.stoppedBeforeSwap).toBe(false);
+  } finally {
+    setWindowsDefinitionDepsForTests(null);
+    setWindowsTaskHiddenProbeForTests(null);
+  }
+});
 
 // The externally-managed branch reports an unforeseen repair failure through
 // the real CLI logger, which appends to the invoking user's `~/.traycer` log
@@ -161,6 +215,7 @@ function makeController(initialState: HarnessServiceState): ControllerHarness {
       listenUrl: null,
       pid: null,
     })),
+    relaunchRegistration: vi.fn(async () => ({ kind: "registered" as const })),
     install,
     uninstall: vi.fn(async () => undefined),
     stop,
@@ -247,6 +302,31 @@ async function withPlatformAsync<T>(
 }
 
 describe("service install lifecycle re-registration", () => {
+  it.each([
+    { kind: "registered" as const, stops: 1 },
+    { kind: "none" as const, stops: 0 },
+  ])(
+    "strict swap uses relaunch registration when status is not-installed ($kind)",
+    async ({ kind, stops }) => {
+      const harness = makeController("not-installed");
+      vi.mocked(harness.controller.relaunchRegistration).mockResolvedValue({
+        kind,
+      });
+      mocks.createServiceControllerMock.mockReturnValue(harness.controller);
+      const handle = createServiceInstallLifecycle({
+        environment: "production",
+        bootstrap: null,
+        force: false,
+        shutdown: { shutdownMode: "require-cooperative" },
+        onWillStopHost: null,
+        hooks: NO_INSTALL_PHASE_HOOKS,
+      });
+
+      await handle.lifecycle.beforeSwap();
+
+      expect(harness.controller.stopForRestart).toHaveBeenCalledTimes(stops);
+    },
+  );
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.serviceLabelForMock.mockReturnValue(label);
@@ -279,6 +359,7 @@ describe("service install lifecycle re-registration", () => {
         allowSelfInvocation: true,
       });
       expect(harness.install).toHaveBeenCalledWith({
+        windowsBootRunLevel: null,
         label,
         cli: { command: "/usr/local/bin/traycer", args: [] },
         enableLinger: true,
@@ -333,6 +414,7 @@ describe("service install lifecycle re-registration", () => {
 
     expect(state.postSwapAction).toBe("install");
     expect(harness.install).toHaveBeenCalledWith({
+      windowsBootRunLevel: null,
       label,
       cli: { command: "/usr/local/bin/traycer", args: [] },
       enableLinger: true,
@@ -457,6 +539,7 @@ describe("service install lifecycle re-registration", () => {
       allowSelfInvocation: true,
     });
     expect(harness.install).toHaveBeenCalledWith({
+      windowsBootRunLevel: null,
       label,
       cli: { command: "/usr/local/bin/traycer", args: [] },
       enableLinger: false,
@@ -488,6 +571,7 @@ describe("service install lifecycle re-registration", () => {
     });
     expect(harness.install).toHaveBeenCalledTimes(1);
     expect(harness.install).toHaveBeenCalledWith({
+      windowsBootRunLevel: null,
       label,
       cli: selfInvocationCli,
       enableLinger: false,
@@ -633,6 +717,145 @@ describe("service install lifecycle re-registration", () => {
       });
     });
     expect(handle.state.stoppedBeforeSwap).toBe(false);
+  });
+
+  it("strict Desktop-managed update carries the non-recycling stop into post-swap start without retiring a registration", async () => {
+    const harness = makeController("externally-managed");
+    const strictStop = {
+      forcedRecycle: false,
+      shutdownMode: "require-cooperative" as const,
+      cooperativeExit: true as const,
+    };
+    const stopForRestart = vi
+      .spyOn(harness.controller, "stopForRestart")
+      .mockImplementation(async (_serviceLabel, options) => {
+        options.onHostAddressed?.();
+        return strictStop;
+      });
+    mocks.createServiceControllerMock.mockReturnValue(harness.controller);
+    const handle = createServiceInstallLifecycle({
+      environment: "production",
+      bootstrap,
+      force: false,
+      shutdown: { shutdownMode: "require-cooperative" },
+      onWillStopHost: null,
+      hooks: NO_INSTALL_PHASE_HOOKS,
+    });
+
+    await withPlatformAsync("darwin", async () => {
+      expect(handle.lifecycle.swapLockRecovery).toBeNull();
+      await handle.lifecycle.beforeSwap();
+      await handle.lifecycle.afterSwap();
+    });
+
+    expect(stopForRestart).toHaveBeenCalledWith(
+      label,
+      expect.objectContaining({
+        force: false,
+        shutdownMode: "require-cooperative",
+      }),
+    );
+    expect(harness.relaunchAfterRestart).toHaveBeenCalledWith(
+      label,
+      strictStop,
+    );
+    expect(harness.retireCompetingRegistration).not.toHaveBeenCalled();
+    expect(harness.install).not.toHaveBeenCalled();
+  });
+
+  it("records a late strict E_HOST_BUSY as post-swap deferral without registration repair", async () => {
+    const harness = makeController("running");
+    const strictStop = {
+      forcedRecycle: false,
+      shutdownMode: "require-cooperative" as const,
+      cooperativeExit: true as const,
+    };
+    vi.spyOn(harness.controller, "stopForRestart").mockImplementation(
+      async (_serviceLabel, options) => {
+        options.onHostAddressed?.();
+        return strictStop;
+      },
+    );
+    const lateBusy = cliError({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+      message: "the host remains busy after the swap",
+      details: null,
+      exitCode: 1,
+    });
+    vi.spyOn(harness.controller, "relaunchAfterRestart").mockRejectedValue(
+      lateBusy,
+    );
+    mocks.createServiceControllerMock.mockReturnValue(harness.controller);
+    const handle = createServiceInstallLifecycle({
+      environment: "production",
+      bootstrap: null,
+      force: false,
+      shutdown: { shutdownMode: "require-cooperative" },
+      reportPostSwapDeferralInResult: true,
+      onWillStopHost: null,
+      hooks: NO_INSTALL_PHASE_HOOKS,
+    });
+
+    await withPlatformAsync("darwin", async () => {
+      await handle.lifecycle.beforeSwap();
+      await expect(handle.lifecycle.afterSwap()).resolves.toBeUndefined();
+    });
+
+    expect(handle.state.postSwapError).toBe(lateBusy.message);
+    expect(handle.state.postSwapAction).toBe("none");
+    expect(harness.controller.relaunchAfterRestart).toHaveBeenCalledWith(
+      label,
+      strictStop,
+    );
+    expect(harness.retireCompetingRegistration).not.toHaveBeenCalled();
+    expect(harness.install).not.toHaveBeenCalled();
+  });
+
+  it("strict Windows update carries the non-recycling stop through aborted-swap recovery without preparing a swap sweep", async () => {
+    const harness = makeController("running");
+    const prepareUnattendedHostSwap = vi.fn(async () => null);
+    const controller = Object.assign(harness.controller, {
+      prepareUnattendedHostSwap,
+    });
+    const strictStop = {
+      forcedRecycle: false,
+      shutdownMode: "require-cooperative" as const,
+    };
+    const stopForRestart = vi
+      .spyOn(controller, "stopForRestart")
+      .mockImplementation(async (_serviceLabel, options) => {
+        options.onHostAddressed?.();
+        return strictStop;
+      });
+    mocks.createServiceControllerMock.mockReturnValue(controller);
+    const handle = createServiceInstallLifecycle({
+      environment: "production",
+      bootstrap,
+      force: false,
+      shutdown: { shutdownMode: "require-cooperative" },
+      onWillStopHost: null,
+      hooks: NO_INSTALL_PHASE_HOOKS,
+    });
+
+    await withPlatformAsync("win32", async () => {
+      expect(handle.lifecycle.swapLockRecovery).toBeNull();
+      await handle.lifecycle.beforeSwap();
+      await handle.lifecycle.restartAfterAbortedSwap();
+    });
+
+    expect(stopForRestart).toHaveBeenCalledWith(
+      label,
+      expect.objectContaining({
+        force: false,
+        shutdownMode: "require-cooperative",
+      }),
+    );
+    expect(harness.relaunchAfterRestart).toHaveBeenCalledWith(
+      label,
+      strictStop,
+    );
+    expect(prepareUnattendedHostSwap).not.toHaveBeenCalled();
+    expect(harness.install).not.toHaveBeenCalled();
   });
 
   it("kickstarts the agent post-swap with a plain start (not relaunchAfterRestart) when the cooperative stop is unreachable", async () => {
@@ -970,6 +1193,7 @@ describe("service install lifecycle re-registration", () => {
     expect(state.postSwapAction).toBe("install");
     expect(state.postSwapError).toBeNull();
     expect(harness.install).toHaveBeenCalledWith({
+      windowsBootRunLevel: null,
       label,
       cli: registered,
       enableLinger: false,
@@ -1010,6 +1234,7 @@ describe("service install lifecycle re-registration", () => {
       allowSelfInvocation: true,
     });
     expect(harness.install).toHaveBeenCalledWith({
+      windowsBootRunLevel: null,
       label,
       cli: resolvedCli,
       enableLinger: false,
@@ -1028,39 +1253,47 @@ describe("service install lifecycle re-registration", () => {
     expect(state.postSwapError).toBeNull();
     expect(mocks.resolveServiceCliInvocationMock).not.toHaveBeenCalled();
     expect(harness.install).toHaveBeenCalledWith({
+      windowsBootRunLevel: null,
       label,
       cli: legitimate,
       enableLinger: false,
     });
   });
 
-  it("manifest-based existing-registration reload still uses install, not kickstart", async () => {
-    // Explicit bootstrap (host install / orchestrator) with a staged CLI
-    // path: existing registration must rewrite+reload via install, never
-    // plain start/restart of a cached definition.
-    const manifestCli = {
-      command: "/Users/example/.traycer/cli/bin/traycer",
-      args: [] as string[],
-    };
-    mocks.resolveServiceCliInvocationMock.mockResolvedValue(manifestCli);
+  it.each(["linux", "win32"] as const)(
+    "reloads an existing registration after its stop (%s)",
+    async (platform) => {
+      // Explicit bootstrap (host install / orchestrator) with a staged CLI
+      // path: existing registration must rewrite+reload via install, never
+      // plain start/restart of a cached definition.
+      const manifestCli = {
+        command: "/Users/example/.traycer/cli/bin/traycer",
+        args: [] as string[],
+      };
+      mocks.resolveServiceCliInvocationMock.mockResolvedValue(manifestCli);
 
-    const { state, harness } = await runLifecycle("running", bootstrap, false);
+      const { state, harness } = await withPlatformAsync(platform, () =>
+        runLifecycle("running", bootstrap, false),
+      );
 
-    expect(state.postSwapAction).toBe("install");
-    expect(state.postSwapError).toBeNull();
-    expect(mocks.resolveServiceCliInvocationMock).toHaveBeenCalledWith({
-      environment: "production",
-      override: null,
-      allowSelfInvocation: true,
-    });
-    expect(harness.install).toHaveBeenCalledWith({
-      label,
-      cli: manifestCli,
-      enableLinger: true,
-    });
-    expect(harness.start).not.toHaveBeenCalled();
-    expect(harness.restart).not.toHaveBeenCalled();
-  });
+      expect(state.postSwapAction).toBe("install");
+      expect(state.postSwapError).toBeNull();
+      expect(mocks.resolveServiceCliInvocationMock).toHaveBeenCalledWith({
+        environment: "production",
+        override: null,
+        allowSelfInvocation: true,
+      });
+      expect(harness.install).toHaveBeenCalledWith({
+        windowsBootRunLevel: null,
+        label,
+        cli: manifestCli,
+        enableLinger: true,
+        ...(platform === "win32" ? { windowsStartAfterStop: true } : {}),
+      });
+      expect(harness.start).not.toHaveBeenCalled();
+      expect(harness.restart).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("runWithPublishedHostStartAdoption (via registerService's install)", () => {
@@ -1354,6 +1587,7 @@ describe("swap-lock recovery wiring", () => {
       const bytesOnly = createBytesOnlyInstallLifecycle(
         harness.controller,
         label,
+        false,
         NO_INSTALL_PHASE_HOOKS,
       );
       recoveries = [
@@ -1411,6 +1645,7 @@ describe("swap-lock recovery wiring", () => {
       const bytesOnly = createBytesOnlyInstallLifecycle(
         harness.controller,
         label,
+        false,
         NO_INSTALL_PHASE_HOOKS,
       );
       expect(serviceHandle.lifecycle.swapLockRecovery).toBeNull();
@@ -1732,7 +1967,107 @@ describe("restartAfterAbortedSwap (hostWasRunningBefore gating)", () => {
     });
   });
 
+  it.each([false, true])(
+    "refuses to bootstrap over a live unstamped released host (explicit strict=%s)",
+    async (strict) => {
+      const pidPath = hostPidMetadataPath("production");
+      await mkdir(dirname(pidPath), { recursive: true });
+      await writeFile(
+        pidPath,
+        JSON.stringify({
+          pid: process.pid,
+          hostId: "released-host",
+          version: "1.5.4",
+          websocketUrl: "ws://127.0.0.1:55555/rpc",
+          startedAt: "2026-01-01T00:00:00.000Z",
+        }),
+      );
+      try {
+        const harness = makeController("not-installed");
+        const relaunchRegistration = vi.fn(async () => ({
+          kind: "none" as const,
+        }));
+        mocks.createServiceControllerMock.mockReturnValue({
+          ...harness.controller,
+          relaunchRegistration,
+        });
+        const { lifecycle } = createServiceInstallLifecycle({
+          environment: "production",
+          bootstrap: { enableLinger: false, allowSelfInvocation: false },
+          force: false,
+          ...(strict
+            ? { shutdown: { shutdownMode: "require-cooperative" as const } }
+            : {}),
+          onWillStopHost: null,
+          hooks: NO_INSTALL_PHASE_HOOKS,
+        });
+
+        await expect(lifecycle.beforeSwap()).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+          message: expect.stringContaining(
+            "stop it from its terminal or service manager",
+          ),
+        });
+        expect(harness.stop).not.toHaveBeenCalled();
+        expect(harness.install).not.toHaveBeenCalled();
+      } finally {
+        await rm(pidPath);
+      }
+    },
+  );
+
   describe("bytes-only lifecycle", () => {
+    it.each([false, true])(
+      "uses the cooperative Windows stop for 1.5.4 unless it was explicitly forced (force=%s)",
+      async (force) => {
+        const startIdentity = await ownProcessStartIdentityAsync();
+        if (startIdentity === null)
+          throw new Error("missing fixture process start identity");
+        const pidPath = hostPidMetadataPath("production");
+        await mkdir(dirname(pidPath), { recursive: true });
+        await writeFile(
+          pidPath,
+          JSON.stringify({
+            pid: process.pid,
+            processStartIdentity: startIdentity,
+            hostId: "released-host",
+            version: "1.5.4",
+            websocketUrl: "ws://127.0.0.1:55555/rpc",
+            startedAt: "2026-01-01T00:00:00.000Z",
+          }),
+        );
+        try {
+          const harness = makeController("running");
+          await withPlatformAsync("win32", async () => {
+            const lifecycle = createBytesOnlyInstallLifecycle(
+              harness.controller,
+              label,
+              force,
+              NO_INSTALL_PHASE_HOOKS,
+            );
+            await lifecycle.beforeSwap();
+            expect(harness.stop).toHaveBeenCalledWith(
+              label,
+              force
+                ? { force: false }
+                : {
+                    force: false,
+                    shutdownMode: "require-cooperative",
+                    expectedShutdownHost: { pid: process.pid, startIdentity },
+                  },
+            );
+            if (force) {
+              expect(lifecycle.swapLockRecovery).not.toBeNull();
+            } else {
+              expect(lifecycle.swapLockRecovery).toBeNull();
+            }
+          });
+        } finally {
+          await rm(pidPath);
+        }
+      },
+    );
+
     it("on Windows, restarts a host that was RUNNING before the handle-kill stop via a plain start - deliberately NOT relaunchAfterRestart", async () => {
       // This lifecycle only ever restores on Windows, where there is no
       // launchd supervisor and therefore no kickstart-against-a-running-job
@@ -1742,6 +2077,7 @@ describe("restartAfterAbortedSwap (hostWasRunningBefore gating)", () => {
       const lifecycle = createBytesOnlyInstallLifecycle(
         harness.controller,
         label,
+        false,
         NO_INSTALL_PHASE_HOOKS,
       );
 
@@ -1766,6 +2102,7 @@ describe("restartAfterAbortedSwap (hostWasRunningBefore gating)", () => {
       const lifecycle = createBytesOnlyInstallLifecycle(
         harness.controller,
         label,
+        false,
         NO_INSTALL_PHASE_HOOKS,
       );
 
@@ -1785,6 +2122,7 @@ describe("restartAfterAbortedSwap (hostWasRunningBefore gating)", () => {
       const lifecycle = createBytesOnlyInstallLifecycle(
         harness.controller,
         label,
+        false,
         NO_INSTALL_PHASE_HOOKS,
       );
 
@@ -1855,6 +2193,7 @@ describe("InstallPhaseHooks forwarding", () => {
     const lifecycle = createBytesOnlyInstallLifecycle(
       harness.controller,
       label,
+      false,
       {
         beforeSwapCommit: async () => {
           calls.push("beforeSwapCommit");
@@ -2014,6 +2353,7 @@ describe("createBytesOnlyInstallLifecycle publishes host-start adoption on resta
     const bytesOnly = createBytesOnlyInstallLifecycle(
       harness.controller,
       label,
+      false,
       NO_INSTALL_PHASE_HOOKS,
     );
 

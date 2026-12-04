@@ -52,11 +52,18 @@ export interface TileController {
   ) => void;
   readonly onAddressChange: (value: string) => void;
   /**
-   * Caret entering or leaving the address field. The draft is focus-owned
-   * (`use-address-draft.ts`), so the toolbar reports it rather than each tile
-   * sniffing focus events off its own DOM subtree.
+   * Caret entering or leaving the address field. Focus decides whether a
+   * navigation landing keeps typed text (`use-address-draft.ts`), so the
+   * toolbar reports it rather than each tile sniffing focus events off its own
+   * DOM subtree.
    */
   readonly onAddressFocusChange: (focused: boolean) => void;
+  /**
+   * Escape in the address field: discards the draft and shows the page's
+   * address. `null` while there is no draft, so the toolbar leaves that Escape
+   * to whatever else owns it.
+   */
+  readonly onAddressRevert: (() => void) | null;
   readonly onBack: () => void;
   readonly onForward: () => void;
   readonly onReload: () => void;

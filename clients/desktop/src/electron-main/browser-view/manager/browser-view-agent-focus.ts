@@ -29,15 +29,27 @@ import type { BrowserViewEntry, BrowserViewSend } from "./browser-view-entry";
 import type { BrowserViewEntryRegistry } from "./browser-view-entry-registry";
 import type { BrowserViewDebugSessions } from "./debug-session-for";
 import { heldKeyEvents } from "./held-key-events";
+import { noteAppKeyHolder } from "../../app/held-guest-focus";
+import { recordTabReloadKey } from "../../menu/tab-reload-key";
 
-/** The curated commands that inject input, and so can move keyboard focus. */
+/**
+ * The curated commands that inject input, and so can move keyboard focus.
+ * A remote person's pointer, key and text (`cdpDispatchPointerEvent`,
+ * `cdpDispatchNativeKeyEvent`, `cdpInsertNativeText`) are among them: a
+ * computer's keyboard focus follows only its own input, so a tap from another
+ * device reaches the page and leaves the desktop's focus where it was, as an
+ * agent's input does.
+ */
 export type BrowserCdpInputCommand = Extract<
   BrowserCdpCommand,
   {
     readonly kind:
       | "cdpDispatchMouseEvent"
+      | "cdpDispatchPointerEvent"
       | "cdpDispatchKeyEvent"
-      | "cdpInsertText";
+      | "cdpDispatchNativeKeyEvent"
+      | "cdpInsertText"
+      | "cdpInsertNativeText";
   }
 >;
 
@@ -46,8 +58,11 @@ export function isBrowserCdpInputCommand(
 ): command is BrowserCdpInputCommand {
   return (
     command.kind === "cdpDispatchMouseEvent" ||
+    command.kind === "cdpDispatchPointerEvent" ||
     command.kind === "cdpDispatchKeyEvent" ||
-    command.kind === "cdpInsertText"
+    command.kind === "cdpDispatchNativeKeyEvent" ||
+    command.kind === "cdpInsertText" ||
+    command.kind === "cdpInsertNativeText"
   );
 }
 
@@ -64,6 +79,8 @@ export interface BrowserViewFocusHostWebContents {
   /** The frame holding the window's keyboard focus, in this page or a tile. */
   readonly focusedFrame: BrowserViewFocusedFrame | null;
   isDestroyed(): boolean;
+  /** Whether a key the page leaves runs the window's menu items: Electron's. */
+  setIgnoreMenuShortcuts(ignore: boolean): void;
   on: NodeJS.EventEmitter["on"];
   off: NodeJS.EventEmitter["off"];
 }
@@ -85,6 +102,12 @@ interface BrowserViewAgentFocusOptions {
   readonly entries: BrowserViewEntryRegistry<BrowserViewEntry>;
   readonly debugSessions: BrowserViewDebugSessions;
   readonly getWindow: (windowId: string) => BrowserViewFocusWindow | null;
+  /**
+   * Whether this run opened a DevTools port or pipe. A tool there sends
+   * presses main never marks, and Electron reports a press with no sign of
+   * who sent it.
+   */
+  readonly isRemoteDebuggingOn: () => boolean;
   readonly send: BrowserViewSend;
 }
 
@@ -299,8 +322,14 @@ interface TabFocus {
   inFlight: number;
   /** Agent presses on this tab until CDP answers them. */
   pressesInFlight: number;
-  /** The debugger attachment the tab's emulation was set on. */
-  preparedAttachment: number | null;
+  /**
+   * The guard's focus emulation on the tab's page, for an agent or for the
+   * owner alike, by the session and attachment it was sent on: from when it
+   * is sent until it fails, the guard takes it off, or a navigation lifts it.
+   * Each send has its own record, so only that send's failure clears it. One
+   * on an earlier attachment went with that attachment.
+   */
+  emulation: TabEmulation | null;
   /** The isolated world the guard reads and sets the tab's focused frame in. */
   focusWorld: {
     readonly attachment: number;
@@ -308,7 +337,22 @@ interface TabFocus {
   } | null;
   /** Held while this tile, driven by no agent, is the owner a hand-back targets. */
   ownerLease: BrowserDebugLease | null;
-  ownerEmulated: boolean;
+  /**
+   * A new document is on its way into the tab's main frame: from the start of
+   * that navigation until it commits or the tab stops loading. The guard's
+   * focus emulation stays off the page meanwhile (`liftFocusEmulation`).
+   */
+  navigating: boolean;
+  /**
+   * Emulation lifted for that navigation, or asked for during it, by the
+   * session to send it on once the navigation ends.
+   */
+  emulationDue: BrowserDebugSession | null;
+}
+
+interface TabEmulation {
+  readonly session: BrowserDebugSession;
+  readonly attachment: number;
 }
 
 /** Outside every viewport: only a page's own root widget can be hit there. */
@@ -322,8 +366,11 @@ const PRESS: readonly ButtonlessMouseEvent[] = [
 /** Moves no focus: Chromium does that only for a press, a touch or a tap. */
 const RELEASE: readonly ButtonlessMouseEvent[] = ["mouseReleased"];
 /**
- * Chromium's mark on input a debugger sent. Electron passes it on keys
- * (`_modifiers`), not on mouse events.
+ * Chromium's `blink::WebInputEvent::kFromDebugger` (1 << 23, 8388608): its
+ * mark on input a DevTools client dispatched (`Input.dispatch*`; the
+ * `Input.synthesize*` gestures go unmarked). Electron passes it in
+ * `_modifiers` on keys and on `input-event`'s `mouseWheel` and touch events,
+ * not on a press, nor on the scroll gestures a wheel or touch starts.
  */
 const FROM_DEBUGGER = 1 << 23;
 /**
@@ -371,6 +418,12 @@ export class BrowserViewAgentFocus {
   ) => BrowserViewFocusWindow | null;
   private readonly send: BrowserViewSend;
   private readonly windows = new Map<string, WindowFocus>();
+  /**
+   * Each tile page's keys of the person's that `sendHeldKeys` is sending on,
+   * from just before each goes until its dispatch is answered: Chromium
+   * hands it to the page's `before-input-event` in between.
+   */
+  private readonly sendingOn = new WeakMap<object, Input[]>();
   private readonly tabs = new Map<BrowserViewEntry, TabFocus>();
   /**
    * Windows whose page said it runs the guard. `replaced`: that page was
@@ -389,43 +442,78 @@ export class BrowserViewAgentFocus {
    * the commit, or until the page stops loading for one that fails before it.
    */
   private readonly committing = new WeakMap<NavigatingPage, Set<string>>();
+  private readonly isRemoteDebuggingOn: () => boolean;
   /** Takes each window page's navigation listeners off it, by window. */
   private readonly appNavigation = new Map<string, () => void>();
+  /**
+   * Windows whose page has a navigation to a new document in flight, from
+   * its start until it commits or the page stops loading: the guard keeps
+   * its focus emulation off that page meanwhile (`liftFocusEmulation`).
+   */
+  private readonly appNavigating = new Set<string>();
 
   constructor(options: BrowserViewAgentFocusOptions) {
     this.entries = options.entries;
     this.debugSessions = options.debugSessions;
     this.getWindow = options.getWindow;
+    this.isRemoteDebuggingOn = options.isRemoteDebuggingOn;
     this.send = options.send;
   }
 
-  /** Runs one agent input on `entry` and leaves the person's focus where it was. */
+  /**
+   * Runs one agent input on `entry` and leaves the person's focus where it
+   * was. `refusal` is read as the input is sent, after preparation.
+   */
   async dispatchInput(
     entry: BrowserViewEntry,
     session: BrowserDebugSession,
     target: BrowserCdpTarget,
     command: BrowserCdpInputCommand,
+    issuedAt: number,
+    refusal: () => string | null,
   ): Promise<BrowserCdpResult> {
     // Blink drops a press with no button before any page sees it, so its only
     // effect would be Chromium's focus move; and Chromium then delivers no
     // buttonless press but the guard's own.
     if (isButtonlessPress(command)) {
-      return { kind: "cdpDispatchMouseEvent", ok: true };
+      return command.kind === "cdpDispatchPointerEvent"
+        ? { kind: "cdpDispatchPointerEvent", ok: true }
+        : { kind: "cdpDispatchMouseEvent", ok: true };
     }
     const window = this.windowFocus(entry.identity.lifecycleWindowId);
     if (window === null || !this.ensureHost(window)) {
-      // A window whose page runs the guard never gets an unguarded input.
-      if (this.guards.has(entry.identity.lifecycleWindowId)) {
+      // A window whose page runs the guard never gets an unguarded input. A
+      // press needs the guard's marker to be read as injected: Electron
+      // reports it with no sign of who sent it, so one sent without it would
+      // read as the person's.
+      if (
+        this.guards.has(entry.identity.lifecycleWindowId) ||
+        inputKind(command) === "press"
+      ) {
         return notSent(command);
       }
-      return session.dispatch(target, command);
+      return session.dispatchAround(
+        target,
+        command,
+        issuedAt,
+        (send) => send(),
+        refusal,
+      );
     }
     // Counted before the first wait: another tab's input ending while this one
     // is prepared would otherwise detach the hand-back's debugger under it.
     window.inputs += 1;
     try {
       await this.prepare(window, entry, session);
-      return await this.bracketed(window, entry, session, target, command);
+      return await this.bracketed(
+        window,
+        entry,
+        session,
+        target,
+        command,
+        issuedAt,
+        refusal,
+      );
     } finally {
       window.inputs -= 1;
       // The emulation that hid the last hand-back's move comes off once that
@@ -442,6 +530,8 @@ export class BrowserViewAgentFocus {
     session: BrowserDebugSession,
     target: BrowserCdpTarget,
     command: BrowserCdpInputCommand,
+    issuedAt: number,
+    refusal: () => string | null,
   ): Promise<BrowserCdpResult> {
     // Preparation waits: the tab or its window may have closed meanwhile.
     if (!this.isLive(window, entry)) return notSent(command);
@@ -452,26 +542,32 @@ export class BrowserViewAgentFocus {
     let closed = Promise.resolve();
     if (kind === "press") tab.pressesInFlight += 1;
     try {
-      return await session.dispatchAround(target, command, async (send) => {
-        // After any frame routing: the page holds focus events back only
-        // around the input itself.
-        const bracketId = randomUUID();
-        const opened =
-          (await this.begin(window, entry, bracketId)) !== "abandoned";
-        if (opened) tab.inFlight += 1;
-        // Closed once the move is handed back, not when the agent's page
-        // answers, which a slow or hung page may not do for long. One not
-        // opened is closed too, for a page that opens it late: a stalled one,
-        // or one whose composition ends.
-        closed = moved.promise
-          .then(() => window.appHandedBack)
-          .then(() => {
-            if (opened) tab.inFlight -= 1;
-            this.signal(window, { kind: "end", bracketId });
-          });
-        if (!opened) throw new Error(NOT_SENT_MESSAGE);
-        return this.inject(window, entry, kind, moved.resolve, send);
-      });
+      return await session.dispatchAround(
+        target,
+        command,
+        issuedAt,
+        async (send) => {
+          // After any frame routing: the page holds focus events back only
+          // around the input itself.
+          const bracketId = randomUUID();
+          const opened =
+            (await this.begin(window, entry, bracketId)) !== "abandoned";
+          if (opened) tab.inFlight += 1;
+          // Closed once the move is handed back, not when the agent's page
+          // answers, which a slow or hung page may not do for long. One not
+          // opened is closed too, for a page that opens it late: a stalled one,
+          // or one whose composition ends.
+          closed = moved.promise
+            .then(() => window.appHandedBack)
+            .then(() => {
+              if (opened) tab.inFlight -= 1;
+              this.signal(window, { kind: "end", bracketId });
+            });
+          if (!opened) throw new Error(NOT_SENT_MESSAGE);
+          return this.inject(window, entry, kind, moved.resolve, send);
+        },
+        refusal,
+      );
     } finally {
       if (kind === "press") {
         tab.pressesInFlight -= 1;
@@ -539,7 +635,22 @@ export class BrowserViewAgentFocus {
           this.handleAppFocused(window, report.reclaimId);
         }
         return;
+      case "appFocusesTile": {
+        if (window === undefined) return;
+        const entry = this.windowEntry(window, report.registrationId);
+        if (entry !== undefined) this.takeForPerson(window, entry);
+        return;
+      }
     }
+  }
+
+  private windowEntry(
+    window: WindowFocus,
+    registrationId: string,
+  ): BrowserViewEntry | undefined {
+    return Array.from(this.windowEntries(window)).find(
+      (candidate) => candidate.identity.registrationId === registrationId,
+    );
   }
 
   /**
@@ -551,9 +662,7 @@ export class BrowserViewAgentFocus {
     window: WindowFocus,
     registrationId: string,
   ): void {
-    const entry = Array.from(this.windowEntries(window)).find(
-      (candidate) => candidate.identity.registrationId === registrationId,
-    );
+    const entry = this.windowEntry(window, registrationId);
     if (entry === undefined) return;
     const tab = this.tabs.get(entry);
     if (tab === undefined || tab.inFlight === 0) return;
@@ -573,6 +682,58 @@ export class BrowserViewAgentFocus {
       return this.deliverOwnPress(window, entry.webContents);
     }
     if (window.agentPressIn === entry) return false;
+    // Sent ahead of the move it explains, on the channel the move uses.
+    if ((this.tabs.get(entry)?.inFlight ?? 0) > 0) {
+      this.signal(window, {
+        kind: "personPress",
+        registrationId: entry.identity.registrationId,
+      });
+    }
+    // The person's for focus even with a DevTools port open, where
+    // `takeInjectedPress` denies it a takeover: Chromium moves focus where it
+    // lands, and taking that back would send their typing elsewhere.
+    this.takeForPerson(window, entry);
+    return false;
+  }
+
+  /**
+   * {@link takeInjectedPress}, and whether the press is the person's by an
+   * exact reading of this one event. That holds only while the window runs
+   * the guard, where every press sent from here is marked; anywhere else
+   * the press is not the person's for certain, whatever takeover makes of
+   * it. Asked once for each press, after `handleGuestMouse`.
+   */
+  takePress(entry: BrowserViewEntry): {
+    readonly injected: boolean;
+    readonly person: boolean;
+  } {
+    const guarded =
+      this.guards.get(entry.identity.lifecycleWindowId) === "running";
+    const injected = this.takeInjectedPress(entry);
+    return { injected, person: guarded && !injected };
+  }
+
+  /**
+   * Whether the press a guest's `before-mouse-event` reports may have been
+   * injected, whoever sent it. Asked once for each press, after
+   * `handleGuestMouse`. Main sends a press only behind the guard's marker,
+   * so with no DevTools port or pipe open any other press is the person's.
+   * With one open, a tool there can send a press with no marker, and no
+   * press is the person's.
+   */
+  takeInjectedPress(entry: BrowserViewEntry): boolean {
+    if (this.isRemoteDebuggingOn()) return true;
+    return (
+      this.windows.get(entry.identity.lifecycleWindowId)?.agentPressIn === entry
+    );
+  }
+
+  /**
+   * The person's focus move into `entry`, about to happen: their press, or
+   * app code's focus there, which an agent input in flight must not read as
+   * stray and take back.
+   */
+  private takeForPerson(window: WindowFocus, entry: BrowserViewEntry): void {
     window.owner = entry;
     window.personTook = entry;
     window.parkedIn = null;
@@ -586,16 +747,7 @@ export class BrowserViewAgentFocus {
       (window.inputs > 0 || window.reclaim !== null) && !isAgentTab(entry)
         ? this.holdOwner(entry)
         : Promise.resolve();
-    // Sent ahead of the move it explains, on the channel the move uses.
-    const tab = this.tabs.get(entry);
-    if (tab !== undefined && tab.inFlight > 0) {
-      this.signal(window, {
-        kind: "personPress",
-        registrationId: entry.identity.registrationId,
-      });
-    }
     this.syncThenReleaseIfIdle(window, held);
-    return false;
   }
 
   /**
@@ -613,6 +765,30 @@ export class BrowserViewAgentFocus {
     if (window.owner !== entry) return;
     this.noteOwnerFrame(window);
     this.landedByPerson(window, entry);
+  }
+
+  /**
+   * Whether `input`, a key that reached `contents`'s `before-input-event`,
+   * is the person's own: unmarked, or one of theirs this guard is sending on
+   * there, which this takes. Any other marked key is a DevTools client's, an
+   * agent's.
+   */
+  takePersonsKey(contents: object, input: Input): boolean {
+    if (!isFromDebugger(input)) return true;
+    const sending = this.sendingOn.get(contents);
+    if (sending === undefined) return false;
+    const at = sending.findIndex(
+      (key) =>
+        key.key === input.key &&
+        key.code === input.code &&
+        key.control === input.control &&
+        key.meta === input.meta &&
+        key.shift === input.shift &&
+        key.alt === input.alt,
+    );
+    if (at === -1) return false;
+    sending.splice(at, 1);
+    return true;
   }
 
   /**
@@ -696,14 +872,51 @@ export class BrowserViewAgentFocus {
     this.noteReadyToCommit(windowId, entry, entry, frame);
   }
 
+  /**
+   * A guest's main frame starts a navigation to a new document: the focus
+   * emulation the guard put on the page comes off before it can commit
+   * (`liftFocusEmulation`), and stays off until `navigationEnded`.
+   */
+  navigationStarted(entry: BrowserViewEntry): void {
+    const tab = this.tabFor(entry);
+    tab.navigating = true;
+    const sent = tab.emulation;
+    if (sent === null || !this.isEmulated(entry, tab, sent.session)) return;
+    tab.emulationDue = sent.session;
+    tab.emulation = null;
+    liftFocusEmulation(entry.webContents);
+  }
+
   /** A frame of a guest committed a new document, an error page included (`noteCommit`). */
-  frameCommitted(entry: BrowserViewEntry, frame: BrowserViewFrame): void {
+  frameCommitted(
+    entry: BrowserViewEntry,
+    frame: BrowserViewFrame,
+    isMainFrame: boolean,
+  ): void {
     this.noteCommit(entry.identity.lifecycleWindowId, entry, entry, frame);
+    if (isMainFrame) this.navigationEnded(entry);
   }
 
   /** A guest has stopped loading: no navigation of its frames is in flight. */
   loadingStopped(entry: BrowserViewEntry): void {
     this.committing.delete(entry);
+    this.navigationEnded(entry);
+  }
+
+  /** The guest's new document committed, or its navigation went no further: emulation goes back. */
+  private navigationEnded(entry: BrowserViewEntry): void {
+    const tab = this.tabs.get(entry);
+    if (tab === undefined || !tab.navigating) return;
+    tab.navigating = false;
+    const due = tab.emulationDue;
+    tab.emulationDue = null;
+    // Every agent tab keeps the guard's emulation; an owner tile's is the
+    // window's to decide (`syncEmulation`).
+    if (due !== null && isAgentTab(entry)) {
+      this.emulateTab(entry, tab, due).catch(() => undefined);
+    }
+    const window = this.windows.get(entry.identity.lifecycleWindowId);
+    if (window !== undefined) void this.syncEmulation(window);
   }
 
   forget(entry: BrowserViewEntry): void {
@@ -746,20 +959,9 @@ export class BrowserViewAgentFocus {
   ): Promise<void> {
     const tab = this.tabFor(entry);
     if (session.isReady()) {
-      const attachment = session.attachment();
       try {
         await Promise.all([
-          tab.preparedAttachment === attachment
-            ? Promise.resolve()
-            : session
-                .sendCommand(
-                  "Emulation.setFocusEmulationEnabled",
-                  { enabled: true },
-                  undefined,
-                )
-                .then(() => {
-                  tab.preparedAttachment = attachment;
-                }),
+          this.emulateTab(entry, tab, session),
           ensureFocusedFrame(tab, session),
         ]);
       } catch (error) {
@@ -771,6 +973,80 @@ export class BrowserViewAgentFocus {
     }
     await this.holdOwnerTile(this.resolveOwner(window), entry);
     await this.syncEmulation(window);
+  }
+
+  /** The guard's emulation is on the tab's page, sent on `session`'s current attachment. */
+  private isEmulated(
+    entry: BrowserViewEntry,
+    tab: TabFocus,
+    session: BrowserDebugSession,
+  ): boolean {
+    const sent = tab.emulation;
+    return (
+      sent !== null &&
+      sent.session === session &&
+      sent.attachment === session.attachment() &&
+      !entry.webContents.isDestroyed() &&
+      entry.webContents.debugger.isAttached()
+    );
+  }
+
+  /**
+   * Focus emulation on the tab's page, once per attachment of `session`. Sent
+   * on the bare attachment: no domain gates it. While the tab's main frame
+   * navigates it is only noted, and sent once the navigation ends.
+   */
+  private emulateTab(
+    entry: BrowserViewEntry,
+    tab: TabFocus,
+    session: BrowserDebugSession,
+  ): Promise<void> {
+    if (tab.navigating) {
+      tab.emulationDue = session;
+      return Promise.resolve();
+    }
+    if (
+      this.isEmulated(entry, tab, session) ||
+      entry.webContents.isDestroyed() ||
+      !entry.webContents.debugger.isAttached()
+    ) {
+      return Promise.resolve();
+    }
+    // Recorded when sent, so a navigation starting before the answer lifts it.
+    const sent: TabEmulation = { session, attachment: session.attachment() };
+    tab.emulation = sent;
+    return entry.webContents.debugger
+      .sendCommand(
+        "Emulation.setFocusEmulationEnabled",
+        { enabled: true },
+        undefined,
+      )
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          if (tab.emulation === sent) tab.emulation = null;
+          throw error;
+        },
+      );
+  }
+
+  /** Takes the guard's emulation off the tab's page, and drops one due after a navigation. */
+  private unemulateTab(entry: BrowserViewEntry, tab: TabFocus): Promise<void> {
+    const sent = tab.emulation;
+    const on = sent !== null && this.isEmulated(entry, tab, sent.session);
+    tab.emulation = null;
+    tab.emulationDue = null;
+    if (!on) return Promise.resolve();
+    return entry.webContents.debugger
+      .sendCommand(
+        "Emulation.setFocusEmulationEnabled",
+        { enabled: false },
+        undefined,
+      )
+      .then(
+        () => undefined,
+        () => undefined,
+      );
   }
 
   /** The owner, when it is a tile other than `entry` that no agent drives, held as `holdOwner` does. */
@@ -1347,6 +1623,17 @@ export class BrowserViewAgentFocus {
     if (window === null || window.isDestroyed()) return false;
     const app = window.webContents;
     if (app.isDestroyed()) return false;
+    const onStart = (
+      _event: unknown,
+      _url: string,
+      isInPlace: boolean,
+      isMainFrame: boolean,
+    ): void => {
+      if (!isMainFrame || isInPlace) return;
+      this.appNavigating.add(windowId);
+      const state = this.windows.get(windowId);
+      if (state !== undefined) void this.syncEmulation(state);
+    };
     const onReadyToCommit = (
       _details: unknown,
       _url: string,
@@ -1372,26 +1659,33 @@ export class BrowserViewAgentFocus {
       routingId: number,
     ): void => {
       this.noteCommit(windowId, "app", app, { processId, routingId });
-      if (isMainFrame) this.pageReplaced(windowId, true);
+      if (isMainFrame) {
+        this.pageReplaced(windowId, true);
+        this.appNavigationEnded(windowId);
+      }
     };
     const onStopLoading = (): void => {
       this.committing.delete(app);
+      this.appNavigationEnded(windowId);
     };
     const onGone = (): void => {
       this.pageReplaced(windowId, false);
     };
     const remove = (): void => {
       this.appNavigation.delete(windowId);
+      this.appNavigating.delete(windowId);
       // Its page said it runs the guard, whether or not an agent acted here.
       this.guards.delete(windowId);
       window.off("closed", remove);
       if (app.isDestroyed()) return;
+      app.off("did-start-navigation", onStart);
       app.off(READY_TO_COMMIT_EVENT, onReadyToCommit);
       app.off("did-frame-navigate", onCommit);
       app.off("did-fail-provisional-load", onCommit);
       app.off("did-stop-loading", onStopLoading);
       app.off("render-process-gone", onGone);
     };
+    app.on("did-start-navigation", onStart);
     app.on(READY_TO_COMMIT_EVENT, onReadyToCommit);
     app.on("did-frame-navigate", onCommit);
     app.on("did-fail-provisional-load", onCommit);
@@ -1400,6 +1694,13 @@ export class BrowserViewAgentFocus {
     window.on("closed", remove);
     this.appNavigation.set(windowId, remove);
     return true;
+  }
+
+  /** The page's new document committed, or its navigation went no further: emulation goes back. */
+  private appNavigationEnded(windowId: string): void {
+    if (!this.appNavigating.delete(windowId)) return;
+    const window = this.windows.get(windowId);
+    if (window !== undefined) void this.syncEmulation(window);
   }
 
   /**
@@ -1592,9 +1893,9 @@ export class BrowserViewAgentFocus {
   }
 
   /**
-   * App code put focus on the app page while a take-back was on its way, so
-   * the page took nothing back: the focus is the app's, unless the person
-   * has pressed elsewhere since, which moved it on.
+   * The person or app code put focus on the app page, or in a tile, while a
+   * take-back was on its way, so the page took nothing back: the focus is
+   * theirs, unless the person has pressed elsewhere since, which moved it on.
    */
   private afterAppFocused(window: WindowFocus): HandBack {
     if (!this.readsFocusAt(window, "app")) return SETTLED;
@@ -1841,19 +2142,33 @@ export class BrowserViewAgentFocus {
     if (at === "app" && !guarded) {
       this.syncThenReleaseIfIdle(window, Promise.resolve());
     }
+    const page = at === "app" ? window.app : at.webContents;
     // The frame Chromium sends them to.
-    const into = liveFrameKey(
-      (at === "app" ? window.app : at.webContents).focusedFrame,
-    );
+    const into = liveFrameKey(page.focusedFrame);
     if (into === null) return;
+    const sentOn = this.sendingOnTo(page);
     for (const key of sending) {
       if (key.frame !== into) continue;
-      for (const params of heldKeyEvents(key.input)) {
-        void atDebugger
+      // Before it goes: Chromium may hand it to the page while it is sent.
+      const vouched = key.input.type === "keyDown" ? sentOn : null;
+      vouched?.push(key.input);
+      const answered = heldKeyEvents(key.input).map((params) =>
+        atDebugger
           .sendCommand("Input.dispatchKeyEvent", params, undefined)
-          .catch(() => undefined);
-      }
+          .catch(() => undefined),
+      );
+      if (vouched === null) continue;
+      void Promise.all(answered).then(() => {
+        const left = vouched.indexOf(key.input);
+        if (left !== -1) vouched.splice(left, 1);
+      });
     }
+  }
+
+  private sendingOnTo(contents: object): Input[] {
+    const sending = this.sendingOn.get(contents) ?? [];
+    this.sendingOn.set(contents, sending);
+    return sending;
   }
 
   /**
@@ -1905,8 +2220,12 @@ export class BrowserViewAgentFocus {
     const work: Promise<unknown>[] = [];
     // Only while the guard holds the page: an attachment another user made
     // outlives the guard's release, and would keep the emulation with it.
+    // Never across a navigation of the page (`liftFocusEmulation`).
     const appWanted =
-      focused && window.owner === "app" && window.hostHold !== null;
+      focused &&
+      window.owner === "app" &&
+      window.hostHold !== null &&
+      !this.appNavigating.has(window.windowId);
     if (
       window.appEmulated !== appWanted &&
       this.debuggerFor(window, "app") !== null
@@ -1922,22 +2241,18 @@ export class BrowserViewAgentFocus {
     }
     for (const entry of this.windowEntries(window)) {
       const tab = this.tabs.get(entry);
-      if (tab === undefined || tab.ownerLease === null) continue;
+      // The session the owner lease came from.
+      const session = entry.debugSession;
+      if (tab === undefined || tab.ownerLease === null || session === null) {
+        continue;
+      }
       // An owner tile an agent has since started driving keeps the
       // emulation every agent tab has.
-      const wanted = isAgentTab(entry) || (focused && window.owner === entry);
-      if (tab.ownerEmulated === wanted) continue;
-      // Sent on the bare attachment the lease holds: no domain gates it.
-      const browserDebugger = this.debuggerFor(window, entry);
-      if (browserDebugger === null) continue;
-      tab.ownerEmulated = wanted;
-      work.push(
-        browserDebugger.sendCommand(
-          "Emulation.setFocusEmulationEnabled",
-          { enabled: wanted },
-          undefined,
-        ),
-      );
+      if (isAgentTab(entry) || (focused && window.owner === entry)) {
+        work.push(this.emulateTab(entry, tab, session));
+      } else {
+        work.push(this.unemulateTab(entry, tab));
+      }
     }
     await Promise.all(work).catch(() => undefined);
   }
@@ -1979,6 +2294,14 @@ export class BrowserViewAgentFocus {
         this.landedByPerson(state, "app");
       }
     };
+    const isHolding = (): boolean =>
+      state.heldKeys.length > 0 || this.isStray(state, "app");
+    // Whether `onAppKey` takes this key to send on later, for the page's
+    // other key listeners (`noteAppKeyHolder`).
+    const holdsKey = (input: Input): boolean =>
+      (input.type === "keyDown" || input.type === "keyUp") &&
+      !isFromDebugger(input) &&
+      isHolding();
     // Keys the person types after ones held for a hand-back wait behind
     // them, and so do keys that reach the app page while the guard has focus
     // there for the owner tile.
@@ -1987,8 +2310,18 @@ export class BrowserViewAgentFocus {
       input: Input,
     ): void => {
       if (input.type !== "keyDown" && input.type !== "keyUp") return;
-      if (isFromDebugger(input)) return;
-      if (state.heldKeys.length === 0 && !this.isStray(state, "app")) {
+      // An agent's key runs no menu item.
+      const fromDebugger = isFromDebugger(input);
+      if (input.type === "keyDown") {
+        const persons = this.takePersonsKey(app, input);
+        app.setIgnoreMenuShortcuts(!persons);
+        if (persons && fromDebugger) {
+          // The app's regular reload listener skips debugger input.
+          recordTabReloadKey(input, undefined, process.platform);
+        }
+      }
+      if (fromDebugger) return;
+      if (!isHolding()) {
         // Typed where focus is the person's or app code's: a take-back
         // answered after it leaves focus there.
         const owner = this.resolveOwner(state);
@@ -2010,6 +2343,7 @@ export class BrowserViewAgentFocus {
     app.on("before-mouse-event", onAppMouse);
     app.on("input-event", onAppInput);
     app.on("before-input-event", onAppKey);
+    noteAppKeyHolder(app, holdsKey);
     app.debugger.on("detach", onHostDetach);
     const state: WindowFocus = {
       windowId,
@@ -2039,6 +2373,7 @@ export class BrowserViewAgentFocus {
         window.off("focus", onFocus);
         window.off("blur", onBlur);
         window.off("closed", onClosed);
+        noteAppKeyHolder(app, null);
         if (app.isDestroyed()) return;
         app.off("before-mouse-event", onAppMouse);
         app.off("input-event", onAppInput);
@@ -2147,16 +2482,8 @@ export class BrowserViewAgentFocus {
     for (const entry of this.windowEntries(window)) {
       const tab = this.tabs.get(entry);
       if (tab === undefined || tab.ownerLease === null) continue;
-      if (tab.ownerEmulated && !isAgentTab(entry)) {
-        void this.debuggerFor(window, entry)
-          ?.sendCommand(
-            "Emulation.setFocusEmulationEnabled",
-            { enabled: false },
-            undefined,
-          )
-          .catch(() => undefined);
-      }
-      tab.ownerEmulated = false;
+      // An agent now driving the tile keeps the emulation, and its record.
+      if (!isAgentTab(entry)) void this.unemulateTab(entry, tab);
       tab.ownerLease.release();
       tab.ownerLease = null;
     }
@@ -2221,10 +2548,11 @@ export class BrowserViewAgentFocus {
     const tab: TabFocus = {
       inFlight: 0,
       pressesInFlight: 0,
-      preparedAttachment: null,
+      emulation: null,
       focusWorld: null,
       ownerLease: null,
-      ownerEmulated: false,
+      navigating: false,
+      emulationDue: null,
     };
     this.tabs.set(entry, tab);
     return tab;
@@ -2232,7 +2560,12 @@ export class BrowserViewAgentFocus {
 }
 
 function inputKind(command: BrowserCdpInputCommand): InputKind {
-  if (command.kind !== "cdpDispatchMouseEvent") return "key";
+  if (
+    command.kind !== "cdpDispatchMouseEvent" &&
+    command.kind !== "cdpDispatchPointerEvent"
+  ) {
+    return "key";
+  }
   return command.type === "mousePressed" ? "press" : "pointer";
 }
 
@@ -2241,7 +2574,7 @@ function isAgentTab(entry: BrowserViewEntry): boolean {
 }
 
 /** The person's presses always have a button; the guard's never do. */
-function isButtonless(event: MouseInputEvent | InputEvent): boolean {
+export function isButtonless(event: MouseInputEvent | InputEvent): boolean {
   const button: unknown = Reflect.get(event, "button");
   return button === "none";
 }
@@ -2249,13 +2582,15 @@ function isButtonless(event: MouseInputEvent | InputEvent): boolean {
 /** CDP's default button is none. */
 function isButtonlessPress(command: BrowserCdpInputCommand): boolean {
   return (
-    command.kind === "cdpDispatchMouseEvent" &&
+    (command.kind === "cdpDispatchMouseEvent" ||
+      command.kind === "cdpDispatchPointerEvent") &&
     command.type === "mousePressed" &&
     (command.button === null || command.button === "none")
   );
 }
 
-function isFromDebugger(input: Input): boolean {
+/** A key, wheel or touch a DevTools client dispatched (`FROM_DEBUGGER`). */
+export function isFromDebugger(input: Input | InputEvent): boolean {
   const modifiers: unknown = Reflect.get(input, "_modifiers");
   return typeof modifiers === "number" && (modifiers & FROM_DEBUGGER) !== 0;
 }
@@ -2315,6 +2650,33 @@ function reclaimNeed(from: BrowserViewEntry | null): ReclaimNeed {
       all.resolve(next.all);
     },
   };
+}
+
+/**
+ * Takes the guard's focus emulation off a page whose main frame starts a
+ * navigation to a new document. A frame swapped out at commit turns off the
+ * emulation its debugger session still has after its document has shut
+ * down, and on an unfocused page Blink then updates that frame's dead
+ * selection and the renderer crashes. From a navigation's start until every
+ * navigation of the page finishes, DevTools holds back commands to it. The
+ * guard hears the start first, since Electron watches a page from its
+ * creation and DevTools only from its first use, so this one goes out
+ * before the commit; one sent while another navigation is outstanding is
+ * held until after it. A restore sent at a commit is held the same way,
+ * and so never reaches a document an outstanding navigation replaces.
+ */
+function liftFocusEmulation(page: {
+  readonly debugger: BrowserViewDebugger;
+  isDestroyed(): boolean;
+}): void {
+  if (page.isDestroyed() || !page.debugger.isAttached()) return;
+  void page.debugger
+    .sendCommand(
+      "Emulation.setFocusEmulationEnabled",
+      { enabled: false },
+      undefined,
+    )
+    .catch(() => undefined);
 }
 
 /**

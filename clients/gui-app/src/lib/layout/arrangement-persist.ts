@@ -1,4 +1,3 @@
-import { rateLimitCapableProviderIdSchema } from "@traycer/protocol/host/rate-limit";
 import { CONTEXT_USAGE_ROW_KEYS } from "@/lib/context-usage-rows";
 import {
   AUTOMATIC_LIMIT_SELECTION,
@@ -34,7 +33,10 @@ import {
 } from "@/lib/layout/rail";
 import type { ToolbarRegionId } from "@/lib/layout/region-id";
 import { mergeOrder } from "@/lib/order-merge";
-import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
+import {
+  isRateLimitCapableProvider,
+  type RateLimitProviderId,
+} from "@/lib/rate-limit-providers";
 
 /**
  * Both sides of the arrangement's durability boundary: the invariants any
@@ -367,10 +369,7 @@ function persistedProviderIds(
   value: unknown,
 ): ReadonlyArray<RateLimitProviderId> {
   if (!Array.isArray(value)) return [];
-  return value.flatMap((entry): RateLimitProviderId[] => {
-    const parsed = rateLimitCapableProviderIdSchema.safeParse(entry);
-    return parsed.success ? [parsed.data] : [];
-  });
+  return value.filter(isRateLimitCapableProvider);
 }
 
 /** Opaque window keys: only non-strings and duplicates can be judged here. */
@@ -403,9 +402,8 @@ function persistedProviderLimits(value: unknown): StatusBarProviderLimits {
     Record<RateLimitProviderId, StatusBarProviderLimitSelection>
   > = {};
   for (const [key, selection] of Object.entries(value)) {
-    const providerId = rateLimitCapableProviderIdSchema.safeParse(key);
-    if (!providerId.success) continue;
-    limits[providerId.data] = persistedLimitSelection(selection);
+    if (!isRateLimitCapableProvider(key)) continue;
+    limits[key] = persistedLimitSelection(selection);
   }
   return limits;
 }
@@ -438,11 +436,10 @@ function persistedShownProfiles(value: unknown): StatusBarShownProfiles {
       Record<RateLimitProviderId, ReadonlyArray<string | null>>
     > = {};
     for (const [key, ids] of Object.entries(hostValue)) {
-      const providerId = rateLimitCapableProviderIdSchema.safeParse(key);
-      if (!providerId.success) continue;
+      if (!isRateLimitCapableProvider(key)) continue;
       const profileIds = persistedProfileIds(ids);
       if (profileIds.length === 0) continue;
-      hostShown[providerId.data] = profileIds;
+      hostShown[key] = profileIds;
     }
     if (Object.keys(hostShown).length === 0) continue;
     shownProfiles[hostId] = hostShown;

@@ -578,7 +578,11 @@ export class WsStreamClient<
     this.options = options;
     this.bearer = (hostId, caller) =>
       bearerSourceForUser(
-        () => options.bearer(hostId, caller),
+        () =>
+          this.hosts.currentInstance(hostId).registrationFor?.(options.userId)
+            ?.pending === true
+            ? null
+            : options.bearer(hostId, caller),
         options.userId,
       )();
     const releasedSignOn = options.releasedSignOn;
@@ -606,7 +610,7 @@ export class WsStreamClient<
         ? undefined
         : (hostId) =>
             cloudVerdictForUser(
-              () => options.bearer(hostId, NO_MINT_CALLER),
+              () => this.bearer(hostId, NO_MINT_CALLER),
               options.userId,
               cloudAuthorized,
             )();
@@ -1056,6 +1060,22 @@ export class WsStreamClient<
         session.forceReconnect(reason);
       }
     }
+  }
+
+  /** See {@link IHostStreamClient.noteHostMayHaveRestarted}: per socket, so an open sibling is left alone. */
+  noteHostMayHaveRestarted(_reason: string): void {
+    if (this.ownedSessions.size === 0) {
+      // Nothing here will handshake again on its own, and a consumer told
+      // `unsupported` opens nothing. Back to what a client that has not met
+      // the host answers.
+      this.hasCompletedHandshake = false;
+      this.forgetHostManifest(false);
+      return;
+    }
+    for (const session of Array.from(this.ownedSessions)) {
+      session.redialIfWaiting();
+    }
+    this.forgetMissingMethods();
   }
 
   private acceptsCredentialSocket(
@@ -1583,14 +1603,30 @@ export class WsStreamClient<
   }
 
   private resetMethodSupport(reconnectingMethod: string): void {
-    const hadMethodSupport = this.methodSupport.size > 0;
     // A reconnect may be a new host incarnation, so capability evidence is
     // client-wide and must be re-probed. Negotiated schema versions belong to
     // individual live sessions, though. Rebuild the method-level view from the
     // remaining sessions so another repo's still-open stream keeps v1.2 frame
     // routing while this session negotiates again.
-    const versionChanged =
-      this.reconcileMethodSchemaVersion(reconnectingMethod);
+    this.forgetHostManifest(
+      this.reconcileMethodSchemaVersion(reconnectingMethod),
+    );
+  }
+
+  // Keep positive evidence for version-gated consumers: a ready sibling
+  // won't handshake again to restore the manifest's version predictions.
+  private forgetMissingMethods(): void {
+    const missing = Array.from(this.methodSupport).filter(
+      ([, support]) => support === "unsupported",
+    );
+    if (missing.length === 0) return;
+    for (const [method] of missing) this.methodSupport.delete(method);
+    this.notifyMethodSupportListeners();
+  }
+
+  /** `versionChanged`: the caller already moved a negotiated version, so listeners are owed a call either way. */
+  private forgetHostManifest(versionChanged: boolean): void {
+    const hadMethodSupport = this.methodSupport.size > 0;
     // The manifest predictions are derived from the SAME evidence
     // `methodSupport` is, so they are re-probed on the same terms: a new
     // incarnation may answer a different set of methods at different minors,
@@ -2273,6 +2309,19 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     this.onTransportDrop();
   }
 
+  /**
+   * Brings an armed backoff wait to now, keeping the rung it earned. A session
+   * with no wait armed is left exactly as it is.
+   */
+  redialIfWaiting(): void {
+    if (this.backoffTimer === null) return;
+    clearTimeout(this.backoffTimer);
+    this.backoffTimer = setTimeout(() => {
+      this.backoffTimer = null;
+      this.connect();
+    }, 0);
+  }
+
   /** A confirmed membership change may retry a denied, still-owned subscription. */
   reconnectAfterAdmissionInvalidation(): void {
     if (this.awaitingAdmissionInvalidation) {
@@ -2586,8 +2635,13 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // where it still may be written, asked again here: the row, a reason
     // another transport heard since, and the invitation's eligibility.
     const dialedOwner = this.config.hosts.currentInstance(selected.hostId);
+    const registering =
+      signInNow !== null &&
+      dialedOwner.registrationFor?.(signInNow.identity.userId)?.pending ===
+        true;
     const authority = this.signInAuthority;
     const signInPlanned =
+      !registering &&
       signInNow !== null &&
       released !== null &&
       authority !== null &&
@@ -2600,7 +2654,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
           ? "owner-sign-in"
           : "host-token";
     this.probing =
-      this.probeNextOwner === dialedOwner && this.releasedPlan === "host-token";
+      (registering || this.probeNextOwner === dialedOwner) &&
+      this.releasedPlan === "host-token";
     this.probeNextOwner = null;
     const bearer = this.wireBearer(selected.hostId);
     this.openFrameBearer = bearer;
@@ -3085,6 +3140,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     this.dialSequence = null;
     if (owner !== null && this.releasedPlan === "host-token" && !this.probing)
       this.config.hosts.hostTokenAdmitted(owner);
+    else owner?.registrationSettled?.();
     this.supportsCredentialUpdate = ackParse.data.capabilities.includes(
       STREAM_CAPABILITY_CREDENTIAL_UPDATE,
     );
@@ -3556,6 +3612,21 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     const details = termParse.data.details;
     // `handleMessage` passed this fatal only from the instance now observed.
     const owner = this.socketOwner;
+    const reason = readDoorReason(details.doorReason);
+    const probeUser = this.openFrameBearer?.identity.userId;
+    if (
+      this.probing &&
+      owner !== null &&
+      probeUser !== undefined &&
+      !this.openAcknowledged
+    ) {
+      owner.probeAnswered?.(probeUser, reason === "registering");
+      if (reason === "registering") {
+        this.teardownSocket(1000, "no-host-token-probe");
+        this.onTransportDrop();
+        return;
+      }
+    }
     this.answerInvitedSignIn();
     // A fatal frame ends this connection: it is no longer admitted when its
     // own refusal is reported.
@@ -3582,7 +3653,6 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       details.retryable === true ||
       details.code === STREAM_SUBSCRIBE_TIMEOUT_FATAL_CODE ||
       isRetryableSessionLifecycleFatal(this.config.method, details);
-    const reason = readDoorReason(details.doorReason);
     const namedReason = reason !== "absent";
     const released = this.config.releasedSignOn;
     const releasedWay = this.answersReleasedWay(details);

@@ -106,6 +106,9 @@ export const CLI_ERROR_CODES = {
   // the command again can repeat whatever it did, such as delivering the same
   // message to an agent twice. The message says to check before re-sending.
   HOST_REQUEST_OUTCOME_UNKNOWN: "E_HOST_REQUEST_OUTCOME_UNKNOWN",
+  SANDBOX_FROZEN: "E_SANDBOX_FROZEN",
+  SANDBOX_CREDIT_SHORT: "E_SANDBOX_CREDIT_SHORT",
+  SANDBOX_WAKE_FAILED: "E_SANDBOX_WAKE_FAILED",
   // The host answered, but the call needed the cloud and the cloud gave the
   // host no verdict (mirrors the host's typed `E_CLOUD_UNREACHABLE`). Says
   // nothing about the target; running the command again once the network is
@@ -291,6 +294,7 @@ export const CLI_ERROR_CODES = {
   // no downgrade consent. Both name `--allow-downgrade` as the way
   // through, so the two updaters refuse a backwards move identically.
   CLI_UPGRADE_NOT_NEWER: "E_CLI_UPGRADE_NOT_NEWER",
+  CLI_UPGRADE_BOOT_TASK_UNSUPPORTED: "E_CLI_UPGRADE_BOOT_TASK_UNSUPPORTED",
   CLI_UPGRADE_DOWNLOAD_FAILED: "E_CLI_UPGRADE_DOWNLOAD_FAILED",
   CLI_UPGRADE_REPLACE_FAILED: "E_CLI_UPGRADE_REPLACE_FAILED",
   CLI_UPGRADE_FINALIZE_HELPER_FAILED: "E_CLI_UPGRADE_FINALIZE_HELPER_FAILED",
@@ -323,6 +327,9 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.HOST_NOT_RUNNING,
     CLI_ERROR_CODES.HOST_UNREACHABLE,
     CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+    CLI_ERROR_CODES.SANDBOX_FROZEN,
+    CLI_ERROR_CODES.SANDBOX_CREDIT_SHORT,
+    CLI_ERROR_CODES.SANDBOX_WAKE_FAILED,
     CLI_ERROR_CODES.CLOUD_UNREACHABLE,
     CLI_ERROR_CODES.HOST_BUSY,
     CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
@@ -342,6 +349,7 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     // the caller asked for is a typed outcome the command answers for, and
     // the person resolves it by re-running with `--allow-downgrade`.
     CLI_ERROR_CODES.CLI_UPGRADE_NOT_NEWER,
+    CLI_ERROR_CODES.CLI_UPGRADE_BOOT_TASK_UNSUPPORTED,
     // The rest of `cli upgrade`'s refusals that report a state of the
     // INSTALL or of the caller's request, each with a remedy the person
     // carries out. What stays captured is every arm where the feed or the

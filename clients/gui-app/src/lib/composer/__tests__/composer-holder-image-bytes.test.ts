@@ -20,6 +20,7 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 // Without the import the two stores below hold documents nothing prices, which
 // is the bug under test.
 import "@/lib/drafts/draft-mirror-coordinator";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 /**
  * W-6: EVERY HOLDER THAT ROOTS IMAGES ALSO PRICES THEM.
@@ -182,7 +183,7 @@ describe("image byte budget: the chat composer's own draft is priced", () => {
     // The node it inserted is the holder from then on.
     useComposerDraftStore
       .getState()
-      .setSnapshot("chat-1", imageDoc(pastedImages(4)), null);
+      .setSnapshot(epic1Chat("chat-1"), imageDoc(pastedImages(4)), null);
 
     expectHeadroom(4 * IMAGE_BYTES);
   });
@@ -193,7 +194,7 @@ describe("image byte budget: the chat composer's own draft is priced", () => {
     const duplicate = { hash: hashOf(0), size: IMAGE_BYTES };
     useComposerDraftStore
       .getState()
-      .setSnapshot("chat-1", imageDoc([duplicate, duplicate]), null);
+      .setSnapshot(epic1Chat("chat-1"), imageDoc([duplicate, duplicate]), null);
 
     expectHeadroom(IMAGE_BYTES);
   });
@@ -201,11 +202,11 @@ describe("image byte budget: the chat composer's own draft is priced", () => {
   it("images in two different chats' drafts are both charged", () => {
     useComposerDraftStore
       .getState()
-      .setSnapshot("chat-1", imageDoc(pastedImages(2)), null);
+      .setSnapshot(epic1Chat("chat-1"), imageDoc(pastedImages(2)), null);
     useComposerDraftStore
       .getState()
       .setSnapshot(
-        "chat-2",
+        epic1Chat("chat-2"),
         imageDoc([{ hash: hashOf(9), size: IMAGE_BYTES }]),
         null,
       );
@@ -216,7 +217,7 @@ describe("image byte budget: the chat composer's own draft is priced", () => {
   it("clearing the draft returns its bytes to the budget", () => {
     useComposerDraftStore
       .getState()
-      .setSnapshot("chat-1", imageDoc(pastedImages(4)), null);
+      .setSnapshot(epic1Chat("chat-1"), imageDoc(pastedImages(4)), null);
     expectHeadroom(4 * IMAGE_BYTES);
 
     // The send is accepted and the draft is cleared. Its bytes are no longer
@@ -240,7 +241,7 @@ describe("image byte budget: the new-conversation modal is priced", () => {
     const shared = [{ hash: hashOf(0), size: IMAGE_BYTES }];
     useComposerDraftStore
       .getState()
-      .setSnapshot("chat-1", imageDoc(shared), null);
+      .setSnapshot(epic1Chat("chat-1"), imageDoc(shared), null);
     useNewConversationModalStore
       .getState()
       .setContent("epic-1", imageDoc(shared));
@@ -287,7 +288,7 @@ describe("image byte budget: an open inline edit is priced", () => {
     const shared = [{ hash: hashOf(0), size: IMAGE_BYTES }];
     useComposerDraftStore
       .getState()
-      .setSnapshot("chat-1", imageDoc(shared), null);
+      .setSnapshot(epic1Chat("chat-1"), imageDoc(shared), null);
     mountContentHolder(imageDoc(shared));
 
     expectHeadroom(IMAGE_BYTES);

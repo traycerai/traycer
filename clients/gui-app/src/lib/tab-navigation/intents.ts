@@ -32,6 +32,8 @@ export type EpicPostResolvePreparation =
        * glance or a keep is the caller's judgement, not a default.
        */
       readonly gesture: TileOpenGesture;
+      /** `TileOpenIntent.landsOnCanvas`. */
+      readonly landsOnCanvas?: boolean;
     }
   | {
       readonly kind: "activate-tile";

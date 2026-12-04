@@ -88,7 +88,6 @@ export interface PerWindowLandingDraft {
   /** Last content/selection edit time; drives renderer-side LRU eviction. */
   readonly lastTouchedAt: number;
   readonly settings: JsonValue | null;
-  readonly composerMode: string | null;
   readonly workspace: JsonValue | null;
   /**
    * Tab-strip membership. Older snapshots omit it (`null` = open).
@@ -116,6 +115,10 @@ export interface PerWindowLandingDraft {
    * never shows or mirrors the draft.
    */
   readonly deviceOnly?: JsonValue;
+  /** The offer that opened a setup draft, as opaque JSON the renderer parses. */
+  readonly sandboxSetupOrigin?: JsonValue;
+  /** The new sandbox a setup draft was opened staged for, as opaque JSON. */
+  readonly sandboxSetupStage?: JsonValue;
 }
 
 export interface PerWindowSnapshot {

@@ -41,6 +41,10 @@ import {
   useEpicCollaboratorsQuery,
   type EpicCollaboratorsView,
 } from "@/hooks/epics/use-epic-collaborators-query";
+import {
+  restingTargetFor,
+  restingVerb,
+} from "@/hooks/sandboxes/use-task-sandbox-placement";
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
@@ -66,7 +70,7 @@ import {
   stageGrowth,
   stageNeedsCredits,
   stagePrice,
-  stageProviderFor,
+  stageProviderForShape,
   type ConsequencesInput,
   type SandboxConfigurationDefaults,
   type TeamBalanceMc,
@@ -119,6 +123,8 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
  * grouped as the Agents panel names them, and who can read it. `null`
  * collaborators is a list this person could not read, counted as readers.
  */
+export { restingVerb } from "@/hooks/sandboxes/use-task-sandbox-placement";
+
 export interface SandboxStagingTask {
   readonly epicId: string;
   readonly hosts: readonly TaskHostRow[] | null;
@@ -385,7 +391,9 @@ export function useSandboxStaging(input: {
       const namedTarget = { ...target, name: stagedSandboxName(target.name) };
       if (forkOnNew === null) {
         supersedeReturnedSandbox(surfaceKey);
-        useStagedSandboxStore.getState().stage(surfaceKey, namedTarget);
+        void useStagedSandboxStore
+          .getState()
+          .pick(surfaceKey, namedTarget, null);
       } else {
         forkOnNew(namedTarget);
       }
@@ -410,7 +418,7 @@ export function useSandboxStaging(input: {
           stageConfigurationKey(facts.configuration)
       )
         return true;
-      const provider = stageProviderFor(catalogue, facts.shape.os);
+      const provider = stageProviderForShape(catalogue, facts.shape);
       placeNew({
         kind: "new",
         configuration: facts.configuration,
@@ -549,12 +557,9 @@ export function useSandboxStaging(input: {
         }
         // The person's pick: a message's returned sandbox no longer applies.
         supersedeReturnedSandbox(surfaceKey);
-        const target = restingTargetFor(host);
-        if (target === null) {
-          useStagedSandboxStore.getState().clear(surfaceKey);
-          return;
-        }
-        useStagedSandboxStore.getState().stage(surfaceKey, target);
+        void useStagedSandboxStore
+          .getState()
+          .pick(surfaceKey, restingTargetFor(host), host.hostId);
       },
       onPickNew: (configurationKey) => {
         const facts = rows.find(
@@ -662,7 +667,9 @@ export function useSandboxStaging(input: {
     sheet,
     chooseAnotherHost: () => {
       supersedeReturnedSandbox(surfaceKey);
-      useStagedSandboxStore.getState().clear(surfaceKey);
+      void useStagedSandboxStore
+        .getState()
+        .pick(surfaceKey, null, memoryHostId);
     },
     chooseAnotherHostLabel,
   };
@@ -802,19 +809,6 @@ function newRowPrice(price: StagePrice, needsCredits: boolean): string {
     : fundedRowPrice(price.awakeMcPerHour, price.offer, price.exact);
 }
 
-/**
- * The verb a resting sandbox's first action runs, or `null` when awake. One
- * still on its way to rest takes the same verb; a wake the server answers
- * with a conflict ends on the setup line's failure, with Retry.
- */
-export function restingVerb(
-  state: HostScopeSandbox["state"],
-): "resume" | "start" | null {
-  if (state === "suspended" || state === "suspending") return "resume";
-  if (state === "stopped" || state === "stopping") return "start";
-  return null;
-}
-
 function stagedLabel(
   stage: StagedSandbox,
   facts: NewRowFacts | null,
@@ -850,31 +844,6 @@ function stagedLabel(
     offer: price === null ? null : price.offer,
     priceIsFrom: price !== null && !price.exact,
   });
-}
-
-/**
- * A resting sandbox of the person's, picked: staged to resume or start at the
- * first action, since a pick never wakes. `null` for any other host.
- */
-function restingTargetFor(host: HostScopeOption): StagedSandboxTarget | null {
-  const sandbox = host.sandbox;
-  if (sandbox === null || sandbox.frozen || sandbox.summary === null) {
-    return null;
-  }
-  const verb = restingVerb(sandbox.state);
-  if (verb === null) return null;
-  const owner = hostOptionTeamOwner(host);
-  return {
-    kind: "existing",
-    hostId: host.hostId,
-    sandboxId: sandbox.summary.id,
-    name: host.name,
-    configuration:
-      owner === null
-        ? { kind: "personal" }
-        : { kind: "team", teamId: owner.teamId, teamName: owner.teamName },
-    verb,
-  };
 }
 
 /**
@@ -979,9 +948,6 @@ function agentSandboxCreatorIds(
 function agentTitleIn(state: OpenEpicState, agentId: string): string {
   if (Object.hasOwn(state.chats.byId, agentId)) {
     return state.chats.byId[agentId].title;
-  }
-  if (Object.hasOwn(state.tuiAgents.byId, agentId)) {
-    return state.tuiAgents.byId[agentId].title;
   }
   return "";
 }

@@ -114,7 +114,6 @@ describe("sampleProviderRateLimits - providers without fixed windows", () => {
     "openrouter",
     "kilocode",
     "huggingface",
-    "antigravity",
   ];
 
   it.each(providersWithoutFixedWindows)("is null for %s", (providerId) => {

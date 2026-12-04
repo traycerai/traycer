@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV18 } from "@traycer/protocol/host/epic/chat-records";
 import type {
   CreateChatRequestV16,
   SetChatArchivedRequest,
@@ -71,9 +71,9 @@ const SETTLE_MS = 1_000;
 
 function chatRow(
   chatId: string,
-  overrides: Partial<ChatRecordSummaryV17>,
+  overrides: Partial<ChatRecordSummaryV18>,
   hostId: string,
-): ChatRecordSummaryV17 {
+): ChatRecordSummaryV18 {
   return {
     chatId,
     ownerUserId: OWNER_ID,
@@ -91,6 +91,7 @@ function chatRow(
     origin: "own",
     docResident: false,
     evicted: false,
+    pendingMove: false,
     chatKind: "bot",
     ...overrides,
   };
@@ -119,7 +120,7 @@ interface App {
   ) => string;
   readonly recordBotGreeting: (chatId: string) => void;
   readonly putRows: (
-    rows: ReadonlyArray<(hostId: string) => ChatRecordSummaryV17>,
+    rows: ReadonlyArray<(hostId: string) => ChatRecordSummaryV18>,
   ) => void;
   readonly markChatListAnswered: () => void;
   /** Opens the chat's tab in the task's canvas, as a restored tab opens. */

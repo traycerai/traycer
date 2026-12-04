@@ -24,8 +24,9 @@ import {
   storeFloorTargetIdentity,
   storeFormatFloorBuildVersion,
 } from "../host/store-format-floor";
-import type { ServiceState } from "../service";
+import type { ServiceState, UpdateShutdownOptions } from "../service";
 import { createServiceInstallLifecycle } from "../service/install-lifecycle";
+import { releasedHostUpdateShutdown } from "../service/platforms/required-cooperative-stop";
 import type { ServiceRegistrationWarning } from "../service/registration-owner";
 import { reconcileHostStageWithAttempt } from "./stage-reconcile";
 import { refuseOlderHostWhileDataMoved } from "./moved-data-root-guard";
@@ -77,6 +78,8 @@ export interface ApplyHostOptions {
   // skip below - the two flags are independent knobs with the same effect
   // on this one gate.
   readonly force: boolean;
+  readonly shutdown?: UpdateShutdownOptions;
+  readonly reportPostSwapDeferralInResult?: true;
   // Internal/hidden (desktop-owned packaged-macOS path): skips the busy
   // check AND the service stop/start lifecycle entirely (a non-disruptive
   // POSIX swap). Rejected on Windows, where the service stop is load-
@@ -415,6 +418,11 @@ export async function applyHost(
   // already-registered install (guaranteed by the `HOST_NOT_INSTALLED`
   // check above), never a first registration; mirrors `host update`'s
   // existing lifecycle construction.
+  const shutdown =
+    opts.shutdown ??
+    (opts.noService || opts.force
+      ? undefined
+      : await releasedHostUpdateShutdown(opts.environment));
   const lifecycleHandle = opts.noService
     ? null
     : createServiceInstallLifecycle({
@@ -425,6 +433,10 @@ export async function applyHost(
         // denied the cooperative shutdown claim and `--force` aborted
         // anyway.
         force: opts.force,
+        ...(shutdown === undefined ? {} : { shutdown }),
+        ...(opts.reportPostSwapDeferralInResult === true
+          ? { reportPostSwapDeferralInResult: true }
+          : {}),
         onWillStopHost: opts.onWillDisruptHost,
         hooks: opts.hooks,
       });
@@ -435,6 +447,7 @@ export async function applyHost(
   }
 
   const { record, previous } = await commitInstallFromSource({
+    freshWindowsSlot: false,
     environment: opts.environment,
     sourceDir: stagedDir,
     executablePath: join(stagedDir, staged.executablePath),
@@ -466,11 +479,9 @@ export async function applyHost(
     },
   });
 
-  // `createServiceInstallLifecycle`'s `afterSwap` already swallows its own
-  // start/restart/register failures into `state.postSwapError` rather than
-  // throwing (see service/install-lifecycle.ts) - that existing swallow-
-  // into-field behavior IS this function's no-rollback contract; no
-  // separate try/catch needed here.
+  // The lifecycle reports ordinary start failures in the result. A strict
+  // executor can also receive a typed deferral after placement so it can
+  // record the pending activation. Neither path rolls back the swap.
   const postSwapError = lifecycleHandle?.state.postSwapError ?? null;
   const postSwapWarning = lifecycleHandle?.state.postSwapWarning ?? null;
   // A re-registration kept disabled (or refused as another user's) started

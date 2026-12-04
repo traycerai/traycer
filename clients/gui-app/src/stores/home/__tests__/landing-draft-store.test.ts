@@ -78,7 +78,6 @@ import {
   useWorkspaceFoldersStore,
   type WorkspaceFolderInfo,
 } from "@/stores/workspace/workspace-folders-store";
-import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import type {
   DesktopJsonValue,
@@ -157,9 +156,6 @@ function resetStore(): void {
     resumeDraftId: null,
   });
   useWorkspaceFoldersStore.setState({ byHost: {} });
-  useSettingsStore.setState({
-    composerMode: "chat",
-  });
   useEpicCanvasStore.setState({
     tabsById: {},
     openTabOrder: [],
@@ -1111,34 +1107,6 @@ describe("useLandingDraftStore", () => {
     });
   });
 
-  it("keeps composer mode independent per draft", () => {
-    const { createDraft, setDraftComposerMode } =
-      useLandingDraftStore.getState();
-    const a = createDraft(null);
-    const b = createDraft(null);
-
-    setDraftComposerMode(a, "terminal");
-
-    const modeByDraftId = new Map(
-      useLandingDraftStore
-        .getState()
-        .drafts.map((draft) => [draft.id, draft.composerMode]),
-    );
-    expect(modeByDraftId.get(a)).toBe("terminal");
-    expect(modeByDraftId.get(b)).toBe("chat");
-  });
-
-  it("seeds new drafts with the global last-used composer mode", () => {
-    useSettingsStore.setState({ composerMode: "terminal" });
-
-    const id = useLandingDraftStore.getState().createDraft(null);
-
-    expect(
-      useLandingDraftStore.getState().drafts.find((draft) => draft.id === id)
-        ?.composerMode,
-    ).toBe("terminal");
-  });
-
   it("keeps workspace snapshots independent per draft", () => {
     useWorkspaceFoldersStore.setState({
       byHost: {
@@ -1187,7 +1155,6 @@ describe("useLandingDraftStore", () => {
             selection: null,
             lastTouchedAt: 1,
             settings: null,
-            composerMode: null,
             workspace: null,
             closed: null,
             namedHostId: "host-a",
@@ -1198,7 +1165,6 @@ describe("useLandingDraftStore", () => {
             selection: null,
             lastTouchedAt: 1,
             settings: null,
-            composerMode: null,
             workspace: null,
             closed: null,
           },
@@ -1220,7 +1186,6 @@ describe("useLandingDraftStore", () => {
           selection: null,
           lastTouchedAt: 1,
           settings: null,
-          composerMode: null,
           workspace: {
             folders: [WORKSPACE_A.path, WORKSPACE_B.path],
             folderInfoByPath: {
@@ -1558,7 +1523,6 @@ describe("useLandingDraftStore", () => {
           selection: null,
           lastTouchedAt: 0,
           settings: null,
-          composerMode: "chat",
           workspace: emptyLandingDraftWorkspaceSnapshot(),
           ...freshLandingMirrorState(),
         },
@@ -1568,7 +1532,6 @@ describe("useLandingDraftStore", () => {
           selection: null,
           lastTouchedAt: 0,
           settings: null,
-          composerMode: "chat",
           workspace: emptyLandingDraftWorkspaceSnapshot(),
           ...freshLandingMirrorState(),
         },
@@ -1614,7 +1577,6 @@ describe("useLandingDraftStore", () => {
           selection: null,
           lastTouchedAt: 0,
           settings: null,
-          composerMode: "chat",
           workspace: emptyLandingDraftWorkspaceSnapshot(),
           ...freshLandingMirrorState(),
         },
@@ -1654,7 +1616,6 @@ describe("useLandingDraftStore", () => {
           selection: null,
           lastTouchedAt: 1,
           settings: null,
-          composerMode: null,
           workspace: null,
           closed: null,
         },
@@ -1677,7 +1638,6 @@ describe("useLandingDraftStore", () => {
         content: textContent(""),
         selection: null,
         settings: null,
-        composerMode: "chat",
         workspace: emptyLandingDraftWorkspaceSnapshot(),
         ...freshLandingMirrorState(),
       },
@@ -1698,7 +1658,6 @@ describe("useLandingDraftStore", () => {
           selection: null,
           lastTouchedAt: 1,
           settings: null,
-          composerMode: null,
           workspace: null,
           closed: null,
         },
@@ -1708,7 +1667,6 @@ describe("useLandingDraftStore", () => {
           selection: null,
           lastTouchedAt: 1,
           settings: null,
-          composerMode: null,
           workspace: null,
           closed: null,
         },
@@ -1726,7 +1684,6 @@ describe("useLandingDraftStore", () => {
         content: textContent(""),
         selection: null,
         settings: null,
-        composerMode: "chat",
         workspace: emptyLandingDraftWorkspaceSnapshot(),
         ...freshLandingMirrorState(),
       },
@@ -1757,7 +1714,6 @@ describe("useLandingDraftStore", () => {
             selection: null,
             lastTouchedAt: 1,
             settings: null,
-            composerMode: null,
             workspace: null,
             closed: null,
           },
@@ -1767,7 +1723,6 @@ describe("useLandingDraftStore", () => {
             selection: null,
             lastTouchedAt: 1,
             settings: null,
-            composerMode: null,
             workspace: null,
             closed: null,
           },
@@ -1781,7 +1736,6 @@ describe("useLandingDraftStore", () => {
         content: textContent("Window A prompt"),
         selection: null,
         settings: null,
-        composerMode: "chat",
         workspace: emptyLandingDraftWorkspaceSnapshot(),
         ...freshLandingMirrorState(),
       },
@@ -1790,7 +1744,6 @@ describe("useLandingDraftStore", () => {
         content: textContent("Window B prompt"),
         selection: null,
         settings: null,
-        composerMode: "chat",
         workspace: emptyLandingDraftWorkspaceSnapshot(),
         ...freshLandingMirrorState(),
       },
@@ -1945,7 +1898,12 @@ describe("useLandingDraftStore", () => {
     }
     const outbound = patches.at(-1)?.landingDrafts ?? [];
     expect(outbound).toEqual(
-      rawTerminalLandingProjection({ followsTouchedAt, chosenTouchedAt }),
+      rawTerminalLandingProjection({ followsTouchedAt, chosenTouchedAt }).map(
+        (draft) => {
+          const { composerMode: _mode, ...rest } = draft;
+          return rest;
+        },
+      ),
     );
 
     const activeLandingDraftId = patches.at(-1)?.activeLandingDraftId ?? null;
@@ -2055,7 +2013,6 @@ describe("useLandingDraftStore", () => {
           selection: null,
           lastTouchedAt: 1,
           settings: null,
-          composerMode: null,
           workspace: null,
           closed: null,
         },
@@ -2082,7 +2039,6 @@ describe("useLandingDraftStore", () => {
           selection: null,
           lastTouchedAt: 1,
           settings: null,
-          composerMode: null,
           workspace: null,
           closed: null,
         },
@@ -2103,7 +2059,6 @@ describe("useLandingDraftStore", () => {
         content: textContent("Draft A"),
         selection: null,
         settings: null,
-        composerMode: "chat",
         workspace: emptyLandingDraftWorkspaceSnapshot(),
         ...freshLandingMirrorState(),
       },
@@ -2324,7 +2279,6 @@ describe("useLandingDraftStore", () => {
             selection: null,
             lastTouchedAt: 1,
             settings: null,
-            composerMode: null,
             workspace: null,
             closed: null,
           },
@@ -2358,7 +2312,6 @@ describe("useLandingDraftStore", () => {
             selection: null,
             lastTouchedAt: 1,
             settings: null,
-            composerMode: null,
             workspace: null,
             closed: null,
           },
@@ -2526,7 +2479,6 @@ describe("useLandingDraftStore", () => {
         selection: null,
         lastTouchedAt,
         settings: null,
-        composerMode: "chat",
         workspace: emptyLandingDraftWorkspaceSnapshot(),
         closed: false,
         returnedSandbox: null,

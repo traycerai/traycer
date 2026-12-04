@@ -2,6 +2,8 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useChatComposerDraftAuthority } from "@/hooks/drafts/use-chat-composer-draft-authority";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 const DOC = {
   type: "doc" as const,
@@ -16,14 +18,14 @@ function seedComposerDraft(
     readonly ownerHostId: string | null;
   },
 ): void {
-  useComposerDraftStore.getState().setSnapshot(chatId, DOC, null);
+  useComposerDraftStore.getState().setSnapshot(epic1Chat(chatId), DOC, null);
   useComposerDraftStore.setState((state) => {
-    const current = state.drafts[chatId];
+    const current = state.drafts[chatDraftKey(epic1Chat(chatId))];
     if (current === undefined) return state;
     return {
       drafts: {
         ...state.drafts,
-        [chatId]: {
+        [chatDraftKey(epic1Chat(chatId))]: {
           ...current,
           draftId: overrides.draftId,
           origin: overrides.origin,
@@ -51,14 +53,18 @@ describe("useChatComposerDraftAuthority: chat fork", () => {
     });
 
     const view = renderHook(() =>
-      useChatComposerDraftAuthority({ chatId, tabHostId: "host-a" }),
+      useChatComposerDraftAuthority({
+        address: epic1Chat(chatId),
+        tabHostId: "host-a",
+      }),
     );
 
     act(() => {
       view.result.current.noteEdit();
     });
 
-    const after = useComposerDraftStore.getState().drafts[chatId];
+    const after =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     expect(after?.draftId).toBe("d1");
     expect(after?.origin).toBe("own");
   });
@@ -70,18 +76,23 @@ describe("useChatComposerDraftAuthority: chat fork", () => {
       origin: "replica",
       ownerHostId: "host-b",
     });
-    const before = useComposerDraftStore.getState().drafts[chatId];
+    const before =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     const generationBefore = before?.generation ?? 0;
 
     const view = renderHook(() =>
-      useChatComposerDraftAuthority({ chatId, tabHostId: "host-a" }),
+      useChatComposerDraftAuthority({
+        address: epic1Chat(chatId),
+        tabHostId: "host-a",
+      }),
     );
 
     act(() => {
       view.result.current.noteEdit();
     });
 
-    const after = useComposerDraftStore.getState().drafts[chatId];
+    const after =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     expect(after?.draftId).not.toBe("d1");
     expect(after?.draftId).not.toBeNull();
     expect(after?.content).toEqual(DOC);
@@ -100,20 +111,25 @@ describe("useChatComposerDraftAuthority: chat fork", () => {
     });
 
     const view = renderHook(() =>
-      useChatComposerDraftAuthority({ chatId, tabHostId: "host-a" }),
+      useChatComposerDraftAuthority({
+        address: epic1Chat(chatId),
+        tabHostId: "host-a",
+      }),
     );
 
     act(() => {
       view.result.current.noteEdit();
     });
-    const afterFork = useComposerDraftStore.getState().drafts[chatId];
+    const afterFork =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     const forkedId = afterFork?.draftId ?? null;
     expect(forkedId).not.toBeNull();
 
     act(() => {
       view.result.current.noteEdit();
     });
-    const afterSecondEdit = useComposerDraftStore.getState().drafts[chatId];
+    const afterSecondEdit =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     expect(afterSecondEdit?.draftId).toBe(forkedId);
     expect(afterSecondEdit?.generation).toBe(afterFork?.generation);
   });
@@ -127,14 +143,18 @@ describe("useChatComposerDraftAuthority: chat fork", () => {
     });
 
     const view = renderHook(() =>
-      useChatComposerDraftAuthority({ chatId, tabHostId: "host-a" }),
+      useChatComposerDraftAuthority({
+        address: epic1Chat(chatId),
+        tabHostId: "host-a",
+      }),
     );
 
     act(() => {
       view.result.current.noteEdit();
     });
 
-    const after = useComposerDraftStore.getState().drafts[chatId];
+    const after =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     expect(after?.draftId).not.toBe("d1");
     expect(after?.supersedes).toBe("d1");
     expect(after?.origin).toBeNull();

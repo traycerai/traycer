@@ -171,6 +171,53 @@ export const PROVIDERS = defineSettingsSection("providers", {
     availableWhen: alwaysAvailable,
     keywords: ["memory", "memories", "recall", "save"],
   },
+  // Claude Code's CLI & Args tab only. Host-gated (`providers.claudeArtifacts.*`).
+  claudeArtifacts: {
+    kind: "group",
+    search: { anchor: null },
+    label: "Claude artifacts",
+    description: "Whether agents can also make Claude artifacts.",
+    breadcrumb: "Providers",
+    availableWhen: alwaysAvailable,
+    keywords: ["artifacts", "publish", "pages"],
+  },
+  claudeArtifactsAllowed: {
+    kind: "row",
+    group: "claudeArtifacts",
+    search: { contributesTo: "claudeArtifacts" },
+    label: "Allow Claude artifacts",
+    description: "When off, agents make Traycer artifacts only.",
+    availableWhen: alwaysAvailable,
+    keywords: ["artifacts", "publish"],
+  },
+  claudeAgentLaunch: {
+    kind: "group",
+    search: { anchor: null },
+    label: "Chats started by agents",
+    description: "Changes apply the next time a chat's session starts.",
+    breadcrumb: "Providers",
+    availableWhen: alwaysAvailable,
+    keywords: ["memory", "skills", "context"],
+  },
+  claudeAgentLaunchNativeMemory: {
+    kind: "row",
+    group: "claudeAgentLaunch",
+    search: { contributesTo: "claudeAgentLaunch" },
+    label: "Use memories in chats started by agents",
+    description: "Applies when provider memories are on.",
+    availableWhen: alwaysAvailable,
+    keywords: ["memory", "memories"],
+  },
+  claudeAgentLaunchLeanSkills: {
+    kind: "row",
+    group: "claudeAgentLaunch",
+    search: { contributesTo: "claudeAgentLaunch" },
+    label: "Use a shorter skill list",
+    description:
+      "Shows fewer skill descriptions and turns off Slack and document skills.",
+    availableWhen: alwaysAvailable,
+    keywords: ["skills", "slack", "documents"],
+  },
   // Claude Code's General tab only: the name Traycer gives a Claude session it
   // starts on the Terminal interface. Host-gated (`config.sessionNames.*`).
   sessionName: {

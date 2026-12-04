@@ -178,7 +178,6 @@ function seedDocWithChat(doc: Y.Doc): void {
   seedChat(chats, CHAT_ID, BOT_CHAT_ID);
   epic.set("title", "Epic");
   epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("tuiAgents", new Y.Map<unknown>());
   epic.set("chats", chats);
 }
 
@@ -393,6 +392,7 @@ describe("TabStrip title", () => {
       hostId: TAB.hostId,
       isTitleEditedByUser: false,
       docResident: false,
+      pendingMove: false,
       settings: null,
       archivedAt: null,
     };

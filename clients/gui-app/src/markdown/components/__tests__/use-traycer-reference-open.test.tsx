@@ -11,15 +11,21 @@ import {
 } from "@/lib/canvas/tile-open/open-tile";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 
-const testState = vi.hoisted(() => ({
+const testRefState = vi.hoisted<{ testRef: EpicNodeRef }>(() => ({
   testRef: {
     id: "spec-1",
     instanceId: "spec-instance-1",
     type: "spec",
     name: "Spec One",
     hostId: "host-1",
-  } satisfies EpicNodeRef,
+  },
+}));
+const testState = vi.hoisted(() => ({
   openTile: vi.fn(
     (
       _intent: TileOpenIntent,
@@ -53,7 +59,7 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
-  epicNodeRefForNodeId: () => testState.testRef,
+  epicNodeRefForNodeId: () => testRefState.testRef,
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -83,7 +89,17 @@ describe("useTraycerReferenceOpenHandler", () => {
     testState.navigateToTabIntent.mockClear();
   });
 
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    __getOpenEpicRegistryForTests().disposeAll();
+    testRefState.testRef = {
+      id: "spec-1",
+      instanceId: "spec-instance-1",
+      type: "spec",
+      name: "Spec One",
+      hostId: "host-1",
+    };
+  });
 
   it("routes same-epic reference preview opens through the tile navigation boundary", () => {
     const viewTabId = useEpicCanvasStore
@@ -101,7 +117,7 @@ describe("useTraycerReferenceOpenHandler", () => {
     // resolver's call, not this hook's.
     expect(testState.openTile).toHaveBeenCalledWith(
       {
-        node: testState.testRef,
+        node: testRefState.testRef,
         target: { epicId: "epic-1" },
         gesture: "single",
         modifiers: { shift: false, alt: false, middle: false },
@@ -116,10 +132,10 @@ describe("useTraycerReferenceOpenHandler", () => {
     const activeTile =
       canvas.tilesByInstanceId[canvas.root.activeTabId ?? ""] ?? null;
     expect(activeTile).toMatchObject({
-      id: testState.testRef.id,
-      type: testState.testRef.type,
-      name: testState.testRef.name,
-      hostId: testState.testRef.hostId,
+      id: testRefState.testRef.id,
+      type: testRefState.testRef.type,
+      name: testRefState.testRef.name,
+      hostId: testRefState.testRef.hostId,
     } satisfies Partial<EpicNodeRef>);
   });
 
@@ -133,12 +149,53 @@ describe("useTraycerReferenceOpenHandler", () => {
       epicId: "epic-2",
     });
   });
+
+  it("refuses a same-epic chat reference while its record is pending", () => {
+    const chatId = "chat-pending-reference";
+    testRefState.testRef = makeOpenableNodeRef({
+      id: chatId,
+      instanceId: "pending-reference-instance",
+      type: "chat",
+      name: "Moving chat",
+      hostId: "host-1",
+    });
+    const pendingRow: ChatRecordSummaryV17 = {
+      chatId,
+      ownerUserId: "user-1",
+      originHostId: "host-1",
+      title: "Moving chat",
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      createdAt: 1,
+      updatedAt: 2,
+      archived: false,
+      archivedAt: null,
+      runSettingsSummary: null,
+      revision: 1,
+      visibility: "private",
+      origin: "own",
+      docResident: false,
+      evicted: false,
+      pendingMove: true,
+    };
+    const session = newEmptyEpicSessionForUser("epic-1", "host-1", "user-1");
+    session.store.getState().applyChatRecords([pendingRow], null);
+    const openTabsBefore = useEpicCanvasStore.getState().openTabOrder;
+
+    render(<ReferenceButton epicId="epic-1" />);
+    fireEvent.click(screen.getByRole("button", { name: "Open reference" }));
+
+    expect(testState.openTile).toHaveBeenCalledTimes(1);
+    expect(testState.openTile.mock.results[0]?.value).toBeNull();
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual(openTabsBefore);
+    expect(testState.navigateToTabIntent).not.toHaveBeenCalled();
+  });
 });
 
 function ReferenceButton(props: { readonly epicId: string }) {
   const { onOpen } = useTraycerReferenceOpenHandler({
     epicId: props.epicId,
-    nodeId: testState.testRef.id,
+    nodeId: testRefState.testRef.id,
     requiresNode: true,
   });
   const handleClick = useCallback(

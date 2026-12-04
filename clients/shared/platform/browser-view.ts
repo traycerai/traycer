@@ -67,6 +67,94 @@ export interface BrowserViewGuestDrawHoldReleased {
   readonly registrationId: string;
 }
 
+/**
+ * Main asks the app page to re-hide a guest after a read that turned its
+ * throttling off while its window was hidden or minimised: Chromium swallowed
+ * the guest's hide then, and the page re-hides it by making its frame not
+ * rendered for one style pass.
+ */
+export interface BrowserViewGuestFrameRehideRequested {
+  readonly requestId: string;
+  readonly registrationId: string;
+}
+
+/**
+ * `rehidden: false` when the page did not re-hide it because its window is on
+ * screen again, so main resets the guest the way an on-screen window needs.
+ */
+export interface BrowserViewGuestFrameRehideResult {
+  readonly requestId: string;
+  readonly registrationId: string;
+  readonly rehidden: boolean;
+}
+
+/** A page's `prompt()` for its tile to show while it is open. */
+export interface BrowserViewPagePrompt {
+  readonly promptId: string;
+  readonly message: string;
+  readonly defaultValue: string;
+}
+
+export type BrowserViewPagePromptChange =
+  | (BrowserViewPagePrompt & {
+      readonly kind: "opened";
+      readonly registrationId: string;
+    })
+  | {
+      readonly kind: "closed";
+      readonly registrationId: string;
+      readonly promptId: string;
+    };
+
+export interface BrowserViewPagePromptAnswer {
+  readonly promptId: string;
+  readonly accepted: boolean;
+  readonly text: string;
+}
+
+/**
+ * Whether the renderer takes the guest's keys and scrolls while a remote
+ * dialog or the desktop prompt card that took it over blocks the page.
+ */
+export interface BrowserViewGuestInputHeld {
+  readonly registrationId: string;
+  readonly held: boolean;
+}
+
+/** A key the renderer took for a guest, in the fields Electron's `Input` has. */
+export interface BrowserViewGuestHeldKey {
+  readonly key: string;
+  readonly code: string;
+  readonly control: boolean;
+  readonly meta: boolean;
+  readonly shift: boolean;
+  readonly alt: boolean;
+  readonly isAutoRepeat: boolean;
+}
+
+/** What a browser tile's zoom key does with a modifier held; null for another key. */
+export function browserZoomStepForKey(key: string): 1 | -1 | 0 | null {
+  if (key === "+" || key === "=") return 1;
+  if (key === "-" || key === "_") return -1;
+  if (key === "0" || key === ")") return 0;
+  return null;
+}
+
+/**
+ * The person's input at a guest whose input is held, or whether the app page
+ * holds keyboard focus for that guest (`focused`, `blurred`).
+ */
+export type BrowserViewGuestHeldInputReport =
+  | {
+      readonly kind: "pointer" | "wheel" | "focused" | "blurred";
+      readonly registrationId: string;
+    }
+  | {
+      readonly kind: "key";
+      readonly registrationId: string;
+      readonly input: BrowserViewGuestHeldKey;
+    };
+
 /** The renderer has drawn the held guest, or does not know it (`applied: false`). */
 export interface BrowserViewGuestDrawHoldApplied {
   readonly holdId: string;
@@ -84,8 +172,8 @@ export interface BrowserViewGuestDrawHoldApplied {
  *   command causes reaches the page inside its bracket, so the page can put
  *   the person's element back and keep the move from app code. `end` follows
  *   once that move has been handed back, not the agent page's answer.
- * - `personPress` arrives before Chromium's move for a press of the person's
- *   own into that guest, so the page leaves that move alone.
+ * - `personPress` arrives before the person's press moves focus into that
+ *   guest, so the page leaves that move alone.
  * - `reclaim` asks the page to take focus back into its own frame now, and
  *   answer `reclaimed`. Chromium moves the window's focus back for a frame the
  *   page reports focused, even while the guest holding it has no focused frame
@@ -128,12 +216,16 @@ export type BrowserViewAgentFocusSignal =
  * person's or app code's, and after it the take-back's.
  * `reclaimed`: sent once the page has taken focus back for that `reclaim`.
  * Its `appFocused`: the person or app code put focus on an element of the
- * page since it last lost the window's focus, so the page took nothing back:
- * that focus is theirs. The `appFocused` report says the same of a move made
+ * page since it last lost the window's focus, or in a tile where it still is,
+ * so the page took nothing back: that focus is theirs. The `appFocused` report says the same of a move made
  * inside a bracket. Its `reclaimId`: the take-back the page last took focus
  * back for, when this move came after it with no loss of focus between; null
  * otherwise. Focus a take-back left on the page is main's until it moves on,
  * so only a move made after it overrides it.
+ * `appFocusesTile`: app code is about to focus that tile's page, a menu or
+ * dialog putting focus back included. Sent ahead of the move, on its channel:
+ * the move is the person's, as their press there is. The page has classified
+ * it itself, so no `personPress` follows.
  */
 export type BrowserViewAgentFocusReport =
   | { readonly kind: "guardStarted" }
@@ -147,7 +239,8 @@ export type BrowserViewAgentFocusReport =
       readonly reclaimId: string;
       readonly appFocused: boolean;
     }
-  | { readonly kind: "appFocused"; readonly reclaimId: string | null };
+  | { readonly kind: "appFocused"; readonly reclaimId: string | null }
+  | { readonly kind: "appFocusesTile"; readonly registrationId: string };
 
 /** Logical guest sizing only; placement remains the renderer's CSS anchor. */
 export interface BrowserViewGuestViewportRequested {
@@ -206,8 +299,16 @@ export type BrowserViewElectronTabControlAction =
   | { readonly kind: "resetZoom" }
   | { readonly kind: "openDevTools" };
 
+/**
+ * Who asked for a control. `tileChrome` is the tile's own address bar and
+ * navigation buttons, which the person pressed: a navigation it starts is the
+ * person's own. Every other caller is `app`.
+ */
+export type BrowserViewElectronTabControlOrigin = "tileChrome" | "app";
+
 export type BrowserViewElectronTabControl = BrowserViewNativeTabCapability & {
   readonly action: BrowserViewElectronTabControlAction;
+  readonly origin: BrowserViewElectronTabControlOrigin;
 };
 
 export const BROWSER_VIEW_VIEWPORT_PRESET_IDS = [
@@ -248,6 +349,13 @@ export interface BrowserViewNativeTabStatusChange extends BrowserViewNativeTabCa
    * inferred from a lease object on the far side of an IPC boundary.
    */
   readonly viewed: boolean;
+  /**
+   * True only on the report of a main-frame, cross-document commit whose
+   * navigation started within a second of the person's own local activation
+   * input on this guest. Reported to the host as
+   * `electronTabState.userActivated`.
+   */
+  readonly userActivated: boolean;
 }
 
 export interface BrowserViewFindRequest extends BrowserViewTileKey {
@@ -977,6 +1085,14 @@ export interface BrowserViewBridge {
   onTileFocused(handler: (tile: BrowserViewTileKey) => void): {
     dispose: () => void;
   };
+  /**
+   * The person pressed, typed or scrolled inside the native guest. Unlike
+   * focus, which the window hands back to the guest on every return, this is
+   * someone using the tab here.
+   */
+  onTileInteracted(handler: (tile: BrowserViewTileKey) => void): {
+    dispose: () => void;
+  };
   onSnapshotInvalidated(
     handler: (change: BrowserViewSnapshotInvalidatedChange) => void,
   ): {
@@ -1037,6 +1153,20 @@ export interface BrowserViewBridge {
   reportGuestDrawHoldApplied(
     input: BrowserViewGuestDrawHoldApplied,
   ): Promise<void>;
+  onGuestFrameRehideRequested(
+    handler: (request: BrowserViewGuestFrameRehideRequested) => void,
+  ): { dispose: () => void };
+  reportGuestFrameRehide(
+    input: BrowserViewGuestFrameRehideResult,
+  ): Promise<void>;
+  onPagePromptChange(handler: (change: BrowserViewPagePromptChange) => void): {
+    dispose: () => void;
+  };
+  answerPagePrompt(input: BrowserViewPagePromptAnswer): Promise<void>;
+  onGuestInputHeld(handler: (change: BrowserViewGuestInputHeld) => void): {
+    dispose: () => void;
+  };
+  reportGuestHeldInput(input: BrowserViewGuestHeldInputReport): Promise<void>;
   onAgentFocusSignal(handler: (signal: BrowserViewAgentFocusSignal) => void): {
     dispose: () => void;
   };

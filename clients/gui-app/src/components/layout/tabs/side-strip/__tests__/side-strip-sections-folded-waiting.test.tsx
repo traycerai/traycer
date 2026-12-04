@@ -1,4 +1,4 @@
-import { sectionsOf } from "./strip-sections-fixture";
+import { HANDLERS, sectionsOf } from "./strip-sections-fixture";
 /**
  * A folded Activity-view section draws the current task's row and a row that
  * is waiting in it for the pointer to leave the list, and nothing else. The
@@ -11,7 +11,6 @@ import type { HostNotificationsIndicatorState } from "@traycer/protocol/host/not
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TabStripController } from "@/components/layout/tabs/tab-strip-controller";
 import { SideStripSections } from "../side-strip-sections";
-import type { SideStripHandlers } from "../side-strip-item-input";
 import type { HeaderTab } from "@/stores/tabs/types";
 import { type StripSection, type StripSectionGroup } from "../strip-sections";
 import { StripSectionsContext } from "../strip-sections-context";
@@ -46,20 +45,6 @@ vi.mock("../side-strip-item", () => ({
     />
   ),
 }));
-
-const HANDLERS: SideStripHandlers = {
-  onClose: vi.fn(),
-  onCloseOtherTabs: vi.fn(),
-  canCloseOtherTabs: false,
-  onDuplicateTab: vi.fn(),
-  onOpenInNewWindow: vi.fn(),
-  canOpenInNewWindow: false,
-  onSplitCommand: vi.fn(),
-  taskPinnedStates: new Map(),
-  pendingSetPinnedEpicIds: new Set(),
-  onTaskPinMenuOpen: vi.fn(),
-  onSetTaskPinned: vi.fn(),
-};
 
 function controllerOf(activeItemId: string): TabStripController {
   return {

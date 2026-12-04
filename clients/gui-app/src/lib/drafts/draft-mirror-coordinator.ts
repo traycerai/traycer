@@ -1,3 +1,4 @@
+import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { VersionedHostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -48,6 +49,7 @@ import {
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 
 import { interviewDraftBindingKey } from "./draft-ids";
+import { chatDraftKey, type ChatDraftAddress } from "./chat-draft-address";
 import { EMPTY_LANDING_DRAFT_CONTENT } from "@/stores/home/landing-draft-content";
 import {
   adoptLandingDraft,
@@ -75,7 +77,7 @@ import {
   composerDraftRowIsForeign,
   composerSubmittedDraftDeleteIsPending,
   dropComposerAbsentFromList,
-  findComposerChatIdByDraftId,
+  findComposerDraftAddressByDraftId,
   pendingSubmittedDraftDelete,
   pendingSubmittedDraftDeleteHostId,
   pendingSubmittedDraftDeletesForHost,
@@ -136,6 +138,7 @@ import {
   type DraftDeleteOutcome,
   type DraftDirtyWrite,
   type DraftMirrorSink,
+  type QueuedDraftUpsert,
 } from "./draft-mirror-session";
 import type { DraftMirrorTiming } from "./draft-mirror-timing";
 import {
@@ -149,7 +152,8 @@ import {
 } from "./landing-draft-retirement";
 
 type SessionEntry = {
-  readonly session: DraftMirrorSession;
+  session: DraftMirrorSession;
+  attemptedVersion: string | null;
   refCount: number;
 };
 
@@ -180,6 +184,21 @@ export function subscribeDraftMirrorSessions(listener: () => void): () => void {
   };
 }
 
+const stoppedSessionListeners = new Set<() => void>();
+
+export function subscribeDraftMirrorStopped(listener: () => void): () => void {
+  const unsubscribe = subscribeDraftMirrorSessions(listener);
+  stoppedSessionListeners.add(listener);
+  return () => {
+    unsubscribe();
+    stoppedSessionListeners.delete(listener);
+  };
+}
+
+function notifyStoppedSessionListeners(): void {
+  for (const listener of stoppedSessionListeners) listener();
+}
+
 function notifySessionListeners(): void {
   for (const listener of sessionListeners) listener();
 }
@@ -202,10 +221,11 @@ export function subscribeDraftsCloudScope(listener: () => void): () => void {
   };
 }
 
-const composerHostByChatId = new Map<string, string>();
+/** Keyed by `chatDraftKey`: a chat's draft in one task. */
+const composerHostByDraftKey = new Map<string, string>();
 const interviewHostByKey = new Map<string, string>();
 /**
- * Live binds per `(chat, block, host)`. Two duplicate views of the same
+ * Live binds per `(task, chat, block, host)`. Two duplicate views of the same
  * interview mount the same binding, and unmounting either one used to delete
  * the single map entry - leaving the surviving view unsynchronized until it
  * remounted. Counted, so the entry outlives every view but the last.
@@ -513,8 +533,11 @@ async function retireStashSourceRow(document: DraftDocument): Promise<void> {
   }
 }
 
-export function bindComposerDraftHost(chatId: string, hostId: string): void {
-  composerHostByChatId.set(chatId, hostId);
+export function bindComposerDraftHost(
+  address: ChatDraftAddress,
+  hostId: string,
+): void {
+  composerHostByDraftKey.set(chatDraftKey(address), hostId);
 }
 
 /**
@@ -525,33 +548,37 @@ export function bindComposerDraftHost(chatId: string, hostId: string): void {
  * through this map alone, so an unbound chat's restored row needs an explicit
  * upsert rather than a notice nothing acts on.
  */
-export function composerBoundHostId(chatId: string): string | null {
-  return composerHostByChatId.get(chatId) ?? null;
+export function composerBoundHostId(address: ChatDraftAddress): string | null {
+  return composerHostByDraftKey.get(chatDraftKey(address)) ?? null;
 }
 
-export function unbindComposerDraftHost(chatId: string, hostId: string): void {
-  if (composerHostByChatId.get(chatId) === hostId) {
-    composerHostByChatId.delete(chatId);
+export function unbindComposerDraftHost(
+  address: ChatDraftAddress,
+  hostId: string,
+): void {
+  const key = chatDraftKey(address);
+  if (composerHostByDraftKey.get(key) === hostId) {
+    composerHostByDraftKey.delete(key);
   }
 }
 
 export function bindInterviewDraftHost(
-  chatId: string,
+  address: ChatDraftAddress,
   blockId: string,
   hostId: string,
 ): void {
-  const key = interviewDraftBindingKey(chatId, blockId);
+  const key = interviewDraftBindingKey(address, blockId);
   const refKey = interviewBindingRefKey(key, hostId);
   interviewBindingRefs.set(refKey, (interviewBindingRefs.get(refKey) ?? 0) + 1);
   interviewHostByKey.set(key, hostId);
 }
 
 export function unbindInterviewDraftHost(
-  chatId: string,
+  address: ChatDraftAddress,
   blockId: string,
   hostId: string,
 ): void {
-  const key = interviewDraftBindingKey(chatId, blockId);
+  const key = interviewDraftBindingKey(address, blockId);
   const refKey = interviewBindingRefKey(key, hostId);
   const remaining = (interviewBindingRefs.get(refKey) ?? 0) - 1;
   if (remaining > 0) {
@@ -614,7 +641,10 @@ const sink: DraftMirrorSink = {
     // abandonment to, and `rememberIncomingSynced` already re-derives what it
     // needs from `held`. The boolean exists for the CLOUD ingest caller, which
     // writes bytes on the strength of the apply.
-    await applyHostDocument(document, null);
+    await applyHostDocument(document, null, null);
+  },
+  queueUpsert(document) {
+    return queueHostDocument(document);
   },
   applyDelete(draftId) {
     rememberInheritableLandingTab(draftId);
@@ -665,7 +695,7 @@ const sink: DraftMirrorSink = {
   },
   dropAbsentFromList(hostId, listedIds) {
     dropLandingAbsentFromList(hostId, listedIds);
-    dropComposerAbsentFromList(hostId, listedIds, composerHostByChatId);
+    dropComposerAbsentFromList(hostId, listedIds, composerHostByDraftKey);
     dropInterviewAbsentFromList(hostId, listedIds, interviewHostByKey);
     dropNewChatAbsentFromList(hostId, listedIds, newChatHostByEpicId);
   },
@@ -832,57 +862,92 @@ async function prefetchDocumentBlobs(
   const client = sessionClients.get(document.ownerHostId);
   const hashes = blobHashesOfDocument(document);
   if (client === undefined || hashes.length === 0) return "continue";
-  // ROOTED while this apply runs, and that is not belt and braces.
-  //
-  // A hash this partition already holds is a LOCAL hit: the read answers from
-  // the store and nothing about that hit roots it. The document that will root
-  // it is not installed yet - it is waiting for the slowest hash in the same
-  // batch, which may be a host round trip - so between the two a sweep sees an
-  // unreferenced hash, correctly calls it an orphan, and takes bytes this apply
-  // is about to need. The apply then installs a document naming a digest whose
-  // bytes it never re-writes.
-  //
-  // Held per hash as it resolves rather than per batch, so an early local hit
-  // is covered for as long as its siblings run, and released on EVERY exit
-  // below - after the install, so custody passes to the document's own root
-  // with no gap.
-  //
-  // The id is minted per ACQUISITION and is deliberately not derived from the
-  // document. Keying it by owner/draft/`applySeq` looked unique and was not:
-  // `applySeq` advances only for a landing apply, so two revisions of one
-  // composer row read concurrently under the SAME id, and the first to finish
-  // released the second's holds along with its own. See
-  // `mintPendingIngestHolderId`.
+  const images = await readDraftBlobsIntoLocalStore(
+    document.ownerHostId,
+    client,
+    hashes,
+  );
+  if (
+    document.kind === "landing" &&
+    cloudIngestSeqByDraft.get(document.draftId) !== applySeq
+  ) {
+    return "abandoned";
+  }
+  if (!applyStillOwned(applyOwner, document)) return "abandoned";
+  rememberLandingBlobsOnHost(document.draftId, [...images.keys()]);
+  if (document.kind === "stash-entry") {
+    // `"abandoned"` for a conversion that installed nothing: the caller must
+    // not go on to report the document as applied, and a stash row has no
+    // landing/new-chat apply below to fall through to either.
+    return (await convertStashDocument(document, images, applyOwner))
+      ? "ingested"
+      : "abandoned";
+  }
+  return "continue";
+}
+
+/**
+ * Root the hashes a document's apply is about to read, or `null` when it reads
+ * none.
+ *
+ * ROOTED while the apply runs, and that is not belt and braces. A hash this
+ * partition already holds is a LOCAL hit: the read answers from the store and
+ * nothing about that hit roots it. The document that will root it is not
+ * installed yet - it is waiting for the slowest hash in the same batch, which
+ * may be a host round trip, and a landing document then waits for its turn -
+ * so between the two a sweep sees an unreferenced hash, correctly calls it an
+ * orphan, and takes bytes this apply is about to need. The apply then installs
+ * a document naming a digest whose bytes it never re-writes.
+ *
+ * The id is minted per ACQUISITION and is deliberately not derived from the
+ * document. Keying it by owner/draft/`applySeq` looked unique and was not:
+ * `applySeq` advances only for a landing apply, so two revisions of one
+ * composer row read concurrently under the SAME id, and the first to finish
+ * released the second's holds along with its own. See
+ * `mintPendingIngestHolderId`.
+ */
+function holdDocumentBlobs(document: DraftDocument): string | null {
+  const hashes = blobHashesOfDocument(document);
+  if (!sessionClients.has(document.ownerHostId) || hashes.length === 0) {
+    return null;
+  }
   const holderId = mintPendingIngestHolderId(
     `draft-mirror-prefetch:${document.ownerHostId}:${document.draftId}`,
   );
   for (const hash of hashes) holdPendingIngestImageHash(holderId, hash);
-  try {
-    const images = await readDraftBlobsIntoLocalStore(
-      document.ownerHostId,
-      client,
-      hashes,
-    );
-    if (
-      document.kind === "landing" &&
-      cloudIngestSeqByDraft.get(document.draftId) !== applySeq
-    ) {
-      return "abandoned";
-    }
-    if (!applyStillOwned(applyOwner, document)) return "abandoned";
-    rememberLandingBlobsOnHost(document.draftId, [...images.keys()]);
-    if (document.kind === "stash-entry") {
-      // `"abandoned"` for a conversion that installed nothing: the caller must
-      // not go on to report the document as applied, and a stash row has no
-      // landing/new-chat apply below to fall through to either.
-      return (await convertStashDocument(document, images, applyOwner))
-        ? "ingested"
-        : "abandoned";
-    }
-    return "continue";
-  } finally {
-    releasePendingIngestImageHashes(holderId);
-  }
+  return holderId;
+}
+
+/**
+ * How long a landing apply waits for others to land with it. Every row of the
+ * tab strip reads the landing store, and applies that land in one task commit
+ * once, so a burst - a launch ingests one draft per host answer, and a host's
+ * listing applies one row after another - costs one commit per window instead
+ * of one per draft. The wait is a timer, so in a hidden window, whose timers
+ * the browser clamps, it stretches to the clamp.
+ */
+const LANDING_APPLY_WINDOW_MS = 16;
+
+let landingApplyTurn: Promise<void> | null = null;
+
+/**
+ * The window's turn, shared by every landing apply that reaches it before it
+ * ends. They resume in the order they arrived, so an older document still
+ * lands before a newer one of the same row.
+ */
+function nextLandingApplyTurn(): Promise<void> {
+  landingApplyTurn ??= new Promise((resolve) => {
+    setTimeout(() => {
+      landingApplyTurn = null;
+      resolve();
+    }, LANDING_APPLY_WINDOW_MS);
+  });
+  return landingApplyTurn;
+}
+
+/** Resolves once every landing apply waiting on the current turn has written. */
+export async function settleLandingAppliesForTests(): Promise<void> {
+  if (landingApplyTurn !== null) await landingApplyTurn;
 }
 
 /**
@@ -895,8 +960,48 @@ async function prefetchDocumentBlobs(
  * `putImageBytesAtHash` seeds a session entry which is itself a GC root, so
  * recovering images for a document no row took leaves them resident with
  * nothing to release them.
+ *
+ * The document's hashes are held until the apply has installed it or given it
+ * up, so custody passes to the document's own root with no gap.
+ *
+ * `onQueued` is called once a landing document has passed its reads and is
+ * waiting for its turn, for a caller that need not wait for the install.
  */
 async function applyHostDocument(
+  document: DraftDocument,
+  stashImages: ReadonlyMap<string, ImageBlob> | null,
+  onQueued: (() => void) | null,
+): Promise<boolean> {
+  const holderId = holdDocumentBlobs(document);
+  try {
+    return await applyHeldHostDocument(document, stashImages, onQueued);
+  } finally {
+    if (holderId !== null) releasePendingIngestImageHashes(holderId);
+  }
+}
+
+/**
+ * Apply a host document for a caller that need not wait for its install:
+ * resolves once a landing document is queued for its turn, so a caller
+ * applying rows one after another does not wait a window per row and its rows
+ * land together; anything else resolves once applied. It never rejects:
+ * `installed` settles when the apply has, and carries its failure.
+ */
+function queueHostDocument(
+  document: DraftDocument,
+): Promise<QueuedDraftUpsert> {
+  return new Promise((resolve) => {
+    const queued = (): void => {
+      resolve({ installed });
+    };
+    const installed = applyHostDocument(document, null, queued).then(
+      () => undefined,
+    );
+    installed.then(queued, queued);
+  });
+}
+
+async function applyHeldHostDocument(
   document: DraftDocument,
   /**
    * Bytes for a STASH document's hashes, already fetched, or `null` when the
@@ -912,6 +1017,7 @@ async function applyHostDocument(
    * host's blobs and converts the row itself, answering `"ingested"` above.
    */
   stashImages: ReadonlyMap<string, ImageBlob> | null,
+  onQueued: (() => void) | null,
 ): Promise<boolean> {
   if (document.kind === "landing") {
     knownLandingDraftIds.add(document.draftId);
@@ -964,22 +1070,35 @@ async function applyHostDocument(
     return true;
   }
   if (document.kind === "landing") {
-    // Re-checked after the blob reads: a delete routed meanwhile retired it.
-    if (rejectRetiredLandingDocument(document)) return false;
-    if (!applyStillOwned(applyOwner, document)) return false;
-    // A re-key moves the row to this document's id; the row is live and its
-    // hashes are rooted under the new identity.
-    if (rekeyLandingTabInPlace(document)) return true;
-    if (!applyLandingHostDocument(document, document.portable.content)) {
-      return false;
-    }
-    inheritLandingTab(document);
-    return true;
+    return installLandingHostDocument(document, applyOwner, onQueued);
   }
   if (document.kind === "chat-composer") {
     return applyComposerHostDocument(document);
   }
   return applyNewChatHostDocument(document);
+}
+
+/** A landing document past its reads: it waits for its turn, then installs. */
+async function installLandingHostDocument(
+  document: Extract<DraftDocument, { kind: "landing" }>,
+  applyOwner: string | null,
+  onQueued: (() => void) | null,
+): Promise<boolean> {
+  const turn = nextLandingApplyTurn();
+  onQueued?.();
+  await turn;
+  // Re-checked after the blob reads and the turn: a delete routed meanwhile
+  // retired it.
+  if (rejectRetiredLandingDocument(document)) return false;
+  if (!applyStillOwned(applyOwner, document)) return false;
+  // A re-key moves the row to this document's id; the row is live and its
+  // hashes are rooted under the new identity.
+  if (rekeyLandingTabInPlace(document)) return true;
+  if (!applyLandingHostDocument(document, document.portable.content)) {
+    return false;
+  }
+  inheritLandingTab(document);
+  return true;
 }
 
 function landingComposerWrite(draft: LandingDraftTab) {
@@ -992,7 +1111,6 @@ function landingComposerWrite(draft: LandingDraftTab) {
     content: draft.content,
     selection: draft.selection,
     runSettings: draft.settings,
-    composerMode: draft.composerMode,
     workspace: draft.workspace,
     closed: draft.closed,
     supersedes: draft.supersedes,
@@ -1000,21 +1118,23 @@ function landingComposerWrite(draft: LandingDraftTab) {
 }
 
 function chatComposerWrite(
-  chatId: string,
+  address: ChatDraftAddress,
   draftId: string,
-  epicId: string,
   draft: DraftState,
 ) {
   return composerDraftWrite({
     draftId,
     kind: "chat-composer",
-    target: requiredChatTarget({ epicId, chatId, blockId: null }),
+    target: requiredChatTarget({
+      epicId: address.epicId,
+      chatId: address.chatId,
+      blockId: null,
+    }),
     revision: draft.hostRevision,
     lastTouchedAt: draft.lastTouchedAt,
     content: draft.content,
     selection: draft.selection,
     runSettings: null,
-    composerMode: "chat",
     workspace: null,
     closed: false,
     supersedes: draft.supersedes,
@@ -1035,7 +1155,6 @@ function newChatComposerWrite(
     content: patch.content ?? EMPTY_LANDING_DRAFT_CONTENT,
     selection: patch.selection,
     runSettings: patch.settings,
-    composerMode: patch.composerMode,
     workspace: patch.workspace,
     closed: false,
     supersedes: null,
@@ -1121,17 +1240,12 @@ function readLocalOrdinaryDraft(draftId: string): LocalOrdinaryDraft | null {
         };
   }
 
-  const chatId = findComposerChatIdByDraftId(draftId);
-  if (chatId !== null) {
-    const draft = readComposerDraftSnapshot(chatId);
-    if (
-      draft.targetEpicId === null ||
-      composerSubmittedDraftDeleteIsPending(draftId)
-    ) {
-      return null;
-    }
+  const composerAddress = findComposerDraftAddressByDraftId(draftId);
+  if (composerAddress !== null) {
+    const draft = readComposerDraftSnapshot(composerAddress);
+    if (composerSubmittedDraftDeleteIsPending(draftId)) return null;
     const write = ordinaryComposerDraftWrite(
-      chatComposerWrite(chatId, draftId, draft.targetEpicId, draft),
+      chatComposerWrite(composerAddress, draftId, draft),
       draft.browserAnnotations,
       null,
     );
@@ -1171,32 +1285,19 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       write: landingComposerWrite(draft),
     });
   }
-  for (const { chatId, draft } of collectComposerDirtyWrites()) {
-    if (composerHostByChatId.get(chatId) !== hostId) continue;
+  for (const { address, draft } of collectComposerDirtyWrites()) {
+    if (composerHostByDraftKey.get(chatDraftKey(address)) !== hostId) continue;
     if (draft.draftId === null) continue;
-    if (draft.targetEpicId === null) {
-      warnUnboundComposerTarget(chatId, draft.draftId);
-      continue;
-    }
     out.push({
       generation: draft.generation,
-      write: chatComposerWrite(
-        chatId,
-        draft.draftId,
-        draft.targetEpicId,
-        draft,
-      ),
+      write: chatComposerWrite(address, draft.draftId, draft),
     });
   }
-  for (const { chatId, blockId, draft } of collectInterviewDirtyWrites()) {
+  for (const { address, blockId, draft } of collectInterviewDirtyWrites()) {
     if (
-      interviewHostByKey.get(interviewDraftBindingKey(chatId, blockId)) !==
+      interviewHostByKey.get(interviewDraftBindingKey(address, blockId)) !==
       hostId
     ) {
-      continue;
-    }
-    if (draft.targetEpicId === null) {
-      warnUnboundInterviewTarget(chatId, blockId, draft.draftId);
       continue;
     }
     out.push({
@@ -1204,8 +1305,8 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       write: interviewDraftWrite({
         draftId: draft.draftId,
         target: requiredChatTarget({
-          epicId: draft.targetEpicId,
-          chatId,
+          epicId: address.epicId,
+          chatId: address.chatId,
           blockId,
         }),
         revision: draft.hostRevision,
@@ -1233,34 +1334,6 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
   return out;
 }
 
-const warnedUnboundComposer = new Set<string>();
-const warnedUnboundInterview = new Set<string>();
-
-function warnUnboundComposerTarget(chatId: string, draftId: string): void {
-  if (!import.meta.env.DEV) return;
-  if (warnedUnboundComposer.has(chatId)) return;
-  warnedUnboundComposer.add(chatId);
-  appLogger.warn(
-    "[draft-mirror] withholding chat-composer upsert until targetEpicId is bound",
-    { chatId, draftId },
-  );
-}
-
-function warnUnboundInterviewTarget(
-  chatId: string,
-  blockId: string,
-  draftId: string,
-): void {
-  if (!import.meta.env.DEV) return;
-  const key = interviewDraftBindingKey(chatId, blockId);
-  if (warnedUnboundInterview.has(key)) return;
-  warnedUnboundInterview.add(key);
-  appLogger.warn(
-    "[draft-mirror] withholding interview upsert until targetEpicId is bound",
-    { chatId, blockId, draftId },
-  );
-}
-
 function hostIdForDraft(draftId: string): string | null {
   const landingDeleteHostId = pendingLandingDraftDeleteHostId(draftId);
   if (landingDeleteHostId !== null) return landingDeleteHostId;
@@ -1274,15 +1347,15 @@ function hostIdForDraft(draftId: string): string | null {
       ? landing.adoption.hostId
       : null;
   }
-  const composerChatId = findComposerChatIdByDraftId(draftId);
-  if (composerChatId !== null) {
-    return composerHostByChatId.get(composerChatId) ?? null;
+  const composerAddress = findComposerDraftAddressByDraftId(draftId);
+  if (composerAddress !== null) {
+    return composerHostByDraftKey.get(chatDraftKey(composerAddress)) ?? null;
   }
   const interview = findInterviewByDraftId(draftId);
   if (interview !== null) {
     return (
       interviewHostByKey.get(
-        interviewDraftBindingKey(interview.chatId, interview.blockId),
+        interviewDraftBindingKey(interview.address, interview.blockId),
       ) ?? null
     );
   }
@@ -1446,6 +1519,32 @@ export function acquireDraftMirrorSession(
     existing.refCount += 1;
     return existing.session;
   }
+  const version = readHostDirectoryEntry(args.hostId)?.version ?? null;
+  return openDraftMirrorSession(args, undefined, version);
+}
+
+export function readDraftMirrorRetryVersion(hostId: string): string | null {
+  const entry = sessions.get(hostId);
+  if (entry === undefined || !entry.session.hasStopped()) return null;
+  const version = readHostDirectoryEntry(hostId)?.version ?? null;
+  return version === entry.attemptedVersion ? null : version;
+}
+
+export function retryDraftMirrorSession(args: AcquireDraftMirrorArgs): void {
+  const version = readDraftMirrorRetryVersion(args.hostId);
+  const entry = sessions.get(args.hostId);
+  if (version === null || entry === undefined) return;
+
+  entry.attemptedVersion = version;
+  entry.session.close();
+  openDraftMirrorSession(args, entry, version);
+}
+
+function openDraftMirrorSession(
+  args: AcquireDraftMirrorArgs,
+  existing: SessionEntry | undefined,
+  version: string | null,
+): DraftMirrorSession {
   // New session = new host connection. Re-probe blob methods so a
   // host that upgraded while this renderer stayed up is not stuck
   // blob-less until restart.
@@ -1461,7 +1560,9 @@ export function acquireDraftMirrorSession(
           {},
           RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
         );
-        setCloudScopeId(args.hostId, listed.scopeId ?? null);
+        if (sessions.get(args.hostId)?.session === session) {
+          setCloudScopeId(args.hostId, listed.scopeId ?? null);
+        }
         return listed;
       },
       upsert: (draft) =>
@@ -1487,12 +1588,25 @@ export function acquireDraftMirrorSession(
     sink,
     timing: args.timing,
     now: undefined,
+    onStopped: () => {
+      if (sessions.get(args.hostId)?.session === session) {
+        notifyStoppedSessionListeners();
+      }
+    },
   });
-  sessions.set(args.hostId, { session, refCount: 1 });
   sessionClients.set(args.hostId, args.client);
-  // Only a NEW host entry moves the live-host set; a second ref for a host
-  // already mounted changes nothing an observer can see.
-  notifySessionListeners();
+  if (existing === undefined) {
+    sessions.set(args.hostId, {
+      session,
+      attemptedVersion: version,
+      refCount: 1,
+    });
+    notifySessionListeners();
+  } else {
+    // Keep existing leases on the host entry when its stopped session changes.
+    existing.session = session;
+    notifyStoppedSessionListeners();
+  }
   // Every cloud address remembered for this host names the requester of the
   // mirror that ingested it, and that mirror has just been replaced. The
   // ingest hook will not re-record them - an already-applied head stays in its
@@ -1602,13 +1716,14 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   sessionClients.clear();
   knownLandingDraftIds.clear();
   cloudScopeIdByHost.clear();
-  composerHostByChatId.clear();
+  composerHostByDraftKey.clear();
   interviewHostByKey.clear();
   interviewBindingRefs.clear();
   newChatHostByEpicId.clear();
   landingAdoptionHostId = null;
   cloudIngestSeq = 0;
   cloudIngestSeqByDraft.clear();
+  landingApplyTurn = null;
   cloudSweepFenceByRow.clear();
   cloudSweepFenceByDraftId.clear();
   cloudDraftHeads.clear();
@@ -1616,8 +1731,6 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   cloudDraftHeadAbandonListeners.clear();
   inheritableLandingTabs.clear();
   retiredStashIdsThisSession.clear();
-  warnedUnboundComposer.clear();
-  warnedUnboundInterview.clear();
   resetDraftBlobTransportForTests();
   resetCloudDraftImageRecoveryForTests();
   notifyCloudScopeListeners();
@@ -1634,12 +1747,14 @@ export function draftMirrorSessionCountForTests(): number {
   return sessions.size;
 }
 
-export async function submitComposerDraft(chatId: string): Promise<void> {
-  const before = readComposerDraftSnapshot(chatId);
+export async function submitComposerDraft(
+  address: ChatDraftAddress,
+): Promise<void> {
+  const before = readComposerDraftSnapshot(address);
   const hostId =
     before.draftId === null ? null : hostIdForDraft(before.draftId);
   const store = useComposerDraftStore.getState();
-  store.clearDraft(chatId);
+  store.clearDraft(address);
   if (before.draftId === null || hostId === null) return;
   // A row the tab host does not own (a replica, or another host's row),
   // submitted without an edit that would have forked it: `drafts.delete`
@@ -1654,7 +1769,7 @@ export async function submitComposerDraft(chatId: string): Promise<void> {
   // follows would remove that content and mark it synced. Fenced first,
   // the next edit mints a fresh id and a fresh host row.
   store.fenceAndDetachSubmittedDraft(
-    chatId,
+    address,
     before.draftId,
     foreign ? null : hostId,
   );
@@ -1709,7 +1824,7 @@ export function collectDraftMirrorDirtyWrites(
 export async function applyIncomingDraftDocument(
   document: DraftDocument,
 ): Promise<void> {
-  await applyHostDocument(document, null);
+  await applyHostDocument(document, null, null);
 }
 
 export async function ingestCloudDraftSummary(input: {
@@ -1724,7 +1839,8 @@ export async function ingestCloudDraftSummary(input: {
 }): Promise<void> {
   if (input.summary.ownerHostId === input.hostId) return;
   // A host-bound surface is never a replica here. `applyComposerHostDocument`
-  // keys on `target.chatId`, so ingesting another host's chat-composer draft
+  // keys on the target's task and chat, so ingesting another host's
+  // chat-composer draft
   // overwrites the row for a chat that lives on THAT host - flipping the
   // owning host's own live draft to `origin: "replica"`, which would make
   // the chat composer fork it on the next keystroke. Every tile mount
@@ -1791,7 +1907,7 @@ export async function ingestCloudDraftSummary(input: {
   // would take the older head over the newer one and the row would show it
   // for as long as the newer record stands.
   if (!cloudDraftHeadClaimStands(input.summary)) return;
-  const installed = await applyHostDocument(input.document, stashImages);
+  const installed = await applyHostDocument(input.document, stashImages, null);
   // What the guard remembers about this head. An installed landing head is
   // remembered WITH its mirror's id, so the record ends when that mirror
   // leaves the store. An installed new-chat or stash document has no mirror

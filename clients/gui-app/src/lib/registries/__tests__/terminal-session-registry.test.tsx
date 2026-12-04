@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -68,6 +69,7 @@ vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => stableOpenTransport,
 }));
 
+import { installHostRow } from "@/hooks/host/__tests__/installed-host-row";
 import { useTerminalSessionHandle } from "@/lib/registries/terminal-session-registry";
 import {
   __getTerminalSessionRegistryForTests,
@@ -262,15 +264,6 @@ describe("useTerminalSessionHandle owner identity (R-1)", () => {
           cols: 80,
           rows: 24,
           reattachMode: "fresh",
-          // `terminal-agent`, not `terminal`: `TerminalSessionRegistry` only
-          // keeps a lease-free entry WARM for a `terminal-agent` kind
-          // (`shouldKeepLeaseFree`) - a plain `terminal` is always torn down
-          // and rebuilt on the effect's own release/reacquire cleanup cycle
-          // regardless of `ownerIdentityKey`, which would make this test pass
-          // even with the fix reverted (confirmed: see negative control).
-          // Only the warm path actually exercises the `existingOwnerIdentityKey`
-          // comparison this discriminator depends on.
-          kind: "terminal-agent",
           enabled: true,
           viewer: "presentation",
         }),
@@ -318,9 +311,10 @@ describe("useTerminalSessionHandle acquire-time defunct guard", () => {
     globalClientRef.value = null;
     openTransportRef.fn = null;
     __setTerminalStreamClientFactoryForTests(null);
+    resetHostConnectionRegistryForTest();
   });
 
-  it("replaces a warm terminal-agent handle a reacquire finds already 'lost'", async () => {
+  it("replaces a warm handle a reacquire finds already 'lost'", async () => {
     globalClientRef.value = buildGlobalClient();
     __setTerminalStreamClientFactoryForTests(() => ({
       supportsViewerFrames: () => false,
@@ -338,7 +332,6 @@ describe("useTerminalSessionHandle acquire-time defunct guard", () => {
           cols: 80,
           rows: 24,
           reattachMode: "fresh",
-          kind: "terminal-agent",
           enabled,
           viewer: "presentation",
         }),
@@ -352,9 +345,8 @@ describe("useTerminalSessionHandle acquire-time defunct guard", () => {
     if (firstHandle === null) throw new Error("expected initial handle");
 
     // A transient transport drop (not a definitive TERMINAL_NOT_FOUND) maps
-    // to the recoverable "lost" status; a terminal-agent's lease-free entry
-    // is deliberately kept warm through it (the host PTY may still be
-    // running) - see `TerminalSessionRegistry`'s own coverage of this.
+    // to the recoverable "lost" status. A live session's lease-free entry
+    // stays warm through it.
     act(() => {
       firstHandle.store.setState({ status: "lost" });
     });
@@ -377,6 +369,53 @@ describe("useTerminalSessionHandle acquire-time defunct guard", () => {
     expect(result.current?.store.getState().status).not.toBe("lost");
   });
 
+  it.each([
+    { status: "lost", kept: false },
+    { status: "reaped", kept: false },
+    { status: "running", kept: true },
+  ] as const)(
+    "a host that reports another version: a $status terminal is kept: $kept",
+    async ({ status, kept }) => {
+      const tracked = createTrackedOpenTransport();
+      openTransportRef.fn = tracked.openTransport;
+      globalClientRef.value = buildGlobalClient();
+      hostEntryRef.value = remoteTarget("pubkey-a");
+      const host = installHostRow(hostEntryRef.value);
+      const { result, rerender } = renderHook(
+        () =>
+          useTerminalSessionHandle({
+            hostId: REMOTE_HOST_ID,
+            scope: { kind: "epic", epicId: "epic-1" },
+            sessionId: "terminal-1",
+            instanceId: "inst-host-update",
+            cols: 80,
+            rows: 24,
+            reattachMode: "fresh",
+            enabled: true,
+            viewer: "presentation",
+          }),
+        { wrapper },
+      );
+      await waitFor(() => {
+        expect(result.current).not.toBeNull();
+      });
+      const firstHandle = result.current;
+      act(() => {
+        firstHandle?.store.setState({ status });
+      });
+
+      const updated = { ...remoteTarget("pubkey-a"), version: "2.0.0" };
+      hostEntryRef.value = updated;
+      act(() => host.report(updated));
+      rerender();
+
+      expect(result.current === firstHandle).toBe(kept);
+      expect(tracked.records()).toHaveLength(kept ? 1 : 2);
+      expect(tracked.records()[0].closeCount).toBe(kept ? 0 : 1);
+      expect(tracked.records().at(-1)?.closeCount).toBe(0);
+    },
+  );
+
   it("replaces an existing handle a second acquisition finds already 'reaped'", async () => {
     globalClientRef.value = buildGlobalClient();
     __setTerminalStreamClientFactoryForTests(() => ({
@@ -393,7 +432,6 @@ describe("useTerminalSessionHandle acquire-time defunct guard", () => {
       cols: 80,
       rows: 24,
       reattachMode: "fresh" as const,
-      kind: "terminal-agent" as const,
       enabled: true,
       viewer: "presentation" as const,
     };
@@ -429,7 +467,7 @@ describe("useTerminalSessionHandle acquire-time defunct guard", () => {
     expect(second.result.current?.store.getState().status).not.toBe("reaped");
   });
 
-  it("reuses a healthy warm terminal-agent handle across a disable/re-enable cycle", async () => {
+  it("reuses a healthy warm handle across a disable/re-enable cycle", async () => {
     globalClientRef.value = buildGlobalClient();
     __setTerminalStreamClientFactoryForTests(() => ({
       supportsViewerFrames: () => false,
@@ -447,7 +485,6 @@ describe("useTerminalSessionHandle acquire-time defunct guard", () => {
           cols: 80,
           rows: 24,
           reattachMode: "fresh",
-          kind: "terminal-agent",
           enabled,
           viewer: "presentation",
         }),
@@ -518,7 +555,6 @@ describe("useTerminalSessionHandle transport-loss release", () => {
           cols: 80,
           rows: 24,
           reattachMode: "fresh",
-          kind: "terminal-agent",
           enabled: true,
           viewer: "presentation",
         }),
@@ -560,7 +596,6 @@ describe("useTerminalSessionHandle transport-loss release", () => {
           cols: 80,
           rows: 24,
           reattachMode: "fresh",
-          kind: "terminal-agent",
           enabled,
           viewer: "presentation",
         }),
@@ -624,7 +659,6 @@ describe("useTerminalSessionHandle viewer intent", () => {
           cols: 80,
           rows: 24,
           reattachMode: "fresh",
-          kind: "terminal",
           enabled: true,
           viewer,
         }),

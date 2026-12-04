@@ -1736,8 +1736,16 @@ export function AssistantSegment({
         />
       );
     case "tool": {
+      if (segment.sandboxSetupProposal !== undefined)
+        return (
+          <StampedSandboxSetupProposal
+            stamp={segment.sandboxSetupProposal}
+            nextStepActions={nextStepActions}
+            findUnitId={findUnitId}
+          />
+        );
       const isBackgroundRunning = backgroundToolBlockIds.has(segment.id);
-      const toolRow = (
+      return (
         <ToolSegment
           id={segment.id}
           toolName={segment.toolName}
@@ -1764,15 +1772,6 @@ export function AssistantSegment({
           headerFindUnitId={
             segment.agentMessageSend === null ? findUnitId : null
           }
-        />
-      );
-      if (segment.sandboxSetupProposal === undefined) return toolRow;
-      return (
-        <StampedSandboxSetupProposal
-          stamp={segment.sandboxSetupProposal}
-          nextStepActions={nextStepActions}
-          findUnitId={findUnitId}
-          toolRow={toolRow}
         />
       );
     }

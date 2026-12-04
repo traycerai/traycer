@@ -1,4 +1,6 @@
 import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
+import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
+import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import {
   createHostTokenSource,
   createMemoryHostTokenPersistence,
@@ -28,8 +30,11 @@ import type { ZoomPercent } from "../../ipc-contracts/zoom-types";
 import type { DesktopPublishedHostSnapshot } from "../../ipc-contracts/host-types";
 import type {
   QuitDecision,
+  QuitRequest,
   UnsyncedEditsSnapshot,
+  UnsyncedEditsSnapshotEntry,
 } from "../../ipc-contracts/app-lifecycle-types";
+import { UnsyncedExitGate } from "./unsynced-exit-gate";
 import type {
   HostQuitDecisionMode,
   HostQuitDecisionRequest,
@@ -140,6 +145,8 @@ import { registerGlobalShortcutsIpc } from "./global-shortcuts-ipc";
 import { registerZoomIpc } from "./zoom-ipc";
 import { zoomPercentToFactor } from "../windows/window-zoom";
 import { registerBrowserViewIpc } from "./browser-view-ipc";
+import { relaysPagePrompts } from "../browser-view/capture/native-dialog-relay";
+import { GUEST_PROMPT_RELAYED_CHANNEL } from "../../ipc-contracts/guest-prompt-channel";
 import type { BrowserSessionsRegistry } from "../browser-sessions/browser-sessions-owner";
 import { registerPipCaptureIpc } from "./pip-capture-ipc";
 import type { BrowserViewManager } from "../browser-view/browser-view-manager";
@@ -152,7 +159,7 @@ import {
 } from "./lifecycle-ipc";
 import type {
   ActivateInstalledOk,
-  ApplyStagedOk,
+  ApplyStagedOutcome,
   ApplyStagedTrigger,
   ConvergeReadyOk,
   ConvergeReadyVersionPolicy,
@@ -186,6 +193,7 @@ export interface IpcManagedWindow {
    */
   isMinimized?(): boolean;
   show(): void;
+  hide?(): void;
   focus(): void;
   readonly webContents: {
     send(channel: string, payload: unknown): void;
@@ -208,7 +216,10 @@ export interface IpcWindowRegistry {
     readonly beforeLoad: ((windowId: string) => void) | null;
   }): Promise<string>;
   closeById(windowId: string): Promise<void>;
-  forceCloseById(windowId: string): Promise<void>;
+  forceCloseById(
+    windowId: string,
+    beforeDestroy: (() => void) | undefined,
+  ): Promise<void>;
   focusMru(): boolean;
   focusById(windowId: string): boolean;
   list(): readonly WindowSummary[];
@@ -519,6 +530,11 @@ export interface IpcHostLifecycle {
  * The real `HostController` satisfies this structurally; no explicit
  * `implements` needed.
  */
+type LocalIdleHandoff = Extract<
+  HostActivationDeferTarget,
+  { readonly kind: "host" }
+>;
+
 export interface IpcHostController {
   /**
    * The lifecycle admission verdict sampled synchronously, for a handler that
@@ -539,7 +555,7 @@ export interface IpcHostController {
   applyStaged(
     trigger: ApplyStagedTrigger,
     force: boolean,
-  ): Promise<MutationOutcome<ApplyStagedOk>>;
+  ): Promise<ApplyStagedOutcome>;
   activateInstalled(
     force: boolean,
     // When false, activate the installed bytes WITHOUT promoting a ready newer
@@ -551,7 +567,34 @@ export interface IpcHostController {
     // "ready update supersedes activation debt" behaviour.
     promoteReadyStage: boolean,
   ): Promise<MutationOutcome<ActivateInstalledOk>>;
+  armIdleActivation?(): Promise<
+    | (MutationOutcome<ActivateInstalledOk> & {
+        readonly activationTarget?: LocalIdleHandoff;
+      })
+    | null
+  >;
+  onIdleActivationHandoff?(
+    listener: (target: LocalIdleHandoff) => void,
+  ): () => void;
+  readIdleActivationPark?(
+    target: LocalIdleHandoff,
+  ): Promise<import("../host/pending-activation-idle-monitor").BoundIdlePark>;
+  activateIdleHandoffWhenIdle?(
+    target: LocalIdleHandoff,
+    origin: RestartTargetHost,
+  ): Promise<MutationOutcome<ActivateInstalledOk>>;
+  deferIdleActivation?(
+    target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
+  ): Promise<boolean>;
+  activateIdleHandoff?(
+    target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
+    force: boolean,
+  ): Promise<MutationOutcome<ActivateInstalledOk>>;
   installVersion(
+    pin: string,
+    force: boolean,
+  ): Promise<MutationOutcome<InstallVersionOk>>;
+  installVersionFromSettingsFallback(
     pin: string,
     force: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>>;
@@ -625,7 +668,10 @@ export type RunnerIpcBridgeOptions =
 
 interface FreshSnapshotWaiter {
   readonly windowId: string;
-  readonly resolve: (snapshot: UnsyncedEditsSnapshot) => void;
+  readonly resolve: (
+    snapshot: UnsyncedEditsSnapshot,
+    heldFenceId: string | undefined,
+  ) => void;
   /**
    * Settles the same promise as "did not answer" - the shape
    * `requestFreshUnsyncedSnapshotForWindow`'s own timeout branch produces
@@ -636,6 +682,13 @@ interface FreshSnapshotWaiter {
   readonly resolveStale: () => void;
 }
 
+export interface WindowUnsyncedSnapshot {
+  readonly record: IpcWindowRecord;
+  readonly heldFenceId?: string;
+  readonly snapshot: UnsyncedEditsSnapshot;
+  readonly fresh: boolean;
+}
+
 /**
  * Installs `ipcMain.handle` endpoints that back the preload `contextBridge`
  * surface. Each handler mirrors the shape of `IRunnerHost` from
@@ -643,6 +696,9 @@ interface FreshSnapshotWaiter {
  * the interface, it only passes serializable payloads.
  */
 export class RunnerIpcBridge {
+  readActivationPollGeneration:
+    | ((status: HostControllerStatus) => number | null)
+    | null = null;
   readonly options: RunnerIpcBridgeOptions;
   readonly windowRegistry: IpcWindowRegistry;
   readonly ownership: IpcEpicWindowOwnership;
@@ -674,7 +730,48 @@ export class RunnerIpcBridge {
   // flag - the signal is a payload-free nudge, so repeated arrivals collapse.
   pendingAuthReturnSignal = false;
   readonly appLifecycleReadyWindowIds = new Set<string>();
+  readonly exitFenceCapableWindowIds = new Set<string>();
+  readonly windowCloseAttempts = new Map<string, Promise<void>>();
   readonly unsyncedEditsSnapshots = new Map<string, UnsyncedEditsSnapshot>();
+  private readonly legacyWorkRevisions = new Map<
+    string,
+    Map<string, { signature: string; revision: number }>
+  >();
+  private nextWorkRevision = 0;
+
+  recordUnsyncedSnapshot(
+    windowId: string,
+    snapshot: UnsyncedEditsSnapshot,
+  ): void {
+    const previous = this.legacyWorkRevisions.get(windowId);
+    const current = new Map<string, { signature: string; revision: number }>();
+    for (const row of snapshot) {
+      if (!row.isDirty || row.workRevision !== undefined) continue;
+      const signature = JSON.stringify(row);
+      const last = previous?.get(row.epicId);
+      const revision =
+        last?.signature === signature ? last.revision : ++this.nextWorkRevision;
+      current.set(row.epicId, { signature, revision });
+    }
+    if (snapshot.some((row) => row.workRevision !== undefined)) {
+      this.exitFenceCapableWindowIds.add(windowId);
+    }
+    this.legacyWorkRevisions.set(windowId, current);
+    this.unsyncedEditsSnapshots.set(windowId, snapshot);
+  }
+
+  workRevision(
+    windowId: string,
+    row: UnsyncedEditsSnapshotEntry,
+  ): string | number {
+    return (
+      row.workRevision ??
+      this.legacyWorkRevisions.get(windowId)?.get(row.epicId)?.revision ??
+      JSON.stringify(row)
+    );
+  }
+
+  readonly unsyncedExitGate = new UnsyncedExitGate(this);
   /**
    * Pending unsynced-edits quit decisions. Each quit request carries a
    * requestId so late acknowledgements or decisions from a previous attempt
@@ -687,7 +784,13 @@ export class RunnerIpcBridge {
     revealTarget: (windowId) => {
       this.windowRegistry.focusById(windowId);
     },
-    onAbandoned: null,
+    onAbandoned: (waiter) => {
+      this.safeSendToWindow(
+        waiter.windowId,
+        RunnerHostEvent.quitRequestWithdrawn,
+        { requestId: waiter.requestId },
+      );
+    },
   });
   /**
    * Windows whose preload reported a live `hostLifecycle.onQuitRequest`
@@ -725,6 +828,7 @@ export class RunnerIpcBridge {
   private browserSessions: BrowserSessionsRegistry | null = null;
   private browserPreparation: BrowserDesktopControl | null = null;
   private finishRecordings: FinishSoundtrackRecordings | null = null;
+  private readonly systemResumedListeners = new Set<() => void>();
 
   readonly sandboxArtifacts: SandboxArtifactServer;
 
@@ -814,6 +918,7 @@ export class RunnerIpcBridge {
     registerGlobalShortcutsIpc(this);
     registerZoomIpc(this);
     const browserView = registerBrowserViewIpc(this);
+    this.answerGuestPromptChecks();
     this.browserViewManager = browserView.manager;
     this.browserSessions = browserView.sessions;
     this.browserPreparation = browserView.preparation;
@@ -883,7 +988,7 @@ export class RunnerIpcBridge {
 
   /**
    * Resolves the live window already holding a notification click's exact
-   * target - chat/terminal-agent/terminal tile (`chatId`), terminal tab
+   * target - chat/terminal tile (`chatId`), terminal tab
    * (`tabId`), or artifact tile (`artifactId`) - or null when there is no
    * epicId or no such target is open anywhere.
    */
@@ -921,8 +1026,8 @@ export class RunnerIpcBridge {
   }
 
   /**
-   * Routes a native-notification click. When the click carries a chat/
-   * terminal-agent target, a terminal-route tab target, or an artifact
+   * Routes a native-notification click. When the click carries a chat
+   * target, a terminal-route tab target, or an artifact
    * target, that is already open in some live window, focuses that exact
    * window - `NotificationFocusBridge` there brings the tile to the
    * foreground itself. Otherwise falls back to owned-or-MRU delivery, as for
@@ -1064,26 +1169,41 @@ export class RunnerIpcBridge {
     readonly snapshot: UnsyncedEditsSnapshot;
     readonly anyWindowStale: boolean;
   }> {
-    // Only windows that have MOUNTED the lifecycle bridge are asked - the same
-    // gate `requestQuitDecision` applies. A window that never pushed a
-    // snapshot (the readiness gate is blocking it, or it is on the sign-in
-    // route) has no `AppShell`, so no Epic canvas and no session to hold
-    // unsynced work; asking it anyway made it time out on EVERY install click
-    // for the rest of the session and report `otherWindowsUnknown` for a
-    // window that structurally could not hold anything - fail-closed in the
-    // wrong direction. Once ready, a window stays in the set until it closes,
-    // so a window that mounted and later blanks is still asked (and times
-    // out honestly).
-    const requests = this.windowRegistry
-      .records()
-      .filter((record) => this.appLifecycleReadyWindowIds.has(record.windowId))
-      .map((record) => {
-        return this.requestFreshUnsyncedSnapshotForWindow(record, timeoutMs);
-      });
-    return Promise.all(requests).then((results) => ({
-      snapshot: this.getUnsyncedEditsSnapshot(),
+    return this.requestWindowUnsyncedSnapshots(null, timeoutMs, {
+      reviewOnly: false,
+    }).then((results) => ({
+      snapshot: aggregateUnsyncedSnapshots(
+        results.map((result) => result.snapshot),
+      ),
       anyWindowStale: results.some((result) => !result.fresh),
     }));
+  }
+
+  requestWindowUnsyncedSnapshots(
+    windowId: string | null,
+    timeoutMs: number,
+    options: { readonly fenceId?: string; readonly reviewOnly: boolean },
+  ): Promise<readonly WindowUnsyncedSnapshot[]> {
+    const records = this.windowRegistry
+      .records()
+      .filter((record) => windowId === null || record.windowId === windowId);
+    return Promise.all(
+      records.flatMap((record) => {
+        if (this.appLifecycleReadyWindowIds.has(record.windowId)) {
+          return [
+            this.requestWindowSnapshot(record, timeoutMs, options).then(
+              (result) => ({ record, ...result }),
+            ),
+          ];
+        }
+        // A renderer that never mounted AppShell holds no Epic sessions.
+        // A previously ready renderer may still have a cached dirty snapshot.
+        const snapshot = this.unsyncedEditsSnapshots.get(record.windowId);
+        return snapshot === undefined
+          ? []
+          : [Promise.resolve({ record, snapshot, fresh: false })];
+      }),
+    );
   }
 
   /**
@@ -1110,6 +1230,15 @@ export class RunnerIpcBridge {
   notifySystemResumed(): void {
     this.browserSessions?.notifySystemResumed();
     this.browserPreparation?.notifySystemResumed();
+    for (const listener of Array.from(this.systemResumedListeners)) listener();
+  }
+
+  /** Main's own wake pulse, the one {@link notifySystemResumed} carries. */
+  onSystemResumed(listener: () => void): () => void {
+    this.systemResumedListeners.add(listener);
+    return () => {
+      this.systemResumedListeners.delete(listener);
+    };
   }
 
   /** The native-teardown gate: this window owns guests that are about to die. */
@@ -1138,6 +1267,8 @@ export class RunnerIpcBridge {
   markRendererUnavailable(windowId: string): void {
     this.sandboxArtifacts.dropWindow(windowId);
     this.appLifecycleReadyWindowIds.delete(windowId);
+    this.exitFenceCapableWindowIds.delete(windowId);
+    this.legacyWorkRevisions.delete(windowId);
     // The reset renderer's preload realm is gone with its subscribers; a
     // reloaded one reports `listening` again when its modal re-subscribes.
     this.hostQuitListeningWindowIds.delete(windowId);
@@ -1155,23 +1286,22 @@ export class RunnerIpcBridge {
     );
   }
 
-  /**
-   * Sends a `quitRequested` event to the renderer and resolves with the
-   * renderer's decision. Used by the `before-quit` handler to coordinate the
-   * "Saving - please wait" modal with the Electron shutdown sequence. The
-   * caller provides the already-aggregated snapshot; this method only targets
-   * the MRU renderer and fails closed when that renderer is not ready, cannot
-   * receive the event, or never acknowledges that it has started servicing it.
-   * The target is shown and focused first (`RendererDecisionRequests`).
-   */
-  requestQuitDecision(snapshot: UnsyncedEditsSnapshot): Promise<QuitDecision> {
+  requestQuitDecision(
+    target: IpcWindowRecord | null,
+    kind: QuitRequest["kind"],
+    snapshot: UnsyncedEditsSnapshot,
+  ): Promise<QuitDecision> {
     return this.quitDecisions.request(
-      this.windowRegistry.getMruRecord(),
+      target,
       (windowId, requestId) =>
         this.safeSendToWindow(windowId, RunnerHostEvent.quitRequested, {
           requestId,
+          kind,
           snapshot,
-        }),
+        } satisfies QuitRequest),
+      kind === "close-window"
+        ? { requireReady: true, answerTimeoutMs: 30_000 }
+        : { requireReady: true },
     );
   }
 
@@ -1195,6 +1325,7 @@ export class RunnerIpcBridge {
           RunnerHostEvent.hostQuitRequest,
           hostQuitDecisionRequestFor(requestId, prompt),
         ),
+      { requireReady: true },
     );
   }
 
@@ -1295,6 +1426,22 @@ export class RunnerIpcBridge {
     );
   }
 
+  /**
+   * Answers a browser guest's own preload, so it is not a trusted sender: the
+   * answer says only whether that guest's prompts have a relay. The preload
+   * runs in the main frame.
+   */
+  private answerGuestPromptChecks(): void {
+    const listener = (event: IpcMainEvent): void => {
+      event.returnValue = relaysPagePrompts(event.sender);
+    };
+    ipcMain.on(GUEST_PROMPT_RELAYED_CHANNEL, listener);
+    this.syncListeners.push({
+      channel: GUEST_PROMPT_RELAYED_CHANNEL,
+      listener,
+    });
+  }
+
   handleSync(
     channel: string,
     compute: (event: IpcMainEvent, ...args: unknown[]) => unknown,
@@ -1337,12 +1484,14 @@ export class RunnerIpcBridge {
    * and the cached ambient row stood in for it". Both resolve with a usable
    * snapshot; only the first is evidence about the window's CURRENT state.
    */
-  requestFreshUnsyncedSnapshotForWindow(
+  private requestWindowSnapshot(
     record: IpcWindowRecord,
     timeoutMs: number,
+    options: { readonly fenceId?: string; readonly reviewOnly: boolean },
   ): Promise<{
     readonly snapshot: UnsyncedEditsSnapshot;
     readonly fresh: boolean;
+    readonly heldFenceId?: string;
   }> {
     const requestId = randomUUID();
     const cachedFallback = (): {
@@ -1368,11 +1517,15 @@ export class RunnerIpcBridge {
       }, timeoutMs);
       this.freshSnapshotWaiters.set(requestId, {
         windowId: record.windowId,
-        resolve: (snapshot) => {
+        resolve: (snapshot, heldFenceId) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
-          resolve({ snapshot, fresh: true });
+          resolve({
+            snapshot,
+            fresh: true,
+            ...(heldFenceId === undefined ? {} : { heldFenceId }),
+          });
         },
         resolveStale: () => {
           if (settled) return;
@@ -1388,6 +1541,10 @@ export class RunnerIpcBridge {
           RunnerHostEvent.getFreshUnsyncedSnapshot,
           {
             requestId,
+            ...(options.fenceId === undefined
+              ? {}
+              : { fenceId: options.fenceId }),
+            ...(options.reviewOnly ? { reviewOnly: true } : {}),
           },
         )
       ) {
@@ -1403,6 +1560,18 @@ export class RunnerIpcBridge {
         resolve(cachedFallback());
       }
     });
+  }
+
+  releaseUnsyncedExitFence(windowId: string | null, fenceId: string): void {
+    for (const record of this.windowRegistry.records()) {
+      if (windowId === null || record.windowId === windowId) {
+        this.safeSendToWindow(
+          record.windowId,
+          RunnerHostEvent.releaseUnsyncedExitFence,
+          fenceId,
+        );
+      }
+    }
   }
 
   safeSendToWindow(
@@ -1587,6 +1756,8 @@ export class RunnerIpcBridge {
     for (const windowId of this.unsyncedEditsSnapshots.keys()) {
       if (!liveWindowIds.has(windowId)) {
         this.unsyncedEditsSnapshots.delete(windowId);
+        this.exitFenceCapableWindowIds.delete(windowId);
+        this.legacyWorkRevisions.delete(windowId);
       }
     }
     for (const windowId of this.appLifecycleReadyWindowIds) {

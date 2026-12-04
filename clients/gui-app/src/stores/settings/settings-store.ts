@@ -21,13 +21,11 @@ import {
 } from "@/lib/persist";
 import {
   DEFAULT_PERMISSION,
-  DEFAULT_COMPOSER_MODE,
   DEFAULT_REASONING,
   DEFAULT_SELECTION,
   DEFAULT_SERVICE_TIER,
   normalizeProviderId,
   type PermissionMode,
-  type ComposerMode,
   type HarnessModelSelection,
   type ReasoningLevel,
   type ServiceTier,
@@ -240,11 +238,6 @@ export interface SettingsState {
   defaultReasoning: ReasoningLevel;
   defaultServiceTier: ServiceTier;
   defaultPermission: PermissionMode;
-  /**
-   * Landing composer surface (chat vs. terminal-agent launcher). Persisted like
-   * the other composer defaults so the chosen mode survives restarts.
-   */
-  composerMode: ComposerMode;
   preventSleepWhileRunning: boolean;
   /**
    * Which office view an epic's agent office opens on when nobody has picked
@@ -409,7 +402,6 @@ export interface SettingsState {
    * provider happened to be selected narrow an install-wide preference.
    */
   setDefaultPermission: (mode: PermissionMode) => void;
-  setComposerMode: (mode: ComposerMode) => void;
   setPreventSleepWhileRunning: (value: boolean) => void;
   setAgentOfficeDefaultView: (value: OfficeViewChoice) => void;
   setPointerCursors: (value: boolean) => void;
@@ -469,7 +461,6 @@ type PersistedSettingsState = Pick<
   | "defaultReasoning"
   | "defaultServiceTier"
   | "defaultPermission"
-  | "composerMode"
   | "preventSleepWhileRunning"
   | "agentOfficeDefaultView"
   | "agentOfficeDefaultViewGeneration"
@@ -559,7 +550,6 @@ function partializeSettingsState(state: SettingsState): PersistedSettingsState {
     defaultReasoning: state.defaultReasoning,
     defaultServiceTier: state.defaultServiceTier,
     defaultPermission: state.defaultPermission,
-    composerMode: state.composerMode,
     preventSleepWhileRunning: state.preventSleepWhileRunning,
     agentOfficeDefaultView: state.agentOfficeDefaultView,
     agentOfficeDefaultViewGeneration: state.agentOfficeDefaultViewGeneration,
@@ -616,7 +606,6 @@ export const useSettingsStore = create<SettingsState>()(
       defaultReasoning: DEFAULT_REASONING,
       defaultServiceTier: DEFAULT_SERVICE_TIER,
       defaultPermission: DEFAULT_PERMISSION,
-      composerMode: DEFAULT_COMPOSER_MODE,
       preventSleepWhileRunning: false,
       agentOfficeDefaultView: DEFAULT_AGENT_OFFICE_VIEW,
       agentOfficeDefaultViewGeneration: 0,
@@ -661,7 +650,6 @@ export const useSettingsStore = create<SettingsState>()(
           set({ themePreset });
       },
       setDefaultPermission: makeSetter(set, "defaultPermission"),
-      setComposerMode: makeSetter(set, "composerMode"),
       setPreventSleepWhileRunning: makeSetter(set, "preventSleepWhileRunning"),
       // Not `makeSetter`: a real change also rolls the generation to a fresh
       // collision-free stamp, so a tile closed across the change can tell a

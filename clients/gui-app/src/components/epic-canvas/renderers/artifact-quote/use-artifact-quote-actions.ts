@@ -73,10 +73,10 @@ export function useArtifactQuoteActions(
       // Draft first: a composer that is not mounted yet reads this as its
       // initial content, and one that is already mounted syncs and focuses on
       // the store bump. Either way the quote is there before the tile lands.
-      appendArtifactQuoteToDraft(chatId, buildQuote(snapshot));
+      appendArtifactQuoteToDraft({ epicId, chatId }, buildQuote(snapshot));
       revealChat(chatId);
     },
-    [buildQuote, revealChat],
+    [buildQuote, epicId, revealChat],
   );
 
   const quoteToNewChat = useCallback(

@@ -31,17 +31,13 @@ export function threadParentId(chat: ChatProjection | null): string | null {
 export type TaskPanelChatList = "bots" | "threads" | null;
 
 export function taskPanelChatList(
-  state: Pick<
-    OpenEpicState,
-    "chats" | "tuiAgents" | "artifacts" | "deletedArtifacts"
-  >,
+  state: Pick<OpenEpicState, "chats" | "artifacts" | "deletedArtifacts">,
   chatId: string,
 ): TaskPanelChatList {
   const chat = chatRow(state.chats.byId, chatId);
   if (chat === null || chat.archivedAt !== null) return null;
   const census = censusOf({
     chatIds: state.chats.allIds,
-    terminalAgentIds: state.tuiAgents.allIds,
     artifactIds: taskArtifactIds(state),
   });
   switch (settledTaskChatRole(classifiableChat(chat), census)) {
@@ -54,30 +50,27 @@ export function taskPanelChatList(
       return bot !== null && bot.archivedAt === null ? "threads" : null;
     }
     case "agent":
-    case "terminal-agent":
     case "artifact-chat":
     case null:
       return null;
   }
 }
 
-/** A chat or terminal agent the task panel may have a row for. */
+/** A chat the task panel may have a row for. */
 export interface PanelRowRef {
-  readonly kind: "chat" | "terminal-agent";
+  readonly kind: "chat";
   readonly id: string;
 }
 
 /**
- * Whether the open task's panel has a row for a chat or terminal agent: a
- * bot or thread for a chat, a live terminal agent in Open for an agent.
+ * Whether the open task's panel has a row for a chat: a bot or thread.
  * Outside a task's session there is no panel, so no row.
  */
 export function useTaskPanelHasRow(row: PanelRowRef): boolean {
-  return useMaybeEpicStore((state) => {
-    if (row.kind === "chat") return taskPanelChatList(state, row.id) !== null;
-    const agents = state.tuiAgents.byId;
-    return Object.hasOwn(agents, row.id) && agents[row.id].archivedAt === null;
-  }, false);
+  return useMaybeEpicStore(
+    (state) => taskPanelChatList(state, row.id) !== null,
+    false,
+  );
 }
 
 /**

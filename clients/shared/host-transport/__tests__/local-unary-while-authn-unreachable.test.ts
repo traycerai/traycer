@@ -126,6 +126,8 @@ function recordingEvidence(log: string[]): TransportEvidenceReporter {
     sessionLost: record("sessionLost"),
     reportDialSuccess: record("dialSuccess"),
     reportDialRefusal: record("dialRefusal"),
+    reportDialHostAbsent: record("dialHostAbsent"),
+    reportHostAbsenceEnded: record("hostAbsenceEnded"),
     reportDialTimeout: record("dialTimeout"),
     reportDialIndeterminate: record("dialIndeterminate"),
     reportCompatVerdict: record("compatVerdict"),

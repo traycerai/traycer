@@ -2,9 +2,10 @@ import { useNowMs } from "@/components/settings/panels/host-settings-panel-hooks
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type {
-  SandboxSetupApproval,
-  SandboxSetupBuild,
+import {
+  sandboxSetupVersionBuild,
+  type SandboxSetupApproval,
+  type SandboxSetupBuild,
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -38,7 +39,10 @@ import {
   type SandboxSetupTarget,
 } from "./sandbox-setup-account";
 import { SandboxSetupError, SetupCode } from "./sandbox-setup-cards";
-import { SandboxSetupBuildControls } from "./sandbox-setup-build-controls";
+import {
+  FixSandboxSetup,
+  SandboxSetupBuildControls,
+} from "./sandbox-setup-build-controls";
 import { SandboxSetupProposalCard } from "./sandbox-setup-proposal-card";
 import { SandboxSetupScriptEditor } from "./sandbox-setup-script-editor";
 import {
@@ -65,6 +69,7 @@ interface PlatformSetupSettings {
   readonly target: SandboxSetupTarget;
   readonly settings: SandboxSetupSettings;
   readonly builds: readonly SandboxSetupBuild[];
+  readonly runningBuild: SandboxSetupBuild | undefined;
 }
 
 export function SandboxSetupSettingsSection(props: SetupSettingsProps) {
@@ -77,13 +82,15 @@ export function SandboxSetupSettingsSection(props: SetupSettingsProps) {
     (data): PlatformSetupSettings[] => {
       const answer = shownSandboxSetupAnswer(data);
       if (answer === null) return [];
+      const builds = answer.builds.filter(
+        (build) => build.os === answer.target.os,
+      );
       return [
         {
           target: answer.target,
           settings: answer.settings,
-          builds: answer.builds.filter(
-            (build) => build.os === answer.target.os,
-          ),
+          builds,
+          runningBuild: findRunningBuild(answer.settings, builds),
         },
       ];
     },
@@ -112,7 +119,7 @@ function SetupSettingsBody(
     <section className="grid min-w-0 gap-3">
       <h2 className="font-semibold">Setup</h2>
       {props.failed ? <SandboxSetupError operation="load" /> : null}
-      {platforms.map(({ target, settings, builds }) => {
+      {platforms.map(({ target, settings, runningBuild }) => {
         const { os } = target;
         const { turnOnCount } = settings.setup;
         const rebuilding = rebuild.isPending && rebuild.variables.os === os;
@@ -120,7 +127,7 @@ function SetupSettingsBody(
           <SetupSettingsHeader
             key={os}
             os={os}
-            runningBuild={findRunningBuild(settings, builds)}
+            runningBuild={runningBuild}
             now={now}
             approvalNumber={
               settings.canEdit ? settings.approved?.approvalNumber : undefined
@@ -151,6 +158,8 @@ function SetupSettingsBody(
         />
       </div>
       <SandboxSetupRepositories
+        environmentId={environmentId}
+        beforeFixOpen={props.beforeFixOpen ?? null}
         running={platforms.flatMap(
           ({ settings }) => settings.running?.repositories ?? [],
         )}
@@ -159,9 +168,7 @@ function SetupSettingsBody(
             settings.waitingRepositories ??
             settings.waiting.flatMap((entry) => entry.repositories),
         )}
-        failed={platforms.flatMap(({ settings, builds }) =>
-          failedSetupRepositories(settings, builds),
-        )}
+        failed={platforms.flatMap(failedSetupRepositories)}
       />
       {review === null || reviewedPlatform === undefined ? null : (
         <SettingsReview
@@ -307,9 +314,21 @@ function SettingsBuildHistory(props: {
   readonly usingBuildId: string | undefined;
 }) {
   const entries = props.platforms
-    .flatMap(({ settings, builds }) => {
-      const runningBuildId = findRunningBuild(settings, builds)?.buildId;
-      return builds.map((build) => ({ build, runningBuildId, settings }));
+    .flatMap(({ target, settings, builds, runningBuild }) => {
+      const runningBuildId = runningBuild?.buildId;
+      const approvedBuildId =
+        settings.approved === null
+          ? undefined
+          : sandboxSetupVersionBuild(builds, {
+              versionId: settings.approved.versionId,
+              os: target.os,
+            })?.buildId;
+      return builds.map((build) => ({
+        build,
+        runningBuildId,
+        approvedBuildId,
+        settings,
+      }));
     })
     .sort(
       (a, b) =>
@@ -320,7 +339,7 @@ function SettingsBuildHistory(props: {
   return (
     <SettingsCard title="History" action={null}>
       <ul className="divide-y">
-        {entries.map(({ build, runningBuildId, settings }) => (
+        {entries.map(({ build, runningBuildId, approvedBuildId, settings }) => (
           <BuildHistoryRow
             key={build.buildId}
             build={build}
@@ -348,8 +367,7 @@ function SettingsBuildHistory(props: {
                   build={build}
                   canFix={
                     build.failureKind === "script" &&
-                    build.versionId === settings.approved?.versionId &&
-                    build.turnOnCount === settings.setup.turnOnCount
+                    build.buildId === approvedBuildId
                   }
                   beforeFixOpen={props.beforeFixOpen}
                 />
@@ -416,37 +434,42 @@ function SetupSettingsHeader(props: {
 function findRunningBuild(
   settings: SandboxSetupSettings,
   builds: readonly SandboxSetupBuild[],
-) {
+): SandboxSetupBuild | undefined {
   const running = settings.running;
   if (running === null) return undefined;
-  return builds.find(
-    (build) =>
-      build.state === "built" &&
-      build.versionId === running.versionId &&
+  let previous: SandboxSetupBuild | undefined;
+  for (const build of builds) {
+    if (build.state !== "built" || build.buildNumber === null) continue;
+    if (
       build.buildNumber === running.buildNumber &&
-      build.approvalNumber === running.approvalNumber,
-  );
+      build.versionId === running.versionId &&
+      build.approvalNumber === running.approvalNumber
+    )
+      return build;
+    if (
+      build.buildNumber < running.buildNumber &&
+      build.buildNumber > (previous?.buildNumber ?? 0)
+    )
+      previous = build;
+  }
+  // The account can advance before the list shows that build as built.
+  return previous;
 }
 
-function failedSetupRepositories(
-  settings: SandboxSetupSettings,
-  builds: readonly SandboxSetupBuild[],
-) {
+function failedSetupRepositories({
+  target,
+  settings,
+  builds,
+}: PlatformSetupSettings) {
   const approved = settings.approved;
   if (approved === null || approved.versionId === settings.running?.versionId)
     return [];
-  const build = builds.find(
-    (entry) =>
-      entry.versionId === approved.versionId &&
-      entry.turnOnCount === settings.setup.turnOnCount,
-  );
-  if (
-    build?.state !== "failed" ||
-    build.failureKind === "replaced" ||
-    build.failureKind === "stopped"
-  )
-    return [];
-  return approved.repositories;
+  const build = sandboxSetupVersionBuild(builds, {
+    versionId: approved.versionId,
+    os: target.os,
+  });
+  if (build?.state !== "failed" || build.failureKind === "replaced") return [];
+  return approved.repositories.map((repository) => ({ repository, build }));
 }
 
 function useSandboxSetupBuildActions(environmentId: string) {
@@ -707,43 +730,76 @@ const repositoryStatusVariants = {
 } as const;
 
 function SandboxSetupRepositories(props: {
+  readonly environmentId: string;
+  readonly beforeFixOpen: (() => void) | null;
   readonly running: readonly SandboxSetupRepository[];
   readonly waiting: readonly SandboxSetupRepository[];
-  readonly failed: readonly SandboxSetupRepository[];
+  readonly failed: readonly {
+    readonly repository: SandboxSetupRepository;
+    readonly build: SandboxSetupBuild;
+  }[];
 }) {
   const rows = new Map<
     string,
     {
       readonly name: string;
-      readonly state: "Waiting" | "Build failed" | "Set up";
+      readonly state: keyof typeof repositoryStatusVariants;
+      readonly fixBuild: SandboxSetupBuild | null;
     }
   >();
   const place = (
     repository: SandboxSetupRepository,
-    state: "Waiting" | "Build failed" | "Set up",
-  ) =>
-    rows.set(sandboxSetupRepositoryKey(repository), {
+    state: keyof typeof repositoryStatusVariants,
+    fixBuild: SandboxSetupBuild | null,
+  ) => {
+    const key = sandboxSetupRepositoryKey(repository);
+    rows.set(key, {
       name: repositoryName(repository),
       state,
+      fixBuild: rows.get(key)?.fixBuild ?? fixBuild,
     });
-  for (const repository of props.waiting) place(repository, "Waiting");
-  for (const repository of props.failed) place(repository, "Build failed");
-  for (const repository of props.running) place(repository, "Set up");
+  };
+  for (const repository of props.waiting) place(repository, "Waiting", null);
+  for (const repository of props.running) place(repository, "Set up", null);
+  for (const { repository, build } of props.failed) {
+    place(
+      repository,
+      "Build failed",
+      build.failureKind === "script" ? build : null,
+    );
+  }
   if (rows.size === 0) return null;
   return (
     <SettingsCard title="Repositories" action={null}>
       <ul className="divide-y">
         {[...rows.entries()]
           .sort(([a], [b]) => a.localeCompare(b))
-          .map(([key, { name, state }]) => (
-            <li
-              key={key}
-              className="flex flex-wrap items-center justify-between gap-2 py-2"
-            >
-              <span className="wrap-anywhere">{name}</span>
+          .map(([key, { name, state, fixBuild }]) => {
+            const badge = (
               <Badge variant={repositoryStatusVariants[state]}>{state}</Badge>
-            </li>
-          ))}
+            );
+            return (
+              <li
+                key={key}
+                className="flex flex-wrap items-center justify-between gap-2 py-2"
+              >
+                <span className="wrap-anywhere">{name}</span>
+                {fixBuild === null ? (
+                  badge
+                ) : (
+                  <div className="ms-auto flex flex-wrap items-center justify-end gap-2">
+                    {badge}
+                    <FixSandboxSetup
+                      key={fixBuild.buildId}
+                      environmentId={props.environmentId}
+                      build={fixBuild}
+                      beforeFixOpen={props.beforeFixOpen}
+                    />
+                  </div>
+                )}
+              </li>
+            );
+          })}
       </ul>
     </SettingsCard>
   );

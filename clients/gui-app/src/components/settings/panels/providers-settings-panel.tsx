@@ -32,6 +32,10 @@ import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import {
+  lostWithHost,
+  useSignInWaitingOnHost,
+} from "@/hooks/providers/use-providers-await-login-mutation";
+import {
   HOST_UNSUPPORTED_MESSAGE,
   isHostTransportFailure,
 } from "@/lib/host-error-toast";
@@ -87,7 +91,10 @@ import { ProviderMcpTab } from "./provider-mcp-tab";
 import { ProviderModelProvidersTab } from "./provider-model-providers-tab";
 import { ProviderPluginsTab } from "./provider-plugins-tab";
 import { ProviderSkillsTab } from "./provider-skills-tab";
-import { resolveRateLimitFetchEligibility } from "@/lib/rate-limit-providers";
+import {
+  isProviderUsageAllowed,
+  resolveRateLimitFetchEligibility,
+} from "@/lib/rate-limit-providers";
 import {
   AddProviderProfileDialog,
   type FailedProviderProfileAttempt,
@@ -118,8 +125,9 @@ import {
   filterProviderRail,
   type ProviderRailView,
 } from "./provider-rail-filter";
-import { TerminalAgentArgsSection } from "./terminal-agent-args-section";
 import { ProviderNativeMemoryGroup } from "./provider-native-memory-group";
+import { ClaudeAgentLaunchGroup } from "./claude-agent-launch-group";
+import { ClaudeArtifactsGroup } from "./claude-artifacts-group";
 import { ProviderNativeSubagentsGroup } from "./provider-native-subagents-group";
 import { ClaudeSessionNameGroup } from "./claude-session-name-group";
 import { ProviderAutoJudgeSection } from "./provider-auto-judge-section";
@@ -149,10 +157,11 @@ import {
 import { ConfigurationSourceBoundary } from "@/components/settings/environment/configuration-source-boundary";
 
 type ProviderProfile = ProviderCliState["profiles"][number];
-type ProvidersListQuery = UseQueryResult<
-  ResponseOfMethod<HostRpcRegistry, "providers.list">,
-  HostRpcError
+type ProvidersListResponse = ResponseOfMethod<
+  HostRpcRegistry,
+  "providers.list"
 >;
+type ProvidersListQuery = UseQueryResult<ProvidersListResponse, HostRpcError>;
 
 // Wire ids (`providerSettingsTabSchema`) are NOT display strings: they ride
 // `supportedTabs`, which a released client decodes through a single
@@ -160,9 +169,7 @@ type ProvidersListQuery = UseQueryResult<
 // `nativeCapabilities` object. An id this side renames that an older client
 // cannot parse fails the enum and drops that ENTIRE object, silently taking
 // MCP/Plugins/Skills with it. So every rename lands here, on the label, and
-// never on the id - `general` shows as "CLI & Args" and `usage` as
-// "Profiles & Limits", for every provider: the design names the tab the same
-// everywhere, whether or not this provider has profiles to put in it.
+// never on the id.
 const PROVIDER_TAB_LABELS: Record<ProviderTabKey, string> = {
   general: "CLI & Args",
   permissions: "Permissions",
@@ -734,6 +741,7 @@ function ProvidersPanelBody({
   const view = useContext(ProvidersPanelViewContext);
   const { canReset, wholeFileUnreadable, unreadableProviderIds } =
     useProviderSettingsFileResets(hostId);
+  const signInWaiting = useSignInWaitingOnHost(hostId);
   if (query.isPending) {
     return (
       <div className="flex items-center gap-2 px-6 py-8 text-ui-sm text-muted-foreground">
@@ -741,136 +749,143 @@ function ProvidersPanelBody({
       </div>
     );
   }
+  let list: ProvidersListResponse;
   if (query.isError) {
-    // A PRE-SEND transport failure says nothing about the RPC or the host's
-    // version - the request was never put on the wire. On a remote host this
-    // is routinely just the session's first dial still in flight, and the
-    // ready boundary refetches this query the moment the session is up, so
-    // describe the connection instead of blaming the host.
-    //
-    // Deliberately the `RetryableTransportError` subclass and not its
-    // `HostTransportFailureError` base: an AMBIGUOUS post-send drop (the
-    // socket died after the request frame went out) keeps the base class
-    // precisely because nothing may assume it will resolve itself. Nothing
-    // refetches it either - `useHostQuery` pins `retry: false`, and a healthy
-    // independent stream connection need not emit any recovery event - so
-    // showing it as "connecting" would park the panel on a spinner that never
-    // resolves and offers no way to report the fault.
-    //
-    // REMOTE only, for exactly the same reason. A spinner is a promise that
-    // something will refetch, and only the remote path can keep it: the
-    // messenger holds a remote binding for the selected host whose ready
-    // boundary invalidates this query (`subscribeRemoteAvailability` ->
-    // `onRemoteAvailabilityRecovered`). A local host has no such binding, and
-    // by the time this error arrives the retry wrapper has already spent its
-    // whole budget - its final attempt rethrows unchanged, so "retryable" here
-    // describes what the class of failure WAS, not that anything is still
-    // retrying. The only thing that could refetch a local host is a durable
-    // stream tab that happens to be bound to it, which Settings cannot assume
-    // exists. So local falls through to the actionable card, which at worst
-    // shows a recoverable fault with a way out and is replaced the moment a
-    // recovery invalidation does land.
-    //
-    // A remote host that dialed and then went TERMINAL - an incompatible
-    // handshake, a rejected credential, the reconnect cap -
-    // owes no boundary either, and would strand this spinner just as badly.
-    // That case never PERSISTS here, enforced at two layers. New requests:
-    // `RemoteSession.sendUnary` rejects a closed session as a non-retryable
-    // `HostTransportFailureError` - and, since it now AWAITS a session that is
-    // merely dialing, a retryable error reaching this branch means a whole
-    // attach attempt failed with another already armed on backoff. Either way
-    // the class keeps meaning "still dialing" here. The query that already
-    // CACHED a retryable error from racing the dial:
-    // `RuntimeHostMessenger` records the terminal verdict, fires one
-    // host-scope invalidation, and rejects the resulting refetch with the
-    // verdict instead of transparently redialing - without that, the refetch
-    // would race a FRESH dial, cache "retryable" again, and spin forever.
-    if (
-      query.error instanceof RetryableTransportError &&
-      !isSelectedHostLocal
-    ) {
-      return (
-        <div className="flex items-center gap-2 px-6 py-8 text-ui-sm text-muted-foreground">
-          <MutedAgentSpinner />
-          Connecting to the remote host…
-        </div>
+    const kept = listKeptForWaitingSignIn(query, signInWaiting);
+    if (kept === undefined) {
+      // A PRE-SEND transport failure says nothing about the RPC or the host's
+      // version - the request was never put on the wire. On a remote host this
+      // is routinely just the session's first dial still in flight, and the
+      // ready boundary refetches this query the moment the session is up, so
+      // describe the connection instead of blaming the host.
+      //
+      // Deliberately the `RetryableTransportError` subclass and not its
+      // `HostTransportFailureError` base: an AMBIGUOUS post-send drop (the
+      // socket died after the request frame went out) keeps the base class
+      // precisely because nothing may assume it will resolve itself. Nothing
+      // refetches it either - `useHostQuery` pins `retry: false`, and a healthy
+      // independent stream connection need not emit any recovery event - so
+      // showing it as "connecting" would park the panel on a spinner that never
+      // resolves and offers no way to report the fault.
+      //
+      // REMOTE only, for exactly the same reason. A spinner is a promise that
+      // something will refetch, and only the remote path can keep it: the
+      // messenger holds a remote binding for the selected host whose ready
+      // boundary invalidates this query (`subscribeRemoteAvailability` ->
+      // `onRemoteAvailabilityRecovered`). A local host has no such binding, and
+      // by the time this error arrives the retry wrapper has already spent its
+      // whole budget - its final attempt rethrows unchanged, so "retryable" here
+      // describes what the class of failure WAS, not that anything is still
+      // retrying. The only thing that could refetch a local host is a durable
+      // stream tab that happens to be bound to it, which Settings cannot assume
+      // exists. So local falls through to the actionable card, which at worst
+      // shows a recoverable fault with a way out and is replaced the moment a
+      // recovery invalidation does land.
+      //
+      // A remote host that dialed and then went TERMINAL - an incompatible
+      // handshake, a rejected credential, the reconnect cap -
+      // owes no boundary either, and would strand this spinner just as badly.
+      // That case never PERSISTS here, enforced at two layers. New requests:
+      // `RemoteSession.sendUnary` rejects a closed session as a non-retryable
+      // `HostTransportFailureError` - and, since it now AWAITS a session that is
+      // merely dialing, a retryable error reaching this branch means a whole
+      // attach attempt failed with another already armed on backoff. Either way
+      // the class keeps meaning "still dialing" here. The query that already
+      // CACHED a retryable error from racing the dial:
+      // `RuntimeHostMessenger` records the terminal verdict, fires one
+      // host-scope invalidation, and rejects the resulting refetch with the
+      // verdict instead of transparently redialing - without that, the refetch
+      // would race a FRESH dial, cache "retryable" again, and spin forever.
+      if (
+        query.error instanceof RetryableTransportError &&
+        !isSelectedHostLocal
+      ) {
+        return (
+          <div className="flex items-center gap-2 px-6 py-8 text-ui-sm text-muted-foreground">
+            <MutedAgentSpinner />
+            Connecting to the remote host…
+          </div>
+        );
+      }
+      // The host read its provider-settings file and failed - which it now
+      // says rather than answering with a synthesized all-disabled list. The
+      // generic card below would report it as an unexplained fault for a
+      // transient `EIO` and offer no reset: `useHostQuery` pins
+      // `retry: false` on this query's condition-poll branch, so nothing
+      // refetches on its own and the panel would sit on a wrong explanation
+      // until the user navigated away. The host already retried the read once
+      // itself, so this is a second attempt seconds later, not a first.
+      if (isProviderSettingsUnreadableError(query.error)) {
+        return (
+          <div className="flex flex-wrap items-center gap-2 px-6 py-8 text-ui-sm text-destructive">
+            {PROVIDER_SETTINGS_UNREADABLE_COPY}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void query.refetch()}
+              disabled={query.isFetching}
+            >
+              Retry
+            </Button>
+            {canReset ? <ProviderSettingsResetAction /> : null}
+          </div>
+        );
+      }
+      // Each card says only what happened. The version sentence is reserved
+      // for the one verdict that proves a version gap: a host that was blocked
+      // or unreachable used to be told to update, and a current host has no
+      // update to find. `retry: false` on this query means nothing refetches on
+      // its own, so every card that is not a version gap carries Retry.
+      if (query.error.code === "E_HOST_UNSUPPORTED") {
+        return (
+          <div className="px-6 py-8 text-ui-sm text-destructive">
+            {HOST_UNSUPPORTED_MESSAGE}
+          </div>
+        );
+      }
+      const retryButton = (
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            if (hostId !== null) redialHostForRetry(hostId);
+            void query.refetch();
+          }}
+          disabled={query.isFetching}
+        >
+          Retry
+        </Button>
       );
-    }
-    // The host read its provider-settings file and failed - which it now
-    // says rather than answering with a synthesized all-disabled list. The
-    // generic card below would report it as an unexplained fault for a
-    // transient `EIO` and offer no reset: `useHostQuery` pins
-    // `retry: false` on this query's condition-poll branch, so nothing
-    // refetches on its own and the panel would sit on a wrong explanation
-    // until the user navigated away. The host already retried the read once
-    // itself, so this is a second attempt seconds later, not a first.
-    if (isProviderSettingsUnreadableError(query.error)) {
+      if (isHostTransportFailure(query.error)) {
+        return (
+          <div className="flex flex-wrap items-center gap-2 px-6 py-8 text-ui-sm text-destructive">
+            Couldn't reach the host.
+            {retryButton}
+          </div>
+        );
+      }
       return (
         <div className="flex flex-wrap items-center gap-2 px-6 py-8 text-ui-sm text-destructive">
-          {PROVIDER_SETTINGS_UNREADABLE_COPY}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void query.refetch()}
-            disabled={query.isFetching}
-          >
-            Retry
-          </Button>
-          {canReset ? <ProviderSettingsResetAction /> : null}
-        </div>
-      );
-    }
-    // Each card says only what happened. The version sentence is reserved
-    // for the one verdict that proves a version gap: a host that was blocked
-    // or unreachable used to be told to update, and a current host has no
-    // update to find. `retry: false` on this query means nothing refetches on
-    // its own, so every card that is not a version gap carries Retry.
-    if (query.error.code === "E_HOST_UNSUPPORTED") {
-      return (
-        <div className="px-6 py-8 text-ui-sm text-destructive">
-          {HOST_UNSUPPORTED_MESSAGE}
-        </div>
-      );
-    }
-    const retryButton = (
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={() => {
-          if (hostId !== null) redialHostForRetry(hostId);
-          void query.refetch();
-        }}
-        disabled={query.isFetching}
-      >
-        Retry
-      </Button>
-    );
-    if (isHostTransportFailure(query.error)) {
-      return (
-        <div className="flex flex-wrap items-center gap-2 px-6 py-8 text-ui-sm text-destructive">
-          Couldn't reach the host.
+          {PROVIDER_STATE_UNREADABLE_COPY}
           {retryButton}
+          <ReportIssueAction
+            context={createReportIssueContext({
+              title: "Couldn't load provider state",
+              message: null,
+              code: query.error.code,
+              source: "Providers",
+            })}
+            presentation="link"
+            className={undefined}
+          />
         </div>
       );
     }
-    return (
-      <div className="flex flex-wrap items-center gap-2 px-6 py-8 text-ui-sm text-destructive">
-        {PROVIDER_STATE_UNREADABLE_COPY}
-        {retryButton}
-        <ReportIssueAction
-          context={createReportIssueContext({
-            title: "Couldn't load provider state",
-            message: null,
-            code: query.error.code,
-            source: "Providers",
-          })}
-          presentation="link"
-          className={undefined}
-        />
-      </div>
-    );
+    list = kept;
+  } else {
+    list = query.data;
   }
-  if (query.data.providers.length === 0) {
+  if (list.providers.length === 0) {
     return (
       <div className="px-6 py-8 text-ui-sm text-muted-foreground">
         No providers reported by the host.
@@ -881,7 +896,7 @@ function ProvidersPanelBody({
   // permissions tab is never one of them, so its gate does not matter here.
   const providers =
     view === "providers"
-      ? query.data.providers.map((state) =>
+      ? list.providers.map((state) =>
           state.profiles.some(
             (profile) =>
               profile.kind === "managed" &&
@@ -895,7 +910,7 @@ function ProvidersPanelBody({
               }
             : state,
         )
-      : query.data.providers.filter(
+      : list.providers.filter(
           (state) => viewTabs(state, false, view).length > 0,
         );
   if (providers.length === 0) {
@@ -908,6 +923,7 @@ function ProvidersPanelBody({
   const rail = (
     <ProvidersRailLayout
       providers={providers}
+      profileRecordsEnvironmentId={list.profileRecordsEnvironmentId}
       hostId={hostId}
       isSelectedHostLocal={isSelectedHostLocal}
     />
@@ -915,7 +931,7 @@ function ProvidersPanelBody({
   if (!canReset || !wholeFileUnreadable) {
     return (
       <UnreadableProviderRows
-        providers={query.data.providers}
+        providers={list.providers}
         unreadableProviderIds={unreadableProviderIds}
         rail={rail}
       />
@@ -935,6 +951,22 @@ function ProvidersPanelBody({
       <div className="flex-1 md:min-h-0">{rail}</div>
     </div>
   );
+}
+
+/**
+ * The last list, kept through a failed read while a sign-in waits on this
+ * page's host. That wait outlasts the host going away (it is asked again once
+ * the host is back), and its dialog is part of this page: a read the host's
+ * absence failed (unreachable, or closed by its own restart) keeps the page
+ * and its dialog as they were. With no wait out on this host, or any other
+ * failure, there is nothing to keep.
+ */
+function listKeptForWaitingSignIn(
+  query: ProvidersListQuery,
+  signInWaiting: boolean,
+): ProvidersListResponse | undefined {
+  if (!signInWaiting || !query.isError) return undefined;
+  return lostWithHost(query.error) ? query.data : undefined;
 }
 
 const NO_UNREADABLE_PROVIDER_IDS: readonly string[] = [];
@@ -1033,10 +1065,12 @@ function UnreadableProviderRows({
 
 function ProvidersRailLayout({
   providers,
+  profileRecordsEnvironmentId,
   hostId,
   isSelectedHostLocal,
 }: {
   readonly providers: readonly ProviderCliState[];
+  readonly profileRecordsEnvironmentId: string | undefined;
   readonly hostId: string | null;
   readonly isSelectedHostLocal: boolean;
 }) {
@@ -1230,6 +1264,7 @@ function ProvidersRailLayout({
         key={`${hostId}:${active.providerId}`}
         state={active}
         providers={orderedProviders}
+        profileRecordsEnvironmentId={profileRecordsEnvironmentId}
         activeTab={resolvedTab}
         onActiveTabChange={setActiveTab}
         hostId={hostId}
@@ -1437,6 +1472,7 @@ function ProviderEnablementControl(props: {
 function ProviderDetail({
   state,
   providers,
+  profileRecordsEnvironmentId,
   activeTab,
   onActiveTabChange,
   hostId,
@@ -1447,6 +1483,7 @@ function ProviderDetail({
 }: {
   readonly state: ProviderCliState;
   readonly providers: readonly ProviderCliState[];
+  readonly profileRecordsEnvironmentId: string | undefined;
   readonly activeTab: ProviderTabKey;
   readonly onActiveTabChange: (tab: ProviderTabKey) => void;
   readonly hostId: string | null;
@@ -1503,6 +1540,7 @@ function ProviderDetail({
   const setProfileEnabled = useAccountProfileSetEnabledForClient(
     hostClient,
     providerId,
+    { profiles: state.profiles, environmentId: profileRecordsEnvironmentId },
   );
   const profileEnablementPending = useProviderProfileEnablementPending(
     hostClient,
@@ -1573,10 +1611,15 @@ function ProviderDetail({
     permissionsTab,
     useContext(ProvidersPanelViewContext),
   );
+  const tabLabel = (tab: ProviderTabKey): string =>
+    tab === "usage" && !isProviderUsageAllowed(providerId)
+      ? "Profiles"
+      : PROVIDER_TAB_LABELS[tab];
   // Bundled once here (rather than threaded as eight separate props) since
   // only the "usage" ("Profiles & Limits") tab body needs the profile-
   // management surface - the other tabs never see it.
   const profileTab: ProviderProfileTabProps = {
+    profileRecordsEnvironmentId,
     hostId,
     isSelectedHostLocal,
     canAddProfile,
@@ -1695,7 +1738,7 @@ function ProviderDetail({
               tabs={tabs}
               activeTab={activeTab}
               onSelect={onActiveTabChange}
-              labelFor={(tab) => PROVIDER_TAB_LABELS[tab]}
+              labelFor={tabLabel}
             />
           ) : (
             /* Line (underline) tabs, not the filled default. Seven unrelated
@@ -1713,7 +1756,7 @@ function ProviderDetail({
             >
               {tabs.map((tab) => (
                 <TabsTrigger key={tab} value={tab} className="flex-none">
-                  {PROVIDER_TAB_LABELS[tab]}
+                  {tabLabel(tab)}
                 </TabsTrigger>
               ))}
             </TabsList>
@@ -1752,7 +1795,7 @@ function ProviderDetail({
               {...(isMobile
                 ? {
                     "aria-labelledby": undefined,
-                    "aria-label": PROVIDER_TAB_LABELS[tab],
+                    "aria-label": tabLabel(tab),
                   }
                 : {})}
               className={cn(
@@ -1807,6 +1850,7 @@ function ProviderDetail({
 // (general/account/env/mcp/plugins/skills) are provider-level and never touch
 // it.
 interface ProviderProfileTabProps {
+  readonly profileRecordsEnvironmentId: string | undefined;
   readonly hostId: string | null;
   readonly isSelectedHostLocal: boolean;
   readonly canAddProfile: boolean;
@@ -1938,16 +1982,16 @@ function ProviderTabBody({
             providers={providers}
             hostId={hostId}
           />
-          <TerminalAgentArgsSection
-            key={state.terminalAgentArgs}
-            state={state}
-          />
           {/* Keyed by provider: the group holds a local echo of the user's
               flip while the host's read-back is in flight, and that echo
               belongs to one provider. */}
           <ProviderNativeSubagentsGroup key={state.providerId} state={state} />
           {/* Keyed by provider for the same reason. */}
           <ProviderNativeMemoryGroup key={state.providerId} state={state} />
+          <ClaudeArtifactsGroup providerId={state.providerId} hostId={hostId} />
+          {state.providerId === "claude-code" && hostId !== null ? (
+            <ClaudeAgentLaunchGroup key={hostId} hostId={hostId} />
+          ) : null}
           <ClaudeSessionNameGroup
             providerId={state.providerId}
             hostId={hostId}

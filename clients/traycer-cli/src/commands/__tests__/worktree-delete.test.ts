@@ -881,7 +881,7 @@ describe("buildWorktreeDeleteCommand judged sign-in close", () => {
 
     // The verdict stands: the command ends with the close's own words, the
     // ones the same close gives with no verdict.
-    const closeWords = fatalCloseToCliError(details);
+    const closeWords = fatalCloseToCliError(details, null);
     await expect(pending).rejects.toMatchObject({
       code: closeWords.code,
       message: closeWords.message,

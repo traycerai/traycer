@@ -5,6 +5,7 @@ import {
 } from "@/lib/environment/settings-save-origin";
 import {
   queryOptions,
+  replaceEqualDeep,
   useMutation,
   useQuery,
   useQueryClient,
@@ -29,6 +30,10 @@ import {
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
+import {
+  hostStatusSupportsIdleActivation,
+  noteHostUpdateIdleCapability,
+} from "@traycer/protocol/framework/host-update-idle-capability";
 import type { HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
@@ -119,8 +124,8 @@ export interface UseHostQueryWithResponseMapOptions<
    * almost every method that identity is the right one: what you asked for is
    * what identifies the answer. One use is a REVISION THE CLIENT ALREADY
    * HOLDS, which says nothing about which resource is being read and everything
-   * about how much of it needs to come back. The revision-gated record lists
-   * (`epic.listChatRecords@1.3`, `epic.listTuiAgents@1.3`) send their last
+   * about how much of it needs to come back. The revision-gated record list
+   * (`epic.listChatRecords@1.3`) sends its last
    * answer's list stamp this way: putting it in `params` would mint a new cache
    * entry on every poll tick, so the 20s cadence would refetch from scratch
    * forever and the gating would never fire. A stamp frozen into the key at
@@ -417,6 +422,9 @@ export function useHostQueryWithResponseMap<
     queryOptions<TData, HostRpcError, TData>({
       ...queryOptionsWithoutReservedFields,
       ...tablePollingOptions,
+      ...(method === "host.status"
+        ? { structuralSharing: shareHostStatus }
+        : {}),
       // A throw inside a caller-supplied `select` is stored by the observer
       // as `result.error` - the same `HostRpcError`-typed channel the queryFn
       // boundary protects - so it must be normalized too.
@@ -447,6 +455,16 @@ export function useHostQueryWithResponseMap<
       },
     }),
   );
+}
+
+function shareHostStatus(previous: unknown, next: unknown): unknown {
+  const supported = hostStatusSupportsIdleActivation(next);
+  // A new connection can return the same wire fields with a different
+  // capability. Keep the ordinary data sharing when the evidence agrees.
+  if (hostStatusSupportsIdleActivation(previous) !== supported) return next;
+  const shared = replaceEqualDeep(previous, next);
+  noteHostUpdateIdleCapability("host.status", shared, supported);
+  return shared;
 }
 
 export interface UseHostMutationOptions<

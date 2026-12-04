@@ -632,15 +632,6 @@ describe("what goes with a bot when it is archived", () => {
       null,
     ),
   ];
-  const terminalAgents = [
-    {
-      id: "terminal",
-      parentId: "of-bot",
-      title: "terminal",
-      hostId: "host-1",
-      archivedAt: null,
-    },
-  ];
   const ids = (members: ReadonlyArray<{ readonly id: string }>) =>
     members.map((member) => member.id);
 
@@ -648,24 +639,17 @@ describe("what goes with a bot when it is archived", () => {
     const group = botGroup({
       botId: "bot",
       chats,
-      terminalAgents,
       artifactIds: [],
       archived: false,
     });
     expect(ids(group.threads)).toEqual(["thread"]);
-    expect(ids(group.agents)).toEqual([
-      "of-bot",
-      "of-thread",
-      "nested",
-      "terminal",
-    ]);
+    expect(ids(group.agents)).toEqual(["of-bot", "of-thread", "nested"]);
   });
 
   it("brings back only its archived agents on Restore", () => {
     const group = botGroup({
       botId: "bot",
       chats,
-      terminalAgents,
       artifactIds: [],
       archived: true,
     });

@@ -8,7 +8,6 @@ import {
   botsForPane,
   censusOf,
   classifiableChat,
-  classifiableTerminalAgent,
   classifyTaskChat,
   settledBotsForPane,
   settledTaskChatRole,
@@ -25,12 +24,10 @@ const DELETED_ARTIFACT = "artifact-deleted";
 
 const OPEN_TASK = censusOf({
   chatIds: [PARENT_CHAT],
-  terminalAgentIds: [PARENT_TUI],
   artifactIds: [LIVE_ARTIFACT, DELETED_ARTIFACT],
 });
 const CLOSED_TASK = censusOf({
   chatIds: [PARENT_CHAT],
-  terminalAgentIds: [PARENT_TUI],
   artifactIds: null,
 });
 
@@ -64,6 +61,20 @@ const READING: Record<
   "artifact-chat": { role: "artifact-chat", settledRole: "artifact-chat" },
 };
 
+/**
+ * The client's reading of a shared case. Terminal agents are retired from
+ * clients, so a task's census here holds none: a chat under one reads as a bot
+ * whose parent the task has not shown, where the host reads an agent.
+ */
+function clientRole(shared: {
+  readonly parent: TaskChatRoleCaseParent;
+  readonly role: TaskChatRoleCaseRole;
+}): TaskChatRoleCaseRole {
+  return shared.parent === "task-terminal-agent"
+    ? "unresolved-bot"
+    : shared.role;
+}
+
 describe("classifyTaskChat", () => {
   it.each(TASK_CHAT_ROLE_CASES)("$name", (shared) => {
     const record = chat({
@@ -71,7 +82,7 @@ describe("classifyTaskChat", () => {
       threadOf: shared.isThread ? PARENT_CHAT : null,
       chatKind: shared.chatKind,
     });
-    const reading = READING[shared.role];
+    const reading = READING[clientRole(shared)];
     expect(classifyTaskChat(record, OPEN_TASK)).toBe(reading.role);
     expect(settledTaskChatRole(record, OPEN_TASK)).toBe(reading.settledRole);
   });
@@ -84,7 +95,6 @@ describe("classifyTaskChat", () => {
   it("with the artifacts known, reads an unlabelled chat's parent among them as an artifact even where a chat shares its id", () => {
     const shared = censusOf({
       chatIds: [PARENT_CHAT, LIVE_ARTIFACT],
-      terminalAgentIds: [PARENT_TUI],
       artifactIds: [LIVE_ARTIFACT],
     });
     const record = chat({ chatKind: null, parentId: LIVE_ARTIFACT });
@@ -107,17 +117,6 @@ describe("classifyTaskChat", () => {
       ).toBe(role);
     },
   );
-
-  it("reads a terminal-agent row as one, whatever its parent", () => {
-    const row = classifiableTerminalAgent({
-      id: "tui",
-      parentId: PARENT_CHAT,
-      createdAt: 1,
-      updatedAt: 1,
-      archivedAt: null,
-    });
-    expect(classifyTaskChat(row, OPEN_TASK)).toBe("terminal-agent");
-  });
 });
 
 describe("bot panes", () => {

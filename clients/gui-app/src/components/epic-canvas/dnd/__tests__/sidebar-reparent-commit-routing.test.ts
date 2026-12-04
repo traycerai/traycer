@@ -3,8 +3,8 @@
  *
  * Only an artifact moves: its drop is a `reparent-artifact` write command on
  * the queue, which owns ordering, idempotency and the rejected/superseded
- * lifecycle. A chat or terminal agent is never nested, nor moved to the top
- * level, by a drag, so its drop commits nothing at all.
+ * lifecycle. A chat is never nested, nor moved to the top level, by a drag,
+ * so its drop commits nothing at all.
  *
  * The registry module is the seam: the commit reads the live epic session
  * imperatively through it, so stubbing it is what lets a drop be committed
@@ -141,15 +141,6 @@ describe("commitSidebarReparentDrop", () => {
       nodes: [node("chat-2", "chat", null), node("chat-1", "chat", "chat-2")],
       source: "chat-1",
       parent: null,
-    },
-    {
-      name: "a terminal agent onto a chat",
-      nodes: [
-        node("tui-1", "terminal-agent", null),
-        node("chat-2", "chat", null),
-      ],
-      source: "tui-1",
-      parent: "chat-2",
     },
   ])("commits nothing for $name", ({ nodes, source, parent }) => {
     seam.tree = treeOf(nodes);

@@ -32,6 +32,7 @@ import {
   epicStateSubscribeServerFrameSchemaV14,
   epicStateSubscribeServerFrameSchemaV15,
   epicStateSubscribeServerFrameSchemaV16,
+  epicStateSubscribeServerFrameSchemaV17,
 } from "@traycer/protocol/host/epic/state-subscribe";
 
 const DELETED_AT = "2026-10-18T00:00:00.000Z";
@@ -111,6 +112,7 @@ const FRAME_SCHEMAS = [
   { minor: "1.4", schema: epicStateSubscribeServerFrameSchemaV14 },
   { minor: "1.5", schema: epicStateSubscribeServerFrameSchemaV15 },
   { minor: "1.6", schema: epicStateSubscribeServerFrameSchemaV16 },
+  { minor: "1.7", schema: epicStateSubscribeServerFrameSchemaV17 },
 ];
 
 describe("epic.state.subscribe drops the born-object marker from a tombstone", () => {
@@ -337,14 +339,28 @@ const PRE_MARKDOWN_OBJECT_FRAME_SCHEMAS = [
   { minor: "1.5", schema: epicStateSubscribeServerFrameSchemaV15 },
 ];
 
+const MARKDOWN_OBJECT_FRAME_SCHEMAS = [
+  { minor: "1.6", schema: epicStateSubscribeServerFrameSchemaV16 },
+  { minor: "1.7", schema: epicStateSubscribeServerFrameSchemaV17 },
+];
+
 // html and canvas kinds did not exist on the wire before 1.3
 // (`epicArtifactRecordSchemaPreHtml`), so they are excluded from 1.1.
 const HTML_CANVAS_CAPABLE_SCHEMAS = [
   ...PRE_MARKDOWN_OBJECT_FRAME_SCHEMAS,
-  { minor: "1.6", schema: epicStateSubscribeServerFrameSchemaV16 },
+  ...MARKDOWN_OBJECT_FRAME_SCHEMAS,
 ];
 
 const STRIP_CASES = PRE_MARKDOWN_OBJECT_FRAME_SCHEMAS.flatMap(
+  ({ minor, schema }) =>
+    (["snapshot", "delta"] as const).map((frame) => ({
+      minor,
+      schema,
+      frame,
+    })),
+);
+
+const RETAIN_CASES = MARKDOWN_OBJECT_FRAME_SCHEMAS.flatMap(
   ({ minor, schema }) =>
     (["snapshot", "delta"] as const).map((frame) => ({
       minor,
@@ -389,11 +405,11 @@ describe("epic.state.subscribe strips a live markdown entry's head and born-obje
     },
   );
 
-  it.each(["snapshot", "delta"] as const)(
-    "@1.6 %s frame retains head and markdownBody for every live markdown kind",
-    (frame) => {
+  it.each(RETAIN_CASES)(
+    "@$minor $frame frame retains head and markdownBody for every live markdown kind",
+    ({ schema, frame }) => {
       const records = MARKDOWN_KINDS.map((kind) => liveMarkdownEntry(kind));
-      const parsed = epicStateSubscribeServerFrameSchemaV16.parse(
+      const parsed = schema.parse(
         frame === "snapshot"
           ? liveSnapshotFrame(records)
           : liveDeltaFrame(records),

@@ -25,6 +25,7 @@ import {
 } from "./provider-profile-add-flow-sign-in-outcomes-test-support";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
 import { AMBIENT_AUTH_PENDING_REPOLL_CAP } from "@/lib/providers/provider-ambient-auth";
 
 vi.mock("@/lib/providers/provider-ambient-auth", async (importOriginal) => {
@@ -293,6 +294,52 @@ describe("Add a profile around one sign-in", () => {
     expect(harness.queryClient.getQueryData(LIST_KEY)).toEqual(
       listBody(true, [], false),
     );
+  });
+
+  it("does not name a recovered outcome using the same id in a different environment's list", async () => {
+    const row = workProfile();
+    const auth = await createAddProfileNameAuthFixture("forbidden");
+    const harness = renderAddFlow({
+      ...ADD_FLOW_DEFAULTS,
+      offers: true,
+      profilesBefore: [],
+      profilesAfter: [row],
+      outcome: { kind: "signed-in", profileId: row.profileId },
+      listEnvironmentId: "different-environment",
+      authService: auth.service,
+    });
+    await pressAccount();
+
+    expect(await screen.findByText(UNREADABLE)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText(SIGNED_IN)).toBeNull();
+    expect(harness.created).not.toHaveBeenCalled();
+    expect(auth.requests).toEqual([]);
+  });
+
+  it("asks for an update when a record outcome lacks its environment", async () => {
+    const row = workProfile();
+    const auth = await createAddProfileNameAuthFixture("forbidden");
+    const harness = renderAddFlow({
+      ...ADD_FLOW_DEFAULTS,
+      offers: true,
+      profilesBefore: [],
+      profilesAfter: [row],
+      outcome: null,
+      awaitAnswers: [
+        {
+          ...nothingChanged({ kind: "signed-in", profileId: row.profileId }),
+          profileOutcomeEnvironmentId: undefined,
+        },
+      ],
+      authService: auth.service,
+    });
+    await pressAccount();
+
+    expect(await screen.findByText(HOST_UNSUPPORTED_MESSAGE)).toBeTruthy();
+    expect(harness.created).not.toHaveBeenCalled();
+    expect(methodCount(harness.calls, "providers.setEnabled")).toBe(0);
+    expect(auth.requests).toEqual([]);
   });
 
   it("names the profile after Retry when the re-read failed and then lists it", async () => {

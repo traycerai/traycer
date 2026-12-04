@@ -1,6 +1,7 @@
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
+import { closeNewConversationSandboxStage } from "@/lib/sandboxes/staged-sandbox-close";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import {
   transitionPendingSend,
@@ -14,7 +15,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type ReactNode,
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
@@ -49,7 +49,11 @@ import {
   hashOnlyImageHashes,
   inlineHashOnlyImageBytes,
 } from "@/lib/composer/image-atoms";
-import { captureComposerSubmitGeneration } from "@/lib/composer/composer-submit-generation";
+import {
+  captureComposerSubmitGeneration,
+  submitAccountChangedOnHost,
+  type ComposerSubmitAccount,
+} from "@/lib/composer/composer-submit-generation";
 import { NO_HOST_HELD_HASHES } from "@/lib/composer/host-held-image-hashes";
 import { withHeldComposerContentImageRoots } from "@/lib/composer/composer-content-image-roots";
 import { appLogger } from "@/lib/logger";
@@ -75,7 +79,6 @@ import {
   usePortalConcealed,
 } from "@/components/ui/portal-concealment-context";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useCreateTuiAgentForClient } from "@/hooks/agent/use-create-tui-agent";
 import { useComposerDictation } from "@/hooks/composer/use-composer-dictation";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useLeaderScopeAbsorber } from "@/hooks/keybindings/use-leader-scope-absorber";
@@ -121,7 +124,10 @@ import { useOwnerWorkspaceInheritanceSeed } from "@/hooks/worktree/use-owner-wor
 import { useEpicStore } from "@/hooks/use-epic-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
-import { useEpicConversationPlacement } from "@/hooks/host/use-composer-placement";
+import {
+  useEpicConversationPlacement,
+  type ComposerPlacement,
+} from "@/hooks/host/use-composer-placement";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
@@ -141,13 +147,11 @@ import {
 import { useComposerHostNotice } from "@/hooks/composer/use-composer-host-notice";
 import { composerTopNotice } from "@/components/home/composer/composer-mirror-line-model";
 import { useComposerMirrorLine } from "@/hooks/composer/use-composer-mirror-line";
-import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { LEADER_SCOPE_NEW_CONVERSATION_MODAL } from "@/lib/keybindings/leader-scope";
 import {
   useEpicConnectionStatus,
   useEpicNodeOwnerKind,
-  useEpicNodeWorkspaceFolders,
   useEpicPermissionRole,
   useEpicTitle,
 } from "@/lib/epic-selectors";
@@ -204,7 +208,6 @@ import {
   ownerGoneOnUnmount,
   readStagedSandbox,
   useStagedSandboxStore,
-  useStagedTerminalLaunch,
   type StagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
 import {
@@ -212,11 +215,10 @@ import {
   pickedRunSettings,
 } from "@/lib/sandboxes/pending-sandbox-send";
 import {
-  stagedResubmitReady,
-  stagedTerminalLaunchOnHost,
-} from "@/components/composer/staged-terminal-launch";
-import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
-import { useSignedOutTerminalDefaultAccount } from "@/hooks/providers/use-signed-out-terminal-default-account";
+  ACCOUNTS_LOADING_HINT,
+  useSignedOutTerminalDefaultAccount,
+} from "@/hooks/providers/use-signed-out-terminal-default-account";
+import { useProfilePinRemoved } from "@/hooks/providers/use-profile-pin-removed";
 import { useSurfaceActivity } from "@/components/home/composer/surface-activity-hooks";
 import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
 import { ComposerStagedSurfaceKeyProvider } from "@/components/composer/composer-staged-sandbox-context";
@@ -231,13 +233,8 @@ import type { HostWorkspaceControlsHostScope } from "@/components/home/host-work
 import { modalWorkspaceHostScope } from "./new-conversation-modal-host-scope";
 import { ComposerBody } from "@/components/home/composer/composer-body";
 import { VisibleDraftImagePrefetch } from "@/components/home/visible-draft-image-prefetch";
-import { ComposerModeSwitcher } from "@/components/home/composer/composer-mode-switcher";
 import { COMPOSER_EDITOR_CLASSNAME } from "@/components/home/composer/composer-editor-classnames";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
-import {
-  nextComposerMode,
-  type ComposerMode,
-} from "@/components/home/data/landing-options";
 import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-toolbar-store";
 import {
   catalogSettledFor,
@@ -245,7 +242,6 @@ import {
   withoutDefaultAccount,
 } from "@/stores/composer/composer-toolbar-store";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
-import type { TerminalAgentLaunch } from "@/components/home/hooks/use-landing-composer-actions";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -265,7 +261,6 @@ import {
   type ExplicitTilePlacement,
 } from "@/lib/canvas/tile-open/intent";
 import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
-import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   selectEpicRunSettingsEntry,
   selectGlobalLastRunSettings,
@@ -284,6 +279,10 @@ import {
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import { useTeamSandboxHarnessGate } from "@/hooks/sandboxes/use-team-sandbox-harness-blocked";
+import {
+  useStageTaskSandboxDefault,
+  useTaskSandboxHost,
+} from "@/hooks/sandboxes/use-task-sandbox-placement";
 import { useNewConversationReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { TEAM_SANDBOX_HARNESS_UNAVAILABLE } from "@/lib/sandboxes/team-sandbox-harness";
 
@@ -504,10 +503,7 @@ interface NewConversationModalActionProps {
 
 /**
  * The single "+" trigger for the New Conversation modal, shared by the chats
- * panel header (top-level) and each chat row (child). The modal opens with its
- * remembered draft mode, falling back to the latest conversation's interface
- * when there is no draft, so a terminal-agent launch carries forward just like
- * a chat launch. The modal's own switcher remains the one way to change modes.
+ * panel header (top-level) and each chat row (child).
  */
 export function NewConversationModalAction(
   props: NewConversationModalActionProps,
@@ -568,21 +564,31 @@ export function NewConversationModalAction(
   return trigger;
 }
 
-function closeRequestOwnedBy(epicId: string, tabId: string): void {
+function closeRequestOwnedBy(
+  epicId: string,
+  tabId: string,
+  dismiss: boolean,
+): void {
   const current = useNewConversationModalOpenStore.getState().request;
   if (
     current !== null &&
     current.epicId === epicId &&
     current.tabId === tabId
   ) {
+    if (dismiss) closeNewConversationSandboxStage(epicId, tabId);
     useNewConversationModalOpenStore.getState().close();
   }
 }
 
+/** A send hands its message to the task, so the modal resubmits nothing. */
+function refuseSandboxResubmit(): StagedResubmit {
+  return false;
+}
+
 /**
- * Whether this tab's modal handed a terminal agent's Start to a staged
- * sandbox that has not settled yet. Phase 2 launches it from the body, so the
- * body is kept while this holds; a failure, a cancel or a clear ends it.
+ * Whether this tab's modal owns a staged sandbox's handoff that has not
+ * settled yet. Phase 2 runs from the body, so the body is kept while this
+ * holds; a failure, a cancel or a clear ends it.
  */
 function modalHandoffPending(
   stage: StagedSandbox | undefined,
@@ -633,9 +639,12 @@ export function NewConversationModalHost(props: {
   useEffect(() => {
     const wasActive = wasActiveRef.current;
     wasActiveRef.current = active;
-    if (wasActive && !active) closeRequestOwnedBy(epicId, tabId);
+    if (wasActive && !active) closeRequestOwnedBy(epicId, tabId, false);
   }, [active, epicId, tabId]);
-  useEffect(() => () => closeRequestOwnedBy(epicId, tabId), [epicId, tabId]);
+  useEffect(
+    () => () => closeRequestOwnedBy(epicId, tabId, false),
+    [epicId, tabId],
+  );
   const handingOff = useStagedSandboxStore((state) =>
     modalHandoffPending(
       state.bySurface[newConversationSurfaceKey(epicId)],
@@ -711,7 +720,7 @@ export function NewConversationModalHost(props: {
       <NewConversationModalDialog
         open={isOpen}
         onOpenChange={(next) => {
-          if (!next) closeRequestOwnedBy(epicId, tabId);
+          if (!next) closeRequestOwnedBy(epicId, tabId, true);
         }}
         dismissPickerRef={dismissPickerRef}
         bodyPointerDownRef={bodyPointerDownRef}
@@ -863,17 +872,27 @@ function NewConversationModalDialog(props: {
   );
 }
 
-export function NewConversationModalHeader(props: {
-  readonly switcher: ReactNode;
-}) {
-  return (
-    <div className="flex min-w-0 flex-col items-start gap-2">
-      <span className="text-sm font-medium text-foreground">
-        Start a new agent
-      </span>
-      {props.switcher}
-    </div>
+function useNewConversationSandboxPlacement(
+  epicId: string,
+  requestedHostId: string | null,
+  sessionHostId: string | null,
+): ComposerPlacement {
+  // The first agent may have been created from a staged send, away from the
+  // task session host and without a modal submit to record the placement.
+  const sandboxHost = useTaskSandboxHost(epicId);
+  const placement = useEpicConversationPlacement({
+    epicId,
+    overrideHostId: requestedHostId,
+    sessionHostId: sandboxHost?.hostId ?? sessionHostId,
+  });
+  const pin = placement.pin.honoredSelection;
+  useStageTaskSandboxDefault(
+    newConversationSurfaceKey(epicId),
+    requestedHostId === null && (pin === null || pin === sandboxHost?.hostId)
+      ? sandboxHost
+      : null,
   );
+  return placement;
 }
 
 export function NewConversationModalBody(props: {
@@ -946,12 +965,6 @@ export function NewConversationModalBody(props: {
   const submitReentryRequested = useRef(false);
   const submitReentryAttempt = useRef(0);
   /**
-   * Whether the invocation about to run IS the re-entry, rather than a fresh
-   * press of Send. Only that distinction can reset `attempt` correctly, because
-   * a re-entry must inherit the count and a new submit must not.
-   */
-  const submitReentryInProgress = useRef(false);
-  /**
    * The re-entry's trigger, as STATE rather than a ref holding `handleSubmit`.
    *
    * The latch owner cannot call `handleSubmit` directly - it lives inside it -
@@ -976,13 +989,8 @@ export function NewConversationModalBody(props: {
    */
   const [submitReentryTick, setSubmitReentryTick] = useState(0);
   const handledSubmitReentryTick = useRef(0);
-  /**
-   * Whether a re-entry is queued but has not run - raised with the tick and
-   * lowered by the effect before it calls. The composer's equivalent is
-   * `submitReentrySource !== null`, which carries a payload; this surface's
-   * re-entry takes no argument, so the marker is the whole of it.
-   */
-  const submitReentryQueued = useRef(false);
+  const submitReentryAccount = useRef<ComposerSubmitAccount | null>(null);
+  const startingReentry = useRef<ComposerSubmitAccount | null>(null);
   // The picker store is lifted onto the always-mounted dialog so it survives
   // this body's focus-driven unmount (see the transient context); the hook falls
   // back to a local store when rendered outside the dialog.
@@ -1027,15 +1035,14 @@ export function NewConversationModalBody(props: {
       unbindNewChatDraftHost(epicId, sessionHostId);
     };
   }, [epicId, sessionHostId]);
-  const composerPlacement = useEpicConversationPlacement({
+  const composerPlacement = useNewConversationSandboxPlacement(
     epicId,
-    overrideHostId: hostId,
+    hostId,
     sessionHostId,
-  });
+  );
   const resolvedHostId = composerPlacement.target.resolvedHostId;
   const hostClient = composerPlacement.target.client;
-  // A harness a team sandbox does not offer is refused at Send and at a
-  // terminal launch.
+  // A harness a team sandbox does not offer is refused at Send.
   const teamSandboxHarnessBlocked = useTeamSandboxHarnessGate({
     hostId: resolvedHostId,
     client: hostClient,
@@ -1060,11 +1067,8 @@ export function NewConversationModalBody(props: {
     resolvedHostId,
     latestWorkspaceSeed,
   );
-  const {
-    settings: draftSettings,
-    composerMode: draftComposerMode,
-    workspace: draftWorkspace,
-  } = useNewConversationDraftFields(epicId, seed);
+  const { settings: draftSettings, workspace: draftWorkspace } =
+    useNewConversationDraftFields(epicId, seed);
   const hasSubmittableContent = useHasSubmittableContent(epicId, seed);
   const hasPendingFileAttachment = useHasPendingFileAttachment(epicId, seed);
   const [initialContent] = useState<JsonContent>(
@@ -1093,9 +1097,6 @@ export function NewConversationModalBody(props: {
   );
   const setSettings = useNewConversationModalStore(
     (state) => state.setSettings,
-  );
-  const setComposerMode = useNewConversationModalStore(
-    (state) => state.setComposerMode,
   );
   const clearDraft = useNewConversationModalStore((state) => state.clearDraft);
   // Record this epic's name on the draft patch so the drafts list can name
@@ -1160,7 +1161,6 @@ export function NewConversationModalBody(props: {
     {
       hostClient,
       hostId: resolvedHostId,
-      tuiOnly: draftComposerMode === "terminal",
       chatLineCarriesAutoMode: null,
       ultracodeCarried,
       // The key `useInTaskSandboxStagingSurface` stages under below; a named
@@ -1168,6 +1168,7 @@ export function NewConversationModalBody(props: {
       stagedSurfaceKey:
         hostId === null ? newConversationSurfaceKey(epicId) : null,
       sendsToRestingSandbox: false,
+      defaultsSignedOutAccount: true,
     },
   );
   // A stage's kept pick goes to this modal's draft, as its own emit does,
@@ -1176,9 +1177,13 @@ export function NewConversationModalBody(props: {
   // commit, and must find this installed.
   useLayoutEffect(() => {
     toolbarStore.setState({
-      onShownPickKept: (settings) => setSettings(epicId, settings),
+      onShownPickKept: (settings) =>
+        handleToolbarSettingsChange(
+          settings,
+          toolbarStore.getState().accountChosen,
+        ),
     });
-  }, [epicId, setSettings, toolbarStore]);
+  }, [handleToolbarSettingsChange, toolbarStore]);
   // A draft whose account a person chose keeps it; otherwise its Terminal login
   // starts on the default account.
   const draftAccountFollowsDefault = useNewConversationModalStore((state) => {
@@ -1193,7 +1198,12 @@ export function NewConversationModalBody(props: {
     toolbarStore.getState().setAccountChosen(!draftAccountFollowsDefault);
   }, [draftAccountFollowsDefault, toolbarStore]);
   const surfaceActive = useSurfaceActivity();
-  useSignedOutTerminalDefaultAccount(toolbarStore, surfaceActive, hostClient);
+  const defaultAccountReady = useSignedOutTerminalDefaultAccount(
+    toolbarStore,
+    surfaceActive,
+    hostClient,
+    resolvedHostId,
+  );
   const harnessId = useStore(
     toolbarStore,
     (state) => state.selection.harnessId,
@@ -1201,6 +1211,12 @@ export function NewConversationModalBody(props: {
   const profileId = useStore(
     toolbarStore,
     (state) => state.selection.profileId,
+  );
+  const profileRemoved = useProfilePinRemoved(
+    hostClient,
+    harnessId,
+    profileId,
+    surfaceActive,
   );
   const mentionIntent = useMemo(
     () =>
@@ -1220,7 +1236,6 @@ export function NewConversationModalBody(props: {
     false,
     resolvedHostId,
   );
-  const chatComposerActive = draftComposerMode === "chat";
   useComposerPickerItems({
     pickerStore,
     hostClient,
@@ -1228,33 +1243,26 @@ export function NewConversationModalBody(props: {
     profileId,
     mentionRoots,
     currentEpicId: epicId,
-    // Skip the eager catalog fetch when the modal is in Terminal mode: the chat
-    // editor is hidden and cannot be pasted into. Mirrors `chatEditorIsActive`.
-    isActive: chatComposerActive,
+    isActive: true,
     // No chat exists yet, so there is nothing a `/btw` could fork.
     localSlashCommands: NO_LOCAL_SLASH_COMMANDS,
   });
 
   // Creates bind to the SUBMIT client: host-frozen for the resolved host, so a
-  // derivation move between two awaits in the terminal chain cannot re-point
-  // later RPCs. Reads above stay on the mutable read client on purpose.
+  // derivation move between two awaits cannot re-point later RPCs. Reads above stay on the mutable read client on purpose.
   const createChat = useEpicCreateChatForHostClient(submitTarget.client);
   // Only for the deferred create's seed-hold release closure - this surface has
   // no query of its own. Captured here rather than inside the submit so the
   // closure the marker holds outlives this modal, which closes synchronously on
   // submit while the create is still in flight.
   const queryClient = useQueryClient();
-  const terminalAgentCreate = useCreateTuiAgentForClient(
-    submitTarget.client,
-    resolvedHostId ?? UNKNOWN_HOST_PLACEHOLDER,
-  );
   const { isSubmitting, handStagedSandbox } = useStagedTaskAttachment({
     epicId,
     sessionHostId,
     placementHostId: resolvedHostId,
     sessionClient: sessionHostClient,
     placementClient: submitTarget.client,
-    otherCreatePending: createChat.isPending || terminalAgentCreate.isPending,
+    otherCreatePending: createChat.isPending,
   });
   const resolvedWorkspace = useResolvedWorkspaceFolders(
     draftWorkspace,
@@ -1355,16 +1363,12 @@ export function NewConversationModalBody(props: {
     paste,
     hasPendingFileAttachment,
   );
-  const pickedModelSlug = useStore(
+  const modelSlug = useStore(
     toolbarStore,
-    (state) => state.values.selection.modelSlug,
+    (state) => state.selection.modelSlug,
   );
   const chipModel = useStore(toolbarStore, chipModelName);
   const chooseAnotherHostLabel = useStageFallbackHostLine(resolvedHostId);
-  const pickedHarnessId = useStore(
-    toolbarStore,
-    (state) => state.values.selection.harnessId,
-  );
   const {
     hint: agentHint,
     blocked: agentBlocked,
@@ -1376,16 +1380,19 @@ export function NewConversationModalBody(props: {
     client: hostClient,
     hostId: resolvedHostId,
     harnessId,
-    pickedHarnessId,
-    pickedModelSlug,
+    modelSlug,
     chipModel,
     chooseAnotherHostLabel,
-    active: chatComposerActive,
+    active: true,
     stagedAhead: workspaceGate.stagedAhead,
+    defaultAccountReady,
+    profileRemoved,
     stagedSurfaceKey: stagingSurfaceKey(sandboxStaging),
     onOpenTerminalInstead: openTerminalInstead,
     onChooseAnotherHost: () => {
-      useStagedSandboxStore.getState().clear(newConversationSurfaceKey(epicId));
+      void useStagedSandboxStore
+        .getState()
+        .pick(newConversationSurfaceKey(epicId), null, resolvedHostId);
       dismissHostNotice();
     },
   });
@@ -1421,31 +1428,10 @@ export function NewConversationModalBody(props: {
     }),
     [epicId, openTile, tabId],
   );
-  // The latest resubmit, set below once `handleSubmit` and the terminal
-  // dispatch are declared.
-  const stagedSubmitRef = useRef<() => StagedResubmit>(() => false);
-  // A terminal agent's Start that a staged sandbox took: launched on the new
-  // host in phase 2, as the chat send resubmits there. The stage keeps it, and
-  // the host keeps this body, so closing the modal while the sandbox boots
-  // does not drop it.
-  const stagedTerminalLaunch = useStagedTerminalLaunch(
-    stagingSurfaceKey(sandboxStaging),
-  );
-  const stagedProviders = useProvidersListForClient(hostClient, {
-    enabled: stagedTerminalLaunch !== null,
-    subscribed: stagedTerminalLaunch !== null,
-  });
-  // Phase 2 resubmits once the new host's catalog has answered, so the
-  // selection holds its default model, or none when it offers no agent: that
-  // resubmit is refused, and the line says the sandbox is awake but cannot
-  // run one. A Start also waits for its providers, which say whether the
-  // profile is offered there.
+  // Phase 2 settles once the new host's catalog has answered, so the line says
+  // the sandbox is awake and what it can run.
   const catalogSettled = useStore(toolbarStore, (s) =>
     catalogSettledFor(s, resolvedHostId),
-  );
-  const submitOnSandbox = useCallback(
-    (): StagedResubmit => stagedSubmitRef.current(),
-    [],
   );
   // Folders picked on the old host are not the new one's: the draft takes the
   // new host's workspace, which starts empty, before the resubmit.
@@ -1455,14 +1441,8 @@ export function NewConversationModalBody(props: {
   useStagedSandboxHandoff({
     surfaceKey: stagingSurfaceKey(sandboxStaging),
     resolvedHostId,
-    canSubmit: stagedResubmitReady({
-      catalogSettled,
-      launch: stagedTerminalLaunch,
-      canSubmit,
-      canStart: [canMutate, workspaceCanStart, !isSubmitting],
-      providers: stagedProviders,
-    }),
-    submit: submitOnSandbox,
+    canSubmit: catalogSettled && canSubmit,
+    submit: refuseSandboxResubmit,
     prepareHandoff: prepareSandboxHandoff,
     // The epic's tabs share its stage; the handoff is the sending tab's,
     // gone with its host (the tab closed).
@@ -1506,7 +1486,7 @@ export function NewConversationModalBody(props: {
   );
   const { dictationControl, dictationPreparing } = useComposerDictation({
     editorRef,
-    isActive: chatComposerActive,
+    isActive: true,
   });
   // The workspace picker browses the host the chat will be CREATED on - the
   // placement's resolved host, whichever tier answered (a caller-named host,
@@ -1536,16 +1516,6 @@ export function NewConversationModalBody(props: {
       hostScope={workspaceHostScope}
     />
   );
-  const switcher = (
-    <ComposerModeSwitcher
-      composerMode={draftComposerMode}
-      disabled={false}
-      onSwitch={() => {
-        setComposerMode(epicId, nextComposerMode(draftComposerMode));
-      }}
-    />
-  );
-  const header = <NewConversationModalHeader switcher={switcher} />;
   // §54 refusal copy, as on the landing composer. The G4 re-point used to
   // share this slot; it narrates as a toast now, and only when it actually
   // reset staged intent.
@@ -1646,13 +1616,7 @@ export function NewConversationModalBody(props: {
       if (editorRef.current === null) return;
       const toolbar = toolbarStore.getState();
       if (toolbar.selection.modelSlug.length === 0) return;
-      const settings = buildChatRunSettings({
-        selection: toolbar.selection,
-        permission: toolbar.permission,
-        reasoning: toolbar.reasoning,
-        serviceTier: toolbar.serviceTier,
-        ultracode: toolbar.ultracode,
-      });
+      const settings = buildChatRunSettings(toolbar);
       if (settings.model.length === 0) return;
       // Global, single-selection billing context captured at create time; it
       // rides as a sibling of the per-chat settings on the initial message.
@@ -1986,8 +1950,9 @@ export function NewConversationModalBody(props: {
       const attempt = Symbol();
       stagedSubmitAttempt.current = attempt;
       const account = signedInUserId();
-      const settings = pickedRunSettings(toolbarStore.getState());
-      const settingsKey = JSON.stringify(settings);
+      const toolbar = toolbarStore.getState();
+      const settings = buildChatRunSettings(toolbar);
+      const settingsKey = JSON.stringify(toolbar.values);
       const revision =
         useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
           ?.revision ?? 0;
@@ -2001,8 +1966,7 @@ export function NewConversationModalBody(props: {
             stagedSubmitAttempt.current !== attempt ||
             readStagedSandbox(stagedKey) !== staged ||
             signedInUserId() !== account ||
-            JSON.stringify(pickedRunSettings(toolbarStore.getState())) !==
-              settingsKey ||
+            JSON.stringify(toolbarStore.getState().values) !== settingsKey ||
             (useNewConversationModalStore.getState().draftPatchesByEpicId[
               epicId
             ]?.revision ?? 0) !== revision
@@ -2093,9 +2057,9 @@ export function NewConversationModalBody(props: {
     // the next early return is added beside rather than into. ("The modal
     // unmounts between uses" would also bound it, but that is a fact about a
     // Dialog someone can make persistent without ever reading this file.)
-    const isReentry = submitReentryInProgress.current;
-    submitReentryInProgress.current = false;
-    if (!isReentry) submitReentryAttempt.current = 0;
+    const reentryAccount = startingReentry.current;
+    startingReentry.current = null;
+    if (reentryAccount === null) submitReentryAttempt.current = 0;
     // The ENTRY gate, restored. `submitPreparedDraft` re-checks `canSubmit`
     // live at the end, which is the check that matters for a condition that
     // arrives DURING the read - but without one here, a Cmd/Ctrl+Enter pressed
@@ -2105,6 +2069,16 @@ export function NewConversationModalBody(props: {
     // before resolution finished, the live check passed and the chat was
     // created from a keystroke the user had every reason to read as a no-op.
     if (!canSubmit) return;
+    const submittedAccount: ComposerSubmitAccount = {
+      ...toolbarStore.getState().selection,
+      hostId: resolvedHostId,
+    };
+    if (
+      reentryAccount !== null &&
+      submitAccountChangedOnHost(reentryAccount, submittedAccount)
+    ) {
+      return;
+    }
     if (sandboxAgentRefusal !== null) {
       raiseSendRefusal();
       return;
@@ -2367,6 +2341,15 @@ export function NewConversationModalBody(props: {
             // means "this request carries hash-only nodes the host must
             // resolve", and reading it off `inlined` makes it impossible to
             // claim that of a document a late paste left fully inline.
+            // Keep the draft if a provider update changed this host's account
+            // while its attachments were being prepared.
+            if (
+              submitAccountChangedOnHost(submittedAccount, {
+                ...toolbarStore.getState().selection,
+                hostId: submitTargetRef.current.resolvedHostId,
+              })
+            )
+              return;
             submitPreparedDraftRef.current(inlined, wireHashes.length > 0);
           },
         });
@@ -2389,25 +2372,15 @@ export function NewConversationModalBody(props: {
           // holds by ARGUMENT about today's control flow, not by construction,
           // and the argument dies the day someone adds an await to the fast
           // path.
-          if (!submitReentryQueued.current) submitReentryAttempt.current = 0;
+          if (submitReentryAccount.current === null)
+            submitReentryAttempt.current = 0;
           return;
         }
         submitReentryRequested.current = false;
         submitReentryAttempt.current += 1;
-        submitReentryInProgress.current = true;
-        // THE GAP IS A MACROTASK, NOT A COMMIT. This runs in a promise
-        // continuation, so React schedules the render through the Scheduler's
-        // MessageChannel instead of flushing inline, and the browser can
-        // dispatch queued input before the layout effect runs. The latch was
-        // released four lines up, so a keystroke landing in that window starts
-        // its OWN flight and the queued re-entry is then turned away by
-        // `draftImagePrepFlight` and silently dropped.
-        //
-        // That costs nothing: the user's own submit re-reads the live document
-        // and sends it, which is the same outcome the re-entry existed to
-        // produce - one send, current text. Recorded because the direct call
-        // this replaced could not be dropped, so the property is new.
-        submitReentryQueued.current = true;
+        // The scheduled render can yield to another explicit Send. Only the
+        // layout effect consumes this automatic retry's account.
+        submitReentryAccount.current = submittedAccount;
         setSubmitReentryTick((tick) => tick + 1);
       },
     ).catch((error: unknown) => {
@@ -2471,126 +2444,17 @@ export function NewConversationModalBody(props: {
   useLayoutEffect(() => {
     if (submitReentryTick === handledSubmitReentryTick.current) return;
     handledSubmitReentryTick.current = submitReentryTick;
-    submitReentryQueued.current = false;
+    const account = submitReentryAccount.current;
+    submitReentryAccount.current = null;
+    if (account === null) return;
+    startingReentry.current = account;
     handleSubmit();
   }, [submitReentryTick, handleSubmit]);
-  // Whether the create was sent: false on a refusal, which says why inline.
-  const dispatchStartTerminal = useCallback(
-    (launch: TerminalAgentLaunch): boolean => {
-      if (!canMutate || !workspaceCanStart) return false;
-      if (teamSandboxHarnessBlocked(launch.harnessId)) {
-        raiseHostNotice({
-          kind: "refused",
-          message: TEAM_SANDBOX_HARNESS_UNAVAILABLE,
-          action: null,
-        });
-        return false;
-      }
-      // Same §54 gate as `handleSubmit`, and for the same ordering reason:
-      // `cleanupAfterSubmit` runs before the async create, so a placement that
-      // cannot be created on must be refused here or the draft is gone before
-      // anything reports the failure.
-      const placementVerdict = resolveLandingPlacement(submitTarget);
-      if (placementVerdict.kind === "refused") {
-        raiseHostNotice({
-          kind: "refused",
-          message: placementVerdict.message,
-          action: null,
-        });
-        return false;
-      }
-      // The staged key and this create both derive from the same captured
-      // submitTarget (see `handleSubmit`), so no render-vs-live drift check.
-      const activeHostId = placementVerdict.hostId;
-      recordPlacement(activeHostId);
-      const worktreeIntent = worktreeIntentForSubmit();
-      const workspaceMode = deriveWorkspaceMode(
-        draftWorkspaceFolderCount,
-        worktreeIntent,
-      );
-      if (worktreeIntent !== null) {
-        rememberEpicIntent(epicId, activeHostId, worktreeIntent, Date.now());
-      }
-      cleanupAfterSubmit();
-      void terminalAgentCreate
-        .create({
-          epicId,
-          tabId,
-          parentId,
-          title: "",
-          placement,
-          harnessId: launch.harnessId,
-          model: launch.model,
-          reasoningEffort: launch.reasoningEffort,
-          forkSourceHarnessSessionId: null,
-          sourceTuiAgentId: null,
-          sourceProfileId: null,
-          onStatusChange: null,
-          worktreeIntent,
-          workspaceMode,
-          terminalAgentArgs: launch.terminalAgentArgs,
-          profileId: launch.profileId,
-        })
-        .catch(() => undefined);
-      return true;
-    },
-    [
-      canMutate,
-      cleanupAfterSubmit,
-      submitTarget,
-      draftWorkspaceFolderCount,
-      epicId,
-      parentId,
-      placement,
-      raiseHostNotice,
-      recordPlacement,
-      rememberEpicIntent,
-      tabId,
-      teamSandboxHarnessBlocked,
-      terminalAgentCreate,
-      worktreeIntentForSubmit,
-      workspaceCanStart,
-    ],
-  );
-  const handleStartTerminal = useCallback(
-    (launch: TerminalAgentLaunch) => {
-      if (!canMutate || !workspaceCanStart) return;
-      // A staged sandbox takes the Start as it takes a send.
-      if (stagedSend.intercept("terminal", launch)) return;
-      dispatchStartTerminal(launch);
-    },
-    [canMutate, dispatchStartTerminal, stagedSend, workspaceCanStart],
-  );
-  // A layout effect, so the staged handoff's effect (a passive one, declared
-  // earlier) reads this render's resubmit, not the last one's. Only a terminal
-  // agent's Start is resubmitted on the sandbox, assembled again for it: a
-  // send hands its message to the task instead. No launch on the new host is
-  // no agent there.
-  useLayoutEffect(() => {
-    const providers = stagedProviders.data?.providers;
-    const removedProfiles = stagedProviders.data?.removedProfiles ?? [];
-    stagedSubmitRef.current =
-      stagedTerminalLaunch === null
-        ? () => false
-        : () => {
-            const launch = stagedTerminalLaunchOnHost(
-              stagedTerminalLaunch,
-              toolbarStore.getState(),
-              providers,
-              removedProfiles,
-            );
-            if (launch === null) return false;
-            return dispatchStartTerminal(launch)
-              ? true
-              : Promise.resolve(false);
-          };
-  }, [
-    dispatchStartTerminal,
-    stagedProviders.data,
-    stagedTerminalLaunch,
-    toolbarStore,
-  ]);
-  usePrimaryActionShortcut(chatComposerActive, handleSubmit);
+  const submitFromComposer = useCallback(() => {
+    submitReentryAccount.current = null;
+    handleSubmit();
+  }, [handleSubmit]);
+  usePrimaryActionShortcut(true, submitFromComposer);
   const handleDocumentChange = useCallback(
     (content: JsonContent, selection: { from: number; to: number }) => {
       setContent(epicId, content);
@@ -2621,8 +2485,7 @@ export function NewConversationModalBody(props: {
         pickerStore={pickerStore}
         editorRef={editorRef}
         toolbarStore={toolbarStore}
-        composerMode={draftComposerMode}
-        chatEditorIsActive={chatComposerActive}
+        chatEditorIsActive
         editorClassName={COMPOSER_EDITOR_CLASSNAME}
         initialContent={initialContent}
         initialSelection={initialSelection}
@@ -2631,9 +2494,12 @@ export function NewConversationModalBody(props: {
         editorReadOnly={false}
         attachmentPending={attachmentPending}
         workspaceDisabledHint={composerDisabledHint}
-        stagedAhead={workspaceGate.stagedAhead}
         placeholder={null}
-        header={header}
+        header={
+          <span className="text-sm font-medium text-foreground">
+            Start a new agent
+          </span>
+        }
         topBanner={
           <>
             {stagedSend.line}
@@ -2679,12 +2545,10 @@ export function NewConversationModalBody(props: {
         // chat picker instead.
         terminalLoginSurface={null}
         // The pinned host, else this composer's surface-pin resolution - the
-        // same id `hostClient` above resolves, so the toolbar's and terminal
-        // launcher's pickers offer this host's harnesses/models/profiles and
-        // create profiles on it.
+        // same id `hostClient` above resolves, so the toolbar's picker
+        // offers this host's harnesses/models/profiles and creates profiles on it.
         hostId={resolvedHostId}
-        onSubmit={handleSubmit}
-        onStartTerminal={handleStartTerminal}
+        onSubmit={submitFromComposer}
         onDocumentChange={handleDocumentChange}
         onSelectionChange={handleSelectionChange}
       />
@@ -2792,9 +2656,7 @@ function useStagedTaskAttachment(input: {
 /**
  * Workspace seed that drives the modal's workspace controls + submit intent.
  * For a child (per-row `+`, `parentId !== null`) it inherits the PARENT's
- * binding so the child lands in the parent's worktree. The parent may be a chat
- * OR a terminal agent (both live in the chats tree), so its real owner kind
- * drives the binding lookup. Read on the active host (the modal always creates
+ * binding so the child lands in the parent's worktree. Read on the active host (the modal always creates
  * there); an unbound/remote parent falls back to an empty workspace the user can
  * adjust via the controls. For a top-level chat it uses the latest-conversation
  * seed.
@@ -2822,11 +2684,9 @@ function useModalWorkspaceSeed(args: {
     parentId === null ? epicId : null,
     resolvedHostId === null ? null : { hostId: resolvedHostId, hostClient },
   );
-  // The parent can be a chat or a terminal agent; read its real kind so the
-  // binding lookup matches. Defaulting to "chat" would miss a terminal-agent
-  // parent's binding and seed the child from the wrong/empty workspace.
+  // `null` while the parent's record has not projected, which holds the
+  // binding read.
   const parentOwnerKind = useEpicNodeOwnerKind(parentId ?? "");
-  const parentWorkspaceFolders = useEpicNodeWorkspaceFolders(parentId ?? "");
   const parentInheritance = useOwnerWorkspaceInheritanceSeed({
     client: hostClient,
     hostId: resolvedHostId,
@@ -2834,7 +2694,6 @@ function useModalWorkspaceSeed(args: {
     ownerId: parentId ?? "",
     ownerKind: parentOwnerKind,
     enabled: parentId !== null,
-    fallbackWorkspaceFolders: parentWorkspaceFolders,
   });
   return useMemo<LatestConversationWorkspaceSeed | null>(() => {
     // Top-level: seed from the latest conversation.
@@ -2868,20 +2727,18 @@ function useModalWorkspaceSeed(args: {
 function useNewConversationDraftFields(
   epicId: string,
   seed: NewConversationModalSeed,
-): Pick<NewConversationModalSeed, "settings" | "composerMode" | "workspace"> {
+): Pick<NewConversationModalSeed, "settings" | "workspace"> {
   const draftFields = useNewConversationModalStore(
     useShallow((state) => {
       const patch = state.draftPatchesByEpicId[epicId];
       return {
         settings: patch?.settings ?? null,
-        composerMode: patch?.composerMode ?? null,
         workspace: patch?.workspace ?? null,
       };
     }),
   );
   return {
     settings: draftFields.settings ?? seed.settings,
-    composerMode: draftFields.composerMode ?? seed.composerMode,
     workspace: draftFields.workspace ?? seed.workspace,
   };
 }
@@ -2899,12 +2756,13 @@ function usePlacementAgentGates(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
   readonly harnessId: GuiHarnessId | null;
-  readonly pickedHarnessId: GuiHarnessId | null;
-  readonly pickedModelSlug: string;
+  readonly modelSlug: string;
   readonly chipModel: string;
   readonly chooseAnotherHostLabel: string;
   readonly active: boolean;
   readonly stagedAhead: boolean;
+  readonly defaultAccountReady: boolean;
+  readonly profileRemoved: boolean;
   readonly stagedSurfaceKey: string | null;
   readonly onOpenTerminalInstead: () => void;
   readonly onChooseAnotherHost: () => void;
@@ -2925,8 +2783,8 @@ function usePlacementAgentGates(input: {
     active,
   });
   const stagedSignInCheck = useStagedSendSignInCheck({
-    harnessId: input.pickedHarnessId,
-    modelSlug: input.pickedModelSlug,
+    harnessId: input.harnessId,
+    modelSlug: input.modelSlug,
     modelName: input.chipModel,
     active: active && stagedAhead,
     chooseAnotherHostLabel: input.chooseAnotherHostLabel,
@@ -2939,10 +2797,12 @@ function usePlacementAgentGates(input: {
       : readStagedSandbox(input.stagedSurfaceKey);
   const stagedCheck = stage === null ? null : stagedSignInCheck.check(stage);
   const checking = stagedCheck?.pending === true ? stagedCheck : null;
+  const accountHint = input.defaultAccountReady ? null : ACCOUNTS_LOADING_HINT;
   if (!active || stagedAhead) {
+    const hint = checking?.message ?? (active ? accountHint : null);
     return {
-      hint: checking?.message ?? null,
-      blocked: checking !== null,
+      hint,
+      blocked: hint !== null,
       refusal: null,
       sendRefusal: stagedCheck,
       stagedSignInCheck,
@@ -2950,8 +2810,9 @@ function usePlacementAgentGates(input: {
     };
   }
   return {
-    hint: packGate.hint,
-    blocked: packGate.blocked,
+    hint: packGate.hint ?? accountHint,
+    blocked:
+      packGate.blocked || !input.defaultAccountReady || input.profileRemoved,
     refusal: sandboxAgentGate.notice,
     sendRefusal: sandboxAgentGate.notice,
     stagedSignInCheck,
@@ -2983,76 +2844,21 @@ function useNewConversationModalSeed(
       settings:
         runSettingsSeed.epicRunSettings ??
         runSettingsSeed.globalLastRunSettings ??
-        latestSettingsSeed.settings,
-      composerMode: latestSettingsSeed.composerMode,
+        latestSettingsSeed,
       workspace: latestWorkspaceSeed?.workspace ?? globalWorkspace,
     }),
     [globalWorkspace, latestSettingsSeed, latestWorkspaceSeed, runSettingsSeed],
   );
 }
 
-function useLatestConversationSettingsSeed(): {
-  readonly settings: ChatRunSettings | null;
-  readonly composerMode: ComposerMode;
-} {
-  const projection = useEpicStore(
-    useShallow((state) => ({
-      chats: state.chats,
-      tuiAgents: state.tuiAgents,
-    })),
-  );
-  const fallbackComposerMode = useSettingsStore((state) => state.composerMode);
-  const defaults = useSettingsStore(
-    useShallow((state) => ({
-      defaultPermission: state.defaultPermission,
-      defaultServiceTier: state.defaultServiceTier,
-    })),
-  );
+function useLatestConversationSettingsSeed(): ChatRunSettings | null {
+  const chats = useEpicStore((state) => state.chats);
   return useMemo(() => {
-    const latest = latestCreatedConversationOwner(projection);
-    if (latest === null) {
-      return {
-        settings: null,
-        composerMode: fallbackComposerMode,
-      };
-    }
-    if (latest.ownerKind === "chat") {
-      const settings = projection.chats.byId[latest.id].settings ?? null;
-      return {
-        settings: settings === null ? null : { ...settings, ultracode: false },
-        composerMode: "chat",
-      };
-    }
-    const agent = projection.tuiAgents.byId[latest.id];
-    if (agent.harnessId === null) {
-      // Nothing to seed FROM. A cross-host replica whose cloud row predates
-      // `runSettingsSummary` cannot say what it runs, and a composer seeded
-      // with a guessed harness would create the next agent under it. Fall back
-      // to the same "no memory yet" answer an epic with no prior agent gives.
-      return { settings: null, composerMode: fallbackComposerMode };
-    }
-    return {
-      settings: {
-        ultracode: false,
-        harnessId: agent.harnessId,
-        model: agent.model ?? "",
-        permissionMode: defaults.defaultPermission,
-        reasoningEffort: agent.reasoningEffort,
-        serviceTier:
-          defaults.defaultServiceTier.trim().length === 0
-            ? null
-            : defaults.defaultServiceTier,
-        // Epic Mode was removed: seed the one remaining mode rather than
-        // carrying a legacy value off the source agent.
-        agentMode: "regular",
-        profileId: agent.profileId,
-        // TUI agents carry no billing context; seed Personal (the store
-        // default). The composer lets the user switch before sending.
-        accountContext: { type: "PERSONAL" },
-      },
-      composerMode: "terminal",
-    };
-  }, [defaults, fallbackComposerMode, projection]);
+    const latest = latestCreatedConversationOwner({ chats });
+    if (latest === null) return null;
+    const settings = chats.byId[latest.id].settings ?? null;
+    return settings === null ? null : { ...settings, ultracode: false };
+  }, [chats]);
 }
 
 function useGlobalWorkspaceSnapshot(

@@ -171,11 +171,7 @@ interface ArtifactTreePanelBodyProps {
 type TreeFilterFn = (type: string | null | undefined) => boolean;
 
 const ARTIFACTS_TREE_FILTER: TreeFilterFn = (type) =>
-  type !== null &&
-  type !== undefined &&
-  type !== "chat" &&
-  type !== "terminal" &&
-  type !== "terminal-agent";
+  type !== null && type !== undefined && type !== "chat" && type !== "terminal";
 
 const EMPTY_SELECTED_IDS: ReadonlySet<string> = new Set<string>();
 const noopToggleSelection = (_id: string): void => undefined;
@@ -646,7 +642,6 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
         expandedIds,
         tree: state.tree,
         treeFilter: ARTIFACTS_TREE_FILTER,
-        emitFilter: ARTIFACTS_TREE_FILTER,
         visibleIds,
         comparator,
         // Artifacts carry no replicated stamp, so there is no better clock
@@ -1306,7 +1301,6 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
 
         {showAdd && !isRenaming && !selectionMode ? (
           <ArtifactAddChildButton
-            epicId={epicId}
             nodeId={nodeId}
             canMutate={canMutate}
             addChildIsPending={addChildIsPending}
@@ -1687,7 +1681,6 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
 }
 
 interface ArtifactAddChildButtonProps {
-  readonly epicId: string;
   readonly nodeId: string;
   readonly canMutate: boolean;
   readonly addChildIsPending: boolean;
@@ -1696,14 +1689,7 @@ interface ArtifactAddChildButtonProps {
 }
 
 function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
-  const {
-    epicId,
-    nodeId,
-    canMutate,
-    addChildIsPending,
-    isDisconnected,
-    onAdd,
-  } = props;
+  const { nodeId, canMutate, addChildIsPending, isDisconnected, onAdd } = props;
   const disabled = !canMutate || addChildIsPending;
   const disabledTooltip = isDisconnected ? "Reconnect to make changes." : null;
   const { ariaDisabled, nativeDisabled } = resolveDisabledPresentation(
@@ -1779,17 +1765,9 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
       open={open}
       onOpenChange={setOpen}
       menuPlacement="row"
-      epicId={epicId}
       menuTestId={`epic-sidebar-add-menu-${nodeId}`}
       itemTestId={(t) => `epic-sidebar-add-${t}-${nodeId}`}
       onAdd={onAdd}
-      // Artifacts carry no host, so there is no terminal-agent child here -
-      // only the four artifact kinds (spec / ticket / story / review).
-      onAddTerminalAgent={undefined}
-      terminalAgentWorkspaceSeed={null}
-      terminalAgentHostScope={undefined}
-      terminalAgentStagingKey={undefined}
-      tuiAgentPending={undefined}
       excludeTypes={ARTIFACT_PANEL_EXCLUDED_TYPES}
       disabledTypes={undefined}
       disabled={false}

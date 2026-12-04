@@ -3,7 +3,6 @@ import {
   modelsForHarness,
   readableModelMatch,
   resolveModelBySlug,
-  tuiHarnessIdSchema,
   type GuiAgentModelOption,
   type GuiHarnessId,
   type GuiHarnessOption,
@@ -17,7 +16,6 @@ import {
   agentGuiListHarnessesV100,
   agentGuiListHarnessesV91,
 } from "@traycer/protocol/host/agent/gui/contracts";
-import type { TuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import {
   Eye,
   FilePen,
@@ -29,35 +27,6 @@ import {
 export type ProviderId = GuiHarnessId;
 export type ModelOption = GuiAgentModelOption;
 export type HarnessOption = GuiHarnessOption;
-
-// Landing composer surface: a free-text chat prompt vs. launching a terminal
-// (TUI) agent. The switcher in `LandingComposer` flips between the two; the
-// chat path drives `actions.submit`, the terminal path `selectTerminalAgent`.
-export type ComposerMode = "chat" | "terminal";
-
-const COMPOSER_MODES: ReadonlyArray<ComposerMode> = ["chat", "terminal"];
-
-export const DEFAULT_COMPOSER_MODE: ComposerMode = "chat";
-
-const NEXT_COMPOSER_MODE_BY_ID: Readonly<Record<ComposerMode, ComposerMode>> = {
-  chat: "terminal",
-  terminal: "chat",
-};
-
-export function isComposerMode(value: string): value is ComposerMode {
-  return COMPOSER_MODES.some((mode) => mode === value);
-}
-
-export function nextComposerMode(mode: ComposerMode): ComposerMode {
-  return NEXT_COMPOSER_MODE_BY_ID[mode];
-}
-
-// Gate for the terminal-launch flow: a harness picked in the (shared) model
-// picker that isn't TUI-capable can't start a terminal agent. Derived from the
-// protocol schema (the single source of truth) rather than a re-listed literal,
-export function isTuiHarnessId(value: string): value is TuiHarnessId {
-  return tuiHarnessIdSchema.safeParse(value).success;
-}
 
 // Hand-written duplicate of the protocol's `permissionModeSchema`. It stays
 // hand-written because `PERMISSION_OPTIONS` below has to pair each mode with
@@ -628,8 +597,7 @@ export type ReasoningLevel = string;
 export type ReasoningLevelOption = AgentReasoningEffortOption;
 
 // Service / speed tier (e.g. Codex `"priority"` for Fast). The stored value is
-// the raw user preference - `""` means no tier requested. Codex sends it as
-// explicit Standard; other harnesses retain their own default behavior. The
+// the raw user preference - `""` means no tier requested. The
 // toolbar store clamps it to the selected model via
 // `normalizeServiceTierForModel` for both display and emit,
 // so a tier carried over from another model never shows or sends on a model
@@ -808,8 +776,12 @@ export function findReasoningLabel(
   return options.find((option) => option.id === level)?.label ?? level;
 }
 
-/** The selectable non-default tiers, in the model's advertised order. */
-export function nonDefaultServiceTiersForModel(
+function codexPriorityIsCatalogDefault(model: ModelOption): boolean {
+  return model.harnessId === "codex" && model.defaultServiceTier === "priority";
+}
+
+/** Selectable tiers in the model's advertised order. */
+export function selectableServiceTiersForModel(
   model: ModelOption | null,
 ): ReadonlyArray<ServiceTierOption> {
   if (model === null) return [];
@@ -817,7 +789,11 @@ export function nonDefaultServiceTiersForModel(
   const options = model.supportedServiceTiers.filter((option) => {
     if (seen.has(option.id)) return false;
     seen.add(option.id);
-    return option.id !== model.defaultServiceTier;
+    // Codex's catalog default alone doesn't request priority.
+    return (
+      option.id !== model.defaultServiceTier ||
+      codexPriorityIsCatalogDefault(model)
+    );
   });
   return options;
 }
@@ -825,7 +801,7 @@ export function nonDefaultServiceTiersForModel(
 export function serviceTierControlForModel(
   model: ModelOption | null,
 ): "none" | "toggle" | "menu" {
-  const count = nonDefaultServiceTiersForModel(model).length;
+  const count = selectableServiceTiersForModel(model).length;
   if (count === 0) return "none";
   return count === 1 ? "toggle" : "menu";
 }
@@ -836,7 +812,7 @@ export function selectedServiceTierOption(
 ): ServiceTierOption | null {
   const normalized = normalizeServiceTierForModel(value, model);
   return (
-    nonDefaultServiceTiersForModel(model).find(
+    selectableServiceTiersForModel(model).find(
       (option) => option.id === normalized,
     ) ?? null
   );
@@ -855,6 +831,7 @@ export function advertisedServiceTierOption(
 }
 
 export function standardServiceTierLabel(model: ModelOption | null): string {
+  if (model !== null && codexPriorityIsCatalogDefault(model)) return "Standard";
   return (
     model?.supportedServiceTiers.find(
       (option) => option.id === model.defaultServiceTier,
@@ -882,7 +859,7 @@ export function normalizeServiceTierForModel(
 ): ServiceTier {
   if (model === null) return value;
   const trimmed = value.trim();
-  return nonDefaultServiceTiersForModel(model).some(
+  return selectableServiceTiersForModel(model).some(
     (option) => option.id === trimmed,
   )
     ? trimmed

@@ -3,8 +3,8 @@ import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { useSignOutProviderProfile } from "@/hooks/providers/use-sign-out-provider-profile-mutation";
 import {
   brokeredProfileConnection,
-  useDisconnectBrokeredProfile,
-} from "@/hooks/providers/use-disconnect-brokered-profile-mutation";
+  useSignOutBrokeredProfile,
+} from "@/hooks/providers/use-sign-out-brokered-profile-mutation";
 import { useProfileRecordPersonAction } from "@/hooks/providers/use-profile-record-person-action-mutation";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useId, useState, type ReactNode } from "react";
@@ -67,7 +67,7 @@ import {
 import { ProfileEditDialogPresentation } from "./profile-edit-dialog-presentation";
 import { usePickedTeamLabel } from "@/components/settings/environment/team-pick-label";
 import { ProfilePersonActionConfirmation } from "./profile-person-action-confirmation";
-import { profilePersonActionLabel } from "./profile-person-action-copy";
+import { profilePersonActionLabel } from "@traycer-clients/shared/providers/profile-person-action-copy";
 
 type ProviderId = ProviderCliState["providerId"];
 
@@ -453,6 +453,7 @@ function ProfileEditAccountSection(props: {
   readonly onCloseAfterSignIn: () => void;
   readonly onFinishSignIn: (profile: ProviderProfile) => void;
   readonly signInOutcomes: ReauthSignInOutcomes | null;
+  readonly recordEnvironmentId: string | null;
 }): ReactNode {
   if (props.switchingAccount) {
     return (
@@ -470,6 +471,7 @@ function ProfileEditAccountSection(props: {
             : props.onCancelSwitchingAccount
         }
         signInOutcomes={props.signInOutcomes}
+        recordEnvironmentId={props.recordEnvironmentId}
       />
     );
   }
@@ -545,6 +547,7 @@ function ProfileSignOutAction(props: {
   readonly providerId: ProviderId;
   readonly profile: ProviderProfile;
   readonly environmentName: string | null;
+  readonly profileRecordsEnvironmentId: string | undefined;
   readonly recordAccount: boolean;
   readonly disabled: boolean;
   readonly onSignedOut: () => void;
@@ -552,14 +555,14 @@ function ProfileSignOutAction(props: {
   const localSignOut = useSignOutProviderProfile();
   const recordSignOut = useProfileRecordPersonAction(
     "sign-out",
-    props.recordAccount,
+    props.profileRecordsEnvironmentId,
   );
   const signOut = props.recordAccount ? recordSignOut : localSignOut;
   // authn's disconnect runs on the person's sign-in, never the host's.
   const connection = props.recordAccount
     ? null
     : brokeredProfileConnection(props.providerId, props.profile);
-  const disconnect = useDisconnectBrokeredProfile();
+  const brokeredSignOut = useSignOutBrokeredProfile();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const host = usePersonalPageHost();
   const supported = useHostSupportsMethod(
@@ -572,24 +575,21 @@ function ProfileSignOutAction(props: {
     return null;
   const environmentAccount = recordAccount || custodyClass === "brokered";
   const label = profilePersonActionLabel("sign-out");
-  const signOutOnHost = (): void =>
-    signOut.mutate(
-      { providerId: props.providerId, profileId: props.profile.profileId },
-      {
-        onSuccess: () => {
-          setConfirmOpen(false);
-          props.onSignedOut();
-        },
-      },
-    );
+  const signedOut = (): void => {
+    setConfirmOpen(false);
+    props.onSignedOut();
+  };
   const submit = (): void => {
     if (connection === null) {
-      signOutOnHost();
+      signOut.mutate(
+        { providerId: props.providerId, profileId: props.profile.profileId },
+        { onSuccess: signedOut },
+      );
       return;
     }
-    disconnect.mutate(connection, { onSuccess: signOutOnHost });
+    brokeredSignOut.mutate(connection, { onSuccess: signedOut });
   };
-  const pending = signOut.isPending || disconnect.isPending;
+  const pending = signOut.isPending || brokeredSignOut.isPending;
   return (
     <>
       <Button
@@ -636,13 +636,14 @@ interface ProfileRename {
 function useProfileRename(
   providerId: ProviderId,
   profile: ProviderProfile,
+  environmentId: string | undefined,
 ): ProfileRename {
   const client = useHostClient();
   const usesRecord = profileUsesRecord(profile);
   const nameRecord = useNameProfileRecordForClient(
     client,
     providerId,
-    usesRecord,
+    environmentId,
   );
   const renameProfile = useRenameProviderProfile();
   const answerProfileName = useProvidersAnswerProfileNameForClient(client);
@@ -744,6 +745,7 @@ function useProfileEnvironmentName(
 
 export function ProfileEditDialog(props: {
   readonly state: ProviderCliState;
+  readonly profileRecordsEnvironmentId?: string;
   readonly profile: ProviderProfile;
   readonly profiles: readonly ProviderProfile[];
   readonly canOauth: boolean;
@@ -774,8 +776,7 @@ export function ProfileEditDialog(props: {
     enabled: false,
     subscribed: false,
   }).data;
-  const recordAccount =
-    listOffersSignIns(providersList) && props.profile.aliases !== undefined;
+  const recordAccount = profileUsesRecord(props.profile);
   const environmentName = useProfileEnvironmentName(
     props.profile,
     providersList,
@@ -783,7 +784,7 @@ export function ProfileEditDialog(props: {
   const localRemoveProfile = useRemoveProviderProfile();
   const recordRemoveProfile = useProfileRecordPersonAction(
     "remove",
-    recordAccount,
+    props.profileRecordsEnvironmentId,
   );
   const removeProfile = recordAccount
     ? recordRemoveProfile
@@ -807,11 +808,16 @@ export function ProfileEditDialog(props: {
       props.onSelectedProfileIdChange,
     );
   };
-  const renameProfile = useProfileRename(providerId, props.profile);
+  const renameProfile = useProfileRename(
+    providerId,
+    props.profile,
+    props.profileRecordsEnvironmentId,
+  );
   const recolorProfile = useAccountProfileRecolorForClient(
     hostClient,
     providerId,
     props.profile,
+    props.profileRecordsEnvironmentId,
   );
   const [switchingAccountOverride, setSwitchingAccount] = useState<
     boolean | null
@@ -946,6 +952,7 @@ export function ProfileEditDialog(props: {
           providerId={providerId}
           profile={props.profile}
           environmentName={environmentName}
+          profileRecordsEnvironmentId={props.profileRecordsEnvironmentId}
           recordAccount={recordAccount}
           disabled={savePending}
           onSignedOut={() => props.onOpenChange(false)}
@@ -996,6 +1003,9 @@ export function ProfileEditDialog(props: {
       )}
 
       <ProfileEditAccountSection
+        recordEnvironmentId={
+          recordAccount ? (props.profileRecordsEnvironmentId ?? null) : null
+        }
         providerId={providerId}
         state={props.state}
         profile={props.profile}

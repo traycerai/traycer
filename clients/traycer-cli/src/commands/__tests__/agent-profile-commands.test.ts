@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Command } from "commander";
 import { A2A_PERMISSION_MODE_INSTRUCTION } from "@traycer/protocol/agent/agent-selection-guide-format";
-import { agentCreateDowngradeV32ToV20 } from "@traycer/protocol/host/agent/contracts";
+import { agentCreateDowngradeV33ToV20 } from "@traycer/protocol/host/agent/contracts";
 import {
   AGENT_CONFIGURE_SERVICE_TIER_REQUIRED_HOST_VERSION,
   AGENT_CREATE_SERVICE_TIER_REQUIRED_HOST_VERSION,
+  AGENT_CREATE_TARGET_HOST_REQUIRED_HOST_VERSION,
 } from "@traycer/protocol/host/registry";
 import { createAgentRequestSchemaV32 } from "@traycer/protocol/host/agent/shared";
 import { buildProgram } from "../../index";
@@ -87,9 +88,9 @@ function makeCtx(): CommandContext {
 function createOpts(profile: string | null) {
   return {
     epicId: "epic_1",
+    host: null,
     senderAgentId: "agent_parent",
     name: null,
-    surface: "gui",
     harness: "codex",
     model: null,
     reasoningEffort: null,
@@ -189,7 +190,10 @@ describe("agent create profile selection", () => {
     await buildAgentCreateCommand(createOpts(null))(makeCtx());
     expect(rpcMock).toHaveBeenLastCalledWith(
       "agent.create",
-      expect.objectContaining({ permissionMode: "full_access" }),
+      expect.objectContaining({
+        permissionMode: "full_access",
+        surface: null,
+      }),
     );
 
     await buildAgentCreateCommand({
@@ -222,6 +226,53 @@ describe("agent create profile selection", () => {
       "agent.create",
       expect.objectContaining({ profileSelection: { kind: "ambient" } }),
     );
+    expect(rpcMock.mock.calls[0]?.[1]).not.toHaveProperty(
+      "targetDefaultProfile",
+    );
+  });
+
+  it("forwards a foreign OS absolute workspace for a placed create with explicit ambient profile", async () => {
+    dispatchMock.mockResolvedValue({ agentId: "agent_child", warnings: [] });
+    const windowsWorkspace = String.raw`D:\src\traycer`;
+
+    await buildAgentCreateCommand({
+      ...createOpts("ambient"),
+      host: "Build box",
+      workspacePaths: [windowsWorkspace],
+    })(makeCtx());
+
+    expect(dispatchMock).toHaveBeenCalledWith(
+      "agent.create",
+      expect.objectContaining({
+        targetHost: "Build box",
+        profileSelection: { kind: "ambient" },
+        workspace: {
+          entries: [{ path: windowsWorkspace, workspacePath: null }],
+        },
+      }),
+      expect.any(Object),
+    );
+    expect(dispatchMock.mock.calls[0]?.[1]).not.toHaveProperty(
+      "targetDefaultProfile",
+    );
+  });
+
+  it("rejects a relative workspace path for a placed create before RPC", async () => {
+    const error = await buildAgentCreateCommand({
+      ...createOpts("ambient"),
+      host: "Build box",
+      workspacePaths: ["relative/workspace"],
+    })(makeCtx()).then(
+      () => {
+        throw new Error("expected a relative workspace path to be rejected");
+      },
+      (reason: unknown) => reason,
+    );
+
+    expect(error).toBeInstanceOf(CliError);
+    expect(error).toMatchObject({ code: CLI_ERROR_CODES.INVALID_ARGUMENT });
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(rpcMock).not.toHaveBeenCalled();
   });
 
   it("sends a managed selection for any other --profile value", async () => {
@@ -254,89 +305,34 @@ describe("agent create profile selection", () => {
     expect(rpcMock).not.toHaveBeenCalled();
   });
 
+  it("sends --host as targetHost and requires create@3.3", async () => {
+    dispatchMock.mockResolvedValue({ agentId: "agent_child", warnings: [] });
+
+    await buildAgentCreateCommand({
+      ...createOpts(null),
+      host: "Build box",
+    })(makeCtx());
+
+    expect(dispatchMock).toHaveBeenCalledWith(
+      "agent.create",
+      expect.objectContaining({
+        targetHost: "Build box",
+        targetDefaultProfile: true,
+      }),
+      expect.objectContaining({
+        requiredHostMethodVersion:
+          AGENT_CREATE_TARGET_HOST_REQUIRED_HOST_VERSION,
+      }),
+    );
+    expect(rpcMock).not.toHaveBeenCalled();
+  });
+
   it("never sends the legacy profileId field", async () => {
     rpcMock.mockResolvedValue({ agentId: "agent_child", warnings: [] });
 
     await buildAgentCreateCommand(createOpts("prof_work"))(makeCtx());
 
     expect(rpcMock.mock.calls[0]?.[1]).not.toHaveProperty("profileId");
-  });
-});
-
-describe("agent create surface and harness validation", () => {
-  async function expectInvalidArgument(
-    opts: Parameters<typeof buildAgentCreateCommand>[0],
-  ): Promise<CliError> {
-    const error = await buildAgentCreateCommand(opts)(makeCtx()).then(
-      () => null,
-      (rejection: unknown) => rejection,
-    );
-    expect(error).toBeInstanceOf(CliError);
-    if (!(error instanceof CliError)) throw new Error("unreachable");
-    expect(error.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
-    expect(rpcMock).not.toHaveBeenCalled();
-    expect(dispatchMock).not.toHaveBeenCalled();
-    return error;
-  }
-
-  it("rejects --surface without --harness locally", async () => {
-    const error = await expectInvalidArgument({
-      ...createOpts(null),
-      surface: "gui",
-      harness: null,
-    });
-    expect(error.message).toContain("--harness");
-    expect(error.message).toContain("codex");
-  });
-
-  it("rejects a harness the chosen surface does not support, naming the supported ones", async () => {
-    const error = await expectInvalidArgument({
-      ...createOpts(null),
-      surface: "tui",
-      harness: "kimi",
-    });
-    expect(error.message).toContain("kimi");
-    expect(error.message).toContain("(one of: claude)");
-  });
-
-  // The host only admits a terminal child it can message (`claude`), so the
-  // other terminal ids in the protocol schema are refused by the host with an
-  // untyped error. The CLI offers and accepts exactly the host's set.
-  it.each(["codex", "opencode", "cursor"])(
-    "rejects --surface tui --harness %s locally",
-    async (harness) => {
-      const error = await expectInvalidArgument({
-        ...createOpts(null),
-        surface: "tui",
-        harness,
-      });
-      expect(error.message).toContain(`'${harness}'`);
-      expect(error.message).toContain("(one of: claude)");
-    },
-  );
-
-  it("lists only the host-admitted terminal harness when --harness is missing", async () => {
-    const error = await expectInvalidArgument({
-      ...createOpts(null),
-      surface: "tui",
-      harness: null,
-    });
-    expect(error.message).toContain("(one of: claude)");
-  });
-
-  it("still sends --surface tui --harness claude to the host", async () => {
-    rpcMock.mockResolvedValue({ agentId: "agent_child", warnings: [] });
-
-    await buildAgentCreateCommand({
-      ...createOpts(null),
-      surface: "tui",
-      harness: "claude",
-    })(makeCtx());
-
-    expect(rpcMock).toHaveBeenCalledWith(
-      "agent.create",
-      expect.objectContaining({ surface: "tui", harnessId: "claude" }),
-    );
   });
 });
 
@@ -649,7 +645,7 @@ describe("version skew", () => {
   }
 
   it("refuses to downgrade an omitted --profile onto an old host", () => {
-    const downgraded = agentCreateDowngradeV32ToV20.downgradeRequest(
+    const downgraded = agentCreateDowngradeV33ToV20.downgradeRequest(
       cliCreateRequest(null),
     );
 
@@ -660,7 +656,7 @@ describe("version skew", () => {
   });
 
   it("refuses to downgrade an explicit --profile ambient onto an old host", () => {
-    const downgraded = agentCreateDowngradeV32ToV20.downgradeRequest(
+    const downgraded = agentCreateDowngradeV33ToV20.downgradeRequest(
       cliCreateRequest("ambient"),
     );
 
@@ -670,7 +666,7 @@ describe("version skew", () => {
   });
 
   it("refuses to drop full-access permissions on an old host even for a managed profile", () => {
-    const downgraded = agentCreateDowngradeV32ToV20.downgradeRequest(
+    const downgraded = agentCreateDowngradeV33ToV20.downgradeRequest(
       cliCreateRequest("prof_work"),
     );
 

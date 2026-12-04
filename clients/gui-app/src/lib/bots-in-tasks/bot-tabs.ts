@@ -22,13 +22,11 @@ import { taskChatTileRef } from "./open-task-pane";
 export function landingBotTiles(args: {
   readonly taskId: string;
   readonly chats: ChatsSlice;
-  readonly terminalAgentIds: ReadonlyArray<string>;
   readonly artifactIds: ReadonlyArray<string>;
   readonly sessionHostId: string;
 }): ReadonlyArray<EpicCanvasTileRef> {
   const census = censusOf({
     chatIds: args.chats.allIds,
-    terminalAgentIds: args.terminalAgentIds,
     artifactIds: args.artifactIds,
   });
   const records: ClassifiableTaskChat[] = [];
@@ -61,12 +59,10 @@ export function landingBotTiles(args: {
  */
 export function legacyTaskPaneRoles(args: {
   readonly chats: ChatsSlice;
-  readonly terminalAgentIds: ReadonlyArray<string>;
   readonly artifactIds: ReadonlyArray<string>;
 }): (chatId: string) => TilePaneRole | null {
   const census = censusOf({
     chatIds: args.chats.allIds,
-    terminalAgentIds: args.terminalAgentIds,
     artifactIds: args.artifactIds,
   });
   return (chatId) => {

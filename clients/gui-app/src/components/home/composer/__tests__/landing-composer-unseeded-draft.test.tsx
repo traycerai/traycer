@@ -121,7 +121,6 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
     resolveOwnerForCreate: (owner: LandingOwnerTeam | null) => owner,
     admitIntroDraft: () => null,
     submit: vi.fn(),
-    selectTerminalAgent: vi.fn(),
     startTaskOnStagedSandbox: vi.fn(),
     placementAdmitsTask: () => true,
     isPending: false,

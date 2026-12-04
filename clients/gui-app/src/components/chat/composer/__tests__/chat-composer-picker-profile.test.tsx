@@ -94,7 +94,6 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", async () => {
       serviceTier: "",
     },
     onSettingsChange: null,
-    tuiOnly: false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
     hostId: null,
@@ -352,7 +351,7 @@ function mountComposer() {
         mentionRoots={["/repo"]}
         runWorkingDirectory={null}
         fallbackToGlobalMentionRoots={false}
-        currentEpicId={null}
+        currentEpicId="epic-1"
         viewTabId={null}
         settingsSeed={null}
         fallbackSettingsSeed={null}

@@ -7,18 +7,7 @@ import {
   type ExplicitTilePlacement,
 } from "@/lib/canvas/tile-open/intent";
 
-/**
- * A row's `surface` is UI copy ("gui"/"tui"); opening a tile needs the
- * record-backed node kind. The two map 1:1 (the inverse of `surfaceOf` in
- * `use-agent-stop-controls`).
- */
-export function nodeKindForSurface(
-  surface: "gui" | "tui",
-): "chat" | "terminal-agent" {
-  return surface === "gui" ? "chat" : "terminal-agent";
-}
-
-/** Opens an agent as a tile: its chat, or a terminal agent's terminal. */
+/** Opens an agent's chat as a tile. */
 export type OpenAgentTile = (
   agent: AgentRow,
   event: MouseEvent<HTMLButtonElement>,
@@ -38,7 +27,7 @@ export function useOpenAgentTile(viewTabId: string): OpenAgentTile {
           node: {
             id: agent.id,
             instanceId: uuidv4(),
-            type: nodeKindForSurface(agent.surface),
+            type: "chat",
             name: agent.title,
             hostId: agent.hostId,
           },

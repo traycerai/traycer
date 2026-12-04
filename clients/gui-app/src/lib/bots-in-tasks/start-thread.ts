@@ -194,7 +194,6 @@ export function createBotThread(
   }
   const census = censusOf({
     chatIds: state.chats.allIds,
-    terminalAgentIds: state.tuiAgents.allIds,
     artifactIds: taskArtifactIds(state),
   });
   if (!isSettledBot(classifiableChat(chats[botChatId]), census)) return;

@@ -35,6 +35,7 @@ import {
 } from "@traycer/protocol/persistence/epic/schemas";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { STUB_ANNOTATION_ELEMENT } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 const resolveMocks = vi.hoisted(() => ({
   resolveDraftImageBytes: vi.fn<
@@ -195,7 +196,6 @@ function mountSubmit(args: {
       serviceTier: "auto",
     },
     onSettingsChange: null,
-    tuiOnly: false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
     hostId: null,
@@ -203,6 +203,7 @@ function mountSubmit(args: {
   return renderHook(() =>
     useChatComposerSubmit({
       taskId: args.taskId,
+      draftAddress: epic1Chat(args.taskId),
       editorRef: { current: args.editor },
       pickerStore: createComposerPickerStore(),
       toolbarStore,
@@ -671,7 +672,6 @@ function mountSubmitRerenderable(initial: {
       serviceTier: "auto",
     },
     onSettingsChange: null,
-    tuiOnly: false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
     hostId: null,
@@ -681,6 +681,7 @@ function mountSubmitRerenderable(initial: {
     (_props: { readonly draftBlobBridgeSupported: boolean }) =>
       useChatComposerSubmit({
         taskId: initial.taskId,
+        draftAddress: epic1Chat(initial.taskId),
         editorRef: { current: initial.editor },
         pickerStore: createComposerPickerStore(),
         toolbarStore,
@@ -765,7 +766,7 @@ describe("useChatComposerSubmit draft images - F5 live capability", () => {
     );
     useComposerDraftStore
       .getState()
-      .addBrowserAnnotation(taskId, annotationRecordFor(hash));
+      .addBrowserAnnotation(epic1Chat(taskId), annotationRecordFor(hash));
 
     const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
     const { result } = mountSubmitRerenderable({
@@ -811,7 +812,7 @@ describe("useChatComposerSubmit draft images - F5 live capability", () => {
     });
     useComposerDraftStore
       .getState()
-      .addBrowserAnnotation(taskId, canvasAnnotation);
+      .addBrowserAnnotation(epic1Chat(taskId), canvasAnnotation);
 
     const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
     const { result } = mountSubmitRerenderable({
@@ -858,7 +859,7 @@ describe("useChatComposerSubmit draft images - F5 live capability", () => {
     );
     useComposerDraftStore
       .getState()
-      .addBrowserAnnotation(taskId, annotationRecordFor(hash));
+      .addBrowserAnnotation(epic1Chat(taskId), annotationRecordFor(hash));
 
     const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
     const { result, rerender, bridgeSource } = mountSubmitRerenderable({
@@ -1038,7 +1039,6 @@ describe("useChatComposerSubmit draft images - /btw re-inlines before forking", 
         serviceTier: "auto",
       },
       onSettingsChange: null,
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       hostId: null,
@@ -1046,6 +1046,7 @@ describe("useChatComposerSubmit draft images - /btw re-inlines before forking", 
     const { result } = renderHook(() =>
       useChatComposerSubmit({
         taskId,
+        draftAddress: epic1Chat(taskId),
         editorRef: { current: fakeEditor(doc, null) },
         pickerStore: createComposerPickerStore(),
         toolbarStore,

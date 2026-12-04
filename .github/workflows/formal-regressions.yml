@@ -11,7 +11,7 @@ name: Formal regressions
 #
 # It runs only when a change touches the model, the production code the
 # README's mapping table names, the list patch or this workflow (the
-# `changes` job's list). Run workflow on the Actions tab runs it regardless.
+# `changes` job's list).
 #
 # `formal regressions` (the last job) always reports and fails when any job
 # that ran failed; the per-config jobs come and go with the configs. No

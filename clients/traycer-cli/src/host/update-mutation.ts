@@ -1,7 +1,19 @@
 import {
+  advanceParkSequenceWithCapability,
+  attemptIdentityOf,
+  isParkedPhase,
+  readUpdateAttemptRecord,
   supervisorRelaunchAdmitsStandingRecord,
+  updateAttemptLockPath,
   type UpdateMutationCapability,
 } from "@traycer-clients/shared/host-update";
+import {
+  clearHostTeardownProcesses,
+  HostTeardownProcessEvidenceError,
+  readHostTeardownProcesses,
+  rememberHostTeardownProcesses,
+  type HostTeardownProcess,
+} from "@traycer-clients/shared/host-lifecycle";
 import {
   applyHost,
   type ApplyHostOptions,
@@ -13,12 +25,15 @@ import {
   type CommitHostInstallSourceResult,
 } from "../installer/install";
 import { reportBoundedWait } from "../runner/bounded-wait-progress";
+import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { WithCliUpdateContenderOptions } from "./update-contender";
 import {
+  nonterminalCliAttemptError,
   readSupervisorRelaunchInstalledIdentity,
   requireCliUpdateMutationCapability,
   withCliLifecycleTeardownSegment,
 } from "./update-contender";
+import { withGuardedHostStop } from "../service/guarded-host-stop";
 import {
   LIFECYCLE_TEARDOWN_ADMISSION,
   LIFECYCLE_TEARDOWN_LOCK_WAIT_MS,
@@ -29,17 +44,50 @@ import {
   publishedHostProcessGone,
   readHostPidMetadata,
   readHostPidMetadataEvidence,
+  samePublishedHostProcess,
+  type HostPidMetadata,
+  type HostPidMetadataEvidence,
 } from "./pid-metadata";
 import {
   forceStopHostProcessReporting,
+  forceStopExactTeardownProcess,
   removeHostPidMetadataIfUnchanged,
   requestCooperativeShutdown,
 } from "../service/platforms/desktop-agent-shutdown";
 import {
   epochMicrosNow,
   killSupervisedHostTree,
+  readWindowsServiceTaskAbsent,
+  type WindowsServiceController,
 } from "../service/platforms/windows";
-import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
+import { WINDOWS_RESTORE_UNCONFIRMED } from "../service/windows-task-restoration";
+import {
+  linuxPlainStopFailure,
+  linuxServiceTeardownSettled,
+} from "../service/platforms/linux";
+import { macosServiceTeardownSettled } from "../service/platforms/macos";
+import {
+  getPublishedProcessIdentityVerdict,
+  readProcessStartIdentity,
+} from "../store/process-identity";
+import { probeCliScopedFileLock } from "../store/cli-lock";
+import { cliLockPath, hostHomeDir } from "../store/paths";
+import {
+  observePublishedProcess,
+  waitForPublishedProcessExit,
+} from "./published-process-exit";
+import {
+  earlierTeardownEvidenceUnavailable,
+  HOST_STOP_NOT_CONFIRMED_MESSAGE,
+  exactTeardownProcess,
+  incompleteTeardownEvidence,
+  rememberTeardownSuccessor,
+  requireRecordedTeardownExit,
+} from "./teardown-process-evidence";
+import { isStopIntentFresh, readStopIntent } from "./stop-intent";
+import type { ForegroundHostRun } from "./foreground-host-run";
+import { readSupervisorRecordProvingAbsence } from "./lifecycle-files";
+import type { Environment } from "../runner/environment";
 import {
   verifyServiceMutationAuthority,
   withServiceMutationAuthority,
@@ -49,6 +97,11 @@ import {
   runWithLeaseAtServiceSpawnEdge,
 } from "../service/spawn-edge";
 import { rearmStopTarget } from "../service/stop-target";
+import {
+  confirmStartOrRetry,
+  type ServiceStartOutcome,
+  type StartConfirmation,
+} from "../service/start-confirmation";
 import { assertHostIdleForStop } from "./busy-check";
 import { publishHostStartAdoption } from "./host-start-adoption";
 import { findLiveIncumbentHost } from "./incumbent-check";
@@ -61,6 +114,7 @@ import {
 import type { HostStartOrigin } from "./lifecycle-origin";
 import type {
   DesktopRegistrationTakeover,
+  HostShutdownMode,
   InstallServiceOptions,
   RestartStop,
   ServiceController,
@@ -155,6 +209,7 @@ export async function installHostServiceWithAttempt(
         await requireCliUpdateMutationCapability(capability, contenderOptions);
         await controller.install(options);
       },
+      undefined,
     );
   });
 }
@@ -198,9 +253,8 @@ export async function uninstallHostServiceWithAttempt(
  *   controller's stop, inside the caller's lock and after the capability is
  *   re-proved; busy (or unprovably idle) throws `E_HOST_BUSY` with nothing
  *   touched, not even the stop intent (`withStopIntent` announces inside
- *   `controller.stop`). The same answer on every platform, which plain stop
- *   is not: Linux `systemctl stop`, Windows `schtasks /End` and a CLI-owned
- *   macOS `launchctl kill` reach the host with no probe at all.
+ *   `controller.stop`). A plain stop delegates the claim and any fallback
+ *   to the platform adapter.
  * - `unconditional` - today's stop, unchanged.
  */
 export type HostStopBusyGate = "if-idle" | "unconditional";
@@ -225,6 +279,308 @@ export async function stopHostServiceWithAttempt(
   });
 }
 
+interface ParkFence {
+  readonly advance: (verifyPublication: () => Promise<void>) => Promise<void>;
+  readonly refuseUnguardedStop: () => Error;
+}
+
+async function captureParkFence(
+  capability: UpdateMutationCapability,
+  options: WithCliUpdateContenderOptions,
+  restartAfterIncompleteStop: boolean,
+): Promise<ParkFence | null> {
+  const state = await readUpdateAttemptRecord(capability.hostHomeDir);
+  if (
+    state.kind === "absent" ||
+    (state.kind === "valid" && !isParkedPhase(state.value.phase))
+  ) {
+    return null;
+  }
+  if (state.kind !== "valid") {
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+      message:
+        "host update attempt state cannot be verified; refusing a competing mutation",
+      details: { reason: options.reason, recordKind: state.kind },
+      exitCode: 1,
+    });
+  }
+  const expected = attemptIdentityOf(state.value);
+  return {
+    refuseUnguardedStop: () =>
+      nonterminalCliAttemptError(options.reason, "refuse", state.value),
+    advance: async (verifyPublication) => {
+      await requireCliUpdateMutationCapability(capability, options);
+      await verifyPublication();
+      const result = await advanceParkSequenceWithCapability(
+        capability,
+        expected,
+      ).catch(() => {
+        throw parkFenceIncomplete(restartAfterIncompleteStop);
+      });
+      if (result.kind !== "advanced") {
+        throw parkFenceIncomplete(restartAfterIncompleteStop);
+      }
+    },
+  };
+}
+
+function parkFenceIncomplete(restart: boolean): Error {
+  if (restart) return earlierTeardownEvidenceUnavailable();
+  return cliError({
+    code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+    message:
+      "Could not finish pausing the pending host update. Retry the command.",
+    details: null,
+    exitCode: 1,
+  });
+}
+
+async function verifyTeardownPublication(
+  environment: Environment,
+  checked: HostPidMetadataEvidence,
+  hostHome: string,
+  verify: () => Promise<void>,
+  incomplete: () => Error,
+): Promise<void> {
+  const current = await readHostPidMetadataEvidence(environment);
+  if (
+    current.kind === "unreadable" ||
+    (current.kind === "read" &&
+      (checked.kind !== "read" ||
+        !samePublishedHostProcess(checked.metadata, current.metadata)))
+  ) {
+    if (current.kind === "read") {
+      await rememberTeardownSuccessor(
+        environment,
+        hostHome,
+        {
+          pid: current.metadata.pid,
+          startIdentity: current.metadata.processStartIdentity,
+        },
+        verify,
+      );
+    }
+    throw incomplete();
+  }
+}
+
+/** A successful stop must fence older continuations before its lock releases. */
+export async function withParkPreservingServiceTeardown(
+  capability: UpdateMutationCapability,
+  options: WithCliUpdateContenderOptions,
+  label: ServiceLabel,
+  operation: "stop" | "disable",
+  leaveForegroundRun: ForegroundHostRun | null,
+  busyGate: HostStopBusyGate,
+  force: boolean,
+  teardown: () => Promise<void>,
+): Promise<void> {
+  const completeParkFence = await captureParkFence(
+    capability,
+    options,
+    operation === "stop",
+  );
+  if (busyGate === "if-idle") await assertHostIdleForStop(label.environment);
+  if (completeParkFence === null) return teardown();
+
+  const verify = (): Promise<void> =>
+    requireCliUpdateMutationCapability(capability, options);
+  const hostHome = capability.hostHomeDir;
+  try {
+    await readHostTeardownProcesses(hostHome);
+    const before = await readHostPidMetadataEvidence(label.environment);
+    const supervisor = await readSupervisorRecordProvingAbsence(
+      hostHomeDir(label.environment),
+    );
+    const guarded = operation === "stop";
+    if (
+      guarded &&
+      (before.kind !== "read" || before.metadata.processStartIdentity === null)
+    )
+      throw completeParkFence.refuseUnguardedStop();
+    if (
+      before.kind === "unreadable" ||
+      supervisor.kind === "unreadable" ||
+      supervisor.kind === "invalid"
+    ) {
+      throw serviceTeardownIncomplete(label);
+    }
+    const addressed: HostTeardownProcess[] = [];
+    if (
+      before.kind === "read" &&
+      before.metadata.pid !== leaveForegroundRun?.hostPid
+    ) {
+      const exact = await exactTeardownProcess(
+        {
+          pid: before.metadata.pid,
+          startIdentity: before.metadata.processStartIdentity,
+        },
+        getPublishedProcessIdentityVerdict,
+        incompleteTeardownEvidence,
+      );
+      if (exact !== null) addressed.push(exact);
+    }
+    if (
+      supervisor.kind === "valid" &&
+      supervisor.record.pid !== leaveForegroundRun?.supervisorPid
+    ) {
+      const exact = await exactTeardownProcess(
+        supervisor.record,
+        getPublishedProcessIdentityVerdict,
+        incompleteTeardownEvidence,
+      );
+      if (exact !== null) addressed.push(exact);
+    }
+    const save = (): Promise<readonly HostTeardownProcess[]> =>
+      rememberHostTeardownProcesses(hostHome, addressed, verify);
+    let retained: readonly HostTeardownProcess[] = [];
+    const apply = async (): Promise<void> => {
+      retained = await save();
+    };
+    if (guarded && before.kind === "read") {
+      await withGuardedHostStop(
+        label.environment,
+        before.metadata,
+        completeParkFence.refuseUnguardedStop,
+        apply,
+        force,
+        teardown,
+      );
+    } else {
+      await apply();
+      await teardown();
+    }
+    // A removed pid.json does not settle a previous or this invocation's stop.
+    for (const addressedProcess of addressed) {
+      const exit = await waitForPublishedProcessExit(
+        getPublishedProcessIdentityVerdict,
+        addressedProcess,
+        () => reportBoundedWait("waiting for the host service to stop"),
+        () => undefined,
+      );
+      if (exit !== "gone") {
+        if (
+          process.platform === "linux" &&
+          operation === "stop" &&
+          !force &&
+          exit === "live" &&
+          before.kind === "read" &&
+          before.metadata.pid === addressedProcess.pid
+        ) {
+          throw linuxPlainStopFailure(label, "stop", {
+            kind: "running",
+            pid: addressedProcess.pid,
+          });
+        }
+        throw serviceTeardownIncomplete(label);
+      }
+    }
+    await requireRecordedTeardownExit(
+      retained.filter(
+        (process) =>
+          !addressed.some(
+            (current) =>
+              current.pid === process.pid &&
+              current.startIdentity === process.startIdentity,
+          ),
+      ),
+      getPublishedProcessIdentityVerdict,
+      incompleteTeardownEvidence,
+    );
+    if (!(await serviceTeardownSettled(label, operation))) {
+      throw serviceTeardownIncomplete(label);
+    }
+    const after = await readHostPidMetadataEvidence(label.environment);
+    if (
+      after.kind === "unreadable" ||
+      (after.kind === "read" &&
+        !(
+          before.kind === "read" &&
+          before.metadata.pid === leaveForegroundRun?.hostPid &&
+          before.metadata.pid === after.metadata.pid &&
+          before.metadata.processStartIdentity ===
+            after.metadata.processStartIdentity
+        ) &&
+        (await observePublishedProcess(
+          getPublishedProcessIdentityVerdict,
+          {
+            pid: after.metadata.pid,
+            startIdentity: after.metadata.processStartIdentity,
+          },
+          () => undefined,
+        )) !== "gone")
+    ) {
+      if (after.kind === "read") {
+        await rememberTeardownSuccessor(
+          label.environment,
+          hostHome,
+          {
+            pid: after.metadata.pid,
+            startIdentity: after.metadata.processStartIdentity,
+          },
+          verify,
+        );
+      }
+      throw serviceTeardownIncomplete(label);
+    }
+    const verifyPublication = (): Promise<void> =>
+      verifyTeardownPublication(
+        label.environment,
+        after,
+        hostHome,
+        verify,
+        () => serviceTeardownIncomplete(label),
+      );
+    await completeParkFence.advance(verifyPublication);
+    await clearHostTeardownProcesses(hostHome, retained, verify);
+  } catch (cause) {
+    if (cause instanceof HostTeardownProcessEvidenceError) {
+      throw earlierTeardownEvidenceUnavailable();
+    }
+    throw cause;
+  }
+}
+
+export async function forceStopRecordedTeardownProcesses(
+  capability: UpdateMutationCapability,
+  options: WithCliUpdateContenderOptions,
+  retained: readonly HostTeardownProcess[],
+): Promise<void> {
+  const verify = (): Promise<void> =>
+    requireCliUpdateMutationCapability(capability, options);
+  for (const process of retained) {
+    await requireCliUpdateMutationCapability(capability, options);
+    if (!(await forceStopExactTeardownProcess(process, verify))) {
+      throw incompleteTeardownEvidence();
+    }
+  }
+}
+
+export async function serviceTeardownSettled(
+  label: ServiceLabel,
+  operation: "stop" | "disable",
+): Promise<boolean> {
+  if (process.platform === "win32") {
+    // Stop and uninstall already require a converged caller-scoped sweep.
+    // On uninstall also establish that the tolerated task deletion took effect.
+    return operation === "stop" || (await readWindowsServiceTaskAbsent(label));
+  }
+  if (process.platform === "darwin") {
+    return macosServiceTeardownSettled(label, operation, null);
+  }
+  return linuxServiceTeardownSettled(label, operation, null);
+}
+
+function serviceTeardownIncomplete(label: ServiceLabel): Error {
+  return cliError({
+    code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+    message: HOST_STOP_NOT_CONFIRMED_MESSAGE,
+    details: { label: label.id },
+    exitCode: 1,
+  });
+}
+
 /** Final-actuator facade for a restart. */
 export async function restartHostServiceWithAttempt(
   capability: UpdateMutationCapability,
@@ -246,6 +602,7 @@ export async function restartHostServiceWithAttempt(
         await requireCliUpdateMutationCapability(capability, contenderOptions);
         await controller.restart(label);
       },
+      undefined,
     );
   });
 }
@@ -260,12 +617,7 @@ export async function restartHostServiceWithAttempt(
  *   nothing started (`host/service-supervisor-relaunch.ts`). The caller waits
  *   for that relaunch OUTSIDE its lock, or reports it; it must not escalate.
  */
-export type ServiceStartOutcome =
-  | { readonly kind: "started" }
-  | {
-      readonly kind: "supervisor-relaunching";
-      readonly supervisorPid: number;
-    };
+export type { ServiceStartOutcome } from "../service/start-confirmation";
 
 /**
  * Final-actuator facade for a service start.
@@ -289,9 +641,13 @@ export async function startHostServiceWithAttempt(
   origin: HostStartOrigin,
   controller: Pick<
     ServiceController,
-    "start" | "status" | "hostStartAdoptionLabel"
-  >,
+    "start" | "relaunchRegistration" | "hostStartAdoptionLabel"
+  > &
+    Partial<Pick<WindowsServiceController, "startForWindowsRecovery">> & {
+      readonly canRunWindowsRecovery?: () => boolean;
+    },
   label: ServiceLabel,
+  onAcknowledged: ((supervisorPid: number) => void) | undefined,
 ): Promise<ServiceStartOutcome> {
   const supervisor = await findLiveServiceSupervisor(label.environment);
   if (supervisor !== null) {
@@ -317,11 +673,31 @@ export async function startHostServiceWithAttempt(
             capability,
             contenderOptions,
           );
-          await controller.start(label);
+          if (onAcknowledged === undefined) {
+            await controller.start(label);
+          } else if (controller.startForWindowsRecovery !== undefined) {
+            await controller.startForWindowsRecovery(
+              label,
+              controller.canRunWindowsRecovery,
+            );
+          } else {
+            throw new Error(WINDOWS_RESTORE_UNCONFIRMED);
+          }
         },
+        onAcknowledged,
       ),
     );
-  return startRetryingUnacknowledged(capability, controller, label, startOnce);
+  if (onAcknowledged === undefined) {
+    return startRetryingUnacknowledged(
+      capability,
+      controller,
+      label,
+      startOnce,
+      undefined,
+    );
+  }
+  await startOnce();
+  return { kind: "started" };
 }
 
 /**
@@ -339,9 +715,10 @@ export async function startHostServiceWithAttempt(
  */
 async function startRetryingUnacknowledged(
   capability: UpdateMutationCapability,
-  controller: Pick<ServiceController, "status">,
+  controller: Pick<ServiceController, "relaunchRegistration">,
   label: ServiceLabel,
   startOnce: () => Promise<void>,
+  shutdownMode: HostShutdownMode | undefined,
 ): Promise<ServiceStartOutcome> {
   try {
     reportBoundedWait("starting the host service");
@@ -349,32 +726,26 @@ async function startRetryingUnacknowledged(
   } catch (error) {
     if (!isUnacknowledgedSpawn(error)) throw error;
     reportBoundedWait("checking whether the host service started");
-    const after = await afterUnacknowledgedStart(capability, controller, label);
-    switch (after.kind) {
-      case "unknown":
-        throw error;
-      case "running":
-        return { kind: "started" };
-      case "supervisor-relaunching":
-        return after;
-      case "stopped":
+    return confirmStartOrRetry(
+      await afterUnacknowledgedStart(
+        capability,
+        controller,
+        label,
+        shutdownMode,
+      ),
+      async () => {
         reportBoundedWait("starting the host service again");
         // Retried on a positive read that nothing runs, so a host published
         // after that read is not the first start's: a stop's confirmed host
         // holds this launch too (`service/stop-target.ts`).
         rearmStopTarget();
         await startOnce();
-        return { kind: "started" };
-    }
+      },
+      error,
+    );
   }
   return { kind: "started" };
 }
-
-type UnacknowledgedStartState =
-  | { readonly kind: "running" }
-  | { readonly kind: "supervisor-relaunching"; readonly supervisorPid: number }
-  | { readonly kind: "stopped" }
-  | { readonly kind: "unknown" };
 
 /**
  * What a start whose proof no supervisor acknowledged left behind, and so
@@ -404,17 +775,23 @@ type UnacknowledgedStartState =
  */
 async function afterUnacknowledgedStart(
   capability: UpdateMutationCapability,
-  controller: Pick<ServiceController, "status">,
+  controller: Pick<ServiceController, "relaunchRegistration">,
   label: ServiceLabel,
-): Promise<UnacknowledgedStartState> {
+  shutdownMode: HostShutdownMode | undefined,
+): Promise<StartConfirmation> {
   try {
-    const { state } = await controller.status(label);
-    if (state === "not-installed") return { kind: "unknown" };
+    if ((await controller.relaunchRegistration(label)).kind === "none") {
+      return { kind: "unknown" };
+    }
     if ((await findLiveIncumbentHost(label.environment)) !== null) {
       return { kind: "running" };
     }
     const supervisor = await findLiveServiceSupervisor(label.environment);
     if (supervisor !== null) {
+      // The unacknowledged grant is gone. An update must release its attempt
+      // lock before this supervisor can use ordinary admission. Carry the
+      // start error out rather than waiting for readiness under that lock.
+      if (shutdownMode === "require-cooperative") return { kind: "unknown" };
       const admitted = await supervisorRelaunchAdmitsStandingRecord(
         capability,
         () => readSupervisorRelaunchInstalledIdentity(label.environment),
@@ -452,7 +829,7 @@ async function afterUnacknowledgedStart(
  */
 async function afterRefusedSupervisor(
   label: ServiceLabel,
-): Promise<UnacknowledgedStartState> {
+): Promise<StartConfirmation> {
   for (let wait = 0; wait < MAX_SUPERVISOR_RELAUNCH_WAITS; wait += 1) {
     reportBoundedWait("waiting for the host service's supervisor to exit");
     const settled = await waitForSupervisorRelaunch(
@@ -509,12 +886,13 @@ export async function stopHostForRestartWithAttempt(
   controller: Pick<ServiceController, "stopForRestart">,
   label: ServiceLabel,
   options: StopServiceOptions,
-  onAuthorityVerified: (() => void) | null,
+  onAuthorityVerified: (() => void | Promise<void>) | null,
 ): Promise<RestartStop> {
   const verify = (): Promise<void> =>
     requireCliUpdateMutationCapability(capability, contenderOptions);
-  return withServiceMutationAuthority(verify, () => {
-    if (onAuthorityVerified !== null) onAuthorityVerified();
+  return withServiceMutationAuthority(verify, async () => {
+    const notified = onAuthorityVerified?.();
+    if (notified !== undefined) await notified;
     reportBoundedWait("stopping the host service for a restart");
     return controller.stopForRestart(label, options);
   });
@@ -527,7 +905,9 @@ export async function stopHostForRestartWithAttempt(
  * exactly as a start is (`startRetryingUnacknowledged`): a plain
  * `systemctl start` or `kickstart` issued while a parking supervisor is still
  * exiting starts nothing. A live supervisor or an answering host found
- * instead is the relaunch this leg asked for.
+ * instead is the ordinary relaunch this leg asked for. A strict update holds
+ * its lock through runtime verification, so it can accept a host that already
+ * answers but cannot wait for a supervisor after the spawn grant was lost.
  */
 export async function relaunchHostAfterRestartWithAttempt(
   capability: UpdateMutationCapability,
@@ -535,11 +915,11 @@ export async function relaunchHostAfterRestartWithAttempt(
   origin: HostStartOrigin,
   controller: Pick<
     ServiceController,
-    "relaunchAfterRestart" | "status" | "hostStartAdoptionLabel"
+    "relaunchAfterRestart" | "relaunchRegistration" | "hostStartAdoptionLabel"
   >,
   label: ServiceLabel,
   stopped: RestartStop,
-): Promise<void> {
+): Promise<ServiceStartOutcome> {
   const verify = (): Promise<void> =>
     requireCliUpdateMutationCapability(capability, contenderOptions);
   const relaunchOnce = (): Promise<void> =>
@@ -557,13 +937,15 @@ export async function relaunchHostAfterRestartWithAttempt(
           );
           await controller.relaunchAfterRestart(label, stopped);
         },
+        undefined,
       ),
     );
-  await startRetryingUnacknowledged(
+  return startRetryingUnacknowledged(
     capability,
     controller,
     label,
     relaunchOnce,
+    stopped.shutdownMode,
   );
 }
 
@@ -579,6 +961,7 @@ async function runWithHostStartAdoption(
   controller: Pick<ServiceController, "hostStartAdoptionLabel">,
   label: ServiceLabel,
   start: () => Promise<void>,
+  onAcknowledged: ((supervisorPid: number) => void) | undefined,
 ): Promise<void> {
   // Resolving the effective service label and publishing the one-shot
   // adoption proof can both take long enough for a released or forged
@@ -591,16 +974,22 @@ async function runWithHostStartAdoption(
   // Published at the controller's first spawn edge, not here: see
   // `runWithLeaseAtServiceSpawnEdge`. A call that never reaches an edge
   // publishes no grant and waits for no child.
-  await runWithLeaseAtServiceSpawnEdge(
-    () =>
-      publishHostStartAdoption(
-        capability,
-        contenderOptions,
-        serviceLabel,
-        origin,
-      ),
-    start,
-  );
+  await runWithLeaseAtServiceSpawnEdge(async () => {
+    const lease = await publishHostStartAdoption(
+      capability,
+      contenderOptions,
+      serviceLabel,
+      origin,
+    );
+    if (onAcknowledged === undefined) return lease;
+    return {
+      cancel: lease.cancel,
+      waitForSpawn: async () => {
+        const supervisorPid = await lease.waitForSpawn();
+        if (typeof supervisorPid === "number") onAcknowledged(supervisorPid);
+      },
+    };
+  }, start);
 }
 
 /** Final-actuator facade for the Desktop-to-CLI service takeover. */
@@ -660,6 +1049,12 @@ export async function startHostServiceLegacy(
   await controller.start(label);
 }
 
+const NATIVE_DEREGISTRATION_REASONS = new Set([
+  "host-controller-deregister",
+  "host-controller-uninstall",
+  "host-controller-remove",
+]);
+
 /**
  * Final-actuator facade for the supervisor's own lifecycle teardown
  * (`host/lifecycle-teardown.ts`): the lock it runs under and the platform
@@ -682,9 +1077,187 @@ export function createLifecycleTeardownPlatform(): LifecycleTeardownPlatform {
         pollIntervalMs: 100,
         admission: LIFECYCLE_TEARDOWN_ADMISSION,
       };
-      return withCliLifecycleTeardownSegment(options, (capability) =>
-        run(() => requireCliUpdateMutationCapability(capability, options)),
-      );
+      return withCliLifecycleTeardownSegment(options, async (capability) => {
+        const finish = await captureParkFence(capability, options, false);
+        const verify = (): Promise<void> =>
+          requireCliUpdateMutationCapability(capability, options);
+        const hostHome = capability.hostHomeDir;
+        return run(
+          verify,
+          async (
+            child,
+            endedAfterGuardedStop,
+            onGuardedStop,
+            stopAndFinish,
+          ) => {
+            if (finish === null) return stopAndFinish(async () => {});
+            await readHostTeardownProcesses(hostHome);
+            const before = await readHostPidMetadataEvidence(environment);
+            if (
+              !endedAfterGuardedStop &&
+              (before.kind !== "read" ||
+                before.metadata.processStartIdentity === null)
+            ) {
+              throw finish.refuseUnguardedStop();
+            }
+            if (before.kind === "unreadable") {
+              throw new HostTeardownProcessEvidenceError(
+                "Could not read the addressed host process",
+                null,
+              );
+            }
+            const addressed: HostTeardownProcess[] = [];
+            if (before.kind === "read") {
+              const exact = await exactTeardownProcess(
+                {
+                  pid: before.metadata.pid,
+                  startIdentity: before.metadata.processStartIdentity,
+                },
+                getPublishedProcessIdentityVerdict,
+                incompleteTeardownEvidence,
+              );
+              if (exact !== null) addressed.push(exact);
+            }
+            if (
+              child !== null &&
+              !child.ended() &&
+              addressed.every((process) => process.pid !== child.pid)
+            ) {
+              const exact = await exactTeardownProcess(
+                {
+                  pid: child.pid,
+                  startIdentity: readProcessStartIdentity(child.pid),
+                },
+                getPublishedProcessIdentityVerdict,
+                incompleteTeardownEvidence,
+              );
+              if (exact !== null) addressed.push(exact);
+            }
+            let retained: readonly HostTeardownProcess[] = [];
+            const capture = async (): Promise<void> => {
+              retained = await rememberHostTeardownProcesses(
+                hostHome,
+                addressed,
+                verify,
+              );
+            };
+            const complete = async (
+              unconfirmed: HostPidMetadata | null,
+            ): Promise<void> => {
+              if (unconfirmed !== null) {
+                await rememberTeardownSuccessor(
+                  environment,
+                  hostHome,
+                  {
+                    pid: unconfirmed.pid,
+                    startIdentity: unconfirmed.processStartIdentity,
+                  },
+                  verify,
+                );
+                throw incompleteTeardownEvidence();
+              }
+              await requireRecordedTeardownExit(
+                retained,
+                getPublishedProcessIdentityVerdict,
+                incompleteTeardownEvidence,
+              );
+              const after = await readHostPidMetadataEvidence(environment);
+              if (after.kind === "unreadable")
+                throw incompleteTeardownEvidence();
+              if (
+                after.kind === "read" &&
+                (await observePublishedProcess(
+                  getPublishedProcessIdentityVerdict,
+                  {
+                    pid: after.metadata.pid,
+                    startIdentity: after.metadata.processStartIdentity,
+                  },
+                  () => undefined,
+                )) !== "gone"
+              ) {
+                await rememberTeardownSuccessor(
+                  environment,
+                  hostHome,
+                  {
+                    pid: after.metadata.pid,
+                    startIdentity: after.metadata.processStartIdentity,
+                  },
+                  verify,
+                );
+                throw incompleteTeardownEvidence();
+              }
+              const verifyPublication = (): Promise<void> =>
+                verifyTeardownPublication(
+                  environment,
+                  after,
+                  hostHome,
+                  verify,
+                  incompleteTeardownEvidence,
+                );
+              await finish.advance(verifyPublication);
+              await clearHostTeardownProcesses(hostHome, retained, verify);
+            };
+            if (!endedAfterGuardedStop && before.kind === "read") {
+              return withGuardedHostStop(
+                environment,
+                before.metadata,
+                finish.refuseUnguardedStop,
+                async () => {
+                  await capture();
+                  onGuardedStop();
+                },
+                false,
+                () => stopAndFinish(complete),
+              );
+            }
+            await capture();
+            return stopAndFinish(complete);
+          },
+        );
+      });
+    },
+    enclosingStop: async (environment) => {
+      const intent = await readStopIntent(environment);
+      if (
+        intent === null ||
+        intent.requestedByPid === process.pid ||
+        !isStopIntentFresh(intent, Date.now())
+      ) {
+        return false;
+      }
+      const [cli, attempt] = await Promise.all([
+        probeCliScopedFileLock(cliLockPath(environment)),
+        probeCliScopedFileLock(updateAttemptLockPath(hostHomeDir(environment))),
+      ]);
+      const requestedAt = Date.parse(intent.requestedAt);
+      if (
+        cli.kind !== "held" ||
+        attempt.kind !== "held" ||
+        cli.liveness !== "alive-same" ||
+        attempt.liveness !== "alive-same" ||
+        cli.holder.pid !== intent.requestedByPid ||
+        attempt.holder.pid !== intent.requestedByPid ||
+        cli.holder.processStartIdentity === null ||
+        cli.holder.processStartIdentity !==
+          attempt.holder.processStartIdentity ||
+        !(Date.parse(cli.holder.startedAt) <= requestedAt) ||
+        !(Date.parse(attempt.holder.startedAt) <= requestedAt)
+      ) {
+        return false;
+      }
+      if (
+        cli.holder.reason.startsWith("host-controller-") ||
+        attempt.holder.reason.startsWith("host-controller-")
+      ) {
+        // Older native removals used the same lock reasons but wrote no
+        // uninstall intent at the bootout edge.
+        return (
+          intent.reason === "uninstall" &&
+          cli.holder.reason === attempt.holder.reason &&
+          NATIVE_DEREGISTRATION_REASONS.has(cli.holder.reason)
+        );
+      }
+      return true;
     },
     readPidMetadata: (environment) => readHostPidMetadata(environment),
     requestCooperativeShutdown: (environment, operation, intent) =>

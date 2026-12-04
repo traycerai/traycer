@@ -20,6 +20,7 @@ import {
   PICKED_SETTINGS,
   pendingSend,
 } from "./pending-send-fixtures";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 vi.mock("@/lib/drafts/unrecorded-prompt-handoff", async (importOriginal) => ({
   ...(await importOriginal<
@@ -63,6 +64,7 @@ const OCCUPIED_DOC = {
  */
 
 const CHAT_ID = "existing-chat";
+const ADDRESS = { epicId: "epic-1", chatId: CHAT_ID };
 const SEND_ID = "send-1";
 
 const ANNOTATION: BrowserAnnotationRecord = {
@@ -137,8 +139,8 @@ beforeEach(() => {
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   // clearDraft drops the annotation sidecar too: an earlier case's annotations
   // would otherwise make this composer read as occupied.
-  useComposerDraftStore.getState().clearDraft(CHAT_ID);
-  useComposerDraftStore.getState().replaceDraft(CHAT_ID, EMPTY_DOC, null);
+  useComposerDraftStore.getState().clearDraft(ADDRESS);
+  useComposerDraftStore.getState().replaceDraft(ADDRESS, EMPTY_DOC, null);
   Object.defineProperty(navigator, "locks", {
     configurable: true,
     value: {
@@ -170,7 +172,8 @@ describe("returnPendingSandboxMessage into a free chat composer", () => {
     const returned = await returnPendingSandboxMessage(SEND_ID, false, true);
 
     expect(returned).toMatchObject({ kind: "chat", chatId: CHAT_ID });
-    const draft = useComposerDraftStore.getState().drafts[CHAT_ID];
+    const draft =
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)];
     expect(draft?.content).toEqual(MESSAGE_CONTENT);
     expect(draft?.browserAnnotations).toEqual([ANNOTATION]);
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
@@ -190,7 +193,7 @@ describe("returnPendingSandboxMessage into a free chat composer", () => {
     expect(second).toBe(first);
     await first;
     expect(Object.keys(useComposerDraftStore.getState().drafts)).toContain(
-      CHAT_ID,
+      chatDraftKey(ADDRESS),
     );
     release();
   });
@@ -221,7 +224,7 @@ describe("returnPendingSandboxMessage qualifies what cannot come back", () => {
     await returnPendingSandboxMessage(SEND_ID, false, true);
 
     const rendered = JSON.stringify(
-      useComposerDraftStore.getState().drafts[CHAT_ID]?.content,
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content,
     );
     expect(rendered).toContain("/repo");
     expect(rendered).toContain("feat-staged");
@@ -238,16 +241,16 @@ describe("returnPendingSandboxMessage qualifies what cannot come back", () => {
 
     await returnPendingSandboxMessage(SEND_ID, false, true);
 
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
-      MESSAGE_CONTENT,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content,
+    ).toEqual(MESSAGE_CONTENT);
     release();
   });
 });
 
 describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", () => {
   it("hands an occupied composer's message over with its stable recovery draft and keeps the pending record until the import and its reads settle", async () => {
-    useComposerDraftStore.getState().replaceDraft(CHAT_ID, OCCUPIED_DOC, null);
+    useComposerDraftStore.getState().replaceDraft(ADDRESS, OCCUPIED_DOC, null);
     const release = await ownedMessageSend({
       kind: "message",
       chatId: CHAT_ID,
@@ -306,14 +309,14 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
       kind: "landing-draft",
       draftId: pendingSandboxRecoveryDraftId(SEND_ID),
     });
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
-      EMPTY_DOC,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content,
+    ).toEqual(EMPTY_DOC);
     release();
   });
 
   it("a second Cancel while the import is held joins the first promise and starts no second handoff", async () => {
-    useComposerDraftStore.getState().replaceDraft(CHAT_ID, OCCUPIED_DOC, null);
+    useComposerDraftStore.getState().replaceDraft(ADDRESS, OCCUPIED_DOC, null);
     const release = await ownedMessageSend({
       kind: "message",
       chatId: CHAT_ID,
@@ -336,7 +339,7 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
   });
 
   it("persists returnRequested before the import starts, so a reload can resume it", async () => {
-    useComposerDraftStore.getState().replaceDraft(CHAT_ID, OCCUPIED_DOC, null);
+    useComposerDraftStore.getState().replaceDraft(ADDRESS, OCCUPIED_DOC, null);
     const release = await ownedMessageSend({
       kind: "message",
       chatId: CHAT_ID,
@@ -373,7 +376,7 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
       },
     }));
     // The person typed something new after the first request was recorded.
-    useComposerDraftStore.getState().replaceDraft(CHAT_ID, OCCUPIED_DOC, null);
+    useComposerDraftStore.getState().replaceDraft(ADDRESS, OCCUPIED_DOC, null);
     handoff.mockResolvedValue({
       draftId: pendingSandboxRecoveryDraftId(SEND_ID),
       readsSettled: Promise.resolve(),
@@ -386,9 +389,9 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
       kind: "landing-draft",
       draftId: pendingSandboxRecoveryDraftId(SEND_ID),
     });
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
-      OCCUPIED_DOC,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content,
+    ).toEqual(OCCUPIED_DOC);
     release();
   });
   it("an ended send (its host row gone) takes the handoff to a saved draft even for an empty composer", async () => {
@@ -414,9 +417,9 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
       kind: "landing-draft",
       draftId: pendingSandboxRecoveryDraftId(SEND_ID),
     });
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
-      EMPTY_DOC,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content,
+    ).toEqual(EMPTY_DOC);
     release();
   });
 });

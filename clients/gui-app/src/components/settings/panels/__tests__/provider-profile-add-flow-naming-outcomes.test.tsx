@@ -116,7 +116,7 @@ describe("Add a profile around one sign-in", () => {
           offers === true
             ? { kind: "signed-in", profileId: MINTED_PROFILE_ID }
             : null,
-        echoedProfiles: [existing, created],
+        echoedProfiles: offers === true ? undefined : [existing, created],
         echoedExistingProfileId: null,
         seedCache: offers === true,
         authService: auth?.service ?? null,

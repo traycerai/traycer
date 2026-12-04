@@ -52,6 +52,9 @@ import { startVisibleInterval } from "@/lib/dom/visible-interval";
 const HOST_DIRECTORY_REFRESH_POLL_MS = 60_000;
 const LAST_LOCAL_HOST_ID_STORAGE_KEY = lastLocalHostIdKey();
 
+/** What one listing commit asks of the fleet; see `fleetStepFor`. */
+type FleetStep = "none" | "request" | "hold-conclusion" | "held";
+
 export interface HostDirectoryServiceOptions {
   readonly runnerHost: IRunnerHost;
   /**
@@ -1180,6 +1183,134 @@ export class HostDirectoryService implements IHostDirectoryService {
     // catch — the answer that comes back is perfectly valid, just for someone
     // else.
     const outcome = await this.fetchRemoteOutcome(era);
+    if (this.discardsOutcome(era, outcome)) return this.snapshot();
+    // After the ordering fence, so a FAILED read from an older credential
+    // generation that lands after a newer commit is discarded like any other
+    // stale result, rather than recording a failure over the newer success.
+    if (outcome.kind === "failed") {
+      return this.retainOrDropAfterFailedRefresh(era);
+    }
+    this.recordCommit(era, outcome.kind === "signed-out");
+    // Captured BEFORE the overwrite: this is the only place that holds both
+    // sides of a membership transition.
+    const previousRemoteIds = new Set(
+      this.remoteEntries.map((entry) => entry.hostId),
+    );
+    const listed =
+      outcome.kind === "hosts" || outcome.kind === "hosts-in-fleet";
+    this.remoteEntries = listed ? outcome.entries : [];
+    // Tracks BOTH directions. `signed-out` un-observes the listing it once
+    // saw: it clears `remoteEntries` without the registry having said a word,
+    // so a bearer that rotates out from under a directory holding host A left
+    // the historical flag standing and turned the clear into the claim "you
+    // own no hosts" - the same lie the unknown state exists to prevent, just
+    // reached from the other side.
+    const observedBefore = this.hasObservedRemoteListing;
+    // Captured THROUGH the scoping, like the failed arm's: an identity switch
+    // re-arms the answer without any outcome committing, so the raw flag can
+    // sit at `true` across a transition this commit is the conclusion of.
+    const concludedBefore = this.hasConcludedDiscovery();
+    const failedBefore = this.hasFailedDiscovery();
+    this.hasObservedRemoteListing = listed;
+    const fleetStep = this.fleetStepFor(
+      outcome,
+      previousRemoteIds,
+      concludedBefore,
+      failedBefore,
+    );
+    // Tracked with the listing flag and cleared by the same outcome: a
+    // `signed-out` is the fetcher saying it had no bearer to ask WITH, so
+    // nothing was asked and nothing concluded. Only the `failed` arm below
+    // makes the two disagree.
+    this.hasConcludedRemoteAttempt = listed && fleetStep !== "hold-conclusion";
+    this.concludedUnderIdentity = this.hasConcludedRemoteAttempt
+      ? era.identity
+      : null;
+    // A known failure stands until a fleet refresh publishes: a listing alone
+    // does not put its hosts in front of the authority. A listing the fleet
+    // already holds does, so it ends the failure itself.
+    this.concludedAsFailure =
+      this.hasConcludedRemoteAttempt && failedBefore && fleetStep !== "held";
+    const observedChanged = observedBefore !== this.hasObservedRemoteListing;
+    // A host registered late - from the CLI, or from another machine - reaches
+    // this directory through its own poll, while the selection authority's
+    // fleet (desktop main) stays stale. Activate on it then refuses
+    // `unknown-host`: the user is told a machine they just registered is "no
+    // longer registered to this account".
+    //
+    // REMOVED ids too, for the same staleness the other way round. A sandbox
+    // leaves the registry well after anything in this client asked it to: a
+    // destroy answers `202` with the row still `destroying`, and the server
+    // destroys on its own (the day-30 freeze, a lost machine). Nothing else
+    // tells the fleet, so a gone sandbox would stay the selection's target. A
+    // removal this client did announce itself (a deregister) costs one more
+    // refetch, which is the price of not needing to know which.
+    //
+    // A first fetch that finds hosts fires once, which is correct rather than
+    // noise - main's fleet can be exactly as stale at cold start as at any
+    // other moment.
+    //
+    await this.takeFleetStep(era, fleetStep);
+    // The conclusion flag crosses on its own schedule, and the snapshot compare
+    // cannot see it. Two empty listings either side of an account switch are
+    // byte-identical rows with an identical observed flag, while the SCOPED
+    // answer goes false -> true because the new identity's own attempt has now
+    // concluded - so the compared emit would swallow the one notification its
+    // subscribers exist to receive. Same rule and same reason as the failed
+    // arm's emit: a flag nobody is told about is a flag no subscriber can act
+    // on.
+    const concludedChanged = concludedBefore !== this.hasConcludedDiscovery();
+    // The failure flag crosses at commit too when a held listing ends it, and
+    // over unchanged rows the snapshot compare would swallow that as well:
+    // the card reads the flag on emit, so it would stay up over a list that
+    // loaded.
+    const failedChanged = failedBefore !== this.hasFailedDiscovery();
+    await this.reseedLocalHostIdIfUnknown();
+    if (observedChanged || concludedChanged || failedChanged) {
+      // Crossing between "unknown" and "zero" changes `getCardinality()`'s
+      // answer while an EMPTY directory stays byte-for-byte identical either
+      // way - so the snapshot compare below would swallow the one emit that
+      // redraws the readiness gate.
+      this.emit();
+    } else {
+      // Emit only when the merged snapshot actually changed. The 60s registry
+      // poll lands here on every tick; an unconditional emit made every
+      // `onChange` consumer (17 query call sites) re-render/refetch app-wide
+      // each tick even when nothing changed.
+      this.emitIfSnapshotChanged();
+    }
+    appLogger.debug("[host-directory] refresh complete", {
+      outcome: outcome.kind,
+      localCount: this.localEntry === null ? 0 : 1,
+      remoteCount: this.remoteEntries.length,
+      totalCount: this.snapshot().length,
+    });
+    return this.snapshot();
+  }
+
+  /**
+   * Whether `performRefresh` must drop this outcome without committing it:
+   * nothing was asked, or the answer belongs to a superseded identity,
+   * credential or commit. Split out of `performRefresh` for the complexity
+   * budget; every arm is a fence, and the caller returns the snapshot.
+   */
+  private discardsOutcome(
+    era: AuthEra,
+    outcome: RemoteHostFetchOutcome,
+  ): boolean {
+    // Nothing was asked, so nothing is known about this account: no
+    // conclusion and no failure moves. Concluding here is what put "Couldn't
+    // load your hosts" over a sign-in whose real reads were still in flight.
+    // A previous account's rows still go, as the failed arm drops them: a
+    // read for the current identity says whose directory this now is.
+    if (outcome.kind === "not-asked") {
+      appLogger.debug("[host-directory] refresh was not asked", {
+        remoteCount: this.remoteEntries.length,
+      });
+      if (era.identity === this.authContextId() && this.dropForeignResidue(era))
+        this.emit();
+      return true;
+    }
     // THE COMMIT GUARD. Everything below mutates a long-lived, app-wide object:
     // `remoteEntries`, the selection, the emit every consumer refetches on. A
     // read issued for account A must not write any of it after the user has
@@ -1209,14 +1340,14 @@ export class HostDirectoryService implements IHostDirectoryService {
         "[host-directory] ignoring a sign-out clear observed by a superseded credential",
         { remoteCount: this.remoteEntries.length },
       );
-      return this.snapshot();
+      return true;
     }
     if (this.authContextId() !== era.identity) {
       appLogger.debug(
         "[host-directory] discarding a refresh that resolved after an identity change",
         { outcome: outcome.kind },
       );
-      return this.snapshot();
+      return true;
     }
     // The ORDERING fence, completing the era fences above. A constructive
     // read issued under a superseded credential is still ALLOWED to commit -
@@ -1235,106 +1366,9 @@ export class HostDirectoryService implements IHostDirectoryService {
         "[host-directory] discarding a stale-generation result that resolved after a newer commit",
         { outcome: outcome.kind },
       );
-      return this.snapshot();
+      return true;
     }
-    // After the ordering fence, so a FAILED read from an older credential
-    // generation that lands after a newer commit is discarded like any other
-    // stale result, rather than recording a failure over the newer success.
-    if (outcome.kind === "failed") {
-      return this.retainOrDropAfterFailedRefresh(era);
-    }
-    this.recordCommit(era, outcome.kind === "signed-out");
-    // Captured BEFORE the overwrite: this is the only place that holds both
-    // sides of a membership transition.
-    const previousRemoteIds = new Set(
-      this.remoteEntries.map((entry) => entry.hostId),
-    );
-    this.remoteEntries = outcome.kind === "hosts" ? outcome.entries : [];
-    // Tracks BOTH directions. `signed-out` un-observes the listing it once
-    // saw: it clears `remoteEntries` without the registry having said a word,
-    // so a bearer that rotates out from under a directory holding host A left
-    // the historical flag standing and turned the clear into the claim "you
-    // own no hosts" - the same lie the unknown state exists to prevent, just
-    // reached from the other side.
-    const observedBefore = this.hasObservedRemoteListing;
-    // Captured THROUGH the scoping, like the failed arm's: an identity switch
-    // re-arms the answer without any outcome committing, so the raw flag can
-    // sit at `true` across a transition this commit is the conclusion of.
-    const concludedBefore = this.hasConcludedDiscovery();
-    const failedBefore = this.hasFailedDiscovery();
-    this.hasObservedRemoteListing = outcome.kind === "hosts";
-    const fleetStep = this.fleetStepFor(
-      outcome,
-      previousRemoteIds,
-      concludedBefore,
-      failedBefore,
-    );
-    // Tracked with the listing flag and cleared by the same outcome: a
-    // `signed-out` is the fetcher saying it had no bearer to ask WITH, so
-    // nothing was asked and nothing concluded. Only the `failed` arm below
-    // makes the two disagree.
-    this.hasConcludedRemoteAttempt =
-      outcome.kind === "hosts" && fleetStep !== "hold-conclusion";
-    this.concludedUnderIdentity = this.hasConcludedRemoteAttempt
-      ? era.identity
-      : null;
-    // A known failure stands until a fleet refresh publishes: a listing alone
-    // does not put its hosts in front of the authority.
-    this.concludedAsFailure = this.hasConcludedRemoteAttempt && failedBefore;
-    const observedChanged = observedBefore !== this.hasObservedRemoteListing;
-    // A host registered late - from the CLI, or from another machine - reaches
-    // this directory through its own poll, while the selection authority's
-    // fleet (desktop main) stays stale. Activate on it then refuses
-    // `unknown-host`: the user is told a machine they just registered is "no
-    // longer registered to this account".
-    //
-    // REMOVED ids too, for the same staleness the other way round. A sandbox
-    // leaves the registry well after anything in this client asked it to: a
-    // destroy answers `202` with the row still `destroying`, and the server
-    // destroys on its own (the day-30 freeze, a lost machine). Nothing else
-    // tells the fleet, so a gone sandbox would stay the selection's target. A
-    // removal this client did announce itself (a deregister) costs one more
-    // refetch, which is the price of not needing to know which.
-    //
-    // A first fetch that finds hosts fires once, which is correct rather than
-    // noise - main's fleet can be exactly as stale at cold start as at any
-    // other moment.
-    //
-    if (fleetStep === "hold-conclusion") {
-      await this.requestFleet(era, true);
-    } else if (fleetStep === "request") {
-      void this.requestFleet(era, false);
-    }
-    // The conclusion flag crosses on its own schedule, and the snapshot compare
-    // cannot see it. Two empty listings either side of an account switch are
-    // byte-identical rows with an identical observed flag, while the SCOPED
-    // answer goes false -> true because the new identity's own attempt has now
-    // concluded - so the compared emit would swallow the one notification its
-    // subscribers exist to receive. Same rule and same reason as the failed
-    // arm's emit: a flag nobody is told about is a flag no subscriber can act
-    // on.
-    const concludedChanged = concludedBefore !== this.hasConcludedDiscovery();
-    await this.reseedLocalHostIdIfUnknown();
-    if (observedChanged || concludedChanged) {
-      // Crossing between "unknown" and "zero" changes `getCardinality()`'s
-      // answer while an EMPTY directory stays byte-for-byte identical either
-      // way - so the snapshot compare below would swallow the one emit that
-      // redraws the readiness gate.
-      this.emit();
-    } else {
-      // Emit only when the merged snapshot actually changed. The 60s registry
-      // poll lands here on every tick; an unconditional emit made every
-      // `onChange` consumer (17 query call sites) re-render/refetch app-wide
-      // each tick even when nothing changed.
-      this.emitIfSnapshotChanged();
-    }
-    appLogger.debug("[host-directory] refresh complete", {
-      outcome: outcome.kind,
-      localCount: this.localEntry === null ? 0 : 1,
-      remoteCount: this.remoteEntries.length,
-      totalCount: this.snapshot().length,
-    });
-    return this.snapshot();
+    return false;
   }
 
   /**
@@ -1363,6 +1397,12 @@ export class HostDirectoryService implements IHostDirectoryService {
    * older era's held refresh does not conclude for it (see
    * {@link concludeAfterFleetRefresh}).
    *
+   * A `hosts-in-fleet` listing is `held`: the runner host acknowledged that
+   * the fleet already stands on this very listing, which is the answer a
+   * refresh would bring, so none is asked for and the listing concludes on
+   * its own (see {@link settleFleetOnListing}). The acknowledgement is this
+   * commit's alone; the next listing brings its own or none.
+   *
    * Otherwise a listing requests a refresh when it moves membership, when the
    * last fleet refresh for this identity was `unavailable`, or when discovery
    * stands on a known failure - the last two are what let the 60 s poll and
@@ -1376,7 +1416,8 @@ export class HostDirectoryService implements IHostDirectoryService {
     previousRemoteIds: ReadonlySet<string>,
     concludedBefore: boolean,
     failedBefore: boolean,
-  ): "none" | "request" | "hold-conclusion" {
+  ): FleetStep {
+    if (outcome.kind === "hosts-in-fleet") return "held";
     if (outcome.kind !== "hosts") return "none";
     if (!concludedBefore && !this.hasLocalHost) return "hold-conclusion";
     const fleetStale =
@@ -1387,6 +1428,33 @@ export class HostDirectoryService implements IHostDirectoryService {
       listingMovesMembership(previousRemoteIds, outcome.entries)
       ? "request"
       : "none";
+  }
+
+  /**
+   * Carries out {@link fleetStepFor}'s answer: a held conclusion awaits its
+   * refresh, a plain request runs behind the commit, and a `held` listing
+   * settles the fleet marks on itself.
+   */
+  private async takeFleetStep(era: AuthEra, step: FleetStep): Promise<void> {
+    if (step === "held") {
+      this.settleFleetOnListing();
+    } else if (step === "hold-conclusion") {
+      await this.requestFleet(era, true);
+    } else if (step === "request") {
+      void this.requestFleet(era, false);
+    }
+  }
+
+  /**
+   * What a `held` listing does to the fleet marks, in place of the refresh it
+   * did not need: the fleet is not stale, and any refresh still in flight is
+   * retired, because whatever it brings back - an `unavailable` from a read
+   * that failed included - describes the fleet no better than this listing
+   * already proved it. The conclusion and failure flags are the caller's.
+   */
+  private settleFleetOnListing(): void {
+    this.fleetRequestSequence += 1;
+    this.staleFleet = null;
   }
 
   /**
@@ -1437,6 +1505,35 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
+   * Drops what a previous account left in this directory - its rows and its
+   * observed-listing flag (see the failed arm's note on why both) - when they
+   * were committed under an identity other than `era`'s, which the caller has
+   * proven current. Touches no conclusion flag: dropping is not an outcome,
+   * it clears the foreign list without claiming the registry said "empty".
+   * Returns whether anything was dropped; the caller decides the emit.
+   */
+  private dropForeignResidue(era: AuthEra): boolean {
+    const foreignIdentity = this.lastCommitIdentity !== era.identity;
+    if (
+      !foreignIdentity ||
+      (this.remoteEntries.length === 0 && !this.hasObservedRemoteListing)
+    ) {
+      return false;
+    }
+    appLogger.debug(
+      "[host-directory] dropping directory state committed under a previous identity",
+      {
+        remoteCount: this.remoteEntries.length,
+        observedListing: this.hasObservedRemoteListing,
+      },
+    );
+    this.remoteEntries = [];
+    this.lastCommitIdentity = null;
+    this.hasObservedRemoteListing = false;
+    return true;
+  }
+
+  /**
    * The `failed` arm of `performRefresh`, split out for the complexity
    * budget: retention is only safe for the same identity, so a foreign
    * residue (rows OR a foreign observed-listing flag) is dropped rather than
@@ -1479,23 +1576,9 @@ export class HostDirectoryService implements IHostDirectoryService {
     this.hasConcludedRemoteAttempt = true;
     this.concludedUnderIdentity = era.identity;
     this.concludedAsFailure = true;
-    const foreignIdentity = this.lastCommitIdentity !== era.identity;
     const foreignObservedListing =
-      foreignIdentity && this.hasObservedRemoteListing;
-    if (
-      foreignIdentity &&
-      (this.remoteEntries.length > 0 || foreignObservedListing)
-    ) {
-      appLogger.debug(
-        "[host-directory] dropping directory state committed under a previous identity after a failed refresh",
-        {
-          remoteCount: this.remoteEntries.length,
-          observedListing: this.hasObservedRemoteListing,
-        },
-      );
-      this.remoteEntries = [];
-      this.lastCommitIdentity = null;
-      this.hasObservedRemoteListing = false;
+      this.lastCommitIdentity !== era.identity && this.hasObservedRemoteListing;
+    if (this.dropForeignResidue(era)) {
       // Un-observing moves `getCardinality()` between its unknown and zero
       // answers over a directory that is empty EITHER WAY, so the snapshot
       // compare would swallow the one emit that redraws the readiness gate -
@@ -1552,10 +1635,11 @@ export class HostDirectoryService implements IHostDirectoryService {
    * (T20 / audit P4).
    *
    * A fetcher that REFUSES the era — the credential it holds belongs to a
-   * different one — throws, and lands here as `failed`: retain last known,
-   * change nothing. That is the correct shape for a refusal. A refusal to ask
-   * is not an answer about the account's hosts, so it must not clear them,
-   * and the era that superseded this one issues its own refresh regardless.
+   * different one — answers `not-asked` (the auth-bound fetcher catches its
+   * own refusal). A refusal to ask is not an answer about the account's
+   * hosts, so it must not clear them, nor conclude discovery as a failure;
+   * the era that superseded this one issues its own refresh regardless. A
+   * refusal that still escapes as a throw lands here as `failed`.
    */
   private async fetchRemoteOutcome(
     era: AuthEra,

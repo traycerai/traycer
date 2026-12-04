@@ -14,8 +14,6 @@ on:
   pull_request:
   push:
     branches: [main]
-  # A manual trigger, so the validation can be run deliberately on a branch now
-  # that a push can skip it (AGENTS.md, "When CI runs").
   workflow_dispatch:
 
 permissions:

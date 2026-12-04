@@ -75,6 +75,7 @@ function makeController(
     onNavigate: preventNavigate,
     onAddressChange: () => undefined,
     onAddressFocusChange: () => undefined,
+    onAddressRevert: null,
     onBack: () => undefined,
     onForward: () => undefined,
     onReload: () => undefined,

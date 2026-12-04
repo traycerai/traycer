@@ -1,32 +1,20 @@
 import { useMemo } from "react";
 import { useMutation } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import {
-  profileRecordActionFailure,
-  type ProfileRecordActionFailure,
-} from "@traycer-clients/shared/host-client/profile-record-actions";
+import { PROFILE_RECORD_FAILURE_COPY } from "@traycer-clients/shared/host-client/profile-record-actions";
 import { useAuthService, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { providersMutationKeys } from "@/lib/query-keys";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useCachedProviderProfilesReader } from "./use-cached-providers-list";
-import { useProfileRecordEnvironmentId } from "./use-profile-record-environment-id";
+import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
 import type { RenameProviderProfileRequest } from "./use-rename-provider-profile-mutation";
-
-class ProfileRecordNameError extends Error {
-  readonly failure: ProfileRecordActionFailure;
-
-  constructor(failure: ProfileRecordActionFailure) {
-    super(failure.message);
-    this.failure = failure;
-  }
-}
 
 /** Errors stay inline in the edit and naming dialogs, using the action's refusal table. */
 export function useNameProfileRecordForClient(
   client: HostClient<HostRpcRegistry> | null,
   providerId: string,
-  enabled: boolean,
+  environmentId: string | undefined,
 ) {
   const auth = useAuthService();
   const hostId = useRequesterHostId(client);
@@ -37,26 +25,20 @@ export function useNameProfileRecordForClient(
         : resolveNamedHostClient({ hostClient: client }, hostId),
     [client, hostId],
   );
-  const environmentId = useProfileRecordEnvironmentId(client, enabled);
   const reader = useCachedProviderProfilesReader(pinnedClient, providerId);
-  return useMutation<
-    string,
-    ProfileRecordNameError,
-    RenameProviderProfileRequest
-  >({
+  return useMutation<string, Error, RenameProviderProfileRequest>({
     mutationKey: providersMutationKeys.renameProfile(),
     retry: false,
     mutationFn: async (variables) => {
+      if (environmentId === undefined)
+        throw new Error(HOST_UNSUPPORTED_MESSAGE);
       const context = pinnedClient?.getRequestContext();
       if (
-        environmentId === null ||
         context === null ||
         context === undefined ||
         context.abortSignal.aborted
       ) {
-        throw new ProfileRecordNameError(
-          profileRecordActionFailure("name", { kind: "failed" }),
-        );
+        throw new Error(PROFILE_RECORD_FAILURE_COPY.action.name);
       }
       const result = await auth.nameProfileRecord(
         environmentId,
@@ -65,7 +47,7 @@ export function useNameProfileRecordForClient(
         context.abortSignal,
       );
       await reader.rereadList();
-      if (result.kind !== "ok") throw new ProfileRecordNameError(result);
+      if (result.kind !== "ok") throw new Error(result.message);
       return result.name;
     },
   });

@@ -11,7 +11,7 @@ import {
 } from "./chat-tile-evicted-send-mock-state";
 import {
   ADMITTED_SAVED_CREATOR_ACCESS,
-  CHAT_ARTIFACT,
+  CHAT_ADDRESS,
   EPIC_ID,
   FIRST_TEXT,
   POOL_VIEWER_ACCESS,
@@ -37,6 +37,7 @@ import {
   teardownEvictedSendFixture,
   textInContent,
 } from "./chat-tile-evicted-send-support";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 /**
  * A message to a chat its host dropped the records of, through the real tile:
@@ -96,7 +97,7 @@ describe("a message sent to a chat the pool serves because its host dropped the 
       { text: FIRST_TEXT, epicId: EPIC_ID, hostId: HOST_ID },
       { text: SECOND_TEXT, epicId: EPIC_ID, hostId: HOST_ID },
     ]);
-    expect(composerDraftIsEmpty(CHAT_ARTIFACT.id)).toBe(true);
+    expect(composerDraftIsEmpty(CHAT_ADDRESS)).toBe(true);
     const [first, second] = sendFramesOf(streams[1]);
     acceptMessage(streams[1], first);
     acceptMessage(streams[1], second);
@@ -141,7 +142,8 @@ describe("a message sent to a chat the pool serves because its host dropped the 
     expect(streams[0].sent).toEqual([]);
     expect(reported).toEqual([]);
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
     ).toEqual(draftOf(FIRST_TEXT));
     expectRetainedDraftToast(SECOND_TEXT);
   });

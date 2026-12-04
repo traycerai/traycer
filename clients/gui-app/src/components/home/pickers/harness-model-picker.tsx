@@ -17,7 +17,7 @@ import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import { useComposerTileId } from "@/components/home/composer/composer-tile-hooks";
 import { ComposerStagedSurfaceKeyContext } from "@/components/composer/composer-staged-surface-key";
 import {
-  nonDefaultServiceTiersForModel,
+  selectableServiceTiersForModel,
   selectedServiceTierOption,
   serviceTierControlForModel,
   standardServiceTierLabel,
@@ -38,9 +38,13 @@ import {
 } from "@/stores/composer/composer-toolbar-store";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import {
+  applyProfileSelection,
   commitProfileSelection,
   commitSelection,
 } from "@/stores/composer/commit-selection";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import { useRememberedDefaultProfileId } from "@/hooks/providers/use-signed-out-terminal-default-account";
+import { defaultProfileForSignedOutTerminal } from "@traycer-clients/shared/providers/provider-ambient-auth";
 import {
   harnessCatalogEntryNeedsRefresh,
   useGuiHarnessCatalogForClient,
@@ -109,6 +113,7 @@ import { handleHarnessModelPickerKeyDown } from "@/components/home/pickers/harne
 import {
   deriveHarnessModelPickerPresentation,
   formatReasoningPosition,
+  modelPickerLabel,
   type ReasoningStep,
 } from "@/components/home/pickers/harness-model-picker-presentation";
 import type {
@@ -163,6 +168,7 @@ import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refus
 import { useOnTeamSandbox } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { teamSandboxHarnessBlocked } from "@/lib/sandboxes/team-sandbox-harness";
 import { withoutHiddenModelProviderRows } from "@/lib/providers/provider-hidden-model-providers";
+import { isClaudeDefaultModel } from "@/lib/model-label";
 
 export type { ReasoningFooterConfig, ServiceTierFooterConfig };
 
@@ -259,10 +265,7 @@ interface HarnessModelPickerProps {
   /** Per-composer toolbar store; the picker subscribes to the selection /
    *  reasoning / service-tier slices and dispatches through its actions. */
   store: ComposerToolbarStore;
-  /**
-   * Render the Fast-mode (service tier) footer. Chat surfaces show it; the
-   * terminal launcher hides it (no service tier on TUI launches).
-   */
+  /** Render the Fast-mode (service tier) footer. */
   withServiceTier: boolean;
   /**
    * Render the thinking-effort footer. Every composer surface shows it. A
@@ -272,21 +275,14 @@ interface HarnessModelPickerProps {
    * it.
    */
   withReasoning: boolean;
-  /** Per-chat control: false for bot, terminal and Settings selectors. */
+  /** Per-chat control: false for bot and Settings selectors. */
   withUltracode: boolean;
-  /**
-   * When true, the provider rail and model rows are restricted to TUI-capable
-   * harnesses (the terminal-launch surface), hiding GUI-only providers like
-   * `traycer`. `false` shows every GUI harness (chat surfaces).
-   */
-  tuiOnly: boolean;
-  lockedHarnessId: ProviderId | null;
   disabled: boolean;
   /**
    * When true, this picker registers as the active composer's toggle target
    * (the `composer.model-picker.toggle` shortcut + the palette's "Change model…"
    * command act on it) while its surface is active and it isn't disabled. The
-   * main composer toolbar and the terminal launcher pass `true`; fork / add-node
+   * main composer toolbar passes `true`; fork / add-node
    * dialog pickers pass `false` so the global shortcut never targets them.
    */
   registerActivation: boolean;
@@ -327,10 +323,8 @@ interface HarnessModelPickerProps {
   labelDisplay: "responsive" | "model-only";
   /**
    * Per-row admission override for the active provider's profile strip,
-   * keyed by `profileCommitId`. `null` for every caller except the TUI
-   * continue-under-another-profile dialog, which overlays its bulk fork-
-   * admission preflight verdicts here so an unshared profile renders
-   * disabled with its rejection reason as a tooltip.
+   * keyed by `profileCommitId`: a disabled row renders its reason as a
+   * tooltip. `null` overrides no row.
    */
   profileAdmission: ReadonlyMap<string | null, ProfileRowAdmission> | null;
   /**
@@ -437,10 +431,12 @@ function useUltracodePickerControls(
             requested: ultracode,
             carried,
             offered,
-            modelLabel:
+            modelLabel: modelPickerLabel(
+              selection,
               selectedModel === null
                 ? selection.modelSlug
                 : modelDisplayLabel(selectedModel),
+            ),
             onChange,
           }
         : null,
@@ -454,8 +450,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     withServiceTier,
     withReasoning,
     withUltracode,
-    tuiOnly,
-    lockedHarnessId,
     disabled,
     registerActivation,
     createProfileHostId,
@@ -467,6 +461,11 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const activityEnabled = useSurfaceActivity();
   const paneActivationFocusIntent = usePaneActivationFocusIntent();
   const selection = useStore(store, (s) => s.selection);
+  const defaultsAccount = useStore(
+    store,
+    (s) => s.catalog.defaultsSignedOutAccount === true,
+  );
+  const catalogHostId = useStore(store, (s) => s.catalog.hostId);
   const selectedModel = useStore(store, (s) => s.selectedModel);
   const reasoning = useStore(store, (s) => s.reasoning);
   const serviceTier = useStore(store, (s) => s.serviceTier);
@@ -478,9 +477,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     selection,
     selectedModel,
   );
-  // The footer configs were previously assembled (identically) by both the
-  // chat toolbar and the terminal launcher; the picker is their only consumer,
-  // so they are derived here in one place.
+  // The picker is the footer configs' only consumer, so they are derived here.
   const reasoningOptions = useMemo(
     () => findReasoningOptionsForModel(selectedModel),
     [selectedModel],
@@ -673,10 +670,8 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     () =>
       harnessesQuery.data === undefined
         ? []
-        : orderModelPickerHarnesses(
-            restrictToTui(harnessesQuery.data.harnesses, tuiOnly),
-          ),
-    [harnessesQuery.data, tuiOnly],
+        : orderModelPickerHarnesses(harnessesQuery.data.harnesses),
+    [harnessesQuery.data],
   );
   const selectedHarness = harnesses.find(
     (harness) => harness.id === selection.harnessId,
@@ -831,11 +826,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     subscribed: catalogActive,
     modelsFetch: "cached-only",
   });
-  // In terminal mode the rail/rows only offer TUI-capable harnesses; GUI-only
-  // providers (e.g. `traycer`) are filtered out of the catalog up front so every
-  // derived structure (active provider, rows, rail) inherits the restriction.
-  // A sandbox refusal's remedy narrows it the same way, to what sandboxes run,
-  // and lists Traycer's models from the cloud catalog: the picker's host may
+  // A sandbox refusal's remedy narrows the catalog up front, to what sandboxes
+  // run, so every derived structure (active provider, rows, rail) inherits the
+  // restriction. It also lists Traycer's models from the cloud catalog: the picker's host may
   // have Traycer off, and its list says nothing about a sandbox.
   const cloudTraycer = useCloudTraycerModels(
     offeredAgents,
@@ -846,15 +839,12 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     () =>
       orderModelPickerHarnesses(
         withCloudTraycerModels(
-          restrictToOffered(
-            restrictToTui(catalog.harnesses, tuiOnly),
-            offeredAgents,
-          ),
+          restrictToOffered(catalog.harnesses, offeredAgents),
           harnesses,
           cloudTraycer,
         ),
       ),
-    [catalog.harnesses, cloudTraycer, harnesses, offeredAgents, tuiOnly],
+    [catalog.harnesses, cloudTraycer, harnesses, offeredAgents],
   );
   const refreshCatalog = useRefreshHarnessCatalogForClient(runTargetClient);
   const runTargetReadiness = useReactiveHostReadiness(runTargetClient);
@@ -932,7 +922,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
 
   const resolvedActiveProviderId = useMemo(
     () =>
-      lockedHarnessId ??
       resolveActiveProviderId({
         harnesses: catalogHarnesses,
         activeProviderId,
@@ -945,7 +934,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       activeProviderId,
       catalogHarnesses,
       degradedHarnessIds,
-      lockedHarnessId,
       preparingByHarnessId,
       profilesByHarnessId,
       selection.harnessId,
@@ -961,40 +949,54 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     createProfileHostIsLocal,
     createProfileStateByHarnessId.get(resolvedActiveProviderId),
   );
-  // The profile browsed/selected within the active provider: prefer the
-  // reducer's `activeProfileId` (a strip click or ⌘-digit rail switch) if it
-  // belongs to this harness, else the committed selection's profile if it
-  // belongs to this harness, else the harness's first selectable profile.
-  // `null` (and no dropdown) when the provider has no account row and no
-  // removed pin (`profileDropdownShown`).
-  const activePanelProfileId = useMemo(
-    () =>
-      resolveActiveProfileForHarness({
-        harnessId: resolvedActiveProviderId,
-        profiles: profilesByHarnessId.get(resolvedActiveProviderId) ?? [],
-        removedProfiles: removedProfilesForHarness(
-          removedProfilesByHarnessId,
-          resolvedActiveProviderId,
-        ),
-        browsedProfileId:
-          activeProviderId === resolvedActiveProviderId
-            ? activeProfileId
-            : undefined,
-        selectedProfileId:
-          selection.harnessId === resolvedActiveProviderId
-            ? selection.profileId
-            : undefined,
-      }),
-    [
-      activeProfileId,
-      activeProviderId,
-      profilesByHarnessId,
-      removedProfilesByHarnessId,
-      resolvedActiveProviderId,
-      selection.harnessId,
-      selection.profileId,
-    ],
+  const rememberedDefaultProfile = useRememberedDefaultProfileId(
+    catalogHostId,
+    resolvedActiveProviderId,
   );
+  const activePanelProfileId = useMemo(() => {
+    if (defaultsAccount) {
+      if (selection.harnessId === resolvedActiveProviderId) {
+        return selection.profileId;
+      }
+      const providerId = guiHarnessIdToProviderId(resolvedActiveProviderId);
+      const provider = providersQuery.data?.providers.find(
+        (row) => row.providerId === providerId,
+      );
+      return provider === undefined
+        ? null
+        : defaultProfileForSignedOutTerminal(
+            provider,
+            rememberedDefaultProfile,
+          );
+    }
+    return resolveActiveProfileForHarness({
+      harnessId: resolvedActiveProviderId,
+      profiles: profilesByHarnessId.get(resolvedActiveProviderId) ?? [],
+      removedProfiles: removedProfilesForHarness(
+        removedProfilesByHarnessId,
+        resolvedActiveProviderId,
+      ),
+      browsedProfileId:
+        activeProviderId === resolvedActiveProviderId
+          ? activeProfileId
+          : undefined,
+      selectedProfileId:
+        selection.harnessId === resolvedActiveProviderId
+          ? selection.profileId
+          : undefined,
+    });
+  }, [
+    activeProfileId,
+    activeProviderId,
+    defaultsAccount,
+    profilesByHarnessId,
+    providersQuery.data,
+    rememberedDefaultProfile,
+    removedProfilesByHarnessId,
+    resolvedActiveProviderId,
+    selection.harnessId,
+    selection.profileId,
+  ]);
   const activeProvider = useBrowsedProviderCatalogEntry({
     runTargetClient,
     browsedProviderId: resolvedActiveProviderId,
@@ -1152,7 +1154,12 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     [activeProviderState],
   );
   const allProviderRows = useMemo(
-    () => rows.filter((row) => row.harnessId === resolvedActiveProviderId),
+    () =>
+      rows.filter(
+        (row) =>
+          row.harnessId === resolvedActiveProviderId &&
+          !isClaudeDefaultModel(row.harnessId, row.value),
+      ),
     [resolvedActiveProviderId, rows],
   );
   const providerRows = useMemo(
@@ -1216,7 +1223,14 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       // (provider, model)'s remembered effort/tier, or the model's defaults).
       // Selecting a model keeps the picker open; it only closes on an outside
       // click / escape (handled by Popover's onOpenChange -> closeOnly).
-      commitSelection(store, row.harnessId, row.value, activePanelProfileId);
+      const state = store.getState();
+      const profileId = profileForModelCommit(
+        state,
+        row.harnessId,
+        activePanelProfileId,
+      );
+      if (profileId !== undefined && profileId !== activePanelProfileId) return;
+      commitSelection(store, row.harnessId, row.value, profileId);
     },
     [
       activePanelProfileId,
@@ -1229,8 +1243,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   );
   const handleRailEntryChange = useCallback(
     (providerId: ProviderId) => {
-      // Locked fork (terminal): the harness is immovable - never switch off it.
-      if (lockedHarnessId !== null && providerId !== lockedHarnessId) return;
       // The rail only ever targets a PROVIDER now (profile switching lives in
       // the strip) - resolve which profile browsing this provider should
       // land on: the reducer's already-browsed profile if it's still this
@@ -1273,12 +1285,32 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
               ? selection.profileId
               : undefined,
         });
-        commitSelection(
-          store,
+        // A rail click in a new composer chooses a provider. Only a profile
+        // row click chooses its account.
+        const state = store.getState();
+        const profileId = profileForModelCommit(
+          state,
           providerId,
-          providerSwitchSlug(embedding, providerId),
           resolvedProfileId,
         );
+        // Revisiting Claude's rail entry must not replace a delegated model
+        // with the model remembered from a different chat.
+        if (
+          providerId !== selection.harnessId ||
+          !isClaudeDefaultModel(providerId, selection.modelSlug)
+        ) {
+          commitSelection(
+            store,
+            providerId,
+            providerSwitchSlug(embedding, providerId),
+            profileId,
+          );
+        } else if (
+          !state.catalog.defaultsSignedOutAccount &&
+          resolvedProfileId !== selection.profileId
+        ) {
+          applyProfileSelection(store, resolvedProfileId);
+        }
         setActiveRailEntry(providerId, resolvedProfileId);
         return;
       }
@@ -1288,12 +1320,12 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       activeProfileId,
       activeProviderId,
       embedding,
-      lockedHarnessId,
       onTeamSandbox,
       profilesByHarnessId,
       railEntries,
       removedProfilesByHarnessId,
       selection.harnessId,
+      selection.modelSlug,
       selection.profileId,
       setActiveRailEntry,
       store,
@@ -1301,9 +1333,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   );
   const handleProfileChange = useCallback(
     (providerId: ProviderId, profileId: string | null) => {
-      // Mirrors `handleRailEntryChange`'s lock rule: while a fork lock is
-      // active the strip stays interactive for the locked provider only.
-      if (lockedHarnessId !== null && providerId !== lockedHarnessId) return;
       // A provider a team sandbox does not offer is only browsed, never
       // committed.
       const entry = catalogHarnesses.find(
@@ -1333,17 +1362,15 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
           providerSwitchSlug(embedding, providerId),
           profileId,
         );
+        if (store.getState().catalog.hostId !== null) {
+          useComposerHarnessMemoryStore
+            .getState()
+            .recordExplicitProfilePick(providerId, profileId);
+        }
       }
       setActiveRailEntry(providerId, profileId);
     },
-    [
-      catalogHarnesses,
-      embedding,
-      lockedHarnessId,
-      onTeamSandbox,
-      setActiveRailEntry,
-      store,
-    ],
+    [catalogHarnesses, embedding, onTeamSandbox, setActiveRailEntry, store],
   );
 
   const handleKeyDown = useCallback(
@@ -1458,8 +1485,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   });
   const selectedHarnessLabel = selectedHarness?.label ?? selection.harnessId;
   // Layout ▸ Composer ▸ Reasoning level. Read here rather than in the trigger
-  // so the chip stays a pure function of its props, and both surfaces that
-  // mount this picker (the chat composer, the terminal launcher) follow it.
+  // so the chip stays a pure function of its props.
   const reasoningIndicator = useRegionValue("model", "style");
   const tooltipLabel = (
     <HarnessModelPickerTooltip
@@ -1543,7 +1569,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         activeProviderProfiles={activeProviderProfiles}
         profileEnablementPending={activeProviderProfileEnablementPending}
         activeProviderState={activeProviderState}
-        lockedHarnessId={lockedHarnessId}
         degradedHarnessIds={degradedHarnessIds}
         preparingByHarnessId={preparingByHarnessId}
         onRetryPack={handleRetryPack}
@@ -1608,6 +1633,17 @@ function pickerFace(
   composerFace: ReactElement,
 ): ReactElement {
   return embedding === null ? composerFace : embedding.trigger;
+}
+
+function profileForModelCommit(
+  state: ComposerToolbarStoreState,
+  harnessId: ProviderId,
+  browsedProfileId: string | null,
+): string | null | undefined {
+  if (!state.catalog.defaultsSignedOutAccount) return browsedProfileId;
+  return harnessId === state.selection.harnessId
+    ? state.selection.profileId
+    : undefined;
 }
 
 /**
@@ -1913,7 +1949,7 @@ function serviceTierTooltip(
       value: selected?.label ?? standardServiceTierLabel(selectedModel),
     };
   }
-  const upgrade = nonDefaultServiceTiersForModel(selectedModel)[0];
+  const upgrade = selectableServiceTiersForModel(selectedModel)[0];
   return {
     label: "Fast",
     value: `${upgrade.label} ${selected === null ? "off" : "on"}`,
@@ -2039,15 +2075,6 @@ function useBrowsedProviderCatalogEntry(input: {
   ]);
 }
 
-// Restrict to harnesses whose adapter advertises a TUI surface. Runtime
-// capability (`modes`) is the source of truth for the terminal launcher.
-function isTuiCapable(harness: HarnessOption): boolean {
-  return harness.modes.includes("tui");
-}
-
-// Narrow a harness list to the TUI-capable subset when `tuiOnly`, else pass it
-// through. Shared by the rail/fallback and catalog derivations so the filter
-// rule lives in one place. Generic so it preserves catalog-entry subtypes.
 /**
  * Same rule as `modelsPending` inside the picker, for the harness list: with
  * no run-target client (a tab host the directory hasn't resolved, or one this
@@ -2061,13 +2088,6 @@ function harnessesQueryPending(
   isPending: boolean,
 ): boolean {
   return activityEnabled && runTargetClient !== null && isPending;
-}
-
-function restrictToTui<T extends HarnessOption>(
-  harnesses: ReadonlyArray<T>,
-  tuiOnly: boolean,
-): ReadonlyArray<T> {
-  return tuiOnly ? harnesses.filter(isTuiCapable) : harnesses;
 }
 
 type SandboxRunTarget = ComposerToolbarStoreState["sandboxRunTarget"];

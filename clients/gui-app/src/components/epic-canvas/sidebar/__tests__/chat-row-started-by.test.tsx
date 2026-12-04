@@ -27,10 +27,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type {
-  ChatRecordSummaryV12,
-  ChatRecordSummaryV15,
-} from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type {
   TaskHostPrincipal,
   TaskHostRow,
@@ -238,15 +235,11 @@ function seedDoc(): Uint8Array {
   }
   epic.set("title", "Chat row started by");
   epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("tuiAgents", new Y.Map<unknown>());
   epic.set("chats", chats);
   return Y.encodeStateAsUpdate(donor);
 }
 
-function chatRecord(
-  chatId: string,
-  chat: ChatCase,
-): ChatRecordSummaryV12 & Pick<ChatRecordSummaryV15, "starterUserId"> {
+function chatRecord(chatId: string, chat: ChatCase): ChatRecordSummaryV17 {
   return {
     chatId,
     ownerUserId: USER_ID,
@@ -263,6 +256,8 @@ function chatRecord(
     visibility: "private",
     origin: "own",
     docResident: false,
+    evicted: false,
+    pendingMove: false,
     head: null,
     ...(chat.starterUserId === null
       ? {}

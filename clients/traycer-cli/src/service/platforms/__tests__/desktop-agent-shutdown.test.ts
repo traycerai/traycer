@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import {
   afterAll,
   afterEach,
@@ -11,18 +11,29 @@ import {
 } from "vitest";
 import {
   forceStopHostProcess,
+  forceStopExactTeardownProcess,
   forceStopHostProcessReporting,
   requestCooperativeShutdown,
   requestCooperativeShutdownReporting,
+  requestStrictCooperativeShutdown,
 } from "../desktop-agent-shutdown";
 import { ownProcessStartIdentity } from "../../../store/process-identity";
-import { hostHomeDir } from "../../../store/paths";
+import { hostHomeDir, hostStopIntentPath } from "../../../store/paths";
 import {
   isServiceMutationAuthorityError,
+  verifyServiceStopTarget,
   withServiceMutationAuthority,
 } from "../../mutation-authority";
-import { withStopTarget } from "../../stop-target";
+import { runAtStopTargetEdge, withStopTarget } from "../../stop-target";
 import { CLI_ERROR_CODES } from "../../../runner/errors";
+import { withGuardedHostStop } from "../../guarded-host-stop";
+import type { HostPidMetadata } from "../../../host/pid-metadata";
+import { tryCooperativeServiceStop } from "../posix-cooperative-stop";
+import { createLinuxController } from "../linux";
+import { serviceLabelFor } from "../../label";
+import { withStopIntent } from "../../index";
+import { hostRpcRegistry } from "@traycer/protocol/host/registry";
+import { prepareRequestPayload } from "@traycer-clients/shared/host-transport/ws-rpc-client";
 
 // HOME is redirected to a private temp dir BEFORE anything reads it:
 // `store/paths` binds `homedir()` at module load, so without this the suite
@@ -61,6 +72,8 @@ const MOCKS = vi.hoisted(() => ({
   removeHostPidMetadata: vi.fn(),
   isProcessAlive: vi.fn(),
   callHostRpcAtEndpoint: vi.fn(),
+  callHostRpcAtEndpointRequiringCapability: vi.fn(),
+  requireHostRpcCapabilityAtEndpoint: vi.fn(),
   loggerWarn: vi.fn(),
   getPublishedProcessIdentityVerdict: vi.fn(),
   verifyProcessIdentityAsync: vi.fn(),
@@ -109,8 +122,22 @@ vi.mock("../../../store/cli-lock", async (importOriginal) => {
   return { ...actual, isProcessAlive: MOCKS.isProcessAlive };
 });
 
+vi.mock("../../../host/cgroup-relocation", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../../host/cgroup-relocation")>();
+  return { ...actual, assertNotInsideHostUnit: async () => undefined };
+});
+
 vi.mock("../../../internal/host-rpc", () => ({
   callHostRpcAtEndpoint: MOCKS.callHostRpcAtEndpoint,
+  callHostUpdateRpcAtEndpoint: (
+    method: string,
+    params: unknown,
+    endpoint: unknown,
+  ) => MOCKS.callHostRpcAtEndpoint(method, params, endpoint),
+  callHostRpcAtEndpointRequiringCapability:
+    MOCKS.callHostRpcAtEndpointRequiringCapability,
+  requireHostRpcCapabilityAtEndpoint: MOCKS.requireHostRpcCapabilityAtEndpoint,
 }));
 
 // The real logger appends to the invoking user's actual ~/.traycer log.
@@ -147,6 +174,8 @@ beforeEach(() => {
   MOCKS.removeHostPidMetadata.mockReset();
   MOCKS.isProcessAlive.mockReset();
   MOCKS.callHostRpcAtEndpoint.mockReset();
+  MOCKS.callHostRpcAtEndpointRequiringCapability.mockReset();
+  MOCKS.requireHostRpcCapabilityAtEndpoint.mockReset();
   MOCKS.loggerWarn.mockReset();
   MOCKS.getPublishedProcessIdentityVerdict.mockReset();
   MOCKS.verifyProcessIdentityAsync.mockReset();
@@ -161,6 +190,214 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe("parked stop speaks only to a guarded host generation", () => {
+  const host: HostPidMetadata = {
+    ...LIVE_METADATA,
+    processStartIdentity: "linux:fixture-boot 44",
+    processStartIdentityRead: "present",
+    layer0Slot: null,
+  };
+  const endpoint = { hostId: host.hostId, websocketUrl: host.websocketUrl };
+
+  beforeEach(() => {
+    MOCKS.readHostPidMetadata.mockResolvedValue(host);
+    MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+      kind: "read",
+      metadata: host,
+    });
+    MOCKS.getPublishedProcessIdentityVerdict.mockResolvedValue("current");
+  });
+
+  it("never falls through to the service manager on an unreachable or unsupported claim", async () => {
+    const refusal = new Error("the maintained park refuses Stop");
+    const beforeStop = vi.fn(async () => undefined);
+    const signal = vi.fn(async () => undefined);
+    MOCKS.callHostRpcAtEndpointRequiringCapability.mockRejectedValue(
+      new Error("no guarded ACK"),
+    );
+
+    await expect(
+      withGuardedHostStop(
+        "production",
+        host,
+        () => refusal,
+        beforeStop,
+        false,
+        async () => {
+          if (!(await tryCooperativeServiceStop("production", "stop", null))) {
+            await signal();
+          }
+        },
+      ),
+    ).rejects.toBe(refusal);
+
+    expect(MOCKS.callHostRpcAtEndpointRequiringCapability).toHaveBeenCalledWith(
+      "lifecycle.claimShutdown",
+      expect.objectContaining({ intent: "shutdown" }),
+      endpoint,
+      "hostUpdateDispatchesGuarded",
+    );
+    expect(MOCKS.callHostRpcAtEndpoint).not.toHaveBeenCalled();
+    expect(beforeStop).not.toHaveBeenCalled();
+    expect(signal).not.toHaveBeenCalled();
+  });
+
+  it("remembers the addressed process after the guarded claim and before commit", async () => {
+    const order: string[] = [];
+    MOCKS.callHostRpcAtEndpointRequiringCapability.mockImplementation(
+      async () => {
+        order.push("guarded claim");
+        return { granted: { token: "claim-token" } };
+      },
+    );
+    MOCKS.callHostRpcAtEndpoint.mockImplementation(async (method: string) => {
+      order.push(method);
+      return { committed: true };
+    });
+    MOCKS.verifyProcessIdentityAsync
+      .mockResolvedValueOnce("alive-same")
+      .mockResolvedValue("dead");
+    const outcome = await withGuardedHostStop(
+      "production",
+      host,
+      () => new Error("guarded stop refused"),
+      async () => {
+        order.push("remember");
+      },
+      false,
+      () =>
+        requestCooperativeShutdownReporting(
+          "production",
+          "stop",
+          "shutdown",
+          null,
+        ),
+    );
+    expect(outcome).toEqual({ kind: "stopped" });
+    expect(order).toEqual([
+      "guarded claim",
+      "remember",
+      "lifecycle.commitShutdown",
+    ]);
+  });
+
+  it("Force detects a successor during the handshake without claiming or signalling", async () => {
+    const refusal = new Error("guarded stop refused");
+    const handshake = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    MOCKS.requireHostRpcCapabilityAtEndpoint.mockImplementation(() => {
+      entered.resolve();
+      return handshake.promise;
+    });
+    const act = vi.fn(async () => undefined);
+    const beforeStop = vi.fn(async () => undefined);
+    const pending = withGuardedHostStop(
+      "production",
+      host,
+      () => refusal,
+      beforeStop,
+      true,
+      act,
+    );
+    await entered.promise;
+    MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+      kind: "read",
+      metadata: { ...host, processStartIdentity: "linux:fixture-boot 98" },
+    });
+    handshake.resolve();
+    await expect(pending).rejects.toBe(refusal);
+    expect(MOCKS.requireHostRpcCapabilityAtEndpoint).toHaveBeenCalledWith(
+      endpoint,
+      "hostUpdateDispatchesGuarded",
+    );
+    expect(
+      MOCKS.callHostRpcAtEndpointRequiringCapability,
+    ).not.toHaveBeenCalled();
+    expect(beforeStop).not.toHaveBeenCalled();
+    expect(act).not.toHaveBeenCalled();
+  });
+
+  it("requires the verified force target even after a read-only service query", async () => {
+    const refusal = new Error("guarded stop refused");
+    MOCKS.requireHostRpcCapabilityAtEndpoint.mockResolvedValue(undefined);
+    const signal = vi.fn();
+    await expect(
+      withGuardedHostStop(
+        "production",
+        host,
+        () => refusal,
+        async () => undefined,
+        true,
+        async () => {
+          await runAtStopTargetEdge(async () => {
+            MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+              kind: "absent",
+            });
+          });
+          await verifyServiceStopTarget();
+          signal();
+        },
+      ),
+    ).rejects.toBe(refusal);
+    expect(signal).not.toHaveBeenCalled();
+  });
+
+  it("refuses Linux Force if a successor publishes during the final kernel identity probe", async () => {
+    const refusal = new Error("guarded stop refused");
+    MOCKS.requireHostRpcCapabilityAtEndpoint.mockResolvedValue(undefined);
+    const identityRead = Promise.withResolvers<void>();
+    const identity = Promise.withResolvers<"current">();
+    const run = vi.fn(async () => ({ exitCode: 0, stdout: "", stderr: "" }));
+    const controller = createLinuxController(run);
+    const stopping = withGuardedHostStop(
+      "production",
+      host,
+      () => refusal,
+      async () => undefined,
+      true,
+      () => {
+        MOCKS.getPublishedProcessIdentityVerdict.mockImplementationOnce(() => {
+          identityRead.resolve();
+          return identity.promise;
+        });
+        return controller.stop(serviceLabelFor("production"), { force: true });
+      },
+    );
+    await identityRead.promise;
+    // Both generations are live. The old process's current verdict must
+    // not authorize a unit-wide signal after the new publication appears.
+    MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+      kind: "read",
+      metadata: { ...host, pid: host.pid + 1 },
+    });
+    identity.resolve("current");
+    await expect(stopping).rejects.toBe(refusal);
+    expect(run).not.toHaveBeenCalled();
+  });
+});
+
+it("Force targets a retained exact host whose pid.json is gone, and skips a reused PID", async () => {
+  const retained = { pid: 4242, startIdentity: "linux:fixture-boot 44" };
+  const verify = vi.fn(async () => undefined);
+  const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
+  try {
+    MOCKS.readHostPidMetadataEvidence.mockResolvedValue({ kind: "absent" });
+    MOCKS.getPublishedProcessIdentityVerdict
+      .mockResolvedValueOnce("current")
+      .mockResolvedValueOnce("dead")
+      .mockResolvedValueOnce("mismatch");
+    await expect(forceStopExactTeardownProcess(retained, verify)).resolves.toBe(
+      true,
+    );
+    await expect(forceStopExactTeardownProcess(retained, verify)).resolves.toBe(
+      true,
+    );
+    expect(kill.mock.calls).toEqual([[retained.pid, "SIGTERM"]]);
+  } finally {
+    kill.mockRestore();
+  }
 });
 
 describe("requestCooperativeShutdown", () => {
@@ -216,6 +453,7 @@ describe("requestCooperativeShutdown", () => {
 
     const [, restartClaimParams] = MOCKS.callHostRpcAtEndpoint.mock.calls[0];
     expect(restartClaimParams.intent).toBe("restart");
+    expect(restartClaimParams).not.toHaveProperty("restartCause");
 
     MOCKS.callHostRpcAtEndpoint.mockReset();
     MOCKS.verifyProcessIdentityAsync.mockReset();
@@ -234,6 +472,7 @@ describe("requestCooperativeShutdown", () => {
     const [, stopClaimParams] = MOCKS.callHostRpcAtEndpoint.mock.calls[0];
     expect(stopClaimParams.intent).toBe("shutdown");
     expect(stopClaimParams.intent).not.toBe(restartClaimParams.intent);
+    expect(stopClaimParams).not.toHaveProperty("restartCause");
   });
 
   // Unreadable metadata and a proven-dead pid are DIFFERENT machines and must
@@ -334,6 +573,314 @@ describe("requestCooperativeShutdown", () => {
       cause: "commit denied (expired-or-unknown)",
     });
   });
+
+  it("refuses an ordinary service stop after a commit denial and releases the grant", async () => {
+    MOCKS.readHostPidMetadata.mockResolvedValue(LIVE_METADATA);
+    MOCKS.verifyProcessIdentityAsync.mockResolvedValue("alive-same");
+    MOCKS.callHostRpcAtEndpoint
+      .mockResolvedValueOnce({ granted: { token: "expired-token" } })
+      .mockResolvedValueOnce({ denied: "expired-or-unknown" })
+      .mockResolvedValueOnce({ denied: "expired-or-unknown" });
+
+    await expect(
+      requestCooperativeShutdownReporting(
+        "production",
+        "restart",
+        "restart",
+        null,
+      ),
+    ).rejects.toMatchObject({
+      message: "The host's shutdown claim expired. Retry the command.",
+    });
+    expect(MOCKS.callHostRpcAtEndpoint).toHaveBeenLastCalledWith(
+      "lifecycle.releaseShutdown",
+      { token: "expired-token" },
+      {
+        hostId: LIVE_METADATA.hostId,
+        websocketUrl: LIVE_METADATA.websocketUrl,
+      },
+    );
+  });
+
+  it("sends the typed update cause and strips it when downgraded to a 1.1 host", async () => {
+    const exactHost = {
+      ...LIVE_METADATA,
+      processStartIdentity: "linux:fixture-boot 44",
+      processStartIdentityRead: "present" as const,
+    };
+    MOCKS.readHostPidMetadata.mockResolvedValue(exactHost);
+    MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+      kind: "read",
+      metadata: exactHost,
+    });
+    MOCKS.getPublishedProcessIdentityVerdict
+      .mockResolvedValueOnce("current")
+      .mockResolvedValue("dead");
+    MOCKS.verifyProcessIdentityAsync
+      .mockResolvedValueOnce("alive-same")
+      .mockResolvedValue("dead");
+    MOCKS.callHostRpcAtEndpoint
+      .mockResolvedValueOnce({ granted: { token: "update-token" } })
+      .mockResolvedValueOnce({ committed: true });
+
+    await expect(
+      requestStrictCooperativeShutdown(
+        "production",
+        "restart",
+        null,
+        undefined,
+        undefined,
+      ),
+    ).resolves.toEqual({ kind: "stopped" });
+
+    const claim = MOCKS.callHostRpcAtEndpoint.mock.calls[0];
+    expect(claim).toEqual([
+      "lifecycle.claimShutdown",
+      expect.objectContaining({ intent: "restart", restartCause: "update" }),
+      expect.objectContaining({ hostId: exactHost.hostId }),
+    ]);
+    const legacyRequest = prepareRequestPayload(
+      hostRpcRegistry["lifecycle.claimShutdown"],
+      { major: 1, minor: 2 },
+      { major: 1, minor: 1 },
+      claim[1],
+      "update-claim-request",
+      "lifecycle.claimShutdown",
+    );
+    expect(legacyRequest.onWireVersion).toEqual({ major: 1, minor: 1 });
+    expect(legacyRequest.onWirePayload).toMatchObject({ intent: "restart" });
+    expect(legacyRequest.onWirePayload).not.toHaveProperty("restartCause");
+  });
+
+  it("gives recovery guidance before an exact update can address an unstamped released host", async () => {
+    MOCKS.readHostPidMetadata.mockResolvedValue({
+      ...LIVE_METADATA,
+      version: "1.5.4",
+    });
+    await expect(
+      requestStrictCooperativeShutdown(
+        "production",
+        "restart",
+        null,
+        undefined,
+        undefined,
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      message: expect.stringContaining(
+        "stop it from its terminal or service manager",
+      ),
+    });
+    expect(MOCKS.callHostRpcAtEndpoint).not.toHaveBeenCalled();
+  });
+
+  it("refuses to send a takeover claim to a live unstamped released host", async () => {
+    MOCKS.readHostPidMetadata.mockResolvedValue({
+      ...LIVE_METADATA,
+      version: "1.5.4",
+    });
+    await expect(
+      requestCooperativeShutdown("production", "takeover", "shutdown"),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      message: expect.stringContaining(
+        "process identity could not be verified",
+      ),
+    });
+    expect(MOCKS.callHostRpcAtEndpoint).not.toHaveBeenCalled();
+  });
+
+  it("reports a commit denial as busy when an exact update stop requires cooperative shutdown", async () => {
+    const exactHost = {
+      ...LIVE_METADATA,
+      processStartIdentity: "linux:fixture-boot 44",
+      processStartIdentityRead: "present" as const,
+    };
+    MOCKS.readHostPidMetadata.mockResolvedValue(exactHost);
+    MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+      kind: "read",
+      metadata: exactHost,
+    });
+    MOCKS.getPublishedProcessIdentityVerdict.mockResolvedValue("current");
+    MOCKS.callHostRpcAtEndpoint
+      .mockResolvedValueOnce({ granted: { token: "update-token" } })
+      .mockResolvedValueOnce({ denied: "expired-or-unknown" })
+      .mockResolvedValueOnce({ released: true });
+
+    await expect(
+      requestStrictCooperativeShutdown(
+        "production",
+        "restart",
+        null,
+        undefined,
+        undefined,
+      ),
+    ).resolves.toEqual({ kind: "busy" });
+
+    expect(
+      MOCKS.callHostRpcAtEndpoint.mock.calls.map((call) => call[0]),
+    ).toEqual([
+      "lifecycle.claimShutdown",
+      "lifecycle.commitShutdown",
+      "lifecycle.releaseShutdown",
+    ]);
+  });
+
+  it("releases the strict restart claim without committing when the restart intent cannot be written", async () => {
+    const exactHost = {
+      ...LIVE_METADATA,
+      processStartIdentity: "linux:fixture-boot 44",
+      processStartIdentityRead: "present" as const,
+    };
+    MOCKS.readHostPidMetadata.mockResolvedValue(exactHost);
+    MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+      kind: "read",
+      metadata: exactHost,
+    });
+    MOCKS.getPublishedProcessIdentityVerdict.mockResolvedValue("current");
+    MOCKS.callHostRpcAtEndpoint
+      .mockResolvedValueOnce({ granted: { token: "update-token" } })
+      .mockResolvedValueOnce({ released: true });
+
+    const intentPath = hostStopIntentPath("production");
+    mkdirSync(intentPath, { recursive: true });
+    const manager = vi.fn(async (command: string, args: readonly string[]) => {
+      expect([command, ...args]).toEqual([
+        "systemctl",
+        "--user",
+        "show",
+        "--property=Version",
+        "--value",
+      ]);
+      return { stdout: "255", stderr: "", exitCode: 0 };
+    });
+    try {
+      await expect(
+        withStopIntent(createLinuxController(manager)).stopForRestart(
+          serviceLabelFor("production"),
+          { force: false, shutdownMode: "require-cooperative" },
+        ),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_STOP_INTENT_UNWRITABLE,
+        exitCode: 1,
+      });
+      expect(
+        MOCKS.callHostRpcAtEndpoint.mock.calls.map((call) => call[0]),
+      ).toEqual(["lifecycle.claimShutdown", "lifecycle.releaseShutdown"]);
+      expect(manager).toHaveBeenCalledTimes(2);
+    } finally {
+      rmSync(intentPath, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts a lost commit response only after the exact claimed host is proven gone", async () => {
+    const exactHost = {
+      ...LIVE_METADATA,
+      processStartIdentity: "linux:fixture-boot 44",
+      processStartIdentityRead: "present" as const,
+    };
+    MOCKS.readHostPidMetadata.mockResolvedValue(exactHost);
+    MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+      kind: "read",
+      metadata: exactHost,
+    });
+    MOCKS.getPublishedProcessIdentityVerdict
+      .mockResolvedValueOnce("current")
+      .mockResolvedValueOnce("dead");
+    MOCKS.callHostRpcAtEndpoint
+      .mockResolvedValueOnce({ granted: { token: "update-token" } })
+      .mockRejectedValueOnce(new Error("commit response lost"))
+      .mockRejectedValueOnce(new Error("release response lost"));
+
+    await expect(
+      requestStrictCooperativeShutdown(
+        "production",
+        "restart",
+        null,
+        undefined,
+        undefined,
+      ),
+    ).resolves.toEqual({ kind: "stopped" });
+
+    expect(MOCKS.getPublishedProcessIdentityVerdict).toHaveBeenNthCalledWith(
+      2,
+      exactHost.pid,
+      exactHost.processStartIdentity,
+    );
+  });
+
+  it.each([true, false])(
+    "rechecks the addressed publication after announcement (undo available: %s)",
+    async (canUndo) => {
+      const exactHost = {
+        ...LIVE_METADATA,
+        processStartIdentity: "linux:fixture-boot 44",
+        processStartIdentityRead: "present" as const,
+      };
+      const replacement = {
+        ...exactHost,
+        pid: exactHost.pid + 1,
+        processStartIdentity: "linux:fixture-boot 45",
+      };
+      let currentHost = exactHost;
+      MOCKS.readHostPidMetadata.mockImplementation(async () => currentHost);
+      MOCKS.readHostPidMetadataEvidence.mockImplementation(async () => ({
+        kind: "read",
+        metadata: currentHost,
+      }));
+      MOCKS.getPublishedProcessIdentityVerdict.mockResolvedValue("current");
+      MOCKS.callHostRpcAtEndpoint
+        .mockResolvedValueOnce({ granted: { token: "update-token" } })
+        .mockResolvedValueOnce({ released: true });
+      const { promise: authorityGate, resolve: releaseAuthority } =
+        Promise.withResolvers<void>();
+      const { promise: authorityStarted, resolve: signalAuthorityStarted } =
+        Promise.withResolvers<void>();
+      let authorityChecks = 0;
+      const undoIntent = vi.fn(async () => undefined);
+      const beforeCommit = vi.fn(async () =>
+        canUndo ? undoIntent : undefined,
+      );
+
+      const stopping = withServiceMutationAuthority(
+        async () => {
+          authorityChecks += 1;
+          if (authorityChecks === 4) {
+            signalAuthorityStarted();
+            await authorityGate;
+          }
+        },
+        () =>
+          requestStrictCooperativeShutdown(
+            "production",
+            "restart",
+            null,
+            beforeCommit,
+            {
+              pid: exactHost.pid,
+              startIdentity: exactHost.processStartIdentity,
+            },
+          ),
+      );
+
+      await Promise.race([
+        authorityStarted,
+        stopping.then(() => {
+          throw new Error(
+            "shutdown returned without its final authority check",
+          );
+        }),
+      ]);
+      currentHost = replacement;
+      releaseAuthority();
+      await expect(stopping).resolves.toMatchObject({ kind: "unreachable" });
+
+      expect(undoIntent).toHaveBeenCalledTimes(canUndo ? 1 : 0);
+      expect(
+        MOCKS.callHostRpcAtEndpoint.mock.calls.map((call) => call[0]),
+      ).toEqual(["lifecycle.claimShutdown", "lifecycle.releaseShutdown"]);
+    },
+  );
 
   it("reports hung when the committed host outlives the exit grace", async () => {
     vi.useFakeTimers();

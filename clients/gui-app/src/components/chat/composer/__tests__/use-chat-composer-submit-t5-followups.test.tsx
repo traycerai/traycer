@@ -61,6 +61,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { STUB_ANNOTATION_ELEMENT } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 const resolveMocks = vi.hoisted(() => ({
   resolveDraftImageBytes: vi.fn<
@@ -252,7 +253,6 @@ function makeToolbarStore(seedKey: string) {
       serviceTier: "auto",
     },
     onSettingsChange: null,
-    tuiOnly: false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
     hostId: null,
@@ -278,6 +278,7 @@ function mountSubmit(args: MountArgs) {
   return renderHook(() =>
     useChatComposerSubmit({
       taskId: args.taskId,
+      draftAddress: epic1Chat(args.taskId),
       editorRef: { current: args.editor },
       pickerStore: createComposerPickerStore(),
       toolbarStore,
@@ -413,7 +414,7 @@ describe("R3 (2): a document that becomes a side chat DURING preparation abandon
     setHostHeldImageHashes(taskId, null, [HASH_A]);
     useComposerDraftStore
       .getState()
-      .addBrowserAnnotation(taskId, annotationRecordFor(HASH_A));
+      .addBrowserAnnotation(epic1Chat(taskId), annotationRecordFor(HASH_A));
     let releaseCrop: (() => void) | null = null;
     annotationImageMocks.getImageBytes.mockImplementation(
       () =>
@@ -540,6 +541,7 @@ function mountSteerConflictLiveBlock(args: {
     (props: SteerConflictLiveBlockProps) =>
       useChatComposerSubmit({
         taskId: args.taskId,
+        draftAddress: epic1Chat(args.taskId),
         editorRef: { current: args.editor },
         pickerStore: createComposerPickerStore(),
         toolbarStore,
@@ -713,7 +715,11 @@ describe("R4 (5): the submit intent is re-checked after the read", () => {
     act(() => {
       useComposerDraftStore
         .getState()
-        .replaceDraft(taskId, docWithText("unrelated replacement"), null);
+        .replaceDraft(
+          epic1Chat(taskId),
+          docWithText("unrelated replacement"),
+          null,
+        );
     });
 
     await act(async () => {
@@ -752,6 +758,7 @@ function Harness(props: {
   const toolbarStore = makeToolbarStore(`t5-r5-${props.taskId}`);
   const api = useChatComposerSubmit({
     taskId: props.taskId,
+    draftAddress: epic1Chat(props.taskId),
     editorRef: { current: props.editor },
     pickerStore: createComposerPickerStore(),
     toolbarStore,
@@ -828,7 +835,7 @@ describe("R5 (6, drive-red): the bridge capability is read live at the decision,
     );
     useComposerDraftStore
       .getState()
-      .addBrowserAnnotation(taskId, annotationRecordFor(hash));
+      .addBrowserAnnotation(epic1Chat(taskId), annotationRecordFor(hash));
 
     const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
     let api: ChatComposerSubmitResult | null = null;
@@ -1229,7 +1236,7 @@ describe("RR6: a pre-existing /btw whose image resolves NOWHERE keeps the draft 
     setHostHeldImageHashes(taskId, null, [HASH_A]);
     useComposerDraftStore
       .getState()
-      .addBrowserAnnotation(taskId, annotationRecordFor(HASH_A));
+      .addBrowserAnnotation(epic1Chat(taskId), annotationRecordFor(HASH_A));
     let releaseCrop: (() => void) | null = null;
     annotationImageMocks.getImageBytes.mockImplementation(
       () =>

@@ -15,8 +15,8 @@ import {
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { recordCancelledSandboxSend } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 import {
+  selectComposerDraft,
   useComposerDraftStore,
-  type DraftState,
 } from "@/stores/composer/composer-draft-store";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { v4 as uuidv4, v5 as uuidv5 } from "uuid";
@@ -40,6 +40,7 @@ import {
 import {
   readStagedSandbox,
   stagedCreateNeedsFreshKey,
+  stagedSandboxMoveInFlight,
   useStagedSandboxStore,
   type StagedSandbox,
   type StagedSandboxTarget,
@@ -190,6 +191,45 @@ export function requestedAgentReadiness(
   return { kind: "unusable" };
 }
 
+/**
+ * A staged chat carries its selected account into routing. Its executable and
+ * OpenCode line still have to be ready on the sandbox.
+ */
+export function stagedChatAgentReadiness(
+  harnessId: GuiHarnessId,
+  harnesses: ReadonlyArray<GuiHarnessOption> | undefined,
+  providers: ReadonlyArray<ProviderCliState> | undefined,
+  opencodeLine: OpencodeLine | null,
+): RequestedAgentReadiness {
+  if (harnesses === undefined) return { kind: "waiting" };
+  const traycerEnabled =
+    providers?.find((row) => row.providerId === "traycer")?.enabled ??
+    harnesses.find((row) => row.id === "traycer")?.enabled;
+  if (traycerEnabled === false) return { kind: "traycer-off" };
+  const harness = harnesses.find((row) => row.id === harnessId);
+  const credentialOnly =
+    harness?.unavailableReason === "missing-credential" &&
+    harness.sandboxCredentialMode !== "unsupported";
+  const executable = credentialOnly
+    ? [{ ...harness, available: true, availabilityPending: false }]
+    : harnesses;
+  // The catalog carries the sandbox's Traycer Inference switch. With that
+  // switch on and the executable ready, ordinary harnesses can launch while
+  // providers.list is still loading.
+  const launchProviders =
+    traycerEnabled === true &&
+    !isOpencodeFamilyHarness(harnessId) &&
+    (harness?.available || credentialOnly)
+      ? (providers ?? [])
+      : providers;
+  return requestedAgentReadiness(
+    harnessId,
+    executable,
+    launchProviders,
+    opencodeLine,
+  );
+}
+
 /** What a surface's send hands to its task. */
 export interface PendingSandboxSendInput {
   /** The surface whose stage the send takes. */
@@ -200,6 +240,8 @@ export interface PendingSandboxSendInput {
   readonly sandboxSetupFixFile?: PendingSandboxSend["sandboxSetupFixFile"];
   /** As {@link PendingSandboxSend.intro}. */
   readonly intro?: PendingSandboxSend["intro"];
+  readonly sandboxSetupOrigin?: PendingSandboxSend["sandboxSetupOrigin"];
+  readonly sandboxSetupStage?: PendingSandboxSend["sandboxSetupStage"];
   readonly text: string;
   /** The person's pick, captured as it stands: never re-resolved on the sandbox. */
   readonly settings: ChatRunSettings;
@@ -220,7 +262,12 @@ export function handPendingSandboxSend(
   input: PendingSandboxSendInput,
 ): string | null {
   const stage = readStagedSandbox(input.fromSurfaceKey);
-  if (stage === null || stage.phase === "handoff") return null;
+  if (
+    stage === null ||
+    stage.phase === "handoff" ||
+    stagedSandboxMoveInFlight(input.fromSurfaceKey)
+  )
+    return null;
   const id = uuidv4();
   const surfaceKey = pendingSendSurfaceKey(id);
   reservePendingSandboxSendOwnership(id);
@@ -233,7 +280,6 @@ export function handPendingSandboxSend(
     clientRequestId: stage.clientRequestId ?? id,
     ownerId: null,
     sendTaken: true,
-    terminalLaunch: null,
     openTerminal: input.request.kind === "terminal",
   });
   usePendingSandboxSendStore.getState().add({
@@ -246,6 +292,12 @@ export function handPendingSandboxSend(
       ? {}
       : { sandboxSetupFixFile: input.sandboxSetupFixFile }),
     ...(input.intro === undefined ? {} : { intro: input.intro }),
+    ...(input.sandboxSetupOrigin === undefined
+      ? {}
+      : { sandboxSetupOrigin: input.sandboxSetupOrigin }),
+    ...(input.sandboxSetupStage === undefined
+      ? {}
+      : { sandboxSetupStage: input.sandboxSetupStage }),
     text: input.text,
     settings: input.settings,
     createdAt: input.now,
@@ -756,7 +808,10 @@ function boundMessageNeedsSavedDraft(
   chatId: string,
   saveInDrafts: boolean,
 ): boolean {
-  const current = useComposerDraftStore.getState().drafts[chatId];
+  const current = selectComposerDraft(useComposerDraftStore.getState().drafts, {
+    epicId: send.epicId,
+    chatId,
+  });
   return (
     send.ended === true ||
     send.returnRequested?.saveInDrafts === true ||
@@ -825,14 +880,14 @@ async function returnBoundMessage(
       reason === "Your message wasn't sent."
         ? send.content
         : appendPromptQualification(send.content, `Unsent — ${reason}`);
-    drafts.replaceDraft(request.chatId, qualified, null);
-    drafts.restoreBrowserAnnotations(
-      request.chatId,
-      request.browserAnnotations ?? [],
+    // The send's chat is in the send's task.
+    const address = { epicId: send.epicId, chatId: request.chatId };
+    drafts.replaceDraft(address, qualified, null);
+    drafts.restoreBrowserAnnotations(address, request.browserAnnotations ?? []);
+    const restored = selectComposerDraft(
+      useComposerDraftStore.getState().drafts,
+      address,
     );
-    const restoredDrafts: Readonly<Partial<Record<string, DraftState>>> =
-      useComposerDraftStore.getState().drafts;
-    const restored = restoredDrafts[request.chatId];
     if (restored === undefined) return { kind: "none" };
     returned = {
       kind: "chat",
@@ -878,7 +933,6 @@ function installReturnedLandingDraft(
     selection: null,
     lastTouchedAt: Date.now(),
     settings: send.settings,
-    composerMode: "chat",
     // The task's sandbox started empty: the message named no folder here.
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     closed: true,
@@ -888,6 +942,12 @@ function installReturnedLandingDraft(
       ? {}
       : { sandboxSetupFixFile: send.sandboxSetupFixFile }),
     ...(intro === null ? {} : { intro }),
+    ...(send.sandboxSetupOrigin === undefined
+      ? {}
+      : { sandboxSetupOrigin: send.sandboxSetupOrigin }),
+    ...(send.sandboxSetupStage === undefined
+      ? {}
+      : { sandboxSetupStage: send.sandboxSetupStage }),
     durability: "saved",
   });
 }

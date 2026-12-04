@@ -517,16 +517,16 @@ function ChatDockQueuePanel(props: {
 }): ReactNode {
   const { dock } = props;
   const hostId = useTabHostId();
-  const chatId = dock.chatId;
-  const collapsed = useChatQueueCollapsed(hostId, chatId);
+  const { epicId, chatId } = dock;
+  const collapsed = useChatQueueCollapsed(hostId, epicId, chatId);
   const setQueueCollapsed = useChatDockOpenStore(
     (state) => state.setQueueCollapsed,
   );
   const onOpenChange = useCallback(
     (open: boolean) => {
-      setQueueCollapsed(hostId, chatId, !open);
+      setQueueCollapsed(hostId, epicId, chatId, !open);
     },
-    [hostId, chatId, setQueueCollapsed],
+    [hostId, epicId, chatId, setQueueCollapsed],
   );
   return (
     <QueuedMessagePanel

@@ -86,10 +86,12 @@ import {
   agentCreateV30,
   agentCreateV31,
   agentCreateV32,
+  agentCreateV33,
+  agentCreateUpgradeV32ToV33,
   agentCreateUpgradeV31ToV32,
   agentCreateDowngradeV20ToV10,
-  agentCreateDowngradeV32ToV10,
-  agentCreateDowngradeV32ToV20,
+  agentCreateDowngradeV33ToV10,
+  agentCreateDowngradeV33ToV20,
   agentCreateUpgradeV10ToV20,
   agentCreateUpgradeV20ToV30,
   agentCreateUpgradeV30ToV31,
@@ -99,6 +101,8 @@ import {
   agentListHarnessModelsV20,
   agentListHarnessModelsV21,
   agentListHarnessModelsV22,
+  agentListHarnessModelsV23,
+  agentListHarnessModelsUpgradeV22ToV23,
   agentListHarnessModelsUpgradeV21ToV22,
   agentListHarnessModelsUpgradeV20ToV21,
   agentListHarnessModelsUpgradeV1ToV2,
@@ -319,15 +323,10 @@ import {
   agentListProviderProfilesUpgradeV50ToV60,
 } from "@traycer/protocol/host/agent/profiles";
 import {
-  agentInboxAckV10,
   agentInboxReadDowngradeV20ToV10,
   agentInboxReadV10,
   agentInboxReadUpgradeV10ToV20,
   agentInboxReadV20,
-  agentInboxSubscribeV10,
-  agentInboxSubscribeV11,
-  agentInboxSubscribeV12,
-  agentInboxSubscribeV13,
 } from "@traycer/protocol/host/agent/inbox";
 import {
   agentActivitySubscribeV10,
@@ -474,25 +473,6 @@ import {
   chatSubscribeV140,
 } from "@traycer/protocol/host/agent/gui/contracts";
 import {
-  agentTuiGenerateTitleV10,
-  agentTuiTurnEndedV10,
-  agentTuiListHarnessesV10,
-  agentTuiPrepareLaunchV10,
-  agentTuiPrepareLaunchV11,
-  agentTuiPrepareLaunchUpgradeV10ToV11,
-  agentTuiPromptSubmittedV10,
-  agentTuiPromptSubmittedV11,
-  agentTuiPromptSubmittedUpgradeV10ToV11,
-  agentTuiPromptSubmittedV12,
-  agentTuiPromptSubmittedUpgradeV11ToV12,
-  agentTuiRecordActivityV10,
-  agentTuiRecordActivityV11,
-  agentTuiRecordActivityUpgradeV10ToV11,
-  agentTuiRecordActivityV12,
-  agentTuiRecordActivityUpgradeV11ToV12,
-  agentTuiValidateForkProfileV10,
-} from "@traycer/protocol/host/agent/tui/contracts";
-import {
   commentsListThreadsV10,
   commentsListThreadsV11,
   commentsListThreadsV12,
@@ -612,8 +592,10 @@ import {
 } from "@traycer/protocol/host/maintenance/contracts";
 import {
   lifecycleClaimShutdownUpgradeV10ToV11,
+  lifecycleClaimShutdownUpgradeV11ToV12,
   lifecycleClaimShutdownV10,
   lifecycleClaimShutdownV11,
+  lifecycleClaimShutdownV12,
   lifecycleCommitShutdownV10,
   lifecycleReleaseShutdownV10,
 } from "@traycer/protocol/host/lifecycle/contracts";
@@ -869,8 +851,6 @@ import {
   epicCreateCommentThreadUpgradeV11ToV12,
   epicCreateCommentThreadUpgradeV12ToV13,
   epicCreateCommentThreadUpgradeV10ToV11,
-  epicCreateTuiAgentV10,
-  epicCreateTuiAgentV11,
   epicCreateV10,
   epicCreateV11,
   epicCreateV12,
@@ -890,9 +870,6 @@ import {
   epicDeleteCommentV10,
   epicDeleteCommentV11,
   epicDeleteCommentUpgradeV10ToV11,
-  epicDeleteTuiAgentV10,
-  epicDeleteTuiAgentV11,
-  epicDeleteTuiAgentUpgradeV10ToV11,
   epicEditCommentV10,
   epicEditCommentV11,
   epicEditCommentUpgradeV10ToV11,
@@ -913,25 +890,13 @@ import {
   epicGrantAccessUpgradeV10ToV11,
   epicChatBackupStatusV10,
   epicChatReplicaReadV10,
+  epicListChatRecordsV17,
   epicHydrateChatV10,
   epicFetchArtifactAttachmentV10,
   epicFetchArtifactAttachmentV11,
   epicFetchArtifactAttachmentUpgradeV10ToV11,
-  epicListChatRecordsUpgradeV10ToV11,
-  epicListChatRecordsUpgradeV11ToV12,
-  epicListChatRecordsUpgradeV12ToV13,
-  epicListChatRecordsUpgradeV13ToV14,
-  epicListChatRecordsUpgradeV14ToV15,
-  epicListChatRecordsUpgradeV15ToV16,
-  epicListChatRecordsUpgradeV16ToV17,
-  epicListChatRecordsV10,
-  epicListChatRecordsV11,
-  epicListChatRecordsV12,
-  epicListChatRecordsV13,
-  epicListChatRecordsV14,
-  epicListChatRecordsV15,
-  epicListChatRecordsV16,
-  epicListChatRecordsV17,
+  epicListChatRecordsUpgradeV17ToV18,
+  epicListChatRecordsV18,
   epicSetChatAppearanceV10,
   epicGetChatMemoryV10,
   epicSetChatMemoryV10,
@@ -1012,7 +977,6 @@ import {
   epicUpdateChatRunSettingsUpgradeV10ToV11,
   epicUpdateChatRunSettingsV10,
   epicUpdateChatRunSettingsV11,
-  epicRenameTuiAgentV10,
   epicReparentArtifactV10,
   epicReparentChatV10,
   epicReplyToCommentThreadV10,
@@ -1066,15 +1030,6 @@ import {
   epicArtifactVersionSettingsClearHistoryV10,
 } from "@traycer/protocol/host/epic/contracts";
 import {
-  epicListTuiAgentsUpgradeV10ToV11,
-  epicListTuiAgentsUpgradeV11ToV12,
-  epicListTuiAgentsUpgradeV12ToV13,
-  epicListTuiAgentsV10,
-  epicListTuiAgentsV11,
-  epicListTuiAgentsV12,
-  epicListTuiAgentsV13,
-} from "@traycer/protocol/host/epic/tui-agent-records";
-import {
   epicStateSubscribeV10,
   epicStateSubscribeV11,
   epicStateSubscribeV12,
@@ -1082,6 +1037,7 @@ import {
   epicStateSubscribeV14,
   epicStateSubscribeV15,
   epicStateSubscribeV16,
+  epicStateSubscribeV17,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import {
   epicStatusSubscribeV10,
@@ -1132,6 +1088,12 @@ import {
 } from "@traycer/protocol/host/git-asset-stream";
 import { hostTunnelOpenV10 } from "@traycer/protocol/host/tunnel-stream";
 import {
+  loopbackGrantCreateV10,
+  loopbackGrantReleaseV10,
+  loopbackTunnelOpenV10,
+} from "@traycer/protocol/host/loopback-tunnel";
+import { nativeCaptureOpenV10 } from "@traycer/protocol/host/browser/native-capture";
+import {
   terminalCreateDowngradeV21ToV10,
   terminalCreateV10,
   terminalCreateV20,
@@ -1165,9 +1127,11 @@ import {
   browserSavedLoginSitesV10,
   browserScreencastV20,
   browserScreencastV21,
+  browserScreencastV22,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
+  browserSessionsV23,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
@@ -1453,13 +1417,8 @@ import {
   hostInventorySubscribeV12,
 } from "@traycer/protocol/host/host-inventory";
 import {
-  hostChatRecordsSubscribeV10,
-  hostChatRecordsSubscribeV11,
-  hostChatRecordsSubscribeV12,
-  hostChatRecordsSubscribeV13,
-  hostChatRecordsSubscribeV14,
-  hostChatRecordsSubscribeV15,
   hostChatRecordsSubscribeV16,
+  hostChatRecordsSubscribeV17,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
@@ -1592,6 +1551,7 @@ import {
   providersAwaitLoginResponseSchemaV22,
   providersAwaitLoginResponseSchemaV23,
   providersAwaitLoginResponseSchemaV24,
+  providersAwaitLoginResponseSchemaV25,
   providersAwaitLoginResponseSchemaV10,
   providersAwaitLoginResponseSchemaV20,
   providersAwaitLoginResponseSchemaV21,
@@ -1663,6 +1623,7 @@ import {
   providersListResponseSchemaV1010Preimage,
   providersListResponseSchemaV1011Preimage,
   providersListResponseSchemaV1012Preimage,
+  providersListResponseSchemaV1013Preimage,
   providersListResponseSchemaV80,
   providersListResponseSchemaV90,
   providersListResponseSchemaV91,
@@ -1706,6 +1667,12 @@ import {
   providersSetPackPolicyRequestSchema,
   providersSetPackPolicyRequestSchemaV11,
   providersSetPackPolicyResponseSchema,
+  providersClaudeAgentLaunchGetRequestSchema,
+  providersClaudeAgentLaunchResponseSchema,
+  providersClaudeAgentLaunchSetRequestSchema,
+  providersClaudeArtifactsGetRequestSchema,
+  providersClaudeArtifactsResponseSchema,
+  providersClaudeArtifactsSetRequestSchema,
   providersSetNativeMemoryRequestSchema,
   providersSetNativeMemoryResponseSchema,
   providersSetModelProviderHiddenRequestSchema,
@@ -1763,11 +1730,6 @@ import {
   providersSetSelectionResponseSchemaV10,
   providersSetSelectionResponseSchemaV21,
   providersSetSelectionResponseSchemaV20,
-  providersSetTerminalAgentArgsRequestSchema,
-  providersSetTerminalAgentArgsRequestSchemaV10,
-  providersSetTerminalAgentArgsResponseSchema,
-  providersSetTerminalAgentArgsResponseSchemaV10,
-  providersSetTerminalAgentArgsResponseSchemaV20,
   type DowngradableToV10ProviderState,
   type ProviderCliState,
   type ProviderCliStateV10,
@@ -3348,7 +3310,7 @@ export const providersListV1013 = defineRpcContract({
   method: "providers.list",
   schemaVersion: { major: 10, minor: 13 } as const,
   requestSchema: providersListRequestSchema,
-  responseSchema: providersListResponseSchema,
+  responseSchema: providersListResponseSchemaV1013Preimage,
 });
 export const providersListUpgradeV1012ToV1013 = defineUpgradePath<
   typeof providersListV1012,
@@ -3364,6 +3326,22 @@ export const providersListUpgradeV1012ToV1013 = defineUpgradePath<
       apiKey: { ...provider.apiKey, recordEnvironmentId: null },
     })),
   }),
+});
+
+export const providersListV1014 = defineRpcContract({
+  method: "providers.list",
+  schemaVersion: { major: 10, minor: 14 } as const,
+  requestSchema: providersListRequestSchema,
+  responseSchema: providersListResponseSchema,
+});
+export const providersListUpgradeV1013ToV1014 = defineUpgradePath<
+  typeof providersListV1013,
+  typeof providersListV1014
+>({
+  from: { major: 10, minor: 13 },
+  to: { major: 10, minor: 14 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const providersListUpgradeV102ToV103 = defineUpgradePath<
@@ -4073,10 +4051,10 @@ export function downgradeNativeListErrorForPublishedLines(
 }
 
 export const providersListDowngradeV10ToV9 = defineDowngradePath<
-  typeof providersListV1013,
+  typeof providersListV1014,
   typeof providersListV92
 >({
-  from: { major: 10, minor: 13 },
+  from: { major: 10, minor: 14 },
   // Lands on 9.2, major 9's latest installed minor; a 9.0 or 9.1 caller's own
   // contract parse then strips the keys its minor predates.
   to: { major: 9, minor: 2 },
@@ -4099,10 +4077,10 @@ export const providersListDowngradeV10ToV9 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV8 = defineDowngradePath<
-  typeof providersListV1013,
+  typeof providersListV1014,
   typeof providersListV80
 >({
-  from: { major: 10, minor: 13 },
+  from: { major: 10, minor: 14 },
   to: { major: 8, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4122,10 +4100,10 @@ export const providersListDowngradeV10ToV8 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV7 = defineDowngradePath<
-  typeof providersListV1013,
+  typeof providersListV1014,
   typeof providersListV70
 >({
-  from: { major: 10, minor: 13 },
+  from: { major: 10, minor: 14 },
   to: { major: 7, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4145,10 +4123,10 @@ export const providersListDowngradeV10ToV7 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV6 = defineDowngradePath<
-  typeof providersListV1013,
+  typeof providersListV1014,
   typeof providersListV60
 >({
-  from: { major: 10, minor: 13 },
+  from: { major: 10, minor: 14 },
   to: { major: 6, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4165,10 +4143,10 @@ export const providersListDowngradeV10ToV6 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV5 = defineDowngradePath<
-  typeof providersListV1013,
+  typeof providersListV1014,
   typeof providersListV50
 >({
-  from: { major: 10, minor: 13 },
+  from: { major: 10, minor: 14 },
   to: { major: 5, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4185,10 +4163,10 @@ export const providersListDowngradeV10ToV5 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV4 = defineDowngradePath<
-  typeof providersListV1013,
+  typeof providersListV1014,
   typeof providersListV40
 >({
-  from: { major: 10, minor: 13 },
+  from: { major: 10, minor: 14 },
   to: { major: 4, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4205,10 +4183,10 @@ export const providersListDowngradeV10ToV4 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV3 = defineDowngradePath<
-  typeof providersListV1013,
+  typeof providersListV1014,
   typeof providersListV30
 >({
-  from: { major: 10, minor: 13 },
+  from: { major: 10, minor: 14 },
   to: { major: 3, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4225,10 +4203,10 @@ export const providersListDowngradeV10ToV3 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV2 = defineDowngradePath<
-  typeof providersListV1013,
+  typeof providersListV1014,
   typeof providersListV20
 >({
-  from: { major: 10, minor: 13 },
+  from: { major: 10, minor: 14 },
   to: { major: 2, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4245,10 +4223,10 @@ export const providersListDowngradeV10ToV2 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV1 = defineDowngradePath<
-  typeof providersListV1013,
+  typeof providersListV1014,
   typeof providersListV10
 >({
-  from: { major: 10, minor: 13 },
+  from: { major: 10, minor: 14 },
   to: { major: 1, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4961,6 +4939,25 @@ export const providersStartLoginUpgradeV14ToV15 = defineUpgradePath<
   upgradeResponse: (response) => ({ ...response, targetRefusal: null }),
 });
 
+// v1.6 advertises claim-time validation for a listed sign-in. Its selected
+// ID and environment destination already fit the v1.5 request shape.
+export const providersStartLoginV16 = defineRpcContract({
+  method: "providers.startLogin",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  requestSchema: providersStartLoginRequestSchemaV15,
+  responseSchema: providersStartLoginResponseSchemaV15,
+});
+
+export const providersStartLoginUpgradeV15ToV16 = defineUpgradePath<
+  typeof providersStartLoginV15,
+  typeof providersStartLoginV16
+>({
+  from: { major: 1, minor: 5 },
+  to: { major: 1, minor: 6 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const providersAwaitLoginV10 = defineRpcContract({
   method: "providers.awaitLogin",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -5094,7 +5091,7 @@ export const providersAwaitLoginV25 = defineRpcContract({
   method: "providers.awaitLogin",
   schemaVersion: { major: 2, minor: 5 } as const,
   requestSchema: providersAwaitLoginRequestSchema,
-  responseSchema: providersAwaitLoginResponseSchema,
+  responseSchema: providersAwaitLoginResponseSchemaV25,
 });
 
 export const providersAwaitLoginUpgradeV24ToV25 = defineUpgradePath<
@@ -5105,6 +5102,23 @@ export const providersAwaitLoginUpgradeV24ToV25 = defineUpgradePath<
   to: { major: 2, minor: 5 },
   upgradeRequest: (request) => ({ ...request, recordedOperationId: null }),
   upgradeResponse: (response) => ({ ...response, signInRequest: null }),
+});
+
+export const providersAwaitLoginV26 = defineRpcContract({
+  method: "providers.awaitLogin",
+  schemaVersion: { major: 2, minor: 6 } as const,
+  requestSchema: providersAwaitLoginRequestSchema,
+  responseSchema: providersAwaitLoginResponseSchema,
+});
+
+export const providersAwaitLoginUpgradeV25ToV26 = defineUpgradePath<
+  typeof providersAwaitLoginV25,
+  typeof providersAwaitLoginV26
+>({
+  from: { major: 2, minor: 5 },
+  to: { major: 2, minor: 6 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const providersAwaitLoginDowngradeV21ToV20 = defineDowngradePath<
@@ -5205,6 +5219,18 @@ export const providersAwaitLoginDowngradeV25ToV10 = defineDowngradePath<
     providersAwaitLoginDowngradeV24ToV10.downgradeRequest(request),
   downgradeResponse: (response) =>
     providersAwaitLoginDowngradeV24ToV10.downgradeResponse(response),
+});
+
+export const providersAwaitLoginDowngradeV26ToV10 = defineDowngradePath<
+  typeof providersAwaitLoginV26,
+  typeof providersAwaitLoginV10
+>({
+  from: { major: 2, minor: 6 },
+  to: { major: 1, minor: 0 },
+  downgradeRequest: (request) =>
+    providersAwaitLoginDowngradeV25ToV10.downgradeRequest(request),
+  downgradeResponse: (response) =>
+    providersAwaitLoginDowngradeV25ToV10.downgradeResponse(response),
 });
 
 export const providersCancelLoginV10 = defineRpcContract({
@@ -5451,6 +5477,18 @@ export const AGENT_LIST_HARNESS_MODELS_PROFILE_REQUIRED_HOST_VERSION: RequiredHo
     version: { major: 2, minor: 1 },
   };
 
+export const AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "agent.listHarnessModels",
+    version: { major: 2, minor: 3 },
+  };
+
+export const AGENT_CREATE_TARGET_HOST_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "agent.create",
+    version: { major: 3, minor: 3 },
+  };
+
 export const AGENT_CREATE_SERVICE_TIER_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
   {
     method: "agent.create",
@@ -5603,6 +5641,34 @@ export const providersSetNativeMemoryV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: providersSetNativeMemoryRequestSchema,
   responseSchema: providersSetNativeMemoryResponseSchema,
+});
+
+const providersClaudeAgentLaunchGetV10 = defineRpcContract({
+  method: "providers.claudeAgentLaunch.get",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: providersClaudeAgentLaunchGetRequestSchema,
+  responseSchema: providersClaudeAgentLaunchResponseSchema,
+});
+
+const providersClaudeAgentLaunchSetV10 = defineRpcContract({
+  method: "providers.claudeAgentLaunch.set",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: providersClaudeAgentLaunchSetRequestSchema,
+  responseSchema: providersClaudeAgentLaunchResponseSchema,
+});
+
+const providersClaudeArtifactsGetV10 = defineRpcContract({
+  method: "providers.claudeArtifacts.get",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: providersClaudeArtifactsGetRequestSchema,
+  responseSchema: providersClaudeArtifactsResponseSchema,
+});
+
+const providersClaudeArtifactsSetV10 = defineRpcContract({
+  method: "providers.claudeArtifacts.set",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: providersClaudeArtifactsSetRequestSchema,
+  responseSchema: providersClaudeArtifactsResponseSchema,
 });
 
 /**
@@ -6252,98 +6318,6 @@ export const providersClearApiKeyDowngradeV21ToV10 = defineDowngradePath<
   },
 });
 
-export const providersSetTerminalAgentArgsV10 = defineRpcContract({
-  method: "providers.setTerminalAgentArgs",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: providersSetTerminalAgentArgsRequestSchemaV10,
-  responseSchema: providersSetTerminalAgentArgsResponseSchemaV10,
-});
-
-export const providersSetTerminalAgentArgsV20 = defineRpcContract({
-  method: "providers.setTerminalAgentArgs",
-  schemaVersion: { major: 2, minor: 0 } as const,
-  requestSchema: providersSetTerminalAgentArgsRequestSchema,
-  responseSchema: providersSetTerminalAgentArgsResponseSchemaV20,
-});
-
-export const providersSetTerminalAgentArgsUpgradeV1ToV2 = defineUpgradePath<
-  typeof providersSetTerminalAgentArgsV10,
-  typeof providersSetTerminalAgentArgsV20
->({
-  from: { major: 1, minor: 0 },
-  to: { major: 2, minor: 0 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({
-    state: upgradeProviderStateFromV10(response.state),
-  }),
-});
-
-export const providersSetTerminalAgentArgsV21 = defineRpcContract({
-  method: "providers.setTerminalAgentArgs",
-  schemaVersion: { major: 2, minor: 1 } as const,
-  requestSchema: providersSetTerminalAgentArgsRequestSchema,
-  responseSchema: providersSetTerminalAgentArgsResponseSchema,
-});
-
-export const providersSetTerminalAgentArgsUpgradeV20ToV21 = defineUpgradePath<
-  typeof providersSetTerminalAgentArgsV20,
-  typeof providersSetTerminalAgentArgsV21
->({
-  from: { major: 2, minor: 0 },
-  to: { major: 2, minor: 1 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({
-    state: {
-      ...response.state,
-      profiles: [],
-      loginCapability: upgradeLoginCapabilityFromV10(
-        response.state.loginCapability,
-      ),
-    },
-  }),
-});
-
-export const providersSetTerminalAgentArgsDowngradeV21ToV20 =
-  defineDowngradePath<
-    typeof providersSetTerminalAgentArgsV21,
-    typeof providersSetTerminalAgentArgsV20
-  >({
-    from: { major: 2, minor: 1 },
-    to: { major: 2, minor: 0 },
-    downgradeRequest: (request) => ({ ok: true, value: request }),
-    downgradeResponse: (response) => {
-      const state = downgradeProviderCliStateToMutationV20(response.state);
-      return {
-        ok: true,
-        value: providersSetTerminalAgentArgsResponseSchemaV20.parse({ state }),
-      };
-    },
-  });
-
-export const providersSetTerminalAgentArgsDowngradeV21ToV10 =
-  defineDowngradePath<
-    typeof providersSetTerminalAgentArgsV21,
-    typeof providersSetTerminalAgentArgsV10
-  >({
-    from: { major: 2, minor: 1 },
-    to: { major: 1, minor: 0 },
-    downgradeRequest: (request) =>
-      downgradeProviderRequestForV10(
-        providersSetTerminalAgentArgsRequestSchemaV10,
-        request,
-      ),
-    downgradeResponse: (response) => {
-      const state = downgradeProviderStateForV10(response.state);
-      if (!state.ok) return state;
-      return {
-        ok: true,
-        value: providersSetTerminalAgentArgsResponseSchemaV10.parse({
-          state: state.value,
-        }),
-      };
-    },
-  });
-
 export const providersSetEnvOverrideV10 = defineRpcContract({
   method: "providers.setEnvOverride",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -6709,24 +6683,6 @@ export const workspaceBrowseFoldersUpgradeV10ToV11 = defineUpgradePath<
       hidden: entry.name.startsWith("."),
     })),
   }),
-});
-
-// Additive upgrade from v1.0: a peer on the frozen v1.0 line predates fork
-// provenance entirely, so its creates carry no fork source. The newer side
-// runs this when bridging a v1.0 peer up to canonical (host: inbound v1.0
-// request). The response is unchanged across the two minors, so its upgrade is
-// identity.
-export const epicCreateTuiAgentUpgradeV10ToV11 = defineUpgradePath<
-  typeof epicCreateTuiAgentV10,
-  typeof epicCreateTuiAgentV11
->({
-  from: epicCreateTuiAgentV10.schemaVersion,
-  to: epicCreateTuiAgentV11.schemaVersion,
-  upgradeRequest: (request) => ({
-    ...request,
-    forkSourceHarnessSessionId: null,
-  }),
-  upgradeResponse: (response) => response,
 });
 
 const HOST_RPC_REGISTRY_BASE_DEFINITION = {
@@ -7978,7 +7934,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       // what lets it publish its restart tombstone (D5/M1). @1.0 stays
       // installed: its requests upgrade to `intent: "shutdown"`, reproducing
       // today's no-tombstone behaviour exactly.
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: lifecycleClaimShutdownV10,
@@ -7987,6 +7943,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         1: {
           contract: lifecycleClaimShutdownV11,
           upgradeFromPreviousVersion: lifecycleClaimShutdownUpgradeV10ToV11,
+        },
+        2: {
+          contract: lifecycleClaimShutdownV12,
+          upgradeFromPreviousVersion: lifecycleClaimShutdownUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -8626,128 +8586,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  "agent.tui.listHarnesses": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: agentTuiListHarnessesV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "agent.tui.prepareLaunch": {
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: agentTuiPrepareLaunchV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: agentTuiPrepareLaunchV11,
-          upgradeFromPreviousVersion: agentTuiPrepareLaunchUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  // Optional (non-floor) capability: read-only cross-profile fork-admission
-  // preflight (tech plan governing mechanism 2). The `degrade: unsupported`
-  // strategy EXCLUDES it from the released floor and the released-method-
-  // names snapshot - adding it to the floor would be handshake-fatal for
-  // existing clients. Old peers lack it in their optional manifest; the GUI's
-  // `useHostSupportsMethod` gate hides the cross-profile fork affordance
-  // rather than calling a method the host would reject. Mirrors
-  // `epic.setChatArchived`'s degrade strategy.
-  "agent.tui.validateForkProfile": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: agentTuiValidateForkProfileV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  "agent.tui.generateTitle": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: agentTuiGenerateTitleV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "agent.tui.turnEnded": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: agentTuiTurnEndedV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "agent.tui.recordActivity": {
-    1: {
-      latestMinor: 2,
-      versions: {
-        0: {
-          contract: agentTuiRecordActivityV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: agentTuiRecordActivityV11,
-          upgradeFromPreviousVersion: agentTuiRecordActivityUpgradeV10ToV11,
-        },
-        2: {
-          contract: agentTuiRecordActivityV12,
-          upgradeFromPreviousVersion: agentTuiRecordActivityUpgradeV11ToV12,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  // Optional (non-floor) capability: the `UserPromptSubmit` hook's combined
-  // activity-edge + roles-digest-pull call (roles-snapshot-delivery pull
-  // point 1). The `degrade: unsupported` strategy EXCLUDES it from the
-  // released floor and the released-method-names snapshot - adding it to the
-  // floor would be handshake-fatal for existing clients. An old host lacks
-  // it in its optional manifest; the CLI hook falls back to plain
-  // `recordActivity` rather than calling a method the host would reject.
-  // Mirrors `agent.tui.validateForkProfile`'s degrade strategy above.
-  "agent.tui.promptSubmitted": {
-    1: {
-      latestMinor: 2,
-      versions: {
-        0: {
-          contract: agentTuiPromptSubmittedV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: agentTuiPromptSubmittedV11,
-          upgradeFromPreviousVersion: agentTuiPromptSubmittedUpgradeV10ToV11,
-        },
-        2: {
-          contract: agentTuiPromptSubmittedV12,
-          upgradeFromPreviousVersion: agentTuiPromptSubmittedUpgradeV11ToV12,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
   "agent.create": {
     1: {
       latestMinor: 0,
@@ -8770,7 +8608,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: { 1: agentCreateDowngradeV20ToV10 },
     },
     3: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: agentCreateV30,
@@ -8784,10 +8622,14 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
           contract: agentCreateV32,
           upgradeFromPreviousVersion: agentCreateUpgradeV31ToV32,
         },
+        3: {
+          contract: agentCreateV33,
+          upgradeFromPreviousVersion: agentCreateUpgradeV32ToV33,
+        },
       },
       downgradePathsFromLatest: {
-        1: agentCreateDowngradeV32ToV10,
-        2: agentCreateDowngradeV32ToV20,
+        1: agentCreateDowngradeV33ToV10,
+        2: agentCreateDowngradeV33ToV20,
       },
     },
   },
@@ -8863,7 +8705,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: agentListHarnessModelsV20,
@@ -8876,6 +8718,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         2: {
           contract: agentListHarnessModelsV22,
           upgradeFromPreviousVersion: agentListHarnessModelsUpgradeV21ToV22,
+        },
+        3: {
+          contract: agentListHarnessModelsV23,
+          upgradeFromPreviousVersion: agentListHarnessModelsUpgradeV22ToV23,
         },
       },
       downgradePathsFromLatest: {
@@ -8941,7 +8787,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   // an old host simply does not advertise them and the caller gets
   // E_HOST_UNSUPPORTED for these calls only. Registered here in the SAME change
   // that adds the resolvers - advertising a method the host cannot dispatch is
-  // exactly how `agent.tui.listHarnesses` shipped broken.
+  // exactly how a terminal-agent method once shipped broken.
   "agent.roles.claim": {
     1: {
       // @1.1 adds `deferredToPrompt` on the awareness report. @1.0 stays
@@ -9014,19 +8860,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       },
       downgradePathsFromLatest: { 1: agentInboxReadDowngradeV20ToV10 },
     },
-  },
-  "agent.inbox.ack": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: agentInboxAckV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
   },
   "agent.stop": {
     1: {
@@ -10201,50 +10034,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
-  "epic.createTuiAgent": {
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: epicCreateTuiAgentV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: epicCreateTuiAgentV11,
-          upgradeFromPreviousVersion: epicCreateTuiAgentUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "epic.deleteTuiAgent": {
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: epicDeleteTuiAgentV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: epicDeleteTuiAgentV11,
-          upgradeFromPreviousVersion: epicDeleteTuiAgentUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "epic.renameTuiAgent": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: epicRenameTuiAgentV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "epic.updateTitle": {
     1: {
       latestMinor: 0,
@@ -10817,129 +10606,33 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   },
   // The store-backed chat RECORD channel (chat-sync-v2 ticket 49). Optional and
   // host-LOCAL for the same reason as the two above: it answers out of this
-  // host's own chat registry, which is the only place those rows exist. A
-  // client talking to a host without it runs doc-only - the record table it
-  // already had before the single-write pivot - so the degrade arm needs no
-  // surface of its own, only the absence of the union.
-  // @1.2 adds the cloud publication head to each row - the freshness fact the
-  // published-copy tile keys its re-read on. One optional nested key under
-  // `chats[]`, which an older peer's schema strips, so the additivity check
-  // admits it as a MINOR; @1.1 stays installed on the pre-`head` response and
-  // its rows upgrade with the key absent.
-  // @1.3 gates the whole answer on a list revision the caller sends back, so a
-  // poll that has nothing to report costs a few hundred bytes instead of the
-  // re-encoded registry. @1.2 stays installed and its callers keep receiving
-  // the unconditional snapshot.
-  // @1.4 says on each row whether this host has dropped the chat's records
-  // (`evicted`). One added key under the snapshot's `chats[]`; a @1.3 peer's
-  // rows upgrade with `false`, which is what every older host's chats are.
-  // @1.5 says on each row who started the chat (`starterUserId`), an optional
-  // added key; a @1.4 peer's rows upgrade unchanged.
-  // @1.6 carries the session host's publication redirect revision on both
-  // answer arms; a @1.5 peer's answers upgrade with `null`.
-  // @1.7 says on each row what the chat is as a bot (appearance, thread
-  // origin, its kind), optional added keys; a @1.6 peer's rows upgrade
+  // host's own chat registry, which is the only place those rows exist.
+  // @1.7 is the only installed minor. It adds `pendingMove` to each row, and
+  // @1.0-@1.6 are retired with it: every client at compatibility epoch 4
+  // speaks @1.7, a client below that epoch is refused before it reaches this
+  // method, and an older minor would serve a terminal agent's pending row as
+  // a chat it could open.
+  // @1.8 says on each row what the chat is as a bot (appearance, thread
+  // origin, its kind), optional added keys; a @1.7 peer's rows upgrade
   // unchanged.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 7,
+      latestMinor: 8,
       versions: {
-        0: {
-          contract: epicListChatRecordsV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: epicListChatRecordsV11,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV10ToV11,
-          // The chat half of the doc-remainder union, and deliberately the
-          // SAME registry shape as `epic.listTuiAgents@1.1` - including what it
-          // does NOT declare.
-          //
-          // REQUEST: `hasDocReplica` is required at 1.1 and the upgrade path
-          // fills it for a 1.0 caller. That fill is load-bearing rather than
-          // cosmetic - it decides whether the caller is served the doc-resident
-          // rows at all - and it is safe because the dispatcher validates params
-          // against the NEGOTIATED contract and hands the resolver the upgraded
-          // value, so a 1.0 peer can neither send the field nor be read as
-          // having sent one.
-          //
-          // RESPONSE: NO `responseGrowthProjectionGated`. 1.1 does return MORE
-          // ROWS than 1.0, and the instinct to annotate that is strong, but the
-          // annotation covers response VALUE growth an older peer's schema would
-          // actively REFUSE - a new enum member, a new union arm. `docResident`
-          // is a plain added object key, which zod strips unconditionally. Row
-          // COUNT is not something the validator can see at all; the resolver's
-          // request-driven gate is the entire mechanism.
-          //
-          // Declaring it anyway is not inert: `assertSchemaCompatibility`
-          // rejects an annotation it cannot justify, and it runs at MODULE
-          // IMPORT, so the registry would throw for every consumer - the app,
-          // not just a test - while `bun run compile` passed clean through it.
-        },
-        2: {
-          contract: epicListChatRecordsV12,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV11ToV12,
-          // No `responseGrowthProjectionGated` here either, and for the plain
-          // reason rather than 1.1's subtle one: `head` is an OPTIONAL added
-          // key, which an older peer's schema strips unconditionally. Nothing
-          // about the response can be refused by a 1.1 validator.
-        },
-        3: {
-          contract: epicListChatRecordsV13,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV12ToV13,
-          // 1.3 DOES declare it, and the contrast with 1.1 and 1.2 above is
-          // the whole rule rather than an inconsistency - the same contrast
-          // `epic.listTuiAgents@1.2` draws against its own 1.1.
-          //
-          // 1.1 and 1.2 added object KEYS, which zod strips unconditionally.
-          // 1.3 replaces the response OBJECT with a discriminated `kind`
-          // union whose second arm (`unchanged`) carries `touched` where the
-          // 1.2 shape a 1.1/1.2 peer validates against requires `chats`. That
-          // is response VALUE GROWTH an older peer actively refuses, and the
-          // annotation is the reviewed claim that its emission is gated: the
-          // resolver answers `unchanged` only when `ctx.schemaVersion` is at
-          // least 1.3 AND the caller's `knownRevision` matched, so a 1.2
-          // caller receives a `snapshot` every time and keeps parsing every
-          // answer it is handed. The `snapshot` arm is the 1.2 object plus
-          // added keys, which is why the older shape still projects.
-          //
-          // The gate is the NEGOTIATED VERSION, like 1.2 of the TUI list and
-          // unlike this method's own 1.1: the question is what the caller can
-          // PARSE, not what it already holds. `knownRevision` is a second,
-          // independent condition on the same emission - a 1.3 caller that
-          // sends `null` is served a snapshot too - and neither replaces the
-          // other.
-          responseGrowthProjectionGated: true,
-        },
-        4: {
-          contract: epicListChatRecordsV14,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV13ToV14,
-          // No `responseGrowthProjectionGated`: `evicted` is a plain added
-          // key on the `snapshot` arm's rows, which zod strips for a 1.3
-          // peer, and the root union is 1.3's unchanged.
-        },
-        5: {
-          contract: epicListChatRecordsV15,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV14ToV15,
-          // No `responseGrowthProjectionGated`: zod strips the optional `starterUserId` for a 1.4 peer.
-        },
-        6: {
-          contract: epicListChatRecordsV16,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV15ToV16,
-          // Both existing arms gain a key that older schemas strip.
-        },
         7: {
           contract: epicListChatRecordsV17,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV16ToV17,
-          // No `responseGrowthProjectionGated`: zod strips the optional bot facts for a 1.6 peer.
+          upgradeFromPreviousVersion: null,
+        },
+        8: {
+          contract: epicListChatRecordsV18,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV17ToV18,
+          // No `responseGrowthProjectionGated`: zod strips the optional bot facts for a 1.7 peer.
         },
       },
       downgradePathsFromLatest: {},
     },
     degrade: { kind: "unsupported" },
   },
-  // Brings an evicted chat (`evicted` on the row above) back onto its host
-  // before a message is sent to it. A host without it evicts no chat.
   "epic.hydrateChat": {
     1: {
       latestMinor: 0,
@@ -11318,111 +11011,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       downgradePathsFromLatest: {
         1: epicGetChatRunSettingsBatchDowngradeV22ToV10,
       },
-    },
-    degrade: { kind: "unsupported" },
-  },
-  // The terminal-agent record read (the TUI eviction). Optional and
-  // host-local for the reason `epic.listChatRecords` is: it answers out of
-  // this host's own registry. A client talking to a host without it runs
-  // DOC-ONLY - that host still writes the `tuiAgents` map, which is exactly
-  // the projection the renderer already renders - so the degrade arm needs no
-  // surface of its own. Never on the unary released floor.
-  // @1.3 carries two changes on one bump: the same revision gating
-  // `epic.listChatRecords@1.3` takes, and the session facet
-  // (`sessionState` / `lastExit`) that makes a reaped agent read as asleep
-  // rather than as gone. They ship together because the facet is a registry
-  // fact - stamping it moves the list revision - so a host serving one
-  // without the other would pay for the second twice.
-  "epic.listTuiAgents": {
-    1: {
-      latestMinor: 3,
-      versions: {
-        0: {
-          contract: epicListTuiAgentsV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: epicListTuiAgentsV11,
-          upgradeFromPreviousVersion: epicListTuiAgentsUpgradeV10ToV11,
-          // 1.1 grows BOTH halves, and only the request half needs anything
-          // from this table.
-          //
-          // REQUEST: `hasDocReplica` is required at 1.1, and the upgrade path
-          // fills it for a 1.0 caller. That fill is load-bearing rather than
-          // cosmetic - it is what decides whether the caller is served the
-          // doc-resident rows at all - and it is safe because the dispatcher
-          // validates params against the NEGOTIATED contract and hands the
-          // resolver the upgraded value, so a 1.0 peer can neither send the
-          // field nor be read as having sent one. Same shape as
-          // `epic.subscribe@1.3`'s `seedOffer`.
-          //
-          // RESPONSE: NO `responseGrowthProjectionGated`, and the reason is
-          // worth stating because the instinct to add it is strong: 1.1 does
-          // return MORE ROWS than 1.0 (the doc-resident remainder).
-          //
-          // But that annotation is not about rows. It covers response VALUE
-          // growth an older peer's schema would actively REFUSE - a new enum
-          // member, a new union arm. `docResident` is a plain added object
-          // key, which zod strips unconditionally, so 1.0 is safe with no
-          // gate to declare. Row COUNT is not something the validator can see
-          // at all; the resolver's request-driven gate is the entire
-          // mechanism, and it needs no registry annotation.
-          //
-          // Declaring it anyway is not inert: `assertSchemaCompatibility`
-          // rejects an annotation it cannot justify, and it runs at MODULE
-          // IMPORT, so the registry throws for every consumer - the app, not
-          // just a test. `bun run compile` passes clean through that, because
-          // it is a runtime assertion over registry values, not a type.
-        },
-        2: {
-          contract: epicListTuiAgentsV12,
-          upgradeFromPreviousVersion: epicListTuiAgentsUpgradeV11ToV12,
-          // 1.2 DOES declare it, and the contrast with 1.1 above is the
-          // whole rule rather than an inconsistency.
-          //
-          // 1.1 added a plain object KEY (`docResident`), which zod strips
-          // unconditionally - nothing an older peer's schema refuses, so
-          // there was no growth to gate and declaring it would have thrown.
-          //
-          // 1.2 replaces the row OBJECT with a discriminated `origin` union
-          // whose third arm (`cloud`) is NARROW: it carries no
-          // `workspaceFolders` and no `agentMode`, both required on the 1.0
-          // row a 1.1 peer validates against. That is exactly the response
-          // VALUE GROWTH an older peer actively refuses, and the annotation
-          // is the reviewed claim that its emission is gated: the resolver
-          // serves cloud replicas only when `ctx.schemaVersion` is at least
-          // 1.2, so a 1.1 caller receives none and keeps parsing every row
-          // it is handed. The `registry` / `doc` arms are the 1.1 row plus
-          // one added key, which is why the older shape still projects.
-          //
-          // The gate is the NEGOTIATED VERSION here, unlike 1.1's, because
-          // the question is what the caller can PARSE rather than what it
-          // already holds - `hasDocReplica` answers the second and is
-          // untouched by this minor.
-          responseGrowthProjectionGated: true,
-        },
-        3: {
-          contract: epicListTuiAgentsV13,
-          upgradeFromPreviousVersion: epicListTuiAgentsUpgradeV12ToV13,
-          // Declared for the ROOT union, not for the row.
-          //
-          // `sessionState` / `lastExit` are plain added keys on all three
-          // `origin` arms, which zod strips for a 1.2 peer - 1.1's paragraph
-          // above is the argument, and on its own they would need no
-          // annotation and declaring one would throw.
-          //
-          // What grows is the RESPONSE ROOT: 1.3 replaces the object with a
-          // discriminated `kind` union whose `unchanged` arm carries
-          // `touched` where the 1.2 shape requires `tuiAgents`. A 1.2 peer
-          // refuses that outright, so the emission is gated on
-          // `ctx.schemaVersion` being at least 1.3 AND the caller's
-          // `knownRevision` matching, and this is the reviewed claim that it
-          // is. The `snapshot` arm is the 1.2 object plus added keys, which
-          // is what keeps the older shape projecting.
-          responseGrowthProjectionGated: true,
-        },
-      },
-      downgradePathsFromLatest: {},
     },
     degrade: { kind: "unsupported" },
   },
@@ -11912,6 +11500,35 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: portForwardStopV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  // "Open on this phone": user-principal grant verbs, brand-new and unknown to
+  // every older host, so each degrades as `unsupported` and the phone hides
+  // the action. Rationale in `loopback-tunnel.ts`'s file-level doc.
+  "loopbackGrant.create": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: loopbackGrantCreateV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "loopbackGrant.release": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: loopbackGrantReleaseV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -13157,7 +12774,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
   },
   "providers.startLogin": {
     1: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         0: {
           contract: providersStartLoginV10,
@@ -13183,6 +12800,10 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
           contract: providersStartLoginV15,
           upgradeFromPreviousVersion: providersStartLoginUpgradeV14ToV15,
         },
+        6: {
+          contract: providersStartLoginV16,
+          upgradeFromPreviousVersion: providersStartLoginUpgradeV15ToV16,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -13199,7 +12820,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         0: {
           contract: providersAwaitLoginV20,
@@ -13225,9 +12846,13 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
           contract: providersAwaitLoginV25,
           upgradeFromPreviousVersion: providersAwaitLoginUpgradeV24ToV25,
         },
+        6: {
+          contract: providersAwaitLoginV26,
+          upgradeFromPreviousVersion: providersAwaitLoginUpgradeV25ToV26,
+        },
       },
       downgradePathsFromLatest: {
-        1: providersAwaitLoginDowngradeV25ToV10,
+        1: providersAwaitLoginDowngradeV26ToV10,
       },
     },
   },
@@ -13706,6 +13331,58 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "providers.claudeAgentLaunch.get": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: providersClaudeAgentLaunchGetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "providers.claudeAgentLaunch.set": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: providersClaudeAgentLaunchSetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "providers.claudeArtifacts.get": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: providersClaudeArtifactsGetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "providers.claudeArtifacts.set": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: providersClaudeArtifactsSetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "providers.setNativeMemory": {
     degrade: { kind: "unsupported" },
     1: {
@@ -13779,36 +13456,6 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
         },
       },
       downgradePathsFromLatest: {},
-    },
-  },
-  "providers.setTerminalAgentArgs": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: providersSetTerminalAgentArgsV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    2: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: providersSetTerminalAgentArgsV20,
-          upgradeFromPreviousVersion:
-            providersSetTerminalAgentArgsUpgradeV1ToV2,
-        },
-        1: {
-          contract: providersSetTerminalAgentArgsV21,
-          upgradeFromPreviousVersion:
-            providersSetTerminalAgentArgsUpgradeV20ToV21,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: providersSetTerminalAgentArgsDowngradeV21ToV10,
-      },
     },
   },
   "providers.setEnvOverride": {
@@ -14665,14 +14312,14 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
 } as const;
 
 /**
- * `providers.list` major 10, named. Its fourteen minors and nine bridges inline
+ * `providers.list` major 10, named. Its fifteen minors and nine bridges inline
  * push `HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION` over TS7056's
  * declaration-serialization ceiling; a named slot type is emitted by name,
  * as `HostRpcNotificationMethodMap` is. The literal below is checked against
  * it, so the slot keeps every exact contract and bridge.
  */
 type ProvidersListMajor10 = {
-  readonly latestMinor: 13;
+  readonly latestMinor: 14;
   readonly versions: {
     readonly 0: {
       readonly contract: typeof providersListV100;
@@ -14732,6 +14379,10 @@ type ProvidersListMajor10 = {
       readonly contract: typeof providersListV1013;
       readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1012ToV1013;
     };
+    readonly 14: {
+      readonly contract: typeof providersListV1014;
+      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1013ToV1014;
+    };
   };
   readonly downgradePathsFromLatest: {
     readonly 1: typeof providersListDowngradeV10ToV1;
@@ -14747,7 +14398,7 @@ type ProvidersListMajor10 = {
 };
 
 const PROVIDERS_LIST_MAJOR_10: ProvidersListMajor10 = {
-  latestMinor: 13,
+  latestMinor: 14,
   versions: {
     0: {
       contract: providersListV100,
@@ -14818,6 +14469,10 @@ const PROVIDERS_LIST_MAJOR_10: ProvidersListMajor10 = {
     13: {
       contract: providersListV1013,
       upgradeFromPreviousVersion: providersListUpgradeV1012ToV1013,
+    },
+    14: {
+      contract: providersListV1014,
+      upgradeFromPreviousVersion: providersListUpgradeV1013ToV1014,
     },
   },
   downgradePathsFromLatest: {
@@ -15778,8 +15433,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
  * `chat.subscribe@1.6`, `notifications.subscribe@1.1`,
  * `terminal.subscribe@1.7`, `git.subscribeStatus@1.3`,
  * `browser.sessions@1.0`, `browser.screencast@1.0`,
- * `resources.subscribe@1.4`, `agent.inbox.subscribe@1.2`,
- * `epic.communicationGraph.subscribe@1.0`, `speech.dictate@1.0`,
+ * `resources.subscribe@1.4`, `epic.communicationGraph.subscribe@1.0`, `speech.dictate@1.0`,
  * `pr.subscribeListForEpic@1.0`, `pr.subscribeDetail@1.0`, and
  * `migration.run@1.0` are negotiated from this registry. Later minors within
  * the same major line must be
@@ -15935,7 +15589,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // released floor (`released-floor.ts`), which is fail-closed on the name set.
   "epic.state.subscribe": {
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: epicStateSubscribeV10,
@@ -15958,6 +15612,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         // serves pre-1.5 subscribers a whole-artifact reading instead.
         5: { contract: epicStateSubscribeV15 },
         6: { contract: epicStateSubscribeV16 },
+        // 1.7's tickets and stories gain the cancelled status; the host sends
+        // a pre-1.7 subscriber complete instead.
+        7: { contract: epicStateSubscribeV17 },
       },
     },
   },
@@ -16120,7 +15777,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: browserSessionsV20,
@@ -16130,6 +15787,12 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         2: {
           contract: browserSessionsV22,
+        },
+        // Native capture of desktop-app tabs, history navigation, reload and
+        // dialog control. Emitted only at a negotiated 2.3; a sender projects
+        // for a 2.2 peer with `projectBrowserSessions*FrameToV22`.
+        3: {
+          contract: browserSessionsV23,
         },
       },
     },
@@ -16144,13 +15807,16 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: browserScreencastV20,
         },
         1: {
           contract: browserScreencastV21,
+        },
+        2: {
+          contract: browserScreencastV22,
         },
       },
     },
@@ -16271,6 +15937,33 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
   },
+  // The phone's byte stream under a loopback grant: `host.tunnel.open`'s
+  // frames and window for the user principal. A new name, so absent from
+  // every older host, and the phone hides its action there; rationale in
+  // `loopback-tunnel.ts`'s file-level doc.
+  "loopbackTunnel.open": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: loopbackTunnelOpenV10,
+        },
+      },
+    },
+  },
+  // Binary JPEG frames of one desktop-app tab, desktop to host on the local
+  // link. Not a `browser.*` name: that namespace is frozen to its two
+  // streams. Rationale in `browser/native-capture.ts`'s file-level doc.
+  "nativeCapture.open": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: nativeCaptureOpenV10,
+        },
+      },
+    },
+  },
 } as const;
 
 const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
@@ -16306,36 +15999,6 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         // CPU readings that every earlier negotiated minor still receives.
         6: {
           contract: resourcesSubscribeV16,
-        },
-      },
-    },
-  },
-  "agent.inbox.subscribe": {
-    1: {
-      // @1.1 adds the additive `role-awareness` frame. @1.0 stays installed and
-      // FROZEN: a monitor that negotiated it never receives the new kind, and
-      // the resolver gates on the negotiated version rather than assuming the
-      // peer will tolerate an unknown frame.
-      //
-      // @1.2 adds `eventId` to the EXISTING "message" item (not a new frame
-      // kind) - unlike a new frame kind, an unrecognized extra field inside an
-      // already-known object is silently dropped by a @1.0/@1.1 monitor's own
-      // non-strict zod parse, so the resolver builds the @1.2 shape
-      // unconditionally rather than branching on negotiated minor.
-      // @1.3 adds structured stop-initiator provenance to notice frames.
-      latestMinor: 3,
-      versions: {
-        0: {
-          contract: agentInboxSubscribeV10,
-        },
-        1: {
-          contract: agentInboxSubscribeV11,
-        },
-        2: {
-          contract: agentInboxSubscribeV12,
-        },
-        3: {
-          contract: agentInboxSubscribeV13,
         },
       },
     },
@@ -16417,38 +16080,6 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
-  // Additive, post-v1.0.0 OPTIONAL stream method: the chat-RECORD delta push,
-  // freshness counterpart of the `epic.listChatRecords` read. HOST-SCOPED on
-  // purpose - one subscription covers every epic that host has open plus its
-  // own-row changes, which exist outside any epic subscription's lifetime, so
-  // frames name their epic and the client filters. A host that predates it
-  // never advertises it and the client's subscription degrades to
-  // `unsupported`, whose contract is simply that the 20s
-  // `epic.listChatRecords` poll remains the record table's only refresh -
-  // latency, never missing rows. Never add it to the unary released floor -
-  // that list is fail-closed on the name set.
-  // @1.1 adds the terminal-agent delta frames (`tuiUpsert` / `tuiRemove`) -
-  // the TUI eviction's freshness half, riding the same host-scoped stream.
-  // @1.0 stays installed and FROZEN: a client that negotiated it never
-  // receives the new kinds, and the host gates emission on the negotiated
-  // version.
-  // @1.2 keeps the same four frame kinds and widens the row `tuiUpsert`
-  // carries to the three-arm `origin` union, so a delta about a terminal agent
-  // owned by ANOTHER of the viewer's hosts can be pushed. @1.1 stays installed
-  // and FROZEN on its registry-shaped row; the host gates the narrow `cloud`
-  // arm on the negotiated version exactly as it gates the @1.1 kinds.
-  // @1.3 keeps all five frame kinds and grows the row the chat `upsert`
-  // carries by the chat's cloud publication head - the live-sync half of the
-  // published-copy tile. @1.0-@1.2 stay installed and FROZEN on the
-  // pre-`head` row; the host gates emission on the negotiated version.
-  // @1.4 stamps the LIST revision on every record delta and grows the
-  // `tuiUpsert` row by the session facet. It is stage 2 of the revision
-  // gating on `epic.listChatRecords` / `epic.listTuiAgents`: with the stamp
-  // on the delta a client advances its own revision as it applies one, so a
-  // change no longer forces the next poll back to a full snapshot. @1.0-@1.3
-  // stay installed and FROZEN on their unstamped frames; the host gates
-  // emission on the negotiated version exactly as it does for the @1.1 kinds,
-  // the @1.2 cloud arm and the @1.3 head.
   // Additive, post-v1.0.0 OPTIONAL stream method: the account's host registry,
   // pushed by the viewer's own host instead of fetched by every window. The
   // rows are the cloud's own `HostListItem`s, so a client keeps the projection
@@ -16478,30 +16109,30 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
+  // Additive, post-v1.0.0 OPTIONAL stream method: the chat-RECORD delta push,
+  // freshness counterpart of the `epic.listChatRecords` read. HOST-SCOPED on
+  // purpose - one subscription covers every epic that host has open plus its
+  // own-row changes, which exist outside any epic subscription's lifetime, so
+  // frames name their epic and the client filters. A host that predates it
+  // never advertises it and the client's subscription degrades to
+  // `unsupported`, whose contract is simply that the 20s
+  // `epic.listChatRecords` poll remains the record table's only refresh -
+  // latency, never missing rows. Never add it to the unary released floor -
+  // that list is fail-closed on the name set.
+  // @1.6 drops the terminal-agent arms and adds `pendingMove` to the chat
+  // row, and dropping arms is not additive, so @1.0-@1.5 are retired with it.
+  // Every client at compatibility epoch 4 speaks @1.6; an older client is
+  // refused before it subscribes. @1.7 adds the bot facts to the chat row,
+  // optional keys a @1.6 subscriber's schema strips.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
-        0: {
-          contract: hostChatRecordsSubscribeV10,
-        },
-        1: {
-          contract: hostChatRecordsSubscribeV11,
-        },
-        2: {
-          contract: hostChatRecordsSubscribeV12,
-        },
-        3: {
-          contract: hostChatRecordsSubscribeV13,
-        },
-        4: {
-          contract: hostChatRecordsSubscribeV14,
-        },
-        5: {
-          contract: hostChatRecordsSubscribeV15,
-        },
         6: {
           contract: hostChatRecordsSubscribeV16,
+        },
+        7: {
+          contract: hostChatRecordsSubscribeV17,
         },
       },
     },

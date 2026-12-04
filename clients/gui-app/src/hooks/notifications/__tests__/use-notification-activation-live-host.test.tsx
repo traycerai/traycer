@@ -201,21 +201,20 @@ describe("notification activation reads the live host", () => {
   });
 
   describe.each(PROMPTS)("$name raised on host A", ({ payload }) => {
-    it("is not acknowledged when the authority moved to host B after render", async () => {
+    it("opens on its own host and is acknowledged when the authority moved to host B after render", async () => {
       setEffectiveHost(HOST_A);
       const retained = await mountRetained(payload);
 
       setEffectiveHost(HOST_B);
       retained.activate();
 
-      // Routing still opened the epic - through B, which is not the origin.
       await waitFor(() => {
         expect(retained.router.state.location.pathname).toMatch(
           /^\/epics\/epic-origin\//,
         );
       });
-      expect(retained.markAsRead).not.toHaveBeenCalled();
-      expect(retained.close).not.toHaveBeenCalled();
+      expect(retained.markAsRead).toHaveBeenCalledWith("host:prompt-1");
+      expect(retained.close).toHaveBeenCalledTimes(1);
     });
 
     it("is acknowledged when the authority returned to host A after render", async () => {

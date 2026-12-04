@@ -181,7 +181,14 @@ function createDefaultLocalSelectionAuthority(localHostId: string): {
     revision: 0,
     identityGeneration: 0,
     localHostId,
-    hosts: [{ hostId: localHostId, kind: "local" as const, teamOwned: false }],
+    hosts: [
+      {
+        hostId: localHostId,
+        kind: "local" as const,
+        teamOwned: false,
+        route: "direct",
+      },
+    ],
   });
   const identity = new InMemoryAuthorityIdentitySource(null);
   const mount = createInProcessSelectionAuthority({
@@ -195,7 +202,12 @@ function createDefaultLocalSelectionAuthority(localHostId: string): {
     log: silentAuthorityLog,
   });
   fleet.publish(identity.current().generation, localHostId, [
-    { hostId: localHostId, kind: "local" as const, teamOwned: false },
+    {
+      hostId: localHostId,
+      kind: "local" as const,
+      teamOwned: false,
+      route: "direct",
+    },
   ]);
   return {
     client: mount.client,
@@ -262,6 +274,7 @@ export function createFakeRunnerHost(
   const base: IRunnerHost = {
     browserView: null,
     sandboxArtifacts: null,
+    hostPageView: null,
     signInUrl: "https://auth.example.invalid/sign-in",
     authnBaseUrl: "https://auth.example.invalid",
     environmentTransport: fetchEnvironmentTransport,
@@ -283,6 +296,7 @@ export function createFakeRunnerHost(
       authority.republish();
       return Promise.resolve({ kind: "published" as const });
     },
+    fleetHoldsListing: () => false,
     // `null` = this shell owns no registry cadence, so a consumer keeps its own
     // timer. The same answer the browser/dev topology gives.
     onRegisteredHostsChange: () => null,
@@ -341,6 +355,8 @@ export function createFakeRunnerHost(
     destroySandbox: () =>
       Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
     patchSandbox: () =>
+      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
+    updateSandboxVersionPolicy: () =>
       Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
     keepSandbox: () =>
       Promise.resolve({ kind: "network-error" as const, detail: "fake" }),

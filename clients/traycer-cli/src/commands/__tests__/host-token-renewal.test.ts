@@ -591,7 +591,7 @@ function dialOn<T>(
 }
 
 async function liveSession(world: World): Promise<CliHostSession> {
-  const auth = await resolveHostAuth();
+  const auth = await resolveHostAuth("required");
   if (auth === null) throw new Error("the case is not signed in");
   return requireCliHostSession(auth, world.hostId, null);
 }
@@ -846,18 +846,19 @@ describe("a stream still open as its held token nears its end", () => {
         await vi.advanceTimersByTimeAsync(
           untilLeadBefore(held.expiresAtMs) - 2,
         );
-        // Only the later-issued of the two ends soon enough for the case to
-        // reach its renewal: a timer armed on the other one's end stays quiet.
+        // The later-issued token also expires later. A timer armed on the
+        // earlier expiry would mint before the expected renewal.
         const savedIsLater = savedIssuedAgoMs < mintedIssuedAgoMs;
         const keptEndsInMs = LEAD_MS + 8_000;
+        const otherEndsInMs = LEAD_MS + 4_000;
         const saved = mintedEndingIn(
           "another-program",
-          savedIsLater ? keptEndsInMs : 3_600_000,
+          savedIsLater ? keptEndsInMs : otherEndsInMs,
           savedIssuedAgoMs,
         );
         const minted = mintedEndingIn(
           "own",
-          savedIsLater ? 3_600_000 : keptEndsInMs,
+          savedIsLater ? otherEndsInMs : keptEndsInMs,
           mintedIssuedAgoMs,
         );
         const kept = savedIsLater ? saved : minted;
@@ -1343,6 +1344,36 @@ describe("a unary call whose held token ends within the lead", () => {
         await first?.catch(() => undefined);
         await second?.catch(() => undefined);
       }
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "before a unary call on a held token ending with the sign-in: refreshes the sign-in first, and mints once, with the refreshed one",
+    async () => {
+      const { held, world, unary, call } = await unaryCase();
+      // Authn capped the held token at the stored sign-in's end.
+      const heldClaims = claimsOf(held.token);
+      if (heldClaims === null) throw new Error("the held token has no claims");
+      const endingSignIn = jwtToken({
+        ...heldClaims,
+        tag: "sign-in-ending-with-the-held-token",
+      });
+      await signInAs(world.userId, endingSignIn);
+      const renewed = mintedEndingIn("renewed", 3_600_000, 0);
+      const refresh = acceptRefresh(world, renewed);
+      world.mint.respond("ok");
+      unary.openAt.set(0, ANSWERS_AT_ONCE("admit"));
+
+      expect(await whenDone("the call's end", call())).toMatchObject({
+        bots: [],
+      });
+
+      expect(
+        world.mint.requests.map((request) => request.authorization),
+      ).toEqual([`Bearer ${REFRESHED_SIGN_IN}`]);
+      expect(refresh.accepted()).toBe(1);
+      expect(unary.opens.map((open) => open.token)).toEqual([renewed]);
     },
     TIMEOUT,
   );
@@ -2202,7 +2233,7 @@ describe("a unary call whose token is answered when the credentials file cannot 
       const world = await useWorld(held);
       takeTheClockWithLeft(held, WITHIN_LEAD_MS);
       const unary = invitingDoor(world);
-      const auth = await resolveHostAuth();
+      const auth = await resolveHostAuth("required");
       if (auth === null) throw new Error("the case is not signed in");
       // Held across both calls, so the second reads what the first left in
       // memory. Its sign-in was resolved before the logout.

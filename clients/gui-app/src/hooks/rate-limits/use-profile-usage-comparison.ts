@@ -14,6 +14,7 @@ import { useRunTargetHost } from "@/hooks/rate-limits/use-run-target-host";
 import type { HostRpcRegistry } from "@/lib/host";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 import {
+  isProviderUsageAllowed,
   isRateLimitCapableProvider,
   isRateLimitProfileFetchEligible,
   rateLimitFetchLane,
@@ -76,10 +77,8 @@ const EMPTY_RATE_LIMIT_REQUESTS: ReadonlyArray<
  * `fetchProviderRateLimits` with `target.fetchScope` - the tab's pinned host,
  * never the default-host-bound `useProviderRateLimitFetchScope` - so a
  * refresh from a tab-scoped picker reads and writes the host that tab runs
- * on; the `httpFetch` lane (openrouter, kilocode, huggingface, opencode,
- * cursor, antigravity) refetches this profile's own passive query directly,
- * keyed by its profile id - which only antigravity, among those, has more
- * than one of. Refresh is independent of profile selection and
+ * on; the `httpFetch` lane refetches this profile's own passive query directly.
+ * Refresh is independent of profile selection and
  * picker/menu open state - each entry's `refresh` is a plain function a
  * caller invokes for whichever profile it is previewing.
  */
@@ -89,9 +88,10 @@ export function useProfileUsageComparison({
   profiles,
 }: UseProfileUsageComparisonArgs): ProfileUsageComparison {
   const target = useRunTargetHost(runTargetHostId);
+  const usageAllowed = isProviderUsageAllowed(providerId);
   const providersQuery = useProvidersListForClient(target.client, {
-    enabled: target.isReady,
-    subscribed: true,
+    enabled: usageAllowed && target.isReady,
+    subscribed: usageAllowed,
   });
   const rateLimitProviderId: RateLimitProviderId | null =
     isRateLimitCapableProvider(providerId) ? providerId : null;
@@ -147,6 +147,7 @@ export function useProfileUsageComparison({
 
   const entries = useMemo(() => {
     const map = new Map<string | null, ProfileUsageComparisonEntry>();
+    if (!usageAllowed) return map;
     profiles.forEach((profile, index) => {
       const profileId = profileCommitId(profile);
       const query =
@@ -213,6 +214,7 @@ export function useProfileUsageComparison({
     providerId,
     rateLimitProviderId,
     target.fetchScope,
+    usageAllowed,
   ]);
 
   return { hostId: target.hostId, isReady: target.isReady, entries };

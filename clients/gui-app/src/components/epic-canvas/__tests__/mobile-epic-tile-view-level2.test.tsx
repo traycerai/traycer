@@ -32,15 +32,13 @@ const EPIC_ID = "epic-1";
 vi.mock("@/lib/epic-selectors", () => ({
   useEpicArtifact: (id: string) => ({ id }),
   useEpicChatRecordListAuthoritative: () => true,
-  useEpicTuiAgentRecordListAuthoritative: () => true,
+  useEpicNodeHostId: () => null,
   useEpicChatRetraction: () => null,
-  useEpicTuiAgentRetraction: () => null,
   useEpicTabDisplayTitle: (node: { readonly name: string }) => node.name,
   useEpicLiveArtifactTitleGenerating: () => false,
   useEpicPermissionRole: () => "owner",
   useEpicSnapshotLoaded: () => true,
   useEpicHostTransportStatus: () => "open",
-  useMaybeEpicTuiAgentHarnessId: () => null,
   useEpicTitle: () => "Release train",
 }));
 
@@ -91,6 +89,18 @@ const epicHandle = vi.hoisted(() => ({
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useMaybeOpenEpicHandle: () => epicHandle,
   useOpenEpicHandle: () => epicHandle,
+}));
+
+// The bar form's title renames through the open session; this suite is about
+// where the bar and the sheet draw, so the rename seams answer inert.
+vi.mock("@/hooks/epic/use-chat-write-route", () => ({
+  useChatWriteRoute: () => "unavailable",
+}));
+vi.mock("@/components/epic-canvas/canvas/use-rename-canvas-tab", () => ({
+  useRenameCanvasTab: () => () => undefined,
+}));
+vi.mock("@/hooks/terminal/use-terminal-rename-for-mutation", () => ({
+  useTerminalRenameFor: () => ({ mutate: () => undefined }),
 }));
 
 vi.mock("@/hooks/agent/use-host-reachability", () => ({

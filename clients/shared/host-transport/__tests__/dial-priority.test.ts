@@ -41,12 +41,7 @@ describe("dialPriorityForMethod", () => {
     expect(dialPriorityForMethod(method)).toBe("background");
   });
 
-  it.each([
-    "epic.listTasks",
-    "epic.listChatRecords",
-    "epic.listTuiAgents",
-    "epic.listCloudChats",
-  ])(
+  it.each(["epic.listTasks", "epic.listChatRecords", "epic.listCloudChats"])(
     "keeps the row-source method %s interactive, since a late answer is a visibly incomplete row set",
     (method) => {
       expect(dialPriorityForMethod(method)).toBe("interactive");

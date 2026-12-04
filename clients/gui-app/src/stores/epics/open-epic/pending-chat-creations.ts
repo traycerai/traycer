@@ -127,6 +127,7 @@ export function chatProjectionFromPendingCreation(
     docResident: false,
     settings: null,
     archivedAt: null,
+    pendingMove: false,
     // No kind: only the host states one, and a store that cannot hold it
     // leaves the chat unlabelled, so the stand-in reads by its parent alone
     // until its record lands.

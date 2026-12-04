@@ -249,6 +249,71 @@ describe("former members on a team host", () => {
     expect(harness.memberRequests[0]?.environmentId).toBe(TEAM_ENVIRONMENT_ID);
   });
 
+  it("re-reads a refused former-member name after the viewer's bearer rotates", async () => {
+    harness.setPersonAnswersByBearer({
+      "Bearer token-a": { answer: null, status: 401 },
+      "Bearer token-a2": {
+        answer: {
+          userId: FORMER_USER_ID,
+          name: "Former Member",
+          handle: "former-handle",
+          avatarUrl: null,
+        },
+        status: 200,
+      },
+    });
+    render(wrapHarness(<IdentityProbe userId={FORMER_USER_ID} />));
+
+    expect(await screen.findByText(`unknown:${FORMER_USER_ID}`)).toBeTruthy();
+    await waitFor(() =>
+      expect(findFormerPersonQuery(FORMER_USER_ID).state.status).toBe("error"),
+    );
+    await harness.rotateBearer("token-a2");
+
+    expect(await screen.findByText("Former Member")).toBeTruthy();
+    expect(harness.personReadBearers).toEqual([
+      "Bearer token-a",
+      "Bearer token-a2",
+    ]);
+  });
+
+  it("replaces an in-flight former-member read on bearer rotation", async () => {
+    const firstResponse = Promise.withResolvers<void>();
+    harness.setPersonAnswersByBearer({
+      "Bearer token-a": {
+        answer: null,
+        status: 401,
+        beforeResponse: firstResponse.promise,
+      },
+      "Bearer token-a2": {
+        answer: {
+          userId: FORMER_USER_ID,
+          name: "Former Member",
+          handle: "former-handle",
+          avatarUrl: null,
+        },
+        status: 200,
+      },
+    });
+    render(wrapHarness(<IdentityProbe userId={FORMER_USER_ID} />));
+    await waitFor(() =>
+      expect(harness.personReadBearers).toEqual(["Bearer token-a"]),
+    );
+
+    await harness.rotateBearer("token-a2");
+    expect(harness.personReadBearers).toEqual(["Bearer token-a"]);
+    expect(screen.queryByText("Former Member")).toBeNull();
+    await act(async () => {
+      firstResponse.resolve();
+      await firstResponse.promise;
+    });
+    expect(await screen.findByText("Former Member")).toBeTruthy();
+    expect(harness.personReadBearers).toEqual([
+      "Bearer token-a",
+      "Bearer token-a2",
+    ]);
+  });
+
   it("uses a former member's handle when authn returns a null name", async () => {
     harness.setPersonAnswer(
       {

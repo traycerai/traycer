@@ -1,9 +1,7 @@
-import type {
-  ProviderRateLimits,
-  ProviderRateLimitWindow,
-} from "@traycer/protocol/host";
+import type { ProviderRateLimitWindow } from "@traycer/protocol/host";
 import { sampleUsageReading } from "./sample-workspace-scene";
 import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
+import type { AvailableProviderRateLimits } from "@/lib/rate-limits/rate-limit-envelope";
 
 const MINUTE_MS = 60_000;
 const FIVE_HOURS = 5 * 60;
@@ -28,7 +26,7 @@ export function sampleProviderRateLimits(
   providerId: RateLimitProviderId,
   slot: number,
   now: number,
-): ProviderRateLimits | null {
+): AvailableProviderRateLimits | null {
   const window = (offset: number, durationMinutes: number) =>
     sampleWindow(slot + offset, durationMinutes, now);
   switch (providerId) {
@@ -113,8 +111,6 @@ export function sampleProviderRateLimits(
         weekly: window(1, WEEK),
         monthly: window(2, MONTH),
       };
-    // Antigravity has only payload-discovered windows, never fixed sample slots.
-    case "antigravity":
     case "openrouter":
     case "kilocode":
     case "huggingface":

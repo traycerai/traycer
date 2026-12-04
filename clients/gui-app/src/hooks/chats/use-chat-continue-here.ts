@@ -186,7 +186,7 @@ export function useChatContinueHere(args: {
       operationId: variables.operationId,
     }),
     options: {
-      mutationKey: chatContinueMutationKeys.continueHere(chatId),
+      mutationKey: chatContinueMutationKeys.continueHere(epicId, chatId),
       onError: (error) => {
         if (error.code === "E_HOST_UNSUPPORTED") {
           fallback();

@@ -256,7 +256,6 @@ describe("sandbox confirm dialogs", () => {
         cols: 80,
         rows: 24,
         reattachMode: "fresh",
-        kind: "terminal",
         viewer: "presentation",
         streamClientFactory: () => ({
           supportsViewerFrames: () => false,
@@ -264,7 +263,7 @@ describe("sandbox confirm dialogs", () => {
           close: () => undefined,
         }),
       });
-      handle.store.setState({ status: "running", kind: "terminal", title });
+      handle.store.setState({ status: "running", title });
       mocks.handles = [handle];
       mocks.handleHosts.set(handle, hostId);
       useEpicCanvasStore.setState({
@@ -384,6 +383,9 @@ describe("sandbox confirm dialogs", () => {
         expect(screen.getByTestId("known-host-sessions").textContent).toBe(
           "PlannerTerminal agentmake watch",
         );
+        expect(
+          screen.queryByRole("button", { name: "Terminal agent" }),
+        ).toBeNull();
         expect(
           screen.getByText(
             "Known running agents and Task terminals. Other sessions may also keep this sandbox awake.",
@@ -797,7 +799,10 @@ describe("sandbox confirm dialogs", () => {
   describe("dates, counted from a pinned now", () => {
     beforeEach(() => {
       vi.useFakeTimers({ toFake: ["Date"] });
-      vi.setSystemTime(new Date(2026, 9, 25, 10, 36));
+      // Mid-July: neither the hour nor the seven days after it cross a clock
+      // change in any zone with daylight saving, so these local times hold
+      // everywhere.
+      vi.setSystemTime(new Date(2026, 6, 15, 10, 36));
     });
     afterEach(() => {
       vi.useRealTimers();
@@ -819,7 +824,7 @@ describe("sandbox confirm dialogs", () => {
 
     it("ends the Stop dialog with the destroy date and time", () => {
       expect(stopSentence(60)).toContain(
-        "Destroyed on Oct 25 at 11:36 unless started.",
+        "Destroyed on Jul 15 at 11:36 unless started.",
       );
     });
 
@@ -853,7 +858,7 @@ describe("sandbox confirm dialogs", () => {
         <SandboxKeepDialog sandbox={SANDBOX} open onOpenChange={vi.fn()} />,
       );
       expect(screen.getByTestId("sandbox-confirm-keep").textContent).toContain(
-        "Destroyed after 7 days instead, on Nov 1 at 10:36 if it's suspended or stopped from now on.",
+        "Destroyed after 7 days instead, on Jul 22 at 10:36 if it's suspended or stopped from now on.",
       );
     });
 
@@ -940,7 +945,7 @@ describe("sandbox confirm dialogs", () => {
       expect(
         screen.getByTestId("sandbox-idle-settings-preview").textContent,
       ).toBe(
-        "Destroyed on Oct 27 at 10:36 if it's suspended or stopped from now on.",
+        "Destroyed on Jul 17 at 10:36 if it's suspended or stopped from now on.",
       );
     });
 

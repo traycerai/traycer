@@ -35,6 +35,7 @@ import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { HostBindingAuthorityRegistry } from "@traycer-clients/shared/host-client/host-binding-authority-registry";
 import { HostRequestCoordinator } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import type { RpcSchedulingPolicy } from "@traycer-clients/shared/host-client/rpc-scheduling-policy";
+import type { CredentialRenewalProbe } from "@traycer-clients/shared/host-transport/ws-rpc-client";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import { AuthService } from "@/lib/auth/auth-service";
 import { createStreamAuthRevalidator } from "@/lib/auth/stream-auth-revalidator";
@@ -47,6 +48,7 @@ import {
   type RuntimeHostMessengerBinding,
 } from "@/lib/host/host-messenger";
 import { subscribeTaskHostRefusalReset } from "@/hooks/epic/use-task-hosts-query";
+import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { recordingRefusedHost } from "@/lib/host/refused-host";
 import { acquireRendererSelectionKernel } from "@/lib/host/renderer-selection-kernel";
@@ -188,6 +190,7 @@ export interface TypedHostRuntime<Registry extends VersionedRpcRegistry> {
 export function createHostRuntime<Registry extends VersionedRpcRegistry>(
   schedulingPolicy: RpcSchedulingPolicy<Registry>,
   runtimeState: HostRuntimeState<Registry>,
+  credentialRenewalProbe: CredentialRenewalProbe<Registry> | null,
 ): TypedHostRuntime<Registry> {
   const {
     context,
@@ -333,6 +336,15 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
               auth: createStreamAuthRevalidator(auth),
               authnBaseUrl: runnerHost.authnBaseUrl,
               hostTokens: runnerHost.hostTokens,
+              credentialRenewal:
+                credentialRenewalProbe === null
+                  ? null
+                  : {
+                      probe: credentialRenewalProbe,
+                      signIn: () =>
+                        auth.getRequestContextProvider().current()
+                          ?.credentials ?? null,
+                    },
               requestId,
               // Un-strands queries that errored while this binding's remote
               // session was still dialing (a Settings host-picker selection
@@ -430,6 +442,11 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           createAuthAwareMessenger(rawMessenger, unaryRecovery, "always"),
           DEFAULT_TRANSPORT_RETRY_POLICY,
           hostNobodySignedIn,
+          new Set([
+            "host.update.install",
+            "host.update.continue",
+            "host.update.activate",
+          ]),
         ),
       );
 
@@ -508,6 +525,10 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
       // clears it; see `subscribeTaskHostRefusalReset`.
       const taskHostRefusalResetSubscription = subscribeTaskHostRefusalReset({
         requestContextProvider,
+        queryClient,
+      });
+      const signInReadsReaskSubscription = subscribeSignInReadsReask({
+        auth,
         queryClient,
       });
       // R-1: a remote host whose public key rotated under its OWN id was
@@ -618,6 +639,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           runtimeMessenger?.dispose();
           runtimeTransportUnsubscribe();
           taskHostRefusalResetSubscription();
+          signInReadsReaskSubscription();
           rotationSweepSubscription.dispose();
           thawedVerdictSubscription.dispose();
           auth.dispose();
@@ -645,6 +667,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
         runtimeMessenger?.dispose();
         runtimeTransportUnsubscribe();
         taskHostRefusalResetSubscription();
+        signInReadsReaskSubscription();
         rotationSweepSubscription.dispose();
         thawedVerdictSubscription.dispose();
         activeRuntime.dispose();

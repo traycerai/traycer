@@ -2036,12 +2036,11 @@ const providerCliStateBaseShape = {
   authPending: lazySchema(() => z.boolean()),
   checkedAt: lazySchema(() => z.number().nullable()),
   apiKey: providerApiKeyStateSchema,
-  // Extra CLI arguments the user wants appended when launching this provider
-  // as a terminal agent (the host tokenizes and appends them to the spawned
-  // argv). Only meaningful for terminal-agent-capable providers; "" when unset.
+  // The launch arguments of the retired terminal agents. A 2.0 host always
+  // sends "": the field stays because released clients require it.
   terminalAgentArgs: lazySchema(() => z.string().catch("")),
   // Which classifier decides this provider's `auto`-mode approvals. Persisted
-  // beside `terminalAgentArgs` in `provider-overrides.json` and written by
+  // in `provider-overrides.json` and written by
   // `providers.setAutoJudge`; this is the READ half, without which the
   // Providers > General switch could not show its own stored value after a
   // reload.
@@ -2820,11 +2819,8 @@ export const providersListResponseSchemaV1012Preimage = lazySchema(() =>
     offersSignIns: z.boolean().optional(),
   }),
 );
-/**
- * Canonical `providers.list` response. Classic callers receive `native: null`;
- * a native query carries its list/discover result or typed error there.
- */
-export const providersListResponseSchema = lazySchema(() =>
+/** Frozen 10.13 list before the mirror environment witness. */
+export const providersListResponseSchemaV1013Preimage = lazySchema(() =>
   providersListResponseSchemaV1012Preimage.extend({
     providers: z.array(
       providerCliStateSchema.extend({
@@ -2832,6 +2828,12 @@ export const providersListResponseSchema = lazySchema(() =>
         profiles: z.array(providerProfileProjectionSchema).catch([]),
       }),
     ),
+  }),
+);
+/** Carries the list’s mirror environment even if the mirror has no records. */
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1013Preimage.extend({
+    profileRecordsEnvironmentId: z.string().min(1).optional(),
   }),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;
@@ -3969,42 +3971,6 @@ export type ProvidersClearApiKeyResponse = z.infer<
   typeof providersClearApiKeyResponseSchema
 >;
 
-export const providersSetTerminalAgentArgsRequestSchema = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchema,
-    // Empty string clears the saved override.
-    terminalAgentArgs: z.string(),
-  }),
-);
-export const providersSetTerminalAgentArgsRequestSchemaV10 = lazySchema(() =>
-  z.strictObject({
-    providerId: providerIdSchemaV10,
-    terminalAgentArgs: z.string(),
-  }),
-);
-export type ProvidersSetTerminalAgentArgsRequest = z.infer<
-  typeof providersSetTerminalAgentArgsRequestSchema
->;
-
-export const providersSetTerminalAgentArgsResponseSchema = lazySchema(() =>
-  z.object({
-    state: providerMutationCliStateSchemaV21,
-  }),
-);
-export const providersSetTerminalAgentArgsResponseSchemaV20 = lazySchema(() =>
-  z.object({
-    state: providerMutationCliStateSchemaV20,
-  }),
-);
-export const providersSetTerminalAgentArgsResponseSchemaV10 = lazySchema(() =>
-  z.object({
-    state: providerCliStateSchemaV10,
-  }),
-);
-export type ProvidersSetTerminalAgentArgsResponse = z.infer<
-  typeof providersSetTerminalAgentArgsResponseSchema
->;
-
 /**
  * The 2.0 and 2.1 request, FROZEN when 2.2 opened (both are released). The
  * provider id stays the live enum by reference, as it was while 2.1 was the
@@ -4258,6 +4224,21 @@ export const providersStartLoginRequestSchemaV15 = lazySchema(() =>
 export type ProvidersStartLoginRequestV15 = z.infer<
   typeof providersStartLoginRequestSchemaV15
 >;
+
+/** The first start line that validates a listed target at its route claim. */
+export const PROVIDERS_LISTED_SIGN_IN_START_MINOR = 6;
+
+/** A listed sign-in repeats its selected ID in the environment destination. */
+export function listedProviderSignInTarget(
+  request: ProvidersStartLoginRequestV15,
+): { readonly environmentId: string; readonly profileId: string } | null {
+  const { target, profileId } = request;
+  return target?.kind === "environment" &&
+    profileId !== null &&
+    profileId === target.profileId
+    ? { environmentId: target.environmentId, profileId }
+    : null;
+}
 
 /**
  * `providers.startLogin@1.1` response - echoes the profile this login
@@ -4617,7 +4598,7 @@ export type ProviderLoginSignInRequest = z.infer<
   typeof providerLoginSignInRequestSchema
 >;
 
-export const providersAwaitLoginResponseSchema = lazySchema(() =>
+export const providersAwaitLoginResponseSchemaV25 = lazySchema(() =>
   providersAwaitLoginResponseSchemaV24.extend({
     // Absent stays absent and unreadable parses as null, as `profileOutcome`
     // does; a reader takes either as null (`?? null`).
@@ -4625,6 +4606,12 @@ export const providersAwaitLoginResponseSchema = lazySchema(() =>
       .nullable()
       .optional()
       .catch(null),
+  }),
+);
+export const providersAwaitLoginResponseSchema = lazySchema(() =>
+  providersAwaitLoginResponseSchemaV25.extend({
+    // The environment of the original recorded or recovered sign-in.
+    profileOutcomeEnvironmentId: z.string().min(1).optional(),
   }),
 );
 export const providersAwaitLoginResponseSchemaV20 = lazySchema(() =>
@@ -5702,6 +5689,49 @@ export const providersSetNativeMemoryResponseSchema = lazySchema(() =>
 );
 export type ProvidersSetNativeMemoryResponse = z.infer<
   typeof providersSetNativeMemoryResponseSchema
+>;
+
+export const providersClaudeAgentLaunchGetRequestSchema = lazySchema(() =>
+  z.object({}),
+);
+export const providersClaudeAgentLaunchSetRequestSchema = lazySchema(() =>
+  z.object({
+    preference: z.enum(["nativeMemory", "leanSkills"]),
+    value: z.boolean(),
+  }),
+);
+export const providersClaudeAgentLaunchResponseSchema = lazySchema(() =>
+  z.object({ nativeMemory: z.boolean(), leanSkills: z.boolean() }),
+);
+export type ProvidersClaudeAgentLaunchSetRequest = z.infer<
+  typeof providersClaudeAgentLaunchSetRequestSchema
+>;
+export type ProvidersClaudeAgentLaunchResponse = z.infer<
+  typeof providersClaudeAgentLaunchResponseSchema
+>;
+
+// ── Claude artifacts ───────────────────────────────────────────────────────
+//
+// Whether every Claude Code session this host starts may use Claude's own
+// artifact feature. Claude Code only, so a pair of its own rather than a
+// field on every `providers.list` row. Both are new names at `@1.0` on the
+// optional-capability channel: a host that predates them refuses per call,
+// and the client draws no switch. `set` echoes the stored value so the
+// settings row can settle on it.
+export const providersClaudeArtifactsGetRequestSchema = lazySchema(() =>
+  z.object({}),
+);
+export const providersClaudeArtifactsSetRequestSchema = lazySchema(() =>
+  z.object({ allowed: z.boolean() }),
+);
+export const providersClaudeArtifactsResponseSchema = lazySchema(() =>
+  z.object({ allowed: z.boolean() }),
+);
+export type ProvidersClaudeArtifactsSetRequest = z.infer<
+  typeof providersClaudeArtifactsSetRequestSchema
+>;
+export type ProvidersClaudeArtifactsResponse = z.infer<
+  typeof providersClaudeArtifactsResponseSchema
 >;
 
 // ── Hidden model providers ─────────────────────────────────────────────────

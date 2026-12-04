@@ -523,7 +523,7 @@ function useChooseAnotherHost(): () => void {
   const navigate = useNavigate();
   const { close } = useSystemTabModalActions();
   return () => {
-    useStagedSandboxStore.getState().clear(surfaceKey);
+    void useStagedSandboxStore.getState().pick(surfaceKey, null, null);
     close();
     activateTabIntent(navigate, openNewEpicIntent(), undefined);
   };
@@ -555,7 +555,9 @@ function useOpenSandboxOnLanding(): (
     // This ask replaces one an earlier row press left unserved.
     useLandingPanelStore.getState().clearTerminalRequest();
     if (verb === null) {
-      useStagedSandboxStore.getState().clear(surfaceKey);
+      void useStagedSandboxStore
+        .getState()
+        .pick(surfaceKey, null, summary.hostId);
       if (intent.terminal) {
         useLandingPanelStore
           .getState()
@@ -572,21 +574,25 @@ function useOpenSandboxOnLanding(): (
         (current.phase === "staged" ||
           (current.phase === "creating" && current.failure === null));
       if (!live) {
-        useStagedSandboxStore.getState().stage(surfaceKey, {
-          kind: "existing",
-          hostId: summary.hostId,
-          sandboxId: summary.id,
-          name: summary.displayName,
-          configuration:
-            configuration.kind === "team"
-              ? {
-                  kind: "team",
-                  teamId: configuration.teamId,
-                  teamName: configuration.teamName,
-                }
-              : { kind: "personal" },
-          verb,
-        });
+        void useStagedSandboxStore.getState().pick(
+          surfaceKey,
+          {
+            kind: "existing",
+            hostId: summary.hostId,
+            sandboxId: summary.id,
+            name: summary.displayName,
+            configuration:
+              configuration.kind === "team"
+                ? {
+                    kind: "team",
+                    teamId: configuration.teamId,
+                    teamName: configuration.teamName,
+                  }
+                : { kind: "personal" },
+            verb,
+          },
+          summary.hostId,
+        );
       }
       if (intent.terminal) {
         // A live or fresh stage takes the ask (`startStagedTerminal`): it

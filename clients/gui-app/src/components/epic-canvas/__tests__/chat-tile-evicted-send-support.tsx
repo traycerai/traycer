@@ -28,10 +28,7 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatServing } from "@traycer/protocol/host/chat-serving/index";
 import type { HydrateChatResponse } from "@traycer/protocol/host/epic/chat-hydration";
-import type {
-  ChatRecordSummaryV12,
-  ChatRecordSummaryV15,
-} from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
 import type { WorktreeFolderIntent } from "@traycer/protocol/host/worktree-schemas";
@@ -92,6 +89,7 @@ export const CHAT_ARTIFACT = {
   name: "Chat 1",
   hostId: HOST_ID,
 };
+export const CHAT_ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id };
 export interface ChatSourceFixture {
   readonly ownerUserId: string;
   readonly starterUserId: string | null;
@@ -451,7 +449,7 @@ function buildHydrateClient(
 function chatStarterRecord(
   ownerUserId: string,
   starterUserId: string | null,
-): ChatRecordSummaryV12 & Pick<ChatRecordSummaryV15, "starterUserId"> {
+): ChatRecordSummaryV17 {
   return {
     chatId: CHAT_ARTIFACT.id,
     ownerUserId,
@@ -468,6 +466,8 @@ function chatStarterRecord(
     visibility: "private",
     origin: "own",
     docResident: false,
+    evicted: false,
+    pendingMove: false,
     head: null,
     ...(starterUserId === null ? {} : { starterUserId }),
   };
@@ -571,7 +571,7 @@ export function putInComposer(text: string): void {
   act(() => {
     useComposerDraftStore
       .getState()
-      .replaceDraft(CHAT_ARTIFACT.id, draftOf(text), null);
+      .replaceDraft(CHAT_ADDRESS, draftOf(text), null);
   });
 }
 

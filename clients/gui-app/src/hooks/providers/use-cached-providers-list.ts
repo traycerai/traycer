@@ -44,6 +44,7 @@ export function useCachedProvidersList(
 export interface CachedProviderProfilesRead {
   readonly profiles: readonly ProviderProfile[];
   readonly readFailed: boolean;
+  readonly profileRecordsEnvironmentId?: string;
 }
 
 export interface CachedProviderProfilesReader {
@@ -71,6 +72,7 @@ export function useCachedProviderProfilesReader(
               (provider) => provider.providerId === providerId,
             )?.profiles ?? NO_PROFILES,
           readFailed: queryClient.getQueryState(key)?.status === "error",
+          profileRecordsEnvironmentId: list?.profileRecordsEnvironmentId,
         };
       },
       rereadList: async () => {

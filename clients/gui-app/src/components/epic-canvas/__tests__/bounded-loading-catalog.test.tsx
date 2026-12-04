@@ -33,7 +33,7 @@ import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-reg
  * | S2 | `host-starting` forever, Clone withheld | **HERE** — it needed a real `<ChatTile>` and had no existing harness that could drive reachability. |
  * | Null tab client | null tab client ⇒ `enabled:false` ⇒ forever `isPending` | `renderers/__tests__/published-chat-tile.test.tsx` (bounded words + `data-load-kind`, not "no spinner") |
  * | Indeterminate connectivity | `indeterminate` ⇒ optimistic retry, no banner | `hooks/agent/__tests__/use-host-reachability.starting-deadline.test.tsx` (stays `reachable` — deliberately) + `hooks/host/__tests__/use-bounded-host-load.test.tsx` (content reaches `timed-out`) |
- * | Terminal loads | terminal/TUI/shell-output bare skeletons | each tile's own suite: `terminal-tile-close-navigation`, `terminal-agent-tile-exit-close`, `managed-command-output-tile`, `terminal-panel/__tests__/landing-terminal-tile-bounded-load` |
+ * | Terminal loads | terminal/shell-output bare skeletons | each tile's own suite: `terminal-tile-close-navigation`, `managed-command-output-tile`, `terminal-panel/__tests__/landing-terminal-tile-bounded-load` |
  * | S6 | Clone CTA silent no-op on same host | `renderers/__tests__/use-chat-clone-on-host-switch.test.tsx` (asserts the refusal TOAST, not merely that no clone happened — "no clone happened" is also true when the button is unwired) |
  *
  * The mechanism this whole family shares was diagnosed correctly at ONE call

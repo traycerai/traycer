@@ -16,6 +16,7 @@ import type {
   DirectoryMember,
   MemberResolver,
 } from "@/lib/identity/member-directory";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import { SYSTEM_ACTOR_ID } from "@/lib/identity/person-identity";
 import { authQueryKeys } from "@/lib/query-keys";
@@ -145,6 +146,7 @@ function useFormerMembers(
           userId,
         ),
         enabled: readable && auth !== null && environmentId !== null,
+        meta: signInReadMeta(viewerId, null),
         retry: false,
         staleTime: Infinity,
         gcTime: Infinity,

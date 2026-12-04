@@ -23,6 +23,7 @@ import type {
   BrowserViewCertificateErrorChange,
   BrowserViewDownloadChange,
   BrowserViewElectronTabControlAction,
+  BrowserViewElectronTabControlOrigin,
   BrowserViewTileKey,
   BrowserViewBridge,
 } from "@traycer-clients/shared/platform/browser-view";
@@ -31,6 +32,7 @@ interface UseElectronTabChromeArgs {
   readonly profile: BrowserSessionProfileKind;
   readonly control: (
     action: BrowserViewElectronTabControlAction,
+    origin: BrowserViewElectronTabControlOrigin,
   ) => Promise<void>;
   readonly surfaceServices: BrowserViewBridge | null;
   readonly tileKey: BrowserViewTileKey;
@@ -38,15 +40,23 @@ interface UseElectronTabChromeArgs {
   readonly capabilities: TileChromeCapabilities;
   readonly annotation: BrowserAnnotationSessionController | null;
   readonly statusUrl: string;
+  /** The tab's count of ended navigations (see `useAddressDraft`). */
+  readonly navigationsEnded: number;
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
   readonly zoomPercent: number;
   readonly onAttemptedUrl: (url: string) => void;
+  /**
+   * Hand the keyboard from `from`, the address, to the page once the page is
+   * on screen, if `from` keeps it until then.
+   */
+  readonly focusPage: (from: Element) => void;
 }
 
 interface ElectronTabChrome {
   readonly controller: TileController;
-  readonly navigateToUrl: (url: string) => void;
+  /** Settles true once the tab has accepted the address, false if refused. */
+  readonly navigateToUrl: (url: string) => Promise<boolean>;
   readonly certificateError: BrowserViewCertificateErrorChange | null;
   readonly certificateProceeding: boolean;
   readonly proceedCertificate: () => void;
@@ -69,17 +79,19 @@ export function useElectronTabChrome(
     capabilities,
     annotation,
     statusUrl,
+    navigationsEnded,
     canGoBack,
     canGoForward,
     zoomPercent,
     onAttemptedUrl,
+    focusPage,
   } = args;
   const [certificateError, setCertificateError] =
     useState<BrowserViewCertificateErrorChange | null>(null);
   const [certificateProceeding, setCertificateProceeding] = useState(false);
 
   const liveUrl = statusUrl.length > 0 ? statusUrl : initialUrl;
-  const draft = useAddressDraft(liveUrl);
+  const draft = useAddressDraft(liveUrl, navigationsEnded);
   const addressValue = draft.addressValue;
 
   useEffect(() => {
@@ -155,13 +167,16 @@ export function useElectronTabChrome(
   }, [surfaceServices, tileKey]);
 
   const reload = (): void => {
+    // The page reloads where it is, so the field shows that page rather than
+    // text typed over it.
+    draft.onAddressRevert?.();
     setCertificateError(null);
     setCertificateProceeding(false);
-    void control({ kind: "reload" }).catch(ignoreError);
+    void control({ kind: "reload" }, "tileChrome").catch(ignoreError);
   };
 
-  const navigateToUrl = (nextUrl: string): void => {
-    draft.onAddressSubmitted(nextUrl);
+  /** Settles true once the tab has accepted the address, false if refused. */
+  const navigateToUrl = (nextUrl: string): Promise<boolean> => {
     const currentUrl = normalizeBrowserAddressInput(
       liveUrl,
       useSettingsStore.getState().browserSearchEngine,
@@ -171,42 +186,71 @@ export function useElectronTabChrome(
       (parseHttpUrl(currentUrl)?.href ?? currentUrl)
     ) {
       reload();
-      return;
+      return Promise.resolve(true);
     }
+    draft.onAddressSubmitted(nextUrl);
     onAttemptedUrl(nextUrl);
     setCertificateError(null);
     setCertificateProceeding(false);
-    void control({ kind: "navigate", url: nextUrl }).catch(ignoreError);
+    return control({ kind: "navigate", url: nextUrl }, "tileChrome").then(
+      () => true,
+      (error: unknown) => {
+        // Main refused the address before loading anything, so no status
+        // will end it: it stays in the field as typed, to be corrected.
+        draft.onAddressRefused(nextUrl);
+        ignoreError(error);
+        return false;
+      },
+    );
   };
 
   const navigateToAddress = (
     event: SyntheticEvent<HTMLFormElement, SubmitEvent>,
   ): void => {
     event.preventDefault();
-    navigateToUrl(
-      normalizeBrowserAddressInput(
-        addressValue,
-        useSettingsStore.getState().browserSearchEngine,
-      ),
+    const url = normalizeBrowserAddressInput(
+      addressValue,
+      useSettingsStore.getState().browserSearchEngine,
     );
+    // Enter hands the keyboard to the page once the tab has taken the
+    // address, as in Chrome: the next key scrolls or types there. A refused
+    // address keeps the caret, and so does a person who has clicked
+    // elsewhere since Enter.
+    const handedFrom = document.activeElement;
+    let keptFocus = true;
+    const onBlur = (): void => {
+      if (document.activeElement !== handedFrom) keptFocus = false;
+    };
+    handedFrom?.addEventListener("blur", onBlur);
+    void navigateToUrl(url).then((accepted) => {
+      handedFrom?.removeEventListener("blur", onBlur);
+      if (
+        accepted &&
+        keptFocus &&
+        handedFrom !== null &&
+        document.activeElement === handedFrom
+      ) {
+        focusPage(handedFrom);
+      }
+    });
   };
 
   const stop = (): void => {
-    void control({ kind: "stop" }).catch(ignoreError);
+    void control({ kind: "stop" }, "tileChrome").catch(ignoreError);
   };
 
   const goBack = (): void => {
     if (!canGoBack) return;
     setCertificateError(null);
     setCertificateProceeding(false);
-    void control({ kind: "goBack" }).catch(ignoreError);
+    void control({ kind: "goBack" }, "tileChrome").catch(ignoreError);
   };
 
   const goForward = (): void => {
     if (!canGoForward) return;
     setCertificateError(null);
     setCertificateProceeding(false);
-    void control({ kind: "goForward" }).catch(ignoreError);
+    void control({ kind: "goForward" }, "tileChrome").catch(ignoreError);
   };
 
   const proceedCertificate = (): void => {
@@ -246,21 +290,22 @@ export function useElectronTabChrome(
     onNavigate: navigateToAddress,
     onAddressChange: draft.onAddressChange,
     onAddressFocusChange: draft.onAddressFocusChange,
+    onAddressRevert: draft.onAddressRevert,
     onBack: goBack,
     onForward: goForward,
     onReload: reload,
     onStop: stop,
     onZoomOut: () => {
-      void control({ kind: "zoomOut" }).catch(ignoreError);
+      void control({ kind: "zoomOut" }, "tileChrome").catch(ignoreError);
     },
     onZoomIn: () => {
-      void control({ kind: "zoomIn" }).catch(ignoreError);
+      void control({ kind: "zoomIn" }, "tileChrome").catch(ignoreError);
     },
     onResetZoom: () => {
-      void control({ kind: "resetZoom" }).catch(ignoreError);
+      void control({ kind: "resetZoom" }, "tileChrome").catch(ignoreError);
     },
     onOpenDevTools: () => {
-      void control({ kind: "openDevTools" }).catch(ignoreError);
+      void control({ kind: "openDevTools" }, "tileChrome").catch(ignoreError);
     },
     // The tile key is all that crosses: main derives the site from this tile's
     // current URL, so a renderer cannot name a site it is not looking at.

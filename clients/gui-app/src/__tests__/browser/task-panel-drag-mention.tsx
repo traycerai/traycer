@@ -158,6 +158,7 @@ function projection(
     userId: chat.userId,
     ownedByViewer: true,
     hostId: chat.hostId,
+    pendingMove: false,
     isTitleEditedByUser: false,
     docResident: false,
     settings: null,

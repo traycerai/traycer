@@ -46,7 +46,7 @@ export function AgentsSettingsPanel(): ReactNode {
         onValueChange={(next) => {
           if (isAgentsTab(next)) setTab(next);
         }}
-        className="min-h-0 flex-1 gap-0"
+        className="h-full min-h-0 gap-0"
       >
         <TabsList
           variant="line"
@@ -75,7 +75,10 @@ export function AgentsSettingsPanel(): ReactNode {
           </p>
           <AgentSelectionGuideSection />
         </TabsContent>
-        <TabsContent value="definitions" className="pt-5">
+        <TabsContent
+          value="definitions"
+          className="min-h-0 overflow-y-auto pt-5"
+        >
           {/* Definitions read the ambient binding, so a Local row's pick
               re-provides it to that computer. */}
           <EnvironmentHostBinding>

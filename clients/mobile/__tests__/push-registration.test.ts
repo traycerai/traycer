@@ -2142,6 +2142,84 @@ describe("pushRegistrationTarget", () => {
 });
 
 describe("activationPayloadFromPushData", () => {
+  it.each([
+    {
+      target: "browser session",
+      data: { browserSessionId: "session-1", browserTabId: "tab-1" },
+      route: {
+        kind: "browserSession",
+        epicId: "ep",
+        sessionId: "session-1",
+        tabId: "tab-1",
+      },
+    },
+    {
+      target: "approval",
+      data: { approvalId: "approval-1" },
+      route: {
+        kind: "approval",
+        epicId: "ep",
+        chatId: "ch",
+        approvalId: "approval-1",
+      },
+    },
+    {
+      target: "interview",
+      data: { interviewBlockId: "interview-1" },
+      route: {
+        kind: "interview",
+        epicId: "ep",
+        chatId: "ch",
+        interviewBlockId: "interview-1",
+      },
+    },
+    {
+      target: "feedback draft",
+      data: { feedbackBlockId: "feedback-1" },
+      route: {
+        kind: "feedbackDraft",
+        epicId: "ep",
+        chatId: "ch",
+        blockId: "feedback-1",
+      },
+    },
+  ])("maps an exact $target route with its origin host", ({ data, route }) => {
+    expect(
+      activationPayloadFromPushData({
+        entryId: "e",
+        epicId: "ep",
+        chatId: "ch",
+        originHostId: "host-origin",
+        ...data,
+      }),
+    ).toEqual({
+      kind: "notificationActivation",
+      version: 1,
+      route,
+      feed: { source: "cloud", id: "e" },
+      originHostId: "host-origin",
+    });
+  });
+
+  it("falls back to the coarse chat route when target fields lack an origin host", () => {
+    expect(
+      activationPayloadFromPushData({
+        entryId: "e",
+        epicId: "ep",
+        chatId: "ch",
+        browserSessionId: "session-1",
+        browserTabId: "tab-1",
+        approvalId: "approval-1",
+      }),
+    ).toEqual({
+      kind: "notificationActivation",
+      version: 1,
+      route: { kind: "chat", epicId: "ep", chatId: "ch" },
+      feed: { source: "cloud", id: "e" },
+      originHostId: null,
+    });
+  });
+
   it("maps chat and epic routes by id presence", () => {
     expect(
       activationPayloadFromPushData({

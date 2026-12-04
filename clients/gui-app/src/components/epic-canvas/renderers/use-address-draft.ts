@@ -1,33 +1,50 @@
-import { useCallback, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 /**
- * The address-bar draft policy both browser chromes share.
+ * The address-bar draft policy both browser chromes share. It follows
+ * Chrome's omnibox, and it is one policy because the same toolbar renders
+ * over both transports: text typed into one tile must not be kept or lost on
+ * other rules than in the next.
  *
- * One policy, because the same toolbar renders over both transports and a URL
- * half-typed in an Electron tile must not be discarded on rules a screencast
- * tile would have kept it under. The screencast rule is the one that survived:
+ * - Text the user TYPED stays until they let it go. Leaving the field keeps
+ *   it, whether for elsewhere in the app, the page, or another app, and
+ *   coming back shows it again.
+ * - Escape discards the draft: the page's address comes back, selected. The
+ *   Reload button discards it too, so the field shows the page it reloads.
+ * - A navigation landing under the caret (an agent driving the page, a
+ *   redirect) never rewrites typed text. One landing while the field is left
+ *   discards the leftover text, and the field shows where the page now is.
+ * - A SUBMITTED address is shown until the navigation it started ends,
+ *   focused or not, since Enter hands the keyboard to the page. The field
+ *   then shows where the page is: where it landed, or where it stayed when
+ *   the navigation never moved it (a download, an address with no page to
+ *   show, a failure or a Stop).
+ * - A field the user has not edited follows the page, focused or not. While
+ *   focused it is selected whenever it shows a new address, so typing still
+ *   replaces what is shown.
  *
- * - the draft is OWNED BY FOCUS - while the caret is in the field, a navigation
- *   arriving underneath (an agent driving the page, a redirect) never rewrites
- *   what the user is typing;
- * - a SUBMITTED draft outlives blur but yields to the next navigation, so the
- *   field shows where the page actually landed rather than what was asked for;
- * - blur without a submit drops the draft and the live URL comes back.
+ * `navigationsEnded` is the tile's count of navigations that have ended,
+ * counted as each end is reported rather than read from a rendered loading
+ * flag: an address that answers with no page starts and stops loading
+ * between two renders, and a flag never shows it.
  */
-interface AddressDraft {
-  readonly focused: boolean;
-  readonly submitted: boolean;
-  readonly value: string;
-}
-
-const EMPTY_DRAFT: AddressDraft = {
-  focused: false,
-  submitted: false,
-  value: "",
-};
+type AddressDraft =
+  | { readonly origin: "typed"; readonly value: string }
+  | {
+      readonly origin: "submitted";
+      readonly value: string;
+      /** `navigationsEnded` at the submit; any later count means it ended. */
+      readonly submittedAtEndCount: number;
+    };
 
 export interface AddressDraftController {
-  /** What the address field renders: the draft while it owns the field. */
+  /** What the address field renders: the draft while there is one. */
   readonly addressValue: string;
   /**
    * Callback ref for the rendered field. A plain function, not a `RefObject`:
@@ -45,12 +62,24 @@ export interface AddressDraftController {
   readonly focusAddress: () => void;
   readonly onAddressChange: (value: string) => void;
   readonly onAddressFocusChange: (focused: boolean) => void;
-  /** Holds `url` in the field until the next navigation lands. */
+  /** Holds `url` in the field until the navigation it started ends. */
   readonly onAddressSubmitted: (url: string) => void;
+  /**
+   * The tab refused `url` before loading anything (a malformed address, a
+   * scheme it may not open): that submission becomes typed text again, to
+   * be corrected. Anything typed or submitted since stays.
+   */
+  readonly onAddressRefused: (url: string) => void;
+  /** Discards the draft (Escape, Reload); `null` while there is none. */
+  readonly onAddressRevert: (() => void) | null;
 }
 
-export function useAddressDraft(liveUrl: string): AddressDraftController {
-  const [draft, setDraft] = useState<AddressDraft>(EMPTY_DRAFT);
+export function useAddressDraft(
+  liveUrl: string,
+  navigationsEnded: number,
+): AddressDraftController {
+  const [draft, setDraft] = useState<AddressDraft | null>(null);
+  const [focused, setFocused] = useState(false);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
   const setAddressInput = useCallback((node: HTMLInputElement | null) => {
     addressInputRef.current = node;
@@ -61,27 +90,56 @@ export function useAddressDraft(liveUrl: string): AddressDraftController {
     input.focus();
     input.select();
   }, []);
+
   const [seenLiveUrl, setSeenLiveUrl] = useState(liveUrl);
   if (seenLiveUrl !== liveUrl) {
     setSeenLiveUrl(liveUrl);
-    if (draft.submitted) setDraft(EMPTY_DRAFT);
+    if (draft?.origin === "typed" && !focused) setDraft(null);
   }
+  if (
+    draft?.origin === "submitted" &&
+    draft.submittedAtEndCount !== navigationsEnded
+  ) {
+    setDraft(null);
+  }
+
+  // Runs after commit, when the field already holds the page's address: the
+  // page moved under an untouched field, a submitted navigation ended, or
+  // Escape just discarded the draft.
+  const selectPageAddress = useEffectEvent(() => {
+    if (focused && draft === null) addressInputRef.current?.select();
+  });
+  useLayoutEffect(() => {
+    selectPageAddress();
+  }, [liveUrl, draft]);
+
   return {
-    addressValue: draft.focused || draft.submitted ? draft.value : liveUrl,
+    addressValue: draft?.value ?? liveUrl,
     setAddressInput,
     focusAddress,
     onAddressChange: (value: string) => {
-      setDraft({ focused: true, submitted: false, value });
+      setDraft({ origin: "typed", value });
     },
-    onAddressFocusChange: (focused: boolean) => {
-      setDraft((current) => {
-        if (!focused) return EMPTY_DRAFT;
-        if (current.focused) return current;
-        return { focused: true, submitted: false, value: liveUrl };
+    onAddressFocusChange: setFocused,
+    onAddressSubmitted: (url: string) => {
+      setDraft({
+        origin: "submitted",
+        value: url,
+        submittedAtEndCount: navigationsEnded,
       });
     },
-    onAddressSubmitted: (url: string) => {
-      setDraft({ focused: true, submitted: true, value: url });
+    onAddressRefused: (url: string) => {
+      setDraft((current) =>
+        current?.origin === "submitted" && current.value === url
+          ? { origin: "typed", value: current.value }
+          : current,
+      );
     },
+    onAddressRevert:
+      draft === null
+        ? null
+        : () => {
+            setDraft(null);
+          },
   };
 }

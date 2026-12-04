@@ -805,7 +805,9 @@ describe("live emission shows agent states only", () => {
     expect(target.showNotification).toHaveBeenCalledOnce();
     const call = target.showNotification.mock.calls[0][0];
     expect(call.feedOccurrences).toHaveLength(1);
-    expect(call.feedOccurrences?.[0]?.replaceKey).toBe("host:chat:chat-1");
+    expect(call.feedOccurrences?.[0]?.replaceKey).toBe(
+      'host:chat:["epic-1","chat-1"]',
+    );
     expect(call.payload).toMatchObject({
       feed: { source: "host", id: AGENT_ID },
     });

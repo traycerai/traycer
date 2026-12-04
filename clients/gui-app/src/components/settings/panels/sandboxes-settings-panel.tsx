@@ -8,6 +8,7 @@ import {
   HOST_FROZEN_WORD,
   HOST_SANDBOX_STATES,
   hostSandboxStateWord,
+  sandboxRowStateWord,
 } from "@traycer/protocol/host/host-status";
 import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
 import { activateTabIntent } from "@/lib/tab-navigation";
@@ -694,21 +695,25 @@ function SandboxesEmpty(props: {
   const stageNewRow = (): void => {
     if (catalogue === null || shape === null) return;
     const provider = stageProviderFor(catalogue, shape.os);
-    useStagedSandboxStore.getState().stage(surfaceKey, {
-      kind: "new",
-      configuration:
-        configuration.kind === "team"
-          ? {
-              kind: "team",
-              teamId: configuration.teamId,
-              teamName: configuration.teamName,
-            }
-          : { kind: "personal" },
-      shape,
-      name: "",
-      wakeString:
-        provider === null ? null : wakeString(provider.suspendFidelity),
-    });
+    void useStagedSandboxStore.getState().pick(
+      surfaceKey,
+      {
+        kind: "new",
+        configuration:
+          configuration.kind === "team"
+            ? {
+                kind: "team",
+                teamId: configuration.teamId,
+                teamName: configuration.teamName,
+              }
+            : { kind: "personal" },
+        shape,
+        name: "",
+        wakeString:
+          provider === null ? null : wakeString(provider.suspendFidelity),
+      },
+      null,
+    );
     useSandboxShapeMemoryStore
       .getState()
       .rememberConfiguration(
@@ -1147,10 +1152,12 @@ function SandboxRowIdentityBadges(props: {
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Badge
-        variant={STATE_BADGE[props.publicState]}
+        variant={
+          props.summary.updating ? "info" : STATE_BADGE[props.publicState]
+        }
         data-testid="sandboxes-row-state"
       >
-        {hostSandboxStateWord(props.summary.state)}
+        {sandboxRowStateWord(props.summary)}
       </Badge>
       {props.summary.frozen ? (
         <Badge variant="warning">{HOST_FROZEN_WORD}</Badge>

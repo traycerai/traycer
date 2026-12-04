@@ -2,7 +2,6 @@ export {
   botsForPane,
   censusOf,
   classifiableChat,
-  classifiableTerminalAgent,
   classifyTaskChat,
   isSettledBot,
   settledBotsForPane,

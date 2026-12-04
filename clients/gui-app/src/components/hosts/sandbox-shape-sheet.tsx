@@ -47,6 +47,7 @@ import {
   stageNeedsCredits,
   stagePrice,
   stageProviderFor,
+  stageProviderForShape,
   stageQuotedSize,
   stageRungForSize,
   type ConsequencesInput,
@@ -451,6 +452,18 @@ function shapeOfForm(
   };
 }
 
+function shapeSheetProvider(
+  catalogue: SandboxCatalogue,
+  initialShape: StageShape,
+  os: SandboxOs,
+): SandboxCatalogueProvider | null {
+  const initial =
+    os === initialShape.os
+      ? stageProviderForShape(catalogue, initialShape)
+      : null;
+  return initial ?? stageProviderFor(catalogue, os);
+}
+
 function ShapeSheetForm(props: {
   readonly catalogue: SandboxCatalogue;
   readonly initialShape: StageShape;
@@ -468,7 +481,11 @@ function ShapeSheetForm(props: {
   const user = useAuthUser().data ?? null;
   const teamBalanceMc = useTeamBundleBalances();
   const [form, setForm] = useState<ShapeForm>(() => {
-    const provider = stageProviderFor(props.catalogue, props.initialShape.os);
+    const provider = shapeSheetProvider(
+      props.catalogue,
+      props.initialShape,
+      props.initialShape.os,
+    );
     const name = stagedSandboxName(props.initialName);
     return provider === null
       ? formOf(props.initialShape, name, props.catalogue.providers[0])
@@ -476,7 +493,11 @@ function ShapeSheetForm(props: {
   });
   const [periodsOpen, setPeriodsOpen] = useState(false);
   const [sizeCommitted, setSizeCommitted] = useState(true);
-  const provider = stageProviderFor(props.catalogue, form.os);
+  const provider = shapeSheetProvider(
+    props.catalogue,
+    props.initialShape,
+    form.os,
+  );
   if (provider === null) {
     return (
       <p className="text-ui-sm text-muted-foreground">
@@ -537,7 +558,11 @@ function ShapeSheetForm(props: {
             onChange={(value) => {
               const os = offered.find((candidate) => candidate === value);
               if (os === undefined) return;
-              const next = stageProviderFor(props.catalogue, os);
+              const next = shapeSheetProvider(
+                props.catalogue,
+                props.initialShape,
+                os,
+              );
               if (next === null) return;
               const rung = defaultShapeRung(next);
               setSizeCommitted(true);

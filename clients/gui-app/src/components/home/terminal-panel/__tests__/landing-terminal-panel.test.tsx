@@ -1,6 +1,14 @@
 import type { AutomationTerminalPane } from "@/components/home/terminal-panel/automation-terminal-pane";
 import { useMemo, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -467,6 +475,12 @@ vi.mock("@/components/epic-canvas/renderers/xterm-host-registry", () => ({
 }));
 
 import { LandingTerminalPanel } from "@/components/home/terminal-panel/landing-terminal-panel";
+import {
+  LandingTerminalHost,
+  LandingTerminalPaneAnchor,
+} from "@/components/home/terminal-panel/landing-terminal-host";
+import { usePaneActivationOwnership } from "@/components/epic-canvas/pane-activation";
+import { TopLevelSurfaceOwnActivationContext } from "@/components/layout/top-level-surface-activation-context";
 import { LANDING_BROWSER_WATCHED_HOST_CAP } from "@/components/home/terminal-panel/landing-browser-presentation";
 import { LandingTerminalGestureProvider } from "@/components/home/terminal-panel/landing-terminal-gesture-provider";
 import { useLandingPaneAnchorStore } from "@/components/home/terminal-panel/landing-pane-anchor-store";
@@ -532,20 +546,27 @@ function panelUiForDraft(draftId: string | null) {
   );
 }
 
+/** A draft surface's flex row, under that surface's own activation. */
+function PaneOwnedLandingRow(): ReactNode {
+  const activation = usePaneActivationOwnership({
+    active: false,
+    activate: () => {},
+  });
+  return (
+    <TopLevelSurfaceOwnActivationContext.Provider value={activation}>
+      <div className="flex" data-testid="landing-terminal-layout-row">
+        <LandingTerminalPaneAnchor draftId={TEST_LANDING_PAGE_ID} />
+      </div>
+    </TopLevelSurfaceOwnActivationContext.Provider>
+  );
+}
+
 function panelUiInBoxlessPaneAnchor() {
   return (
     <QueryClientProvider client={testQueryClient}>
       <TooltipProvider>
-        <LandingTerminalGestureProvider draftId="draft-a">
-          <div className="flex" data-testid="landing-terminal-layout-row">
-            <div
-              data-testid="landing-terminal-pane-anchor"
-              style={{ display: "contents" }}
-            >
-              <LandingTerminalPanel />
-            </div>
-          </div>
-        </LandingTerminalGestureProvider>
+        <PaneOwnedLandingRow />
+        <LandingTerminalHost />
       </TooltipProvider>
     </QueryClientProvider>
   );
@@ -1274,22 +1295,27 @@ describe("<LandingTerminalPanel />", () => {
     expect(screen.getByRole("button", { name: "Restore panel" })).toBeTruthy();
   });
 
-  it("resizes through the boxless split-pane portal anchor", async () => {
+  it("resizes through the boxless pane anchor and the activation bridge inside it", async () => {
     mocks.activeHostId = "host-a";
     mocks.clientActiveHostId = "host-a";
     mocks.primaryWorkspacePath = "/workspace/project";
     mocks.probeData = emptyList("/Users/dev");
     mocks.freshProbeData = mocks.probeData;
-    useLandingPanelStore.getState().setPanelOpen("draft-a", true);
+    seedTabsLayout([PANEL_DRAFT_TAB], PANEL_DRAFT_TAB.id);
+    useLandingPanelStore.getState().setPanelOpen(TEST_LANDING_PAGE_ID, true);
+    // jsdom loads no Tailwind: this is the rule the anchor's and the bridge's
+    // `contents` class compiles to.
+    const contentsRule = document.createElement("style");
+    contentsRule.textContent = ".contents { display: contents; }";
+    document.head.append(contentsRule);
+    onTestFinished(() => contentsRule.remove());
     render(panelUiInBoxlessPaneAnchor());
 
     const handle = await screen.findByTestId("landing-terminal-resize-handle");
     const panel = screen.getByTestId("landing-terminal-panel");
     const layoutRow = screen.getByTestId("landing-terminal-layout-row");
-    const paneAnchor = screen.getByTestId("landing-terminal-pane-anchor");
-    expect(window.getComputedStyle(paneAnchor).display).toBe("contents");
-    vi.spyOn(paneAnchor, "getBoundingClientRect").mockReturnValue(
-      testRect(0, 0, 0),
+    expect(handle.parentElement?.parentElement).toBe(
+      screen.getByTestId(`landing-terminal-anchor-${TEST_LANDING_PAGE_ID}`),
     );
     vi.spyOn(layoutRow, "getBoundingClientRect").mockReturnValue(
       testRect(1_000, 800, 0),
@@ -1318,7 +1344,7 @@ describe("<LandingTerminalPanel />", () => {
     );
 
     expect(panel.style.width).toBe("46%");
-    expect(layoutFor("draft-a").panelWidthFraction).toBe(0.36);
+    expect(testLayout().panelWidthFraction).toBe(0.36);
 
     fireEvent(
       handle,
@@ -1329,7 +1355,7 @@ describe("<LandingTerminalPanel />", () => {
         button: 0,
       }),
     );
-    expect(layoutFor("draft-a").panelWidthFraction).toBe(0.46);
+    expect(testLayout().panelWidthFraction).toBe(0.46);
   });
 
   it("opens onto the chooser, then creates in the host home once picked, when nothing is pinned", async () => {
@@ -2096,7 +2122,6 @@ describe("<LandingTerminalPanel />", () => {
       selection: null,
       lastTouchedAt: 1,
       settings: null,
-      composerMode: "chat",
       workspace: emptyLandingDraftWorkspaceSnapshot(),
       closed: false,
       returnedSandbox: null,
@@ -3187,11 +3212,9 @@ describe("<LandingTerminalPanel />", () => {
     ).toBe("true");
   });
 
-  // A shell with no native browser capability can only WATCH a browser tab -
-  // the tile renders "View only" and an independent session has no agent
-  // driving it either - so the card would open a blank page nobody can
-  // navigate. Unlike the cap or the connecting wait, this does not resolve.
-  it("refuses the browser card on a shell that could only watch the tab", async () => {
+  // Phone and web shells have no native browserView. The card is refused
+  // only for the cap or while the device is connecting.
+  it("enables the browser card on a shell with no native browser", async () => {
     mocks.activeHostId = "host-a";
     mocks.clientActiveHostId = "host-a";
     mocks.primaryWorkspacePath = "/workspace/project";
@@ -3199,7 +3222,6 @@ describe("<LandingTerminalPanel />", () => {
     mocks.freshProbeData = mocks.probeData;
     mocks.plainAuthorityStatus = "capable";
     mocks.plainCanMutate = true;
-    // Web / mobile: no native browser capability.
     mocks.runnerHostHasBrowserView = false;
     const openTab = vi.fn(() =>
       Promise.resolve({
@@ -3217,30 +3239,17 @@ describe("<LandingTerminalPanel />", () => {
     const browserCard = await screen.findByTestId(
       "landing-new-tab-card-browser",
     );
-    // Disabled with a reason, the same shape the cap and the connecting wait
-    // use - and it stays that way, because a device answering changes nothing.
     await waitFor(() => {
-      expect(browserCard.getAttribute("aria-disabled")).toBe("true");
+      expect(browserCard.getAttribute("aria-disabled")).toBeNull();
     });
     expect(
-      screen.getByTestId("landing-new-tab-card-browser-reason").textContent,
-    ).toBe("Browser tabs need the desktop app");
+      screen.queryByTestId("landing-new-tab-card-browser-reason"),
+    ).toBeNull();
 
     fireEvent.click(browserCard);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+    await waitFor(() => {
+      expect(openTab).toHaveBeenCalledWith(null, "about:blank");
     });
-    expect(openTab).not.toHaveBeenCalled();
-    // The chooser is still there to pick a terminal from.
-    expect(useLandingPanelStore.getState().placeholder).not.toBe(null);
-
-    // The Terminal card is untouched: a shell that cannot drive a browser can
-    // still open a shell.
-    expect(
-      screen
-        .getByTestId("landing-new-tab-card-terminal")
-        .getAttribute("aria-disabled"),
-    ).toBeNull();
   });
 
   // The chooser's two cards are two answers to ONE row, and the device takes

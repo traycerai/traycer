@@ -24,17 +24,62 @@ export function readAccessTokenExpiryMs(token: string): number | null {
   return expSeconds === null ? null : Math.trunc(expSeconds * 1000);
 }
 
+/** The claims a host orders two host-only tokens of one person by. */
+export interface HostTokenOrderClaims {
+  readonly tokenVersion: number | null;
+  readonly sharingGeneration: number | null;
+  readonly issuedAtSeconds: number;
+  readonly accessRevision: number | null;
+}
+
 /**
- * Epoch seconds at which authn issued `token` (its `iat` claim, read without
- * verifying it), or `null` when it is not a decodable JWT with a finite
- * numeric `iat`. Used only to order two tokens of one person for one host.
+ * `token`'s {@link HostTokenOrderClaims}, read without verifying them:
+ * `tokenVersion`, `sharingGeneration`, `iat` and `team.accessRevision`
+ * (`null` without a `team`). `null` when `token` is not a decodable JWT with a
+ * finite numeric `iat`; any other claim missing or not a finite number reads
+ * as `null`.
  */
-export function readTokenIssuedAtSeconds(token: string): number | null {
+export function readHostTokenOrderClaims(
+  token: string,
+): HostTokenOrderClaims | null {
   const segments = token.split(".");
   if (segments.length < 2) {
     return null;
   }
-  return readNumericClaim(decodeJwtSegment(segments[1]), "iat");
+  const payload = decodeJwtSegment(segments[1]);
+  const issuedAtSeconds = readNumericClaim(payload, "iat");
+  if (issuedAtSeconds === null) {
+    return null;
+  }
+  const team: unknown =
+    typeof payload === "object" && payload !== null
+      ? Reflect.get(payload, "team")
+      : null;
+  return {
+    tokenVersion: readNumericClaim(payload, "tokenVersion"),
+    sharingGeneration: readNumericClaim(payload, "sharingGeneration"),
+    issuedAtSeconds,
+    accessRevision: readNumericClaim(team, "accessRevision"),
+  };
+}
+
+/**
+ * The session family `token` belongs to (its `familyId` claim, read without
+ * verifying it), or `null` when it is not a decodable JWT with a non-empty
+ * string `familyId`. Used only to tell one login from another on this device;
+ * authn verifies the bearer itself.
+ */
+export function readAccessTokenFamilyId(token: string): string | null {
+  const segments = token.split(".");
+  if (segments.length < 2) {
+    return null;
+  }
+  const payload = decodeJwtSegment(segments[1]);
+  if (typeof payload !== "object" || payload === null) {
+    return null;
+  }
+  const familyId: unknown = Reflect.get(payload, "familyId");
+  return typeof familyId === "string" && familyId.length > 0 ? familyId : null;
 }
 
 /**
@@ -66,7 +111,7 @@ function readExpSeconds(value: unknown): number | null {
   return readNumericClaim(value, "exp");
 }
 
-function readNumericClaim(value: unknown, claim: "exp" | "iat"): number | null {
+function readNumericClaim(value: unknown, claim: string): number | null {
   if (typeof value !== "object" || value === null || !(claim in value)) {
     return null;
   }

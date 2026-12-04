@@ -13,7 +13,10 @@ import {
   it,
   vi,
 } from "vitest";
-import { HostTransportFailureError } from "@traycer/protocol/host-transport/remote/rpc-types";
+import {
+  HostTransportFailureError,
+  RetryableTransportError,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
 import type { CommandContext } from "../../runner/runner";
 import type { RuntimeContext } from "../../runner/runtime";
@@ -283,11 +286,60 @@ function hostOk(issues: readonly HostDoctorIssue[]) {
   return { status: "ok", issues, triviallyGreenIssueCodes: [] };
 }
 
+function hostNotYet(): RetryableTransportError {
+  return new RetryableTransportError({
+    code: "RPC_ERROR",
+    message: "not yet, try again",
+    requestId: "host-doctor-not-yet",
+    method: "host.doctor",
+    fatalDetails: {
+      code: "RPC_ERROR",
+      reason: "not yet, try again",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+      retryable: true,
+    },
+    replaySafetyFromKey: false,
+  });
+}
+
 const otherHostPid = process.ppid + 1;
 
 describe("hostDoctorCommand asks the running host", () => {
   beforeEach(() => {
     mocks.readHostPidMetadataMock.mockResolvedValue(hostMetadata(otherHostPid));
+  });
+
+  it("keeps a local managed protocol-skew finding when the host doctor RPC is incompatible", async () => {
+    const protocolIssue = {
+      ...issue("HOST_RPC_INCOMPATIBLE", "error"),
+      title: "Host/CLI protocol mismatch",
+      message:
+        "The managed host is reachable but its RPC protocol is incompatible with this client.",
+    };
+    mocks.runDoctorMock.mockResolvedValue(
+      doctorResult({ issues: [protocolIssue] }),
+    );
+    mocks.callHostRpcMock.mockRejectedValue(
+      cliError({
+        code: CLI_ERROR_CODES.HOST_INCOMPATIBLE,
+        message: "host doctor protocol mismatch",
+        details: null,
+        exitCode: 1,
+      }),
+    );
+
+    const result = await hostDoctorCommand(makeCtx());
+
+    expect(result.data).toEqual({
+      issues: [protocolIssue],
+      lifecycle: quietLifecycleSnapshot,
+      localOnly: true,
+    });
+    expect(result.human).toContain("HOST_RPC_INCOMPATIBLE");
+    expect(result.human).toContain("RPC protocol is incompatible");
+    expect(result.human).not.toContain("traycer login");
+    expect(result.exitCode).toBe(1);
   });
 
   it("reports an error only the host knows, with the local lifecycle and no notice", async () => {
@@ -313,7 +365,11 @@ describe("hostDoctorCommand asks the running host", () => {
         (ms: unknown) => typeof ms === "number" && ms > HOST_DOCTOR_RUN_CAP_MS,
       ),
     });
-    expect(result.data).toEqual({ issues: [credentialIssue], lifecycle });
+    expect(result.data).toEqual({
+      issues: [credentialIssue],
+      lifecycle,
+      localOnly: false,
+    });
     expect(result.human).toContain("HOST_CREDENTIAL_SAVE_FAILED");
     expect(result.human).not.toContain(LOCAL_ONLY_NOTICE);
     expect(result.exitCode).toBe(1);
@@ -464,6 +520,7 @@ describe("hostDoctorCommand asks the running host", () => {
       expect(result.data).toEqual({
         issues: [localIssue],
         lifecycle: quietLifecycleSnapshot,
+        localOnly: true,
       });
       expect(JSON.stringify(result.data)).not.toContain(LOCAL_ONLY_NOTICE);
       expect(result.exitCode).toBe(1);
@@ -499,6 +556,7 @@ describe("hostDoctorCommand asks the running host", () => {
     expect(result.data).toEqual({
       issues: [localIssue],
       lifecycle: quietLifecycleSnapshot,
+      localOnly: true,
     });
     expect(firstLine(result.human)).toBe(LOCAL_ONLY_NOTICE);
     expect(result.exitCode).toBe(0);
@@ -546,6 +604,7 @@ describe("hostDoctorCommand lease", () => {
       expect(result.data).toEqual({
         issues: [localIssue],
         lifecycle: quietLifecycleSnapshot,
+        localOnly: true,
       });
     } finally {
       await held.release();
@@ -582,6 +641,67 @@ describe("hostDoctorCommand lease", () => {
     expect(mocks.callHostRpcMock).toHaveBeenCalledTimes(1);
     expect(existsSync(leasePath())).toBe(false);
     await expect(leaseIsFree()).resolves.toBe(true);
+  });
+
+  it("retries a host-authored not-yet answer and uses the host report when it becomes ready", async () => {
+    vi.useFakeTimers();
+    try {
+      let signalFirstCall = (): void => undefined;
+      const firstCall = new Promise<void>((resolve) => {
+        signalFirstCall = resolve;
+      });
+      const hostReported = hostIssue("HOST_CREDENTIAL_MISSING", "warning");
+      mocks.callHostRpcMock
+        .mockImplementationOnce(() => {
+          signalFirstCall();
+          return Promise.reject(hostNotYet());
+        })
+        .mockResolvedValue(hostOk([hostReported]));
+      const pending = hostDoctorCommand(makeCtx());
+
+      await firstCall;
+      await vi.advanceTimersByTimeAsync(500);
+      const result = await pending;
+
+      expect(mocks.callHostRpcMock).toHaveBeenCalledTimes(2);
+      expect(result.data).toMatchObject({ issues: [hostReported] });
+      expect(result.human).not.toContain(LOCAL_ONLY_NOTICE);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("falls back to the local-only report after the bounded not-yet retries", async () => {
+    vi.useFakeTimers();
+    try {
+      let signalFirstCall = (): void => undefined;
+      const firstCall = new Promise<void>((resolve) => {
+        signalFirstCall = resolve;
+      });
+      const localIssue = issue("HOST_NOT_INSTALLED", "warning");
+      mocks.runDoctorMock.mockResolvedValue(
+        doctorResult({ issues: [localIssue] }),
+      );
+      mocks.callHostRpcMock.mockImplementation(() => {
+        signalFirstCall();
+        return Promise.reject(hostNotYet());
+      });
+      const pending = hostDoctorCommand(makeCtx());
+
+      await firstCall;
+      await vi.advanceTimersByTimeAsync(5_000);
+      const result = await pending;
+
+      expect(mocks.callHostRpcMock).toHaveBeenCalledTimes(10);
+      expect(firstLine(result.human)).toBe(LOCAL_ONLY_NOTICE);
+      expect(result.data).toEqual({
+        issues: [localIssue],
+        lifecycle: quietLifecycleSnapshot,
+        localOnly: true,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("releases the lease after a failed call", async () => {

@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useReducer,
   useRef,
   useState,
   type Dispatch,
@@ -11,6 +12,7 @@ import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/h
 import type { BrowserViewBridge } from "@traycer-clients/shared/platform/browser-view";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostStreamClientFor } from "@/hooks/host/use-host-stream-client-for";
+import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
 import {
   useElectronTabBindingOnHost,
   type ElectronTabBinding,
@@ -106,12 +108,19 @@ export function usePipOwnedFrame(
     selectionId,
   );
   const [meta, setMeta] = useState<PipFrameMeta | null>(null);
+  const headlessStoppedRef = useRef(false);
+  const [, renderStoppedChange] = useReducer((count: number) => count + 1, 0);
+  const hostUpdateRetries = useRetryOnHostUpdate(
+    hostId,
+    () => headlessStoppedRef.current,
+  );
 
   // One arm for both transports. Every value below is render-stable (the
   // binding comes from the Electron-tab directory store, the client from the
   // stream-client cache), so this is the real capture identity rather than a
   // string proxy for it.
   useEffect(() => {
+    headlessStoppedRef.current = false;
     if (!enabled || selectionId === null) return;
     const onUrl = (src: string): void => {
       setOwned((previous) => {
@@ -162,6 +171,11 @@ export function usePipOwnedFrame(
       epicId,
       selectionId,
       onMeta,
+      onStopped: (stopped) => {
+        if (headlessStoppedRef.current === stopped) return;
+        headlessStoppedRef.current = stopped;
+        renderStoppedChange();
+      },
       onUrl,
       sessionId,
       tabId,
@@ -172,6 +186,7 @@ export function usePipOwnedFrame(
     client,
     enabled,
     epicId,
+    hostUpdateRetries,
     selectionId,
     sessionId,
     setOwned,
@@ -270,6 +285,12 @@ function startNativePipCapture(input: {
     jpegBytes: Uint8Array | null,
   ): void => {
     if (disposed) return;
+    // Only the local bridge sends this, when it tears down its capture; the
+    // host's idle `stalled` reaches the headless capture, not this callback.
+    if (frame.kind === "stalled") {
+      applyPipStreamHealth(input.epicId, input.selectionId, "stale");
+      return;
+    }
     applyCaptureFrame({
       epicId: input.epicId,
       selectionId: input.selectionId,
@@ -309,6 +330,7 @@ function startHeadlessPipCapture(input: {
   readonly epicId: string;
   readonly selectionId: string;
   readonly onMeta: (patch: PipMetaPatch) => void;
+  readonly onStopped: (stopped: boolean) => void;
   readonly onUrl: (src: string) => void;
   readonly sessionId: string;
   readonly tabId: string;
@@ -332,6 +354,9 @@ function startHeadlessPipCapture(input: {
         onMeta: input.onMeta,
         onUrl: input.onUrl,
       });
+    },
+    onStopped: (stopped) => {
+      if (!disposed) input.onStopped(stopped);
     },
   });
   return () => {
@@ -378,10 +403,6 @@ function applyCaptureFrame(input: {
         label: input.frame.label,
       },
     });
-    return;
-  }
-  if (input.frame.kind === "stalled") {
-    applyPipStreamHealth(input.epicId, input.selectionId, "stale");
     return;
   }
   if (input.frame.kind === "failed") {

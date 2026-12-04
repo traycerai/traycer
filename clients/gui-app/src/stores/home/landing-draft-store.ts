@@ -8,6 +8,7 @@ import {
 } from "@/lib/tab-recovery/history";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
+import { shallow } from "zustand/shallow";
 import {
   createJSONStorage,
   persist,
@@ -39,12 +40,6 @@ import {
 } from "./landing-draft-intro";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-store";
-import { useSettingsStore } from "@/stores/settings/settings-store";
-import {
-  DEFAULT_COMPOSER_MODE,
-  isComposerMode,
-  type ComposerMode,
-} from "@/components/home/data/landing-options";
 import type {
   DesktopJsonValue,
   DesktopPerWindowLandingDraft,
@@ -82,6 +77,13 @@ import { draftRuntimeRegistry } from "./draft-runtime-registry";
 import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import {
+  parseSandboxSetupStage,
+  sameSandboxSetupStage,
+  sandboxSetupStageAfterPick,
+  sandboxSetupStageToJson,
+  type SandboxSetupDraftStage,
+} from "@/lib/sandboxes/sandbox-setup-draft-stage";
+import {
   parseReturnedSandbox,
   returnedSandboxToJson,
   sameStoredReturnedSandbox,
@@ -95,6 +97,11 @@ import {
   notifyDraftLocalEdit,
   notifyDraftLocalFlush,
 } from "@/lib/drafts/draft-local-edits";
+import {
+  useStagedSandboxStore,
+  type StagedSandboxTarget,
+} from "@/stores/composer/staged-sandbox-store";
+import { isWindowComposerSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
@@ -130,7 +137,6 @@ export interface LandingDraftTab {
   /** Bumped on every content/selection edit; drives LRU eviction. */
   readonly lastTouchedAt: number;
   readonly settings: ChatRunSettings | null;
-  readonly composerMode: ComposerMode;
   readonly workspace: LandingDraftWorkspaceSnapshot;
   readonly adoption: LandingDraftAdoption;
   readonly hostRevision: number;
@@ -179,8 +185,22 @@ export interface LandingDraftTab {
    * an ordinary draft.
    */
   readonly namedHostId: string | null;
-  /** Only the session that opened the offer may link the task it starts. */
+  /**
+   * The offer that opened this draft. Its send records the setup task there
+   * (`useRecordSandboxSetupTask`) when the signed-in account owns the
+   * environment, so it is saved with the draft.
+   */
   readonly sandboxSetupOrigin?: SandboxSetupDraftOrigin;
+  /**
+   * Set when the app opened this draft staged for a new sandbox to set up an
+   * environment. Saved with the draft: whenever the draft is shown with no
+   * stage of its own, its composer stages it again with a fresh create key
+   * (`useLandingReturnedSandbox`), so it never sends as an ordinary task.
+   * Follows the person's pick of another sandbox; dropped once a pick of a
+   * computer, a send or a handoff takes the stage off the draft, and a send
+   * carries it to the draft a given-back message returns to.
+   */
+  readonly sandboxSetupStage?: SandboxSetupDraftStage;
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
   /**
    * The list's New task or New factory this draft is: present only on such a
@@ -249,7 +269,6 @@ export interface InstallLandingDraftInput {
   readonly selection: DraftSelection | null;
   readonly lastTouchedAt: number;
   readonly settings: ChatRunSettings | null;
-  readonly composerMode: ComposerMode;
   readonly workspace: LandingDraftWorkspaceSnapshot;
   readonly closed: boolean;
   /**
@@ -261,6 +280,7 @@ export interface InstallLandingDraftInput {
   /** As {@link LandingDraftTab.namedHostId}. */
   readonly namedHostId: string | null;
   readonly sandboxSetupOrigin?: SandboxSetupDraftOrigin;
+  readonly sandboxSetupStage?: SandboxSetupDraftStage;
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
   /** As {@link LandingDraftTab.intro}: a message given back keeps its draft's marker. */
   readonly intro?: LandingDraftIntro;
@@ -333,7 +353,7 @@ interface LandingDraftStoreState {
    * `activeDraftId`; strip-neighbor navigation in the close-flow handles
    * where the user lands.
    */
-  closeDraft: (id: string) => void;
+  closeDraft: (request: string | { readonly detachedDraftId: string }) => void;
   /**
    * Explicit destroy — local row plus host delete when adopted.
    * Submit/replace-with-epic also uses it. Close does not.
@@ -380,8 +400,6 @@ interface LandingDraftStoreState {
   setDraftSettings: (id: string, settings: ChatRunSettings) => void;
   /** Local: nothing is published. */
   setDraftAccountFollowsDefault: (id: string, follows: boolean) => void;
-  /** Update the chat-vs-terminal starting point of a specific draft. */
-  setDraftComposerMode: (id: string, mode: ComposerMode) => void;
   /**
    * Records, under the signed-in account, or forgets where the draft's
    * given-back message was going. Not an edit: nothing is published, and the
@@ -672,7 +690,6 @@ function readProjectedDrafts(
         selection: parseLandingDraftSelection(draft.selection),
         lastTouchedAt: parseLandingDraftLastTouchedAt(draft.lastTouchedAt),
         settings: parseChatRunSettings(draft.settings),
-        composerMode: parseComposerMode(draft.composerMode),
         workspace: parseLandingDraftWorkspaceSnapshot(draft.workspace),
         ...mirrorFieldsFromExisting(draft.id),
         closed: draft.closed === true,
@@ -683,6 +700,8 @@ function readProjectedDrafts(
         ...(draft.content === null && deviceOnly !== null
           ? parseIntroField(deviceOnly.intro)
           : {}),
+        ...parseSetupOriginField(draft.sandboxSetupOrigin),
+        ...parseSetupStageField(draft.sandboxSetupStage),
       },
     ];
   });
@@ -769,7 +788,6 @@ function parsePersistedLandingDrafts(
           selection: parseLandingDraftSelection(raw.selection),
           lastTouchedAt: parseLandingDraftLastTouchedAt(raw.lastTouchedAt),
           settings: parseChatRunSettings(raw.settings),
-          composerMode: parsePersistedComposerMode(raw.composerMode),
           workspace: parseLandingDraftWorkspaceSnapshot(raw.workspace),
           ...parseLandingMirrorFields(raw),
           closed: raw.closed === true,
@@ -778,6 +796,8 @@ function parsePersistedLandingDrafts(
           namedHostId: parseNamedHostId(raw.namedHostId),
           ...parseSetupFixFileField(raw.sandboxSetupFixFile),
           ...parseIntroField(raw.intro),
+          ...parseSetupOriginField(raw.sandboxSetupOrigin),
+          ...parseSetupStageField(raw.sandboxSetupStage),
         },
       ];
     }),
@@ -791,6 +811,39 @@ function parseSetupFixFileField(
   return result.success ? { sandboxSetupFixFile: result.data } : {};
 }
 
+function parseSetupOriginField(
+  value: unknown,
+): Pick<LandingDraftTab, "sandboxSetupOrigin"> {
+  if (
+    !isRecord(value) ||
+    typeof value.hostId !== "string" ||
+    typeof value.epicId !== "string" ||
+    typeof value.environmentId !== "string" ||
+    !isRecord(value.repository) ||
+    typeof value.repository.owner !== "string" ||
+    typeof value.repository.repo !== "string"
+  )
+    return {};
+  return {
+    sandboxSetupOrigin: {
+      hostId: value.hostId,
+      epicId: value.epicId,
+      environmentId: value.environmentId,
+      repository: {
+        owner: value.repository.owner,
+        repo: value.repository.repo,
+      },
+    },
+  };
+}
+
+function parseSetupStageField(
+  value: unknown,
+): Pick<LandingDraftTab, "sandboxSetupStage"> {
+  const record = parseSandboxSetupStage(value);
+  return record === null ? {} : { sandboxSetupStage: record };
+}
+
 function parsePersistedActiveDraftId(
   value: unknown,
   drafts: ReadonlyArray<LandingDraftTab>,
@@ -799,16 +852,6 @@ function parsePersistedActiveDraftId(
   return drafts.some((draft) => draft.id === value && !draft.closed)
     ? value
     : null;
-}
-
-// Rehydration-safe composer-mode parse. Unlike `parseComposerMode` (which seeds
-// a missing value from the live settings store), this stays self-contained: the
-// persist `merge` runs during synchronous module-init rehydration, so it must
-// not reach into another store, and falls back to the static default.
-function parsePersistedComposerMode(value: unknown): ComposerMode {
-  return typeof value === "string" && isComposerMode(value)
-    ? value
-    : DEFAULT_COMPOSER_MODE;
 }
 
 /**
@@ -829,6 +872,20 @@ export function landingRowIsForeign(draft: {
     draft.adoption.state === "adopted" &&
     draft.adoption.hostId !== placement
   );
+}
+
+function retireLandingDraftStage(id: string): StagedSandboxTarget | null {
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === id);
+  if (draft === undefined || draft.closed) return null;
+  const stages = useStagedSandboxStore.getState();
+  for (const key of Object.keys(stages.bySurface)) {
+    if (!isWindowComposerSurfaceKey(key)) continue;
+    const shape = stages.close(key, id);
+    if (shape !== null) return shape;
+  }
+  return null;
 }
 
 function destroyLandingDraft(
@@ -967,8 +1024,6 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
                 .getState()
                 .getGlobalRunSettings(hostId),
           ),
-          // Seed from the global last-used mode; the draft owns it from here.
-          composerMode: useSettingsStore.getState().composerMode,
           workspace: readLandingDraftWorkspaceSnapshotForHost(hostId),
           ...freshLandingMirrorState(),
           accountFollowsDefault: settings === null,
@@ -1030,7 +1085,6 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           selection: source.selection,
           lastTouchedAt: Date.now(),
           settings: copyChatRunSettings(source.settings),
-          composerMode: source.composerMode,
           workspace: source.workspace,
           ...freshLandingMirrorState(),
           // A fresh row with content is dirty by definition: the mirror
@@ -1066,7 +1120,6 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           selection: input.selection,
           lastTouchedAt: input.lastTouchedAt,
           settings: copyChatRunSettings(input.settings),
-          composerMode: input.composerMode,
           workspace: input.workspace,
           ...freshLandingMirrorState(),
           // A fresh row with content is dirty by definition: the mirror
@@ -1081,6 +1134,9 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           ...(input.sandboxSetupOrigin === undefined
             ? {}
             : { sandboxSetupOrigin: input.sandboxSetupOrigin }),
+          ...(input.sandboxSetupStage === undefined
+            ? {}
+            : { sandboxSetupStage: input.sandboxSetupStage }),
           ...(input.sandboxSetupFixFile === undefined
             ? {}
             : { sandboxSetupFixFile: input.sandboxSetupFixFile }),
@@ -1114,10 +1170,13 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       },
 
       closeDraft: (id) => {
+        const detached = typeof id !== "string";
+        if (typeof id !== "string") id = id.detachedDraftId;
         if (!get().drafts.some((d) => d.id === id)) return;
         // Flush pending runtime writes first so emptiness is judged on the
         // canonical document, not a still-debounced keystroke.
         draftRuntimeRegistry.close(id);
+        const shape = detached ? null : retireLandingDraftStage(id);
         const closing = get().drafts.find((d) => d.id === id);
         if (closing === undefined) return;
         if (isEmptyLandingDraftContent(closing.content)) {
@@ -1141,6 +1200,13 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               ? {
                   ...d,
                   closed: true,
+                  returnedSandbox:
+                    shape === null
+                      ? d.returnedSandbox
+                      : storeReturnedSandbox({
+                          target: shape,
+                          clientRequestId: null,
+                        }),
                   generation: local ? d.generation : d.generation + 1,
                 }
               : d,
@@ -1310,19 +1376,6 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         notifyDraftLocalEdit(id);
       },
 
-      setDraftComposerMode: (id, mode) => {
-        const draft = get().drafts.find((d) => d.id === id);
-        if (!draft || draft.composerMode === mode) return;
-        set((state) => ({
-          drafts: state.drafts.map((d) =>
-            d.id === id
-              ? { ...d, composerMode: mode, generation: d.generation + 1 }
-              : d,
-          ),
-        }));
-        notifyDraftLocalEdit(id);
-      },
-
       setDraftAccountFollowsDefault: (id, follows) => {
         const draft = get().drafts.find((d) => d.id === id);
         if (draft === undefined || draft.accountFollowsDefault === follows) {
@@ -1422,19 +1475,14 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       // document one node shorter than the one those positions were measured
       // in.
       partialize: (state) => ({
-        drafts: state.drafts.map(
-          ({ sandboxSetupOrigin: _origin, ...draft }) => ({
-            ...draft,
-            settings:
-              draft.settings === null
-                ? null
-                : chatRunSettingsSchemaPreUltracode.parse(draft.settings),
-            ...stripBase64ImageNodesWithSelection(
-              draft.content,
-              draft.selection,
-            ),
-          }),
-        ),
+        drafts: state.drafts.map((draft) => ({
+          ...draft,
+          settings:
+            draft.settings === null
+              ? null
+              : chatRunSettingsSchemaPreUltracode.parse(draft.settings),
+          ...stripBase64ImageNodesWithSelection(draft.content, draft.selection),
+        })),
         activeDraftId: state.activeDraftId,
         resumeDraftId: state.resumeDraftId,
       }),
@@ -1564,7 +1612,6 @@ function areLandingDraftsEqual(
     if (!sameDraftSelection(left[index].selection, right[index].selection)) {
       return false;
     }
-    if (left[index].composerMode !== right[index].composerMode) return false;
     if (
       !sameNullableChatRunSettings(left[index].settings, right[index].settings)
     ) {
@@ -1591,13 +1638,21 @@ function areLandingDraftsEqual(
     )
       return false;
     if (left[index].namedHostId !== right[index].namedHostId) return false;
-    if (
-      left[index].sandboxSetupFixFile?.nodeId !==
-      right[index].sandboxSetupFixFile?.nodeId
-    )
-      return false;
+    if (!sameSandboxSetupFields(left[index], right[index])) return false;
   }
   return true;
+}
+
+function sameSandboxSetupFields(
+  left: LandingDraftTab,
+  right: LandingDraftTab,
+): boolean {
+  return (
+    left.sandboxSetupFixFile?.nodeId === right.sandboxSetupFixFile?.nodeId &&
+    JSON.stringify(left.sandboxSetupOrigin) ===
+      JSON.stringify(right.sandboxSetupOrigin) &&
+    sameSandboxSetupStage(left.sandboxSetupStage, right.sandboxSetupStage)
+  );
 }
 
 function uniqueLandingDrafts(
@@ -1687,7 +1742,6 @@ function projectLandingDraftForDesktop(
         : { from: stripped.selection.from, to: stripped.selection.to },
     lastTouchedAt: draft.lastTouchedAt,
     settings: chatRunSettingsToDesktopValue(draft.settings),
-    composerMode: draft.composerMode,
     workspace: landingDraftWorkspaceToDesktopValue(draft.workspace),
     closed: draft.closed,
     ...(draft.returnedSandbox === null
@@ -1698,6 +1752,19 @@ function projectLandingDraftForDesktop(
     ...(draft.sandboxSetupFixFile === undefined
       ? {}
       : { sandboxSetupFixFile: { ...draft.sandboxSetupFixFile } }),
+    ...(draft.sandboxSetupOrigin === undefined
+      ? {}
+      : {
+          sandboxSetupOrigin: {
+            ...draft.sandboxSetupOrigin,
+            repository: { ...draft.sandboxSetupOrigin.repository },
+          },
+        }),
+    ...(draft.sandboxSetupStage === undefined
+      ? {}
+      : {
+          sandboxSetupStage: sandboxSetupStageToJson(draft.sandboxSetupStage),
+        }),
     ...(draft.intro === undefined
       ? {}
       : {
@@ -1758,15 +1825,6 @@ function toDesktopJsonValue(value: unknown): DesktopJsonValue {
     return out;
   }
   return null;
-}
-
-function parseComposerMode(value: unknown): ComposerMode {
-  if (typeof value === "string" && isComposerMode(value)) return value;
-  // Drafts persisted before `composerMode` existed (or carrying an unknown
-  // value) adopt the user's global last-used mode - the same seed a fresh
-  // draft gets in `createDraft`. The settings store hydrates synchronously
-  // from localStorage, so it is readable by the time drafts are restored.
-  return useSettingsStore.getState().composerMode;
 }
 
 function parseNamedHostId(value: unknown): string | null {
@@ -2254,7 +2312,6 @@ function mirrorFieldsFromExisting(
   | "supersedes"
   | "publication"
   | "confirmedHostBlobHashes"
-  | "sandboxSetupOrigin"
 > {
   const existing = useLandingDraftStore
     .getState()
@@ -2270,9 +2327,6 @@ function mirrorFieldsFromExisting(
     supersedes: existing.supersedes,
     publication: existing.publication,
     confirmedHostBlobHashes: existing.confirmedHostBlobHashes,
-    ...(existing.sandboxSetupOrigin === undefined
-      ? {}
-      : { sandboxSetupOrigin: existing.sandboxSetupOrigin }),
   };
 }
 
@@ -2347,56 +2401,58 @@ export function landingDraftRememberSynced(
   collectedGeneration: number,
   ownerHostId: string | null,
 ): void {
-  // A drafts listing calls this once per tombstone, and every `setState` here
-  // writes the whole store where local persistence is on (web, mobile).
-  const held = useLandingDraftStore
+  // A drafts listing calls this once per row and per tombstone, and every
+  // `setState` here re-renders every reader of the drafts and writes the whole
+  // store where local persistence is on (web, mobile), so a row this leaves
+  // as it was is not written.
+  const draft = useLandingDraftStore
     .getState()
-    .drafts.some((draft) => draft.id === draftId);
-  if (!held) return;
+    .drafts.find((entry) => entry.id === draftId);
+  if (draft === undefined) return;
+  // A revision numbers a row on ONE host, so the clamp below belongs to
+  // one numbering line and must not outlive it. `adoptLandingDraft` moves
+  // a draft to another host WITHOUT resetting `hostRevision`, and that
+  // host numbers from scratch - clamping its ACK against the old owner's
+  // high-water mark would refuse the new owner's real documents for good.
+  // A null on EITHER side is "not known to be a different line": the
+  // row's first ACK, or a tombstone that carries no document to ask.
+  // Unknown clamps, because never going backward is the safe half.
+  const sameLine =
+    ownerHostId === null ||
+    draft.ownerHostId === null ||
+    draft.ownerHostId === ownerHostId;
+  const synced = {
+    hostRevision: sameLine
+      ? Math.max(draft.hostRevision, hostRevision)
+      : hostRevision,
+    // Clamped behind a newer observed revision: the held revision is
+    // another writer's, not this acknowledgement, so the account
+    // provenance loses its proof and the row counts as chosen.
+    accountFollowsDefault:
+      draft.accountFollowsDefault &&
+      !(sameLine && hostRevision < draft.hostRevision),
+    // Record WHOSE revision this is. Nothing else on the ACK path does,
+    // so without it a draft that was only ever published - never sent a
+    // host document - keeps a null owner forever, and the frontier check
+    // in `applyLandingHostDocument`, which is keyed on owner equality,
+    // silently opts out on the most ordinary draft there is.
+    ownerHostId:
+      hostRevision > 0 && ownerHostId !== null
+        ? ownerHostId
+        : draft.ownerHostId,
+    syncedGeneration:
+      collectedGeneration >= draft.generation
+        ? draft.generation
+        : draft.syncedGeneration,
+    // The host holds the row (and the retraction debt) from the first
+    // ACK on: the one-shot pointer must not ride a later write.
+    supersedes: hostRevision > 0 ? null : draft.supersedes,
+  };
+  if (shallow({ ...draft, ...synced }, draft)) return;
   useLandingDraftStore.setState((state) => ({
-    drafts: state.drafts.map((draft) => {
-      if (draft.id !== draftId) return draft;
-      // A revision numbers a row on ONE host, so the clamp below belongs to
-      // one numbering line and must not outlive it. `adoptLandingDraft` moves
-      // a draft to another host WITHOUT resetting `hostRevision`, and that
-      // host numbers from scratch - clamping its ACK against the old owner's
-      // high-water mark would refuse the new owner's real documents for good.
-      // A null on EITHER side is "not known to be a different line": the
-      // row's first ACK, or a tombstone that carries no document to ask.
-      // Unknown clamps, because never going backward is the safe half.
-      const sameLine =
-        ownerHostId === null ||
-        draft.ownerHostId === null ||
-        draft.ownerHostId === ownerHostId;
-      return {
-        ...draft,
-        hostRevision: sameLine
-          ? Math.max(draft.hostRevision, hostRevision)
-          : hostRevision,
-        // Clamped behind a newer observed revision: the held revision is
-        // another writer's, not this acknowledgement, so the account
-        // provenance loses its proof and the row counts as chosen.
-        accountFollowsDefault:
-          draft.accountFollowsDefault &&
-          !(sameLine && hostRevision < draft.hostRevision),
-        // Record WHOSE revision this is. Nothing else on the ACK path does,
-        // so without it a draft that was only ever published - never sent a
-        // host document - keeps a null owner forever, and the frontier check
-        // in `applyLandingHostDocument`, which is keyed on owner equality,
-        // silently opts out on the most ordinary draft there is.
-        ownerHostId:
-          hostRevision > 0 && ownerHostId !== null
-            ? ownerHostId
-            : draft.ownerHostId,
-        syncedGeneration:
-          collectedGeneration >= draft.generation
-            ? draft.generation
-            : draft.syncedGeneration,
-        // The host holds the row (and the retraction debt) from the first
-        // ACK on: the one-shot pointer must not ride a later write.
-        supersedes: hostRevision > 0 ? null : draft.supersedes,
-      };
-    }),
+    drafts: state.drafts.map((entry) =>
+      entry.id === draftId ? { ...entry, ...synced } : entry,
+    ),
   }));
 }
 
@@ -2423,6 +2479,36 @@ export function deleteLandingDraftOnHost(
     activeDraftId: activeDraftId === draftId ? null : activeDraftId,
   });
   scheduleLandingImageReconcile();
+}
+
+/**
+ * The setup draft's stage moved while it was shown: `target` is the sandbox
+ * the person picked, which the draft keeps for `userId`'s account. `null` is a
+ * pick of a computer, a send or a handoff taking the stage, after which the
+ * draft no longer comes back staged for setup.
+ */
+export function followSandboxSetupStage(
+  draftId: string,
+  target: StagedSandboxTarget | null,
+  userId: string | null,
+): void {
+  const { drafts } = useLandingDraftStore.getState();
+  const record = drafts.find(
+    (draft) => draft.id === draftId,
+  )?.sandboxSetupStage;
+  if (record === undefined) return;
+  const next =
+    target === null
+      ? undefined
+      : sandboxSetupStageAfterPick(record, target, userId);
+  if (sameSandboxSetupStage(record, next)) return;
+  useLandingDraftStore.setState({
+    drafts: drafts.map((draft) => {
+      if (draft.id !== draftId) return draft;
+      const { sandboxSetupStage: _previous, ...rest } = draft;
+      return next === undefined ? rest : { ...rest, sandboxSetupStage: next };
+    }),
+  });
 }
 
 /**
@@ -2570,7 +2656,6 @@ export function applyLandingHostDocument(
     selection: document.portable.selection,
     lastTouchedAt: document.lastTouchedAt,
     settings: echoedRunSettings(document.portable.runSettings, existing),
-    composerMode: document.portable.composerMode,
     workspace:
       document.workspace === null
         ? emptyLandingDraftWorkspaceSnapshot()
@@ -2641,17 +2726,17 @@ export function collectLandingDirtyWrites(hostId: string): ReadonlyArray<{
 
 /**
  * Setup state keyed by the draft's own id: a fix file reproduced from a
- * source descriptor local to this client, the offer's origin, or a sandbox
- * staged under the draft's own key. A draft holding any of it stays on this
- * device, so it never becomes foreign and no fork, re-mint or rebuild from a
- * host document can drop that state. None of it outlives its session except
- * the fix file, and a draft whose stage clears with no origin or fix file left
- * adopts as an ordinary one.
+ * source descriptor local to this client, the offer's origin, the sandbox the
+ * app opened it staged for, or a sandbox staged under the draft's own key. A
+ * draft holding any of it stays on this device, so it never becomes foreign
+ * and no fork, re-mint or rebuild from a host document can drop that state.
+ * A draft left with none of it adopts as an ordinary one.
  */
 function landingDraftHoldsSetupState(draft: LandingDraftTab): boolean {
   return (
     draft.sandboxSetupFixFile !== undefined ||
     draft.sandboxSetupOrigin !== undefined ||
+    draft.sandboxSetupStage !== undefined ||
     readStagedSandbox(landingDraftOwnSurfaceKey(draft.id)) !== null
   );
 }

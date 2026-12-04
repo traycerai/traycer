@@ -81,6 +81,8 @@ import {
   providerRow,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 
+import type { StagedSandboxRunDeps } from "@/lib/sandboxes/staged-sandbox-run";
+
 import { handPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
 
 import { takeReturnedSandboxRestored } from "@/lib/sandboxes/returned-sandbox";
@@ -341,7 +343,8 @@ interface CreateChatCall {
 
 export interface HostAnswers {
   readonly harnesses: ReadonlyArray<GuiHarnessOption>;
-  readonly providers: ReadonlyArray<ProviderCliState>;
+  /** Omitted while `providers.list` is still unread on this host. */
+  readonly providers?: ReadonlyArray<ProviderCliState>;
   readonly removedProfiles?: ReadonlyArray<{
     readonly providerId: string;
     readonly profileId: string;
@@ -432,8 +435,15 @@ const mocks = vi.hoisted(() => ({
    * until its returned `refetch` is called.
    */
   modelsByHost: new Map<string, ReadonlyArray<{ readonly slug: string }>>(),
+  /** Account-specific model catalogs for destinations with named profiles. */
+  modelsByHostProfile: new Map<
+    string,
+    Map<string, ReadonlyArray<{ readonly slug: string }>>
+  >(),
   /** Hosts whose model observer reports a failed refresh (cached data may remain). */
   modelReadErrorHosts: new Set<string>(),
+  /** Per-account model reads that fail without affecting the host default. */
+  modelReadErrorProfiles: new Map<string, Set<string>>(),
   /** The catalog each host's query holds: its last answer, kept until a refetch. */
   modelCache: new Map<
     string,
@@ -444,17 +454,24 @@ const mocks = vi.hoisted(() => ({
   >(),
   /** Hosts whose model query was refetched explicitly. */
   modelRefetches: [] as string[],
+  /** Account identity used by each explicit model refetch. */
+  modelRefetchRequests: [] as Array<{
+    readonly hostId: string;
+    readonly profileId: string | null;
+  }>,
   /** Every readiness refetch of the harness catalog. */
   harnessRefetches: 0,
   /** Every model read made, with the activity it asked for. */
   modelReads: [] as Array<{
     readonly hostId: string | null;
+    readonly profileId: string | null;
     readonly enabled: boolean;
     readonly subscribed: boolean;
   }>,
 }));
 
 function providersListData(answers: HostAnswers) {
+  if (answers.providers === undefined) return undefined;
   if (answers.removedProfiles === undefined) {
     return { providers: answers.providers };
   }
@@ -470,12 +487,7 @@ function answersFor(hostId: string): HostAnswers | undefined {
 }
 
 function isHostAnswers(value: unknown): value is HostAnswers {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "harnesses" in value &&
-    "providers" in value
-  );
+  return typeof value === "object" && value !== null && "harnesses" in value;
 }
 
 function useAnswerVersion(): number {
@@ -578,52 +590,90 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
     client: FakeClient | null,
     _harnessId: string,
     _workingDirectory: string | null,
-    activity: { readonly enabled: boolean; readonly subscribed: boolean },
+    activity: {
+      readonly enabled: boolean;
+      readonly subscribed: boolean;
+      readonly profileId: string | null;
+    },
   ) => {
     useAnswerVersion();
+    const hostId = client === null ? null : client.hostId;
+    const cacheKey =
+      hostId === null || activity.profileId === null
+        ? hostId
+        : `${hostId}::${activity.profileId}`;
     mocks.modelReads.push({
-      hostId: client === null ? null : client.hostId,
+      hostId,
+      profileId: activity.profileId,
       enabled: activity.enabled,
       subscribed: activity.subscribed,
     });
-    const hostId = client === null ? null : client.hostId;
     // The backend's answer now; a failed refresh keeps the previous data.
     const answer = (
       previous: ReadonlyArray<{ readonly slug: string }> | undefined,
-    ) => ({
-      data:
-        hostId === null
+    ) => {
+      const accountModels =
+        hostId === null || activity.profileId === null
           ? undefined
-          : (mocks.modelsByHost.get(hostId) ?? previous),
-      isError: hostId !== null && mocks.modelReadErrorHosts.has(hostId),
-    });
+          : mocks.modelsByHostProfile.get(hostId)?.get(activity.profileId);
+      const isError =
+        hostId !== null &&
+        (mocks.modelReadErrorHosts.has(hostId) ||
+          (activity.profileId !== null &&
+            (mocks.modelReadErrorProfiles
+              .get(hostId)
+              ?.has(activity.profileId) ??
+              false)));
+      let data: ReadonlyArray<{ readonly slug: string }> | undefined;
+      if (hostId === null) {
+        data = undefined;
+      } else if (isError) {
+        data = previous;
+      } else {
+        data = accountModels ?? mocks.modelsByHost.get(hostId) ?? previous;
+      }
+      return {
+        data,
+        isError,
+      };
+    };
     if (
-      hostId !== null &&
+      cacheKey !== null &&
       activity.enabled &&
       activity.subscribed &&
-      !mocks.modelCache.has(hostId)
+      !mocks.modelCache.has(cacheKey)
     )
-      mocks.modelCache.set(hostId, answer(undefined));
+      mocks.modelCache.set(cacheKey, answer(undefined));
     // An observer reads what the cache holds while it is subscribed, enabled or not.
     const held =
-      hostId === null || !activity.subscribed
+      cacheKey === null || !activity.subscribed
         ? undefined
-        : mocks.modelCache.get(hostId);
+        : mocks.modelCache.get(cacheKey);
     return {
       data: held?.data === undefined ? undefined : { models: held.data },
       isError: held?.isError ?? false,
       refetch: () => {
-        if (hostId === null) return Promise.resolve(undefined);
+        if (hostId === null || cacheKey === null)
+          return Promise.resolve({ data: undefined, isError: false });
         mocks.modelRefetches.push(hostId);
-        mocks.modelCache.set(
+        mocks.modelRefetchRequests.push({
           hostId,
-          answer(mocks.modelCache.get(hostId)?.data),
+          profileId: activity.profileId,
+        });
+        mocks.modelCache.set(
+          cacheKey,
+          answer(mocks.modelCache.get(cacheKey)?.data),
         );
         // A query tells its observers when the read lands, never inside the
         // effect that asked for it.
         return Promise.resolve().then(() => {
           notifyAnswerListeners();
-          return undefined;
+          const result = mocks.modelCache.get(cacheKey);
+          return {
+            data:
+              result?.data === undefined ? undefined : { models: result.data },
+            isError: result?.isError ?? false,
+          };
         });
       },
     };
@@ -735,31 +785,50 @@ vi.mock("@/lib/commands/actions/new-chat", () => ({
   openCreatedChatWhenProjectedWithNavigation: vi.fn(),
 }));
 
+// The control plane's sandbox session: it advances whenever the signed-in
+// account changes, sign-out included, as `AuthService`'s does.
+const sandboxSession = vi.hoisted(() => ({ generation: 0 }));
+
 // The control plane and the account's host directory.
 // One binding for the whole run, as the app's is, so what is derived from it
 // keeps its identity between renders.
-const hostBinding = vi.hoisted(() => ({
-  auth: {
-    environmentCloud: () => ({ onOriginSignIn: () => true }),
-    readSandboxSetupBuildLog: (
-      environmentId: string,
-      buildId: string,
-      before: string | null,
-    ) => mocks.readSetupLog(environmentId, buildId, before),
-    createSandbox: (request: SandboxCreateRequest) =>
-      mocks.createSandbox(request),
-    listSandboxes: () => mocks.listSandboxes(),
+const hostBinding = vi.hoisted(() => {
+  const stagedAuth = {
+    createSandbox: mocks.createSandbox,
+    getSandboxCatalogue: () =>
+      Promise.resolve({ kind: "ok", catalogue: { providers: [] } }),
+    getSandboxSessionGeneration: () => sandboxSession.generation,
     getTeamEnvironment: () =>
       Promise.resolve<TeamEnvironmentFetchResult>({
         kind: "ok",
         environmentId: "env-acme",
       }),
-  },
-  directory: {
-    refresh: () => Promise.resolve(),
-    findById: (hostId: string) => mocks.findById(hostId),
-  },
-}));
+    listSandboxes: mocks.listSandboxes,
+    runSandboxVerb: () =>
+      Promise.reject(new Error("Unexpected sandbox lifecycle request")),
+  } satisfies StagedSandboxRunDeps["auth"];
+
+  return {
+    auth: {
+      ...stagedAuth,
+      environmentCloud: () => ({ onOriginSignIn: () => true }),
+      readSandboxSetupBuildLog: mocks.readSetupLog,
+    },
+    directory: {
+      refresh: () => Promise.resolve(),
+      findById: (hostId: string) => mocks.findById(hostId),
+    },
+  };
+});
+
+let sandboxSessionUserId: string | null =
+  useAuthStore.getState().contextMetadata?.userId ?? null;
+useAuthStore.subscribe((state) => {
+  const userId = state.contextMetadata?.userId ?? null;
+  if (userId === sandboxSessionUserId) return;
+  sandboxSessionUserId = userId;
+  sandboxSession.generation += 1;
+});
 
 // The hosts the "Use <host>" action names, as the host chips list them.
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
@@ -1570,10 +1639,13 @@ beforeEach(() => {
   mocks.readSetupLog.mockReset();
   mocks.nullClientHosts.clear();
   mocks.modelsByHost.clear();
+  mocks.modelsByHostProfile.clear();
   mocks.modelReadErrorHosts.clear();
+  mocks.modelReadErrorProfiles.clear();
   mocks.modelReads.length = 0;
   mocks.modelCache.clear();
   mocks.modelRefetches.length = 0;
+  mocks.modelRefetchRequests.length = 0;
   mocks.harnessRefetches = 0;
   mocks.wake.mockReset();
   mocks.wake.mockResolvedValue({ kind: "awake" });

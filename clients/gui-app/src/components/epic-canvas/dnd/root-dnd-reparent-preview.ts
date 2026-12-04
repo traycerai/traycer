@@ -126,8 +126,8 @@ export function clearSidebarReparentPreview(refs: ReparentRefs): void {
 
 /**
  * Whether the dragged node may reparent onto this target, given the live tree.
- * Only an artifact moves: a chat or terminal agent is never nested under
- * another, nor moved to the top level, by a drag. Row targets then defer to
+ * Only an artifact moves: a chat is never nested under another, nor moved
+ * to the top level, by a drag. Row targets then defer to
  * `canReparentProjected`; panel (root) drops additionally require the node's
  * family to match the panel so a cross-panel empty-space hover reads as
  * no-drop.

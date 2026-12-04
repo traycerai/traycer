@@ -45,7 +45,6 @@ describe("sent chip clipboard twins", () => {
     const file = twin(container, "data-composer-file-attachment");
     expect(file.textContent).toBe("notes.pdf");
     expect(file.getAttribute("data-filename")).toBe("notes.pdf");
-    expect(file.textContent).not.toContain("KiB");
     const fileChip = container.querySelector(
       '[data-composer-chip="file-attachment"]',
     );

@@ -1,3 +1,4 @@
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { pendingSandboxMessageOwnsAction } from "@/lib/sandboxes/pending-sandbox-send";
 import { useEffect, useMemo, useState } from "react";
 import { useStore } from "zustand";
@@ -14,7 +15,10 @@ import {
   type InitialChatHandoff,
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  selectComposerDraft,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import {
   hashOnlyImageHashes,
@@ -147,6 +151,7 @@ export function useInitialChatHandoffDriver(
     });
     applyInitialChatHandoffStep({
       builtFrom: failedSendRestoration,
+      draftAddress: { epicId: handle.epicId, chatId: nodeId },
       handoff,
       isQueueEditOpen,
       nodeId,
@@ -163,6 +168,7 @@ export function useInitialChatHandoffDriver(
     connectionStatus,
     deliveryMessageId,
     failedSendRestoration,
+    handle.epicId,
     handle.store,
     handoff,
     isQueueEditOpen,
@@ -312,6 +318,8 @@ function useSeededSendContent(
 interface ApplyInitialChatHandoffStepInput {
   readonly handoff: InitialChatHandoff | null;
   readonly nodeId: string;
+  /** The chat in its task: where a restored prompt goes back into the draft. */
+  readonly draftAddress: ChatDraftAddress;
   readonly profileUserId: string | null;
   /**
    * The restoration this render saw, which the step was built from. Another
@@ -321,7 +329,7 @@ interface ApplyInitialChatHandoffStepInput {
   /** See {@link InitialChatHandoffDriverOptions.isQueueEditOpen}. */
   readonly isQueueEditOpen: () => boolean;
   readonly replaceDraftContent: (
-    taskId: string,
+    address: ChatDraftAddress,
     content: InitialChatHandoff["content"],
     selection: null,
   ) => void;
@@ -351,8 +359,11 @@ interface ApplyInitialChatHandoffStepInput {
  * that fires on the transition, and a stale read would decide the question
  * with the wrong draft.
  */
-export function composerDraftIsEmpty(nodeId: string): boolean {
-  const draft = useComposerDraftStore.getState().drafts[nodeId];
+export function composerDraftIsEmpty(address: ChatDraftAddress): boolean {
+  const draft = selectComposerDraft(
+    useComposerDraftStore.getState().drafts,
+    address,
+  );
   if (draft === undefined) return true;
   return !contentIsSubmittable(draft.content);
 }
@@ -439,12 +450,15 @@ function applyInitialChatHandoffStep(
       // earlier in the same commit; writing its text now would put a draft in
       // the composer that the store has already stated or adopted elsewhere.
       if (input.state.failedSendRestoration !== input.builtFrom) return;
-      if (!input.isQueueEditOpen() && composerDraftIsEmpty(input.nodeId)) {
-        input.replaceDraftContent(input.nodeId, input.step.content, null);
+      if (
+        !input.isQueueEditOpen() &&
+        composerDraftIsEmpty(input.draftAddress)
+      ) {
+        input.replaceDraftContent(input.draftAddress, input.step.content, null);
         useComposerDraftStore
           .getState()
           .restoreBrowserAnnotations(
-            input.nodeId,
+            input.draftAddress,
             input.step.browserAnnotations,
           );
         input.state.ackFailedSendRestoration(input.step.clientActionId);

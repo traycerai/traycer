@@ -14,7 +14,7 @@ const reporterId = "local-team-fallback-window";
 const identityKey = "local-team-fallback-user";
 
 function remoteHost(hostId: string, teamOwned: boolean): HostFleetEntry {
-  return { hostId, kind: "remote", teamOwned };
+  return { hostId, kind: "remote", teamOwned, route: "relay" };
 }
 
 function attachReporter(engine: TestAuthority["engine"]): string {

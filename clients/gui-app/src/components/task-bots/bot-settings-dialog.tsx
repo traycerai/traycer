@@ -783,7 +783,6 @@ function RunsOnPicker(props: {
     {
       hostClient: client,
       hostId,
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       stagedSurfaceKey: null,
@@ -812,8 +811,6 @@ function RunsOnPicker(props: {
       maxModeContext={maxModeContext}
       withServiceTier
       withReasoning
-      tuiOnly={false}
-      lockedHarnessId={null}
       disabled={props.disabled}
       registerActivation={false}
       createProfileHostId={hostId}
@@ -875,20 +872,18 @@ function SlackField(props: {
 /** The task's active bots, as {@link botsForPane} reads them. */
 function useTaskBots(): ReadonlyArray<ChatProjection> {
   const chats = useEpicStore((state) => state.chats);
-  const terminalAgentIds = useEpicStore((state) => state.tuiAgents.allIds);
   const artifacts = useEpicStore((state) => state.artifacts);
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   return useMemo(() => {
     const census = censusOf({
       chatIds: chats.allIds,
-      terminalAgentIds,
       artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
     });
     const records = chats.allIds
       .filter((id) => Object.hasOwn(chats.byId, id))
       .map((id) => classifiableChat(chats.byId[id]));
     return botsForPane(records, census).map((bot) => chats.byId[bot.id]);
-  }, [artifacts, chats, deletedArtifacts, terminalAgentIds]);
+  }, [artifacts, chats, deletedArtifacts]);
 }
 
 /**

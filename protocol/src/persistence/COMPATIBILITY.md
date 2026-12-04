@@ -26,6 +26,18 @@ unknown kinds. The 3-to-4 arm parses the existing record; the 4-to-3 arm refuses
 kinds 3.0 cannot represent with `DOWNGRADE_UNSUPPORTED`. The direct 4-to-2 arm
 also checks that older line's harness vocabulary. No data moves between maps.
 
+### Epic 4 to 5: the cancelled status
+
+Epic 5.0 takes `ticket-status` 2.0, whose fourth value, cancelled (3), a 4.0
+reader rejects. It reaches a ticket's and a story's own status, the status slot
+of every tombstone, and the revision scalars a markdown head carries, so every
+markdown row is frozen for 4.0, not only tickets and stories
+(`...PreCancelled`). The 4-to-5 arm parses the existing record. The arms to 4,
+3 and 2 refuse a record that holds a 3 in a field the older contract has, with
+`DOWNGRADE_UNSUPPORTED`; `ticket-status` 2.0 to 1.0 maps 3 to 2. No data moves
+between maps. No build stamps an epic's major into its document, and no runtime
+runs these arms.
+
 ## Same-major changes
 
 Rich-artifact tombstones carry `deletionUnderstood`, defaulting to `false`

@@ -3,7 +3,7 @@ import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-di
 import {
   profilePersonActionCopy,
   type ProfilePersonAction,
-} from "./profile-person-action-copy";
+} from "@traycer-clients/shared/providers/profile-person-action-copy";
 
 export interface ProfilePersonActionConfirmationProps {
   readonly action: ProfilePersonAction;

@@ -30,21 +30,17 @@ const COMMAND_DIAL_RETRY_BASE_MS = 2_000;
 import {
   HostRpcError,
   HostTransportFailureError,
+  mayHaveReachedHost,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { StaleHostBindingAuthorityError } from "@traycer-clients/shared/host-client/host-binding-authority-error";
 import {
-  commonRecordRegistry,
-  type TicketStatus,
-} from "@traycer/protocol/common/registry";
-import { getRecordSchema } from "@traycer/protocol/framework/versioned-record";
+  updateArtifactStatusRequestSchema,
+  type UpdateArtifactStatusRequest,
+} from "@traycer/protocol/host/epic/unary-schemas";
 
-/** The registry's own vocabulary, never a copy of it. */
-const ticketStatusSchema = getRecordSchema(
-  commonRecordRegistry,
-  "ticket-status",
-  "latest",
-);
+/** The statuses the command's own request takes, never a copy of them. */
+const requestStatusSchema = updateArtifactStatusRequestSchema.shape.status;
 
 export type EpicWriteCommandIntent =
   | {
@@ -65,7 +61,7 @@ export type EpicWriteCommandIntent =
       readonly kind: "update-artifact-status";
       readonly artifactId: string;
       readonly artifactType: "ticket" | "story";
-      readonly status: TicketStatus;
+      readonly status: UpdateArtifactStatusRequest["status"];
     }
   | {
       readonly kind: "update-epic-title";
@@ -102,7 +98,9 @@ function readArtifactIntent(
     }
     case "update-artifact-status": {
       const artifactType: unknown = Reflect.get(value, "artifactType");
-      const status = ticketStatusSchema.safeParse(Reflect.get(value, "status"));
+      const status = requestStatusSchema.safeParse(
+        Reflect.get(value, "status"),
+      );
       if (!status.success) return null;
       if (artifactType !== "ticket" && artifactType !== "story") return null;
       return {
@@ -126,10 +124,10 @@ function readArtifactIntent(
  * narrow. Here, beside the union, so a member added above is one arm away from
  * the parser that has to accept it.
  *
- * `status` is validated with the REGISTRY's own schema rather than a list of
- * literals copied out of it: `TicketStatus` is registry-derived, and a copied
- * vocabulary rots against the registry the moment a status is added - silently,
- * by refusing a status the rest of the app accepts.
+ * `status` is validated with the REQUEST's own schema rather than a list of
+ * literals copied out of it: a copied vocabulary rots against the request the
+ * moment its line takes another status - silently, by refusing a status the
+ * host accepts.
  *
  * Unrecognised payloads answer `null`, and the caller turns that into a
  * REFUSAL rather than an error. Enqueuing a malformed intent would mint an id
@@ -197,14 +195,22 @@ export function classifyEpicWriteCommandFailure(
   // function on the other thread. Re-classifying it would reduce a precise
   // `rejected` with its host code to the catch-all `RPC_ERROR` below.
   if (error instanceof RelayedWriteCommandFailureError) return error.failure;
+  // Read off the helper, not the class: a session closed before the request
+  // left ends it in the class an unattested post-send drop has. The retry
+  // messenger wraps a later attempt's failure when an earlier attempt of the
+  // same send went out, so a bare one speaks for the whole send; an earlier
+  // send of this command keeps the bounded deadline it armed.
+  const neverSent =
+    error instanceof HostTransportFailureError && !mayHaveReachedHost(error);
   if (
+    neverSent ||
     error instanceof RetryableTransportError ||
     error instanceof StaleHostBindingAuthorityError ||
     error instanceof EpicWriteCommandTransportUnavailableError
   ) {
     // Whether the DIAL is what ran out, which is the only member of this
     // branch that is owed no wake-up. See `retryAfterMs` below.
-    const dialExhausted = error instanceof RetryableTransportError;
+    const dialExhausted = neverSent || error instanceof RetryableTransportError;
     return {
       kind: "queued",
       reason: error instanceof Error ? error.message : String(error),
@@ -223,7 +229,7 @@ export function classifyEpicWriteCommandFailure(
       // state an open lane transport should not be in; it is not the case the
       // `null` is chosen for, and a timer would be no worse there.)
       //
-      // A `RetryableTransportError` is the opposite, and that same gate is the
+      // A transport failure is the opposite, and that same gate is the
       // proof rather than an assumption: it can only be raised AFTER the gate
       // passed, so the lane transport is open and its snapshot is fresh -
       // nothing about the lane moved, and neither drain is owed. Unaries dial
@@ -243,10 +249,13 @@ export function classifyEpicWriteCommandFailure(
       retryAfterMs: dialExhausted ? COMMAND_DIAL_RETRY_BASE_MS : null,
     };
   }
-  if (error instanceof HostTransportFailureError) {
-    return { kind: "unknown-outcome", reason: error.message };
-  }
   if (error instanceof HostRpcError) {
+    // Sent, with no answer read: not only a transport-class failure, since a
+    // session that ends with the request pending rejects it with the class a
+    // refusal has.
+    if (mayHaveReachedHost(error)) {
+      return { kind: "unknown-outcome", reason: error.message };
+    }
     if (error.code === "E_IDEMPOTENCY_CACHE_SATURATED") {
       // The host emitted this only before resolver dispatch. Keep the command
       // queued with its stable key: a retry is safe and may succeed once

@@ -86,8 +86,11 @@ import {
   emitSnapshot,
   type ChatTileHarness,
 } from "./chat-tile-test-support";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 type Harness = ChatTileHarness;
+
+const ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ID };
 
 /**
  * A last-copy notice is rendered as an element so its whitespace survives, so
@@ -303,12 +306,13 @@ describe("useChatSetupFailureRestoreDriver", () => {
     });
 
     expect(harness.handle.store.getState().pendingUserMessages).toEqual([]);
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
-      failedContent,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content,
+    ).toEqual(failedContent);
 
     const epochAfterFirst =
-      useComposerDraftStore.getState().drafts[CHAT_ID]?.resetEpoch ?? 0;
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]
+        ?.resetEpoch ?? 0;
 
     // Re-emitting the same eventId after a snapshot replay must not
     // double-restore - the dedupe set keeps the composer untouched.
@@ -324,9 +328,10 @@ describe("useChatSetupFailureRestoreDriver", () => {
       );
     });
 
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.resetEpoch).toBe(
-      epochAfterFirst,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]
+        ?.resetEpoch,
+    ).toBe(epochAfterFirst);
   });
 
   it("restores the failed prompt on the windowed line, where no event ever reaches state.events", () => {
@@ -389,12 +394,13 @@ describe("useChatSetupFailureRestoreDriver", () => {
     // legacy scan had nothing to find and the restore happened anyway.
     expect(harness.handle.store.getState().events).toEqual([]);
     expect(harness.handle.store.getState().pendingUserMessages).toEqual([]);
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
-      failedContent,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content,
+    ).toEqual(failedContent);
 
     const epochAfterFirst =
-      useComposerDraftStore.getState().drafts[CHAT_ID]?.resetEpoch ?? 0;
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]
+        ?.resetEpoch ?? 0;
 
     // Every subsequent snapshot re-delivers the SAME interruption as a value,
     // so `eventId` is the only thing standing between this and a re-restore on
@@ -411,9 +417,10 @@ describe("useChatSetupFailureRestoreDriver", () => {
       });
     });
 
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.resetEpoch).toBe(
-      epochAfterFirst,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]
+        ?.resetEpoch,
+    ).toBe(epochAfterFirst);
   });
 
   it("restores the failed prompt when actionAck and messageAccepted arrive before setup.failed", () => {
@@ -478,7 +485,9 @@ describe("useChatSetupFailureRestoreDriver", () => {
     });
 
     expect(harness.handle.store.getState().pendingUserMessages).toEqual([]);
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]).toBeUndefined();
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)],
+    ).toBeUndefined();
 
     act(() => {
       appendEvent(
@@ -492,11 +501,12 @@ describe("useChatSetupFailureRestoreDriver", () => {
       );
     });
 
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
-      failedContent,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content,
+    ).toEqual(failedContent);
     const epochAfterRestore =
-      useComposerDraftStore.getState().drafts[CHAT_ID]?.resetEpoch ?? 0;
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]
+        ?.resetEpoch ?? 0;
 
     // Replaying the same setup.failed event must be idempotent: the
     // dedupe set short-circuits the driver and the accepted-action
@@ -514,9 +524,10 @@ describe("useChatSetupFailureRestoreDriver", () => {
       );
     });
 
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.resetEpoch).toBe(
-      epochAfterRestore,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]
+        ?.resetEpoch,
+    ).toBe(epochAfterRestore);
   });
 
   it("still restores the gating prompt when a transition-only setup.failed lands afterwards", () => {
@@ -578,9 +589,9 @@ describe("useChatSetupFailureRestoreDriver", () => {
     });
 
     expect(harness.handle.store.getState().pendingUserMessages).toEqual([]);
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
-      failedContent,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content,
+    ).toEqual(failedContent);
   });
 
   it("restores content when setup is cancelled so the message can be resubmitted", () => {
@@ -624,9 +635,9 @@ describe("useChatSetupFailureRestoreDriver", () => {
       );
     });
 
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
-      queuedContent,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content,
+    ).toEqual(queuedContent);
     expect(harness.handle.store.getState().pendingUserMessages).toEqual([]);
   });
 
@@ -668,15 +679,15 @@ describe("useChatSetupFailureRestoreDriver", () => {
         ),
       );
     });
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
-      failedContent,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content,
+    ).toEqual(failedContent);
 
     // Simulate the user editing the restored draft - a subsequent
     // setup.running for the retry must not stomp on this content.
     act(() => {
       useComposerDraftStore.getState().replaceDraft(
-        CHAT_ID,
+        ADDRESS,
         {
           type: "doc",
           content: [
@@ -690,7 +701,8 @@ describe("useChatSetupFailureRestoreDriver", () => {
       );
     });
     const editedEpoch =
-      useComposerDraftStore.getState().drafts[CHAT_ID]?.resetEpoch ?? 0;
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]
+        ?.resetEpoch ?? 0;
 
     act(() => {
       appendEvent(
@@ -704,11 +716,12 @@ describe("useChatSetupFailureRestoreDriver", () => {
       );
     });
 
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.resetEpoch).toBe(
-      editedEpoch,
-    );
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ID]?.content,
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]
+        ?.resetEpoch,
+    ).toBe(editedEpoch);
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content,
     ).not.toEqual(failedContent);
   });
 
@@ -753,9 +766,9 @@ describe("useChatSetupFailureRestoreDriver", () => {
       "Setup failed before the first message could run.",
     );
     // The prompt is still restored so the user doesn't lose their text.
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
-      failedContent,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content,
+    ).toEqual(failedContent);
   });
 
   it("does not toast a path-ful setup failure (the inline card surfaces it)", () => {
@@ -819,7 +832,9 @@ describe("useChatSetupFailureRestoreDriver", () => {
     render(<DriverHost handle={harness.handle} />);
 
     expect(sonnerToastError).not.toHaveBeenCalled();
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]).toBeUndefined();
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)],
+    ).toBeUndefined();
   });
 
   it("does not re-toast a path-less failure after the driver remounts (restore slot already consumed)", () => {

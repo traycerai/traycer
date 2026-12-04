@@ -140,6 +140,9 @@ async function runTaskCreate(key: string | null): Promise<Ended> {
     // A named profile: no `providers.list` call goes first.
     profile: "ambient",
     idempotencyKey: key,
+    host: null,
+    sandbox: false,
+    team: null,
   });
   try {
     return { done: await command(world.ctx) };

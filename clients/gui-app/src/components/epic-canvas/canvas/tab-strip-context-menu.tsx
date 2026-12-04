@@ -40,7 +40,7 @@ export interface TabStripContextMenuProps {
   ) => void;
   readonly onRevealInSidebar: (tabId: string) => void;
   /**
-   * The task panel row a chat or terminal-agent tab's reveal lands on;
+   * The task panel row a chat tab's reveal lands on;
    * `null` for every other tab. A tab whose row is not in the panel offers
    * no reveal.
    */

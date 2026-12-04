@@ -512,6 +512,11 @@ beforeEach(() => {
         identity: "user-a",
         credentialGeneration: 1,
       }),
+      getRequestContextProvider: () => ({
+        onChange: () => () => undefined,
+        onBearerRotated: () => () => undefined,
+        onSessionVerified: () => () => undefined,
+      }),
       readHostOwnership: (hostId: string) =>
         Promise.resolve({
           kind: "ok",

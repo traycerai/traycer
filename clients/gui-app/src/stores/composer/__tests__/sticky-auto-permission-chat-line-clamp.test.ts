@@ -53,7 +53,6 @@ function createStickyAutoStore(
       serviceTier: "",
     },
     onSettingsChange: null,
-    tuiOnly: false,
     chatLineCarriesAutoMode,
     ultracodeCarried: false,
     hostId: HOST_ID,
@@ -69,7 +68,6 @@ function createStickyAutoStore(
     models: [],
     modelsLoaded: true,
     modelsFailed: false,
-    tuiOnly: false,
   });
   return store;
 }
@@ -136,7 +134,6 @@ describe("composer-toolbar-store: the sticky clamp consults BOTH the catalog lin
       models: [],
       modelsLoaded: true,
       modelsFailed: false,
-      tuiOnly: false,
     };
     const store = createComposerToolbarStore({
       purpose: "run",
@@ -154,7 +151,6 @@ describe("composer-toolbar-store: the sticky clamp consults BOTH the catalog lin
         serviceTier: "",
       },
       onSettingsChange: null,
-      tuiOnly: false,
       chatLineCarriesAutoMode: true,
       ultracodeCarried: false,
       hostId: HOST_ID,

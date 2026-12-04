@@ -41,10 +41,11 @@ export function readChatUse(
   const conversation = session.store.getState();
   if (!conversation.snapshotLoaded) return "unknown";
   if (!isUnwritten(conversation)) return "kept";
-  if (!isEmptyLandingDraftContent(readComposerDraftSnapshot(chatId).content)) {
+  const address = { epicId: taskId, chatId };
+  if (!isEmptyLandingDraftContent(readComposerDraftSnapshot(address).content)) {
     return "kept";
   }
-  const stored = readStoredComposerDraftContent(chatId);
+  const stored = readStoredComposerDraftContent(address);
   return stored === null || isEmptyLandingDraftContent(stored)
     ? "unused"
     : "kept";

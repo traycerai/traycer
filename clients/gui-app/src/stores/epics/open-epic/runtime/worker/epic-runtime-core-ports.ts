@@ -22,17 +22,13 @@ import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runt
  * copy.
  */
 import type { SendOutcome } from "@traycer-clients/shared/replica-runtime/adapter";
-import type { ChatRecordSummaryV11 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import {
   createChatThreadSchema,
   type CreateChatThread,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
-import type { TuiAgentRecordSummaryV13 } from "@traycer/protocol/host/epic/tui-agent-records";
-import type {
-  ChatRecordDelta,
-  TuiAgentRecordDelta,
-} from "@traycer-clients/shared/host-transport/chat-records-stream-client";
+import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type { ArtifactRoomColdState } from "../artifact-room-tier";
 import type {
   PendingChatCreation,
@@ -154,22 +150,14 @@ export interface EpicRuntimeCorePortSource {
    */
   readWriteCommandIntent(intent: unknown): EpicWriteCommandIntent | null;
   applyChatRecords(
-    records: readonly ChatRecordSummaryV11[],
+    records: readonly ChatRecordSummaryV17[],
     issuedAtSeq: number | null,
   ): void;
   applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
   applyChatRecordDelta(delta: ChatRecordDelta): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
-  applyTuiAgentRecords(
-    records: readonly TuiAgentRecordSummaryV13[],
-    issuedAtSeq: number | null,
-  ): void;
-  applyTuiAgentRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
-  applyTuiAgentRecordDelta(delta: TuiAgentRecordDelta): void;
   markChatRecordListAuthoritative(): void;
   markChatRecordListNotAuthoritative(): void;
-  markTuiAgentRecordListAuthoritative(): void;
-  markTuiAgentRecordListNotAuthoritative(): void;
   beginPendingChatCreation(pending: PendingChatCreation): void;
   clearPendingChatCreation(chatId: string): void;
   expirePendingChatCreationForCloudRow(row: PendingChatCreationCloudRow): void;
@@ -790,13 +778,8 @@ type RecordPlaneCommand = Extract<
       | "apply-chat-record-touches"
       | "apply-chat-record-delta"
       | "apply-confirmed-chat-mutation"
-      | "apply-tui-agent-records"
-      | "apply-tui-agent-record-touches"
-      | "apply-tui-agent-record-delta"
       | "mark-chat-records-authoritative"
-      | "mark-chat-records-not-authoritative"
-      | "mark-tui-agent-records-authoritative"
-      | "mark-tui-agent-records-not-authoritative";
+      | "mark-chat-records-not-authoritative";
   }
 >;
 
@@ -836,13 +819,8 @@ function isRecordPlaneCommand(
     case "apply-chat-record-touches":
     case "apply-confirmed-chat-mutation":
     case "apply-chat-record-delta":
-    case "apply-tui-agent-records":
-    case "apply-tui-agent-record-touches":
-    case "apply-tui-agent-record-delta":
     case "mark-chat-records-authoritative":
     case "mark-chat-records-not-authoritative":
-    case "mark-tui-agent-records-authoritative":
-    case "mark-tui-agent-records-not-authoritative":
       return true;
     default:
       return false;
@@ -882,29 +860,11 @@ function applyRecordPlaneCommand(
     case "apply-chat-record-delta":
       source.applyChatRecordDelta(command.payload.delta);
       return;
-    case "apply-tui-agent-records":
-      source.applyTuiAgentRecords(
-        command.payload.records,
-        command.payload.issuedAtSeq,
-      );
-      return;
-    case "apply-tui-agent-record-touches":
-      source.applyTuiAgentRecordTouches(command.payload.touched);
-      return;
-    case "apply-tui-agent-record-delta":
-      source.applyTuiAgentRecordDelta(command.payload.delta);
-      return;
     case "mark-chat-records-authoritative":
       source.markChatRecordListAuthoritative();
       return;
     case "mark-chat-records-not-authoritative":
       source.markChatRecordListNotAuthoritative();
-      return;
-    case "mark-tui-agent-records-authoritative":
-      source.markTuiAgentRecordListAuthoritative();
-      return;
-    case "mark-tui-agent-records-not-authoritative":
-      source.markTuiAgentRecordListNotAuthoritative();
       return;
   }
 }

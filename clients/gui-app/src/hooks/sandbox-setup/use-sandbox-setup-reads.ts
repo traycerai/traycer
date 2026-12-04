@@ -16,10 +16,11 @@ import {
   type SandboxSetupTarget,
 } from "@/components/sandbox-setup/sandbox-setup-account";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 
 /**
  * Whether an answer from the account service says setup is on. A setup
- * surface appears, polls, and reports a failed read only once one has.
+ * surface appears and reports a failed read only once one has.
  */
 export function isSandboxSetupOn(
   answer: { readonly setup: { readonly enabled: boolean } } | null | undefined,
@@ -29,6 +30,19 @@ export function isSandboxSetupOn(
 
 const SANDBOX_SETUP_POLL_MS = 5_000;
 const SANDBOX_SETUP_BACKOFF_CAP_MS = 60_000;
+/**
+ * How often a held "off" answer is read again. Off is a state the switch
+ * leaves, and nothing else tells a surface it did; this is the backoff cap,
+ * so an off surface reads no more often than an on one.
+ */
+const SANDBOX_SETUP_OFF_POLL_MS = SANDBOX_SETUP_BACKOFF_CAP_MS;
+
+/**
+ * What a held answer asks of its read: `no-route` (this service has no setup)
+ * stops it, `off` reads again at the off cadence, `poll` at the on cadence,
+ * and `settled` waits for mount, focus or a setup write.
+ */
+type SetupAnswerStanding = "no-route" | "off" | "poll" | "settled";
 
 /**
  * Each setup query's `errorUpdateCount` as of its last good fetch, so the
@@ -39,14 +53,15 @@ const errorCountAtLastAnswer = new WeakMap<object, number>();
 
 /**
  * The interval of every setup read that polls, from the query's state alone.
- * A held answer that says setup is not there for this read (`notThere`): no
- * interval, whatever the last fetch did. A failed last fetch, whatever the
- * failure, and whether or not an answer is held: 5 s, doubling for each
- * further failed fetch in the streak up to 60 s, so every failure recovers
- * on its own within a minute of the service answering again. A good fetch
- * ends the streak. Otherwise every 5 s while `stillWantsReading` says so.
- * Mount and window focus read again in every case. A fetch is a request and
- * the app's one query retry, so the error shows only after both failed.
+ * A held answer whose `standing` is `no-route`: no interval, whatever the
+ * last fetch did. A failed last fetch, whatever the failure, and whether or
+ * not an answer is held: 5 s, doubling for each further failed fetch in the
+ * streak up to 60 s, so every failure recovers on its own within a minute of
+ * the service answering again. A good fetch ends the streak. No answer yet:
+ * 5 s. Otherwise the held answer's standing decides: `off` every 60 s,
+ * `poll` every 5 s, `settled` none. Mount and window focus read again in
+ * every case. A fetch is a request and the app's one query retry, so the
+ * error shows only after both failed.
  */
 function sandboxSetupReadInterval<Answer>(
   query: {
@@ -56,8 +71,7 @@ function sandboxSetupReadInterval<Answer>(
       readonly errorUpdateCount: number;
     };
   },
-  notThere: (answer: Answer) => boolean,
-  stillWantsReading: (answer: Answer) => boolean,
+  standing: (answer: Answer) => SetupAnswerStanding,
 ): number | false {
   const { data, error, errorUpdateCount } = query.state;
   // An observer reads its interval on every update of the query, so a good
@@ -66,7 +80,7 @@ function sandboxSetupReadInterval<Answer>(
   // fetch has been good since the query was made or reset.
   if (data !== undefined && error === null)
     errorCountAtLastAnswer.set(query, errorUpdateCount);
-  if (data !== undefined && notThere(data)) return false;
+  if (data !== undefined && standing(data) === "no-route") return false;
   if (error !== null) {
     // A failure raises the count past the base recorded at a good fetch, so a
     // base not below it was recorded before `Query.reset()` restarted the
@@ -81,12 +95,30 @@ function sandboxSetupReadInterval<Answer>(
     );
   }
   if (data === undefined) return SANDBOX_SETUP_POLL_MS;
-  return stillWantsReading(data) ? SANDBOX_SETUP_POLL_MS : false;
+  switch (standing(data)) {
+    case "off":
+      return SANDBOX_SETUP_OFF_POLL_MS;
+    case "poll":
+      return SANDBOX_SETUP_POLL_MS;
+    case "no-route":
+    case "settled":
+      return false;
+  }
 }
 
-const isSandboxSetupNotThere = (
-  answer: { readonly setup: { readonly enabled: boolean } } | null,
-): boolean => !isSandboxSetupOn(answer);
+/**
+ * The standing of an answer that carries the switch: no answer is no such
+ * route, and an answer of off is read again until it says on.
+ */
+function switchStanding<
+  Answer extends { readonly setup: { readonly enabled: boolean } },
+>(
+  answer: Answer | null,
+  whileOn: (answer: Answer) => "poll" | "settled",
+): SetupAnswerStanding {
+  if (answer === null) return "no-route";
+  return isSandboxSetupOn(answer) ? whileOn(answer) : "off";
+}
 
 /**
  * Setup is a sandbox surface, so its reads run under the sandbox reads' gate
@@ -112,17 +144,15 @@ export function useSandboxSetupSettings(target: SandboxSetupTarget | null) {
   return useQuery(
     queryOptions({
       queryKey: sandboxSetupQueryKeys.settings(auth, userId, target),
+      meta: signInReadMeta(userId, null),
       queryFn: () =>
         auth === null || target === null
           ? null
           : readSandboxSetupSettings(auth.environmentCloud(), target),
       enabled: reads && auth !== null && userId !== null && target !== null,
-      // An answer is read again on the interval only while it says on.
       refetchInterval: (query) =>
-        sandboxSetupReadInterval(
-          query,
-          isSandboxSetupNotThere,
-          isSandboxSetupOn,
+        sandboxSetupReadInterval(query, (settings) =>
+          switchStanding(settings, () => "poll"),
         ),
       refetchOnWindowFocus: true,
     }),
@@ -137,6 +167,7 @@ export function useSandboxSetupBuilds(
   return useQuery(
     queryOptions({
       queryKey: sandboxSetupQueryKeys.builds(auth, userId, environmentId),
+      meta: signInReadMeta(userId, null),
       queryFn: async () => {
         if (auth === null || environmentId === null) return null;
         const result = await auth.listSandboxSetupBuilds(environmentId);
@@ -154,11 +185,10 @@ export function useSandboxSetupBuilds(
       // A list is read again on the interval while Settings say on; "no such
       // route" (`null`) stops it, as it does for Settings.
       refetchInterval: (query) =>
-        sandboxSetupReadInterval(
-          query,
-          (builds) => builds === null,
-          () => enabled,
-        ),
+        sandboxSetupReadInterval(query, (builds) => {
+          if (builds === null) return "no-route";
+          return enabled ? "poll" : "settled";
+        }),
       refetchOnWindowFocus: true,
     }),
   );
@@ -228,6 +258,7 @@ export function useSandboxSetupVersion(
         environmentId,
         versionId,
       ),
+      meta: signInReadMeta(userId, null),
       queryFn: () =>
         auth === null || versionId === null
           ? null
@@ -237,16 +268,15 @@ export function useSandboxSetupVersion(
               versionId,
             ),
       enabled: reads && auth !== null && userId !== null && versionId !== null,
-      // An answer is read again on the interval only while setup is on and
-      // the version is still waiting (`ready` or `sent`).
+      // While on, an answer is read again on the interval only while the
+      // version is still waiting (`ready` or `sent`).
       refetchInterval: (query) =>
-        sandboxSetupReadInterval(
-          query,
-          isSandboxSetupNotThere,
-          (read) =>
-            read !== null &&
-            isSandboxSetupOn(read) &&
-            (read.version.state === "ready" || read.version.state === "sent"),
+        sandboxSetupReadInterval(query, (read) =>
+          switchStanding(read, ({ version }) =>
+            version.state === "ready" || version.state === "sent"
+              ? "poll"
+              : "settled",
+          ),
         ),
       refetchOnWindowFocus: true,
     }),
@@ -271,6 +301,7 @@ export function useSandboxSetupDecline(
         repository,
         turnOnCount,
       }),
+      meta: signInReadMeta(userId, null),
       queryFn: () =>
         auth === null
           ? null
@@ -284,11 +315,7 @@ export function useSandboxSetupDecline(
       // read must recover on its own; once a read has answered, only mount,
       // focus and a setup write read it again.
       refetchInterval: (query) =>
-        sandboxSetupReadInterval(
-          query,
-          () => false,
-          () => false,
-        ),
+        sandboxSetupReadInterval(query, () => "settled"),
       refetchOnWindowFocus: true,
     }),
   );

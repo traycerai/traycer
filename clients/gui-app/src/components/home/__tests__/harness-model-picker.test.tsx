@@ -1140,8 +1140,6 @@ interface RenderPickerInput {
   readonly storeModelsProfileId?: string | null;
   readonly withServiceTier?: boolean;
   readonly withReasoning?: boolean;
-  readonly tuiOnly?: boolean;
-  readonly lockedHarnessId?: ProviderId | null;
   readonly disabled?: boolean;
   readonly registerActivation?: boolean;
   readonly activityEnabled?: boolean;
@@ -1206,7 +1204,6 @@ function pickerHarnessWith(
       serviceTier: resolvedInput.serviceTier ?? "",
     },
     onSettingsChange: null,
-    tuiOnly: resolvedInput.tuiOnly ?? false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: surface.carried,
     hostId,
@@ -1220,7 +1217,6 @@ function pickerHarnessWith(
       models: resolvedInput.storeModels,
       modelsLoaded: true,
       modelsFailed: false,
-      tuiOnly: resolvedInput.tuiOnly ?? false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: surface.carried,
       keepsUnavailablePick: false,
@@ -1256,8 +1252,6 @@ function pickerHarnessWith(
           maxModeContext={resolvedInput.maxModeContext ?? { kind: "none" }}
           withServiceTier={resolvedInput.withServiceTier ?? false}
           withReasoning={resolvedInput.withReasoning ?? true}
-          tuiOnly={resolvedInput.tuiOnly ?? false}
-          lockedHarnessId={resolvedInput.lockedHarnessId ?? null}
           disabled={disabled}
           registerActivation={resolvedInput.registerActivation ?? false}
           createProfileHostId={resolvedInput.createProfileHostId ?? null}
@@ -1759,7 +1753,6 @@ describe("<HarnessModelPicker />", () => {
         models,
         modelsLoaded: true,
         modelsFailed: false,
-        tuiOnly: false,
         chatLineCarriesAutoMode: null,
         ultracodeCarried: false,
         keepsUnavailablePick: false,
@@ -2147,115 +2140,6 @@ describe("<HarnessModelPicker />", () => {
     expect(
       screen.getByRole("tab", { name: "Claude" }).getAttribute("aria-selected"),
     ).toBe("true");
-  });
-
-  it("keeps other rail providers visible but disabled when locked", async () => {
-    const { selections } = renderPicker({
-      selection: {
-        harnessId: "claude",
-        modelSlug: "claude-opus-4-7",
-        profileId: null,
-      },
-      lockedHarnessId: "claude",
-    });
-
-    await openPickerByTriggerName("Claude Opus 4.7");
-    const codexTab = screen.getByRole("tab", { name: "Codex" });
-    const claudeTab = screen.getByRole("tab", { name: "Claude" });
-
-    expect(codexTab.getAttribute("aria-disabled")).toBe("true");
-    expect(tooltipTextNear(codexTab)).toBe(
-      "Provider cannot be changed while forking terminal agent",
-    );
-    expect(claudeTab.getAttribute("aria-disabled")).toBeNull();
-    fireEvent.focus(codexTab);
-    expect((await screen.findByRole("tooltip")).textContent).toBe(
-      "Provider cannot be changed while forking terminal agent",
-    );
-    fireEvent.click(codexTab);
-
-    expect(
-      screen.getByRole("tab", { name: "Claude" }).getAttribute("aria-selected"),
-    ).toBe("true");
-    expect(screen.getByText("Claude Sonnet 4.6")).not.toBeNull();
-    expect(screen.queryByRole("option", { name: /GPT-5\.5/ })).toBeNull();
-    expect(selections).toEqual([]);
-  });
-
-  it("keeps the locked provider's profile dropdown interactive while forking", async () => {
-    queryMock.providerStates = [
-      providerCliStateWithProfiles({
-        providerId: "claude-code",
-        profiles: [
-          {
-            profileId: "ambient",
-            enabled: true,
-            kind: "ambient",
-            authType: "oauth",
-            label: "Terminal account",
-            auth: {
-              status: "authenticated",
-              badgeText: null,
-              label: null,
-              detail: null,
-            },
-            identity: null,
-            usageUpdatedAt: null,
-            rateLimitStatus: "unknown",
-            rateLimitLimitedScopes: null,
-            duplicateOfProfileId: null,
-            accentColor: null,
-            ambientDriftNotice: null,
-          },
-          {
-            profileId: "work-profile",
-            enabled: true,
-            kind: "managed",
-            authType: "oauth",
-            label: "Work",
-            auth: {
-              status: "authenticated",
-              badgeText: null,
-              label: null,
-              detail: null,
-            },
-            identity: null,
-            usageUpdatedAt: null,
-            rateLimitStatus: "unknown",
-            rateLimitLimitedScopes: null,
-            duplicateOfProfileId: null,
-            accentColor: null,
-            ambientDriftNotice: null,
-          },
-        ],
-      }),
-    ];
-    const { selections } = renderPicker({
-      selection: {
-        harnessId: "claude",
-        modelSlug: "claude-opus-4-7",
-        profileId: null,
-      },
-      lockedHarnessId: "claude",
-    });
-
-    // The trigger's accessible name now carries the ambient profile suffix
-    // too - match the prefix rather than the earlier exact string.
-    await openPickerByTriggerName(/^Claude Opus 4\.7/);
-
-    // The locked provider's own dropdown stays fully interactive - forking to
-    // a sibling profile is allowed even though every OTHER rail provider is
-    // disabled.
-    expect(
-      screen.getByRole("button", {
-        name: "Claude profile: Terminal account, Terminal",
-      }),
-    ).not.toBeNull();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Work" }));
-
-    expect(selections.at(-1)?.harnessId).toBe("claude");
-    expect(selections.at(-1)?.profileId).toBe("work-profile");
-    expect(screen.getByRole("textbox", { name: /^Search/ })).not.toBeNull();
   });
 
   it("keeps the rail and searches within the active harness when typing", async () => {
@@ -4377,75 +4261,6 @@ describe("<HarnessModelPicker />", () => {
     expect(selections.at(-1)).toBe(baselineSelection);
   });
 
-  it("commits only the locked harness's profile via ⌘⇧digit while forking", async () => {
-    queryMock.providerStates = [
-      providerCliStateWithProfiles({
-        providerId: "claude-code",
-        profiles: [
-          {
-            profileId: "ambient",
-            enabled: true,
-            kind: "ambient",
-            authType: "oauth",
-            label: "Terminal account",
-            auth: {
-              status: "authenticated",
-              badgeText: null,
-              label: null,
-              detail: null,
-            },
-            identity: null,
-            usageUpdatedAt: null,
-            rateLimitStatus: "unknown",
-            rateLimitLimitedScopes: null,
-            duplicateOfProfileId: null,
-            accentColor: null,
-            ambientDriftNotice: null,
-          },
-          {
-            profileId: "work-profile",
-            enabled: true,
-            kind: "managed",
-            authType: "oauth",
-            label: "Work",
-            auth: {
-              status: "authenticated",
-              badgeText: null,
-              label: null,
-              detail: null,
-            },
-            identity: null,
-            usageUpdatedAt: null,
-            rateLimitStatus: "unknown",
-            rateLimitLimitedScopes: null,
-            duplicateOfProfileId: null,
-            accentColor: null,
-            ambientDriftNotice: null,
-          },
-        ],
-      }),
-    ];
-    const { selections } = renderPicker({
-      selection: {
-        harnessId: "claude",
-        modelSlug: "claude-opus-4-7",
-        profileId: null,
-      },
-      lockedHarnessId: "claude",
-    });
-
-    await openPickerByTriggerName(/^Claude Opus 4\.7/);
-    // Routes through the SAME `handleProfileChange` commit path the
-    // dropdown's row clicks use, so the lock rule applies identically - no
-    // second commit path to keep in sync.
-    act(() => {
-      fireLeaderDigit(2, "modShift", false);
-    });
-
-    expect(selections.at(-1)?.harnessId).toBe("claude");
-    expect(selections.at(-1)?.profileId).toBe("work-profile");
-  });
-
   it("keeps unavailable API-key providers visible with a settings CTA", async () => {
     renderPicker(undefined);
 
@@ -4756,6 +4571,34 @@ describe("<HarnessModelPicker />", () => {
     expect(serviceTierChanges).toEqual(["fast"]);
   });
 
+  it("offers Fast mode when Codex Astra advertises priority as its default", async () => {
+    const astra = model({
+      slug: "gpt-6.2-astra",
+      label: "GPT-6.2 Astra",
+      supportedServiceTiers: [
+        { id: "priority", label: "Fast", description: null },
+      ],
+      defaultServiceTier: "priority",
+    });
+    queryMock.selectedModelsByHarness.set("codex", [astra]);
+    const { serviceTierChanges } = renderPicker({
+      selection: { harnessId: "codex", modelSlug: astra.slug, profileId: null },
+      storeModels: [astra],
+      withServiceTier: true,
+    });
+
+    await openPickerByTriggerName(/^GPT-6\.2 Astra/);
+
+    const fastButton = screen.getByRole("button", { name: "Fast mode" });
+    expect(fastButton.getAttribute("aria-pressed")).toBe("false");
+    expect(serviceTierChanges).toEqual([]);
+
+    fireEvent.click(fastButton);
+    expect(fastButton.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(fastButton);
+    expect(serviceTierChanges).toEqual(["priority", ""]);
+  });
+
   it("marks fast mode active in the picker footer", async () => {
     renderPicker({
       withServiceTier: true,
@@ -5063,7 +4906,7 @@ describe("<HarnessModelPicker />", () => {
 
     // The footer config is present (`withServiceTier: true`) - this is the
     // per-model conditional case, not a caller that disabled Fast outright:
-    // `nonDefaultServiceTiersForModel` has nothing to offer, so no Fast
+    // `selectableServiceTiersForModel` has nothing to offer, so no Fast
     // button renders at all.
     expect(screen.queryByRole("button", { name: "Fast mode" })).toBeNull();
 
@@ -6105,7 +5948,6 @@ describe("<HarnessModelPicker />", () => {
             models: CLAUDE_MODELS,
             modelsLoaded: true,
             modelsFailed: false,
-            tuiOnly: false,
             chatLineCarriesAutoMode: null,
             ultracodeCarried: true,
             keepsUnavailablePick: false,
@@ -6196,24 +6038,54 @@ describe("<HarnessModelPicker />", () => {
       expect(chipText(EXCLUDING.label)).not.toContain("Ultracode");
     });
 
-    it("an excluded Claude default names itself as plain Default in the hint", async () => {
+    it("keeps an existing Claude default until a named model is chosen", async () => {
       const claudeDefault = model({
         harnessId: "claude",
         slug: "default",
         label: "Default (Sonnet 4.6)",
         metadata: { ultracodeOffered: false },
       });
-      installClaudeCatalog([claudeDefault]);
-      renderPickerWith(
+      const models = [claudeDefault, OFFERING];
+      installClaudeCatalog(models);
+      recordMemory({
+        harnessId: "claude",
+        model: OFFERING.slug,
+        reasoningEffort: null,
+        serviceTier: null,
+      });
+      const harness = renderPickerWith(
         {
           selection: claudeSelection(claudeDefault.slug),
-          storeModels: [claudeDefault],
+          storeModels: models,
         },
         { withUltracode: true, ultracode: true, carried: true },
       );
-      await openPickerByTriggerName(/^Default/);
+      const search = await openPickerByTriggerName(/^Claude’s choice/);
 
-      expect(screen.getByText("Not offered for Default")).toBeDefined();
+      expect(chipText("Claude’s choice")).toContain("Claude’s choice");
+      expect(screen.getByText("Not offered for Claude’s choice")).toBeDefined();
+      expect(screen.queryByRole("option", { name: /Default/ })).toBeNull();
+      expect(
+        screen.getByRole("option", { name: OFFERING.label, selected: false }),
+      ).toBeDefined();
+
+      fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
+      fireEvent.change(search, { target: { value: "Sonnet" } });
+      expect(
+        screen
+          .getByRole("option", { name: "No Claude models match" })
+          .getAttribute("aria-disabled"),
+      ).toBe("true");
+      expect(harness.store.getState().values.selection).toEqual(
+        claudeSelection(claudeDefault.slug),
+      );
+
+      fireEvent.change(search, { target: { value: "" } });
+      fireEvent.click(screen.getByRole("option", { name: OFFERING.label }));
+      expect(harness.store.getState().values.selection).toEqual(
+        claudeSelection(OFFERING.slug),
+      );
+      expect(chipText(OFFERING.label)).toContain(OFFERING.label);
     });
 
     it("a model with unknown metadata is disabled with the normal hint and keeps the request", async () => {

@@ -4,6 +4,7 @@ import {
   type UseMutationResult,
 } from "@tanstack/react-query";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   PROFILE_RECORD_FAILURE_COPY,
   type ProfileRecordActionSuccess,
@@ -13,7 +14,10 @@ import { useAuthService, useHostClient } from "@/lib/host";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
 import { PROVIDER_INVALIDATIONS } from "./invalidations";
-import { useProfileRecordEnvironmentId } from "./use-profile-record-environment-id";
+import {
+  HOST_UNSUPPORTED_MESSAGE,
+  toastFromHostError,
+} from "@/lib/host-error-toast";
 
 interface ProfileRecordPersonActionRequest {
   readonly providerId: ProviderId;
@@ -22,7 +26,7 @@ interface ProfileRecordPersonActionRequest {
 
 export function useProfileRecordPersonAction(
   action: "sign-out" | "remove",
-  enabled: boolean,
+  environmentId: string | undefined,
 ): UseMutationResult<
   ProfileRecordActionSuccess,
   Error,
@@ -33,12 +37,19 @@ export function useProfileRecordPersonAction(
   const client = useHostClient();
   const queryClient = useQueryClient();
   const hostId = useRequesterHostId(client);
-  const environmentId = useProfileRecordEnvironmentId(client, enabled);
   const fallback = PROFILE_RECORD_FAILURE_COPY.action[action];
   return useMutation({
     mutationKey: providersMutationKeys.profileRecordAction(action, hostId),
     mutationFn: async (request: ProfileRecordPersonActionRequest) => {
-      if (environmentId === null) throw new Error(fallback);
+      if (environmentId === undefined) {
+        throw new HostRpcError({
+          code: "E_HOST_UNSUPPORTED",
+          method: "providers.list",
+          requestId: "profile-person-action",
+          message: HOST_UNSUPPORTED_MESSAGE,
+          fatalDetails: null,
+        });
+      }
       const result =
         action === "sign-out"
           ? await auth.signOutProfileRecord(
@@ -65,6 +76,9 @@ export function useProfileRecordPersonAction(
         });
       }
     },
-    onError: (error) => toastFromAuthError(error, fallback),
+    onError: (error) =>
+      error instanceof HostRpcError
+        ? toastFromHostError(error, fallback)
+        : toastFromAuthError(error, fallback),
   });
 }

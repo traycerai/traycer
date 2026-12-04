@@ -226,16 +226,11 @@ const EXAMPLE_MESSAGE: JsonContent = {
 describe("chip clipboard names", () => {
   it("names an image by its chip label and a file by its name, without the size", () => {
     expect(composerClipboardPlainText(EXAMPLE_MESSAGE)).toBe(COPIED_EXAMPLE);
-    expect(composerClipboardPlainText(EXAMPLE_MESSAGE)).not.toContain("KiB");
   });
 
   it("leaves images and files out of the text sent to chat find", () => {
     expect(composerDisplayPlainText(EXAMPLE_MESSAGE)).toBe(
       "/review Compare  with @src/app.tsx and attach  for the reviewer.",
-    );
-    expect(composerDisplayPlainText(EXAMPLE_MESSAGE)).not.toContain("Image#");
-    expect(composerDisplayPlainText(EXAMPLE_MESSAGE)).not.toContain(
-      "notes.pdf",
     );
   });
 });

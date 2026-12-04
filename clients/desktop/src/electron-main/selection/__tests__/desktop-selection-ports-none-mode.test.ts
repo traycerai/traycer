@@ -263,8 +263,18 @@ describe("DesktopHostFleetSource in none mode", () => {
     const snapshot = fleet.snapshot();
     expect(snapshot.localHostId).toBe("local-host");
     expect(snapshot.hosts).toEqual([
-      { hostId: "local-host", kind: "local", teamOwned: false },
-      { hostId: "remote-host", kind: "remote", teamOwned: false },
+      {
+        hostId: "local-host",
+        kind: "local",
+        teamOwned: false,
+        route: "direct",
+      },
+      {
+        hostId: "remote-host",
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      },
     ]);
     fleet.dispose();
   });
@@ -279,8 +289,18 @@ describe("DesktopHostFleetSource in none mode", () => {
     expect(snapshot.localHostId).toBeNull();
     expect(snapshot.hosts.some((entry) => entry.kind === "local")).toBe(false);
     expect(snapshot.hosts).toEqual([
-      { hostId: "local-host", kind: "remote", teamOwned: false },
-      { hostId: "remote-host", kind: "remote", teamOwned: false },
+      {
+        hostId: "local-host",
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      },
+      {
+        hostId: "remote-host",
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      },
     ]);
     fleet.dispose();
   });

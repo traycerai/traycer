@@ -53,7 +53,12 @@ import { MobileStatusBarTap } from "../status-bar-tap";
 import { MobileSystemBack } from "../system-back";
 import { startSystemGestureInsets } from "../system-gesture-insets";
 import { DeviceDictation, MobileDeviceDictation } from "../device-dictation";
+import { createHostPageViewBridge, HostPageView } from "../host-page-view";
 import { AppBadge } from "../app-badge";
+import {
+  installNativeCompositionEnd,
+  TextComposition,
+} from "../text-composition";
 import { MobileVoiceAudio, VoiceAudio } from "../voice-audio";
 import {
   WindowBackground,
@@ -64,6 +69,7 @@ import {
   MobilePushRegistration,
   pushRegistrationTarget,
 } from "../push-registration";
+import { PushBinding } from "../push-binding";
 
 /**
  * OS push exists only inside the native shells - the dev web entry has no
@@ -90,6 +96,7 @@ function buildPushRegistration(
     environment: target.environment,
     registerToken: registerDevicePushTokenViaHttp,
     removeToken: removeDevicePushTokenViaHttp,
+    binding: PushBinding,
   });
 }
 
@@ -248,6 +255,7 @@ function bootstrap(): void {
       drivesInset: nativePlatform === "ios",
     });
   }
+  installNativeCompositionEnd(nativePlatform, TextComposition);
   if (nativePlatform === "android") {
     startSystemGestureInsets();
     startWindowBackgroundSync({
@@ -394,6 +402,9 @@ async function mount(input: {
     // The icon count is written where the app project carries the badge
     // writer (iOS); Android's launcher shows what it shows for the
     // notifications in the list.
+    hostPageView: Capacitor.isNativePlatform()
+      ? createHostPageViewBridge(HostPageView)
+      : null,
     appBadge: Capacitor.isNativePlatform()
       ? {
           plugin: Capacitor.isPluginAvailable("AppBadge") ? AppBadge : null,

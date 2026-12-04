@@ -22,6 +22,7 @@ import {
   providersAwaitLoginResponseSchemaV21,
   providersAwaitLoginResponseSchemaV23,
   providersAwaitLoginResponseSchemaV24,
+  providersAwaitLoginResponseSchemaV25,
   providersListResponseSchemaV20,
   providersListResponseSchemaV30,
   providersSetEnabledRequestSchemaV21,
@@ -35,7 +36,6 @@ import {
   providersAwaitLoginDowngradeV22ToV10,
   providersSetEnabledDowngradeV2ToV1,
 } from "@traycer/protocol/host/registry";
-import { prepareTuiLaunchRequestSchema } from "@traycer/protocol/host/agent/tui/unary-schemas";
 import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/foundation";
 import {
   grokChatSessionAnchorSchema,
@@ -119,19 +119,6 @@ describe("legacy (pre-profile) persisted artifacts parse with profile defaults",
       harnessSessionId: "session-1",
     };
     const parsed = claudeTuiAgentSchema.parse(legacy);
-    expect(parsed.profileId).toBeNull();
-  });
-
-  it("prepareTuiLaunchRequestSchema defaults profileId to null", () => {
-    const legacy = {
-      harnessId: "codex",
-      epicId: "epic-1",
-      model: null,
-      agentMode: "regular",
-      tuiAgentId: "agent-1",
-      harnessSessionId: null,
-    };
-    const parsed = prepareTuiLaunchRequestSchema.parse(legacy);
     expect(parsed.profileId).toBeNull();
   });
 
@@ -762,9 +749,9 @@ describe("providers.awaitLogin wire compatibility", () => {
     expect(parsed.state).toBeNull();
   });
 
-  it("wires 2.1 to 2.4 to frozen schemas and 2.5 to the live schema", () => {
+  it("wires 2.1 to 2.5 to frozen schemas and 2.6 to the live schema", () => {
     const line = hostRpcRegistry["providers.awaitLogin"][2];
-    expect(line.latestMinor).toBe(5);
+    expect(line.latestMinor).toBe(6);
     expect(line.versions[3].contract.requestSchema).toBe(
       providersAwaitLoginRequestSchemaV23,
     );
@@ -781,6 +768,9 @@ describe("providers.awaitLogin wire compatibility", () => {
       providersAwaitLoginRequestSchema,
     );
     expect(line.versions[5].contract.responseSchema).toBe(
+      providersAwaitLoginResponseSchemaV25,
+    );
+    expect(line.versions[6].contract.responseSchema).toBe(
       providersAwaitLoginResponseSchema,
     );
     expect(

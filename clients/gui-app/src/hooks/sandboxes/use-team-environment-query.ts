@@ -7,12 +7,13 @@ import {
 } from "@tanstack/react-query";
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type { AuthService } from "@/lib/auth/auth-service";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 export function teamEnvironmentQueryOptions(
-  auth: AuthService | null,
+  auth: Pick<AuthService, "getTeamEnvironment"> | null,
   userId: string | null,
   teamId: string | null,
   enabled: boolean,
@@ -27,6 +28,11 @@ export function teamEnvironmentQueryOptions(
   }
   return queryOptions<TeamEnvironmentFetchResult>({
     queryKey: sandboxQueryKeys.teamEnvironment(auth, userId, teamId),
+    meta: signInReadMeta(
+      userId,
+      (answer: TeamEnvironmentFetchResult) =>
+        answer.kind !== "ok" && answer.kind !== "not-a-member",
+    ),
     queryFn: () => auth.getTeamEnvironment(teamId),
     enabled,
     // An environment's id never changes once created. Any other answer (not

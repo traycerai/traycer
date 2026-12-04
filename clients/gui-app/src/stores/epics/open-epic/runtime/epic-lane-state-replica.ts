@@ -91,7 +91,6 @@ import {
   EMPTY_CHATS_SLICE,
   EMPTY_COMMENT_THREADS_SLICE,
   EMPTY_PROJECTED_SLICES,
-  EMPTY_TERMINAL_AGENTS_SLICE,
 } from "../types";
 import type { EpicRawProjectionSources } from "../projection-helpers";
 import { artifactProjectionsEq, arrayShallowEq } from "../projection-helpers";
@@ -453,10 +452,10 @@ function buildLaneSlices(
 /**
  * This head's populations, in the shape the shared composition consumes.
  *
- * The doc arms are EMPTY here and that is structural rather than a stub: a lane
- * connection has no root `Y.Doc`, so there is no doc-side chat or terminal-agent
- * entry to union in, and the record plane covers both populations on any host
- * that serves the lanes at all. Production and the equivalence test go through
+ * The doc arm is EMPTY here and that is structural rather than a stub: a lane
+ * connection has no root `Y.Doc`, so there is no doc-side chat entry to union
+ * in, and the record plane covers chats on any host that serves the lanes at
+ * all. Production and the equivalence test go through
  * this one function so the test cannot prove a mapping the runtime does not use.
  */
 export function laneRawProjectionSources(
@@ -466,7 +465,6 @@ export function laneRawProjectionSources(
     artifacts: slices.artifacts,
     deletedArtifacts: slices.deletedArtifacts,
     docChats: EMPTY_CHATS_SLICE,
-    docTuiAgents: EMPTY_TERMINAL_AGENTS_SLICE,
     epicHeader: slices.epicHeader,
     roleClaims: slices.roleClaims,
   };
@@ -492,8 +490,7 @@ export function createEpicLaneStateReplica(
          * Every row on this lane is visible to whoever can see the epic. Artifacts,
          * tombstones and comment threads have no owner at all, and the role-claim
          * SET is filtered per viewer downstream, inside the shared composition,
-         * where the chats and terminal agents it is filtered against are also in
-         * hand. Filtering here would need a claim set this table cannot see the
+         * where the chats it is filtered against are also in hand. Filtering here would need a claim set this table cannot see the
          * inputs for.
          */
         isVisibleToUser: () => true,

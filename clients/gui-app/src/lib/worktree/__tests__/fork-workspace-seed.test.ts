@@ -180,7 +180,7 @@ describe("buildForkWorkspaceSeed", () => {
     });
   });
 
-  it("builds a local fallback seed from persisted terminal-agent folders", () => {
+  it("builds a local fallback seed from persisted workspace folders", () => {
     const seed = buildForkWorkspaceSeedFromWorkspaceFolders(
       ["/Users/me/traycer", "/Users/me/project/some-pkg"],
       "host-source",

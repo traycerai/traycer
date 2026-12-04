@@ -81,11 +81,12 @@ import {
 } from "../host/lifecycle-admission";
 import {
   probeDesktopPresenceLiveness,
-  readDesktopPresence,
+  readDesktopPresenceProvingAbsence,
   markSupervisorRunOwed,
   readHostLifecyclePolicy,
   readInheritableRunOwnership,
   removeSupervisorRecords,
+  republishSupervisorRecords,
   writeSupervisorRecords,
   type InheritedRunOwnership,
   type ObservedDesktopPresence,
@@ -142,7 +143,9 @@ import {
   type LiveProbeContextRead,
 } from "../host/lifecycle-probe";
 import {
+  HostTeardownProcessEvidenceError,
   mapLayer0FrameToProbeOutcome,
+  readHostTeardownProcesses,
   type ProbeMarker,
   type ProbeSupervisorAttestation,
 } from "@traycer-clients/shared/host-lifecycle";
@@ -154,11 +157,16 @@ import {
   type EnvOverrideValue,
 } from "../store/config-store";
 import {
+  verifyUpdateMutationCapability,
   withSupervisorRelaunchContender,
   type HostUpdateAttemptRecord,
   type UpdateContenderOutcome,
 } from "@traycer-clients/shared/host-update";
 import { readSupervisorRelaunchInstalledIdentity } from "../host/update-contender";
+import {
+  resetTeardownReceiptAfterStart,
+  retireExitedTeardownProcessesForStart,
+} from "../host/start-teardown-evidence";
 import { SUPERVISOR_ADMISSION_WAIT_MS } from "../host/update-budget";
 import { RELAUNCH_BACKOFF_MS } from "../host/relaunch-schedule";
 import { createCliLogger, errorFromUnknown, type ILogger } from "../logger";
@@ -613,6 +621,7 @@ export type AdmitHostStartSpawn = (
  * only: it cannot refuse anything.
  */
 export interface HostStartAdoptionHandoff {
+  readonly attemptId: string;
   readonly consumed: HostStartAdoptionConsumeResult | null;
   readonly onGranted: (origin: HostStartOrigin | null) => void;
 }
@@ -634,6 +643,8 @@ export interface SupervisorLifecycleDeps extends Omit<
     environment: Environment,
     records: SupervisorRecords,
   ) => Promise<void>;
+  /** `republishSupervisorRecords`; never throws. */
+  readonly republishRecords: (environment: Environment) => Promise<void>;
   readonly removeRecords: (
     environment: Environment,
     supervisorPid: number,
@@ -857,10 +868,31 @@ const defaultRunDeps: RunHostStartDeps = {
     if (adoption.kind !== "absent" && adoption.kind !== "grant") {
       throw new Error(adoption.reason);
     }
+    const home = hostHomeDir(options.environment);
+    const resetAfterSpawn = (child: ChildProcess): void => {
+      void resetTeardownReceiptAfterStart(
+        options.environment,
+        handoff.attemptId,
+        () => child.exitCode !== null || child.signalCode !== null,
+      ).catch(() => {
+        createCliLogger(options.environment).debug(
+          "Could not reconcile earlier host stop evidence after startup",
+          { environment: options.environment },
+        );
+      });
+    };
     if (adoption.kind === "grant") {
       handoff.onGranted(adoption.grant.origin);
       let child: ChildProcess | null = null;
       try {
+        // The publisher already retired positively exited rows under the
+        // adopted lock. The child may reset unreadable bytes only once ready.
+        const unreadable = await readHostTeardownProcesses(home)
+          .then(() => false)
+          .catch((cause: unknown) => {
+            if (cause instanceof HostTeardownProcessEvidenceError) return true;
+            throw cause;
+          });
         child = await run();
         if (!(await adoption.grant.acknowledgeSpawn())) {
           child.kill("SIGTERM");
@@ -868,6 +900,7 @@ const defaultRunDeps: RunHostStartDeps = {
             "host-start adoption parent capability was lost before spawn acknowledgement",
           );
         }
+        if (unreadable && !("probe" in options)) resetAfterSpawn(child);
         return { kind: "ran", result: child };
       } catch (error) {
         try {
@@ -883,7 +916,7 @@ const defaultRunDeps: RunHostStartDeps = {
     }
     return withSupervisorRelaunchContender(
       {
-        hostHomeDir: hostHomeDir(options.environment),
+        hostHomeDir: home,
         reason: "host-supervisor-spawn",
         // NOT zero (Q13). A relaunched supervisor now arrives while the
         // update that stopped the host may still be running, and an instant
@@ -915,7 +948,7 @@ const defaultRunDeps: RunHostStartDeps = {
         readInstalledIdentity: () =>
           readSupervisorRelaunchInstalledIdentity(options.environment),
       },
-      async (_capability, context) => {
+      async (capability, context) => {
         // Announced only when a record actually stood. An admitted relaunch
         // over a durable attempt is invisible otherwise: the host simply comes
         // up, and the record it came up beside stays open for a recovery this
@@ -925,7 +958,21 @@ const defaultRunDeps: RunHostStartDeps = {
         if (context.activeAttempt !== null) {
           onAdmittedBeside(context.activeAttempt);
         }
-        return run();
+        if ("probe" in options) return run();
+        const receipt = await retireExitedTeardownProcessesForStart(
+          capability,
+          async () => {
+            if (
+              (await verifyUpdateMutationCapability(capability, home)).kind !==
+              "live"
+            ) {
+              throw new Error("The host start lock was lost");
+            }
+          },
+        );
+        const child = await run();
+        if (receipt === "unreadable") resetAfterSpawn(child);
+        return child;
       },
     );
   },
@@ -1002,7 +1049,10 @@ const defaultRunDeps: RunHostStartDeps = {
     ),
   lifecycle: {
     readPolicy: readHostLifecyclePolicy,
-    readPresence: readDesktopPresence,
+    // A presence claimed aside reads `unreadable`: admission parks on it as
+    // on `absent`, and the observer holds its stop clock.
+    readPresence: (environment) =>
+      readDesktopPresenceProvingAbsence(environment),
     probePresence: probeDesktopPresenceLiveness,
     // These two are resolved at call time, not at module load: `index.ts`
     // imports this module, and a suite that mocks `host/host-start-adoption`
@@ -1011,6 +1061,7 @@ const defaultRunDeps: RunHostStartDeps = {
     consumeAdoption: (environment, serviceLabel, adoptionNonce) =>
       consumeHostStartAdoption(environment, serviceLabel, adoptionNonce),
     writeRecords: writeSupervisorRecords,
+    republishRecords: republishSupervisorRecords,
     // An exit that owes a successor marks the run state it keeps: that mark,
     // not the file's mere survival, is what lets a successor inherit it. A
     // SIGKILL, power loss or session end leaves the file too, unmarked.
@@ -2252,6 +2303,7 @@ export async function runHostStart(
       value: { readonly origin: HostStartOrigin | null } | null;
     } = { value: null };
     const adoptionHandoff: HostStartAdoptionHandoff = {
+      attemptId,
       consumed: pendingAdoption,
       onGranted: (origin) => {
         granted.value = { origin };
@@ -2820,10 +2872,7 @@ export async function runHostStart(
     });
 
     // The run is admitted: publish `supervisor.json` and the run state once
-    // per supervisor, from the admission that first ran. In-process
-    // relaunches are the same run and change nothing here; the policy
-    // observer started right after is what updates the run state from then
-    // on, for the rest of this supervisor's life.
+    // per supervisor, from the admission that first ran.
     if (!recordsPublished) {
       // Latched BEFORE the write, and whatever the write's outcome: a
       // publish that failed halfway may still have landed one of the two
@@ -2867,6 +2916,8 @@ export async function runHostStart(
           adopted: published.runState.adopted,
           lastPresence: published.runState.lastPresence,
         },
+        republishOwnRecords: () =>
+          deps.lifecycle.republishRecords(opts.environment),
         publishRunState: (facts) =>
           writeSupervisorRunStateBestEffort({
             deps,

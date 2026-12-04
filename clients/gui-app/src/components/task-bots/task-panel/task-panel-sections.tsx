@@ -1,27 +1,18 @@
 import { useMemo, type ReactNode } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { Bot } from "lucide-react";
 import type { GitListChangedFilesResponse } from "@traycer/protocol/host";
-import { v4 as uuidv4 } from "uuid";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { EpicLeftPanelSlots } from "@/components/epic-canvas/sidebar/epic-sidebar";
 import type { LeftPanelId } from "@/lib/left-panel-ids";
 import { useSimulatorPanelAvailability } from "@/components/epic-canvas/sidebar/use-simulator-panel-availability";
-import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import type { PrListSubscriptionData } from "@/hooks/pr/use-pr-list-subscription";
-import { useEpicStore } from "@/hooks/use-epic-store";
-import { TUI_AGENT_HARNESS_LABELS } from "@/lib/artifacts/node-display";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
-import { displayTitle } from "@/lib/display-title";
 import { gitQueryKeys } from "@/lib/query-keys/git-query-keys";
 import { prQueryKeys } from "@/lib/query-keys/pr-query-keys";
-import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import {
   selectPrScopeHasItems,
   usePrPresenceStore,
 } from "@/stores/epics/pr-presence-store";
-import type { TuiAgentProjection } from "@/stores/epics/open-epic/types";
 import {
   selectGitPanelEpicState,
   useGitPanelStore,
@@ -34,9 +25,7 @@ import {
 import { requestAddFolder } from "@/stores/task-bots/add-folder-request-store";
 import type { TaskBotSummary } from "./task-bots-model";
 import { openBotTab } from "./task-panel-open";
-import { PanelFooter, PanelGroupHeading, PanelRow } from "./task-panel-parts";
-import { panelTimeLabel } from "./task-thread-state";
-import { usePanelNodeReveal } from "./use-panel-node-reveal";
+import { PanelFooter, PanelGroupHeading } from "./task-panel-parts";
 
 /**
  * Today's sidebar panel, drawn as a section of the task panel: its title (or
@@ -253,7 +242,6 @@ export function TaskPanelOpenTab(props: {
       className="flex min-h-0 flex-1 flex-col overflow-y-auto"
       data-testid="task-panel-open"
     >
-      <TaskTerminalAgents tabId={props.tabId} />
       <TaskPanelSection
         epicId={props.epicId}
         tabId={props.tabId}
@@ -278,77 +266,5 @@ export function TaskPanelOpenTab(props: {
         />
       ) : null}
     </div>
-  );
-}
-
-function TaskTerminalAgents(props: { readonly tabId: string }): ReactNode {
-  const terminalAgents = useEpicStore((state) => state.tuiAgents);
-  const { openTile } = useEpicTileNavigation();
-  const now = useSampledNow();
-  const agents = useMemo(() => {
-    const rows: TuiAgentProjection[] = [];
-    for (const id of terminalAgents.allIds) {
-      if (!Object.hasOwn(terminalAgents.byId, id)) continue;
-      const agent = terminalAgents.byId[id];
-      if (agent.archivedAt === null) rows.push(agent);
-    }
-    return rows.sort((left, right) => right.updatedAt - left.updatedAt);
-  }, [terminalAgents]);
-  const region = usePanelNodeReveal<HTMLDivElement>(agents);
-  if (agents.length === 0) return null;
-  return (
-    <section
-      className="flex max-h-1/3 min-h-0 flex-none flex-col border-b border-border/60"
-      data-testid="task-panel-section-terminal-agents"
-    >
-      <PanelGroupHeading
-        label="Terminal agents"
-        count={agents.length}
-        add={null}
-        end={null}
-      />
-      <div ref={region} className="flex min-h-0 flex-col overflow-auto pb-1">
-        {agents.map((agent) => {
-          const name = displayTitle(agent.title, "agent");
-          return (
-            <PanelRow
-              drag={null}
-              key={agent.id}
-              testId="task-panel-terminal-agent-row"
-              nodeId={agent.id}
-              lead={<Bot className="size-3.5" />}
-              title={name}
-              bold={false}
-              subtitle={
-                agent.harnessId === null ? null : (
-                  <span className="truncate">
-                    {TUI_AGENT_HARNESS_LABELS[agent.harnessId]}
-                  </span>
-                )
-              }
-              right={<span>{panelTimeLabel(agent.updatedAt, now)}</span>}
-              active={false}
-              onClick={() => {
-                openTile(
-                  tileIntent(
-                    {
-                      id: agent.id,
-                      instanceId: uuidv4(),
-                      type: "terminal-agent",
-                      name,
-                      hostId: agent.hostId,
-                    },
-                    { tabId: props.tabId },
-                    "explicit",
-                    "direct_ui",
-                  ),
-                  "user",
-                );
-              }}
-            />
-          );
-        })}
-      </div>
-    </section>
   );
 }

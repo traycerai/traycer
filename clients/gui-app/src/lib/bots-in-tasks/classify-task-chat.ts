@@ -9,25 +9,17 @@ import type {
  *
  * `bot`, `thread` and `agent` are the chat's stated kind, or for a chat with
  * none, what its position makes it: a top-level chat, one carrying
- * `threadOf`, a child of a chat or terminal agent in this task.
- * `terminal-agent` is a terminal-agent row. `artifact-chat` is a chat with no
- * stated kind parented at one of this task's artifacts.
+ * `threadOf`, a child of a chat in this task. `artifact-chat` is a chat with
+ * no stated kind parented at one of this task's artifacts.
  */
-export type TaskChatRole =
-  | "bot"
-  | "thread"
-  | "agent"
-  | "terminal-agent"
-  | "artifact-chat";
+export type TaskChatRole = "bot" | "thread" | "agent" | "artifact-chat";
 
 /**
- * One chat or terminal-agent row, reduced to the fields classification reads.
- * `threadOf` and `chatKind` are `null` when the record plane has not stated
- * them.
+ * One chat row, reduced to the fields classification reads. `threadOf` and
+ * `chatKind` are `null` when the record plane has not stated them.
  */
 export interface ClassifiableTaskChat {
   readonly id: string;
-  readonly kind: "chat" | "terminal-agent";
   readonly parentId: string | null;
   readonly threadOf: string | null;
   readonly chatKind: ChatKind | null;
@@ -51,26 +43,23 @@ export interface TaskChatSource {
 }
 
 /**
- * Ids of every chat, terminal agent and artifact in the task, archived and
- * deleted included. `artifactIds` is `null` where the task's artifacts are
+ * Ids of every chat and artifact in the task, archived and deleted
+ * included. `artifactIds` is `null` where the task's artifacts are
  * not known (a task that is not open, read from its chat records alone).
  */
 export interface TaskChatCensus {
   readonly chatIds: ReadonlySet<string>;
-  readonly terminalAgentIds: ReadonlySet<string>;
   readonly artifactIds: ReadonlySet<string> | null;
 }
 
 export interface TaskChatCensusIds {
   readonly chatIds: ReadonlyArray<string>;
-  readonly terminalAgentIds: ReadonlyArray<string>;
   readonly artifactIds: ReadonlyArray<string> | null;
 }
 
 export function censusOf(ids: TaskChatCensusIds): TaskChatCensus {
   return {
     chatIds: new Set(ids.chatIds),
-    terminalAgentIds: new Set(ids.terminalAgentIds),
     artifactIds: ids.artifactIds === null ? null : new Set(ids.artifactIds),
   };
 }
@@ -91,25 +80,9 @@ function statedString(value: string | null | undefined): string | null {
 export function classifiableChat(source: TaskChatSource): ClassifiableTaskChat {
   return {
     id: source.id,
-    kind: "chat",
     parentId: statedString(source.parentId),
     threadOf: statedString(source.threadOf),
     chatKind: source.chatKind ?? null,
-    createdAt: source.createdAt,
-    updatedAt: source.updatedAt,
-    archivedAt: source.archivedAt,
-  };
-}
-
-export function classifiableTerminalAgent(
-  source: TaskChatSource,
-): ClassifiableTaskChat {
-  return {
-    id: source.id,
-    kind: "terminal-agent",
-    parentId: statedString(source.parentId),
-    threadOf: null,
-    chatKind: null,
     createdAt: source.createdAt,
     updatedAt: source.updatedAt,
     archivedAt: source.archivedAt,
@@ -132,30 +105,26 @@ function settled(role: TaskChatRole): TaskChatReading {
 
 /**
  * Order is the classification, and the host's `taskChatRole` follows the same
- * one: a terminal-agent row is that kind; then the kind the chat's creating
- * host stated decides alone.
+ * one for a chat: the kind the chat's creating host stated decides alone.
  *
  * A chat with no stated kind reads by its position: a stated `threadOf` makes
  * it a thread, a parent among this task's artifacts an artifact chat, no
- * parent a bot, a chat or terminal agent of this task as parent a child, and
- * any other parent leaves it a bot that is not settled, since the parent may
- * be a chat of this task that has not arrived.
+ * parent a bot, a chat of this task as parent a child, and any other parent
+ * leaves it a bot that is not settled, since the parent may be a chat of this
+ * task that has not arrived.
  *
  * With the artifacts unknown, such a chat under a parent this task holds no
- * chat or terminal agent under reads as an artifact's: people open chats on
- * artifacts.
+ * chat under reads as an artifact's: people open chats on artifacts.
  */
 function readTaskChat(
   record: ClassifiableTaskChat,
   census: TaskChatCensus,
 ): TaskChatReading {
-  if (record.kind === "terminal-agent") return settled("terminal-agent");
   if (record.chatKind !== null) return settled(record.chatKind);
   if (record.threadOf !== null) return settled("thread");
   const parentId = record.parentId;
   if (parentId === null) return settled("bot");
-  const parentInTask =
-    census.chatIds.has(parentId) || census.terminalAgentIds.has(parentId);
+  const parentInTask = census.chatIds.has(parentId);
   if (isArtifactParent(parentId, parentInTask, census)) {
     return settled("artifact-chat");
   }
@@ -166,7 +135,7 @@ function readTaskChat(
 /**
  * Whether the parent is one of this task's artifacts: by the artifacts where
  * they are known, whatever else holds the same id; else a parent this task
- * holds no chat or terminal agent under.
+ * holds no chat under.
  */
 function isArtifactParent(
   parentId: string,

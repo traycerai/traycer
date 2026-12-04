@@ -215,7 +215,6 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
     testState.actionsTarget = target;
     return {
       submit: () => testState.submitRefusal,
-      selectTerminalAgent: () => null,
       admitIntroDraft: () => null,
       attachmentUpload: null,
     };
@@ -223,7 +222,7 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
 }));
 
 vi.mock("@/stores/settings/settings-store", () => {
-  const state = { composerMode: "chat", setComposerMode: vi.fn() };
+  const state = {};
   return {
     useSettingsStore: (selector: (value: typeof state) => unknown) =>
       selector(state),
@@ -233,7 +232,6 @@ vi.mock("@/stores/settings/settings-store", () => {
 vi.mock("@/stores/home/landing-draft-store", () => {
   const state = {
     drafts: [],
-    setDraftComposerMode: vi.fn(),
     setDraftSettings: vi.fn(),
     setDraftAccountFollowsDefault: vi.fn(),
     seedUnseededDraft: vi.fn(() => false),
@@ -547,10 +545,6 @@ vi.mock("@/hooks/composer/use-landing-image-fetcher", () => ({
 vi.mock("@/hooks/epic/use-epic-create-mutation", () => ({
   useEpicCreateForClient: () => ({ isPending: testState.createPending }),
 }));
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgentForClient: () => ({ isPending: false }),
-}));
-
 // Nothing is staged in this suite: the staged send takes no submit.
 vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
   useStagedSandboxSend: () => ({ intercept: () => false, line: null }),

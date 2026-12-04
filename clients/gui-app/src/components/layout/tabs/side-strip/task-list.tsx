@@ -33,7 +33,6 @@ import { useEpicsWorkingCounts } from "@/stores/agent-activity-store";
 import type {
   ChatProjection,
   ChatsSlice,
-  TerminalAgentsSlice,
 } from "@/stores/epics/open-epic/types";
 import {
   useActiveEpicId,
@@ -663,16 +662,15 @@ function TaskListRowItem(props: {
   );
 }
 
-/** A task's chats and terminal agents: what a request's conversation is found from. */
+/** A task's chats: what a request's conversation is found from. */
 interface TaskAncestry {
   readonly epicId: string;
   readonly chats: ChatsSlice;
-  readonly terminalAgents: TerminalAgentsSlice;
   /** Whether the task's chat list has answered, so a chat it lacks is not one of its own. */
   readonly chatsListed: boolean;
 }
 
-/** The selected task's ancestry, kept current as its chats and agents change. */
+/** The selected task's ancestry, kept current as its chats change. */
 function useTaskAncestry(epicId: string | null): TaskAncestry | null {
   const handle = useActiveEpicHandle(epicId);
   const subscribe = useCallback(
@@ -685,11 +683,6 @@ function useTaskAncestry(epicId: string | null): TaskAncestry | null {
     () => handle?.store.getState().chats ?? null,
     () => null,
   );
-  const terminalAgents = useSyncExternalStore(
-    subscribe,
-    () => handle?.store.getState().tuiAgents ?? null,
-    () => null,
-  );
   const chatsListed = useSyncExternalStore(
     subscribe,
     () => handle?.store.getState().chatRecordListAuthoritative ?? false,
@@ -697,10 +690,8 @@ function useTaskAncestry(epicId: string | null): TaskAncestry | null {
   );
   return useMemo(
     () =>
-      epicId === null || chats === null || terminalAgents === null
-        ? null
-        : { epicId, chats, terminalAgents, chatsListed },
-    [chats, chatsListed, epicId, terminalAgents],
+      epicId === null || chats === null ? null : { epicId, chats, chatsListed },
+    [chats, chatsListed, epicId],
   );
 }
 
@@ -765,7 +756,6 @@ function placeOf(chatId: string, lookup: ConversationLookup): ChatPlace {
       ? { kind: "conversation", id }
       : HIDDEN;
   }
-  if (Object.hasOwn(ancestry.terminalAgents.byId, id)) return HIDDEN;
   return ancestry.chatsListed ? HIDDEN : UNPLACED;
 }
 
@@ -809,7 +799,6 @@ function conversationLookupOf(
     ancestry,
     census: censusOf({
       chatIds: ancestry.chats.allIds,
-      terminalAgentIds: ancestry.terminalAgents.allIds,
       artifactIds: null,
     }),
   };
@@ -822,16 +811,15 @@ function openTaskAncestry(epicId: string): TaskAncestry | null {
   return {
     epicId,
     chats: state.chats,
-    terminalAgents: state.tuiAgents,
     chatsListed: state.chatRecordListAuthoritative,
   };
 }
 
 /**
  * The bot or thread a chat belongs to, by the panel's own classification:
- * an agent's chat or terminal agent answers to its parent, up to the first
- * chat that is not an agent. Where an agent's parent is a chat or a terminal
- * agent, the census decides it, so its artifacts are not needed.
+ * an agent's chat answers to its parent, up to the first chat that is not an
+ * agent. Where an agent's parent is a chat, the census decides it, so its
+ * artifacts are not needed.
  */
 function conversationOf(
   chatId: string,
@@ -840,7 +828,6 @@ function conversationOf(
 ): string {
   if (ancestry === null || census === null) return chatId;
   const chats = ancestry.chats.byId;
-  const agents = ancestry.terminalAgents.byId;
   const seen = new Set<string>();
   let id = chatId;
   while (!seen.has(id)) {
@@ -854,10 +841,6 @@ function conversationOf(
       ) {
         return id;
       }
-      id = parentId;
-    } else if (Object.hasOwn(agents, id)) {
-      const parentId = agents[id].parentId;
-      if (parentId === null) return id;
       id = parentId;
     } else {
       return id;

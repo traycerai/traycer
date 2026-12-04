@@ -1,6 +1,6 @@
 /**
  * Single source of the empty-title display fallback for every titled node the
- * GUI renders (epics, phases, chats, terminal agents, and artifact kinds).
+ * GUI renders (epics, phases, chats, terminals, and artifact kinds).
  *
  * A node created from the landing composer (or any not-yet-titled record) is
  * stored with an empty title (`""`) - the structural "no title yet" state -
@@ -20,12 +20,6 @@
  *    `initialUserPrompt`, the chat's first user message) before falling back to
  *    the kind-label. Use them at surfaces that carry that source so an empty
  *    stored title still renders a meaningful label.
- *
- * A Terminal-interface Agent uses the plain `displayTitle(title, "agent")`
- * fallback like any other durable Agent: an untitled one is an "Untitled
- * agent", NOT its harness/provider label. Harness identity is secondary
- * interface metadata (rendered as a badge where a surface exposes it via
- * `TUI_AGENT_HARNESS_LABELS`), never the Agent's title fallback.
  *
  * RENDER-ONLY: apply these helpers where the string is rendered. Data, action,
  * and store fields must carry the RAW title. The exception is the small set of
@@ -51,14 +45,12 @@ export type DisplayTitleKind =
 
 /**
  * Per-kind labels for an empty title, "Untitled <kind>" for every kind but a
- * bot. Note `terminal-agent` renders as "Untitled terminal agent" (spaced,
- * not the hyphenated kind), not `Untitled terminal-agent`.
+ * bot.
  *
  * `agent` is the fallback for surfaces that address the durable **Agent**
- * rather than one of its interfaces - an untitled Agent is an "Untitled agent"
- * whether it is interacted with through Chat or Terminal. The narrower
- * `chat` / `terminal-agent` literals remain for interface-specific surfaces and
- * for historical titles: a record whose stored title literally reads
+ * rather than its chat interface - an untitled Agent is an "Untitled agent".
+ * The narrower `chat` literal remains for interface-specific surfaces and for
+ * historical titles: a record whose stored title literally reads
  * "Untitled chat" keeps that text, because the system cannot tell a synthetic
  * fallback baked into data apart from a title a user chose.
  */
@@ -70,7 +62,6 @@ const UNTITLED_LABELS: Readonly<Record<DisplayTitleKind, string>> = {
   // it is new rather than untitled.
   bot: "New bot",
   chat: "Untitled chat",
-  "terminal-agent": "Untitled terminal agent",
   terminal: "Untitled terminal",
   spec: "Untitled spec",
   ticket: "Untitled ticket",

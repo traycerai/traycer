@@ -92,6 +92,13 @@ export interface TileOpenIntent {
    * opener leaves an open tile on the version its reader picked.
    */
   readonly adoptHtmlVersion?: boolean;
+  /**
+   * Set by an opener that brings a tile up for the person to act on (a
+   * notification that the tab needs them): a browser tab lands on the canvas
+   * where the `pip` setting would float a preview of it. Every other opener
+   * follows the setting.
+   */
+  readonly landsOnCanvas?: boolean;
 }
 
 /**
@@ -208,7 +215,6 @@ export type TileOpenPlan =
  */
 const TILE_CATEGORY_BY_KIND: Record<TileKindId, TileCategory> = {
   chat: "conversation",
-  "terminal-agent": "conversation",
   terminal: "conversation",
   "browser-session": "browser",
   spec: "content",

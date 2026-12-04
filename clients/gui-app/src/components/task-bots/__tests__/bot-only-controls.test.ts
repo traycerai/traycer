@@ -24,7 +24,6 @@ describe("a chat whose role rests on a parent the task has not shown", () => {
   it("is not one of the task's bots", () => {
     const bots = summarizeTaskBots({
       chats: [bot, adopted].map(taskChatRowOf),
-      terminalAgents: [],
       artifactIds: [],
       activity: EMPTY_EPIC_AGENT_ACTIVITY,
       needsYou: new Map(),

@@ -97,7 +97,8 @@ function registerActiveHandoff(epicId: string): void {
 const localSnapshot: LocalHostSnapshot = {
   hostId: "desktop-pid-1",
   websocketUrl: "ws://127.0.0.1:4917/rpc",
-  version: "1.2.3",
+  // Below the dial floor the reconciler cannot pin a client, so it closes nothing.
+  version: "2.0.0",
   pid: 4242,
   systemHostName: "hardiks-macbook",
   displayName: "hardiks-macbook",
@@ -398,18 +399,27 @@ function taskContextsFor(
 // Shared harness for the "freshly-created epic survives reconciliation" tests.
 // The host confirms only the pre-existing startup tab, so every other id is
 // positively absent and would be pruned unless a protection guard exempts it.
-function mountReconcilerHarness(): { readonly queryClient: QueryClient } {
+function mountReconcilerHarness(): {
+  readonly queryClient: QueryClient;
+  readonly releaseStatus: () => void;
+} {
+  const hostStatus = createDeferred<HostStatusResponse>();
   const getTaskContexts = vi.fn(taskContextsFor([STARTUP_EPIC_ID]));
   const listHarnesses = vi.fn((): ListHarnessesResponse => ({
     harnesses: [],
   }));
   const { queryClient } = mountStartupConsumers({
-    hostStatus: () => compatibleHostStatus,
+    hostStatus: () => hostStatus.promise,
     getTaskContexts,
     listHarnesses,
     onMethod: () => undefined,
   });
-  return { queryClient };
+  return {
+    queryClient,
+    releaseStatus: () => {
+      hostStatus.resolve(compatibleHostStatus);
+    },
+  };
 }
 
 function installAuthFetch(): () => void {
@@ -1276,12 +1286,13 @@ describe("HostCompatibilityProvider startup consumers", () => {
 
   it("asks only about the open epic tabs and prunes the ids the host does not confirm", async () => {
     const methods: string[] = [];
+    const hostStatus = createDeferred<HostStatusResponse>();
     const getTaskContexts = vi.fn(taskContextsFor([STARTUP_EPIC_ID]));
     const listHarnesses = vi.fn((): ListHarnessesResponse => ({
       harnesses: [],
     }));
     const { queryClient } = mountStartupConsumers({
-      hostStatus: () => compatibleHostStatus,
+      hostStatus: () => hostStatus.promise,
       getTaskContexts,
       listHarnesses,
       onMethod: (method) => {
@@ -1290,6 +1301,7 @@ describe("HostCompatibilityProvider startup consumers", () => {
     });
     act(() => {
       useEpicCanvasStore.getState().openEpicTab(STALE_EPIC_ID, "Stale");
+      hostStatus.resolve(compatibleHostStatus);
     });
 
     await waitFor(() => {
@@ -1307,18 +1319,18 @@ describe("HostCompatibilityProvider startup consumers", () => {
   });
 
   it("keeps a freshly-created epic tab unconfirmed by the host but protected by an active initial-chat handoff", async () => {
-    const { queryClient } = mountReconcilerHarness();
+    const { queryClient, releaseStatus } = mountReconcilerHarness();
 
     // FRESH_EPIC_ID models a just-created epic: unconfirmed by the host
     // (cloud reads lag epic.create) but carrying an active initial-chat
     // handoff. STALE_EPIC_ID is a genuinely-stale persisted tab with no
-    // protection. Both are opened before the reconciler run captures
-    // openEpicIds (host.status resolves on a later microtask, so this
-    // synchronous block wins).
+    // protection. Both are opened before host.status resolves, so the
+    // reconciler's captured set includes them.
     act(() => {
       useEpicCanvasStore.getState().openEpicTab(FRESH_EPIC_ID, "Fresh");
       useEpicCanvasStore.getState().openEpicTab(STALE_EPIC_ID, "Stale");
       registerActiveHandoff(FRESH_EPIC_ID);
+      releaseStatus();
     });
 
     // The unprotected stale tab is pruned - proof reconciliation ran to
@@ -1330,15 +1342,16 @@ describe("HostCompatibilityProvider startup consumers", () => {
     queryClient.clear();
   });
 
-  it("keeps a freshly-created epic tab unconfirmed by the host but marked created-this-session (terminal-agent path, no handoff)", async () => {
-    const { queryClient } = mountReconcilerHarness();
+  it("keeps a freshly-created epic tab unconfirmed by the host but marked created-this-session when there is no handoff", async () => {
+    const { queryClient, releaseStatus } = mountReconcilerHarness();
 
-    // Terminal-agent create registers no initial-chat handoff, so only the
-    // synchronous created-this-session marker protects FRESH_EPIC_ID here.
+    // No initial-chat handoff is registered, so only the synchronous
+    // created-this-session marker protects FRESH_EPIC_ID here.
     act(() => {
       useEpicCanvasStore.getState().openEpicTab(FRESH_EPIC_ID, "Fresh");
       useEpicCanvasStore.getState().openEpicTab(STALE_EPIC_ID, "Stale");
       markEpicCreatedThisSession(FRESH_EPIC_ID, "host-1");
+      releaseStatus();
     });
 
     await waitFor(() => {
@@ -1349,7 +1362,7 @@ describe("HostCompatibilityProvider startup consumers", () => {
   });
 
   it("keeps a restored Phase-mode ref while pruning an ordinary stale Epic", async () => {
-    const { queryClient } = mountReconcilerHarness();
+    const { queryClient, releaseStatus } = mountReconcilerHarness();
 
     act(() => {
       useEpicCanvasStore
@@ -1360,6 +1373,7 @@ describe("HostCompatibilityProvider startup consumers", () => {
           "Restored Phase",
         );
       useEpicCanvasStore.getState().openEpicTab(STALE_EPIC_ID, "Stale");
+      releaseStatus();
     });
 
     await waitFor(() => {

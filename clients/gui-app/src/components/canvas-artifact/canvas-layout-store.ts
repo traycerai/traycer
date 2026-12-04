@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import { isUnsyncedExitFenceHeld } from "@/lib/windows/unsynced-exit-fence";
 import {
   openCanvasLayout,
   readCanvasLayout,
@@ -65,14 +66,17 @@ export class CanvasLayoutStore {
     };
   };
   readonly transact = (write: (layout: CanvasLayoutHandle) => void): void => {
+    if (isUnsyncedExitFenceHeld()) return;
     this.undoManager?.stopCapturing();
     this.doc.transact(() => write(this.handle), CANVAS_LOCAL_ORIGIN);
     this.undoManager?.stopCapturing();
   };
   readonly undo = (): void => {
+    if (isUnsyncedExitFenceHeld()) return;
     this.undoManager?.undo();
   };
   readonly redo = (): void => {
+    if (isUnsyncedExitFenceHeld()) return;
     this.undoManager?.redo();
   };
 }

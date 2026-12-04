@@ -18,6 +18,7 @@ export * from "./epic";
 export * from "./fallback-policy";
 export * from "./git-asset-stream";
 export * from "./tunnel-stream";
+export * from "./loopback-tunnel";
 export * from "./port-forward";
 export * from "./host-agent-capabilities";
 export * from "./git-contracts";
@@ -122,6 +123,7 @@ export {
   PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION,
   AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION,
   AGENT_LIST_HARNESS_MODELS_PROFILE_REQUIRED_HOST_VERSION,
+  AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
   AGENT_CREATE_SERVICE_TIER_REQUIRED_HOST_VERSION,
   AGENT_CONFIGURE_SERVICE_TIER_REQUIRED_HOST_VERSION,
   AGENT_FORK_SPEED_REQUIRED_HOST_VERSION,

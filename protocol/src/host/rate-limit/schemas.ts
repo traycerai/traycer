@@ -458,13 +458,9 @@ const cursorRateLimitsSchema = lazySchema(() =>
     }),
 );
 
-// One Antigravity quota bucket: the shared window primitive plus Google's own
-// bucket identity. `bucketId` ("gemini-5h", "3p-weekly") is the only stable key
-// the payload carries, so the GUI's window catalog keys on it. `windowKind` is
-// Google's raw `window` token ("5h", "weekly") kept as a bare string rather than
-// an enum: Google owns that vocabulary, and an enum would reject a new window at
-// the wire boundary instead of rendering it - `durationMinutes` carries the
-// meaning consumers act on, and is null for a token the host does not know.
+// Legacy Antigravity quota bucket. Released hosts include the upstream bucket
+// identity and window token. The token is open-ended, and `durationMinutes`
+// is null for an unknown duration.
 const antigravityRateLimitWindowSchema = lazySchema(() =>
   providerRateLimitWindowSchema.extend({
     bucketId: z.string().min(1),
@@ -472,28 +468,11 @@ const antigravityRateLimitWindowSchema = lazySchema(() =>
   }),
 );
 
-// Antigravity arm - httpFetch-class provider (a refresh-token exchange and
-// POSTs to Google's Cloud Code Private API, no subprocess). The host reads
-// `v1internal:retrieveUserQuotaSummary`, the surface Antigravity's own quota
-// panel renders: named model groups ("Gemini Models", "Claude and GPT models"),
-// each with a 5-hour and a weekly window. The ACP server itself reports no
-// quota, and the per-model quota surfaces carry only the 5-hour window. When
-// the summary names no Gemini group (Google stopped sending one for some
-// accounts), the host reads the per-model surface too and puts the shared
-// Gemini pool first as "Gemini Models" with that one 5-hour window.
+// Compatibility arm for older hosts that report Antigravity usage. The GUI
+// no longer requests these readings, and released peers still decode them.
 //
-// Otherwise nested exactly as Google groups it, so a group Google adds or
-// renames needs no protocol change. Every window feeds the shared severity
-// rollup. Each group is its own pool for its own models, so the host's
-// per-model scopes (`providerProfileRateLimitScopeSchema`) name a window's
-// group as its family. `planName` is the subscription Google names for the
-// account ("Google AI Pro"), null when it names none. A group may legitimately
-// carry no windows (Google marks such a group purely informational).
-//
-// ORDER: groups keep Google's order (Gemini first). A group's windows are
-// shortest first, unknown lengths last - the host sorts them, because Google
-// lists the weekly bucket ahead of the 5-hour one - so a consumer may read a
-// group's first window as its session window.
+// Older replies keep model groups in provider order and sort each group's
+// windows from shortest to longest, with unknown durations last.
 const antigravityRateLimitsSchema = lazySchema(() =>
   z.object({
     provider: z.literal(rateLimitCapableProviderIdSchema.enum.antigravity),

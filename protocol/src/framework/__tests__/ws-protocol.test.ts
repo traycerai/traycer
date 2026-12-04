@@ -610,6 +610,52 @@ describe("ws-protocol canonical Zod schemas", () => {
       });
       expect(parsed.success).toBe(false);
     });
+
+    it("preserves a valid update cause and sanitizes a malformed optional intent", () => {
+      const update = hostResponseErrorSchema.safeParse({
+        code: "HOST_RESTARTING",
+        message: "Host is restarting for an update",
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "response-update-tombstone",
+          expiresAt: null,
+          cause: "update",
+        },
+      });
+      expect(update.success).toBe(true);
+      if (update.success) {
+        expect(update.data.restartIntent).toEqual({
+          tombstoneId: "response-update-tombstone",
+          expiresAt: null,
+          cause: "update",
+        });
+      }
+
+      const absent = hostResponseErrorSchema.safeParse({
+        code: "HOST_RESTARTING",
+        message: "Host is restarting",
+        retryable: true,
+      });
+      expect(absent.success).toBe(true);
+      if (absent.success) {
+        expect(absent.data.restartIntent).toBeUndefined();
+      }
+
+      const malformed = hostResponseErrorSchema.safeParse({
+        code: "HOST_RESTARTING",
+        message: "Host is restarting",
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "unknown-cause-tombstone",
+          expiresAt: null,
+          cause: "maintenance",
+        },
+      });
+      expect(malformed.success).toBe(true);
+      if (malformed.success) {
+        expect(malformed.data.restartIntent).toBeUndefined();
+      }
+    });
   });
 
   describe("fatalErrorDetailsSchema", () => {
@@ -700,6 +746,42 @@ describe("ws-protocol canonical Zod schemas", () => {
           expiresAt: 1_700_000_000_000,
         });
       }
+    });
+
+    it("preserves the typed update cause on a restart tombstone", () => {
+      const details = {
+        code: HOST_RESTARTING_FATAL_CODE,
+        reason: "The host is restarting for an update",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "update-tombstone-1",
+          expiresAt: null,
+          cause: "update",
+        },
+      };
+
+      expect(fatalErrorDetailsSchema.parse(details).restartIntent).toEqual(
+        details.restartIntent,
+      );
+    });
+
+    it("rejects an unrecognised restart cause", () => {
+      const details = {
+        code: HOST_RESTARTING_FATAL_CODE,
+        reason: "The host is restarting",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "unknown-cause-tombstone",
+          expiresAt: null,
+          cause: "maintenance",
+        },
+      };
+
+      expect(fatalErrorDetailsSchema.safeParse(details).success).toBe(false);
     });
 
     it("reads `restartIntent` as undefined on a frame from a host that predates the tombstone", () => {

@@ -69,6 +69,7 @@ const mocks = vi.hoisted(() => ({
   assertStoreFormatFloorAtCommitMock: vi.fn(),
   assertStoreFormatFloorAfterStopMock: vi.fn(),
   observeSwapQuiescenceMock: vi.fn(),
+  observeLocalArchiveInstallQuiescenceMock: vi.fn(),
   serviceManagerMayRespawnMock: vi.fn(),
   verifyBundledHostArchiveMock: vi.fn(),
 }));
@@ -290,6 +291,18 @@ vi.mock("../../host/swap-quiescence", async (importOriginal) => {
     await importOriginal<typeof import("../../host/swap-quiescence")>();
   return {
     ...actual,
+    observeLocalArchiveInstallQuiescence: async (
+      ...callArgs: Parameters<
+        typeof actual.observeLocalArchiveInstallQuiescence
+      >
+    ) => {
+      if (
+        mocks.observeLocalArchiveInstallQuiescenceMock.getMockImplementation()
+      ) {
+        return mocks.observeLocalArchiveInstallQuiescenceMock(...callArgs);
+      }
+      return actual.observeLocalArchiveInstallQuiescence(...callArgs);
+    },
     observeSwapQuiescence: async (
       ...callArgs: Parameters<typeof actual.observeSwapQuiescence>
     ) => {
@@ -653,6 +666,7 @@ describe("commitInstallFromSource", () => {
     mocks.assertStoreFormatFloorAtCommitMock.mockReset();
     mocks.assertStoreFormatFloorAfterStopMock.mockReset();
     mocks.observeSwapQuiescenceMock.mockReset();
+    mocks.observeLocalArchiveInstallQuiescenceMock.mockReset();
     rmSync(sandboxRoot, { recursive: true, force: true });
   });
 
@@ -671,6 +685,7 @@ describe("commitInstallFromSource", () => {
 
     await expect(
       commitInstallFromSource({
+        freshWindowsSlot: false,
         environment: ENV,
         sourceDir,
         executablePath,
@@ -717,6 +732,7 @@ describe("commitInstallFromSource", () => {
 
     await expect(
       commitInstallFromSource({
+        freshWindowsSlot: false,
         environment: ENV,
         sourceDir,
         executablePath,
@@ -752,6 +768,110 @@ describe("commitInstallFromSource", () => {
     expect(existsSync(installDirFor(ENV))).toBe(false);
   });
 
+  it.each([
+    {
+      case: "fresh bytes-only local archive",
+      site: "host install",
+      source: "local-file",
+      bytesOnly: true,
+      installed: false,
+      offline: true,
+    },
+    {
+      case: "host ensure",
+      site: "host ensure",
+      source: "local-file",
+      bytesOnly: true,
+      installed: false,
+      offline: false,
+    },
+    {
+      case: "registry archive",
+      site: "host install",
+      source: "registry",
+      bytesOnly: true,
+      installed: false,
+      offline: false,
+    },
+    {
+      case: "registered install",
+      site: "host install",
+      source: "local-file",
+      bytesOnly: false,
+      installed: false,
+      offline: false,
+    },
+    {
+      case: "prior install record",
+      site: "host install",
+      source: "local-file",
+      bytesOnly: true,
+      installed: true,
+      offline: false,
+    },
+  ] as const)(
+    "selects the quiescence observer for $case",
+    async ({ site, source, bytesOnly, installed, offline }) => {
+      const sourceDir = join(sandboxRoot, "selector-source");
+      writeLocalHostSource(sourceDir, "new");
+      if (installed) {
+        const previousDir = join(sandboxRoot, "selector-installed");
+        writeLocalHostSource(previousDir, "old");
+        await installHost({
+          environment: ENV,
+          source: { kind: "local-file", path: previousDir },
+          onProgress: () => {},
+          lifecycle: null,
+          recordVersionOverride: null,
+          storeFormatFloor: ungatedStoreFormatFloorEvidence(
+            "host install",
+            false,
+          ),
+        });
+      }
+
+      const archiveProbe = new Error("offline archive quiescence observer");
+      const ordinaryProbe = new Error("ordinary quiescence observer");
+      mocks.observeLocalArchiveInstallQuiescenceMock.mockRejectedValueOnce(
+        archiveProbe,
+      );
+      mocks.observeSwapQuiescenceMock.mockRejectedValueOnce(ordinaryProbe);
+      mocks.assertStoreFormatFloorAtCommitMock.mockResolvedValueOnce(undefined);
+      mocks.assertStoreFormatFloorAfterStopMock.mockImplementationOnce(
+        async ({ observeQuiescence }) => {
+          await observeQuiescence();
+        },
+      );
+      await expect(
+        commitInstallFromSource({
+          environment: ENV,
+          sourceDir,
+          executablePath: join(sourceDir, "traycer-host"),
+          version: "1.0.0",
+          runtimeVersion: null,
+          source: { kind: source, value: sourceDir },
+          archiveSha256: null,
+          signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
+          signatureKeyId: "local-file:unsigned",
+          sizeBytes: 0,
+          onProgress: () => {},
+          lifecycle: {
+            ...(bytesOnly ? { bytesOnly: true as const } : {}),
+            beforeSwap: async () => {},
+            beforeSwapCommit: async () => {},
+            afterSwap: async () => {},
+            restartAfterAbortedSwap: async () => {},
+            swapLockRecovery: null,
+          },
+          onCommitted: () => {},
+          onSwapCommitted: null,
+          freshWindowsSlot: false,
+          storeFormatFloor: ungatedStoreFormatFloorEvidence(site, false),
+        }),
+      ).rejects.toBe(offline ? archiveProbe : ordinaryProbe);
+    },
+  );
+
   describe("the post-stop refusal (assertStoreFormatFloorAfterStop) and restartAfterAbortedSwap", () => {
     it("calls restartAfterAbortedSwap and never reaches atomicSwap - the install dir still holds the old bytes", async () => {
       // The host is stopped by the time this arm runs (it sits after
@@ -776,6 +896,7 @@ describe("commitInstallFromSource", () => {
 
       await expect(
         commitInstallFromSource({
+          freshWindowsSlot: false,
           environment: ENV,
           sourceDir,
           executablePath,
@@ -830,6 +951,7 @@ describe("commitInstallFromSource", () => {
       let thrown: unknown;
       try {
         await commitInstallFromSource({
+          freshWindowsSlot: false,
           environment: ENV,
           sourceDir,
           executablePath,
@@ -887,6 +1009,7 @@ describe("commitInstallFromSource", () => {
       let thrown: unknown;
       try {
         await commitInstallFromSource({
+          freshWindowsSlot: false,
           environment: ENV,
           sourceDir,
           executablePath,
@@ -939,6 +1062,7 @@ describe("commitInstallFromSource", () => {
       const restartAfterAbortedSwap = vi.fn(async () => {});
 
       const { record } = await commitInstallFromSource({
+        freshWindowsSlot: false,
         environment: ENV,
         sourceDir,
         executablePath,
@@ -980,6 +1104,7 @@ describe("commitInstallFromSource", () => {
 
     await expect(
       commitInstallFromSource({
+        freshWindowsSlot: false,
         environment: ENV,
         sourceDir,
         executablePath,
@@ -1014,6 +1139,7 @@ describe("commitInstallFromSource", () => {
     const order: string[] = [];
 
     await commitInstallFromSource({
+      freshWindowsSlot: false,
       environment: ENV,
       sourceDir,
       executablePath,
@@ -1061,6 +1187,7 @@ describe("commitInstallFromSource", () => {
 
     await expect(
       commitInstallFromSource({
+        freshWindowsSlot: false,
         environment: ENV,
         sourceDir,
         executablePath,
@@ -1112,6 +1239,7 @@ describe("commitInstallFromSource", () => {
     const executablePath = join(sourceDir, "traycer-host");
 
     const { record } = await commitInstallFromSource({
+      freshWindowsSlot: false,
       environment: ENV,
       sourceDir,
       executablePath,
@@ -1178,6 +1306,7 @@ describe("commitInstallFromSource", () => {
 
       await expect(
         commitInstallFromSource({
+          freshWindowsSlot: false,
           environment: ENV,
           sourceDir,
           executablePath,
@@ -1227,6 +1356,7 @@ describe("commitInstallFromSource", () => {
       const executablePath = join(sourceDir, "traycer-host");
 
       const { record } = await commitInstallFromSource({
+        freshWindowsSlot: false,
         environment: ENV,
         sourceDir,
         executablePath,
@@ -1284,6 +1414,7 @@ describe("commitInstallFromSource", () => {
         JSON.stringify({ version: "staging.1783550586518.bb8c937d9" }),
       );
       return commitInstallFromSource({
+        freshWindowsSlot: false,
         environment: ENV,
         sourceDir,
         executablePath: join(sourceDir, "traycer-host"),
@@ -1380,6 +1511,7 @@ describe("commitInstallFromSource", () => {
 
       await expect(
         commitInstallFromSource({
+          freshWindowsSlot: false,
           environment: ENV,
           sourceDir,
           executablePath,
@@ -1414,6 +1546,7 @@ describe("commitInstallFromSource", () => {
       const executablePath = join(sourceDir, "traycer-host");
 
       const { record } = await commitInstallFromSource({
+        freshWindowsSlot: false,
         environment: ENV,
         sourceDir,
         executablePath,
@@ -1449,6 +1582,7 @@ describe("commitInstallFromSource", () => {
     const firstSourceDir = join(sandboxRoot, "pre-staged-1");
     writeLocalHostSource(firstSourceDir, "v1");
     const { record: firstRecord } = await commitInstallFromSource({
+      freshWindowsSlot: false,
       environment: ENV,
       sourceDir: firstSourceDir,
       executablePath: join(firstSourceDir, "traycer-host"),
@@ -1495,6 +1629,7 @@ describe("commitInstallFromSource", () => {
 
     await expect(
       commitInstallFromSource({
+        freshWindowsSlot: false,
         environment: ENV,
         sourceDir: secondSourceDir,
         executablePath: join(secondSourceDir, "traycer-host"),
@@ -1536,6 +1671,7 @@ describe("commitInstallFromSource", () => {
     const order: string[] = [];
 
     await commitInstallFromSource({
+      freshWindowsSlot: false,
       environment: ENV,
       sourceDir,
       executablePath,
@@ -1575,6 +1711,7 @@ describe("commitInstallFromSource", () => {
     let committed = false;
 
     const { record } = await commitInstallFromSource({
+      freshWindowsSlot: false,
       environment: ENV,
       sourceDir,
       executablePath,
@@ -2481,6 +2618,7 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
 
     await expect(
       commitHostInstallSource({
+        freshWindowsSlot: false,
         environment: ENV,
         staged: freshStagedSource("2.0.0"),
         onProgress: () => {},
@@ -2509,6 +2647,7 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
 
   it("commits the fresh staged source normally when nothing needs recovering", async () => {
     const result = await commitHostInstallSource({
+      freshWindowsSlot: false,
       environment: ENV,
       staged: freshStagedSource("2.0.0"),
       onProgress: () => {},
@@ -2534,6 +2673,7 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
 
     await expect(
       commitHostInstallSource({
+        freshWindowsSlot: false,
         environment: ENV,
         staged,
         onProgress: () => {},

@@ -30,20 +30,7 @@ export interface TaskChatRow {
   readonly userId: string | null;
 }
 
-/** A terminal agent, which can start agents of its own. */
-export interface TaskAgentLink {
-  readonly id: string;
-  readonly parentId: string | null;
-}
-
-/** A terminal agent, with what archiving or restoring it needs. */
-export interface TaskTerminalAgentRow extends TaskAgentLink {
-  readonly title: string;
-  readonly hostId: string;
-  readonly archivedAt: number | null;
-}
-
-/** One chat or terminal agent that goes with a bot, and the host it is on. */
+/** One chat that goes with a bot, and the host it is on. */
 export interface BotGroupMember {
   readonly id: string;
   readonly title: string;
@@ -118,14 +105,13 @@ export function needsYouByChat(
  * The task's bots, in the order they were added, each with its state and the
  * threads branched from it.
  *
- * A bot's agents are the agent chats and terminal agents under it. A thread's
+ * A bot's agents are the agent chats under it. A thread's
  * agents are that thread's, and show on the thread's row as well as in its
  * bot's state; a chat a person started under another chat is a bot of its
  * own, not one of its agents.
  */
 export function summarizeTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
-  readonly terminalAgents: ReadonlyArray<TaskAgentLink>;
   /** `null` for a task whose artifacts are not known. */
   readonly artifactIds: ReadonlyArray<string> | null;
   readonly activity: EpicAgentActivity;
@@ -138,7 +124,6 @@ export function summarizeTaskBots(input: {
 }): ReadonlyArray<TaskBotSummary> {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
-    terminalAgentIds: input.terminalAgents.map((agent) => agent.id),
     artifactIds: input.artifactIds,
   });
   const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
@@ -152,7 +137,6 @@ export function summarizeTaskBots(input: {
   );
   const children = childrenByParent(
     input.chats.filter((chat) => roles.get(chat.id) === "agent"),
-    input.terminalAgents,
   );
   const subtreeOf = (rootId: string): ReadonlyArray<string> =>
     agentSubtree(rootId, children);
@@ -254,13 +238,11 @@ function restorable(chat: TaskChatRow): boolean {
 /** The task's archived bots that were used, most recently archived first. */
 export function archivedTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
-  readonly terminalAgents: ReadonlyArray<TaskTerminalAgentRow>;
   /** `null` for a task whose artifacts are not known. */
   readonly artifactIds: ReadonlyArray<string> | null;
 }): ReadonlyArray<ArchivedTaskBot> {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
-    terminalAgentIds: input.terminalAgents.map((agent) => agent.id),
     artifactIds: input.artifactIds,
   });
   const threadIdsByBot = archivedThreadIdsByBot(input.chats);
@@ -287,14 +269,12 @@ export function archivedTaskBots(input: {
 export function botGroup(input: {
   readonly botId: string;
   readonly chats: ReadonlyArray<TaskChatRow>;
-  readonly terminalAgents: ReadonlyArray<TaskTerminalAgentRow>;
   /** `null` for a task whose artifacts are not known. */
   readonly artifactIds: ReadonlyArray<string> | null;
   readonly archived: boolean;
 }): BotGroup {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
-    terminalAgentIds: input.terminalAgents.map((agent) => agent.id),
     artifactIds: input.artifactIds,
   });
   const threads = input.chats.filter(
@@ -303,7 +283,6 @@ export function botGroup(input: {
   );
   const children = childrenByParent(
     input.chats.filter((chat) => roleOf(chat, census) === "agent"),
-    input.terminalAgents,
   );
   const agentIds = new Set(
     [input.botId, ...threads.map((thread) => thread.id)].flatMap((id) =>
@@ -319,14 +298,9 @@ export function botGroup(input: {
   });
   return {
     threads: threads.filter((thread) => inState(thread.archivedAt)).map(member),
-    agents: [
-      ...input.chats.filter(
-        (chat) => agentIds.has(chat.id) && inState(chat.archivedAt),
-      ),
-      ...input.terminalAgents.filter(
-        (agent) => agentIds.has(agent.id) && inState(agent.archivedAt),
-      ),
-    ].map(member),
+    agents: input.chats
+      .filter((chat) => agentIds.has(chat.id) && inState(chat.archivedAt))
+      .map(member),
   };
 }
 
@@ -399,7 +373,6 @@ function roleOf(chat: TaskChatRow, census: TaskChatCensus): TaskChatRole {
 
 function childrenByParent(
   chats: ReadonlyArray<TaskChatRow>,
-  agents: ReadonlyArray<TaskAgentLink>,
 ): ReadonlyMap<string, ReadonlyArray<string>> {
   const children = new Map<string, string[]>();
   const add = (parentId: string | null, id: string): void => {
@@ -409,7 +382,6 @@ function childrenByParent(
     else list.push(id);
   };
   for (const chat of chats) add(chat.parentId, chat.id);
-  for (const agent of agents) add(agent.parentId, agent.id);
   return children;
 }
 

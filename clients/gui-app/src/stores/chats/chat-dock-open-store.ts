@@ -23,22 +23,27 @@ import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
  * was; only a fold the user made is remembered. It is keyed by the tab's HOST
  * as well as the chat: chat ids are host-minted, so two hosts can each hold a
  * chat with the same id (gui-app AGENTS.md: a chat id is not a host binding).
+ *
+ * Both are keyed by the chat's task too, for the same reason: two tasks can
+ * each hold a chat with the same id.
  */
 const MAX_REMEMBERED_CHATS = 64;
 
 interface ChatDockOpenState {
-  readonly openByChatId: ReadonlyMap<string, ChatDockSection>;
+  /** Keyed by `chatDockKey`. */
+  readonly openByChat: ReadonlyMap<string, ChatDockSection>;
   /** Opens `section`, or closes the chat's panel when it is already open. */
-  readonly toggleSection: (chatId: string, section: ChatDockSection) => void;
+  readonly toggleSection: (chatKey: string, section: ChatDockSection) => void;
   /** Closes whatever this chat had open - a section that went empty. */
-  readonly closeSection: (chatId: string) => void;
+  readonly closeSection: (chatKey: string) => void;
   /**
-   * Host-and-chat keys (`queueFoldKey`) whose Message queue the user folded;
-   * absent means open.
+   * Host, task and chat keys (`queueFoldKey`) whose Message queue the user
+   * folded; absent means open.
    */
   readonly queueCollapsedByHostChat: ReadonlyMap<string, boolean>;
   readonly setQueueCollapsed: (
     hostId: string,
+    epicId: string,
     chatId: string,
     collapsed: boolean,
   ) => void;
@@ -50,14 +55,14 @@ interface ChatDockOpenState {
  */
 function withBoundedEntry<T>(
   current: ReadonlyMap<string, T>,
-  chatId: string,
+  key: string,
   value: T,
 ): ReadonlyMap<string, T> {
   const next = new Map(current);
   // Delete first so a re-opened chat moves to the END of the insertion order
   // and cannot be evicted while it is the one on screen.
-  next.delete(chatId);
-  next.set(chatId, value);
+  next.delete(key);
+  next.set(key, value);
   while (next.size > MAX_REMEMBERED_CHATS) {
     const oldest = next.keys().next();
     if (oldest.done === true) break;
@@ -67,30 +72,30 @@ function withBoundedEntry<T>(
 }
 
 export const useChatDockOpenStore = create<ChatDockOpenState>((set) => ({
-  openByChatId: new Map<string, ChatDockSection>(),
-  toggleSection: (chatId, section) => {
+  openByChat: new Map<string, ChatDockSection>(),
+  toggleSection: (chatKey, section) => {
     set((state) => {
-      if (state.openByChatId.get(chatId) === section) {
-        const next = new Map(state.openByChatId);
-        next.delete(chatId);
-        return { openByChatId: next };
+      if (state.openByChat.get(chatKey) === section) {
+        const next = new Map(state.openByChat);
+        next.delete(chatKey);
+        return { openByChat: next };
       }
       return {
-        openByChatId: withBoundedEntry(state.openByChatId, chatId, section),
+        openByChat: withBoundedEntry(state.openByChat, chatKey, section),
       };
     });
   },
-  closeSection: (chatId) => {
+  closeSection: (chatKey) => {
     set((state) => {
-      if (!state.openByChatId.has(chatId)) return state;
-      const next = new Map(state.openByChatId);
-      next.delete(chatId);
-      return { openByChatId: next };
+      if (!state.openByChat.has(chatKey)) return state;
+      const next = new Map(state.openByChat);
+      next.delete(chatKey);
+      return { openByChat: next };
     });
   },
   queueCollapsedByHostChat: new Map<string, boolean>(),
-  setQueueCollapsed: (hostId, chatId, collapsed) => {
-    const key = queueFoldKey(hostId, chatId);
+  setQueueCollapsed: (hostId, epicId, chatId, collapsed) => {
+    const key = queueFoldKey(hostId, epicId, chatId);
     set((state) => {
       if (collapsed) {
         return {
@@ -111,22 +116,35 @@ export const useChatDockOpenStore = create<ChatDockOpenState>((set) => ({
   },
 }));
 
-export function useChatDockOpenSection(chatId: string): ChatDockSection | null {
-  return useChatDockOpenStore(
-    (state) => state.openByChatId.get(chatId) ?? null,
-  );
-}
-
 /**
- * One key per (host, chat). A JSON pair rather than a joined string, so no
+ * One key per (task, chat). A JSON pair rather than a joined string, so no
  * character in either id can make two different pairs collide.
  */
-export function queueFoldKey(hostId: string, chatId: string): string {
-  return JSON.stringify([hostId, chatId]);
+export function chatDockKey(epicId: string, chatId: string): string {
+  return JSON.stringify([epicId, chatId]);
 }
 
-export function useChatQueueCollapsed(hostId: string, chatId: string): boolean {
-  const key = queueFoldKey(hostId, chatId);
+export function useChatDockOpenSection(
+  chatKey: string,
+): ChatDockSection | null {
+  return useChatDockOpenStore((state) => state.openByChat.get(chatKey) ?? null);
+}
+
+/** One key per (host, task, chat), on the same no-collision rule. */
+export function queueFoldKey(
+  hostId: string,
+  epicId: string,
+  chatId: string,
+): string {
+  return JSON.stringify([hostId, epicId, chatId]);
+}
+
+export function useChatQueueCollapsed(
+  hostId: string,
+  epicId: string,
+  chatId: string,
+): boolean {
+  const key = queueFoldKey(hostId, epicId, chatId);
   return useChatDockOpenStore(
     (state) => state.queueCollapsedByHostChat.get(key) === true,
   );

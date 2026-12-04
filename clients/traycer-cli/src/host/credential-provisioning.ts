@@ -47,11 +47,15 @@ import {
   readHostPidMetadata,
 } from "./pid-metadata";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
+import {
+  hostFloorRefusal,
+  isHostBelowCompatibilityFloor,
+} from "./compat-recovery";
 
 // Post-install host-credential provisioning: the short-lived stream
 // connection that leaves a freshly-installed host holding its own
 // `aud: "host"` credential instead of waiting for the first client with a
-// mint flow (the GUI, `monitor`) to happen to connect.
+// mint flow (the GUI) to happen to connect.
 //
 // Why a stream connection and not an RPC: the delegated-credential handoff is
 // a stream-protocol capability. The host reports `hostCredentialState` on
@@ -84,7 +88,7 @@ import { CLI_CLIENT_IDENTITY } from "../cli-version";
 // `host service install`, `host ensure`, `login`) already did its own work,
 // so callers render failures as warnings, never as a failed command. An
 // unprovisioned host is credentialed by the next client that connects with a
-// mint flow (Desktop, `monitor`) or by a later `traycer login` - but on a
+// mint flow (Desktop) or by a later `traycer login` - but on a
 // machine without Desktop nothing connects on its own, so the warnings point
 // at `traycer host doctor` rather than promising a self-heal.
 
@@ -104,6 +108,7 @@ export type HostCredentialProvisionOutcome =
   // host's id predates the UUID format authn requires - no client can mint
   // for that last one.
   | { readonly kind: "unsupported" }
+  | { readonly kind: "host-update-required" }
   // The host asked, this run did not hand it a credential - authn
   // unreachable, mint rejected, another client superseded us, or the mint
   // simply never settled inside the budget - AND no later ack reported
@@ -220,11 +225,18 @@ export async function provisionInstalledHostCredential(
   let inFlightRevalidation: Promise<unknown> | null = null;
 
   // The endpoint provider is synchronous, so a poller keeps a mutable slot
-  // fresh (the monitor's pattern): the freshly-started host writes its pid
+  // fresh: the freshly-started host writes its pid
   // metadata some time after the service start, and dials retry through
   // `null` until it appears. A good endpoint is never overwritten with null -
   // a momentarily-absent pid file keeps the last-known URL.
   let endpoint: HostTransportEndpoint | null = null;
+  const hostVersions = new WeakMap<HostInstance, string>();
+  let acknowledgedHost: HostInstance | null = null;
+  const acknowledgedHostVersion = (): string | undefined =>
+    acknowledgedHost === null ||
+    !processReleasedHosts.isCurrent(acknowledgedHost)
+      ? undefined
+      : hostVersions.get(acknowledgedHost);
   let pollInFlight = false;
   const refreshEndpoint = async (): Promise<void> => {
     if (pollInFlight) return;
@@ -239,6 +251,10 @@ export async function provisionInstalledHostCredential(
         isValidLocalHostWebsocketUrl(metadata.websocketUrl)
       ) {
         observeHostInstance(metadata);
+        hostVersions.set(
+          processReleasedHosts.currentInstance(metadata.hostId),
+          metadata.version,
+        );
         endpoint = {
           hostId: metadata.hostId,
           websocketUrl: metadata.websocketUrl,
@@ -398,7 +414,7 @@ export async function provisionInstalledHostCredential(
     // common case, not an edge one. `auth: null` (correct only for a client
     // that has no revalidator) would make that first UNAUTHORIZED terminal,
     // and the host would never be minted for at all. Route reconnect recovery
-    // through the person's one locked, single-flight `rotate`, as the monitor does, so a
+    // through the person's one locked, single-flight `rotate`, so a
     // probe refresh and a concurrent desktop refresh cannot double-spend the
     // refresh token.
     const streamAuth: StreamAuthRevalidator = {
@@ -476,6 +492,7 @@ export async function provisionInstalledHostCredential(
           refusedBy.set(details, instance);
         },
         admitted: (instance) => {
+          acknowledgedHost = instance;
           doorRetried = false;
           return tokens.admitted(instance);
         },
@@ -572,6 +589,14 @@ export async function provisionInstalledHostCredential(
     ): Promise<HostCredentialProvisionOutcome> => {
       const ended = await endingOutcomeNow();
       if (ended !== null) return ended;
+      if (
+        endpoint !== null &&
+        releasedSignOn.hosts
+          .currentInstance(endpoint.hostId)
+          .registrationFor?.(lease.identity.userId)?.pending === true
+      ) {
+        return { kind: "mint-unavailable" };
+      }
       const deferred = deferredNotAdmitted();
       if (deferred !== null) return mintRefusalOutcome(deferred);
       if (
@@ -651,6 +676,7 @@ export async function provisionInstalledHostCredential(
         if (ended !== null) return ended;
         continue;
       }
+      acknowledgedHost = null;
       const { observation, session } = await observeNextAck(
         activeClient,
         (resolver) => {
@@ -701,8 +727,11 @@ export async function provisionInstalledHostCredential(
           // `mintInvoked` is true and a quiet ack is the normal
           // re-verification path, not a withheld mint.)
           if (!mintInvoked) {
-            mintWithheld = true;
             session.close();
+            if (isHostBelowCompatibilityFloor(acknowledgedHostVersion())) {
+              return { kind: "host-update-required" };
+            }
+            mintWithheld = true;
             break;
           }
           // Non-active: the client is minting (first time) or re-delivering a
@@ -781,6 +810,12 @@ export async function provisionInstalledHostCredential(
           // determinism exit).
           sawSilentOpen = true;
           consecutiveSilentOpens += 1;
+          if (
+            consecutiveSilentOpens >= SILENT_OPEN_CONFIRMATIONS &&
+            isHostBelowCompatibilityFloor(acknowledgedHostVersion())
+          ) {
+            return { kind: "host-update-required" };
+          }
           break;
         case "fatal": {
           options.logger.warn(
@@ -804,6 +839,17 @@ export async function provisionInstalledHostCredential(
           // `unsupported` through the withheld-mint path instead.)
           const reason = observation.reason;
           if (reason !== null && reason.kind === "fatalError") {
+            const owner = refusedBy.get(reason.details);
+            if (
+              hostFloorRefusal(
+                reason.details.code,
+                owner === undefined
+                  ? acknowledgedHostVersion()
+                  : hostVersions.get(owner),
+              ) !== null
+            ) {
+              return { kind: "host-update-required" };
+            }
             const admissionError = localTeamAdmissionCliError(reason.details);
             if (admissionError !== null)
               return { kind: "error", message: admissionError.message };
@@ -947,6 +993,12 @@ function observeNextAck(
       finish({ kind: "token-refused" }, true);
     });
     session.onStatusChange((status, reason, retryCause) => {
+      if (
+        retryCause?.doorReason === "registering" ||
+        (reason?.kind === "fatalError" &&
+          reason.details.doorReason === "registering")
+      )
+        return;
       if (retryCause && retryCause.doorReason !== undefined) onDoorRetry();
       // A retryable refusal that carries the door's reason (a claimed host
       // that has not read its owner yet answers `not_admitted`) is retried

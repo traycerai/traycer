@@ -1,5 +1,9 @@
 import type { ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useMutation,
+} from "@tanstack/react-query";
 import {
   PROVIDER_DISPLAY_NAMES,
   PROVIDER_PROFILE_ACCENT_COLORS,
@@ -19,13 +23,11 @@ import {
 } from "@/components/providers/__tests__/profile-pin-fixtures";
 import type { ProviderNativeCapabilities } from "@traycer/protocol/host/provider-native-schemas";
 import {
+  HostRpcError,
   HostTransportFailureError,
   RetryableTransportError,
-} from "@traycer-clients/shared/host-transport/host-messenger";
-import type {
-  HostRpcError,
-  ResponseOfMethod,
-  RequestOfMethod,
+  type RequestOfMethod,
+  type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ProfileRecordEnablementResult } from "@traycer-clients/shared/host-client/provider-profile-enablement";
@@ -41,7 +43,8 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { agentGuiListHarnessesV91 } from "@traycer/protocol/host/agent/gui/contracts";
 import type { HostRpcRegistry } from "@/lib/host";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
+import { HOST_RESTARTING_FATAL_CODE } from "@traycer/protocol/framework/ws-protocol";
 import {
   PROVIDER_SETTINGS_UNREADABLE_COPY,
   PROVIDER_SETTINGS_UNREADABLE_MESSAGE_PREFIX,
@@ -90,6 +93,21 @@ function render(ui: ReactNode): RenderResult {
   });
 }
 
+function PendingAwaitLoginMutation(props: {
+  readonly hostId: string;
+}): ReactNode {
+  const mutation = useMutation<void, Error, void, { readonly hostId: string }>({
+    mutationKey: providersMutationKeys.awaitLogin(),
+    mutationFn: () => new Promise<void>(() => undefined),
+    onMutate: () => ({ hostId: props.hostId }),
+  });
+  return (
+    <button type="button" onClick={() => mutation.mutate()}>
+      Start pending await login
+    </button>
+  );
+}
+
 // Radix Tabs activates on mouseDown (not click). Helper keeps assertions short.
 function selectTab(name: string): void {
   fireEvent.mouseDown(screen.getByRole("tab", { name }));
@@ -124,7 +142,7 @@ type AwaitLoginVariables = {
     readonly providerId: ProviderCliState["providerId"];
     readonly profileId: string | null;
   };
-  readonly signal: AbortSignal | undefined;
+  readonly signal: AbortSignal;
   readonly readsProfileOutcome: boolean;
 };
 type AwaitLoginOptions = {
@@ -305,7 +323,6 @@ const providerMocks = vi.hoisted(() => {
     refreshProfileStatusMutate: vi.fn(() => Promise.resolve()),
     setApiKeyMutate: vi.fn(),
     clearApiKeyMutate: vi.fn(),
-    setTerminalAgentArgsMutate: vi.fn(),
     setEnvOverrideMutate: vi.fn(),
     setEnvOverrideVariables:
       vi.fn<(variables: SetEnvOverrideVariables) => void>(),
@@ -406,11 +423,13 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
   useGuiHarnessesQuery: () => ({ data: undefined, isPending: false }),
 }));
 
-// The own-login row reads whether a refresh is in flight through
-// `useIsMutatingOf`; the refresh itself is `useRefreshProviders`, stubbed below.
-vi.mock("@/hooks/use-mutation-state-of", () => ({
-  useIsMutatingOf: () => 0,
-}));
+// Refresh controls use the stubbed count, while sign-in retention needs the
+// real mutation-context reader from this module.
+vi.mock("@/hooks/use-mutation-state-of", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/use-mutation-state-of")>();
+  return { ...actual, useIsMutatingOf: () => 0 };
+});
 
 // The provider's Limits pick reads the watched host's usage through the layout
 // editor's own scope, which this suite does not stand up, so it is a marker
@@ -641,16 +660,6 @@ vi.mock("@/hooks/providers/use-providers-clear-api-key-mutation", () => ({
     isPending: false,
   }),
 }));
-
-vi.mock(
-  "@/hooks/providers/use-providers-set-terminal-agent-args-mutation",
-  () => ({
-    useProvidersSetTerminalAgentArgs: () => ({
-      mutate: providerMocks.setTerminalAgentArgsMutate,
-      isPending: false,
-    }),
-  }),
-);
 
 vi.mock("@/hooks/providers/use-providers-set-env-override-mutation", () => ({
   useProvidersSetEnvOverride: (
@@ -1618,7 +1627,12 @@ function accountProfile(
   });
   return aliases === undefined
     ? { ...base, enabled }
-    : { ...base, enabled, aliases: [...aliases] };
+    : {
+        ...base,
+        enabled,
+        environmentProfileId: profileId,
+        aliases: [...aliases],
+      };
 }
 
 function accountEnablementBinding(
@@ -1643,14 +1657,6 @@ function accountEnablementBinding(
 
 function renderAccountEnablementPage(options: AccountEnablementPageOptions) {
   let listCalls = 0;
-  const bindingQueryKey = hostQueryKeys.method<
-    HostRpcRegistry,
-    "environment.host.read"
-  >(options.hostId, "environment.host.read", {});
-  const statusQueryKey = hostQueryKeys.method<
-    HostRpcRegistry,
-    "environment.status"
-  >(options.hostId, "environment.status", {});
   const provider = providerState({
     providerId: "claude-code",
     selected: { kind: "bundled" },
@@ -1670,6 +1676,9 @@ function renderAccountEnablementPage(options: AccountEnablementPageOptions) {
         return {
           providers: [scopedProvider],
           native: null,
+          ...(options.providersListMinor >= 14
+            ? { profileRecordsEnvironmentId: "record-environment" }
+            : {}),
           ...(options.offersSignIns === undefined
             ? {}
             : { offersSignIns: options.offersSignIns }),
@@ -1720,9 +1729,6 @@ function renderAccountEnablementPage(options: AccountEnablementPageOptions) {
   );
   return {
     messenger,
-    pageQueryClient,
-    bindingQueryKey,
-    statusQueryKey,
     listCalls: () => listCalls,
   };
 }
@@ -2234,7 +2240,7 @@ describe("<ProvidersSettingsPanel />", () => {
       profile: recordProfile,
       additionalProfiles: [],
       offersSignIns: true,
-      providersListMinor: 12,
+      providersListMinor: 14,
       statusVersion: { major: 1, minor: 1 },
       status: () =>
         Promise.resolve(
@@ -2244,7 +2250,7 @@ describe("<ProvidersSettingsPanel />", () => {
         Promise.resolve(
           accountEnablementBinding(
             "record-settings-host",
-            "record-environment",
+            "different-host-binding",
           ),
         ),
     });
@@ -2265,16 +2271,6 @@ describe("<ProvidersSettingsPanel />", () => {
     ).getByRole("switch", { name: "Allow agents to use Work" });
     expect(triggerSwitch).toHaveProperty("disabled", false);
     expect(triggerSwitch.getAttribute("aria-disabled")).toBeNull();
-    await waitFor(() =>
-      expect(
-        fixture.pageQueryClient.getQueryState(fixture.bindingQueryKey)?.status,
-      ).toBe("success"),
-    );
-    expect(
-      fixture.pageQueryClient.getQueryData(fixture.bindingQueryKey),
-    ).toEqual(
-      accountEnablementBinding("record-settings-host", "record-environment"),
-    );
 
     fireEvent.click(triggerSwitch);
     await waitFor(() =>
@@ -2310,7 +2306,7 @@ describe("<ProvidersSettingsPanel />", () => {
       profile: accountProfile("record-profile", "Work", true, []),
       additionalProfiles: [],
       offersSignIns: true,
-      providersListMinor: 12,
+      providersListMinor: 14,
       statusVersion: { major: 1, minor: 1 },
       status: () =>
         Promise.resolve(
@@ -2321,16 +2317,6 @@ describe("<ProvidersSettingsPanel />", () => {
           accountEnablementBinding("record-manage-host", "record-environment"),
         ),
     });
-    await waitFor(() =>
-      expect(
-        fixture.pageQueryClient.getQueryState(fixture.bindingQueryKey)?.status,
-      ).toBe("success"),
-    );
-    expect(
-      fixture.pageQueryClient.getQueryData(fixture.bindingQueryKey),
-    ).toEqual(
-      accountEnablementBinding("record-manage-host", "record-environment"),
-    );
     await screen.findByRole("button", { name: "Manage profile" });
     fireEvent.click(screen.getByRole("button", { name: "Manage profile" }));
     const dialog = await screen.findByRole("dialog", { name: "Edit profile" });
@@ -2363,7 +2349,7 @@ describe("<ProvidersSettingsPanel />", () => {
         accountProfile("other-enabled-profile", "Other", true, undefined),
       ],
       offersSignIns: true,
-      providersListMinor: 12,
+      providersListMinor: 14,
       statusVersion: null,
       status: () =>
         Promise.reject(new Error("Unexpected environment status request")),
@@ -2412,7 +2398,7 @@ describe("<ProvidersSettingsPanel />", () => {
     ).toHaveLength(0);
   });
 
-  it("routes an aliases row on a 10.11 computer through the person's session", async () => {
+  it("requires a host update when a record list lacks a witness", async () => {
     const fixture = renderAccountEnablementPage({
       hostId: "record-legacy-host",
       providerEnabled: true,
@@ -2442,27 +2428,14 @@ describe("<ProvidersSettingsPanel />", () => {
     const triggerSwitch = within(triggerContainer).getByRole("switch", {
       name: "Allow agents to use Work",
     });
-    await waitFor(() =>
-      expect(
-        fixture.pageQueryClient.getQueryState(fixture.bindingQueryKey)?.status,
-      ).toBe("success"),
-    );
-    expect(
-      fixture.pageQueryClient.getQueryData(fixture.bindingQueryKey),
-    ).toEqual(
-      accountEnablementBinding("record-legacy-host", "record-environment"),
-    );
     fireEvent.click(triggerSwitch);
 
     await waitFor(() =>
-      expect(providerMocks.setProfileRecordEnabled).toHaveBeenCalledWith(
-        "record-environment",
-        "claude",
-        { profileId: "record-profile", enabled: false },
-        expect.any(AbortSignal),
+      expectProfileEnablementToast(
+        "This needs a newer Traycer host. Update the host to continue.",
       ),
     );
-    await waitFor(() => expect(fixture.listCalls()).toBe(2));
+    expect(providerMocks.setProfileRecordEnabled).not.toHaveBeenCalled();
     expect(
       fixture.messenger.calls.filter(
         (call) => call.method === "providers.setProfileEnabled",
@@ -2477,7 +2450,7 @@ describe("<ProvidersSettingsPanel />", () => {
       profile: accountProfile("record-profile", "Work", true, []),
       additionalProfiles: [],
       offersSignIns: true,
-      providersListMinor: 12,
+      providersListMinor: 14,
       statusVersion: { major: 1, minor: 1 },
       status: () =>
         Promise.resolve(
@@ -2506,11 +2479,6 @@ describe("<ProvidersSettingsPanel />", () => {
     const rowSwitch = within(
       screen.getByRole("group", { name: "Work profile controls" }),
     ).getByRole("switch", { name: "Allow agents to use Work" });
-    await waitFor(() =>
-      expect(
-        fixture.pageQueryClient.getQueryState(fixture.bindingQueryKey)?.status,
-      ).toBe("success"),
-    );
     for (const blockedSwitch of [triggerSwitch, rowSwitch]) {
       expect(blockedSwitch.getAttribute("aria-disabled")).toBe("true");
       expect(tooltipTextNear(blockedSwitch)).toBe(
@@ -2546,7 +2514,7 @@ describe("<ProvidersSettingsPanel />", () => {
         profile: accountProfile("record-profile", "Work", true, []),
         additionalProfiles: [],
         offersSignIns: true,
-        providersListMinor: 12,
+        providersListMinor: 14,
         statusVersion: { major: 1, minor: 1 },
         status: () =>
           Promise.resolve(
@@ -2572,155 +2540,12 @@ describe("<ProvidersSettingsPanel />", () => {
       const triggerSwitch = within(triggerContainer).getByRole("switch", {
         name: "Allow agents to use Work",
       });
-      await waitFor(() =>
-        expect(
-          fixture.pageQueryClient.getQueryState(fixture.bindingQueryKey)
-            ?.status,
-        ).toBe("success"),
-      );
-      expect(
-        fixture.pageQueryClient.getQueryData(fixture.bindingQueryKey),
-      ).toEqual(
-        accountEnablementBinding(`record-${kind}-host`, "record-environment"),
-      );
       fireEvent.click(triggerSwitch);
 
       await waitFor(() => expect(fixture.listCalls()).toBe(2));
       await waitFor(() => expectProfileEnablementToast(message));
       expect(providerMocks.setProfileRecordEnabled).toHaveBeenCalledTimes(1);
       expect(providerMocks.setProfileEnabledMutate).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([
-    {
-      label: "unknown environment source",
-      statusVersion: null,
-      mode: "unknown" as const,
-    },
-    {
-      label: "own_settings",
-      statusVersion: { major: 1, minor: 1 },
-      mode: "own-settings" as const,
-    },
-    {
-      label: "pending status",
-      statusVersion: { major: 1, minor: 1 },
-      mode: "pending" as const,
-    },
-    {
-      label: "failed binding",
-      statusVersion: { major: 1, minor: 1 },
-      mode: "failed" as const,
-    },
-  ])(
-    "does not write and shows the generic toast for $label",
-    async ({ statusVersion, mode }) => {
-      let finishPendingStatus: () => void = () => {};
-      const pendingStatus = new Promise<EnvironmentStatusResponseV13>(
-        (resolve) => {
-          finishPendingStatus = () =>
-            resolve(
-              environmentStatusFixture({ principal: { kind: "personal" } }),
-            );
-        },
-      );
-      const fixture = renderAccountEnablementPage({
-        hostId: `record-${mode}-host`,
-        providerEnabled: true,
-        profile: accountProfile("record-profile", "Work", true, []),
-        additionalProfiles: [],
-        offersSignIns: true,
-        providersListMinor: 12,
-        statusVersion,
-        status: () => {
-          if (mode === "pending") return pendingStatus;
-          if (mode === "own-settings") {
-            return Promise.resolve(
-              environmentStatusFixture({
-                principal: null,
-                planes: {
-                  records: "local",
-                  broker: "local",
-                  room: "local",
-                },
-              }),
-            );
-          }
-          if (mode === "failed") {
-            return Promise.resolve(
-              environmentStatusFixture({ principal: { kind: "personal" } }),
-            );
-          }
-          return Promise.reject(
-            new Error("Environment status must not be requested"),
-          );
-        },
-        binding: () => {
-          if (mode === "failed") {
-            return Promise.reject(new Error("Environment binding unavailable"));
-          }
-          return Promise.resolve(
-            accountEnablementBinding(
-              `record-${mode}-host`,
-              "record-environment",
-            ),
-          );
-        },
-      });
-      const triggerButton = await screen.findByRole("button", {
-        name: "Claude Code profile: Work",
-      });
-      const triggerContainer = triggerButton.parentElement;
-      if (triggerContainer === null) {
-        throw new Error(
-          "Expected the profile picker to contain its trigger switch.",
-        );
-      }
-      const triggerSwitch = within(triggerContainer).getByRole("switch", {
-        name: "Allow agents to use Work",
-      });
-      if (mode === "own-settings") {
-        await waitFor(() =>
-          expect(
-            fixture.pageQueryClient.getQueryState(fixture.statusQueryKey)
-              ?.status,
-          ).toBe("success"),
-        );
-      }
-      if (mode === "failed") {
-        await waitFor(() =>
-          expect(
-            fixture.pageQueryClient.getQueryState(fixture.bindingQueryKey)
-              ?.status,
-          ).toBe("error"),
-        );
-      }
-      fireEvent.click(triggerSwitch);
-
-      await waitFor(() =>
-        expectProfileEnablementToast("Couldn't update profile availability."),
-      );
-      expect(providerMocks.setProfileRecordEnabled).not.toHaveBeenCalled();
-      expect(providerMocks.setProfileEnabledMutate).not.toHaveBeenCalled();
-      if (mode === "pending") {
-        await act(() => {
-          finishPendingStatus();
-          return pendingStatus;
-        });
-        await waitFor(() =>
-          expect(
-            fixture.pageQueryClient.getQueryState(fixture.bindingQueryKey)
-              ?.status,
-          ).toBe("success"),
-        );
-        expect(
-          fixture.pageQueryClient.getQueryData(fixture.bindingQueryKey),
-        ).toEqual(
-          accountEnablementBinding(`record-${mode}-host`, "record-environment"),
-        );
-        expect(providerMocks.setProfileRecordEnabled).not.toHaveBeenCalled();
-      }
     },
   );
 
@@ -3113,6 +2938,7 @@ describe("<ProvidersSettingsPanel />", () => {
         ],
         native: null,
         offersSignIns: true,
+        profileRecordsEnvironmentId: "record-environment",
       };
     };
     const { client } = buildEnvironmentClient({
@@ -3137,6 +2963,7 @@ describe("<ProvidersSettingsPanel />", () => {
             kind: "signed-in",
             profileId: signedInProfile.profileId,
           },
+          profileOutcomeEnvironmentId: "record-environment",
         }),
       },
     });
@@ -3145,9 +2972,9 @@ describe("<ProvidersSettingsPanel />", () => {
     hostScopeMocks.hostId = "host-1";
     hostScopeMocks.client = { getActiveHostId: () => "host-1" };
     recordNegotiatedHostManifest("host-1", {
-      "providers.list": { major: 10, minor: 12 },
+      "providers.list": { major: 10, minor: 14 },
       "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 4 },
+      "providers.awaitLogin": { major: 2, minor: 6 },
     });
     providerMocks.startLoginMutate.mockImplementation((_variables, options) => {
       options.onSuccess({
@@ -3274,6 +3101,7 @@ describe("<ProvidersSettingsPanel />", () => {
       ],
       native: null,
       offersSignIns: true,
+      profileRecordsEnvironmentId: "record-environment",
     });
     const echoState = (
       profiles: readonly ProviderProfile[],
@@ -3329,6 +3157,7 @@ describe("<ProvidersSettingsPanel />", () => {
                   kind: "signed-in",
                   profileId: signedInProfile.profileId,
                 },
+                profileOutcomeEnvironmentId: "record-environment",
               };
         },
       },
@@ -3351,9 +3180,9 @@ describe("<ProvidersSettingsPanel />", () => {
       startSignIn: true,
     });
     recordNegotiatedHostManifest("host-reauth-page", {
-      "providers.list": { major: 10, minor: 12 },
+      "providers.list": { major: 10, minor: 14 },
       "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 4 },
+      "providers.awaitLogin": { major: 2, minor: 6 },
     });
     providerMocks.startLoginMutate.mockImplementation((variables, options) => {
       options.onSuccess({
@@ -3787,6 +3616,264 @@ describe("<ProvidersSettingsPanel />", () => {
 
     expect(screen.getByText("Connecting to the remote host…")).toBeDefined();
     expect(screen.queryByText(/Couldn't reach the host/)).toBeNull();
+    expect(screen.queryByText(/Couldn't load provider state/)).toBeNull();
+  });
+
+  async function openAddProfileWithPendingAwait(listFailure: Error) {
+    const hostId = "host-await-list-retention";
+    let listCalls = 0;
+    const candidate: ProviderCliCandidate = {
+      kind: "bundled",
+      path: "/bundled/claude",
+      version: "1.0.0",
+      available: true,
+      versionPending: false,
+    };
+    const existingProfile = pinProfile({
+      profileId: "existing-profile",
+      label: "Existing",
+      kind: "managed",
+      enabled: true,
+      authStatus: "authenticated",
+      aliases: [],
+      personNotice: null,
+      terminalOnThisComputer: false,
+      otherNames: [],
+    });
+    const listResponse: ResponseOfMethod<HostRpcRegistry, "providers.list"> = {
+      providers: [
+        {
+          ...providerState({
+            providerId: "claude-code",
+            selected: { kind: "bundled" },
+            candidates: [candidate],
+            envOverrides: [],
+            nativeCapabilities: FULL_TABS,
+            profiles: [existingProfile],
+          }),
+          loginCapability: {
+            oauthArgs: ["auth", "login"],
+            token: null,
+            codePaste: null,
+            terminalLogin: null,
+            remoteSafe: {},
+            selfOpensBrowser: null,
+          },
+        },
+      ],
+      native: null,
+      offersSignIns: true,
+      profileRecordsEnvironmentId: "record-environment",
+    };
+    const { client, messenger } = buildEnvironmentClient({
+      hostId,
+      handlers: {
+        "providers.list": () => {
+          listCalls += 1;
+          if (listCalls > 1) throw listFailure;
+          return listResponse;
+        },
+        "providers.awaitLogin": () =>
+          new Promise<
+            ResponseOfMethod<HostRpcRegistry, "providers.awaitLogin">
+          >(() => undefined),
+      },
+    });
+    providerMocks.liveList = true;
+    providerMocks.liveClient = client;
+    hostScopeMocks.hostId = hostId;
+    hostScopeMocks.client = { getActiveHostId: () => hostId };
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId, hostName: "dev-box" },
+    });
+    recordNegotiatedHostManifest(hostId, {
+      "providers.list": { major: 10, minor: 14 },
+      "providers.startLogin": { major: 1, minor: 5 },
+      "providers.awaitLogin": { major: 2, minor: 6 },
+    });
+    providerMocks.startLoginMutate.mockImplementation((_variables, options) => {
+      options.onSuccess({
+        url: "https://example.test/sign-in",
+        started: true,
+        profileId: "pending-profile",
+      });
+    });
+
+    const pageQueryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    rtlRender(
+      <QueryClientProvider client={pageQueryClient}>
+        <TooltipProvider>
+          <ProvidersSettingsPanel />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    await screen.findByRole("tab", { name: "Profiles & Limits" });
+    openProfilesTab();
+    expect(railProviderRow(/^Claude Code/, false)).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Add a profile" }));
+    await screen.findByRole("dialog", { name: "Add a profile" });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => {
+      expect(
+        messenger.calls.filter(
+          (call) => call.method === "providers.awaitLogin",
+        ),
+      ).toHaveLength(1);
+      expect(
+        pageQueryClient.isMutating({
+          mutationKey: providersMutationKeys.awaitLogin(),
+        }),
+      ).toBe(1);
+    });
+
+    const listQuery = pageQueryClient
+      .getQueryCache()
+      .findAll()
+      .find((query) => query.queryKey.includes("providers.list"));
+    if (listQuery === undefined)
+      throw new Error("providers.list query was not cached");
+    const listKey = listQuery.queryKey;
+    return { listKey, listCalls: () => listCalls, messenger, pageQueryClient };
+  }
+
+  async function refetchWaitingPanelList(scenario: {
+    readonly listKey: readonly unknown[];
+    readonly listCalls: () => number;
+    readonly pageQueryClient: QueryClient;
+  }): Promise<void> {
+    await scenario.pageQueryClient.refetchQueries({
+      queryKey: scenario.listKey,
+      exact: true,
+    });
+    await waitFor(() => {
+      expect(scenario.listCalls()).toBeGreaterThan(1);
+    });
+  }
+
+  it.each([
+    [
+      "an ambiguous transport drop",
+      () =>
+        new HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: "The host connection ended.",
+          requestId: "req-list-await-drop",
+          method: "providers.list",
+          fatalDetails: null,
+        }),
+    ],
+    [
+      "a planned host restart",
+      () =>
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message: "The host is restarting.",
+          requestId: "req-list-await-restart",
+          method: "providers.list",
+          fatalDetails: {
+            code: HOST_RESTARTING_FATAL_CODE,
+            reason: "The host is restarting.",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+            retryable: true,
+          },
+        }),
+    ],
+  ])(
+    "keeps the open sign-in dialog after %s while that host's read is lost",
+    async (_shape, makeFailure) => {
+      const scenario = await openAddProfileWithPendingAwait(makeFailure());
+      await refetchWaitingPanelList(scenario);
+
+      expect(
+        scenario.pageQueryClient.getMutationCache().find({
+          mutationKey: providersMutationKeys.awaitLogin(),
+          exact: true,
+        })?.state.context,
+      ).toEqual({ hostId: "host-await-list-retention" });
+      expect(railProviderRow(/^Claude Code/, true)).toBeDefined();
+      expect(
+        screen.getByRole("dialog", { name: "Add a profile" }),
+      ).toBeDefined();
+      expect(screen.queryByText(/Couldn't reach the host/)).toBeNull();
+    },
+  );
+
+  it("shows the generic list error even while a same-host sign-in is pending", async () => {
+    providerMocks.listResult.isError = true;
+    providerMocks.listResult.error = {
+      message: "The provider settings read failed.",
+      code: "RPC_ERROR",
+    };
+    const pageQueryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    rtlRender(
+      <QueryClientProvider client={pageQueryClient}>
+        <PendingAwaitLoginMutation hostId="host-a" />
+        <TooltipProvider>
+          <ProvidersSettingsPanel />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Start pending await login" }),
+    );
+    await waitFor(() => {
+      expect(
+        pageQueryClient.isMutating({
+          mutationKey: providersMutationKeys.awaitLogin(),
+        }),
+      ).toBe(1);
+    });
+
+    expect(screen.getByText(/Couldn't load provider state/)).toBeDefined();
+    expect(screen.queryByText(/Couldn't reach the host/)).toBeNull();
+  });
+
+  it("does not keep a transport-failed list for a sign-in waiting on another host", async () => {
+    providerMocks.listResult.isError = true;
+    providerMocks.listResult.error = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "The host connection ended.",
+      requestId: "req-other-host-list-drop",
+      method: "providers.list",
+      fatalDetails: null,
+    });
+    const pageQueryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    rtlRender(
+      <QueryClientProvider client={pageQueryClient}>
+        <PendingAwaitLoginMutation hostId="host-b" />
+        <TooltipProvider>
+          <ProvidersSettingsPanel />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Start pending await login" }),
+    );
+    await waitFor(() => {
+      expect(
+        pageQueryClient.isMutating({
+          mutationKey: providersMutationKeys.awaitLogin(),
+        }),
+      ).toBe(1);
+    });
+
+    expect(screen.getByText(/Couldn't reach the host/)).toBeDefined();
     expect(screen.queryByText(/Couldn't load provider state/)).toBeNull();
   });
 
@@ -6257,93 +6344,6 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(screen.queryByRole("textbox", { name: "Search skills" })).toBeNull();
   });
 
-  it("does not flush terminal-agent args on keystroke alone", () => {
-    providerMocks.listResult.data = {
-      providers: [
-        providerState({
-          providerId: "claude-code",
-          selected: { kind: "bundled" },
-          candidates: [],
-          envOverrides: [],
-          nativeCapabilities: FULL_TABS,
-        }),
-      ],
-    };
-    providerMocks.setTerminalAgentArgsMutate.mockClear();
-
-    render(
-      <TooltipProvider>
-        <ProvidersSettingsPanel />
-      </TooltipProvider>,
-    );
-
-    selectTab("CLI & Args");
-    const input = screen.getByPlaceholderText("--dangerously-skip-permissions");
-    fireEvent.change(input, { target: { value: "--foo" } });
-
-    expect(providerMocks.setTerminalAgentArgsMutate).not.toHaveBeenCalled();
-  });
-
-  it("saves terminal-agent args once across the post-save remount", () => {
-    // `TerminalAgentArgsSection` is keyed on `state.terminalAgentArgs`, so a
-    // successful save remounts it. That remount is the dangerous moment: any
-    // commit-on-unmount or commit-on-mount path would re-fire the mutation
-    // with the value it just saved. The `next === saved` guard in `commit()`
-    // plus having no unmount cleanup is what keeps it at exactly one call.
-    const args = "--foo";
-    providerMocks.listResult.data = {
-      providers: [
-        providerState({
-          providerId: "claude-code",
-          selected: { kind: "bundled" },
-          candidates: [],
-          envOverrides: [],
-          nativeCapabilities: FULL_TABS,
-        }),
-      ],
-    };
-    providerMocks.setTerminalAgentArgsMutate.mockClear();
-
-    const view = render(
-      <TooltipProvider>
-        <ProvidersSettingsPanel />
-      </TooltipProvider>,
-    );
-
-    selectTab("CLI & Args");
-    const input = screen.getByPlaceholderText("--dangerously-skip-permissions");
-    fireEvent.change(input, { target: { value: args } });
-    fireEvent.blur(input);
-
-    expect(providerMocks.setTerminalAgentArgsMutate).toHaveBeenCalledTimes(1);
-    expect(providerMocks.setTerminalAgentArgsMutate).toHaveBeenCalledWith({
-      providerId: "claude-code",
-      terminalAgentArgs: args,
-    });
-
-    // The host now reports the saved value: the key changes and the section
-    // remounts with `saved === draft`.
-    providerMocks.listResult.data = {
-      providers: [
-        providerState({
-          providerId: "claude-code",
-          selected: { kind: "bundled" },
-          candidates: [],
-          envOverrides: [],
-          nativeCapabilities: FULL_TABS,
-          terminalAgentArgs: args,
-        }),
-      ],
-    };
-    view.rerender(
-      <TooltipProvider>
-        <ProvidersSettingsPanel />
-      </TooltipProvider>,
-    );
-
-    expect(providerMocks.setTerminalAgentArgsMutate).toHaveBeenCalledTimes(1);
-  });
-
   it("does not render profile management when the host reports no profiles", () => {
     render(
       <TooltipProvider>
@@ -8466,6 +8466,54 @@ describe("<ProvidersSettingsPanel />", () => {
         source: "Add profile",
       },
     });
+  });
+
+  it("keeps the host update message in Settings when Add lacks the outcome environment", async () => {
+    const list = {
+      providers: [codexWithManaged(workProfileSignedInAs("work@example.test"))],
+      native: null,
+      offersSignIns: true,
+    };
+    const { client } = buildEnvironmentClient({
+      hostId: "host-update-fixture",
+      handlers: {
+        "providers.list": () => list,
+        "providers.awaitLogin": () => ({
+          state: null,
+          existingProfileId: null,
+          codeRejected: false,
+          refusal: null,
+          profileOutcome: { kind: "signed-in", profileId: "new-profile" },
+        }),
+      },
+    });
+    providerMocks.liveList = true;
+    providerMocks.liveClient = client;
+    hostScopeMocks.hostId = "host-update-fixture";
+    hostScopeMocks.client = { getActiveHostId: () => "host-update-fixture" };
+    providerMocks.startLoginMutate.mockImplementation((_variables, options) => {
+      options.onSuccess({
+        url: "https://example.test/sign-in",
+        started: true,
+        profileId: "new-profile",
+      });
+    });
+
+    render(
+      <TooltipProvider>
+        <ProvidersSettingsPanel />
+      </TooltipProvider>,
+    );
+    await screen.findByRole("tab", { name: "Profiles & Limits" });
+    openProfilesTab();
+    fireEvent.click(screen.getByRole("button", { name: "Add a profile" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a profile" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+
+    await within(dialog).findByText(HOST_UNSUPPORTED_MESSAGE);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.getByText(HOST_UNSUPPORTED_MESSAGE)).toBeTruthy();
+    expect(providerMocks.cancelLoginMutate).not.toHaveBeenCalled();
   });
 
   it("clears the sign-in failure banner when a new attempt starts and stays clear through its success", async () => {

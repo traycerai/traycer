@@ -70,12 +70,13 @@ export function openBotWithDraft(
   sessionHostId: string,
   text: string,
 ): void {
-  const current = readComposerDraftSnapshot(bot.id);
+  const address = { epicId: taskId, chatId: bot.id };
+  const current = readComposerDraftSnapshot(address);
   // A null selection puts the caret at the end of the new content.
   useComposerDraftStore
     .getState()
     .replaceDraft(
-      bot.id,
+      address,
       appendBlocks(current.content, [
         { type: "paragraph", content: [{ type: "text", text }] },
       ]),
