@@ -402,6 +402,7 @@ export function buildHostStreamClient(params: {
       door: appHostDoorObserver(params.target.hostId),
       // The same as the runtime messenger: the first builder of this session sets it.
       showsNobodySignedIn: true,
+      showsLocalRecordStalled: true,
       onState: noteHostTokenRefusal,
       cloudAuthorized: params.cloudAuthorized,
       auth: params.auth,
@@ -520,6 +521,7 @@ export function buildHostStreamClient(params: {
     initialBackoffMs: DEFAULT_INITIAL_BACKOFF_MS,
     maxBackoffMs: DEFAULT_MAX_BACKOFF_MS,
     clientIdentity: getGuiClientIdentity(),
+    showsLocalRecordStalled: true,
   });
   if (params.watchHostTokens) {
     const stopWatching = params.hostTokens.subscribe((change) => {

@@ -1,3 +1,4 @@
+import { useHostPreviousAccount } from "@/hooks/host/use-host-previous-account";
 import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import { useMemo, useState } from "react";
 import {
@@ -77,6 +78,9 @@ export function useWindowNarration(): WindowNarrationReading {
   // this arm is about and the grace would collapse in the state it exists for.
   const localHostId = useReactiveLocalHostId();
   const doorState = useHostDoorState(effectiveHostId ?? targetHostId);
+  const previousAccount = useHostPreviousAccount(
+    attached ? (effectiveHostId ?? targetHostId) : null,
+  );
   const hostClaim = useHostClaim(effectiveHostId ?? targetHostId, doorState);
   // WHETHER DISCOVERY HAS ANSWERED, which the authority's own projection
   // cannot say: its leases are a map over the fleet it has been given, so an
@@ -139,6 +143,7 @@ export function useWindowNarration(): WindowNarrationReading {
       discoveryConcluded,
       localHostId,
       doorState,
+      previousAccount,
       hostClaim,
     };
     return {
@@ -155,6 +160,7 @@ export function useWindowNarration(): WindowNarrationReading {
     localHostExpected,
     localHostId,
     doorState,
+    previousAccount,
     hostClaim,
     targetHostId,
     updateCandidate,

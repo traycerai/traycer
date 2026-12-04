@@ -1,3 +1,7 @@
+import {
+  CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
+  HOST_RESTARTING_FATAL_CODE,
+} from "@traycer/protocol/framework/ws-protocol";
 import { schemaVersionSchema } from "@traycer/protocol/framework/ws-protocol";
 import type { HostTransportEndpoint } from "./host-messenger";
 import {
@@ -141,6 +145,7 @@ export type HostBearerSourceProvider = (
 export interface WsStreamClientOptions<
   Registry extends VersionedStreamRpcRegistry,
 > {
+  readonly showsLocalRecordStalled?: boolean;
   readonly registry: Registry;
   /**
    * The host this client talks to, or `null` for a client with no host
@@ -723,6 +728,10 @@ export class WsStreamClient<
       initialBackoffMs: this.options.initialBackoffMs,
       maxBackoffMs: this.options.maxBackoffMs,
       clientIdentity: this.clientIdentity,
+      capabilities:
+        this.options.showsLocalRecordStalled === true
+          ? [CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1]
+          : undefined,
       onDispose: () => removeSession(),
       onManifest: (manifest, subscribedMethod, support, handshakeHostId) =>
         this.applyHostManifest(
@@ -1736,6 +1745,7 @@ type ExtractOpenRequest<MethodRegistry> =
     : unknown;
 
 interface StreamSessionOptions<Registry extends VersionedStreamRpcRegistry> {
+  readonly capabilities: readonly string[] | undefined;
   readonly method: keyof Registry & string;
   /**
    * Read once per wire subscribe, and handed the version the params are about
@@ -2873,6 +2883,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       token,
       manifest,
       clientIdentity: this.config.clientIdentity,
+      capabilities: this.config.capabilities,
       // READ AT DIAL TIME, per redial, not captured at construction: a session
       // that reconnects after a demotion must assert the verdict it holds NOW,
       // otherwise every reconnect would silently re-authorize it. Sending
@@ -3583,7 +3594,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       details.code === STREAM_SUBSCRIBE_TIMEOUT_FATAL_CODE ||
       isRetryableSessionLifecycleFatal(this.config.method, details);
     const reason = readDoorReason(details.doorReason);
-    const namedReason = reason !== "absent";
+    const clearing =
+      details.code === HOST_RESTARTING_FATAL_CODE &&
+      details.restartIntent === undefined;
+    const namedReason = reason !== "absent" && !clearing;
     const released = this.config.releasedSignOn;
     const releasedWay = this.answersReleasedWay(details);
     if (namedReason && owner !== null)
@@ -3638,7 +3652,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // A refusal the sign-in answers is not reported, nor is a refusal of the
     // sign-in itself; a host-only token refused bare where no sign-in can
     // follow reaches the door here.
-    if (!releasedWay && !this.probing) this.reportRefusal(details, owner);
+    if (clearing || (!releasedWay && !this.probing))
+      this.reportRefusal(details, owner);
     const localAuth = this.config.localOpenAuth;
     if (localAuth !== undefined && this.openFrameHostId !== null) {
       if (this.openFrameBearer !== null) {

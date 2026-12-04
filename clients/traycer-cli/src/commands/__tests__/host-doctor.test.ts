@@ -18,6 +18,8 @@ import {
   RetryableTransportError,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
+import { HOST_RESTARTING_FATAL_CODE } from "@traycer/protocol/framework/ws-protocol";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { CommandContext } from "../../runner/runner";
 import type { RuntimeContext } from "../../runner/runtime";
 import { noopLogger } from "../../logger";
@@ -308,6 +310,55 @@ const otherHostPid = process.ppid + 1;
 describe("hostDoctorCommand asks the running host", () => {
   beforeEach(() => {
     mocks.readHostPidMetadataMock.mockResolvedValue(hostMetadata(otherHostPid));
+  });
+
+  it("reports held previous-account settings after a restart refusal and recovery Read", async () => {
+    vi.useFakeTimers();
+    try {
+      const restart = new HostRpcError({
+        code: "RPC_ERROR",
+        message: "Host restarting",
+        requestId: "doctor-restart",
+        method: "host.doctor",
+        fatalDetails: {
+          code: HOST_RESTARTING_FATAL_CODE,
+          reason: "Host restarting",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          retryable: true,
+        },
+      });
+      let firstDoctorCall = (): void => undefined;
+      const called = new Promise<void>((resolve) => {
+        firstDoctorCall = resolve;
+      });
+      mocks.callHostRpcMock.mockImplementation((method: string) => {
+        if (method === "host.previousAccount.read") {
+          return Promise.resolve({
+            held: true,
+            planRef: "doctor-plan",
+            settings: [{ providerId: "claude-code", count: 2 }],
+            signIns: 1,
+          });
+        }
+        firstDoctorCall();
+        return Promise.reject(restart);
+      });
+      const pending = hostDoctorCommand(makeCtx());
+      await called;
+      await vi.advanceTimersByTimeAsync(5_000);
+      const result = await pending;
+
+      expect(result.human).toContain("PREVIOUS_ACCOUNT_SETTINGS");
+      expect(result.human).toContain("traycer host remove-previous");
+      expect(
+        mocks.callHostRpcMock.mock.calls.filter(
+          ([method]) => method === "host.previousAccount.read",
+        ),
+      ).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps a local managed protocol-skew finding when the host doctor RPC is incompatible", async () => {

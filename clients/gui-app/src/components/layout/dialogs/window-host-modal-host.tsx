@@ -313,7 +313,7 @@ function NarratingWindowHostModal(props: {
     // there through the gate frame's own header and "Configure shell…".)
     settingsEmphasis: settled.failed || settled.slow ? "button" : "link",
   };
-  if (blocking) {
+  if (blocking || narration.cause === "local-record-stalled") {
     return <WindowHostStartupCard {...narrationProps} />;
   }
   if (narration.cause === "cold-start") {
@@ -392,7 +392,8 @@ function hasSettledFailure(
   cause: WindowNarrationCause,
   presentation: DefaultHostReadinessPresentation,
 ): SettledFailure {
-  if (cause === "no-usable-host") return { failed: true, slow: false };
+  if (cause === "no-usable-host" || cause === "local-record-stalled")
+    return { failed: true, slow: false };
   if (cause === "door-state") return { failed: false, slow: false };
   return {
     // `provisioningError` is read ONLY under this cause. Its own contract warns

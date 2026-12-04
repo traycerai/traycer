@@ -52,6 +52,8 @@ import {
   type HostOverviewSelectTab,
 } from "@/components/settings/panels/host-overview-tab-state";
 import { HostOverviewUpdateAction } from "@/components/settings/panels/host-overview-updates";
+import { PreviousAccountRemoval } from "@/components/host/previous-account";
+import { useHostPreviousAccount } from "@/hooks/host/use-host-previous-account";
 import { HostOverviewNotices } from "@/components/settings/panels/host-overview-notices";
 import { HostOverviewAccessTab } from "@/components/settings/panels/host-overview-access-tab";
 import { HostEnvironmentSection } from "@/components/settings/panels/host-environment-section";
@@ -254,6 +256,8 @@ export function HostOverviewPanel(props: {
   const { scope } = props;
   const isMobile = useIsMobileViewport();
   const host = scope.host;
+  // Only the owner or a team Admin or Editor can read a held plan.
+  const previousAccount = useHostPreviousAccount(scope.hostId);
 
   // THE SCOPE'S OWN CLIENT, read directly rather than through the ambient
   // binding.
@@ -1791,11 +1795,21 @@ export function HostOverviewPanel(props: {
   // page's only ones with deadlines.
   const notices = (
     <HostOverviewNotices
+      previousAccount={
+        previousAccount === null ? null : (
+          <PreviousAccountRemoval
+            key={host.hostId}
+            hostId={host.hostId}
+            held={previousAccount}
+            presentation={{ kind: "overview", hostName: displayName }}
+          />
+        )
+      }
       // One notice carrying what the page last knew, in place of every other
       // unreachable wording in the strip - including the update card's
       // retained "Last seen: …", whose phase the notice carries instead.
       offlineNotice={
-        offline
+        offline && previousAccount === null
           ? describeHostOfflineNotice({
               hostName: displayName,
               view: operationView,
@@ -1805,7 +1819,9 @@ export function HostOverviewPanel(props: {
       }
       // Also while a restart hides the offline line: it may be the only way
       // back for a host Settings shows from its account row.
-      offlineRetry={usable ? null : scope.retryEntryStatus}
+      offlineRetry={
+        usable || previousAccount !== null ? null : scope.retryEntryStatus
+      }
       offlineRetryPending={offlineRetryPending}
       // The ATTEMPT, when this peer speaks it. Supersedes the coarse notice
       // rather than sitting beside it — two update lines describing one
@@ -2071,7 +2087,20 @@ export function HostOverviewPanel(props: {
   return (
     <>
       <HostIdentityCard
-        host={host}
+        host={
+          previousAccount === null
+            ? host
+            : {
+                ...host,
+                health: {
+                  ...host.health,
+                  label: "Not started",
+                  detail: null,
+                  tone: "warn",
+                  live: false,
+                },
+              }
+        }
         displayName={displayName}
         version={view.hostVersion ?? host.version}
         // What the HOST says about its own work, which is the fact that decides

@@ -216,6 +216,7 @@ export function buildRawHostMessengerForTarget<
       // The same as `buildHostStreamClient`: the first builder of this
       // `(hostId, userId)` session sets it for every consumer.
       showsNobodySignedIn: true,
+      showsLocalRecordStalled: true,
       onState: noteHostTokenRefusal,
       cloudAuthorized: params.cloudAuthorized,
       auth: params.auth,
@@ -268,10 +269,12 @@ export function buildRawHostMessengerForTarget<
       hostAttestationWindowMs: HOST_POST_OPEN_ATTESTATION_WINDOW_MS,
       clientIdentity: getGuiClientIdentity(),
       doorFor: appHostDoorObserver,
+      showsLocalRecordStalled: true,
       ...localDoorBearers(
         localDoorHostTokens(params.hostTokens),
-        () => params.target,
+        params.resolveTarget,
         params.auth,
+        params.authnBaseUrl,
       ),
     }),
     remoteTransport: null,
@@ -527,10 +530,12 @@ class RuntimeHostMessenger<
       hostAttestationWindowMs: HOST_POST_OPEN_ATTESTATION_WINDOW_MS,
       clientIdentity: getGuiClientIdentity(),
       doorFor: appHostDoorObserver,
+      showsLocalRecordStalled: true,
       ...localDoorBearers(
         localDoorHostTokens(this.hostTokens),
         this.resolveTarget,
         this.auth,
+        this.authnBaseUrl,
       ),
     });
     return this.localMessenger;
@@ -1122,9 +1127,11 @@ function localDoorBearers(
   tokens: HostTokenAccess,
   resolveRow: (hostId: string) => HostDirectoryEntry | null,
   recovery: StreamAuthRevalidator | null,
+  authnBaseUrl: string,
 ): Pick<
   WsRpcClientOptions<VersionedRpcRegistry>,
   | "hostBearerFor"
+  | "previousAccountAuth"
   | "releasedSignOnFor"
   | "releasedHosts"
   | "heldTokenRefusedFor"
@@ -1132,6 +1139,14 @@ function localDoorBearers(
 > {
   const tracked = trackHostTokenMints(tokens, processReleasedHosts);
   return {
+    previousAccountAuth: ({ endpoint, bearer }) => {
+      const row = resolveRow(endpoint.hostId);
+      return row?.kind === "local" &&
+        endpoint.websocketUrl !== null &&
+        row.websocketUrl === endpoint.websocketUrl
+        ? { authnBaseUrl, bearer }
+        : null;
+    },
     hostBearerFor: hostTokenBearerFor(tracked, noteHostTokenRefusal),
     releasedSignOnFor: signInForLocalRow(resolveRow, recovery, tracked),
     releasedHosts: processReleasedHosts,
