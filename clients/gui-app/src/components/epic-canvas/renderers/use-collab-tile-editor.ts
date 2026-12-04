@@ -509,6 +509,8 @@ export function useCollabTileEditor(
               // Stop outgoing Yjs observers before ProseMirror retires cursor views.
               outgoingBinding?.destroy();
               editor.view.updateState(prepared.state);
+              if (mutations !== 0)
+                throw new Error("Successor changed during handoff");
               transferArtifactEditorPresence(editor, binding.awareness, user);
               publishFocusedCursor(editor, binding);
               if (scroller !== null) {
@@ -525,8 +527,6 @@ export function useCollabTileEditor(
                   ? undefined
                   : { previous, outgoing, successor: binding.doc },
               );
-              if (mutations !== 0)
-                throw new Error("Successor changed during handoff");
             });
           }, stopObserving);
         },

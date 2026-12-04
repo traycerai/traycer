@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
+import { observeEditorHandoff } from "@/editor-core/editor-handoff-events";
 import { useArtifactHeadingMetrics } from "../use-artifact-heading-metrics";
 import {
   useCollabTileEditor,
@@ -178,6 +179,50 @@ it("destroys the retained view when the same outgoing observer throws during ins
     });
   } finally {
     first.awareness.off("update", observer);
+    hook.unmount();
+    first.doc.destroy();
+    next.doc.destroy();
+  }
+});
+
+it("preserves a block inserted after preparation even if a handoff subscriber sets selection", async () => {
+  const first = body([["paragraph", "Old"]]);
+  const next = body([["paragraph", "Next"]]);
+  const { hook, editor, handoff } = await open(first);
+  const proposal = prepare(handoff, next);
+  let edited = false;
+  const onAwareness = () => {
+    if (edited) return;
+    edited = true;
+    const peerBlock = new Y.XmlElement("paragraph");
+    peerBlock.insert(0, [new Y.XmlText("Peer")]);
+    next.fragment.insert(0, [peerBlock]);
+  };
+  first.awareness.on("update", onAwareness);
+  let notified = false;
+  const stop = observeEditorHandoff(editor, () => {
+    notified = true;
+    editor.commands.setTextSelection(2);
+  });
+  try {
+    act(() => {
+      try {
+        proposal.install();
+      } catch (error) {
+        proposal.fallback(error);
+      }
+    });
+    expect(edited).toBe(true);
+    expect(notified).toBe(false);
+    expect(next.fragment.toJSON()).toBe(
+      "<paragraph>Peer</paragraph><paragraph>Next</paragraph>",
+    );
+    await waitFor(() =>
+      expect(hook.result.current?.getText()).toBe("Peer\n\nNext"),
+    );
+  } finally {
+    stop();
+    first.awareness.off("update", onAwareness);
     hook.unmount();
     first.doc.destroy();
     next.doc.destroy();
