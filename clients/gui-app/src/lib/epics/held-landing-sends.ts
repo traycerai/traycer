@@ -12,11 +12,12 @@
  * At the stamp's `sentAt` + {@link HELD_LANDING_SEND_DEADLINE_MS}, or at
  * load for an older stamp, the create still in flight is cancelled and one
  * window settles the send under the draft's Web Lock. A bounded startup wait
- * lets the sending account and its named host become available. The sending
- * account can make one bounded lookup, and a landed result deletes the draft.
- * Not landed, or no look, gives the send up for good: the stamp goes and the
- * text is an ordinary draft again for whoever is signed in. Nothing sends the
- * create a second time.
+ * lets the sending account and its named host become available. A landing
+ * lookup keeps its place until it answers or reaches the window's cutoff.
+ * Inconclusive replies can be retried within the window. A confirmed landing
+ * deletes the draft. A confirmed absence or an exhausted window gives the send
+ * up for good. The stamp goes and the text is an ordinary draft again. Nothing
+ * sends the create a second time.
  */
 import { toast } from "sonner";
 import { v5 as uuidv5 } from "uuid";
@@ -85,6 +86,7 @@ const DEADLINE_LOOKUP_MS = 1_000;
 const RUNNING_DEADLINE_READINESS_MS = 2_000 - DEADLINE_LOOKUP_MS;
 /** Leave a full lookup inside the ten seconds available on an overdue launch. */
 const OVERDUE_STARTUP_READINESS_MS = 10_000 - DEADLINE_LOOKUP_MS;
+const LANDING_LOOKUP_RETRY_MS = 250;
 
 /** Starting delay between tries when a read, save or delete needs retrying. */
 const SETTLE_RETRY_MS = 5_000;
@@ -101,6 +103,7 @@ const landingsSettled = new Set<() => void>();
 /** What settling a send needs of its host: a look at the epic. */
 export interface HeldLandingSendClient {
   readonly request: HostRequester<HostRpcRegistry>["request"];
+  readonly requestWithSignal: HostRequester<HostRpcRegistry>["requestWithSignal"];
 }
 
 export interface HeldLandingSendsDeps {
@@ -710,6 +713,7 @@ async function settleAtDeadline(
   },
 ): Promise<void> {
   const { readinessDeadline, waiting: signal, driver } = options;
+  const target: DeadlineTarget = { ...stamp, lookupBudget: "landing" };
   // Preserve the time a recovered stamp became actionable, including when
   // its first complete view reached this document before the driver mounted.
   let readyBy = readinessDeadline();
@@ -740,7 +744,7 @@ async function settleAtDeadline(
           retryReadyBy ??= lateReadinessUntil(readyBy);
           readyBy = Math.max(readyBy, retryReadyBy);
         }
-        const decided = await decideAtDeadline(stamp, deps, readyBy);
+        const decided = await decideAtDeadline(target, deps, readyBy);
         if (decided === "awaiting-readiness") return decided;
         if (decided !== "landed") {
           if (signal.aborted) return "done";
@@ -773,7 +777,7 @@ async function settleAtDeadline(
     }
     if (outcome === "awaiting-readiness") {
       readRetries = 0;
-      await waitForDeadlineReadiness(stamp, deps, readyBy, signal);
+      await waitForDeadlineReadiness(target, deps, readyBy, signal);
     } else {
       await waitFor(settlementRetryDelay(readRetries), signal);
       readRetries += 1;
@@ -820,7 +824,7 @@ type DeadlineTarget = Pick<
   "accountId" | "hostId" | "epicId"
 > & {
   readonly chatId?: string;
-  readonly lookupBudget?: "transport";
+  readonly lookupBudget?: "transport" | "landing";
 };
 
 /** An imported handoff can be a new chat inside an already existing epic. */
@@ -860,34 +864,62 @@ export async function decideAtDeadline(
     return Date.now() < readyBy ? "awaiting-readiness" : "deadline-given-up";
   const timer = new AbortController();
   try {
+    const landing = stamp.lookupBudget === "landing";
+    const lookupMs = landing
+      ? Math.max(DEADLINE_LOOKUP_MS, readyBy - Date.now())
+      : DEADLINE_LOOKUP_MS;
+    const epicClient = landing
+      ? {
+          request: ((method, params) =>
+            client.requestWithSignal(
+              method,
+              params,
+              timer.signal,
+            )) satisfies HeldLandingSendClient["request"],
+        }
+      : client;
     const probe =
       stamp.chatId === undefined
-        ? probeEpicExistence(client, stamp.epicId)
+        ? probeEpicExistence(epicClient, stamp.epicId)
         : readNamedChatExistence(client, stamp);
     const reading =
       stamp.lookupBudget === "transport"
         ? await probe
         : await Promise.race([
             probe,
-            waitFor(DEADLINE_LOOKUP_MS, timer.signal).then(
-              () => "unknown" as const,
-            ),
+            waitFor(lookupMs, timer.signal).then(() => "unknown" as const),
           ]);
-    if (sendingAccount(stamp) !== "signed-in") return "deadline-given-up";
-    if (reading === "exists") return "landed";
-    return reading === "absent" ? "deadline-absent" : "deadline-given-up";
+    const after = sendingAccount(stamp);
+    if (after === "signed-in") {
+      if (reading === "exists") return "landed";
+      if (reading === "absent") return "deadline-absent";
+    }
+    return landing && after !== "elsewhere" && Date.now() < readyBy
+      ? "awaiting-readiness"
+      : "deadline-given-up";
   } finally {
     timer.abort();
   }
 }
 
-/** A sibling can use the lock while this window is waiting to be able to ask. */
+/** A sibling can use the lock while this window waits to ask again. */
 export function waitForDeadlineReadiness(
   target: DeadlineTarget,
   deps: HeldLandingSendsDeps,
   readyBy: number,
   signal: AbortSignal,
 ): Promise<void> {
+  // A dialable endpoint can still refuse a lookup. Pace the next ask
+  // when waiting for a client or account change would return immediately.
+  if (
+    target.lookupBudget === "landing" &&
+    sendingAccount(target) === "signed-in" &&
+    deps.clientFor(target.hostId) !== null
+  )
+    return waitFor(
+      Math.min(LANDING_LOOKUP_RETRY_MS, Math.max(0, readyBy - Date.now())),
+      signal,
+    );
   return new Promise((resolve) => {
     const done = (): void => {
       clearTimeout(timer);
