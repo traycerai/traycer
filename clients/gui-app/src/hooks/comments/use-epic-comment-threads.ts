@@ -7,7 +7,12 @@ import type {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
-import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
+import {
+  hostQueryEntryKey,
+  useHostQueryWithResponseMap,
+} from "@/hooks/host/use-host-query";
+import { readAppServingDecision } from "@/lib/host/app-serving-decision";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { cloudReadRefusedWithoutVerdict } from "@/lib/host/cloud-verdict-preflight";
 import { isLocalHomedEpicHandle } from "@/lib/epic-selectors";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -28,8 +33,16 @@ import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 export function commentThreadsQueryKey(
   hostId: string,
   params: ListCommentThreadsRequest,
+  viewerUserId: string,
 ): readonly unknown[] {
-  return ["host", hostId, "epic.listCommentThreads", params] as const;
+  return hostQueryEntryKey<HostRpcRegistry, "epic.listCommentThreads">({
+    hostId,
+    effectiveHostId: hostId,
+    method: "epic.listCommentThreads",
+    params,
+    cacheKeyIdentity: [viewerUserId],
+    serving: readAppServingDecision(),
+  });
 }
 
 export function commentThreadsBindingKey(
@@ -46,6 +59,33 @@ export function commentThreadsBindingKey(
     return [];
   }
   return [handle.store.getState().ingestFenceIdentity, bindingVersion];
+}
+
+export function useCommentThreadsReadScope(
+  client: HostClient<HostRpcRegistry> | null,
+  epicId: string,
+) {
+  const sessionHandle = useMaybeOpenEpicHandle();
+  const viewerUserId = useCloudChatViewerId();
+  const bindingVersion = useMaybeEpicStore(
+    (state) => state.bindingVersion,
+    null,
+  );
+  const hostId = client?.getActiveHostId() ?? null;
+  return {
+    sessionHandle,
+    hostId,
+    bindingVersion,
+    cacheKeyIdentity: [
+      viewerUserId,
+      ...commentThreadsBindingKey(
+        sessionHandle,
+        hostId,
+        epicId,
+        bindingVersion,
+      ),
+    ],
+  };
 }
 
 export type CommentThreadsRead = ListCommentThreadsResponse & {
@@ -139,19 +179,10 @@ export function useEpicCommentThreadsForClient(args: {
     (state) => Object.hasOwn(state.commentThreads.byArtifactId, artifactId),
     false,
   );
-  const sessionHandle = useMaybeOpenEpicHandle();
-  const bindingVersion = useMaybeEpicStore(
-    (state) => state.bindingVersion,
-    null,
-  );
-  const hostId = client?.getActiveHostId() ?? null;
+  const { sessionHandle, hostId, bindingVersion, cacheKeyIdentity } =
+    useCommentThreadsReadScope(client, epicId);
   return useHostQueryWithResponseMap({
-    cacheKeyIdentity: commentThreadsBindingKey(
-      sessionHandle,
-      hostId,
-      epicId,
-      bindingVersion,
-    ),
+    cacheKeyIdentity,
     client,
     method: "epic.listCommentThreads",
     params: { epicId, artifactType, artifactId },

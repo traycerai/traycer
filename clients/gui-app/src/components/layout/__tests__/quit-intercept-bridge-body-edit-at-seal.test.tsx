@@ -136,6 +136,8 @@ async function openBodyEpic(): Promise<{ readonly fragment: Y.XmlFragment }> {
             docKey: call.request.artifactId,
             update,
             docGuid: `guid-${call.request.artifactId}`,
+            hold: `hold-${call.request.artifactId}`,
+            attachment: `attachment-${call.request.artifactId}`,
             seedMode: "full",
             hostStateVector: null,
             awarenessFrames: [],

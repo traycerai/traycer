@@ -1,3 +1,7 @@
+import {
+  useSelectionAuthorityStore,
+  type SelectionAuthorityStoreState,
+} from "@/stores/host/selection-authority-store";
 import { isCommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
 /**
@@ -166,6 +170,7 @@ import {
   selectNestedAgentsKnown,
 } from "@/lib/epic-tree-cascade";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { isEditableRole, mutationDisabledHint } from "@/lib/epic-permissions";
 import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 import {
@@ -190,6 +195,10 @@ import {
 import { getNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { subscribeRecordWriteRouting } from "@/lib/host/owner-gone-write-routing";
 import { readRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
+import {
+  ExpiredEpicWriteOutcomeError,
+  PoolReplacementAbandonedWriteError,
+} from "@/lib/local-epic-write-outcome";
 import {
   useEpicCreateArtifact,
   useEpicDeleteArtifactInBatch,
@@ -258,6 +267,7 @@ import {
   SidebarBulkSelectionProvider,
   useSidebarBulkSelection,
   type SidebarBulkSelectionPanelId,
+  type SidebarBulkSelectionValue,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
 import { SidebarPanelEmptyState } from "@/components/epic-canvas/sidebar/sidebar-panel-empty-state";
 import { useUnreadArtifactReadTargets } from "@/components/epic-canvas/sidebar/epic-sidebar-panel-filters";
@@ -1575,6 +1585,8 @@ function SidebarBulkDeleteController(props: {
     clearSelectedIds,
     cancelSelection,
   } = selection;
+  const { unavailable: deleteUnavailable, readUnavailable } =
+    useBulkDeleteUnavailable(pendingDeleteIds, recordById);
 
   // The bulk path dispatches `epic.deleteChat` per row, so it needs the same
   // gate the per-row menus have. It REFUSES AS A WHOLE rather than deleting
@@ -1601,11 +1613,14 @@ function SidebarBulkDeleteController(props: {
     return describeBlockedChatWrites(blockedTitles);
   }, [chatsById, pendingDeleteIds, recordById, sessionHostId, tree]);
 
+  const confirmedArtifacts = useEpicStore((state) =>
+    pendingDeleteIds !== null ? state.artifacts : null,
+  );
   const handleConfirmDelete = useCallback(() => {
     if (pendingDeleteIds === null || deletePending) return;
     // The dialog's confirm is already disabled while this is non-null; the
     // check is here too because a keyboard submit is not the button.
-    if (blockedDeleteReason !== null) return;
+    if (blockedDeleteReason !== null || readUnavailable()) return;
     const deleteIds = sidebarBulkDeleteIds({
       ids: pendingDeleteIds,
       tree,
@@ -1646,6 +1661,11 @@ function SidebarBulkDeleteController(props: {
             return deleteArtifact.mutateAsync({
               epicId: props.epicId,
               artifactId: target.id,
+              ...captureDeleteConfirmation({
+                taskId: props.epicId,
+                artifactId: target.id,
+                artifacts: confirmedArtifacts,
+              }),
             });
           case "chat":
             return deleteChat.mutateAsync({
@@ -1677,28 +1697,39 @@ function SidebarBulkDeleteController(props: {
           (sum, target) => sum + (selectedRows.get(target.id) ?? 1),
           0,
         );
+        let unknownRows = 0;
         toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
           targets
-            .map((target, index) => {
+            .flatMap((target, index) => {
               const result = results[index];
+              const rowCount = selectedRows.get(target.id) ?? 1;
+              let error: OwnerHostBatchWriteOutcome["error"] = null;
+              if (result.status === "rejected") {
+                const reason: unknown = result.reason;
+                if (reason instanceof ExpiredEpicWriteOutcomeError) {
+                  unknownRows += rowCount;
+                  return [];
+                }
+                error =
+                  reason instanceof PoolReplacementAbandonedWriteError
+                    ? reason
+                    : toHostRpcError(reason, sidebarDeleteMethod(target.kind));
+              }
               const isArtifact = target.kind === "artifact";
               const outcome: OwnerHostBatchWriteOutcome = {
                 kind: isArtifact ? "artifact" : "agent",
                 hostId: isArtifact ? sessionHostId : agentHostId(target),
-                selectedRows: selectedRows.get(target.id) ?? 1,
-                error:
-                  result.status === "rejected"
-                    ? toHostRpcError(
-                        result.reason,
-                        sidebarDeleteMethod(target.kind),
-                      )
-                    : null,
+                selectedRows: rowCount,
+                error,
               };
-              return { position: selectionPosition(index), outcome };
+              return [{ position: selectionPosition(index), outcome }];
             })
             .sort((left, right) => left.position - right.position)
             .map(({ outcome }) => outcome),
-          Math.max(0, confirmedRows - representedRows),
+          {
+            beforeDispatch: Math.max(0, confirmedRows - representedRows),
+            afterDispatch: unknownRows,
+          },
           sidebarBulkDeleteCopy(targets),
         );
         const successfulIds = targets.flatMap((target, index) =>
@@ -1710,8 +1741,8 @@ function SidebarBulkDeleteController(props: {
             tile.type !== "chat" &&
             successfulIds.includes(tile.id),
         );
-        const failedIds = targets.flatMap((target, index) =>
-          results[index].status === "rejected" ? [target.id] : [],
+        const hasUnresolvedSelection = results.some(
+          (result) => result.status === "rejected",
         );
         // Closing several tabs is one focus-relevant change, not N: closing
         // each through its own `prepareCloseCanvasTabFocusTarget` call would
@@ -1751,7 +1782,7 @@ function SidebarBulkDeleteController(props: {
           }
         });
         clearSelectedIds(successfulIds);
-        if (failedIds.length === 0) {
+        if (!hasUnresolvedSelection) {
           cancelSelection();
         } else {
           closeDeleteDialog();
@@ -1763,6 +1794,7 @@ function SidebarBulkDeleteController(props: {
   }, [
     blockedDeleteReason,
     chatsById,
+    confirmedArtifacts,
     sessionHostId,
     cancelSelection,
     clearSelectedIds,
@@ -1776,6 +1808,7 @@ function SidebarBulkDeleteController(props: {
     pendingDeleteIds,
     props.epicId,
     props.tabId,
+    readUnavailable,
     recordById,
     setDeletePending,
     tree,
@@ -1810,7 +1843,7 @@ function SidebarBulkDeleteController(props: {
 
   return (
     <ConfirmDestructiveDialog
-      blockedReason={blockedDeleteReason}
+      blockedReason={blockedDeleteReason ?? (deleteUnavailable ? "" : null)}
       open={pendingDeleteIds !== null}
       onOpenChange={(open) => {
         if (!open) closeDeleteDialog();
@@ -2625,6 +2658,45 @@ function SidebarSelectedChatArchiveButton(props: {
     </TooltipWrapper>
   );
 }
+function useBulkDeleteUnavailable(
+  ids: readonly string[] | null,
+  recordById: ReadonlyMap<string, EpicTreeRecord>,
+) {
+  const sessionHostId = useEpicSessionHostId();
+  const tree = useEpicTreeIndex();
+  const chatsById = useChatsByIdForWriteRoute();
+  const deleteIds = useMemo(() => {
+    if (ids === null || ids.length === 0) return [];
+    return sidebarBulkDeleteIds({
+      ids,
+      tree,
+      isAgentId: (id) => isAgentRecord(recordById.get(id)),
+    });
+  }, [ids, recordById, tree]);
+  const isUnavailable = useCallback(
+    ({ servingPeer }: SelectionAuthorityStoreState) =>
+      servingPeer?.kind === "pool" &&
+      deleteIds.some(
+        (id) =>
+          resolveChatWriteRoute({
+            chatsById,
+            isChatRow: isAgentRecord(recordById.get(id)),
+            nodeId: id,
+            sessionHostId,
+          }) === "unavailable",
+      ),
+    [chatsById, deleteIds, recordById, sessionHostId],
+  );
+  const unavailable = useSelectionAuthorityStore(isUnavailable);
+  return {
+    unavailable,
+    readUnavailable: useCallback(
+      () => isUnavailable(useSelectionAuthorityStore.getState()),
+      [isUnavailable],
+    ),
+  };
+}
+
 function SidebarBulkSelectionActions() {
   const placement = useColumnOverlayPlacement("row") ?? {
     side: undefined,
@@ -2643,6 +2715,8 @@ function SidebarBulkSelectionActions() {
     () => new Map(records.map((record) => [record.id, record])),
     [records],
   );
+  const { unavailable: deleteUnavailable, readUnavailable } =
+    useBulkDeleteUnavailable(selection.selectedVisibleIds, recordById);
   const selectedArtifacts = selection.selectedVisibleIds.flatMap((id) => {
     const record = recordById.get(id);
     // Bulk document export requires Markdown bodies.
@@ -2751,27 +2825,43 @@ function SidebarBulkSelectionActions() {
         canMutate={canMutate}
         action={chatArchive}
       />
-      <Button
-        type="button"
-        variant="destructive-ghost"
-        size="icon-sm"
-        aria-label={
-          selection.selectedCount > 0
-            ? `Delete ${selection.selectedCount} selected ${panelRowNoun(selection.panelId, selection.selectedCount)}`
-            : `Delete selected ${panelRowNoun(selection.panelId, 0)}`
-        }
-        data-testid={`epic-sidebar-delete-selected-${selection.panelId}`}
-        disabled={
-          selection.selectedCount === 0 ||
-          !canMutate ||
-          selection.deletePending ||
-          chatArchive.pending
-        }
-        onClick={selection.requestDeleteSelected}
-      >
-        <Trash2 className="size-4" />
-      </Button>
+      <SidebarBulkDeleteButton
+        selection={selection}
+        disabled={!canMutate || deleteUnavailable || chatArchive.pending}
+        readUnavailable={readUnavailable}
+      />
     </div>
+  );
+}
+
+function SidebarBulkDeleteButton(props: {
+  readonly selection: SidebarBulkSelectionValue;
+  readonly disabled: boolean;
+  readonly readUnavailable: () => boolean;
+}) {
+  const { selection } = props;
+  return (
+    <Button
+      type="button"
+      variant="destructive-ghost"
+      size="icon-sm"
+      aria-label={
+        selection.selectedCount > 0
+          ? `Delete ${selection.selectedCount} selected ${panelRowNoun(selection.panelId, selection.selectedCount)}`
+          : `Delete selected ${panelRowNoun(selection.panelId, 0)}`
+      }
+      data-testid={`epic-sidebar-delete-selected-${selection.panelId}`}
+      disabled={
+        selection.selectedCount === 0 ||
+        selection.deletePending ||
+        props.disabled
+      }
+      onClick={() => {
+        if (!props.readUnavailable()) selection.requestDeleteSelected();
+      }}
+    >
+      <Trash2 className="size-4" />
+    </Button>
   );
 }
 

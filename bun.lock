@@ -371,6 +371,8 @@
     "@tiptap/core@3.30.1": "patches/@tiptap%2Fcore@3.30.1.patch",
     "@legendapp/list@3.3.4": "patches/@legendapp%2Flist@3.3.4.patch",
     "@tiptap/markdown@3.30.1": "patches/@tiptap%2Fmarkdown@3.30.1.patch",
+    "@tanstack/router-core@1.171.15": "patches/@tanstack%2Frouter-core@1.171.15.patch",
+    "@tanstack/react-router@1.170.18": "patches/@tanstack%2Freact-router@1.170.18.patch",
   },
   "overrides": {
     "@codemirror/language": "^6.13.1",

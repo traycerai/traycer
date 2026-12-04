@@ -1,0 +1,73 @@
+import { createContext, useCallback, useContext, useRef } from "react";
+import type { HistoryItem } from "@/components/home/data/home-page.data";
+import { useEpicUpdateTitle } from "@/hooks/epic/use-epic-title-mutation";
+import {
+  readRegisteredTaskTitleBusy,
+  runDirectTaskTitleWrite,
+  useRegisteredTaskTitleBusy,
+} from "@/hooks/epic/use-write-field-busy";
+import { useInlineRename } from "@/hooks/ui/use-inline-rename";
+import type { HistoryActionScope } from "@/lib/history-composition/history-row-peer";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
+import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@traycer/protocol/host";
+
+interface HistoryTitleRenameRoute {
+  readonly scope: HistoryActionScope;
+  readonly resolveRequester: (
+    scope: HistoryActionScope,
+    item: HistoryItem,
+  ) => HostRequester<HostRpcRegistry> | null;
+}
+
+export const HistoryTitleRenameContext =
+  createContext<HistoryTitleRenameRoute | null>(null);
+
+export function useHistoryTitleRename(item: HistoryItem, canEdit: boolean) {
+  const route = useContext(HistoryTitleRenameContext);
+  const draftScope = useRef<HistoryActionScope | null>(null);
+  const { mutateAsync: renameEpicTitle } = useEpicUpdateTitle();
+  const epicId = item.epicId;
+  const titleBusy = useRegisteredTaskTitleBusy(epicId);
+  const commit = useCallback(
+    (title: string) => {
+      const scope = draftScope.current;
+      draftScope.current = null;
+      if (route === null || scope === null || item.taskType === "phase") return;
+      // A draft can outlive cloud write permission. Local-home rows need no cloud capability.
+      if (
+        item.isLocalHome !== true &&
+        !authorizesCloudCapability(useAuthStore.getState().status)
+      ) {
+        return;
+      }
+      const requester = route.resolveRequester(scope, item);
+      if (requester === null) return;
+      void runDirectTaskTitleWrite(epicId, () =>
+        renameEpicTitle({
+          requester,
+          epicDelta: { id: epicId, title, updatedAt: Date.now() },
+        }),
+      ).catch(() => undefined);
+    },
+    [epicId, item, renameEpicTitle, route],
+  );
+  const { startEditing, ...rename } = useInlineRename({
+    value: item.title,
+    canEdit,
+    isBlocked: () => readRegisteredTaskTitleBusy(epicId),
+    onCommit: commit,
+  });
+  return {
+    ...rename,
+    titleBusy,
+    startEditing: () => {
+      if (rename.isEditing) return;
+      draftScope.current = route?.scope ?? null;
+      startEditing();
+    },
+  };
+}

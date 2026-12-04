@@ -200,6 +200,7 @@ function createDefaultLocalSelectionAuthority(localHostId: string): {
     clock: FIXTURE_AUTHORITY_CLOCK,
     newIncarnationId: createIncrementingIncarnationIds(),
     log: silentAuthorityLog,
+    poolConfigured: false,
   });
   fleet.publish(identity.current().generation, localHostId, [
     {

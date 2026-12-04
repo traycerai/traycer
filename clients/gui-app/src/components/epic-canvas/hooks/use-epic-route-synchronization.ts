@@ -38,16 +38,26 @@ import {
   useCloudChatHasCloudAuthorization,
   useCloudChatList,
 } from "@/hooks/chats/use-cloud-chat-queries";
-import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
-import { armRowNamesHeldChat } from "@/lib/chats/compose-task-chat-list";
+import { useEnvironmentArmChatState } from "@/hooks/environment/use-environment-arms";
 import {
+  armRowNamesHeldChat,
+  uniteTaskChats,
+} from "@/lib/chats/compose-task-chat-list";
+import {
+  filterDeletedCloudChats,
+  useCloudChatDeletions,
+} from "@/lib/chats/cloud-chat-deletions";
+import {
+  cloudRowIsViewersOwn,
   cloudRowKeepsChatTileLive,
   landingCloudChat,
 } from "@/lib/chats/unified-chat-list";
 import {
   cloudChatOpensLive,
+  makeChatOpenTileRef,
   makeCloudChatOpenTileRef,
 } from "@/lib/chats/chat-open-tile-ref";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { displayTitle } from "@/lib/display-title";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
@@ -108,6 +118,7 @@ export interface EpicRouteFocusIntent {
   readonly focusThreadId: string | undefined;
   readonly focusPaneId: string | undefined;
   readonly focusTileInstanceId: string | undefined;
+  readonly poolChats?: readonly CloudChatSummary[] | null;
 }
 
 /**
@@ -157,18 +168,49 @@ export function useEpicRouteSynchronization(
   const cloudChatsCloudAuthorized = useCloudChatHasCloudAuthorization();
   // The arm rows alone, from the lanes `useCloudChatList` above already holds
   // for this task, so this read opens no stream of its own.
-  const armChats = useEnvironmentArmChats(epicId);
+  const { chats: armChats, settled: armChatsSettled } =
+    useEnvironmentArmChatState(epicId);
+  const sessionHostId = useEpicSessionHostId();
+  const poolServesTask = sessionHostId === POOL_HOST_ID;
+  const chatDeletions = useCloudChatDeletions();
+  const poolLanding = useMemo(() => {
+    if (!poolServesTask) return null;
+    const poolRows = filterDeletedCloudChats(
+      intent.poolChats ?? [],
+      chatDeletions,
+    );
+    const armRows = filterDeletedCloudChats(armChats, chatDeletions);
+    return {
+      chat: landingCloudChat(uniteTaskChats(poolRows, armRows)),
+      answered:
+        intent.poolChats !== null &&
+        intent.poolChats !== undefined &&
+        (armChatsSettled ||
+          records.some((record) => record.type === "chat") ||
+          poolRows.some(cloudRowIsViewersOwn)),
+    };
+  }, [
+    poolServesTask,
+    intent.poolChats,
+    armChats,
+    armChatsSettled,
+    chatDeletions,
+    records,
+  ]);
   const cloudLandingChat = useMemo(
-    () => landingCloudChat(cloudChats.data?.chats ?? []),
-    [cloudChats.data],
+    () =>
+      poolLanding === null
+        ? landingCloudChat(cloudChats.data?.chats ?? [])
+        : poolLanding.chat,
+    [poolLanding, cloudChats.data],
   );
   const hasLandingCandidate = records.length > 0 || cloudLandingChat !== null;
-  const landingChatsAnswered = areLandingChatsAnswered(
+  const landingChatsAnswered = areLandingChatsAnswered({
     chatRecordListAuthoritative,
     records,
     cloudChats,
-  );
-  const sessionHostId = useEpicSessionHostId();
+    poolLandingAnswered: poolLanding?.answered,
+  });
   const servingWitnessPresent = use(ChatServingWitnessContext) !== null;
   // A chat a member creates on a team host is environment-owned, so its row
   // reaches this client only as the arm's published cloud row - never as a
@@ -589,15 +631,12 @@ export function useEpicRouteSynchronization(
     // rows this device has, it has their activity clocks, and an epic whose
     // projection carries no agent rows yields an empty map - the resolver's
     // "no recency available" input.
+    const state = handle.store.getState();
     const landing = resolveAutoOpenTarget(
       records,
       requestedArtifactId ?? null,
       persistedFocus,
-      landingChats(
-        handle.store.getState(),
-        landingChatsAnswered,
-        cloudLandingChat,
-      ),
+      landingChats(state, landingChatsAnswered, cloudLandingChat),
     );
     // The person acted while this request was waiting, so it is theirs to lose
     // rather than ours to honour over whatever they moved to. Spend the key so
@@ -636,6 +675,8 @@ export function useEpicRouteSynchronization(
     }
     lastAutoOpenKey.current = key;
     const target = landingTileRef(landing, {
+      epicId,
+      chats: state.chats,
       sessionHostId,
       servingWitnessPresent,
     });
@@ -1000,16 +1041,24 @@ function awaitedFocusArtifactId(args: {
  * all. The cloud list is waited for only when the records hold no chat: the
  * viewer's own chat wins whatever that list says.
  */
-function areLandingChatsAnswered(
-  chatRecordListAuthoritative: boolean,
-  records: ReadonlyArray<{ readonly type: string }>,
-  cloudChats: {
+function areLandingChatsAnswered(args: {
+  readonly chatRecordListAuthoritative: boolean;
+  readonly records: ReadonlyArray<{ readonly type: string }>;
+  readonly cloudChats: {
     readonly isEnabled: boolean;
     readonly isSuccess: boolean;
     readonly isError: boolean;
-  },
-): boolean {
+  };
+  readonly poolLandingAnswered: boolean | undefined;
+}): boolean {
+  const {
+    chatRecordListAuthoritative,
+    records,
+    cloudChats,
+    poolLandingAnswered,
+  } = args;
   if (!chatRecordListAuthoritative) return false;
+  if (poolLandingAnswered !== undefined) return poolLandingAnswered;
   if (records.some((record) => record.type === "chat")) return true;
   return !cloudChats.isEnabled || cloudChats.isSuccess || cloudChats.isError;
 }
@@ -1024,16 +1073,40 @@ function landingChats(
   return { recencyByNodeId: epicNodeRecency(state), cloudChat };
 }
 
-/** The tile a landing opens. A cloud chat opens as its sidebar row would. */
+/** Bind a live chat to its owner, and read a published copy on the session host. */
 function landingTileRef(
   landing: AutoOpenLanding<CloudChatSummary>,
   session: {
+    readonly epicId: string;
+    readonly chats: OpenEpicState["chats"];
     readonly sessionHostId: string | null;
     readonly servingWitnessPresent: boolean;
   },
 ): EpicCanvasTileRef {
   if (landing.kind === "record") {
-    return { ...landing.record, instanceId: uuidv4() };
+    const { record } = landing;
+    const poolChatOwnerUserId =
+      session.sessionHostId === POOL_HOST_ID && record.type === "chat"
+        ? (session.chats.byId[record.id]?.userId ?? null)
+        : null;
+    if (poolChatOwnerUserId !== null) {
+      return makeChatOpenTileRef({
+        taskId: session.epicId,
+        chatId: record.id,
+        ownerHostId: record.hostId,
+        ownerUserId: poolChatOwnerUserId,
+        ownerIsUnreachable:
+          record.hostId === POOL_HOST_ID ||
+          !cloudChatOpensLive(
+            readHostDirectoryEntry(record.hostId),
+            session.servingWitnessPresent,
+          ),
+        ownerRefusesStore: false,
+        name: record.name,
+        sessionHostId: POOL_HOST_ID,
+      });
+    }
+    return { ...record, instanceId: uuidv4() };
   }
   const { chat } = landing;
   return makeCloudChatOpenTileRef({
@@ -1041,10 +1114,12 @@ function landingTileRef(
     name: displayTitle(chat.title ?? "", "agent"),
     // Read as the landing opens: the owner can come or go while the lists
     // are still answering.
-    opensLive: cloudChatOpensLive(
-      readHostDirectoryEntry(chat.ownerHostId),
-      session.servingWitnessPresent,
-    ),
+    opensLive:
+      chat.ownerHostId !== POOL_HOST_ID &&
+      cloudChatOpensLive(
+        readHostDirectoryEntry(chat.ownerHostId),
+        session.servingWitnessPresent,
+      ),
     sessionHostId: session.sessionHostId ?? UNKNOWN_HOST_PLACEHOLDER,
   });
 }

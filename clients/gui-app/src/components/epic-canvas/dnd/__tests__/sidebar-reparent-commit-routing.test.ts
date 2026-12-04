@@ -9,10 +9,15 @@
  * imperatively through it, so stubbing it is what lets a drop be committed
  * without an app shell.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { forwardWriteSubmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import { hostQueryKeys } from "@/lib/query-keys";
-import type { TreeNode, TreeSlice } from "@/stores/epics/open-epic/types";
+import {
+  EMPTY_RECORD_STAND_INS,
+  type TreeNode,
+  type TreeSlice,
+} from "@/stores/epics/open-epic/types";
 import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
@@ -28,6 +33,8 @@ import {
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
 const seam = vi.hoisted(() => {
   // Typed through a helper rather than an `as TreeSlice` on the literal: the
@@ -57,8 +64,8 @@ const seam = vi.hoisted(() => {
     hasClient: true,
     /**
      * The optimistic overlay's begin/retire pair (Phase 1.1). Only the
-     * registry-backed agent branch calls these - the doc-write branch
-     * (artifacts, doc-only terminal agents) is untouched by the overlay.
+     * registry-backed agent branch calls these - artifacts move through the
+     * write-command queue, untouched by the overlay.
      */
     beginReparentMutation: vi.fn<
       (nodeId: string, parentId: string | null) => string | null
@@ -179,10 +186,12 @@ vi.mock("@/lib/registries/epic-session-registry", () => ({
             ]),
             allIds: [...seam.recordIds, ...seam.docHomedChatIds],
           },
+          recordStandIns: EMPTY_RECORD_STAND_INS,
           reparentArtifact: seam.reparentArtifact,
           beginReparentMutation: seam.beginReparentMutation,
           retirePendingMutation: seam.retirePendingMutation,
           enqueueWriteCommand: seam.enqueueWriteCommand,
+          submitWriteCommand: forwardWriteSubmission(seam.enqueueWriteCommand),
         }),
       },
       ...handle,
@@ -263,48 +272,117 @@ beforeEach(() => {
   seam.hostBinding = null;
 });
 
+afterEach(() => {
+  useSelectionAuthorityStore.getState().reset();
+});
+
 describe("commitSidebarReparentDrop routes by which plane owns the pointer", () => {
-  it("sends a registry-backed chat through epic.reparentChat", async () => {
+  it("does not stage or dispatch a forced drop on the pool when a registry owner is unavailable", async () => {
+    mountTestSelectionAuthority({ hosts: [] });
     seam.tree = treeOf([
       node("tui-1", "chat", null),
       node("tui-parent", "chat", null),
     ]);
-    seam.recordIds = ["tui-1", "tui-parent"];
-    seam.request.mockResolvedValueOnce({ updated: true });
-    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    seam.recordIds = ["tui-1"];
 
     await drop("tui-1", "tui-parent");
 
-    // The optimistic overlay stamps BEFORE the RPC fires, so the row moves at
-    // drop time rather than waiting on the round trip.
-    expect(seam.beginReparentMutation).toHaveBeenCalledWith(
-      "tui-1",
-      "tui-parent",
-    );
-    expect(seam.beginReparentMutation.mock.invocationCallOrder[0]).toBeLessThan(
-      seam.request.mock.invocationCallOrder[0],
-    );
-
-    expect(seam.request).toHaveBeenCalledWith("epic.reparentChat", {
-      epicId: "epic-1",
-      chatId: "tui-1",
-      newParentId: "tui-parent",
-    });
+    expect(seam.beginReparentMutation).not.toHaveBeenCalled();
+    expect(seam.request).not.toHaveBeenCalled();
     expect(seam.reparentArtifact).not.toHaveBeenCalled();
-    // On success the moved node's record query is re-asked on the session's
-    // host, so a drop does not sit under its old parent until the 20s poll
-    // when the push stream is down or negotiated below @1.1.
-    await vi.waitFor(() => {
-      expect(invalidate).toHaveBeenCalledWith({
-        queryKey: hostQueryKeys.methodScope("host-1", "epic.listChatRecords"),
-      });
-    });
-    // The RPC's ack retires the stamp as LANDED, not deleted - the overlay
-    // stays applied until the invalidated record refetch actually lands the
-    // moved pointer.
-    expect(seam.retirePendingMutation).toHaveBeenCalledWith("req-1", "landed");
-    invalidate.mockRestore();
   });
+
+  it("retires the overlay and sends no RPC when the owner's lease drops during the commit", async () => {
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: "host-1",
+          kind: "remote",
+          teamOwned: true,
+          route: "relay" as const,
+        },
+      ],
+      readyComputers: ["host-1"],
+    });
+    seam.tree = treeOf([
+      node("tui-1", "chat", null),
+      node("tui-parent", "chat", null),
+    ]);
+    seam.recordIds = ["tui-1"];
+    seam.beginReparentMutation.mockImplementationOnce(() => {
+      authority.goCold("host-1");
+      return "overlay-under-test";
+    });
+
+    await drop("tui-1", "tui-parent");
+
+    expect(seam.retirePendingMutation).toHaveBeenCalledExactlyOnceWith(
+      "overlay-under-test",
+      "failed",
+    );
+    expect(seam.request).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "sends a ready registry-backed chat through epic.reparentChat with pool=%s",
+    async (onPool) => {
+      if (onPool) {
+        mountTestSelectionAuthority({
+          hosts: [
+            {
+              hostId: "host-1",
+              kind: "remote",
+              teamOwned: true,
+              route: "relay" as const,
+            },
+          ],
+          readyComputers: ["host-1"],
+        });
+      }
+      seam.tree = treeOf([
+        node("tui-1", "chat", null),
+        node("tui-parent", "chat", null),
+      ]);
+      seam.recordIds = ["tui-1", "tui-parent"];
+      seam.request.mockResolvedValueOnce({ updated: true });
+      const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+
+      await drop("tui-1", "tui-parent");
+
+      // The optimistic overlay stamps BEFORE the RPC fires, so the row moves at
+      // drop time rather than waiting on the round trip.
+      expect(seam.beginReparentMutation).toHaveBeenCalledWith(
+        "tui-1",
+        "tui-parent",
+      );
+      expect(
+        seam.beginReparentMutation.mock.invocationCallOrder[0],
+      ).toBeLessThan(seam.request.mock.invocationCallOrder[0]);
+
+      expect(seam.request).toHaveBeenCalledWith("epic.reparentChat", {
+        epicId: "epic-1",
+        chatId: "tui-1",
+        newParentId: "tui-parent",
+      });
+      expect(seam.reparentArtifact).not.toHaveBeenCalled();
+      // On success the moved node's record query is re-asked on the session's
+      // host, so a drop does not sit under its old parent until the 20s poll
+      // when the push stream is down or negotiated below @1.1.
+      await vi.waitFor(() => {
+        expect(invalidate).toHaveBeenCalledWith({
+          queryKey: hostQueryKeys.methodScope("host-1", "epic.listChatRecords"),
+        });
+      });
+      // The RPC's ack retires the stamp as LANDED, not deleted - the overlay
+      // stays applied until the invalidated record refetch actually lands the
+      // moved pointer.
+      expect(seam.retirePendingMutation).toHaveBeenCalledWith(
+        "req-1",
+        "landed",
+      );
+      invalidate.mockRestore();
+    },
+  );
 
   it("retires the overlay stamp as FAILED when epic.reparentChat rejects", async () => {
     seam.tree = treeOf([
