@@ -341,6 +341,27 @@ describe("buildServiceStartCommand - refusal over a foreground run", () => {
     expect(message).not.toContain("--force");
   });
 
+  it("refuses a live foreground supervisor before its host answers", async () => {
+    await writeLiveForegroundRun();
+    mocks.findLiveIncumbentHostMock.mockResolvedValue(null);
+
+    const { buildServiceStartCommand } = await import("../service-start");
+    const caught: unknown = await buildServiceStartCommand({
+      lifecycleOrigin: "desktop",
+    })(fakeCtx()).then(
+      () => null,
+      (err: unknown) => err,
+    );
+
+    expect(mocks.statusMock).not.toHaveBeenCalled();
+    expect(mocks.startMock).not.toHaveBeenCalled();
+    expect(mocks.startHostServiceWithAttemptMock).not.toHaveBeenCalled();
+    expect(caught).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+      details: { supervisorPid: process.pid, hostPid: null },
+    });
+  });
+
   // Test 2 (RED): the ruling gives NO `--force` escape for either origin -
   // unlike takeover, `lifecycleOrigin: "terminal"` refuses identically over
   // the same live foreground run. RED on current code for the same reason as

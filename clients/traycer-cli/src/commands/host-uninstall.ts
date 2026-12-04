@@ -43,6 +43,8 @@ import {
 } from "@traycer-clients/shared/host-lifecycle";
 import { readHostPidMetadataEvidence } from "../host/pid-metadata";
 import { readSupervisorRecordProvingAbsence } from "../host/lifecycle-files";
+import { removeAbandonedSupervisorLock } from "../host/supervisor-lock";
+import { hostHomeDir } from "../store/paths";
 import {
   earlierTeardownEvidenceUnavailable,
   exactTeardownProcess,
@@ -732,6 +734,11 @@ async function runHostUninstallWithActuators(
       retirement.processes,
       verifyRemoval,
     );
+  }
+  // The service is gone, so no later start would clear a killed supervisor's
+  // lock. A supervisor still on its way out keeps its own and releases it.
+  if (args.all) {
+    await removeAbandonedSupervisorLock(hostHomeDir(ctx.environment));
   }
   if (!args.all) {
     // AFTER the removal, deliberately. The default path keeps the service
