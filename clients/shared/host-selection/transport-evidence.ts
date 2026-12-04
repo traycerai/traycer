@@ -50,6 +50,7 @@ export interface TransportEvidenceReporter {
     hostId: string,
     sessionId: string,
     transportKind: SelectionTransportKind,
+    hostInstanceId: string | null | undefined,
   ): void;
   sessionLost(
     hostId: string,
@@ -61,6 +62,7 @@ export interface TransportEvidenceReporter {
     hostId: string,
     attemptId: string,
     transportKind: SelectionTransportKind,
+    hostInstanceId: string | undefined,
   ): void;
   /** A dial the HOST's transport plane terminally refused. */
   reportDialRefusal(
@@ -127,6 +129,8 @@ export interface TransportEvidenceReporter {
     tombstoneId: string,
     expiresAt: number | null,
   ): void;
+  /** The host process acknowledged by this connection is stopping for good. */
+  reportFinalStop(hostId: string, hostInstanceId: string): void;
 }
 
 /**
@@ -146,6 +150,7 @@ export const NO_TRANSPORT_EVIDENCE: TransportEvidenceReporter = {
   reportDialIndeterminate: () => undefined,
   reportCompatVerdict: () => undefined,
   reportRestartIntent: () => undefined,
+  reportFinalStop: () => undefined,
 };
 
 /**
@@ -204,8 +209,16 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
    */
   private readonly liveSessions = new Map<
     string,
-    { readonly hostId: string; readonly transportKind: SelectionTransportKind }
+    {
+      readonly hostId: string;
+      readonly transportKind: SelectionTransportKind;
+      readonly hostInstanceId: string | null | undefined;
+    }
   >();
+  private readonly pendingFinalStops: Array<{
+    readonly hostId: string;
+    readonly hostInstanceId: string;
+  }> = [];
   /**
    * Per host, the id of the session most recently established through it.
    *
@@ -281,6 +294,7 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
         session.hostId,
         sessionId,
         session.transportKind,
+        session.hostInstanceId,
       );
     }
     // CONSUMED, not re-announced. The semantics are "this was dropped on the
@@ -294,6 +308,9 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     for (const [hostId, intent] of intents) {
       target.reportRestartIntent(hostId, intent.tombstoneId, intent.expiresAt);
     }
+    for (const { hostId, hostInstanceId } of this.pendingFinalStops.splice(0)) {
+      target.reportFinalStop(hostId, hostInstanceId);
+    }
     return () => {
       if (this.target === target) {
         this.target = null;
@@ -305,8 +322,9 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     hostId: string,
     sessionId: string,
     transportKind: SelectionTransportKind,
+    hostInstanceId: string | null | undefined,
   ): void {
-    this.liveSessions.set(sessionId, { hostId, transportKind });
+    this.liveSessions.set(sessionId, { hostId, transportKind, hostInstanceId });
     // Newest established wins outright: a host that opens a second session
     // while the first is still up is a host whose CURRENT session is the new
     // one, and a verdict produced from here on names it.
@@ -317,7 +335,12 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     // there - which is what makes this copy incapable of disagreeing with the
     // authority's.
     this.retainedRestartIntents.delete(hostId);
-    this.target?.sessionEstablished(hostId, sessionId, transportKind);
+    this.target?.sessionEstablished(
+      hostId,
+      sessionId,
+      transportKind,
+      hostInstanceId,
+    );
   }
 
   sessionLost(
@@ -391,8 +414,14 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     hostId: string,
     attemptId: string,
     transportKind: SelectionTransportKind,
+    hostInstanceId: string | undefined,
   ): void {
-    this.target?.reportDialSuccess(hostId, attemptId, transportKind);
+    this.target?.reportDialSuccess(
+      hostId,
+      attemptId,
+      transportKind,
+      hostInstanceId,
+    );
   }
 
   reportDialRefusal(
@@ -465,5 +494,13 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
       return;
     }
     this.target.reportRestartIntent(hostId, tombstoneId, expiresAt);
+  }
+
+  reportFinalStop(hostId: string, hostInstanceId: string): void {
+    if (this.target === null) {
+      this.pendingFinalStops.push({ hostId, hostInstanceId });
+      return;
+    }
+    this.target.reportFinalStop(hostId, hostInstanceId);
   }
 }

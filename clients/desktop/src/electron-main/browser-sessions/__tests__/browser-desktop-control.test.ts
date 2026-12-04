@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { BrowserDesktopControl } from "../browser-desktop-control";
+import type { DesktopPublishedHostSnapshot } from "../../../ipc-contracts/host-types";
 import {
   createRegistryHarness,
   type FakeStreamSession,
@@ -34,8 +35,18 @@ describe("BrowserDesktopControl", () => {
   let releases: Mock<() => void>[];
   /** What `prepare` answers; null = this desktop cannot prepare. */
   let answer: "prepare" | "refuse";
+  let localHost: DesktopPublishedHostSnapshot;
 
   beforeEach(() => {
+    localHost = {
+      hostId: "host-1",
+      websocketUrl: "ws://127.0.0.1:4001/stream",
+      version: "2.0.0",
+      pid: 4101,
+      systemHostName: "desk",
+      displayName: "desk",
+      availability: "available",
+    };
     harness = createRegistryHarness();
     calls = [];
     releases = [];
@@ -45,6 +56,7 @@ describe("BrowserDesktopControl", () => {
       openTransport: harness.deps.openTransport,
       userId: harness.deps.userId,
       localHostId: harness.deps.localHostId,
+      localHostProcess: () => localHost,
       subscribeLocalHostChange: harness.deps.subscribeLocalHostChange,
       subscribeBearerRotation: harness.deps.subscribeBearerRotation,
       prepare: (epicId, onUnavailable): Prepared | null => {
@@ -196,6 +208,52 @@ describe("BrowserDesktopControl", () => {
     expect(releases[0]).toHaveBeenCalledTimes(1);
   });
 
+  /** Makes a forced redial drop the stream, as the real client's does. */
+  function dropOnForcedRedial(session: FakeStreamSession): Mock<() => void> {
+    const client = harness.clients.at(-1);
+    if (client === undefined) throw new Error("no control client");
+    return vi
+      .spyOn(client, "reconnectAll")
+      .mockImplementation(() => session.emitStatus("reconnecting"));
+  }
+
+  it("keeps the stream and its holds while the same local host only answers worse or better", async () => {
+    const session = await openControlSession();
+    const reconnectAll = dropOnForcedRedial(session);
+    session.emit(prepareFrame("request-1", "epic-1"), null);
+
+    localHost = { ...localHost, availability: "busy" };
+    harness.publishLocalHost("host-1");
+    localHost = { ...localHost, availability: "available" };
+    harness.publishLocalHost("host-1");
+
+    expect(reconnectAll).not.toHaveBeenCalled();
+    expect(releases[0]).not.toHaveBeenCalled();
+    expect(harness.clients).toHaveLength(1);
+  });
+
+  it.each([
+    { moved: "address", next: { websocketUrl: "ws://127.0.0.1:4002/stream" } },
+    { moved: "process", next: { pid: 4102 } },
+  ])(
+    "redials at once when the local host comes back on another $moved",
+    async ({ next }) => {
+      const session = await openControlSession();
+      const reconnectAll = dropOnForcedRedial(session);
+      session.emit(prepareFrame("request-1", "epic-1"), null);
+
+      localHost = { ...localHost, ...next };
+      harness.publishLocalHost("host-1");
+      harness.publishLocalHost("host-1");
+
+      expect(reconnectAll).toHaveBeenCalledExactlyOnceWith(
+        "local-host-changed",
+        { probeFirst: false, wakeProbe: null },
+      );
+      expect(releases[0]).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("ignores frames that are not a valid host frame, or that carry a binary payload", async () => {
     const session = await openControlSession();
 
@@ -233,6 +291,7 @@ describe("BrowserDesktopControl", () => {
       openTransport: fresh.deps.openTransport,
       userId: fresh.deps.userId,
       localHostId: fresh.deps.localHostId,
+      localHostProcess: () => localHost,
       subscribeLocalHostChange: fresh.deps.subscribeLocalHostChange,
       subscribeBearerRotation: fresh.deps.subscribeBearerRotation,
       prepare: () => null,

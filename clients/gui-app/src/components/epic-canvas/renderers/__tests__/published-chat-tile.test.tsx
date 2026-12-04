@@ -1,86 +1,72 @@
 import {
-  cleanup,
-  render as renderWithoutQueryClient,
+  appHost,
+  chatTileSessionViewCalls,
+  collaboratorList,
+  deadTileBannerContainerProps,
+  environments,
+  fixtureState,
+  installPublishedChatTileHooks,
+  mockUseChatReplicaRead,
+  mockUseCloudChatTranscript,
+  mockUseHostReachability,
+  NODE,
+  OFFLINE_OWNER_ROW,
+  readyState,
+  readyStateWithCreator,
+  realDirectory,
+  refusedCorrupt,
+  refusedUnpublished,
+  render,
+  replicaAbsent,
+  replicaFailed,
+  replicaNotFetched,
+  replicaOk,
+  replicaOkWithUnreadableBlock,
+  runtime,
+  runtimeClient,
+  SAME_HOST_NODE,
+  sandboxSurface,
+  transcriptQueryTestState,
+  type MockHostReachability,
+} from "./published-chat-tile-test-support";
+
+import {
   screen,
   waitFor,
   within,
   type RenderResult,
 } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ReactNode } from "react";
 import {
-  readCloudChat,
-  type CloudChatRead,
-} from "@traycer-clients/shared/cloud-chat/cloud-chat-reader";
-import { InMemoryChatPartCache } from "@traycer-clients/shared/cloud-chat/part-cache";
-import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
-import type { JsonObject } from "@traycer/protocol/persistence/chat-sync/json";
-import {
-  DEFAULT_PUBLISH,
   FIRST_COHORT,
   IDENTITY,
   SECOND_COHORT,
-  publishCloudChat,
-  recordingPort,
-  servingBehaviour,
 } from "@traycer-clients/shared/cloud-chat/__tests__/__fixtures__/published-cloud-chat";
-import type { ChatReplicaReadResponse } from "@traycer/protocol/host/epic/chat-replica-read";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { CollaboratorEntry } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   EnvironmentHostRecordV12,
   EnvironmentListResponse,
 } from "@traycer/protocol/host/environment/contracts";
-import {
-  recordNegotiatedHostMethods,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import {
-  installHostConnectionRegistrySource,
-  resetHostConnectionRegistryForTest,
-} from "@traycer-clients/shared/host-client/host-connection-registry";
+import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { installHostConnectionRegistrySource } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
-  poolEntry,
   remoteEntry,
   sandboxFacts,
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
-import { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type {
-  HostUnavailability,
-  RemoteHostDirectoryEntry,
-} from "@traycer-clients/shared/host-client/remote-fetcher";
-import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
-import { HostRuntimeContext } from "@/lib/host/runtime";
-import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import {
   mountTeamPage,
   personalPoolSource,
   requireTeamHostBinding,
-  resetTeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
-import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
-import {
-  UNNAMED_HOST_LABEL,
-  type HostReachabilityHostKind,
-} from "@/hooks/agent/use-host-reachability";
+import { UNNAMED_HOST_LABEL } from "@/hooks/agent/use-host-reachability";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { RpcErrorCode } from "@traycer/protocol/framework/index";
-import { TILE_KIND_PUBLISHED_CHAT } from "@/stores/epics/canvas/tile-kinds";
 import type { PublishedChatTileRef } from "@/stores/epics/canvas/types";
-import {
-  composeCloudChatTranscriptState,
-  type CloudChatTranscriptState,
-} from "@/lib/chats/cloud-chat-transcript-state";
-import type { ChatDeadTileBannerReason } from "@/components/epic-canvas/renderers/dead-tile-banner";
-import type { PublishedChatSessionHandle } from "@/lib/chats/published-chat-session";
 import { PublishedChatTile } from "@/components/epic-canvas/renderers/published-chat-tile";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import type { RetainingChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
@@ -102,682 +88,12 @@ import {
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-
-// A narrow stand-in for `UseQueryResult`, not the real thing: the tile only
-// ever reads `.data` and `.isPending` off this query, and hand-building a
-// whole `UseQueryResult` (twenty-odd required fields, most meaningless for a
-// synchronous mock) would buy nothing but cast noise. Same convention as
-// `use-epic-collaborators-query.test.tsx`'s `MockQueryResult` - mock at the
-// hook boundary with only the fields the component under test actually uses.
-interface MockReplicaQueryResult {
-  readonly data: ChatReplicaReadResponse | undefined;
-  readonly isPending: boolean;
-  /** Absent on the happy paths, like the real result's `false`. */
-  readonly isError?: boolean;
-  readonly error?: HostRpcError;
-}
-
-interface MockHostReachability {
-  readonly status: "reachable" | "unreachable";
-  readonly hostLabel: string;
-  /** Only the offline-owner recovery cases read these two. */
-  readonly unavailability?: HostUnavailability | null;
-  readonly hostKind?: HostReachabilityHostKind;
-}
-
-/**
- * The props the tile handed `ChatDeadTileBannerContainer`, per mount. The
- * container's own hook wiring (clone offer, owner lookup) is `chat-tile`'s
- * unit; what THIS suite owns is which props the copy's tile threads into it -
- * in particular that the ref's `ownerUserId` rides along instead of being
- * re-resolved from the cloud list.
- */
-interface DeadTileBannerContainerProps {
-  readonly epicId: string;
-  readonly tabId: string;
-  readonly chatId: string;
-  readonly sourceHostId: string;
-  readonly hostLabel: string | null;
-  readonly reason: ChatDeadTileBannerReason;
-  readonly showsPublishedCopy: boolean;
-  readonly testId: string;
-  readonly sourceOwnerUserId?: string;
-}
-
-const deadTileBannerContainerProps: DeadTileBannerContainerProps[] = [];
-
-/**
- * Every `ChatTileSessionView` render, recording the `handle` prop it
- * received - the head-keyed refresh suite's whole assertion is that a LATER
- * ready state hands the same `handle` object back rather than a fresh one.
- */
-interface ChatTileSessionViewProps {
-  readonly cloudChat: CloudChatSummary | undefined;
-  readonly readOnlyNotice: string | null;
-  readonly restingSandbox?: ChatSandboxState;
-  readonly handle: PublishedChatSessionHandle;
-}
-const chatTileSessionViewCalls: ChatTileSessionViewProps[] = [];
-
-const mockUseCloudChatTranscript = vi.fn<() => CloudChatTranscriptState>();
-const mockUseChatReplicaRead =
-  vi.fn<(args: { readonly enabled: boolean }) => MockReplicaQueryResult>();
-const mockUseHostReachability =
-  vi.fn<(hostId: string) => MockHostReachability>();
-
-// The two facts a chat's owner is told apart by: whether the build has a server
-// pool (the team environment list exists at all) and what that list answers.
-// The list query is stubbed at its own seam so the REAL ownership hook, the
-// REAL directory-row read and the REAL lock sentences are what the footer
-// cases exercise.
-const environments = vi.hoisted(
-  (): { pool: boolean; list: EnvironmentListResponse | undefined } => ({
-    pool: false,
-    list: undefined,
-  }),
-);
-
-vi.mock(
-  "@traycer-clients/shared/host-client/host-rpc-routing",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("@traycer-clients/shared/host-client/host-rpc-routing")
-      >();
-    return {
-      ...actual,
-      readProcessHostRpcTierPlan: () =>
-        environments.pool
-          ? actual.createHostRpcTierPlan(poolEntry)
-          : actual.NO_POOL_HOST_RPC_TIER_PLAN,
-    };
-  },
-);
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
-  useEnvironmentListQuery: () => ({ data: environments.list }),
-}));
-vi.mock("@/providers/use-runner-host", () => ({
-  useRunnerHost: () => ({ signInUrl: "https://example.test" }),
-  useRunnerHostOrNull: () => ({ signInUrl: "https://example.test" }),
-}));
-// The REAL host client over a recording messenger, so the owner recovery read
-// travels through the real `useHostQuery`, readiness gate and named requester.
-const runtime = vi.hoisted(
-  (): {
-    client: HostClient<HostRpcRegistry> | null;
-    messenger: MockHostMessenger<HostRpcRegistry> | null;
-  } => ({ client: null, messenger: null }),
-);
-
-function runtimeClient(): HostClient<HostRpcRegistry> {
-  if (runtime.client === null) {
-    throw new Error("test host client not configured");
-  }
-  return runtime.client;
-}
-
-const collaboratorList = vi.hoisted((): { entries: CollaboratorEntry[] } => ({
-  entries: [],
-}));
-const appHost = vi.hoisted(
-  (): { hostsByEnvironmentId: Map<string, EnvironmentHostRecordV12[]> } => ({
-    hostsByEnvironmentId: new Map(),
-  }),
-);
-// Narrow seam: the named requester over the real `HostClient`, so the REAL
-// `useHostQuery`, readiness gate and transport path run for the owner read.
-vi.mock("@/hooks/host/use-host-client-for-host-id", async () => {
-  const { useMemo } = await import("react");
-  // Memoized on [binding, hostId] like production, so one runtime client
-  // yields one requester across renders.
-  function useHostClientForHostId(hostId: string): HostClient<HostRpcRegistry> {
-    const binding = runtimeClient();
-    return useMemo(
-      () => binding.createRequesterForHostId(hostId),
-      [binding, hostId],
-    );
-  }
-  return { useHostClientForHostId };
-});
-
-vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => ({ getActiveHostId: () => "host-1" }),
-}));
-// The serving host the tile binds via `useTabHostId()` - the tab is bound to
-// the ref's `hostId` ("host-1" in every fixture below), same as the real
-// `<TabHostProvider>` would resolve for this tab.
-vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
-  useTabHostId: () => "host-1",
-}));
-// A case that hands in a directory runs the REAL reachability hook over it;
-// every other case answers from `mockUseHostReachability`.
-const realDirectory = vi.hoisted(
-  (): { entries: HostDirectoryEntry[] | null } => ({ entries: null }),
-);
-vi.mock(
-  "@/hooks/host/use-host-directory-list-query",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("@/hooks/host/use-host-directory-list-query")
-      >();
-    const useHostDirectoryList = () => {
-      const real = actual.useHostDirectoryList();
-      return realDirectory.entries === null
-        ? real
-        : {
-            ...real,
-            data: realDirectory.entries,
-            fetchStatus: "idle" as const,
-          };
-    };
-    // The reachability hook reads the directory through
-    // `useHostDirectoryReading`, which calls `useHostDirectoryListQuery`, so
-    // the handed-in directory must answer both exports.
-    return {
-      ...actual,
-      useHostDirectoryList,
-      useHostDirectoryListQuery: useHostDirectoryList,
-    };
-  },
-);
-vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/hooks/agent/use-host-reachability")
-    >();
-  return {
-    ...actual,
-    useHostReachability: (hostId: string) => {
-      const real = actual.useHostReachability(hostId);
-      return realDirectory.entries === null
-        ? mockUseHostReachability(hostId)
-        : real;
-    },
-  };
-});
-// The chat's sandbox state and the viewer's epic role, stubbed at their own
-// seams: both hooks have their own suites, and this one is about the tile's
-// wiring of what they answer. With `sources` set, the REAL state hook runs
-// instead, over these stand-ins for the task's hosts, the viewer's sandbox
-// list and the directory row: the cases where what the tile shows depends on
-// how the hook reads a sandbox it cannot place yet.
-const sandboxSurface = vi.hoisted(
-  (): {
-    state: ChatSandboxState;
-    sources: {
-      taskHosts: TaskHostsView;
-      /** `null`: the list read failed, or is disabled, with nothing cached. */
-      sandboxes: SandboxSummary[] | null;
-      entry: HostDirectoryEntry | null;
-    } | null;
-  } => ({ state: { kind: "none" }, sources: null }),
-);
-vi.mock("@/hooks/sandboxes/use-chat-sandbox-state", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/hooks/sandboxes/use-chat-sandbox-state")
-    >();
-  return {
-    useChatSandboxState: (
-      epicId: string,
-      hostId: string | null,
-      reachable: boolean,
-    ) =>
-      sandboxSurface.sources === null
-        ? sandboxSurface.state
-        : actual.useChatSandboxState(epicId, hostId, reachable),
-  };
-});
-vi.mock("@/hooks/epic/use-task-hosts-view", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("@/hooks/epic/use-task-hosts-view")>();
-  return {
-    ...actual,
-    useTaskHostsView: (epicId: string) =>
-      sandboxSurface.sources === null
-        ? actual.useTaskHostsView(epicId)
-        : sandboxSurface.sources.taskHosts,
-  };
-});
-vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/hooks/sandboxes/use-sandbox-list-query")
-    >();
-  return {
-    ...actual,
-    useSandboxList: () => {
-      const sources = sandboxSurface.sources;
-      if (sources === null) return actual.useSandboxList();
-      return {
-        data:
-          sources.sandboxes === null
-            ? undefined
-            : { sandboxes: sources.sandboxes },
-        isLoading: false,
-      };
-    },
-  };
-});
-vi.mock(
-  "@/hooks/sandboxes/use-sandbox-configurations",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("@/hooks/sandboxes/use-sandbox-configurations")
-      >();
-    return {
-      ...actual,
-      useSandboxConfigurations: () =>
-        sandboxSurface.sources === null
-          ? actual.useSandboxConfigurations()
-          : {
-              configurations: [{ kind: "personal" }],
-              teamEnvironmentIds: new Set<string>(),
-              complete: true,
-            },
-    };
-  },
-);
-vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/hooks/host/use-host-directory-entry")
-    >();
-  return {
-    ...actual,
-    useHostDirectoryEntry: (hostId: string | null) => {
-      const sources = sandboxSurface.sources;
-      if (sources === null) return actual.useHostDirectoryEntry(hostId);
-      return sources.entry?.hostId === hostId ? sources.entry : null;
-    },
-  };
-});
-// The footer's Stop is a mutation behind a runner host this suite does not
-// mount; its boundary is stubbed and the footer's own text stays real.
-vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
-  useSandboxVerb: () => ({ mutate: () => undefined, isPending: false }),
-}));
-vi.mock("@/hooks/chats/use-cloud-chat-transcript", () => ({
-  useCloudChatTranscript: () => mockUseCloudChatTranscript(),
-}));
-vi.mock("@/hooks/chats/use-chat-replica-read", () => ({
-  useChatReplicaRead: (args: { readonly enabled: boolean }) =>
-    mockUseChatReplicaRead(args),
-}));
-// The real banner's Report action reaches for app context this suite does
-// not mount; the banner around it (message, Clone button) stays real.
-vi.mock("@/components/report-issue/report-issue-action", () => ({
-  ReportIssueAction: () => null,
-}));
-vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
-  const { ChatDeadTileBanner } = await vi.importActual<
-    typeof import("@/components/epic-canvas/renderers/dead-tile-banner")
-  >("@/components/epic-canvas/renderers/dead-tile-banner");
-  const { useContext } = await import("react");
-  const { useChatOwnerCopyFacts } = await vi.importActual<
-    typeof import("@/hooks/environment/use-team-environment-ownership")
-  >("@/hooks/environment/use-team-environment-ownership");
-  const { useCollaboratorDisplayName } = await vi.importActual<
-    typeof import("@/hooks/epics/use-collaborator-display-name")
-  >("@/hooks/epics/use-collaborator-display-name");
-  const { useChatCloneTargetLabel } = await vi.importActual<
-    typeof import("@/components/epic-canvas/renderers/use-chat-clone-on-host-switch")
-  >("@/components/epic-canvas/renderers/use-chat-clone-on-host-switch");
-  const { ChatStateLineContext } = await vi.importActual<
-    typeof import("@/components/epic-canvas/renderers/chat-state-line")
-  >("@/components/epic-canvas/renderers/chat-state-line");
-  return {
-    // The composer slot as the real one fills it: a sandbox state line with
-    // its actions when the tile hands one, else the read-only notice.
-    ChatTileSessionView: (props: ChatTileSessionViewProps) => {
-      chatTileSessionViewCalls.push(props);
-      const stateLine = useContext(ChatStateLineContext);
-      return (
-        <div data-testid="chat-tile-session-view">
-          {stateLine === null ? (
-            props.readOnlyNotice
-          ) : (
-            <>
-              {stateLine.line}
-              {stateLine.actions}
-            </>
-          )}
-        </div>
-      );
-    },
-    // The real actions run the clone offer, like the container below; their
-    // own buttons are pinned by `dead-tile-banner-container.test.tsx`.
-    SandboxEndActions: (props: { readonly sourceHostId: string }) => (
-      <span
-        data-testid="sandbox-end-actions"
-        data-source-host={props.sourceHostId}
-      />
-    ),
-    // Stubbed at the container boundary - the real container runs the clone
-    // offer's host-runtime subscription and the owner lookup's cloud query,
-    // neither of which this suite mounts providers for. It records the props
-    // and renders the REAL `ChatDeadTileBanner`, so the Clone affordance the
-    // tests assert on is the genuine article. Ownership, the collaborator's
-    // name and the clone target come from the container's own hooks.
-    ChatDeadTileBannerContainer: (props: DeadTileBannerContainerProps) => {
-      deadTileBannerContainerProps.push(props);
-      const ownerUserId = props.sourceOwnerUserId ?? null;
-      // The container's own owner facts, collaborator name and clone target,
-      // through the same hooks it reads; the role gate and the clone offer
-      // stay stubbed below.
-      const ownership = useChatOwnerCopyFacts(
-        ownerUserId,
-        props.sourceHostId,
-        props.chatId,
-      );
-      const ownerName = useCollaboratorDisplayName(props.epicId, ownerUserId);
-      const cloneTargetLabel = useChatCloneTargetLabel();
-      return (
-        <ChatDeadTileBanner
-          hostLabel={props.hostLabel}
-          reason={props.reason}
-          ownedByViewer={ownership.ownedByViewer}
-          ownerName={ownerName}
-          cloneTargetLabel={cloneTargetLabel}
-          environmentOwned={ownership.environmentOwned}
-          showsPublishedCopy={props.showsPublishedCopy}
-          onClone={() => undefined}
-          continueTargetLabel={null}
-          cloning={false}
-          className={undefined}
-          testId={props.testId}
-        />
-      );
-    },
-  };
-});
-vi.mock("@/components/epic-canvas/renderers/published-chat-notice", () => ({
-  // The notice's own copy is its unit's business; what this suite asserts is
-  // WHICH state the tile hands it, so the state kind is surfaced as an attribute.
-  PublishedChatNotice: (props: {
-    readonly state: { readonly kind: string };
-  }) => (
-    <div
-      data-testid="published-chat-notice"
-      data-state-kind={props.state.kind}
-    />
-  ),
-}));
-vi.mock("@/lib/chats/published-chat-source-provider", () => ({
-  PublishedChatSourceProvider: (props: { readonly children: ReactNode }) => (
-    <>{props.children}</>
-  ),
-}));
-
-const NODE: PublishedChatTileRef = {
-  id: "published:task-1:user-1:chat-1",
-  instanceId: "instance-1",
-  type: TILE_KIND_PUBLISHED_CHAT,
-  name: "Some agent",
-  hostId: "host-1",
-  taskId: "task-1",
-  chatId: "chat-1",
-  ownerUserId: "user-1",
-  ownerHostId: "owner-host-1",
-};
-
-/**
- * The SAME ref shape the canvas builds when this device's own connected host
- * answers `CHAT_NOT_VISIBLE` for one of its chats: the
- * serving host and the owning host are one machine, which is exactly what
- * `hostId === ownerHostId` says. Nothing about it is probed - the copy's
- * footer has to read that off the ref.
- */
-const SAME_HOST_NODE: PublishedChatTileRef = {
-  ...NODE,
-  ownerHostId: NODE.hostId,
-};
-
-function refusedUnpublished(): CloudChatTranscriptState {
-  const read: CloudChatRead = { chat: null, outcome: { kind: "unpublished" } };
-  return { kind: "refused", read };
-}
-
-async function readyStateWithCreator(
-  creatorUserId: string | null,
-): Promise<CloudChatTranscriptState> {
-  const state = await readyState([FIRST_COHORT]);
-  if (state.kind !== "ready" || state.read.chat === null) {
-    throw new Error("expected the published chat fixture to include its row");
-  }
-  const chat: CloudChatSummary = {
-    ...state.read.chat,
-    creatorUserId,
-    isOwnedByViewer: false,
-  };
-  return { ...state, read: { ...state.read, chat } };
-}
-
-function refusedCorrupt(): CloudChatTranscriptState {
-  const read: CloudChatRead = {
-    chat: null,
-    outcome: {
-      kind: "corrupt",
-      reason: "head-digest-mismatch",
-      message: "This chat could not be verified.",
-      diagnostic: "digest mismatch",
-    },
-  };
-  return { kind: "refused", read };
-}
-
-function replicaOk(): MockReplicaQueryResult {
-  return {
-    isPending: false,
-    data: {
-      outcome: {
-        status: "ok",
-        chat: {
-          chatId: "chat-1",
-          title: "Replica title",
-          userId: "user-1",
-          hostId: "owner-host-1",
-          createdAt: 1,
-          updatedAt: 2,
-        },
-        messages: [],
-        events: [],
-      },
-    },
-  };
-}
-
-/**
- * A replica read whose one message carries a block this build cannot parse -
- * exercises `convertReplicaChat`'s real placeholder-swap path (not mocked
- * here), so `unreadableCount` on the resulting conversion is genuinely `1`,
- * the same way it would be in production.
- */
-function replicaOkWithUnreadableBlock(): MockReplicaQueryResult {
-  return {
-    isPending: false,
-    data: {
-      outcome: {
-        status: "ok",
-        chat: {
-          chatId: "chat-1",
-          title: "Replica title",
-          userId: "user-1",
-          hostId: "owner-host-1",
-          createdAt: 1,
-          updatedAt: 2,
-        },
-        messages: [
-          {
-            role: "assistant",
-            messageId: "m1",
-            timestamp: 1,
-            turnId: null,
-            usage: null,
-            sender: {
-              type: "agent",
-              harnessId: "claude",
-              agentId: "a1",
-              displayName: null,
-              reply: { expectsReply: false },
-              inReplyTo: null,
-            },
-            blocks: [
-              {
-                blockId: "b1",
-                status: "completed",
-                timestamp: 1,
-                parentBlockId: null,
-                // A type outside this build's vocabulary.
-                type: "holodeck",
-                payload: { deck: 7 },
-              },
-            ],
-          },
-        ],
-        events: [],
-      },
-    },
-  };
-}
-
-function replicaAbsent(): MockReplicaQueryResult {
-  return { isPending: false, data: { outcome: { status: "absent" } } };
-}
-
-function replicaFailed(code: RpcErrorCode): MockReplicaQueryResult {
-  return {
-    isPending: false,
-    data: undefined,
-    isError: true,
-    error: new HostRpcError({
-      code,
-      message: "boom",
-      requestId: "r",
-      method: "epic.chatReplicaRead",
-      fatalDetails: null,
-    }),
-  };
-}
-
-function replicaNotFetched(): MockReplicaQueryResult {
-  return { isPending: true, data: undefined };
-}
-
-let queryClient = new QueryClient();
-let accountBinding: HostRuntimeBinding<HostRpcRegistry> | null = null;
-
-function render(ui: ReactNode): RenderResult {
-  return renderWithoutQueryClient(ui, {
-    wrapper: (props: { readonly children: ReactNode }) => (
-      <QueryClientProvider client={queryClient}>
-        {accountBinding === null ? (
-          props.children
-        ) : (
-          <HostRuntimeContext.Provider value={accountBinding}>
-            {props.children}
-          </HostRuntimeContext.Provider>
-        )}
-      </QueryClientProvider>
-    ),
-  });
-}
-
-/** Rows the recovery cases dial: the serving host and the copy's owner. */
-const OWNER_BASE_ROW = remoteEntry("owner-host-1", null);
-const OFFLINE_OWNER_ROW: RemoteHostDirectoryEntry = {
-  ...OWNER_BASE_ROW,
-  transportDialability: "not-dialable",
-  remoteStatus: { ...OWNER_BASE_ROW.remoteStatus, connectivity: "offline" },
-};
-const HOST_ROWS: readonly HostDirectoryEntry[] = [
-  remoteEntry("host-1", null),
-  OFFLINE_OWNER_ROW,
-];
-
-beforeEach(() => {
-  queryClient = new QueryClient();
-  const messenger = new MockHostMessenger<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    requestId: () => "req-1",
-    handlers: {
-      "host.status": () => ({
-        ready: true,
-        hostVersion: "1.2.3",
-        protocolVersion: { major: 1, minor: 0 },
-        busy: false,
-        busySessionCount: 0,
-        updateProgress: null,
-        busyBreakdown: null,
-        updateOperation: null,
-        updateTransaction: null,
-        storeFormats: null,
-        install: null,
-        processMemory: null,
-        crossHostMessaging: null,
-        sessions: null,
-        updatesExternallyManaged: null,
-        previousExit: null,
-      }),
-      "epic.listCollaborators": () => ({
-        collaborators: collaboratorList.entries,
-        collaboratorsAvailable: true,
-      }),
-    },
-  });
-  const client = new HostClient<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    schedulingPolicy: hostRpcSchedulingPolicy,
-    invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (hostId) =>
-      HOST_ROWS.find((row) => row.hostId === hostId) ?? null,
-    messenger,
-  });
-  client.setRequestContext(
-    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
-  );
-  runtime.client = client;
-  runtime.messenger = messenger;
-  mockUseHostReachability.mockReturnValue({
-    status: "unreachable",
-    hostLabel: "Ada's Mac",
-  });
-});
-
-afterEach(() => {
-  cleanup();
-  queryClient.clear();
-  runtime.client?.dispose();
-  runtime.client = null;
-  runtime.messenger = null;
-  resetTeamPageHarness();
-  accountBinding = null;
-  appHost.hostsByEnvironmentId.clear();
-  collaboratorList.entries = [];
-  useSelectionAuthorityStore.setState(
-    useSelectionAuthorityStore.getInitialState(),
-    true,
-  );
-  realDirectory.entries = null;
-  resetNegotiatedManifests();
-  vi.clearAllMocks();
-  deadTileBannerContainerProps.length = 0;
-  chatTileSessionViewCalls.length = 0;
-  environments.pool = false;
-  environments.list = undefined;
-  sandboxSurface.state = { kind: "none" };
-  sandboxSurface.sources = null;
-  resetHostConnectionRegistryForTest();
-  useAuthStore.setState(useAuthStore.getInitialState(), true);
-});
-
 import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
-import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+
+installPublishedChatTileHooks();
 
 describe("PublishedChatTile - doc-replica fallback", () => {
   it("renders the transcript with the replica lock reason when the cloud read is unpublished and the replica has content", () => {
@@ -835,9 +151,9 @@ describe("PublishedChatTile - doc-replica fallback", () => {
       />,
     );
 
-    expect(screen.getByTestId("published-chat-notice").dataset.stateKind).toBe(
-      "failed",
-    );
+    expect(
+      screen.getByTestId("published-chat-notice-state").dataset.stateKind,
+    ).toBe("failed");
   });
 
   it("keeps the cloud refusal when the serving host has no replica RPC", () => {
@@ -856,9 +172,9 @@ describe("PublishedChatTile - doc-replica fallback", () => {
       />,
     );
 
-    expect(screen.getByTestId("published-chat-notice").dataset.stateKind).toBe(
-      "refused",
-    );
+    expect(
+      screen.getByTestId("published-chat-notice-state").dataset.stateKind,
+    ).toBe("refused");
   });
 
   it("does not fall back to the replica for a non-unpublished refusal", () => {
@@ -1022,6 +338,55 @@ describe("PublishedChatTile - doc-replica fallback", () => {
     expect(view.textContent).toContain(
       "1 item needs a newer version of Traycer to render",
     );
+  });
+});
+
+describe("PublishedChatTile - clicked owner identity", () => {
+  it("asks for the ref's owner and renders the existing refusal for a different row", () => {
+    const node: PublishedChatTileRef = {
+      ...NODE,
+      id: "published:task-1:clicked-owner:chat-1",
+      ownerUserId: "clicked-owner",
+      hostId: POOL_HOST_ID,
+    };
+    mockUseCloudChatTranscript.mockReturnValue({
+      kind: "refused",
+      read: {
+        chat: null,
+        outcome: {
+          kind: "ambiguous-identity",
+          resolvedOwnerUserId: "other-owner",
+        },
+      },
+    });
+    mockUseChatReplicaRead.mockReturnValue(replicaNotFetched());
+
+    render(
+      <PublishedChatTile
+        node={node}
+        viewTabId="tab-pool"
+        tileId="pane-pool"
+        isActive
+        epicId="task-1"
+      />,
+    );
+
+    expect(transcriptQueryTestState.identities.length).toBeGreaterThan(0);
+    expect(
+      transcriptQueryTestState.identities.every(
+        (identity) =>
+          identity.taskId === "task-1" &&
+          identity.chatId === "chat-1" &&
+          identity.ownerUserId === "clicked-owner",
+      ),
+    ).toBe(true);
+    const notice = screen.getByTestId("published-chat-notice");
+    expect(notice.textContent).toContain("This chat could not be identified");
+    expect(notice.textContent).toContain(
+      "Another chat in this task shares this one's id, so it could not be opened safely. Try opening it from the list again.",
+    );
+    expect(notice.textContent).not.toContain("other-owner");
+    expect(screen.queryByTestId("chat-tile-session-view")).toBeNull();
   });
 });
 
@@ -1200,28 +565,6 @@ describe("PublishedChatTile - dead-tile clone banner", () => {
     expect(deadTileBannerContainerProps[0]?.showsPublishedCopy).toBe(false);
   });
 });
-
-/** A `ready` transcript built through the real publish → read → compose pipeline. */
-async function readyState(
-  cohorts: readonly (readonly JsonObject[])[],
-): Promise<CloudChatTranscriptState> {
-  const published = await publishCloudChat({
-    ...DEFAULT_PUBLISH,
-    cohorts,
-  });
-  const read = await readCloudChat({
-    identity: IDENTITY,
-    port: recordingPort(servingBehaviour(published)),
-    cache: new InMemoryChatPartCache(),
-    sha256Hex: webCryptoSha256Hex,
-  });
-  return composeCloudChatTranscriptState({
-    read,
-    readError: null,
-    payloadsOutcome: undefined,
-    payloadsSettled: true,
-  });
-}
 
 describe("PublishedChatTile - Team cloud creator projection", () => {
   const TEAM_NODE: PublishedChatTileRef = {
@@ -1496,7 +839,7 @@ describe("PublishedChatTile - an unlisted owner's name", () => {
         hosts: appHost.hostsByEnvironmentId.get(environmentId) ?? [],
       }),
     });
-    accountBinding = requireTeamHostBinding();
+    fixtureState.accountBinding = requireTeamHostBinding();
     hostListCalls = () => harness.paramsOf("environment.host.list");
     useAuthStore.setState({
       status: "signed-in",
@@ -1531,7 +874,7 @@ describe("PublishedChatTile - an unlisted owner's name", () => {
 
   async function settled(): Promise<void> {
     await waitFor(() => {
-      expect(queryClient.isFetching()).toBe(0);
+      expect(fixtureState.queryClient.isFetching()).toBe(0);
     });
   }
 
@@ -1946,7 +1289,7 @@ describe("PublishedChatTile - footer ownership", () => {
 
     // The list has answered: the cache holds the row the name would come from.
     await waitFor(() => {
-      expect(queryClient.isFetching()).toBe(0);
+      expect(fixtureState.queryClient.isFetching()).toBe(0);
     });
     expect(
       runtime.messenger?.calls.some(
@@ -2031,7 +1374,7 @@ describe("PublishedChatTile - offline owner recovery", () => {
 
   async function settled(): Promise<void> {
     await waitFor(() => {
-      expect(queryClient.isFetching()).toBe(0);
+      expect(fixtureState.queryClient.isFetching()).toBe(0);
     });
   }
 
@@ -2230,7 +1573,8 @@ describe("PublishedChatTile - conversion to the live tile", () => {
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   });
 
-  it("replaces the copy with the live chat tile bound to the owner, in the same slot, once the owner is reachable", async () => {
+  it("replaces the copy with the owner-bound live chat in the same slot when no pool is configured", async () => {
+    environments.pool = false;
     seedChatRecord(NODE.ownerHostId);
     const paneId = openPublishedTab(NODE);
 
@@ -2289,6 +1633,7 @@ describe("PublishedChatTile - conversion to the live tile", () => {
   });
 
   it("converts for an unreachable owner that is a team sandbox at rest, as the row opens it live", async () => {
+    environments.pool = true;
     seedChatRecord(NODE.ownerHostId);
     const sandboxRow = remoteEntry(NODE.ownerHostId, {
       ...sandboxFacts("team-1"),

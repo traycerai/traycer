@@ -1,5 +1,6 @@
 import { createSign } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { abortCauseOf } from "./request-abort";
 
 /**
  * What a packaged Google service-account key can be turned into: a token from
@@ -124,7 +125,13 @@ async function acquire(options: GoogleTokenOptions): Promise<string | null> {
   let body: unknown;
   try {
     body = await response.json();
-  } catch {
+  } catch (error) {
+    if (abortCauseOf(error) === "timeout") {
+      options.warn(
+        `${label} unavailable: the token endpoint's answer did not arrive within ${ACQUISITION_TIMEOUT_MS / 1000} s`,
+      );
+      return null;
+    }
     body = null;
   }
   const token =

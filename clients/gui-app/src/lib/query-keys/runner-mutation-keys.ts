@@ -166,6 +166,12 @@ export function runnerHostQueryScopeId(runnerHost: object): number {
 }
 
 export const runnerQueryKeys = {
+  /**
+   * Which host loopback pages this device can open in its own web view,
+   * scoped to the bridge instance (`runnerHostQueryScopeId`).
+   */
+  hostPageViewSupport: (scope: number) =>
+    ["runner.hostPageView.support", scope] as const,
   applicationMenu: (scope: number | null) =>
     ["runner.menu.snapshot", scope] as const,
   serviceLogTail: (service: object, maxLines: number) =>

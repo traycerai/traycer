@@ -1,3 +1,8 @@
+import {
+  isHostVersionBelow,
+  MINIMUM_HOST_VERSION,
+} from "@traycer/protocol/host/minimum-host-version";
+import { cliError, CLI_ERROR_CODES, type CliError } from "../runner/errors";
 import type {
   ClientCompatibilityRequirement,
   IncompatibilityUpgradeGuidance,
@@ -19,9 +24,8 @@ import {
 //                         built-in updater, brew/apt/etc., or npm / re-download
 //                         for a standalone install).
 //
-// This is deliberately NOT compat-range download resolution (explicitly
-// out-of-scope): the host stays always-latest and the handshake is
-// authoritative; we only route the verdict to the right per-vector action.
+// Local release evidence takes precedence over the handshake's guidance
+// when the host is below the supported floor.
 
 // Client-upgrade hint per install vector. The `desktop` and `manual` rows are
 // phrased for protocol-incompatibility recovery (distinct from `cli upgrade`'s
@@ -54,26 +58,46 @@ export interface CompatRecoveryPlan {
   readonly summary: string;
 }
 
-// A handshake `DOWNGRADE_UNSUPPORTED` is thrown by the client transport with
-// `fatalDetails: null` when this client is NEWER than the host and no
-// downgrade bridge exists for the called method: client-newer ⇒ the host is
-// the stale side ⇒ it must UPDATE, not restart. Synthesize that verdict so the
-// null guidance never falls through to a "restart the host" hint which, under
-// the softened launch trigger (ordinary launches no longer auto-update), would
-// just bring the same stale host back and loop forever.
-//
-// EVERY `INCOMPATIBLE` / `DOWNGRADE_UNSUPPORTED` recovery path - the doctor card
-// (`routeIncompatibleRecovery`) AND the unary-RPC error boundary
-// (`mapHostRpcError` → `compatRecoveryHint`) - routes its guidance through
-// here first, so the same wire code yields the same advice everywhere.
+/** A published host version can settle the side even when the refusal cannot. */
+export function isHostBelowCompatibilityFloor(
+  hostVersion: string | null | undefined,
+): boolean {
+  return (
+    hostVersion != null && isHostVersionBelow(hostVersion, MINIMUM_HOST_VERSION)
+  );
+}
+
 export function effectiveUpgradeGuidance(
   rpcCode: string,
   guidance: IncompatibilityUpgradeGuidance | null,
+  hostVersion: string | null | undefined,
 ): IncompatibilityUpgradeGuidance | null {
-  if (rpcCode === "DOWNGRADE_UNSUPPORTED") {
+  if (
+    rpcCode === "DOWNGRADE_UNSUPPORTED" ||
+    isHostBelowCompatibilityFloor(hostVersion)
+  ) {
     return { hostShouldUpgrade: true, clientShouldUpgrade: false };
   }
   return guidance;
+}
+
+/** Prefer the host's published release line over a manifest or epoch refusal. */
+export function hostFloorRefusal(
+  rpcCode: string,
+  hostVersion: string | null | undefined,
+): CliError | null {
+  if (
+    (rpcCode !== "INCOMPATIBLE" && rpcCode !== "DOWNGRADE_UNSUPPORTED") ||
+    !isHostBelowCompatibilityFloor(hostVersion)
+  ) {
+    return null;
+  }
+  return cliError({
+    code: CLI_ERROR_CODES.HOST_INCOMPATIBLE,
+    message: `traycer: ${compatRecoveryHint(effectiveUpgradeGuidance(rpcCode, null, hostVersion))}.`,
+    details: null,
+    exitCode: 1,
+  });
 }
 
 export function resolveCompatRecovery(
@@ -277,10 +301,13 @@ export function compatRecoveryHint(
     return "both the host and this CLI are out of date - run 'traycer host update' and update the CLI via your install method";
   }
   if (host) {
-    return "the host is out of date - run 'traycer host update' to reinstall the latest host";
+    return HOST_UPDATE_COMPATIBILITY_HINT;
   }
   if (client) {
     return `this CLI is out of date - update it via your install method (e.g. 'traycer cli upgrade', '${PACKAGE_MANAGER_UPGRADE_COMMAND.homebrew}', or '${PACKAGE_MANAGER_UPGRADE_COMMAND.npm}')`;
   }
   return "try 'traycer host restart'; if it persists, update the host and CLI";
 }
+
+export const HOST_UPDATE_COMPATIBILITY_HINT =
+  "the host is out of date - run 'traycer host update' to reinstall the latest host";

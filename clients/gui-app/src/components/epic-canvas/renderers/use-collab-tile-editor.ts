@@ -1,5 +1,8 @@
 import { useEditor, type Editor } from "@tiptap/react";
+import { Extension } from "@tiptap/core";
+import { Plugin } from "@tiptap/pm/state";
 import * as Y from "yjs";
+import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import type { Awareness } from "y-protocols/awareness";
 import {
   buildArtifactExtensions,
@@ -7,13 +10,14 @@ import {
   type CollabUser,
 } from "@/editor-core";
 import { AnchorReporter } from "@/editor-core/extensions/anchor-reporter-extension";
-import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
+import { openArtifactAnchorReporter } from "@/stores/comments/anchor-positions-store";
 
 interface UseCollabTileEditorParams {
   readonly doc: Y.Doc;
   readonly fragment: Y.XmlFragment;
   readonly awareness: Awareness;
   readonly editable: boolean;
+  readonly isWriteSealed?: () => boolean;
   /**
    * Caret identity for CollaborationCaret. Resolved by the consumer from
    * the auth store so two tabs on the same machine logged into different
@@ -64,14 +68,13 @@ export function useCollabTileEditor(
     fragment,
     awareness,
     editable,
+    isWriteSealed,
     user,
     onCommentShortcut,
     anchorScope,
     placeholderText,
     titlePlaceholderText,
   } = params;
-
-  const setAnchorPositions = useAnchorPositionsStore((s) => s.setForArtifact);
 
   const editor = useEditor(
     {
@@ -85,13 +88,38 @@ export function useCollabTileEditor(
           placeholderText,
           titlePlaceholderText,
         }),
+        ...(isWriteSealed === undefined
+          ? []
+          : [
+              Extension.create({
+                name: "artifactBodyWriteSeal",
+                addProseMirrorPlugins() {
+                  return [
+                    new Plugin({
+                      filterTransaction(transaction) {
+                        if (!transaction.docChanged || !isWriteSealed())
+                          return true;
+                        const sync: unknown =
+                          transaction.getMeta(ySyncPluginKey);
+                        return (
+                          typeof sync === "object" &&
+                          sync !== null &&
+                          "isChangeOrigin" in sync &&
+                          sync.isChangeOrigin === true
+                        );
+                      },
+                    }),
+                  ];
+                },
+              }),
+            ]),
         ...(anchorScope === null
           ? []
           : [
               AnchorReporter.configure({
                 epicId: anchorScope.epicId,
                 artifactId: anchorScope.artifactId,
-                onAnchorsChanged: setAnchorPositions,
+                openReporter: openArtifactAnchorReporter,
               }),
             ]),
       ],
@@ -115,6 +143,7 @@ export function useCollabTileEditor(
       fragment,
       awareness,
       editable,
+      isWriteSealed,
       anchorScope?.epicId,
       anchorScope?.artifactId,
       placeholderText,
@@ -122,5 +151,14 @@ export function useCollabTileEditor(
     ],
   );
 
-  return editor;
+  if (editor === null) return null;
+  // Tiptap can return the previous editor until its dependency effect runs.
+  // Never hand that view to a tile already bound to a different Y.Doc.
+  const syncState: unknown = ySyncPluginKey.getState(editor.state);
+  return typeof syncState === "object" &&
+    syncState !== null &&
+    "doc" in syncState &&
+    syncState.doc === doc
+    ? editor
+    : null;
 }

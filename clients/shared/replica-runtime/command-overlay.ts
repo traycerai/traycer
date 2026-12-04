@@ -50,6 +50,8 @@ export type CommandState =
   | "committed"
   /** The authority refused it. Terminal; the intent is retained. */
   | "rejected"
+  /** Retired locally before dispatch because its original precondition failed. */
+  | "abandoned"
   /**
    * Another writer's change won. Terminal; the intent is retained.
    *
@@ -59,6 +61,7 @@ export type CommandState =
   | "superseded";
 
 export type CommandResolution =
+  | { readonly kind: "abandoned" }
   | {
       readonly kind: "committed";
       /**
@@ -130,16 +133,56 @@ export interface CommandRecord<TIntent> {
   readonly resolution: CommandResolution | null;
 }
 
+/**
+ * Whether a command still owes something, so that a session holding it has
+ * work to lose. A pending command (an unknown outcome included) owes the
+ * host's answer. A rejected or superseded one, an expired unknown outcome
+ * included, owes the person a look: it raises the pill's alert until it is
+ * dismissed. A committed or abandoned command owes nothing; it stays listed
+ * only until the person dismisses it, and nothing leads them to.
+ *
+ * Every reader that asks "is there unfinished write work" uses this one
+ * predicate (the body-carry manifest's completeness, eviction, `isClean`), so
+ * they cannot drift apart.
+ */
+export function commandOwesWork(record: CommandRecord<unknown>): boolean {
+  switch (record.state) {
+    case "pending":
+    case "rejected":
+    case "superseded":
+      return true;
+    case "committed":
+    case "abandoned":
+      return false;
+  }
+}
+
 export interface CommandEnqueueRequest<TIntent> {
   readonly intent: TIntent;
   readonly expectedEntityVersion: number | null;
 }
+
+export type AdoptedCommand<TIntent> = Pick<
+  CommandRecord<TIntent>,
+  "commandId" | "intent" | "issuedAtMs" | "attempts" | "expectedEntityVersion"
+>;
 
 export interface CommandQueue<TIntent> {
   /** Mints an id, records the command as pending, and attempts a send. */
   enqueue(
     request: CommandEnqueueRequest<TIntent>,
   ): CommandRecord<TIntent> | null;
+
+  /**
+   * Install the previous owner's ordered prefix on an empty queue. The caller
+   * must prove these commands never reached its send gate. They keep their
+   * original IDs and wait behind an explicit activation, including on reconnect.
+   * The caller owns validation and stamping before each adopted send.
+   */
+  adoptQueuedPrefix(commands: readonly AdoptedCommand<TIntent>[]): boolean;
+
+  /** Release the staged prefix after the replacement owns its sends. */
+  activateAdoptedPrefix(): void;
 
   /**
    * Re-send everything still pending, in issue order.
@@ -284,6 +327,8 @@ export function createCommandQueue<TIntent>(
   let disposed = false;
   let sendingCommandId: CommandId | null = null;
   const records: CommandRecord<TIntent>[] = [];
+  let adoptionPaused = false;
+  const adoptedCommandIds = new Set<CommandId>();
   const blockedUntilRetry = new Set<CommandId>();
   const retryDeadlineByCommandId = new Map<CommandId, number>();
   // Self-scheduled re-drives, one per command at most. Held so every path that
@@ -425,7 +470,7 @@ export function createCommandQueue<TIntent>(
   }
 
   function pump(): void {
-    if (disposed || sendingCommandId !== null) return;
+    if (disposed || adoptionPaused || sendingCommandId !== null) return;
     const command = records.find((record) => record.state === "pending");
     if (
       command === undefined ||
@@ -514,8 +559,10 @@ export function createCommandQueue<TIntent>(
   return {
     enqueue(request) {
       if (!options.accept(request)) return null;
+      const commandId = options.idFactory.next();
+      if (adoptedCommandIds.has(commandId)) return null;
       const record: CommandRecord<TIntent> = {
-        commandId: options.idFactory.next(),
+        commandId,
         intent: request.intent,
         state: "pending",
         delivery: "queued",
@@ -532,6 +579,37 @@ export function createCommandQueue<TIntent>(
       publish();
       pump();
       return record;
+    },
+
+    adoptQueuedPrefix(commands): boolean {
+      if (
+        disposed ||
+        records.length !== 0 ||
+        adoptedCommandIds.size !== 0 ||
+        commands.length === 0
+      ) {
+        return false;
+      }
+      const ids = new Set(commands.map((command) => command.commandId));
+      if (ids.size !== commands.length) return false;
+      adoptionPaused = true;
+      for (const command of commands) {
+        adoptedCommandIds.add(command.commandId);
+        records.push({
+          ...command,
+          state: "pending",
+          delivery: "queued",
+          resolution: null,
+        });
+      }
+      publish();
+      return true;
+    },
+
+    activateAdoptedPrefix(): void {
+      if (!adoptionPaused) return;
+      adoptionPaused = false;
+      pump();
     },
 
     retryPending(): void {
@@ -582,6 +660,7 @@ export function createCommandQueue<TIntent>(
       if (disposed) return;
       disposed = true;
       records.splice(0, records.length);
+      adoptedCommandIds.clear();
       blockedUntilRetry.clear();
       retryDeadlineByCommandId.clear();
       for (const timer of selfRetryTimers.values()) timer.cancel();

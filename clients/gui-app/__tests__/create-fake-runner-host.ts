@@ -200,6 +200,7 @@ function createDefaultLocalSelectionAuthority(localHostId: string): {
     clock: FIXTURE_AUTHORITY_CLOCK,
     newIncarnationId: createIncrementingIncarnationIds(),
     log: silentAuthorityLog,
+    poolConfigured: false,
   });
   fleet.publish(identity.current().generation, localHostId, [
     {
@@ -274,6 +275,7 @@ export function createFakeRunnerHost(
   const base: IRunnerHost = {
     browserView: null,
     sandboxArtifacts: null,
+    hostPageView: null,
     signInUrl: "https://auth.example.invalid/sign-in",
     authnBaseUrl: "https://auth.example.invalid",
     environmentTransport: fetchEnvironmentTransport,
@@ -295,6 +297,7 @@ export function createFakeRunnerHost(
       authority.republish();
       return Promise.resolve({ kind: "published" as const });
     },
+    fleetHoldsListing: () => false,
     // `null` = this shell owns no registry cadence, so a consumer keeps its own
     // timer. The same answer the browser/dev topology gives.
     onRegisteredHostsChange: () => null,

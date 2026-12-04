@@ -502,6 +502,8 @@ function InteractionProbe(): ReactElement {
 
 afterEach(() => {
   cleanup();
+  // The window hand-off is module state; a press ends whatever a test left.
+  window.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
   coordinatorSnapshot.value = null;
   viewportResizeObservers.length = 0;
   vi.unstubAllGlobals();
@@ -725,6 +727,128 @@ describe("useBrowserViewport", () => {
       expect(reportViewport).toHaveBeenCalledWith(
         expect.objectContaining({
           claim: true,
+          geometry: { width: 640, height: 480, dpr: 1 },
+        }),
+      );
+    });
+  });
+
+  it("does not claim when the window comes back to a focused pane, until a person presses", async () => {
+    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
+      Promise.resolve(),
+    );
+    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+    vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(480);
+    const queryClient = new QueryClient();
+    const tree = (focused: boolean): ReactElement =>
+      measuredViewportTree(
+        queryClient,
+        sessionsState(setViewport, viewportState(), reportViewport),
+        {
+          activity: { visible: true, focused },
+          probe: {
+            instanceId: "instance-window-return",
+            pageZoom: 1,
+            registrationId: "registration-window-return",
+            visible: true,
+          },
+        },
+      );
+    const view = render(tree(false));
+    // The window goes behind another app, or the screen locks: the document
+    // hides, then shows again with OS focus back and nobody at the keyboard.
+    const visibility = vi.spyOn(Document.prototype, "visibilityState", "get");
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    // The browser hands focus around as the window returns; that is not a
+    // person either.
+    window.dispatchEvent(new FocusEvent("focusout"));
+    window.dispatchEvent(new FocusEvent("focusin"));
+    reportViewport.mockClear();
+
+    view.rerender(tree(true));
+
+    await waitFor(() => {
+      expect(reportViewport).toHaveBeenCalledWith(
+        expect.objectContaining({
+          geometry: { width: 640, height: 480, dpr: 1 },
+        }),
+      );
+    });
+    expect(reportViewport.mock.calls.filter(([input]) => input.claim)).toEqual(
+      [],
+    );
+
+    // A press is a person using this window again; the next activation is
+    // theirs.
+    window.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    view.rerender(tree(false));
+    reportViewport.mockClear();
+    view.rerender(tree(true));
+
+    await waitFor(() => {
+      expect(reportViewport).toHaveBeenCalledWith(
+        expect.objectContaining({ claim: true }),
+      );
+    });
+  });
+
+  it("drops a latched activation claim when the window leaves and returns before measurement", async () => {
+    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
+      Promise.resolve(),
+    );
+    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+    let width = 0;
+    let height = 0;
+    vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+      () => width,
+    );
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+      () => height,
+    );
+    const queryClient = new QueryClient();
+    render(
+      measuredViewportTree(
+        queryClient,
+        sessionsState(setViewport, viewportState(), reportViewport),
+        {
+          activity: { visible: true, focused: true },
+          probe: {
+            instanceId: "instance-latched-window-return",
+            pageZoom: 1,
+            registrationId: "registration-latched-window-return",
+            visible: true,
+          },
+        },
+      ),
+    );
+    expect(reportViewport).not.toHaveBeenCalled();
+
+    // Activated with no size yet, then the window hides and shows again
+    // before the first measurement arrives.
+    const visibility = vi.spyOn(Document.prototype, "visibilityState", "get");
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    width = 640;
+    height = 480;
+    await act(async () => {
+      triggerLastViewportResize();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(reportViewport).toHaveBeenCalledWith(
+        expect.objectContaining({
+          claim: false,
           geometry: { width: 640, height: 480, dpr: 1 },
         }),
       );

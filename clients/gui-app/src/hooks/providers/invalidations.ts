@@ -41,6 +41,7 @@ export const PROVIDER_INVALIDATIONS: ReadonlyArray<
   // optional method; invalidating it on a host without it is a no-op.
   "providers.settingsFile.status",
   "providers.claudeAgentLaunch.get",
+  "providers.claudeArtifacts.get",
   // Which model an alias runs on follows the account and its settings, so a
   // sign-in or a provider change re-asks. An optional method, like the entry
   // above.

@@ -55,13 +55,15 @@ function createPorts(): EpicRuntimeCorePorts & {
     commands: {
       apply: () => {},
       enqueueWrite: () => ({ outcome: "refused" as const }),
+      adoptReplacement: () => false,
     },
+    chatCreations: { read: () => [] },
     root: {
       encode: () => Promise.resolve(new Uint8Array()),
       apply: () => Promise.resolve(false),
     },
     bodies: {
-      materialize: (artifactId) =>
+      materialize: ({ artifactId }) =>
         Promise.resolve({
           docKey: artifactId,
           docGuid: `guid-${artifactId}`,
@@ -117,7 +119,9 @@ describe("after dispose", () => {
     core.dispose();
 
     await expect(core.readAttachmentBytes("hash")).resolves.toBeNull();
-    await expect(core.materializeBody("artifact-1")).resolves.toBeNull();
+    await expect(
+      core.materializeBody({ artifactId: "artifact-1", sourceDocGuid: null }),
+    ).resolves.toBeNull();
   });
 
   it("REFUSES a demote rather than accepting bytes it will not write", async () => {
@@ -211,7 +215,10 @@ describe("the settled-demote map — idempotence per (docKey, generation)", () =
     const core = createEpicRuntimeWorkerCore(ports);
 
     await core.demoteBody(demote("artifact-1", 4));
-    await core.materializeBody("artifact-1");
+    await core.materializeBody({
+      artifactId: "artifact-1",
+      sourceDocGuid: null,
+    });
     // Generation 4 again, but for a doc that has been re-materialized since.
     // Without the clear this would answer from the previous lifetime and never
     // settle the new one.
@@ -494,7 +501,10 @@ describe("concurrent demote generations", () => {
     // entry on ack and re-creates it at `generation: 1`). A record written by
     // the old lifetime would therefore outrank every generation of the new one
     // and refuse them all.
-    await core.materializeBody("artifact-1");
+    await core.materializeBody({
+      artifactId: "artifact-1",
+      sourceDocGuid: null,
+    });
     ports.answer("artifact-1", 6, {
       accepted: true,
       settledBytes: 3,
@@ -524,7 +534,12 @@ describe("body/update", () => {
     const core = createEpicRuntimeWorkerCore(ports);
 
     await expect(
-      core.updateBody({ docKey: "doc-1", update: Uint8Array.from([1]) }),
+      core.updateBody({
+        docKey: "doc-1",
+        docGuid: null,
+        localSequence: 1,
+        update: Uint8Array.from([1]),
+      }),
     ).resolves.toEqual({ outcome: { kind: "sent" } });
   });
 
@@ -535,6 +550,8 @@ describe("body/update", () => {
 
     const answer = await core.updateBody({
       docKey: "doc-1",
+      docGuid: null,
+      localSequence: 1,
       update: Uint8Array.from([1]),
     });
 

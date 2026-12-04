@@ -134,4 +134,24 @@ describe("createCachedIapTokenProvider", () => {
     expect(await get()).toBe(ID_TOKEN);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it("says the token endpoint's answer did not arrive in time when its body read times out", async () => {
+    const response = new Response(null, { status: 200 });
+    vi.spyOn(response, "json").mockRejectedValue(
+      new DOMException("The operation timed out.", "TimeoutError"),
+    );
+    const warn = vi.fn<(message: string) => void>();
+    const get = createCachedIapTokenProvider({
+      keyFilePath: async () => generatedKeyJson().json,
+      audience: AUDIENCE,
+      fetch: vi.fn<typeof fetch>(async () => response),
+      now: Date.now,
+      warn,
+    });
+
+    expect(await get()).toBeNull();
+    expect(warn).toHaveBeenCalledWith(
+      "IAP proxy token unavailable: the token endpoint's answer did not arrive within 15 s",
+    );
+  });
 });

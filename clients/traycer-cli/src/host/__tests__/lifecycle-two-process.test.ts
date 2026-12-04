@@ -4,7 +4,6 @@ import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createInterface } from "node:readline";
 import {
   afterAll,
   afterEach,
@@ -15,6 +14,7 @@ import {
   vi,
 } from "vitest";
 import { hostHomeDir } from "../../store/paths";
+import { createJsonlLineFramer } from "../../util/jsonl-line-framer";
 
 // HOME is redirected to a private temp dir BEFORE anything reads it:
 // `store/paths` binds `homedir()` at module load, so without this the suite
@@ -382,6 +382,22 @@ interface SupervisorWorker {
   readonly kill: () => Promise<void>;
 }
 
+const WORKER_LINE_LIMIT = 64 * 1024;
+
+async function* readWorkerReplies(output: AsyncIterable<unknown>) {
+  const framer = createJsonlLineFramer({ maxLineBytes: WORKER_LINE_LIMIT });
+  try {
+    for await (const chunk of output) {
+      if (!(chunk instanceof Uint8Array)) {
+        throw new TypeError("supervisor worker stdout must yield bytes");
+      }
+      yield* framer.push(chunk);
+    }
+  } finally {
+    framer.discard();
+  }
+}
+
 async function startSupervisorWorker(
   home: string,
   admission: "unattended" | "foreground",
@@ -395,8 +411,11 @@ async function startSupervisorWorker(
   const pathsModule = fileURLToPath(
     new URL("../../store/paths.ts", import.meta.url),
   );
+  const requestsModule = fileURLToPath(
+    new URL("../../util/jsonl-request-stream.ts", import.meta.url),
+  );
   const source = `
-    const { createInterface } = await import("node:readline");
+    const { readJsonlRequestLines } = await import(${JSON.stringify(requestsModule)});
     const { hostHomeDir } = await import(${JSON.stringify(pathsModule)});
     const lifecycle = await import(${JSON.stringify(lifecyclePath)});
     const { readLiveSupervisorRun } = await import(${JSON.stringify(liveRunPath)});
@@ -404,7 +423,7 @@ async function startSupervisorWorker(
     const root = hostHomeDir("production");
     if (!root.startsWith(${JSON.stringify(home)})) throw new Error(JSON.stringify({ escapedHostHome: root, privateHome: ${JSON.stringify(home)} }));
     let writes = 0;
-    for await (const line of createInterface({ input: process.stdin })) {
+    await readJsonlRequestLines(process.stdin, ${WORKER_LINE_LIMIT}, async (line) => {
       if (line === "paths") {
         console.log(JSON.stringify({ runState: lifecycle.supervisorRunStatePath("production"), record: root + "/supervisor.json" }));
       } else if (line === "write") {
@@ -434,15 +453,15 @@ async function startSupervisorWorker(
       } else {
         throw new Error("unknown worker command");
       }
-    }
+      return "continue";
+    });
   `;
   const child = spawn("bun", ["-e", source], {
     cwd: process.cwd(),
     env: { ...process.env, HOME: home, USERPROFILE: home },
     stdio: ["pipe", "pipe", "inherit"],
   });
-  const output = createInterface({ input: child.stdout });
-  const lines = output[Symbol.asyncIterator]();
+  const lines = readWorkerReplies(child.stdout);
   const exited = new Promise<void>((resolve) =>
     child.once("exit", () => resolve()),
   );
@@ -513,7 +532,9 @@ realProcessScenarios(
   "supervisor record republishing between live processes",
   () => {
     async function testHome(): Promise<string> {
-      const home = await mkdtemp(join(tmpdir(), "traycer-two-supervisors-"));
+      const home = await mkdtemp(
+        join(tmpdir(), "traycer-two\u2028supervisors\u2029-"),
+      );
       cleanups.push(async () => rm(home, { recursive: true, force: true }));
       return home;
     }

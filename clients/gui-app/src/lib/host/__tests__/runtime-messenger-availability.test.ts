@@ -373,6 +373,7 @@ function harness(): {
     readonly fatal: FatalErrorDetails;
   }[] = [];
   const binding = buildRuntimeHostMessenger<HostRpcRegistry>({
+    credentialRenewal: null,
     confirmRowBeforeSignIn: () => Promise.resolve(true),
     registry: hostRpcRegistry,
     resolveTarget: (hostId) =>
@@ -1263,6 +1264,7 @@ describe("RuntimeHostMessenger availability forwarding", () => {
         };
       });
       const binding = buildRuntimeHostMessenger<HostRpcRegistry>({
+        credentialRenewal: null,
         confirmRowBeforeSignIn: () => Promise.resolve(true),
         registry: hostRpcRegistry,
         resolveTarget: () => remoteEntry,
@@ -1408,6 +1410,7 @@ describe("RuntimeHostMessenger availability forwarding", () => {
     }));
     let currentRemoteEntry: RemoteHostDirectoryEntry = remoteEntry;
     const binding = buildRuntimeHostMessenger<HostRpcRegistry>({
+      credentialRenewal: null,
       confirmRowBeforeSignIn: () => Promise.resolve(true),
       registry: hostRpcRegistry,
       resolveTarget: (hostId) =>
@@ -1471,6 +1474,7 @@ describe("RuntimeHostMessenger availability forwarding", () => {
     let currentRemoteEntry: RemoteHostDirectoryEntry = remoteEntry;
     const hostTokens = inertHostTokenSource();
     const binding = buildRuntimeHostMessenger<HostRpcRegistry>({
+      credentialRenewal: null,
       confirmRowBeforeSignIn: () => Promise.resolve(true),
       registry: hostRpcRegistry,
       resolveTarget: (hostId) =>
@@ -1626,6 +1630,7 @@ function sandboxVerdictRig(
     },
   );
   const binding = buildRuntimeHostMessenger<HostRpcRegistry>({
+    credentialRenewal: null,
     confirmRowBeforeSignIn: () => Promise.resolve(true),
     registry: hostRpcRegistry,
     resolveTarget: (requestedHostId) => {

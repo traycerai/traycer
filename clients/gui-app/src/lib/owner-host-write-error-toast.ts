@@ -6,12 +6,21 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { toast } from "sonner";
 import {
+  PoolReplacementAbandonedWriteError,
+  poolReplacementWriteFailureDetail,
+} from "@/lib/local-epic-write-outcome";
+import {
   isHostTransportFailure,
   isSilentHostError,
   toastFromHostError,
   toastFromHostRefusalsInBatch,
-  toastHostUnknownOutcome,
 } from "@/lib/host-error-toast";
+import {
+  nextBatchResultToastId,
+  toastHostUnknownOutcome,
+  toastIndeterminateHostWrite,
+} from "@/lib/host/host-write-notice";
+export { toastIndeterminateHostWrite } from "@/lib/host/host-write-notice";
 
 /**
  * One id for every attempt, so a person who retries a few times against a host
@@ -50,22 +59,6 @@ export function isOwnerHostUnreachableFailure(error: HostRpcError): boolean {
 }
 
 /**
- * The prefix of each action's result notice id: a batch's, and a single
- * write's whose outcome is unknown. Every action gets its own id
- * ({@link nextBatchResultToastId}), so a result finishing in one Task never
- * replaces the result of an action in another.
- */
-const OWNER_HOST_BATCH_RESULT_TOAST_ID = "owner-host-batch-result";
-
-let batchResultSequence = 0;
-
-/** A fresh notice id for one action. */
-function nextBatchResultToastId(): string {
-  batchResultSequence += 1;
-  return `${OWNER_HOST_BATCH_RESULT_TOAST_ID}:${String(batchResultSequence)}`;
-}
-
-/**
  * The error toast for a write that has to run on the host that owns the record
  * (archive or delete an agent, delete a Task): when the request never reached
  * that host, say so and say nothing on it changed.
@@ -83,7 +76,7 @@ export function toastFromOwnerHostWriteError(
   fallback: string,
 ): void {
   if (mayHaveReachedHost(error)) {
-    toastHostUnknownOutcome(nextBatchResultToastId());
+    toastIndeterminateHostWrite();
     return;
   }
   if (isOwnerHostUnreachableFailure(error)) {
@@ -109,7 +102,7 @@ export interface OwnerHostBatchWriteOutcome {
   readonly kind: "agent" | "artifact";
   readonly hostId: string | null;
   readonly selectedRows: number;
-  readonly error: HostRpcError | null;
+  readonly error: HostRpcError | PoolReplacementAbandonedWriteError | null;
 }
 
 /** What a batch's notice says, in the words of the write it ran. */
@@ -160,59 +153,70 @@ export function toastFromOwnerHostBatchWriteFailures(
   outcomes: readonly OwnerHostBatchWriteOutcome[],
   copy: OwnerHostBatchWriteCopy,
 ): void {
-  toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(outcomes, 0, copy);
+  toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
+    outcomes,
+    { beforeDispatch: 0, afterDispatch: 0 },
+    copy,
+  );
+}
+
+interface UnconfirmedBatchWriteRows {
+  readonly beforeDispatch: number;
+  readonly afterDispatch: number;
 }
 
 /**
- * {@link toastFromOwnerHostBatchWriteFailures} for a batch with
- * `unconfirmedRows` more selected rows whose write the host answered without
- * confirming it changed them - neither applied nor failed. They stay in the
- * selection's count, and beside any failure they make the result unknown, so
- * the notice is the `unconfirmed` summary. With no failure the batch stays
- * quiet, as an all-applied one does.
+ * Report definite failures alongside rows whose write was skipped or whose
+ * outcome is still unknown. The caller owns any neutral per-write notice.
  */
 export function toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
   outcomes: readonly OwnerHostBatchWriteOutcome[],
-  unconfirmedRows: number,
+  unconfirmed: UnconfirmedBatchWriteRows,
   copy: OwnerHostBatchWriteCopy,
 ): void {
+  const unconfirmedRows =
+    unconfirmed.beforeDispatch + unconfirmed.afterDispatch;
   const counted = outcomes.filter(
-    (outcome) => outcome.error === null || !isLeftOutOfBatch(outcome.error),
+    ({ error }) =>
+      error === null ||
+      error instanceof PoolReplacementAbandonedWriteError ||
+      !isLeftOutOfBatch(error),
   );
   const failed = counted.filter((outcome) => outcome.error !== null);
-  const failures = failed.flatMap((outcome) =>
-    outcome.error === null ? [] : [outcome.error],
-  );
-  if (failures.length === 0) return;
+  if (failed.length === 0) return;
+  const errors = failed.flatMap(({ error }) => (error === null ? [] : [error]));
   const toastId = nextBatchResultToastId();
   if (counted.length === 1 && unconfirmedRows === 0) {
-    if (mayHaveReachedHost(failures[0])) {
-      toastHostUnknownOutcome(toastId);
-      return;
-    }
-    toastFromOwnerHostWriteError(failures[0], copy.single);
+    toastSingleBatchFailure(errors[0], copy.single, toastId);
     return;
   }
+  const failures = errors.filter(
+    (error): error is HostRpcError =>
+      !(error instanceof PoolReplacementAbandonedWriteError),
+  );
+  const hasLocalFailure = errors.length > failures.length;
+  const toastOptions = hasLocalFailure
+    ? {
+        id: toastId,
+        description: poolReplacementWriteFailureDetail() ?? undefined,
+      }
+    : { id: toastId };
+  const allFailuresWereUnreachable =
+    !hasLocalFailure && failures.every(isOwnerHostUnreachableFailure);
   const attempted = selectedRowsOf(counted) + unconfirmedRows;
   const refusals = failures.filter(
     (failure) => !isHostTransportFailure(failure),
   );
   if (unconfirmedRows > 0 || failures.some(mayHaveReachedHost)) {
-    // The unconfirmed rows changed nothing, so the reachability line the
-    // counted rows would carry on their own stays true beside them.
-    const unreachable =
-      unconfirmedRows > 0
-        ? unreachableNoticeOfCounted(counted, failures)
-        : null;
-    const lead =
-      unreachable === null
-        ? copy.unconfirmed(attempted)
-        : `${copy.unconfirmed(attempted)} ${unreachable}`;
+    const lead = unconfirmedBatchSummary(
+      { attempted, unconfirmed, allFailuresWereUnreachable, counted, failures },
+      copy,
+    );
     if (refusals.length > 0) {
       toastFromHostRefusalsInBatch(refusals, copy.single, lead, toastId);
       return;
     }
-    toast.error(lead, { id: toastId });
+    toast.error(lead, toastOptions);
     return;
   }
   const notChanged = selectedRowsOf(failed);
@@ -220,7 +224,7 @@ export function toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
   if (
     applied === 0 &&
     counted.every((outcome) => outcome.kind === "agent") &&
-    failures.every(isOwnerHostUnreachableFailure)
+    allFailuresWereUnreachable
   ) {
     toast.message(
       ownerHostsUnreachableBatchNotice(
@@ -236,7 +240,53 @@ export function toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
     toastFromHostRefusalsInBatch(refusals, copy.single, summary, toastId);
     return;
   }
-  toast.error(summary, { id: toastId });
+  toast.error(summary, toastOptions);
+}
+
+function unconfirmedBatchSummary(
+  batch: {
+    readonly attempted: number;
+    readonly unconfirmed: UnconfirmedBatchWriteRows;
+    readonly allFailuresWereUnreachable: boolean;
+    readonly counted: readonly OwnerHostBatchWriteOutcome[];
+    readonly failures: readonly HostRpcError[];
+  },
+  copy: OwnerHostBatchWriteCopy,
+): string {
+  const {
+    attempted,
+    unconfirmed,
+    allFailuresWereUnreachable,
+    counted,
+    failures,
+  } = batch;
+  const lead = copy.unconfirmed(attempted);
+  if (
+    unconfirmed.beforeDispatch === 0 ||
+    unconfirmed.afterDispatch !== 0 ||
+    !allFailuresWereUnreachable
+  ) {
+    return lead;
+  }
+  const unreachable = unreachableNoticeOfCounted(counted, failures);
+  return unreachable === null ? lead : `${lead} ${unreachable}`;
+}
+
+function toastSingleBatchFailure(
+  error: HostRpcError | PoolReplacementAbandonedWriteError,
+  copy: string,
+  toastId: string,
+): void {
+  if (error instanceof PoolReplacementAbandonedWriteError) {
+    toast.error(copy, {
+      id: toastId,
+      description: poolReplacementWriteFailureDetail() ?? undefined,
+    });
+  } else if (mayHaveReachedHost(error)) {
+    toastHostUnknownOutcome(toastId);
+  } else {
+    toastFromOwnerHostWriteError(error, copy);
+  }
 }
 
 /**
@@ -263,7 +313,6 @@ function unreachableNoticeOfCounted(
   counted: readonly OwnerHostBatchWriteOutcome[],
   failures: readonly HostRpcError[],
 ): string | null {
-  if (!failures.every(isOwnerHostUnreachableFailure)) return null;
   if (counted.length === 1) return OWNER_HOST_UNREACHABLE_NOTICE;
   if (
     failures.length !== counted.length ||
