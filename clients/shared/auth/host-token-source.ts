@@ -206,6 +206,31 @@ export function hostTokenWrite(
 }
 
 /**
+ * A paired OPEN may use its own grant even when another window won a table
+ * write. A newer owner rules it out. So does a longer renewal that the host
+ * could not apply after this OPEN, including a tie in the host's order.
+ */
+export function hostTokenOpenConflict(
+  opening: HostToken,
+  held: HostToken | null,
+): "obsolete" | "shorter" | null {
+  if (held === null || held.token === opening.token) return null;
+  const next = readHostTokenOrderClaims(opening.token);
+  const current = readHostTokenOrderClaims(held.token);
+  if (next === null || current === null) return null;
+  const heldAbove = orderedAboveAt(current, next);
+  if (heldAbove === "tokenVersion" || heldAbove === "sharingGeneration")
+    return "obsolete";
+  if (heldAbove !== null) return null;
+  if (hostTokenWrite(opening, held, null) !== null) return null;
+  const openingEnd = readAccessTokenExpiryMs(opening.token);
+  const heldEnd = readAccessTokenExpiryMs(held.token);
+  return openingEnd !== null && heldEnd !== null && openingEnd < heldEnd
+    ? "shorter"
+    : null;
+}
+
+/**
  * Authn issues `iat` in whole seconds: a request sent this long after an
  * answer is issued in a later second than it, whatever either clock reads.
  */
