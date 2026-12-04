@@ -2,7 +2,7 @@ import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { defineRpcContract } from "@traycer/protocol/framework/versioned-rpc";
 
-export const taskKindSchema = z.enum(["task", "factory"]);
+export const taskKindSchema = lazySchema(() => z.enum(["task", "factory"]));
 export type TaskKind = z.infer<typeof taskKindSchema>;
 
 /**
