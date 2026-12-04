@@ -217,10 +217,8 @@ import {
   useWorkspaceMentionRoots,
   worktreeBindingIsFolderless,
 } from "@/hooks/composer/use-workspace-mention-roots";
-import {
-  getChatSessionRegistry,
-  useChatSessionHandle,
-} from "@/lib/registries/chat-session-registry";
+import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import { useSetAsideChat } from "@/lib/bots-in-tasks/use-set-aside-chat";
 import { notifyChatTileSessionAcquired } from "@/components/epic-canvas/chat-prewarm-handoff";
 import { useEpicParked } from "@/lib/epics/epic-parking";
 import { useEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
@@ -732,20 +730,12 @@ function useChatTileTranscript(
  * tile, which acquires its session and starts its load wait from then.
  */
 function ChatTileForChat(props: ChatTileProps) {
-  const epicId = useOpenEpicId();
   const tabHostId = useTabHostId();
   const chatId = props.node.id;
   const pendingMove = useEpicChatPendingMove(chatId);
   // Set aside: its data could not be converted, so it mounts none of the live
-  // tile either, and reads nothing, while the reason holds. A released
-  // session stays warm with its stream open, so the one this tile held ends
-  // now.
-  const setAside = useChatPowers(chatId, tabHostId) === "set-aside";
-  useEffect(() => {
-    if (setAside) {
-      getChatSessionRegistry().forceRelease(epicId, chatId, tabHostId);
-    }
-  }, [chatId, epicId, setAside, tabHostId]);
+  // tile either, and reads nothing, while the reason holds.
+  const setAside = useSetAsideChat(chatId, tabHostId);
   if (setAside) {
     return (
       <div
