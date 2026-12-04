@@ -119,6 +119,10 @@ type NavigatingPage = BrowserViewEntry | BrowserViewFocusHostWebContents;
 
 /** A press moves focus where Chromium delivers it; a key goes where focus is. */
 type InputKind = "press" | "key" | "pointer";
+type InjectInput = <Result>(send: () => Promise<Result>) => Promise<Result>;
+type WithInputFocus = <Result>(
+  run: (inject: InjectInput) => Promise<Result>,
+) => Promise<Result>;
 
 /** What one of the guard's own presses does when Chromium delivers it. */
 interface OwnPressHandlers {
@@ -480,40 +484,80 @@ export class BrowserViewAgentFocus {
         ? { kind: "cdpDispatchPointerEvent", ok: true }
         : { kind: "cdpDispatchMouseEvent", ok: true };
     }
+    return this.dispatchWithFocus(
+      entry,
+      session,
+      inputKind(command),
+      notSent(command),
+      (around) =>
+        session.dispatchAround(
+          target,
+          command,
+          issuedAt,
+          (send) => around((inject) => inject(send)),
+          refusal,
+        ),
+    );
+  }
+
+  async dispatchCompositionInput(
+    entry: BrowserViewEntry,
+    session: BrowserDebugSession,
+    issuedAt: number,
+    run: (
+      inject: (send: () => Promise<boolean>) => Promise<boolean>,
+    ) => Promise<boolean>,
+  ): Promise<boolean> {
+    if (issuedAt !== session.inputResetCount()) return false;
+    let attempted = false;
+    try {
+      return await this.dispatchWithFocus(
+        entry,
+        session,
+        "key",
+        false,
+        (around) =>
+          around((inject) =>
+            run((send) =>
+              inject(async () => {
+                if (issuedAt !== session.inputResetCount()) return false;
+                attempted = true;
+                return send();
+              }),
+            ),
+          ),
+      );
+    } catch (error) {
+      if (attempted) throw error;
+      return false;
+    }
+  }
+
+  private async dispatchWithFocus<Result>(
+    entry: BrowserViewEntry,
+    session: BrowserDebugSession,
+    kind: InputKind,
+    unavailable: Result,
+    dispatch: (around: WithInputFocus) => Promise<Result>,
+  ): Promise<Result> {
     const window = this.windowFocus(entry.identity.lifecycleWindowId);
     if (window === null || !this.ensureHost(window)) {
-      // A window whose page runs the guard never gets an unguarded input. A
-      // press needs the guard's marker to be read as injected: Electron
-      // reports it with no sign of who sent it, so one sent without it would
-      // read as the person's.
+      // Once a window runs the guard, it never gets unguarded input.
+      // Presses always need the guard's marker to distinguish their source.
       if (
         this.guards.has(entry.identity.lifecycleWindowId) ||
-        inputKind(command) === "press"
+        kind === "press"
       ) {
-        return notSent(command);
+        return unavailable;
       }
-      return session.dispatchAround(
-        target,
-        command,
-        issuedAt,
-        (send) => send(),
-        refusal,
-      );
+      return dispatch((run) => run((send) => send()));
     }
     // Counted before the first wait: another tab's input ending while this one
     // is prepared would otherwise detach the hand-back's debugger under it.
     window.inputs += 1;
     try {
       await this.prepare(window, entry, session);
-      return await this.bracketed(
-        window,
-        entry,
-        session,
-        target,
-        command,
-        issuedAt,
-        refusal,
-      );
+      return await this.bracketed(window, entry, kind, unavailable, dispatch);
     } finally {
       window.inputs -= 1;
       // The emulation that hid the last hand-back's move comes off once that
@@ -524,50 +568,40 @@ export class BrowserViewAgentFocus {
     }
   }
 
-  private async bracketed(
+  private async bracketed<Result>(
     window: WindowFocus,
     entry: BrowserViewEntry,
-    session: BrowserDebugSession,
-    target: BrowserCdpTarget,
-    command: BrowserCdpInputCommand,
-    issuedAt: number,
-    refusal: () => string | null,
-  ): Promise<BrowserCdpResult> {
+    kind: InputKind,
+    unavailable: Result,
+    dispatch: (around: WithInputFocus) => Promise<Result>,
+  ): Promise<Result> {
     // Preparation waits: the tab or its window may have closed meanwhile.
-    if (!this.isLive(window, entry)) return notSent(command);
+    if (!this.isLive(window, entry)) return unavailable;
     const tab = this.tabFor(entry);
-    const kind = inputKind(command);
     // Resolved once the input has moved focus wherever it will, and moved it back.
     const moved = Promise.withResolvers<void>();
     let closed = Promise.resolve();
     if (kind === "press") tab.pressesInFlight += 1;
     try {
-      return await session.dispatchAround(
-        target,
-        command,
-        issuedAt,
-        async (send) => {
-          // After any frame routing: the page holds focus events back only
-          // around the input itself.
-          const bracketId = randomUUID();
-          const opened =
-            (await this.begin(window, entry, bracketId)) !== "abandoned";
-          if (opened) tab.inFlight += 1;
-          // Closed once the move is handed back, not when the agent's page
-          // answers, which a slow or hung page may not do for long. One not
-          // opened is closed too, for a page that opens it late: a stalled one,
-          // or one whose composition ends.
-          closed = moved.promise
-            .then(() => window.appHandedBack)
-            .then(() => {
-              if (opened) tab.inFlight -= 1;
-              this.signal(window, { kind: "end", bracketId });
-            });
-          if (!opened) throw new Error(NOT_SENT_MESSAGE);
-          return this.inject(window, entry, kind, moved.resolve, send);
-        },
-        refusal,
-      );
+      return await dispatch(async (run) => {
+        // After any frame routing: the page holds focus events back only
+        // around the input itself.
+        const bracketId = randomUUID();
+        const opened =
+          (await this.begin(window, entry, bracketId)) !== "abandoned";
+        if (opened) tab.inFlight += 1;
+        // Closed after a hand-back, even if the page's response arrived late.
+        closed = moved.promise
+          .then(() => window.appHandedBack)
+          .then(() => {
+            if (opened) tab.inFlight -= 1;
+            this.signal(window, { kind: "end", bracketId });
+          });
+        if (!opened) throw new Error(NOT_SENT_MESSAGE);
+        return run((send) =>
+          this.inject(window, entry, kind, moved.resolve, send),
+        );
+      });
     } finally {
       if (kind === "press") {
         tab.pressesInFlight -= 1;
@@ -1079,13 +1113,13 @@ export class BrowserViewAgentFocus {
     return ownerTab.ownerLease.ready().catch(() => undefined);
   }
 
-  private inject(
+  private inject<Result>(
     window: WindowFocus,
     entry: BrowserViewEntry,
     kind: InputKind,
     moved: () => void,
-    send: () => Promise<unknown>,
-  ): Promise<unknown> {
+    send: () => Promise<Result>,
+  ): Promise<Result> {
     // The tab may have closed while its bracket opened.
     if (!this.isLive(window, entry)) throw new Error(NOT_SENT_MESSAGE);
     // Where the person's focus is now, not where it was when this was
@@ -1125,14 +1159,14 @@ export class BrowserViewAgentFocus {
    * delivers the three in order with nothing between them, and the hand-back
    * lands in the task the press moved focus in, whenever that is.
    */
-  private sendAndHandBack(
+  private sendAndHandBack<Result>(
     window: WindowFocus,
     entry: BrowserViewEntry,
     kind: InputKind,
     movedIn: boolean,
     moved: () => void,
-    send: () => Promise<unknown>,
-  ): Promise<unknown> {
+    send: () => Promise<Result>,
+  ): Promise<Result> {
     if (kind !== "press") {
       const done = send();
       // The guard's own press is known to have moved it here, whatever
@@ -1164,11 +1198,11 @@ export class BrowserViewAgentFocus {
    * press inside the call unless a lookup is in flight; one it holds is
    * dropped where it lands, and the move is tried again once it is answered.
    */
-  private async whileMovedIn(
+  private async whileMovedIn<Result>(
     window: WindowFocus,
     entry: BrowserViewEntry,
-    then: () => Promise<unknown>,
-  ): Promise<unknown> {
+    then: () => Promise<Result>,
+  ): Promise<Result> {
     for (;;) {
       if (!this.isLive(window, entry)) throw new Error(NOT_SENT_MESSAGE);
       let inCall = true;

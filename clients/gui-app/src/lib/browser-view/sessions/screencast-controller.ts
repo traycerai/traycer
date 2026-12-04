@@ -1186,6 +1186,19 @@ export function createScreencastController(options: {
     return aimed;
   };
 
+  const replayHeldComposition = ({
+    armEpoch,
+    frame,
+  }: Extract<PendingInput, { kind: "composition" }>): void => {
+    if (
+      activeArmEpoch === armEpoch &&
+      !textTargetLost &&
+      compositionCapability?.target?.targetToken === frame.targetToken
+    ) {
+      sendInput(frame);
+    }
+  };
+
   const replayHeldInput = (entry: PendingInput): boolean => {
     switch (entry.kind) {
       case "wheel": {
@@ -1210,13 +1223,7 @@ export function createScreencastController(options: {
         }
         break;
       case "composition":
-        if (
-          activeArmEpoch === entry.armEpoch &&
-          !textTargetLost &&
-          compositionCapability?.target?.targetToken === entry.frame.targetToken
-        ) {
-          sendInput(entry.frame);
-        }
+        replayHeldComposition(entry);
         break;
       case "key":
       case "keyUp":
@@ -1470,6 +1477,14 @@ export function createScreencastController(options: {
       !gestureArmed
     )
       return false;
+    return holdCompositionOperation(mirror, frame);
+  };
+
+  const holdCompositionOperation = (
+    mirror: MirroredComposition,
+    frame: ScreencastCompositionInput,
+  ): boolean => {
+    const { operation } = frame;
     const previous = pendingInput.at(-1);
     if (
       operation.kind === "update" &&
@@ -1542,6 +1557,24 @@ export function createScreencastController(options: {
       mirror.phase = "marked";
   };
 
+  const onImeComposingInput = (
+    event: ReactInputEvent<HTMLInputElement>,
+  ): void => {
+    const open = openComposition;
+    if (open?.mirror) {
+      const native = event.nativeEvent;
+      if (
+        event.currentTarget === open.input &&
+        native instanceof InputEvent &&
+        native.isComposing &&
+        native.inputType === "insertCompositionText"
+      )
+        updateMirroredComposition(open);
+      return;
+    }
+    updateCommittedCompositionPrefix(event.currentTarget, event.nativeEvent);
+  };
+
   const finishMirroredComposition = (
     mirror: MirroredComposition,
     text: string,
@@ -1598,6 +1631,10 @@ export function createScreencastController(options: {
     } else {
       invalidateLegacyTextTarget("displaced");
     }
+    endLegacyCompositionForPress();
+  };
+
+  const endLegacyCompositionForPress = (): void => {
     const composition = openComposition;
     // A lost tap must not reopen the keyboard after focus leaves the IME.
     if (composition === null || !isKeyInput(document.activeElement)) return;
@@ -2898,22 +2935,7 @@ export function createScreencastController(options: {
       },
       onInput: (event) => {
         if (composing) {
-          const open = openComposition;
-          if (open?.mirror) {
-            const native = event.nativeEvent;
-            if (
-              event.currentTarget === open.input &&
-              native instanceof InputEvent &&
-              native.isComposing &&
-              native.inputType === "insertCompositionText"
-            )
-              updateMirroredComposition(open);
-            return;
-          }
-          updateCommittedCompositionPrefix(
-            event.currentTarget,
-            event.nativeEvent,
-          );
+          onImeComposingInput(event);
           return;
         }
         event.currentTarget.value = "";

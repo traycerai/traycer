@@ -9,6 +9,7 @@ export class NativeBrowserViewLifecycle {
   private activation: ActivationState = "provisioning";
   /** Handed over once, on the first read after acceptance. */
   private seedScriptId: string | null = null;
+  private cancelInitialNavigationWait: (() => void) | null = null;
 
   get provisioned(): Promise<BrowserViewNativeTabCapability> {
     return this.provisioning.promise;
@@ -43,6 +44,24 @@ export class NativeBrowserViewLifecycle {
     }
     this.activation = "accepted";
     return true;
+  }
+
+  holdInitialNavigation(cancel: () => void): () => void {
+    this.cancelInitialNavigationWait = cancel;
+    return () => {
+      if (this.cancelInitialNavigationWait === cancel)
+        this.cancelInitialNavigationWait = null;
+    };
+  }
+
+  get initialNavigationHeld(): boolean {
+    return this.cancelInitialNavigationWait !== null;
+  }
+
+  cancelInitialNavigation(): void {
+    const cancel = this.cancelInitialNavigationWait;
+    this.cancelInitialNavigationWait = null;
+    cancel?.();
   }
 
   takeSeedScriptId(): string | null {

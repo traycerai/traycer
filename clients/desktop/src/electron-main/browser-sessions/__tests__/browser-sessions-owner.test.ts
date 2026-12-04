@@ -33,6 +33,7 @@ import type {
   BrowserSessionsNativeCapturePort,
   BrowserSessionsTabPort,
 } from "../browser-sessions-electron-tabs";
+import type { NativeCompositionRelay } from "../../browser-view/debug/native-composition-observer";
 import {
   createRegistryHarness,
   hostListResultForOwner,
@@ -1450,6 +1451,182 @@ describe("the browser.sessions jar plane lives in main", () => {
       kinds.indexOf("electronTabLifecycleReady"),
     );
     expect(capability).toBeLessThan(kinds.indexOf("desktopIdentityAttest"));
+  });
+
+  it.each([3, 4])(
+    "keeps marked composition off on a 2.%s desktop session",
+    async (minor) => {
+      const session = await openLiveStream(harness, registry, "window-1");
+      session.negotiatedSchemaVersion = { major: 2, minor };
+      const correlation = {
+        hasBinaryPayload: false,
+        requestId: "request-1",
+        sessionId: "session-1",
+        tabId: "tab-1",
+        registrationId: "registration-1",
+        compositionId: 1,
+      } as const;
+
+      session.emit(
+        {
+          ...correlation,
+          kind: "nativeCompositionRequest",
+          targetToken: "editable-lease",
+          operation: { kind: "cancel" },
+        },
+        null,
+      );
+
+      expect(session.framesOfKind("nativeCompositionResult")).toEqual(
+        minor === 4
+          ? [
+              {
+                ...correlation,
+                kind: "nativeCompositionResult",
+                outcome: "unavailable",
+              },
+            ]
+          : [],
+      );
+      expect(
+        session.framesOfKind("nativeCompositionBindingCapability"),
+      ).toEqual([]);
+      expect(harness.tabs.cdp).toEqual([]);
+      expect(renderedFrameKinds(harness.emitted)).toEqual(["snapshot"]);
+    },
+  );
+
+  it("accepts and releases a 2.4 guest without preparing a composition observer by default", async () => {
+    const session = await openLiveStream(harness, registry, "window-1");
+    session.negotiatedSchemaVersion = { major: 2, minor: 4 };
+    session.emit(createTabFrame(), null);
+    await vi.waitFor(() => {
+      expect(session.framesOfKind("electronTabProvisioned")).toHaveLength(1);
+    });
+    const binding = {
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+    };
+    const nativeKey = { ...binding, hostId: "host-1" };
+
+    session.emit(
+      {
+        ...binding,
+        kind: "electronTabAccepted",
+        hasBinaryPayload: false,
+        requestId: "create-1",
+      },
+      null,
+    );
+    expect(harness.tabs.accepted).toEqual([nativeKey]);
+    session.emit(
+      { ...binding, kind: "releaseElectronTab", hasBinaryPayload: false },
+      null,
+    );
+    await vi.waitFor(() => expect(harness.tabs.released).toEqual([nativeKey]));
+  });
+
+  it("declares a qualified guest and relays an end before a pending result on the same stream", async () => {
+    registry.dispose();
+    const accepted = Promise.withResolvers<NativeCompositionRelay>();
+    const confirmation = Promise.withResolvers<boolean>();
+    const applyNativeComposition = vi.fn(() => confirmation.promise);
+    registry = new BrowserSessionsRegistry({
+      ...harness.deps,
+      compositionRelayAvailable: () => true,
+      tabs: {
+        ...harness.tabs.port,
+        applyNativeComposition,
+        acceptTab: async (input) => {
+          if (input.compositionRelay !== undefined)
+            accepted.resolve(input.compositionRelay);
+          await harness.tabs.port.acceptTab(input);
+        },
+      },
+    });
+    const session = await openLiveStream(harness, registry, "window-1");
+    session.negotiatedSchemaVersion = { major: 2, minor: 4 };
+    session.emit(createTabFrame(), null);
+    await vi.waitFor(() => {
+      expect(session.framesOfKind("electronTabProvisioned")).toHaveLength(1);
+    });
+    const binding = {
+      hasBinaryPayload: false,
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+    } as const;
+    session.emit(
+      { ...binding, kind: "electronTabAccepted", requestId: "create-1" },
+      null,
+    );
+    const relay = await accepted.promise;
+    expect(session.framesOfKind("nativeCompositionBindingCapability")).toEqual(
+      [],
+    );
+    relay.ready();
+    const declaration = {
+      ...binding,
+      kind: "nativeCompositionBindingCapability",
+    };
+    expect(session.framesOfKind("nativeCompositionBindingCapability")).toEqual([
+      declaration,
+    ]);
+    const report = {
+      compositionId: 8,
+      targetToken: "original-target",
+      cdpSessionId: "guest-child",
+      executionContextId: 12,
+    };
+    const before = session.sentFrames.length;
+    const operation = { kind: "commit", text: "仮名" } as const;
+    session.emit(
+      {
+        ...binding,
+        kind: "nativeCompositionRequest",
+        requestId: "next-command",
+        compositionId: report.compositionId,
+        targetToken: report.targetToken,
+        operation,
+      },
+      null,
+    );
+    expect(applyNativeComposition.mock.calls).toEqual([
+      [
+        {
+          hostId: "host-1",
+          sessionId: binding.sessionId,
+          tabId: binding.tabId,
+          registrationId: binding.registrationId,
+          compositionId: report.compositionId,
+          targetToken: report.targetToken,
+          operation,
+        },
+      ],
+    ]);
+    relay.ended(report);
+    confirmation.resolve(true);
+    await vi.waitFor(() =>
+      expect(session.sentFrames.slice(before)).toEqual([
+        { ...binding, kind: "nativeCompositionEnded", ...report },
+        {
+          ...binding,
+          kind: "nativeCompositionResult",
+          requestId: "next-command",
+          compositionId: report.compositionId,
+          outcome: "applied",
+        },
+      ]),
+    );
+    registry.dispose();
+    expect(relay.signal.aborted).toBe(true);
+    relay.ended(report);
+    relay.ready();
+    expect(session.framesOfKind("nativeCompositionEnded")).toHaveLength(1);
+    expect(session.framesOfKind("nativeCompositionBindingCapability")).toEqual([
+      declaration,
+    ]);
   });
 
   it("routes a releaseStaleElectronGuest frame to the native tab port", async () => {

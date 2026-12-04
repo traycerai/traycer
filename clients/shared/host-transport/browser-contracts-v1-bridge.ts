@@ -79,6 +79,9 @@ type PassedThroughClientFrameKind = Exclude<
   | "electronDialogOpened"
   | "electronDialogClosed"
   | "nativeGuestReleaseRouteCapability"
+  | "nativeCompositionBindingCapability"
+  | "nativeCompositionResult"
+  | "nativeCompositionEnded"
   | "electronTabState"
 >;
 
@@ -283,6 +286,9 @@ export function projectBrowserSessionsClientFrameToV10(
     case "electronDialogOpened":
     case "electronDialogClosed":
     case "nativeGuestReleaseRouteCapability":
+    case "nativeCompositionBindingCapability":
+    case "nativeCompositionResult":
+    case "nativeCompositionEnded":
       return { kind: "ignored" };
     case "setViewport":
     case "attachTab":

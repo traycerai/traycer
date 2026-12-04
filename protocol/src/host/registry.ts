@@ -1183,6 +1183,7 @@ import {
   browserSessionsV21,
   browserSessionsV22,
   browserSessionsV23,
+  browserSessionsV24,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
@@ -16244,7 +16245,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: browserSessionsV20,
@@ -16260,6 +16261,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         // for a 2.2 peer with `projectBrowserSessions*FrameToV22`.
         3: {
           contract: browserSessionsV23,
+        },
+        4: {
+          contract: browserSessionsV24,
         },
       },
     },

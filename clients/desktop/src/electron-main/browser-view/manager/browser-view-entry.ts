@@ -10,6 +10,7 @@ import type {
   BrowserDebugLease,
   BrowserDebugSession,
 } from "../debug/browser-debug-session";
+import type { NativeCompositionObserver } from "../debug/native-composition-observer";
 import type { BrowserViewEntryKey } from "./browser-view-entry-registry";
 import type {
   BrowserViewDevToolsWindow,
@@ -66,6 +67,7 @@ export interface BrowserViewEntry {
   findState: BrowserViewEntryFindState;
   certificateError: BrowserViewCertificateErrorChange | null;
   debugSession: BrowserDebugSession | null;
+  nativeCompositionObserver?: NativeCompositionObserver;
   /**
    * Held while the storage seed script is installed - from provisioning until
    * `navigateAccepted` removes it. A tab with nothing to seed never takes one,

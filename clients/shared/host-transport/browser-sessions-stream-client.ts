@@ -1,7 +1,9 @@
 import {
   browserSessionsServerFrameSchema,
   browserSessionsServerFrameV21Schema,
+  browserSessionsServerFrameV23Schema,
   projectBrowserSessionsClientFrameToV22,
+  projectBrowserSessionsClientFrameToV23,
   type BrowserSessionsClientFrame,
   type BrowserSessionsOpenRequest,
   type BrowserSessionsServerFrame,
@@ -143,11 +145,11 @@ export class BrowserSessionsStreamClient {
       return;
     }
     if (!this.servingFrozenLine()) {
-      // A 2.3 addition has no reader below 2.3, and the strict schema there
-      // would drop it anyway; everything 2.2 already spoke passes unchanged.
-      const wire = this.servesV23()
+      const wire = this.supportsNativeCompositionRelay()
         ? frame
-        : projectBrowserSessionsClientFrameToV22(frame);
+        : this.servesV23()
+          ? projectBrowserSessionsClientFrameToV23(frame)
+          : projectBrowserSessionsClientFrameToV22(frame);
       if (wire !== null) this.session.sendClientFrame(wire, null);
       return;
     }
@@ -204,6 +206,11 @@ export class BrowserSessionsStreamClient {
     );
   }
 
+  supportsNativeCompositionRelay(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return version?.major === 2 && version.minor >= 4;
+  }
+
   private handleServerFrame(envelope: StreamFrameEnvelope): void {
     if (this.servingFrozenLine()) {
       const parsedV10 = browserSessionsServerFrameSchemaV10.safeParse(envelope);
@@ -216,14 +223,14 @@ export class BrowserSessionsStreamClient {
       );
       return;
     }
-    // Below 2.3 the frozen server line parses, so a 2.3 frame a host emits by
-    // mistake is dropped here rather than acted on. It still includes the 2.1
-    // viewport frames, which a 2.0 session has always accepted.
-    const parsed = (
-      this.servesV23()
-        ? browserSessionsServerFrameSchema
-        : browserSessionsServerFrameV21Schema
-    ).safeParse(envelope);
+    // The 2.1 server schema also covers the older 2.x viewport cases.
+    const legacySchema = this.servesV23()
+      ? browserSessionsServerFrameV23Schema
+      : browserSessionsServerFrameV21Schema;
+    const schema = this.supportsNativeCompositionRelay()
+      ? browserSessionsServerFrameSchema
+      : legacySchema;
+    const parsed = schema.safeParse(envelope);
     if (!parsed.success) {
       this.warnMalformedFrame(envelope, parsed.error.issues);
       return;

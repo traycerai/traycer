@@ -208,6 +208,8 @@ export interface BrowserSessionsRegistryDeps {
   readonly tabs: BrowserSessionsTabPort;
   /** `null` where this desktop offers no capture of its native tabs. */
   readonly nativeCapture: BrowserSessionsNativeCapturePort | null;
+  /** An explicit opt-in for exercising the relay before capability is enabled. */
+  readonly compositionRelayAvailable?: () => boolean;
   /**
    * This run's DevTools loopback port, or `null` when none is open. Told to
    * the co-located host so it never hands that unauthenticated port to a
@@ -839,6 +841,12 @@ class BrowserSessionsStream {
       // the completed transition, not its temporary empty bookkeeping.
       onDemandChanged: () => queueMicrotask(() => this.releaseIfUnused()),
       nativeCapture: this.nativeCaptureFor(transport),
+      compositionRelayAvailable: () =>
+        this.deps.compositionRelayAvailable?.() === true &&
+        this.openedLocally === true &&
+        this.connectionStatus === "open" &&
+        this.client?.supportsNativeCompositionRelay() === true &&
+        this.deps.localHostId() === this.hostId,
     });
     // A forget landed in this machine's ledger, in whichever window performed
     // it. Every stream pushes its host's fresh digest.
@@ -1295,6 +1303,7 @@ class BrowserSessionsStream {
       case "electronTabAccepted":
       case "releaseElectronTab":
       case "cdpRequest":
+      case "nativeCompositionRequest":
       case "electronViewportRequest":
       case "startNativeCapture":
       case "stopNativeCapture":

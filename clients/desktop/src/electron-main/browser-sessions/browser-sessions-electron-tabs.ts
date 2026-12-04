@@ -24,6 +24,7 @@ import type {
 } from "../browser-view/browser-view-port";
 import { describeLogError, log } from "../app/logger";
 import type { NativeCaptureSource } from "../browser-view/capture/native-capture-source";
+import type { NativeCompositionTabAcceptance } from "../browser-view/debug/native-composition-observer";
 import type {
   BrowserViewNativeDialogEvent,
   BrowserViewNativeTakeover,
@@ -56,6 +57,14 @@ type CdpRequestFrame = Extract<
   BrowserSessionsServerFrame,
   { readonly kind: "cdpRequest" }
 >;
+type NativeCompositionRequest = Extract<
+  BrowserSessionsServerFrame,
+  { readonly kind: "nativeCompositionRequest" }
+>;
+type NativeCompositionOutcome = Extract<
+  BrowserSessionsClientFrame,
+  { readonly kind: "nativeCompositionResult" }
+>["outcome"];
 type ElectronViewportRequest = Extract<
   BrowserSessionsServerFrame,
   { readonly kind: "electronViewportRequest" }
@@ -75,7 +84,7 @@ export interface BrowserSessionsTabPort {
     windowId: string,
     input: BrowserViewEnsureTab,
   ): Promise<BrowserViewNativeTabCapability>;
-  acceptTab(input: BrowserViewNativeTabCapability): Promise<void>;
+  acceptTab(input: NativeCompositionTabAcceptance): Promise<void>;
   releaseTab(input: BrowserViewNativeTabCapability): Promise<boolean>;
   releaseOrphanTab(
     windowId: string,
@@ -84,6 +93,14 @@ export interface BrowserSessionsTabPort {
   dispatchElectronTabCdp(
     input: BrowserViewElectronTabCdpDispatch,
   ): Promise<BrowserCdpResult>;
+  /** True when the current guest acknowledged the stock CDP command. */
+  applyNativeComposition?(
+    input: BrowserViewNativeTabCapability &
+      Pick<
+        NativeCompositionRequest,
+        "compositionId" | "targetToken" | "operation"
+      >,
+  ): Promise<boolean>;
   applyElectronTabViewport(
     input: BrowserViewElectronViewport,
   ): Promise<BrowserViewportGeometry>;
@@ -158,6 +175,7 @@ export interface ElectronTabsOptions {
   readonly onDemandChanged: () => void;
   /** `null` where this desktop offers no capture. */
   readonly nativeCapture: ElectronTabsNativeCapture | null;
+  readonly compositionRelayAvailable?: () => boolean;
 }
 
 interface ElectronTabBirth {
@@ -173,6 +191,8 @@ interface ElectronTabBirth {
   lastStatus: BrowserViewNativeTabStatusChange | null;
   /** Sent `nativeCaptureBindingCapability` for its provisioning. */
   captureDeclared: boolean;
+  /** A lifetime for the document-start observer, owned by this registration. */
+  compositionRelay: AbortController | null;
 }
 
 export interface ElectronTabs {
@@ -221,6 +241,11 @@ function acceptedProvisioning(
   birth: ElectronTabBirth,
 ): BrowserViewNativeTabCapability | null {
   return birthStatus(birth) === "accepted" ? birth.provisioned : null;
+}
+
+function closeCompositionRelay(birth: ElectronTabBirth): void {
+  birth.compositionRelay?.abort();
+  birth.compositionRelay = null;
 }
 
 /**
@@ -430,6 +455,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     const existing = releaseByIncarnation.get(incarnationKey);
     if (existing !== undefined) return existing;
     retireCapture(birth);
+    closeCompositionRelay(birth);
     const pending = holdingDemand(
       options.tabs
         .releaseTab(capability)
@@ -464,6 +490,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     notifyReleased: boolean,
   ): void => {
     retireCapture(birth);
+    closeCompositionRelay(birth);
     birth.cancelled = true;
     const tabKey = browserViewNativeTabKeyId({
       hostId: options.hostId,
@@ -560,15 +587,57 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     const provisioned = acceptedProvisioning(birth);
     if (birth.activated || provisioned === null) return;
     birth.activated = true;
-    void options.tabs
-      .acceptTab(nativeKeyFor(birth, provisioned.registrationId))
-      .catch((cause: unknown) => {
-        log.warn("[browser-sessions] electron tab activation failed", {
-          error: describeLogError(cause),
-          sessionId: birth.create.sessionId,
-          tabId: birth.create.tabId,
-        });
+    const key = nativeKeyFor(birth, provisioned.registrationId);
+    const generation = connectionGeneration;
+    const relay =
+      options.compositionRelayAvailable?.() === true
+        ? new AbortController()
+        : null;
+    birth.compositionRelay = relay;
+    const relayIsCurrent = (): boolean =>
+      relay !== null &&
+      isCurrentConnection(generation) &&
+      birth.compositionRelay === relay &&
+      !relay.signal.aborted &&
+      options.compositionRelayAvailable?.() === true &&
+      acceptedProvisioning(birth) === provisioned;
+    const input: NativeCompositionTabAcceptance =
+      relay !== null
+        ? {
+            ...key,
+            compositionRelay: {
+              signal: relay.signal,
+              ready: () => {
+                if (!relayIsCurrent()) return;
+                options.sendFrame({
+                  kind: "nativeCompositionBindingCapability",
+                  hasBinaryPayload: false,
+                  sessionId: key.sessionId,
+                  tabId: key.tabId,
+                  registrationId: key.registrationId,
+                });
+              },
+              ended: (report) => {
+                if (!relayIsCurrent()) return;
+                options.sendFrame({
+                  kind: "nativeCompositionEnded",
+                  hasBinaryPayload: false,
+                  sessionId: key.sessionId,
+                  tabId: key.tabId,
+                  registrationId: key.registrationId,
+                  ...report,
+                });
+              },
+            },
+          }
+        : key;
+    void options.tabs.acceptTab(input).catch((cause: unknown) => {
+      log.warn("[browser-sessions] electron tab activation failed", {
+        error: describeLogError(cause),
+        sessionId: birth.create.sessionId,
+        tabId: birth.create.tabId,
       });
+    });
   };
 
   const publishAcceptedBirth = (birth: ElectronTabBirth): void => {
@@ -700,6 +769,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       published: false,
       lastStatus: null,
       captureDeclared: false,
+      compositionRelay: null,
     };
     birthByRequestId.set(frame.requestId, birth);
     requestIdByTabKey.set(tabKey, frame.requestId);
@@ -847,6 +917,61 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     });
   };
 
+  const handleNativeComposition = async (
+    frame: NativeCompositionRequest,
+  ): Promise<void> => {
+    const generation = connectionGeneration;
+    if (!isCurrentConnection(generation)) return;
+    const respond = (outcome: NativeCompositionOutcome): void => {
+      options.sendFrame({
+        kind: "nativeCompositionResult",
+        hasBinaryPayload: false,
+        requestId: frame.requestId,
+        sessionId: frame.sessionId,
+        tabId: frame.tabId,
+        registrationId: frame.registrationId,
+        compositionId: frame.compositionId,
+        outcome,
+      });
+    };
+    if (
+      options.tabs.applyNativeComposition === undefined ||
+      options.compositionRelayAvailable?.() !== true
+    ) {
+      respond("unavailable");
+      return;
+    }
+    const birth = capturableBirth(frame);
+    const relay = birth?.compositionRelay ?? null;
+    if (
+      birth === null ||
+      birth.connectionGeneration !== generation ||
+      relay === null ||
+      relay.signal.aborted
+    ) {
+      respond("stale_authority");
+      return;
+    }
+    try {
+      const applied = await options.tabs.applyNativeComposition({
+        ...nativeKeyFor(birth, frame.registrationId),
+        compositionId: frame.compositionId,
+        targetToken: frame.targetToken,
+        operation: frame.operation,
+      });
+      if (
+        isCurrentConnection(generation) &&
+        !relay.signal.aborted &&
+        options.compositionRelayAvailable?.() === true &&
+        birth.compositionRelay === relay
+      )
+        respond(applied ? "applied" : "unavailable");
+    } catch {
+      // A lost result cannot be answered as a no-effect refusal. The host
+      // already bounds the request and treats missing settlement as unknown.
+    }
+  };
+
   async function dispatchCdp(
     request: CdpRequestFrame,
     birth: ElectronTabBirth,
@@ -974,6 +1099,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
 
   const retireEveryBirth = (): void => {
     for (const birth of birthByRequestId.values()) {
+      closeCompositionRelay(birth);
       rollbackUnacceptedBirth(birth);
     }
   };
@@ -1003,6 +1129,9 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           return;
         case "cdpRequest":
           handleCdpFrame(frame);
+          return;
+        case "nativeCompositionRequest":
+          void handleNativeComposition(frame);
           return;
         case "electronViewportRequest":
           handleViewportFrame(frame);

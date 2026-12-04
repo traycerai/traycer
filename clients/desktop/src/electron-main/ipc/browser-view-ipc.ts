@@ -795,6 +795,7 @@ export function registerBrowserViewIpc(
     },
     tabs: manager,
     nativeCapture: manager,
+    compositionRelayAvailable: () => true,
     readDevToolsPort: readDevToolsActivePort,
     // Main's own answer to "who is signed in", never the renderer's - and
     // only once main has verified the bearer that says so.
