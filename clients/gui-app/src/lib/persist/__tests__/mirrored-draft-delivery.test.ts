@@ -48,6 +48,7 @@ import {
   PICKED_SETTINGS,
   pendingSend,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { createStubBrowserAnnotationPayloadFor } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
 
 import {
   address,
@@ -2443,33 +2444,92 @@ it("shows a pending task-chat take once after restart and durably hands it back 
 async function dispatchTaskChatForReturn(
   main: DesktopStateTestMain,
   renderer: Renderer,
+  attachment: "browser annotation" | "image" | null,
 ): Promise<{ draftId: string; messageId: string; clientActionId: string }> {
   const { composer, session } = renderer;
+  const content: JsonContent =
+    attachment === "image"
+      ? {
+          ...MESSAGE_CONTENT,
+          content: [
+            ...(MESSAGE_CONTENT.content ?? []),
+            {
+              type: "imageAttachment",
+              attrs: {
+                id: "recovery-image",
+                hash: "a".repeat(64),
+                fileName: "recovery.png",
+                mimeType: "image/png",
+                size: 68,
+              },
+            },
+          ],
+        }
+      : MESSAGE_CONTENT;
   composer.useComposerDraftStore
     .getState()
-    .replaceDraft(address, MESSAGE_CONTENT, null);
-  const { draftId } = composer.readComposerDraftSnapshot(address);
+    .replaceDraft(address, content, null);
+  if (attachment === "browser annotation") {
+    const { payload } = createStubBrowserAnnotationPayloadFor({
+      annotationId: "recovered-browser-annotation",
+      tabId: "browser-tab",
+      sessionId: "browser-session",
+      comment: "Check the marked region",
+    });
+    composer.useComposerDraftStore.getState().addBrowserAnnotation(address, {
+      ...payload,
+      kind: "browser-annotation",
+      source: {
+        kind: "browser",
+        tabId: payload.tabId,
+        sessionId: payload.sessionId,
+        origin: payload.origin,
+        pageUrl: payload.pageUrl,
+        pageTitle: payload.pageTitle,
+      },
+      imageHash: "a".repeat(64),
+      imageFileName: "annotation.png",
+    });
+  }
+  const { draftId, browserAnnotations } =
+    composer.readComposerDraftSnapshot(address);
   if (draftId === null) throw new Error("expected the originating chat draft");
   await main.flush();
-  const messageId = dispatchCaptured(renderer);
-  const frame = session.sent.find((action) => action.kind === "send");
-  if (frame === undefined) throw new Error("expected the original Send");
-  return { draftId, messageId, clientActionId: frame.clientActionId };
+  const sent = session.handle.store.getState().sendMessage({
+    content,
+    sender: { type: "user", userId: target.accountId },
+    settings: PICKED_SETTINGS,
+    attachments: [],
+    deliveryPolicy: "auto",
+    restore: {
+      content,
+      browserAnnotations,
+      ...renderer.mirror.captureComposerDraftDeliveries(address, target.hostId),
+    },
+  });
+  if (sent === null) throw new Error("expected the original Send");
+  return {
+    draftId,
+    messageId: sent.messageId,
+    clientActionId: sent.clientActionId,
+  };
 }
 
 it.each([
-  ["task chat", "before refusal"],
-  ["task chat", "while the return write is held"],
-  ["sandbox fallback", "while the return write is held"],
+  ["task chat", "before refusal", null],
+  ["annotated task chat", "before refusal", "browser annotation"],
+  ["task chat with a refused image import", "before refusal", "image"],
+  ["task chat", "while the return write is held", null],
+  ["sandbox fallback", "while the return write is held", null],
 ] as const)(
   "saves a displaced %s return across restart when the slot is occupied %s",
-  async (source, order) => {
+  async (source, order, attachment) => {
     const { main, ledger, renderer } = await start();
     const { session, composer, port } = renderer;
     const { draftId, messageId, clientActionId } =
       source === "sandbox fallback"
         ? await dispatchSandboxFallback(main, renderer)
-        : await dispatchTaskChatForReturn(main, renderer);
+        : await dispatchTaskChatForReturn(main, renderer, attachment);
     const refuse = (): void => {
       port.returnDesktopDraftTake({ ...target, ...address }, messageId, {
         clientActionId,
@@ -2498,6 +2558,15 @@ it.each([
     window.onSnapshot(landing.applyLandingDraftDesktopProjection);
     cleanup.push(() => projection.dispose());
 
+    if (attachment === "image") {
+      const imageImport = await import("@/lib/composer/landing-image-import");
+      const refusedImport = vi
+        .spyOn(imageImport, "importImagesIntoLanding")
+        .mockResolvedValue(null);
+      cleanup.push(() => {
+        refusedImport.mockRestore();
+      });
+    }
     const { startHeldChatDraftTakes } =
       await import("@/lib/epics/held-chat-draft-takes");
     const stop = startHeldChatDraftTakes({ clientFor: () => null });
@@ -2521,12 +2590,25 @@ it.each([
     }
 
     const recoveryId = chatRecoveryDraftId(clientActionId);
+    const expectRecoveryNotice = (drafts: unknown): void => {
+      const serialized = JSON.stringify(drafts);
+      expect(serialized).toContain("fix the login bug");
+      if (attachment === "browser annotation")
+        expect(serialized).toContain(
+          "A browser annotation was not saved with it.",
+        );
+      if (attachment === "image") {
+        expect(serialized).not.toContain("imageAttachment");
+        expect(serialized).toContain("An image was not saved with it");
+      }
+    };
     await vi.waitFor(async () => {
       await ledger.disk.flush();
       await main.flush();
       expect(window.firstSnapshot().landingDrafts).toMatchObject([
         { id: recoveryId, closed: true },
       ]);
+      expectRecoveryNotice(window.firstSnapshot().landingDrafts);
       expect(port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
       expect(ledger.view().deliveries).toMatchObject([
         { draftId, deleteTarget: target },
@@ -2554,7 +2636,7 @@ it.each([
     harness.retirements = reopened;
     const saved = reopened.openWindow("recovery").firstSnapshot().landingDrafts;
     expect(saved).toMatchObject([{ id: recoveryId, closed: true }]);
-    expect(JSON.stringify(saved)).toContain("fix the login bug");
+    expectRecoveryNotice(saved);
   },
 );
 

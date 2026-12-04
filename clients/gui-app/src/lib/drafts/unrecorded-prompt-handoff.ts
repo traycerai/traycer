@@ -277,15 +277,13 @@ export async function buildUnrecordedPromptHandoff(args: {
       return { draftId, readsSettled: Promise.resolve(), complete: false };
     }
     try {
-      const complete =
-        raced.droppedInline === 0 && args.browserAnnotations.length === 0;
+      const imagesSaved = raced.droppedInline === 0;
       const draftId = installHandoffDraft({
         recovery: args.recovery,
         content: raced.result.content,
         stillCurrent: args.stillCurrent,
         returnedSandbox: args.returnedSandbox,
         durability: args.durability,
-        complete,
         qualification: teardownQualification({
           reason: args.reason,
           reasonIsRemovedProfile: args.reasonIsRemovedProfile,
@@ -306,7 +304,10 @@ export async function buildUnrecordedPromptHandoff(args: {
       return {
         draftId,
         readsSettled: Promise.resolve(),
-        complete: draftId !== null && complete,
+        complete:
+          draftId !== null &&
+          imagesSaved &&
+          args.browserAnnotations.length === 0,
       };
     } finally {
       // Always: an install that threw must not pin the reservation for the
@@ -492,7 +493,6 @@ function installTextOnly(
         stillCurrent: args.stillCurrent,
         returnedSandbox: args.returnedSandbox,
         durability: args.durability,
-        complete: false,
         qualification: teardownQualification({
           reason: args.reason,
           reasonIsRemovedProfile: args.reasonIsRemovedProfile,
@@ -526,7 +526,6 @@ function installHandoffDraft(args: {
   readonly stillCurrent: () => boolean;
   readonly returnedSandbox: ReturnedSandbox | null;
   readonly durability: LandingDraftDurability;
-  readonly complete: boolean;
 }): string | null {
   // SYNCHRONOUS with the install, with no await between them. The fence is
   // about WHO this text belongs to, and the image reads above it are long
@@ -560,7 +559,8 @@ function installHandoffDraft(args: {
             authority: {
               scope: displacedRecovery.scope,
               actionId: displacedRecovery.actionId,
-              complete: args.complete,
+              // The same durable document names the attachments it could not keep.
+              complete: true,
             },
             clearRevision: displacedRecovery.clearRevision,
           },

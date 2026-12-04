@@ -243,8 +243,11 @@ async function saveDisplacedTake(
     returnedSandbox: null,
     durability: "saved",
   });
-  await result.readsSettled;
-  if (result.draftId !== null) await flushLandingDraftProjection();
+  try {
+    if (result.draftId !== null) await flushLandingDraftProjection();
+  } finally {
+    await result.readsSettled;
+  }
 }
 
 function initialHandoffFor(
