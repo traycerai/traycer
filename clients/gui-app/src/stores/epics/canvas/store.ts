@@ -1582,12 +1582,25 @@ function withMembersClosedInOnePane(
         );
   if (canvas === undefined || pane === undefined) return null;
   const ids = pane.tabInstanceIds.filter((id) => members.has(id));
-  const updated = updateTabCanvas(state, tabId, (current) =>
-    closeRequestedTabs(current, pane.id, ids, (requested) =>
-      ids.reduce((next, id) => closeTileTab(next, pane.id, id), requested),
-    ),
+  const after = closeRequestedTabs(canvas, pane.id, ids, (requested) =>
+    ids.reduce((next, id) => closeTileTab(next, pane.id, id), requested),
   );
-  if (updated === state) return null;
+  if (after === canvas) return null;
+  // A retired member is never captured for Back/Forward, so it takes no
+  // place in the tab's bounded cache and evicts no other tile's payload.
+  // Any other tile this close removes is captured as an ordinary close is.
+  const capturable = Object.fromEntries(
+    Object.entries(canvas.tilesByInstanceId).filter(([id]) => !members.has(id)),
+  );
+  const updated: Partial<EpicCanvasStore> = {
+    canvasByTabId: { ...state.canvasByTabId, [tabId]: after },
+    closedTilePayloadsByTabId: captureClosedTilePayloads(
+      state,
+      tabId,
+      capturable,
+      after.tilesByInstanceId,
+    ),
+  };
   return ids.reduce<EpicCanvasStore>(
     (next, id) => ({
       ...next,

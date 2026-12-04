@@ -419,3 +419,79 @@ describe("restoring in the call stack of the close that ended an unchecked entry
     await settled();
   });
 });
+
+describe("a refusal retiring chat tiles from a tab whose closed-tile cache is full", () => {
+  const CACHE_SIZE = 20;
+  const OLDEST = "inst-old-0";
+
+  function oldTile(index: number): EpicCanvasTileRef {
+    return makeOpenableNodeRef({
+      id: `spec-old-${index}`,
+      instanceId: `inst-old-${index}`,
+      type: "spec",
+      name: `Old ${index}`,
+      hostId: ADDRESS.hostId,
+    });
+  }
+
+  /** The tab's closed-tile cache holds exactly its bound of payloads, the oldest being `OLDEST`, with the tab left holding two chat tiles and a bystander. */
+  function fillTheCache(): void {
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(TAB, bystander());
+    for (let index = 0; index < CACHE_SIZE; index += 1) {
+      store.openTileInTab(TAB, oldTile(index));
+      closeTile(TAB, `inst-old-${index}`);
+    }
+    expect(cachedInstances()).toHaveLength(CACHE_SIZE);
+    expect(payloadOf(TAB, OLDEST)).toBeDefined();
+  }
+
+  function cachedInstances(): string[] {
+    return Object.keys(
+      useEpicCanvasStore.getState().closedTilePayloadsByTabId[TAB] ?? {},
+    );
+  }
+
+  function openedTile(instanceId: string): EpicCanvasTileRef | undefined {
+    return useEpicCanvasStore.getState().canvasByTabId[TAB]?.tilesByInstanceId[
+      instanceId
+    ];
+  }
+
+  it("holds the oldest unrelated payload, captures neither refused tile, and keeps the cache at its bound: Back restores the oldest and brings neither tile back", () => {
+    fillTheCache();
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(TAB, chatTile("inst-refused-1"));
+    store.openTileInTab(TAB, chatTile("inst-refused-2"));
+
+    useEpicCanvasStore
+      .getState()
+      .retireRefusedChatTiles(
+        ADDRESS.epicId,
+        new Set(["inst-refused-1", "inst-refused-2"]),
+        TAB,
+      );
+
+    expect(openChatInstances()).toEqual([]);
+    expect(payloadOf(TAB, OLDEST)).toBeDefined();
+    expect(payloadOf(TAB, "inst-refused-1")).toBeUndefined();
+    expect(payloadOf(TAB, "inst-refused-2")).toBeUndefined();
+    expect(cachedInstances()).toHaveLength(CACHE_SIZE);
+    stepBackOnto(TAB, OLDEST);
+    expect(openedTile(OLDEST)).toBeDefined();
+    stepBackOnto(TAB, "inst-refused-1");
+    stepBackOnto(TAB, "inst-refused-2");
+    expect(openChatInstances()).toEqual([]);
+  });
+
+  it("still captures an ordinary close in the same full state, and evicts the oldest as it always did", () => {
+    fillTheCache();
+    useEpicCanvasStore.getState().openTileInTab(TAB, chatTile("inst-closed"));
+
+    closeTile(TAB, "inst-closed");
+
+    expect(payloadOf(TAB, "inst-closed")?.node.instanceId).toBe("inst-closed");
+    expect(payloadOf(TAB, OLDEST)).toBeUndefined();
+    expect(cachedInstances()).toHaveLength(CACHE_SIZE);
+  });
+});
