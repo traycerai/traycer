@@ -1,4 +1,8 @@
 import { useEffect, type ReactNode } from "react";
+import {
+  MobileStripFormContext,
+  type MobileStripForm,
+} from "@/components/layout/tabs/mobile-strip-form-context";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -150,6 +154,14 @@ const WAITING_AGENTS =
 /** `?drawer=1`: the list as the phone's drawer draws it, each row's mark in its card opener. */
 const DRAWER =
   new URLSearchParams(window.location.search).get("drawer") === "1";
+/**
+ * `?form=expanded`: the strip as the phone shell draws it, expanded, which
+ * keeps the open tabs' rows and group headers rather than the task list.
+ */
+const PHONE_FORM: MobileStripForm | null =
+  new URLSearchParams(window.location.search).get("form") === "expanded"
+    ? "expanded"
+    : null;
 
 function seedScene(): void {
   if (SECTIONS_SCENE) {
@@ -289,7 +301,9 @@ export function StripFixture(): ReactNode {
         <RootDndProvider>
           {EDGE === "left" ? margin : content}
           <TaskListInDrawerContext value={DRAWER}>
-            <SideTabStrip edge={EDGE} ownsTitleBar={false} />
+            <MobileStripFormContext value={PHONE_FORM}>
+              <SideTabStrip edge={EDGE} ownsTitleBar={false} />
+            </MobileStripFormContext>
           </TaskListInDrawerContext>
           {EDGE === "left" ? content : margin}
         </RootDndProvider>
