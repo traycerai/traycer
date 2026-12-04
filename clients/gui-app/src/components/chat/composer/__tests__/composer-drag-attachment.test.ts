@@ -14,6 +14,7 @@ import {
   type EpicCanvasTaskPanelChatDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { makeSimulatorTileRef } from "@/stores/epics/canvas/tile-schema/simulator-tile";
 import { mentionAttachmentFromDragSource } from "@/components/chat/composer/composer-drag-attachment";
 
@@ -420,6 +421,7 @@ describe("mentionAttachmentFromDragSource for a task panel row", () => {
             allIds: chats.map((chat) => chat.id),
             byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
           },
+          chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
         }),
       },
     });
