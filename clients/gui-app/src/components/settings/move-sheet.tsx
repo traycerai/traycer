@@ -69,6 +69,10 @@ import {
 } from "@/components/ui/dialog";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useEnvironmentMoveStartMutation } from "@/hooks/environment/use-environment-move-start-mutation";
+import {
+  stageNeedsConnection,
+  MOVE_NEEDS_CONNECTION,
+} from "@/lib/environment/computer-needs-connection";
 import { usePersonalForMoveQuery } from "@/hooks/environment/use-personal-for-move-query";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";
@@ -169,9 +173,10 @@ function MoveSheetBody(props: {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [planChanged, setPlanChanged] = useState(false);
   const [notAwaiting, setNotAwaiting] = useState(false);
-  const accept = useEnvironmentMoveStartMutation(
-    client,
-    "Couldn't start the move.",
+  const accept = useEnvironmentMoveStartMutation(client, (error) =>
+    stageNeedsConnection(error)
+      ? MOVE_NEEDS_CONNECTION
+      : "Couldn't start the move.",
   );
   const openProgress = useMoveProgressDialogStore((state) => state.openDialog);
   const { onClose } = props;
