@@ -2023,7 +2023,7 @@ describe("DraftMirrorSession", () => {
         void _draftId;
         void _outcome;
       },
-      isDirty: (draftId) => landingDraftIsDirty(draftId),
+      isDirty: landingDraftIsDirty,
       applyUpsert: () => Promise.resolve(),
       queueUpsert: queueThroughApply(() => Promise.resolve()),
       applyDelete: () => undefined,

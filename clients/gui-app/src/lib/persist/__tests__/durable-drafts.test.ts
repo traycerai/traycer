@@ -24,7 +24,7 @@ import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/des
 import { writeLegacyStage } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/desktop-state-test-support";
 import { BOT_BOX_DRAFTS_ROUTE_KEY } from "@traycer-clients/shared/bot-box-draft-operations";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS } from "@/lib/drafts/draft-capability";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import type {
@@ -409,7 +409,15 @@ afterEach(async () => {
 });
 
 describe("landing drafts saved by 1.5.x", () => {
-  it.each(["older live row", "newer live row", "tombstone"] as const)(
+  it.each([
+    "older live row",
+    "newer live row",
+    "tombstone",
+    "newer live row after failed repair",
+    "tombstone after failed repair",
+    "tombstone on the stream during repair",
+    "newer live row after failed repair and a local edit",
+  ] as const)(
     "reconciles a saved draft with a host %s and keeps the result after restart",
     async (hostState) => {
       vi.useRealTimers();
@@ -459,10 +467,14 @@ describe("landing drafts saved by 1.5.x", () => {
       landing.applyLandingDraftDesktopProjection(
         windows.landingProjection(windowId),
       );
-      const hostContent =
-        hostState === "newer live row"
-          ? doc("edited on the host later")
-          : EMPTY_LANDING_DRAFT_CONTENT;
+      const newerContent = doc("edited on the host later");
+      const authoredContent = doc("typed again while the repair waited");
+      const authorsAfterFailure = hostState.endsWith("and a local edit");
+      const failsFirstRepair = hostState.includes("after failed repair");
+      const endsWithTombstone = hostState.startsWith("tombstone");
+      const streamDeletes =
+        hostState === "tombstone on the stream during repair";
+      const stream = new FakeStreamClient(true);
       const entry = { ...mockLocalHostEntry, hostId: "host-1" };
       let document: Extract<DraftDocument, { kind: "landing" }> = {
         draftId,
@@ -485,7 +497,10 @@ describe("landing drafts saved by 1.5.x", () => {
           halted: null,
         },
         portable: {
-          content: hostContent,
+          content:
+            hostState === "newer live row"
+              ? newerContent
+              : EMPTY_LANDING_DRAFT_CONTENT,
           selection: null,
           runSettings: null,
           composerMode: "chat",
@@ -499,17 +514,53 @@ describe("landing drafts saved by 1.5.x", () => {
         handlers: {},
       });
       const { callerVersion } = RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS;
-      messenger.setHandlerAtVersion("drafts.list", callerVersion, () => ({
-        drafts: hostState === "tombstone" ? [] : [document],
-        tombstones: hostState === "tombstone" ? [{ draftId, revision: 2 }] : [],
-        snapshotSeq: 2,
-      }));
+      let repairFailed = false;
+      let streamRemovedDraft = false;
+      messenger.setHandlerAtVersion("drafts.list", callerVersion, () => {
+        if (repairFailed && authorsAfterFailure)
+          landing.useLandingDraftStore
+            .getState()
+            .setDraftContent(draftId, authoredContent, null);
+        const deleted =
+          hostState === "tombstone" ||
+          (endsWithTombstone && repairFailed && !streamDeletes);
+        return {
+          drafts: deleted ? [] : [document],
+          tombstones: deleted ? [{ draftId, revision: 2 }] : [],
+          snapshotSeq: 2,
+        };
+      });
       messenger.setHandlerAtVersion(
         "drafts.upsert",
         callerVersion,
         ({ draft }) => {
           if (draft.kind !== "landing")
             throw new Error("expected a landing upsert");
+          if ((failsFirstRepair || streamDeletes) && !repairFailed) {
+            repairFailed = true;
+            if (streamDeletes) {
+              stream.sessions[0]?.emit(
+                {
+                  kind: "delete",
+                  draftId,
+                  revision: 2,
+                  storeSeq: 3,
+                  hasBinaryPayload: false,
+                },
+                null,
+              );
+              streamRemovedDraft =
+                landing.useLandingDraftStore.getState().drafts.length === 0;
+              throw new Error("the repair collided with a deletion");
+            }
+            document = {
+              ...document,
+              revision: 2,
+              lastTouchedAt: lastTouchedAt + 40_000,
+              portable: { ...document.portable, content: newerContent },
+            };
+            throw new Error("the first repair write failed");
+          }
           document = { ...document, ...draft, revision: document.revision + 1 };
           return { draft: document };
         },
@@ -536,7 +587,7 @@ describe("landing drafts saved by 1.5.x", () => {
         ).toEqual(localContent);
         const session = mirror.acquireDraftMirrorSession({
           hostId: entry.hostId,
-          streamClient: fakeDraftStreamClient(),
+          streamClient: stream,
           timing: undefined,
           client: host.createRequester(entry),
         });
@@ -547,35 +598,46 @@ describe("landing drafts saved by 1.5.x", () => {
         const reopened = await openWindowFile(next);
         const savedDrafts = reopened.windows.get(windowId).landingDrafts;
         const keepsLocal = hostState === "older live row";
+        const expectedContent = keepsLocal ? localContent : newerContent;
+        if (streamDeletes) expect(streamRemovedDraft).toBe(true);
         expect(savedDrafts).toMatchObject(
-          hostState === "tombstone"
+          endsWithTombstone
             ? []
             : [
                 {
                   id: draftId,
-                  content: keepsLocal ? localContent : hostContent,
+                  content: authorsAfterFailure
+                    ? authoredContent
+                    : expectedContent,
                 },
               ],
         );
-        expect(
-          messenger.calls.filter(({ method }) => method !== "drafts.list"),
-        ).toMatchObject(
-          keepsLocal
-            ? [
-                {
-                  method: "drafts.upsert",
-                  params: {
-                    draft: {
-                      draftId,
-                      revision: 1,
-                      lastTouchedAt,
-                      portable: { content: localContent },
-                    },
-                  },
-                },
-              ]
-            : [],
+        const writes = messenger.calls.filter(
+          ({ method }) => method !== "drafts.list",
         );
+        expect(writes).toHaveLength(
+          Number(keepsLocal || failsFirstRepair || streamDeletes) +
+            Number(authorsAfterFailure),
+        );
+        if (keepsLocal || failsFirstRepair || streamDeletes)
+          expect(writes[0]).toMatchObject({
+            method: "drafts.upsert",
+            params: {
+              draft: {
+                draftId,
+                revision: 1,
+                lastTouchedAt,
+                portable: { content: localContent },
+              },
+            },
+          });
+        if (authorsAfterFailure)
+          expect(writes[1]).toMatchObject({
+            method: "drafts.upsert",
+            params: {
+              draft: { draftId, portable: { content: authoredContent } },
+            },
+          });
       } finally {
         mirror.releaseDraftMirrorSession(entry.hostId);
         host.dispose();

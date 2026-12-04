@@ -2440,7 +2440,7 @@ describe("landing draft host-mirror bookkeeping", () => {
       ownerResolved: false,
     });
     window.localStorage.setItem(key, newValue);
-    expect(landingDraftIsDirty(id)).toBe(false);
+    expect(landingDraftIsDirty(id, "sync")).toBe(false);
     window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
 
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
