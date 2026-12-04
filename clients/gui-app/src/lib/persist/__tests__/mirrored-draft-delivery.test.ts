@@ -1244,11 +1244,50 @@ it.each([
         throw new Error("expected the saved identity");
       auth.setUnverifiedSession(auth.profile, auth.contextMetadata);
     }
+    const requestTakeLock = vi.fn();
+    if (timing === "after an unavailable return") {
+      const previous = Object.getOwnPropertyDescriptor(navigator, "locks");
+      let unlocked = Promise.resolve();
+      Object.defineProperty(navigator, "locks", {
+        configurable: true,
+        value: {
+          request(
+            name: string,
+            _options: LockOptions,
+            callback: (lock: Lock) => Promise<unknown>,
+          ): Promise<unknown> {
+            requestTakeLock(name);
+            const result = unlocked.then(() =>
+              callback({ name, mode: "exclusive" }),
+            );
+            unlocked = result.then(
+              () => undefined,
+              () => undefined,
+            );
+            return result;
+          },
+        },
+      });
+      cleanup.push(() => {
+        if (previous === undefined) Reflect.deleteProperty(navigator, "locks");
+        else Object.defineProperty(navigator, "locks", previous);
+      });
+      list.mockImplementationOnce(() => emptyList);
+      list.mockImplementationOnce(() => late.promise);
+    }
     const stop = startHeldChatDraftTakes({
       windowStartedAt: Date.now(),
       clientFor: () => client,
     });
     cleanup.push(stop);
+    if (timing === "after an unavailable return") {
+      cleanup.push(
+        startHeldChatDraftTakes({
+          windowStartedAt: Date.now(),
+          clientFor: () => client,
+        }),
+      );
+    }
     await vi.advanceTimersByTimeAsync(84_999);
     expect(list).not.toHaveBeenCalled();
     expect(
@@ -1270,6 +1309,7 @@ it.each([
       else late.reject(new Error("the response frame timed out"));
       await vi.advanceTimersByTimeAsync(1);
     } else if (timing === "after an unavailable return") {
+      expect(requestTakeLock).toHaveBeenCalledTimes(2);
       expect(
         afterHandoff.selectInitialChatHandoff(
           afterHandoff.useInitialChatHandoffStore.getState(),

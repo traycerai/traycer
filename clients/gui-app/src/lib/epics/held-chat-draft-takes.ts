@@ -97,34 +97,33 @@ export function startHeldChatDraftTakes(
           );
         }
         if (!current()) return;
-        let returnOpening = false;
-        const task = async (): Promise<boolean> => {
-          if (!current()) return false;
+        const task = async (): Promise<void> => {
+          if (!current()) return;
           if (take.returned) {
             await saveDisplacedTake(take, current);
-            return false;
+            return;
           }
-          if (!returnOpening) {
-            const client = deps.clientFor(take.scope.hostId);
-            if (client === null) return false;
-            returnOpening = await askHost(take, client, current);
-          }
-          return returnOpening && current() && returnAbsentOpening(take);
+          const client = deps.clientFor(take.scope.hostId);
+          if (client === null || !(await askHost(take, client, current)))
+            return;
+          // Keep the decision under the take lock until main accepts it.
+          // A sibling acquiring the lock early would ask the host again.
+          for (
+            let attempt = 0;
+            current() && returnAbsentOpening(take);
+            attempt += 1
+          )
+            await waitForLandingSendRetry(attempt, driver.signal);
         };
         const browser: { readonly locks?: LockManager } = navigator;
         const locks = browser.locks;
-        for (let attempt = 0; current(); attempt += 1) {
-          const retry =
-            locks === undefined
-              ? await task()
-              : await locks.request(
-                  `traycer:chat-draft-take:${key}`,
-                  { signal: driver.signal },
-                  task,
-                );
-          if (!retry) return;
-          await waitForLandingSendRetry(attempt, driver.signal);
-        }
+        if (locks === undefined) await task();
+        else
+          await locks.request(
+            `traycer:chat-draft-take:${key}`,
+            { signal: driver.signal },
+            task,
+          );
       };
       const work = run();
       void work
