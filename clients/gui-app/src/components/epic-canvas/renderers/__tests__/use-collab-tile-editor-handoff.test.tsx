@@ -218,7 +218,7 @@ describe("collaborative tile editor handoff", () => {
     remote.destroy();
   });
 
-  it("wakes after a cancelled composition with no document change", async () => {
+  it("wakes after a cancelled composition even if a remote edit rendered during it", async () => {
     const first = body("Alpha");
     const user = { name: "Synthetic", color: "#112233" };
     const handoff: { current: EditorHandoff | null } = { current: null };
@@ -247,20 +247,31 @@ describe("collaborative tile editor handoff", () => {
     const activeHandoff = handoff.current;
     const settled = vi.fn();
     const unsubscribe = activeHandoff.onInputSettled(settled);
+    const remote = new Y.Doc();
+    Y.applyUpdate(remote, Y.encodeStateAsUpdate(first.doc));
+    const basis = Y.encodeStateVector(first.doc);
+    const paragraph = remote.getXmlFragment("default").get(0);
+    if (!(paragraph instanceof Y.XmlElement))
+      throw new Error("Expected paragraph");
+    const text = paragraph.get(0);
+    if (!(text instanceof Y.XmlText)) throw new Error("Expected text");
+    text.insert(text.length, " remote");
     act(() => {
       editor.view.dom.dispatchEvent(
         new CompositionEvent("compositionstart", { bubbles: true }),
       );
+      Y.applyUpdate(first.doc, Y.encodeStateAsUpdate(remote, basis));
       editor.view.dom.dispatchEvent(
         new CompositionEvent("compositionend", { bubbles: true, data: "" }),
       );
     });
     await waitFor(() => expect(settled).toHaveBeenCalledOnce());
     expect(activeHandoff.drain()).toBe(true);
-    expect(editor.state.doc.textContent).toBe("Alpha");
+    expect(editor.state.doc.textContent).toBe("Alpha remote");
     unsubscribe();
     hook.unmount();
     first.awareness.destroy();
     first.doc.destroy();
+    remote.destroy();
   });
 });

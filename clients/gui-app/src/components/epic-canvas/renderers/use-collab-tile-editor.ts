@@ -401,11 +401,29 @@ export function useCollabTileEditor(
         event.target.closest(".cm-editor") !== null;
       queueMicrotask(settle);
     };
+    const beforeTransaction = ({
+      transaction: tr,
+    }: {
+      transaction: import("@tiptap/pm/state").Transaction;
+    }) => {
+      if (
+        composing.current &&
+        tr.getMeta(ySyncPluginKey) !== undefined &&
+        observer.takeRecords().length > 0
+      ) {
+        domMutated = true;
+      }
+    };
     const transaction = ({
       transaction: tr,
     }: {
       transaction: import("@tiptap/pm/state").Transaction;
     }) => {
+      if (composing.current && tr.getMeta(ySyncPluginKey) !== undefined) {
+        // The view's synchronous render of a remote transaction is not IME input.
+        observer.takeRecords();
+        return;
+      }
       if (
         composing.current &&
         tr.docChanged &&
@@ -419,6 +437,7 @@ export function useCollabTileEditor(
     root.addEventListener("compositionend", end);
     root.addEventListener("beforeinput", beforeInput);
     root.addEventListener("input", input);
+    editor.on("beforeTransaction", beforeTransaction);
     editor.on("transaction", transaction);
     const stopChildChanges = observeEditorChildChanges(editor, () => {
       if (composing.current) {
@@ -431,6 +450,7 @@ export function useCollabTileEditor(
       root.removeEventListener("compositionend", end);
       root.removeEventListener("beforeinput", beforeInput);
       root.removeEventListener("input", input);
+      editor.off("beforeTransaction", beforeTransaction);
       editor.off("transaction", transaction);
       stopChildChanges();
       observer.disconnect();
