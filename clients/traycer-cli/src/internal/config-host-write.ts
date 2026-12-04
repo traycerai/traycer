@@ -39,6 +39,25 @@ export async function writeConfigViaRunningHost<
 }
 
 /**
+ * Hands a save authn accepted in `environmentId` to this computer's running
+ * host, under `signIn`, and returns once that host has read it, so the next
+ * terminal or agent it starts has the save. With no host running, an older
+ * host, a host that cannot read now, or any failure or timeout of the call,
+ * it returns as if nothing were asked: the save stands and the host's bell
+ * brings it.
+ */
+export async function handSaveToRunningHost(
+  signIn: HostAuth,
+  environmentId: string,
+): Promise<void> {
+  try {
+    await askRunningHost("environment.readNow", { environmentId }, signIn);
+  } catch {
+    // The save is made; the host learns of it from its bell.
+  }
+}
+
+/**
  * The variables the running host has in force, asked under `signIn`, or null
  * when no host answers (`readFromRunningHost`).
  */
@@ -85,7 +104,11 @@ async function readFromRunningHost<T>(
 }
 
 async function askRunningHost<
-  Method extends ConfigWriteMethod | "config.env.list" | "config.shell.get",
+  Method extends
+    | ConfigWriteMethod
+    | "config.env.list"
+    | "config.shell.get"
+    | "environment.readNow",
 >(
   method: Method,
   params: RequestOfMethod<HostRpcRegistry, Method>,

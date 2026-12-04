@@ -52,6 +52,7 @@ import {
   createCliEnvironmentCloud,
   type CliEnvironmentCloud,
 } from "./cli-environment-cloud";
+import { handSaveToRunningHost } from "./config-host-write";
 import {
   AUTHN_UNREACHABLE_MESSAGE,
   ownershipUnconfirmedCliError,
@@ -466,7 +467,23 @@ function pinnedHostAuth(signIn: SignIn): HostAuth {
 }
 
 /**
- * A save. In an environment it is made at authn. Elsewhere it goes today's
+ * A save authn accepted, handed to this computer's running host under the
+ * sign-in it was made under, so a terminal or agent started once the command
+ * returns has it. A sign-in changed since is not used, and the save stands.
+ */
+async function handOver(signIn: SignIn, environmentId: string): Promise<void> {
+  let auth: HostAuth;
+  try {
+    auth = pinnedHostAuth(signIn);
+  } catch {
+    return;
+  }
+  await handSaveToRunningHost(auth, environmentId);
+}
+
+/**
+ * A save. In an environment it is made at authn, then handed to this
+ * computer's running host (`handOver`). Elsewhere it goes today's
  * way: `viaHost`, then `toFile` when no host answered (`viaHost` is null).
  * `viaHost` gets the sign-in to ask the host under, or null for the stored
  * one (no sign-in is held). When authn could not be reached before anything
@@ -482,11 +499,15 @@ export async function saveConfig<T>(save: {
   const signIn = await commandSignIn();
   if (signIn === null)
     return (await save.viaHost(null)) ?? (await save.toFile());
+  const inEnvironment = async (target: EnvironmentTarget): Promise<T> => {
+    const saved = await save.inEnvironment(target);
+    await handOver(signIn, target.environmentId);
+    return saved;
+  };
   let placement: EnvironmentPlacement | undefined;
   try {
     placement = await environmentPlacement(signIn);
-    if (placement.kind === "environment")
-      return await save.inEnvironment(placement);
+    if (placement.kind === "environment") return await inEnvironment(placement);
   } catch (error) {
     if (!(error instanceof CliError)) throw error;
     if (placement?.kind === "environment" && placementRefusals.has(error)) {
@@ -495,7 +516,7 @@ export async function saveConfig<T>(save: {
         placement.hostId,
       );
       if (environmentId !== null)
-        return save.inEnvironment({ ...placement, environmentId });
+        return inEnvironment({ ...placement, environmentId });
     } else {
       if (!unreachableBeforeChange.has(error)) throw error;
       const answered = await save.viaHost(pinnedHostAuth(signIn));

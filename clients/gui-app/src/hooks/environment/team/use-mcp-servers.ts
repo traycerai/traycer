@@ -17,6 +17,7 @@ import {
   useEnvironmentCloud,
   useEnvironmentCloudMutation,
   useEnvironmentCloudQuery,
+  useEnvironmentHandOver,
 } from "@/hooks/environment/use-environment-cloud";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { environmentCloudHostError } from "@/lib/environment/environment-cloud-calls";
@@ -117,6 +118,7 @@ export function useConfigurationMcpServerSave(
 > {
   const queries = useQueryClient();
   const cloud = useEnvironmentCloud();
+  const handOver = useEnvironmentHandOver();
   return useMutation<
     EnvironmentConfigurationMcpServerPutResponseV11,
     HostRpcError,
@@ -130,11 +132,13 @@ export function useConfigurationMcpServerSave(
         if (cloud === null || credential === null)
           throw hostClientUnavailableError(SAVE_METHOD);
         try {
-          return await putConfigurationMcpServer(
+          const saved = await putConfigurationMcpServer(
             cloud(),
             { ...request, credential },
             seenItemRevision,
           );
+          await handOver(request.environmentId);
+          return saved;
         } catch (error) {
           throw environmentCloudHostError(SAVE_METHOD, error);
         }

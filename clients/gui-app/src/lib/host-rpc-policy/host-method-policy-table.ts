@@ -2677,6 +2677,13 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // Asks for a read begun after the save it follows: one already sent, which
+  // the other modes may answer it with, could have begun before that save.
+  "environment.readNow": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "environment.setup.retry": {
     mode: "fifo",
     joinResponseTimeoutMs: null,

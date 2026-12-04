@@ -932,6 +932,24 @@ export const ENVIRONMENT_RPC_METHODS = {
       downgradePathsFromLatest: {},
     },
   },
+  "environment.readNow": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: defineRpcContract({
+            method: "environment.readNow",
+            schemaVersion: { major: 1, minor: 0 },
+            requestSchema: schemas.environmentReadNowRequestSchema,
+            responseSchema: schemas.environmentReadNowResponseSchema,
+          }),
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "environment.setup.retry": {
     degrade: { kind: "unsupported" },
     1: {

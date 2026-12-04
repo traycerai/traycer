@@ -6,6 +6,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentMoveTarget } from "@traycer/protocol/host/environment-schemas";
 import {
@@ -30,6 +31,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useEnvironmentMoveStartMutation } from "@/hooks/environment/use-environment-move-start-mutation";
+import {
+  stageNeedsConnection,
+  GIVE_NEEDS_CONNECTION,
+} from "@/lib/environment/computer-needs-connection";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
@@ -176,7 +181,7 @@ export function TeamGiveDialog(props: {
   const cancelHeld = giving && !elsewhere;
   const startError = giveStartError(
     originAttempt !== null && ownership.data === "not_confirmed",
-    start.isError ? start.error.message : null,
+    start.isError ? startFailureLine(start.error) : null,
   );
   // A refused read keeps the last plan in the cache; it is not confirmed again.
   // Nor is a plan or refusal cached before this opening's own read answered.
@@ -434,6 +439,13 @@ function giveAnswer(
   return { kind: "started", attemptId: outcome.attemptId };
 }
 
+/** A failed start's line. The computer's want of a connection is said only before any acceptance. */
+function startFailureLine(error: Error): string {
+  return error instanceof HostRpcError && stageNeedsConnection(error)
+    ? GIVE_NEEDS_CONNECTION
+    : error.message;
+}
+
 /** A start that failed, in the words the dialog shows for it (`start.error`). */
 function giveFailure(
   error: unknown,
@@ -444,7 +456,9 @@ function giveFailure(
   return {
     kind: "failed",
     failure:
-      error instanceof Error ? error.message : giveNotFinishedLine(teamLabel),
+      error instanceof Error
+        ? startFailureLine(error)
+        : giveNotFinishedLine(teamLabel),
   };
 }
 
