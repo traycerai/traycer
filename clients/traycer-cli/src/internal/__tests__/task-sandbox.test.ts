@@ -296,6 +296,34 @@ function deferred<T>(): {
 }
 
 describe("planTaskSandbox", () => {
+  it("uses the adopted same-family bearer for both catalogue and team environment reads", async () => {
+    let syncReads = 0;
+    const cloud = taskCloudWithState(
+      TASK_CLOUD_EMAIL,
+      () => (syncReads < 2 ? "bearer-A" : "bearer-B"),
+      async () => {
+        syncReads += 1;
+        return "valid";
+      },
+      async (_refused, _signal) => "not-own",
+      () => undefined,
+    );
+
+    await planTaskSandbox(cloud, "acme", SANDBOX_SELECTION);
+
+    expect(catalogueMock).toHaveBeenCalledWith(
+      "https://server.traycer.ai",
+      "bearer-B",
+      "iap-token-fixture",
+      null,
+    );
+    expect(teamEnvMock).toHaveBeenCalledWith(
+      "https://authn.test",
+      "bearer-B",
+      "team-acme",
+    );
+  });
+
   it("does not start catalogue work when the second credential read finds a different family", async () => {
     let reads = 0;
     const cloud = taskCloudWithState(

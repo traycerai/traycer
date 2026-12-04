@@ -75,22 +75,14 @@ export async function planTaskSandbox(
     });
   }
   const proxy = await cliIapProxyToken();
-  const catalogueBearer = await checkedTaskBearer(cloud);
-  const teamBearer = team === undefined ? null : await checkedTaskBearer(cloud);
+  const initialBearer = await checkedTaskBearer(cloud);
+  const bearer =
+    team === undefined ? initialBearer : await checkedTaskBearer(cloud);
   const [catalogue, environment] = await Promise.all([
-    fetchSandboxCatalogueViaHttp(
-      config.serverBaseUrl,
-      catalogueBearer,
-      proxy,
-      null,
-    ),
-    team === undefined || teamBearer === null
+    fetchSandboxCatalogueViaHttp(config.serverBaseUrl, bearer, proxy, null),
+    team === undefined
       ? null
-      : fetchTeamEnvironmentViaHttp(
-          cloud.authnBaseUrl,
-          teamBearer,
-          team.team.id,
-        ),
+      : fetchTeamEnvironmentViaHttp(cloud.authnBaseUrl, bearer, team.team.id),
   ]);
   if (environment !== null && environment.kind !== "ok") {
     throw sandboxError(
