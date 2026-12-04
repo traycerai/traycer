@@ -31,6 +31,42 @@ export function profileUsageGeneration(
   );
 }
 
+const pendingRefreshes = new WeakMap<QueryClient, Map<string, number>>();
+
+export function beginProfileUsageRefresh(
+  queryClient: QueryClient,
+  hostId: string,
+  providerId: ProviderId,
+  profileId: string,
+): () => void {
+  let entries = pendingRefreshes.get(queryClient);
+  if (entries === undefined) {
+    entries = new Map();
+    pendingRefreshes.set(queryClient, entries);
+  }
+  const key = generationKey(hostId, providerId, profileId);
+  entries.set(key, (entries.get(key) ?? 0) + 1);
+  const counts = entries;
+  return () => {
+    const count = counts.get(key) ?? 0;
+    if (count <= 1) counts.delete(key);
+    else counts.set(key, count - 1);
+  };
+}
+
+export function profileUsageRefreshPending(
+  queryClient: QueryClient,
+  hostId: string,
+  providerId: ProviderId,
+  profileId: string,
+): boolean {
+  return (
+    (pendingRefreshes
+      .get(queryClient)
+      ?.get(generationKey(hostId, providerId, profileId)) ?? 0) > 0
+  );
+}
+
 /** Fence both query reads and profile-status mutations started before retirement. */
 export function retireProfileUsage(
   queryClient: QueryClient,

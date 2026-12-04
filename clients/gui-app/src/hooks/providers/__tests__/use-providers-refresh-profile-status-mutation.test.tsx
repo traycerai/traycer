@@ -201,7 +201,7 @@ describe("useProvidersRefreshProfileStatusForClient", () => {
       profileId: "work-profile",
     };
     const context = captured?.onMutate?.(variables);
-    expect(context).toEqual({ hostId: "host-a", usageGeneration: 0 });
+    expect(context).toMatchObject({ hostId: "host-a", usageGeneration: 0 });
     if (context === undefined || captured?.onSuccess === undefined) {
       throw new Error("refresh profile status callbacks were not captured");
     }

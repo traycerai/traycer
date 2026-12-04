@@ -19,12 +19,16 @@ import {
   buildProviderRateLimitEnvelopeFromSnapshot,
   type ProviderRateLimitEnvelope,
 } from "@/lib/rate-limits/rate-limit-envelope";
-import { profileUsageGeneration } from "@/lib/rate-limits/retire-profile-usage";
+import {
+  beginProfileUsageRefresh,
+  profileUsageGeneration,
+} from "@/lib/rate-limits/retire-profile-usage";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 
 interface RefreshProfileStatusContext {
   readonly hostId: string | null;
   readonly usageGeneration: number;
+  readonly releaseUsageRefresh: () => void;
 }
 
 export function useProvidersRefreshProfileStatusForClient(
@@ -55,6 +59,15 @@ export function useProvidersRefreshProfileStatusForClient(
         const hostId = client?.getActiveHostId() ?? null;
         return {
           hostId,
+          releaseUsageRefresh:
+            hostId === null
+              ? () => undefined
+              : beginProfileUsageRefresh(
+                  queryClient,
+                  hostId,
+                  variables.providerId,
+                  variables.profileId,
+                ),
           usageGeneration:
             hostId === null
               ? 0
@@ -105,6 +118,8 @@ export function useProvidersRefreshProfileStatusForClient(
           exact: true,
         });
       },
+      onSettled: (_data, _error, _variables, context) =>
+        context?.releaseUsageRefresh(),
       onError: (error) =>
         toastFromHostError(error, "Couldn't refresh this profile."),
     },

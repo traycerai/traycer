@@ -2,6 +2,7 @@ import { hashKey, type QueryClient } from "@tanstack/react-query";
 import type {
   ProvidersListResponse,
   ProviderProfile,
+  ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
 import { spendScopeKeysEqual } from "@traycer/protocol/host/provider-profile-inheritance";
 import { hostQueryKeys, providersListQueryKey } from "@/lib/query-keys";
@@ -9,7 +10,10 @@ import {
   profileComparisonObservations,
   profileObservations,
 } from "@/lib/rate-limits/profile-observation-store";
-import { retireProfileUsage } from "@/lib/rate-limits/retire-profile-usage";
+import {
+  profileUsageRefreshPending,
+  retireProfileUsage,
+} from "@/lib/rate-limits/retire-profile-usage";
 
 function revisionChanged(
   before: number | "unknown",
@@ -281,9 +285,18 @@ function retainOmittedRows(
 function hasUsage(
   queryClient: QueryClient,
   hostId: string,
-  providerId: string,
+  providerId: ProviderId,
   profile: ProviderProfile,
 ): boolean {
+  if (
+    profileUsageRefreshPending(
+      queryClient,
+      hostId,
+      providerId,
+      profile.profileId,
+    )
+  )
+    return true;
   const key = [
     ...hostQueryKeys.methodScope(hostId, "host.getRateLimitUsage"),
     {

@@ -16,6 +16,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
@@ -27,6 +32,7 @@ import {
   type AvailableProviderRateLimits,
 } from "@/lib/rate-limits/rate-limit-envelope";
 import { ProfileUsageRetirementsMount } from "@/providers/providers-changed-stream-mount";
+import { useProvidersRefreshProfileStatusForClient } from "@/hooks/providers/use-providers-refresh-profile-status-mutation";
 import { useSignOutProviderProfileForClient } from "@/hooks/providers/use-sign-out-provider-profile-mutation";
 
 const identity = {
@@ -79,7 +85,10 @@ function wrap(client: QueryClient) {
     <QueryClientProvider client={client}>{props.children}</QueryClientProvider>
   );
 }
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetNegotiatedManifests();
+});
 
 describe("profile usage retirement", () => {
   it.each([
@@ -299,6 +308,110 @@ describe("profile usage retirement", () => {
       });
     });
     expect(client.getQueryData(usage("remote", "work"))).toBeUndefined();
+  });
+
+  it("fences a pending status refresh across omission and account replacement", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false } },
+    });
+    const host = { ...mockLocalHostEntry, hostId: "host-a" };
+    recordNegotiatedHostManifest(host.hostId, {
+      "host.getRateLimitUsage": { major: 6, minor: 1 },
+    });
+    let resolveRefresh: (
+      value: ResponseOfMethod<
+        HostRpcRegistry,
+        "providers.refreshProfileStatus"
+      >,
+    ) => void = () => {
+      throw new Error("refresh was not started");
+    };
+    let started = false;
+    const messenger = new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "refresh-test",
+      handlers: {
+        "providers.refreshProfileStatus": () => {
+          started = true;
+          return new Promise((resolve) => {
+            resolveRefresh = resolve;
+          });
+        },
+      },
+    });
+    const spine = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: { invalidateHostScope: () => undefined },
+      findHostById: (id) => (id === host.hostId ? host : null),
+      messenger,
+    });
+    spine.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        bearerToken: "test-token",
+      }),
+    );
+    const requester = spine.createRequester(host);
+    const key = providersListQueryKey(host.hostId);
+    const rateKey = hostQueryKeys.method<
+      HostRpcRegistry,
+      "host.getRateLimitUsage"
+    >(host.hostId, "host.getRateLimitUsage", {
+      accountContext: DEFAULT_ACCOUNT_CONTEXT,
+      providerId: "antigravity",
+      profileId: "work",
+    });
+    const before = { ...profile("unknown", identity, null), enabled: false };
+    queryClient.setQueryData(key, {
+      providers: [{ providerId: "antigravity", profiles: [before] }],
+    });
+    render(<ProfileUsageRetirementsMount />, { wrapper: wrap(queryClient) });
+    const hook = renderHook(
+      () => useProvidersRefreshProfileStatusForClient(requester),
+      { wrapper: wrap(queryClient) },
+    );
+    let pending: Promise<
+      ResponseOfMethod<HostRpcRegistry, "providers.refreshProfileStatus">
+    > | null = null;
+    act(() => {
+      pending = hook.result.current.mutateAsync({
+        providerId: "antigravity",
+        profileId: "work",
+      });
+    });
+    await waitFor(() => expect(started).toBe(true));
+    expect(queryClient.getQueryData(rateKey)).toBeUndefined();
+    act(() => {
+      queryClient.setQueryData(key, {
+        providers: [{ providerId: "antigravity", profiles: [] }],
+      });
+    });
+    const changed = {
+      ...identity,
+      spendScopeKey: { providerId: "codex", email: "other@example.test" },
+    };
+    act(() => {
+      queryClient.setQueryData(key, {
+        providers: [
+          {
+            providerId: "antigravity",
+            profiles: [{ ...before, credentialIdentity: changed }],
+          },
+        ],
+      });
+    });
+    await act(async () => {
+      resolveRefresh({
+        providerRateLimits: {
+          provider: "antigravity",
+          available: true,
+          planName: "old",
+          groups: [],
+        },
+      });
+      await pending;
+    });
+    expect(queryClient.getQueryData(rateKey)).toBeUndefined();
   });
 
   it("clears only the signed-out profile after the host confirms sign-out", async () => {
