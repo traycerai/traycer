@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { SERVICE_REGISTRATION_DISABLED_CODE } from "../host-controller-types";
 import {
   chmodSync,
@@ -6,7 +6,9 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -136,6 +138,7 @@ vi.mock("../../app/host-login-item", () => ({
   hasUnappliedPendingLoginItemRevision: vi.fn(async () => false),
   readHostLaunchdJobs: vi.fn(async () => "loaded"),
   readHostLoginItemStatus: vi.fn(() => "enabled"),
+  readHostLaunchdJobTarget: vi.fn(async () => ({ kind: "absent" })),
   readParkedRegistrationTakeover: vi.fn(async () => ({
     kind: "no-takeover",
     reason: "primary-manageable",
@@ -248,10 +251,29 @@ const attemptOpenGap = vi.hoisted(() => ({
   step: null as (() => void) | null,
 }));
 
+const supervisorListingRace = vi.hoisted(() => ({
+  path: null as string | null,
+  before: null as (() => void) | null,
+  after: null as (() => void) | null,
+}));
+
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    readdir: async (...args: Parameters<typeof actual.readdir>) => {
+      const race = supervisorListingRace;
+      if (String(args[0]) !== race.path) return actual.readdir(...args);
+      const before = race.before;
+      const after = race.after;
+      race.path = null;
+      race.before = null;
+      race.after = null;
+      before?.();
+      const entries = await actual.readdir(...args);
+      after?.();
+      return entries;
+    },
     open: async (...args: Parameters<typeof actual.open>) => {
       try {
         return await actual.open(...args);
@@ -286,6 +308,8 @@ const terminalOrderEvents = vi.hoisted(() => ({
 terminalOrderEvents.reset = (): void => {
   terminalOrderEvents.events.length = 0;
 };
+
+const observedTeardownTargets = vi.hoisted(() => ({ values: [] as unknown[] }));
 
 vi.mock("@traycer-clients/shared/host-update", async () => {
   const actual = await vi.importActual<
@@ -340,6 +364,12 @@ vi.mock("../update-mutation", async () => {
     );
   return {
     ...actual,
+    unregisterHostLoginItemWithAttempt: (
+      ...args: Parameters<typeof actual.unregisterHostLoginItemWithAttempt>
+    ) => {
+      observedTeardownTargets.values.push(args[2]);
+      return actual.unregisterHostLoginItemWithAttempt(...args);
+    },
     clearRestartTombstoneWithAttempt: async (
       capability: Parameters<typeof actual.clearRestartTombstoneWithAttempt>[0],
       layout: Parameters<typeof actual.clearRestartTombstoneWithAttempt>[1],
@@ -362,6 +392,7 @@ import {
   hasUnappliedPendingLoginItemRevision,
   hostManagesHostLoginItem,
   readHostLaunchdJobs,
+  readHostLaunchdJobTarget,
   readHostLoginItemStatus,
   readParkedRegistrationTakeover,
   registerHostLoginItem,
@@ -395,6 +426,7 @@ import {
   HOST_NOT_SERVICE_RUN_MESSAGE,
   HOST_REMOVED_BY_USER_MESSAGE,
   HOST_RESTART_TARGET_CHANGED_MESSAGE,
+  HOST_RUN_UNCONFIRMED_MESSAGE,
   HOST_STARTUP_TURNED_OFF_NOTE,
   HOST_UNINSTALL_HOST_BUSY_MESSAGE,
   HOST_UNINSTALL_HOST_RUNNING_MESSAGE,
@@ -430,7 +462,10 @@ import {
 import { encodeStageFingerprint } from "@traycer-clients/shared/host-version/stage-fingerprint";
 import { readHostTeardownProcesses } from "@traycer-clients/shared/host-lifecycle";
 import { HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE } from "@traycer/protocol/host/lifecycle-constants";
-import type { SupervisorRunRead } from "../host-lifecycle-policy";
+import {
+  HostLifecyclePolicyStore,
+  type SupervisorRunRead,
+} from "../host-lifecycle-policy";
 import { DEV_DESKTOP_SLOT_ENV } from "../dev-desktop-slot";
 import { acquireDesktopCliLock } from "../desktop-cli-lock";
 import { __setBusyWaitObserverForTest } from "@traycer-clients/shared/host-lock/cross-process-lock";
@@ -449,6 +484,13 @@ import {
   updateAttemptRecordPath,
 } from "@traycer/protocol/config/host-update-attempt-paths";
 import { hostStopIntentPath } from "@traycer/protocol/config/host-stop-intent";
+import { ownPidStartFingerprintAsync } from "@traycer/protocol/config/credentials-lock";
+import { recordClaimPath } from "@traycer/protocol/config/record-claim";
+import {
+  serializeSupervisorRecord,
+  SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1,
+  supervisorRecordPath,
+} from "@traycer/protocol/config/supervisor-record";
 import type {
   HostUpdateAttemptExecution,
   HostUpdateAttemptPhase,
@@ -477,12 +519,24 @@ let workHome: string;
 // threads into `HostController` as `supervisorRun`. Reset to the
 // no-supervisor default in `beforeEach`; RM's own tests override it.
 const readSupervisorRunMock = vi.fn<() => Promise<SupervisorRunRead>>();
+// The teardown's proving read. Answers what `readSupervisorRunMock` answers
+// unless a test reads through a real store.
+const readSupervisorRunProvingAbsenceMock =
+  vi.fn<() => Promise<SupervisorRunRead | "in-motion">>();
+const SUPERVISOR_RUN_PORT = {
+  readSupervisorRun: readSupervisorRunMock,
+  readSupervisorRunProvingAbsence: readSupervisorRunProvingAbsenceMock,
+};
 
 beforeEach(() => {
   compatibilityFloor.useReleaseFloor = false;
   attemptReadHook.afterRead = null;
   attemptOpenGap.path = null;
   attemptOpenGap.step = null;
+  observedTeardownTargets.values = [];
+  supervisorListingRace.path = null;
+  supervisorListingRace.before = null;
+  supervisorListingRace.after = null;
   workHome = mkdtempSync(join(tmpdir(), "traycer-host-controller-"));
   sandboxHome(workHome);
   delete process.env[DEV_DESKTOP_SLOT_ENV];
@@ -525,6 +579,10 @@ beforeEach(() => {
     admittedAs: null,
     cliVersion: null,
   });
+  readSupervisorRunProvingAbsenceMock.mockReset();
+  readSupervisorRunProvingAbsenceMock.mockImplementation(() =>
+    readSupervisorRunMock(),
+  );
 });
 
 afterEach(() => {
@@ -554,6 +612,9 @@ afterEach(() => {
   terminalOrderEvents.reset();
   attemptOpenGap.path = null;
   attemptOpenGap.step = null;
+  supervisorListingRace.path = null;
+  supervisorListingRace.before = null;
+  supervisorListingRace.after = null;
 });
 
 function fakeHostLifecycle(): HostControllerHostLifecycle & {
@@ -614,7 +675,7 @@ function newControllerWithLifecycle(
     reachabilityProbe,
     desktopLockWaitMs: DESKTOP_LOCK_WAIT_MS,
     desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
-    supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+    supervisorRun: SUPERVISOR_RUN_PORT,
   });
 }
 
@@ -641,7 +702,7 @@ function newControllerWithLockTiming(
     reachabilityProbe,
     desktopLockWaitMs,
     desktopLockPollIntervalMs,
-    supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+    supervisorRun: SUPERVISOR_RUN_PORT,
   });
 }
 
@@ -8628,9 +8689,176 @@ describe("parked update teardown fences", () => {
       __setAsyncProcessStartIdentityReaderForTest(priorStartReader);
     }
   });
+
+  async function seedReadableTerminalSupervisor(): Promise<HostLifecyclePolicyStore> {
+    const layout = getHostFsLayout("production");
+    mkdirSync(layout.rootDir, { recursive: true });
+    const store = new HostLifecyclePolicyStore({
+      hostHomeDir: layout.rootDir,
+      pidMetadataFile: layout.pidMetadataFile,
+      ownPid: process.pid,
+      readOwnStartIdentity: () => Promise.resolve(ownProcessStartIdentity()),
+      now: () => new Date(),
+    });
+    readSupervisorRunProvingAbsenceMock.mockImplementation(() =>
+      store.readSupervisorRunProvingAbsence(),
+    );
+    writeFileSync(
+      supervisorRecordPath(layout.rootDir),
+      serializeSupervisorRecord({
+        v: 1,
+        pid: process.pid,
+        cliVersion: "0.0.0-test",
+        capabilities: [SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1],
+        startedAt: "2026-09-24T00:00:00.000Z",
+        startIdentity: ownProcessStartIdentity(),
+        admittedAs: "foreground",
+      }),
+    );
+    return store;
+  }
+
+  it("Disable records the launchd job identity before unregistering under a park, without publishing stop intent", async () => {
+    const { rootDir } = getHostFsLayout("production");
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    vi.mocked(unregisterHostLoginItemGuarded).mockImplementation(
+      async (guard) => {
+        const allowed = await guard();
+        expect(await readHostTeardownProcesses(rootDir)).toEqual([
+          { pid: 30_418, startIdentity: "linux:boot-a 4243" },
+        ]);
+        expect(existsSync(hostStopIntentPath(rootDir))).toBe(false);
+        return allowed;
+      },
+    );
+    seedParkAndHost();
+    const store = await seedReadableTerminalSupervisor();
+    expect(await store.readSupervisorRunProvingAbsence()).toMatchObject({
+      state: "enforcing",
+      admittedAs: "foreground",
+    });
+    vi.mocked(readHostLaunchdJobTarget).mockResolvedValue({
+      kind: "published",
+      pid: 30_418,
+      startIdentity: "linux:boot-a 4243",
+    });
+
+    await expect(
+      newController("production").deregisterService(),
+    ).resolves.toEqual({
+      kind: "ok",
+      value: { registered: false },
+    });
+    expect(observedTeardownTargets.values.at(-1)).toMatchObject({
+      kind: "launchd-job",
+      read: expect.any(Function),
+    });
+    expect(await parkedSequence()).toBe(10);
+  });
+
+  it("Disable continues under a park when the launchd job has no process to retain", async () => {
+    const { rootDir } = getHostFsLayout("production");
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    vi.mocked(unregisterHostLoginItemGuarded).mockImplementation(
+      async (guard) => {
+        const allowed = await guard();
+        expect(await readHostTeardownProcesses(rootDir)).toEqual([]);
+        return allowed;
+      },
+    );
+    seedParkAndHost();
+    const store = await seedReadableTerminalSupervisor();
+    expect(await store.readSupervisorRunProvingAbsence()).toMatchObject({
+      state: "enforcing",
+      admittedAs: "foreground",
+    });
+    vi.mocked(readHostLaunchdJobTarget).mockResolvedValue({ kind: "absent" });
+
+    await expect(
+      newController("production").deregisterService(),
+    ).resolves.toEqual({
+      kind: "ok",
+      value: { registered: false },
+    });
+    expect(await parkedSequence()).toBe(10);
+  });
+
+  it("Disable refuses under a park before unregistering when the launchd job cannot be read", async () => {
+    const { rootDir } = getHostFsLayout("production");
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    const guardAnswers: boolean[] = [];
+    vi.mocked(unregisterHostLoginItemGuarded).mockImplementation(
+      async (guard) => {
+        const allowed = await guard();
+        guardAnswers.push(allowed);
+        return allowed;
+      },
+    );
+    seedParkAndHost();
+    await seedReadableTerminalSupervisor();
+    vi.mocked(readHostLaunchdJobTarget).mockResolvedValue({
+      kind: "unreadable",
+    });
+
+    await expect(
+      newController("production").deregisterService(),
+    ).resolves.toMatchObject({ kind: "deferred" });
+    expect(guardAnswers).toEqual([false]);
+    expect(await readHostTeardownProcesses(rootDir)).toEqual([]);
+    expect(existsSync(hostStopIntentPath(rootDir))).toBe(false);
+    expect(await parkedSequence()).toBe(9);
+  });
+
+  it("Disable under a park is not confirmed when the launchd job cannot be read after the unregister", async () => {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    vi.mocked(unregisterHostLoginItemGuarded).mockImplementation((guard) =>
+      guard(),
+    );
+    seedParkAndHost();
+    await seedReadableTerminalSupervisor();
+    vi.mocked(readHostLaunchdJobTarget)
+      .mockResolvedValueOnce({
+        kind: "published",
+        pid: 30_418,
+        startIdentity: "linux:boot-a 4243",
+      })
+      .mockResolvedValueOnce({ kind: "unreadable" });
+
+    await expect(
+      newController("production").deregisterService(),
+    ).resolves.toMatchObject({ kind: "deferred" });
+  });
+
+  it("Disable without a park still unregisters a readable terminal run", async () => {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    vi.mocked(unregisterHostLoginItemGuarded).mockImplementation((guard) =>
+      guard(),
+    );
+    const { rootDir } = getHostFsLayout("production");
+    await seedReadableTerminalSupervisor();
+    vi.mocked(readHostLaunchdJobTarget).mockResolvedValue({ kind: "absent" });
+
+    await expect(
+      newController("production").deregisterService(),
+    ).resolves.toEqual({
+      kind: "ok",
+      value: { registered: false },
+    });
+    expect(unregisterHostLoginItemGuarded).toHaveBeenCalled();
+    expect(await readHostTeardownProcesses(rootDir)).toEqual([]);
+  });
 });
 
 describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-started host", () => {
+  const LASTING_SUPERVISOR_KINDS = [
+    "symlink",
+    "directory",
+    ...(process.platform === "win32" ? [] : ["fifo"]),
+    ...(typeof process.getuid === "function" && process.getuid() === 0
+      ? []
+      : ["mode-000"]),
+  ] as const;
+
   function uninstallSpawnCount(): number {
     return vi
       .mocked(streamBundledTraycerCliJson)
@@ -8736,6 +8964,179 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
       admittedAs: "foreground",
       cliVersion: null,
     });
+    const controller = newController("production");
+
+    const outcome = await controller.uninstallHost(true);
+
+    expect(outcome).toEqual({
+      kind: "deferred",
+      message: HOST_NOT_SERVICE_RUN_MESSAGE,
+    });
+    expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
+    expect(uninstallSpawnCount()).toBe(0);
+  });
+
+  // The login-item teardown classifies the run from one proving read of
+  // `supervisor.json`, through a real policy store. `readSupervisorRunMock`
+  // stands for any later polling read, which finds no supervisor.
+  function readRunThroughRealStore(): void {
+    const layout = getHostFsLayout("production");
+    mkdirSync(layout.rootDir, { recursive: true });
+    const store = new HostLifecyclePolicyStore({
+      hostHomeDir: layout.rootDir,
+      pidMetadataFile: layout.pidMetadataFile,
+      ownPid: process.pid,
+      readOwnStartIdentity: () => Promise.resolve(ownProcessStartIdentity()),
+      now: () => new Date(),
+    });
+    readSupervisorRunProvingAbsenceMock.mockImplementation(() =>
+      store.readSupervisorRunProvingAbsence(),
+    );
+  }
+
+  function writeLastingSupervisorRecord(
+    kind: (typeof LASTING_SUPERVISOR_KINDS)[number],
+  ): void {
+    const path = supervisorRecordPath(getHostFsLayout("production").rootDir);
+    rmSync(path, { recursive: true, force: true });
+    if (kind === "symlink") symlinkSync("missing-target", path);
+    if (kind === "directory") mkdirSync(path);
+    if (kind === "fifo") execFileSync("mkfifo", [path]);
+    if (kind === "mode-000") {
+      writeFileSync(path, "record");
+      chmodSync(path, 0);
+    }
+  }
+
+  function readableSupervisorRecord(): string {
+    return serializeSupervisorRecord({
+      v: 1,
+      pid: process.pid,
+      cliVersion: "0.0.0-test",
+      capabilities: [SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1],
+      startedAt: "2026-09-24T00:00:00.000Z",
+      startIdentity: ownProcessStartIdentity(),
+      admittedAs: "foreground",
+    });
+  }
+
+  it.each(
+    LASTING_SUPERVISOR_KINDS.flatMap((kind) =>
+      (
+        [
+          ["Disable", (c: HostController) => c.deregisterService()],
+          ["Uninstall", (c: HostController) => c.uninstallHost(true)],
+          ["Remove", (c: HostController) => c.removeTraycer()],
+        ] as const
+      ).map(([verb, teardown]) => [kind, verb, teardown] as const),
+    ),
+  )(
+    "%s permits %s and passes pid.json as the teardown target",
+    async (kind, _verb, teardown) => {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+      readRunThroughRealStore();
+      mkdirSync(getHostFsLayout("production").rootDir, { recursive: true });
+      writeLastingSupervisorRecord(kind);
+      const layout = getHostFsLayout("production");
+      writePidMetadata("production", {
+        version: "1.7.0",
+        pid: 4243,
+        processStartIdentity: "linux:boot-a 4243",
+      });
+
+      await teardown(newController("production"));
+
+      expect(unregisterHostLoginItemGuarded).toHaveBeenCalled();
+      expect(observedTeardownTargets.values).toContainEqual({
+        kind: "pid-file",
+        path: layout.pidMetadataFile,
+      });
+    },
+  );
+
+  const IN_MOTION_CAUSES = [
+    "record-claimed-aside",
+    "attempt-record-appeared-at-open",
+    "record-moved-during-read",
+  ] as const;
+
+  it.each(
+    IN_MOTION_CAUSES.flatMap((cause) =>
+      (
+        [
+          ["Disable", (c: HostController) => c.deregisterService()],
+          ["Uninstall", (c: HostController) => c.uninstallHost(true)],
+          ["Remove", (c: HostController) => c.removeTraycer()],
+        ] as const
+      ).map(([verb, teardown]) => [cause, verb, teardown] as const),
+    ),
+  )(
+    "%s refuses %s on packaged macOS with the login item, pid file, stop intent and removal mark as they were",
+    async (cause, _verb, teardown) => {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+      readRunThroughRealStore();
+      const rootDir = getHostFsLayout("production").rootDir;
+      const recordPath = supervisorRecordPath(rootDir);
+      const claimPath = recordClaimPath(recordPath, "release", {
+        pid: process.pid,
+        fingerprint: await ownPidStartFingerprintAsync(),
+      });
+      mkdirSync(rootDir, { recursive: true });
+      writePidMetadata("production", {
+        version: "1.7.0",
+        pid: 4243,
+        processStartIdentity: "linux:boot-a 4243",
+      });
+      switch (cause) {
+        case "record-claimed-aside":
+          writeFileSync(claimPath, "claimed");
+          break;
+        case "attempt-record-appeared-at-open":
+          attemptOpenGap.path = recordPath;
+          attemptOpenGap.step = () =>
+            writeFileSync(recordPath, readableSupervisorRecord());
+          break;
+        case "record-moved-during-read":
+          supervisorListingRace.path = rootDir;
+          supervisorListingRace.before = () =>
+            writeFileSync(recordPath, readableSupervisorRecord());
+          supervisorListingRace.after = () => renameSync(recordPath, claimPath);
+          break;
+      }
+
+      const outcome = await teardown(newController("production"));
+
+      expect(outcome).toEqual({
+        kind: "deferred",
+        message: HOST_RUN_UNCONFIRMED_MESSAGE,
+      });
+      expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
+      expect(uninstallSpawnCount()).toBe(0);
+      expect(
+        JSON.parse(
+          readFileSync(getHostFsLayout("production").pidMetadataFile, "utf8"),
+        ),
+      ).toMatchObject({ pid: 4243 });
+      expect(existsSync(hostStopIntentPath(rootDir))).toBe(false);
+      expect(await isHostRemovedByUser()).toBe(false);
+    },
+  );
+
+  it("uninstallHost(true) on packaged macOS refuses over the terminal run its proving read found, though a later read would find none", async () => {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    readRunThroughRealStore();
+    writeFileSync(
+      supervisorRecordPath(getHostFsLayout("production").rootDir),
+      serializeSupervisorRecord({
+        v: 1,
+        pid: process.pid,
+        cliVersion: "0.0.0-test",
+        capabilities: [SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1],
+        startedAt: "2026-09-24T00:00:00.000Z",
+        startIdentity: ownProcessStartIdentity(),
+        admittedAs: "foreground",
+      }),
+    );
     const controller = newController("production");
 
     const outcome = await controller.uninstallHost(true);
@@ -8907,6 +9308,28 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
       message: `${HOST_STARTUP_TURNED_OFF_NOTE} Another Traycer process is managing the host.`,
     });
   });
+
+  it.each([
+    ["uninstallHost(true)", (c: HostController) => c.uninstallHost(true)],
+    ["removeTraycer", (c: HostController) => c.removeTraycer()],
+  ] as const)(
+    "%s does not say nothing changed when the login item was unregistered and the CLI then cannot tell the run",
+    async (_name, remove) => {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+      vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+        new TraycerCliError("E_HOST_RUN_UNCONFIRMED", "unconfirmed"),
+      );
+
+      const outcome = await remove(newController("production"));
+
+      expect(unregisterHostLoginItemGuarded).toHaveBeenCalledTimes(1);
+      expect(outcome).toEqual({
+        kind: "deferred",
+        message:
+          "Traycer was not fully removed: its automatic start was turned off. Traycer couldn't tell whether a host you started in a terminal is running. Try again in a moment.",
+      });
+    },
+  );
 
   // The control: off packaged macOS nothing precedes the CLI, and a lock-busy
   // refusal changed nothing, so the message is not prefixed and the sentinel
@@ -9844,6 +10267,54 @@ describe("E_HOST_NOT_SERVICE_RUN classification", () => {
     });
 
     expectDeferredNotServiceRun(outcome);
+  });
+});
+
+describe("E_HOST_RUN_UNCONFIRMED classification", () => {
+  it("defers an ensure lane job with the run-unconfirmed message", async () => {
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      new TraycerCliError(
+        "E_HOST_RUN_UNCONFIRMED",
+        "host ensure: couldn't tell whether the running host was started in a terminal, so nothing changed. Try again in a moment.",
+      ),
+    );
+
+    const outcome = await controller.convergeReady(
+      false,
+      { kind: "background" },
+      "keep-installed",
+    );
+
+    expect(outcome).toEqual({
+      kind: "deferred",
+      message: HOST_RUN_UNCONFIRMED_MESSAGE,
+    });
+  });
+
+  it("fails a stop outcome with the run-unconfirmed message", async () => {
+    const controller = newController("production");
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      new TraycerCliError(
+        "E_HOST_RUN_UNCONFIRMED",
+        "host stop: couldn't tell whether the running host was started in a terminal, so nothing changed. Try again in a moment.",
+      ),
+    );
+
+    const outcome = await controller.stopHost({
+      mode: "force",
+      spawn: "attached",
+      withdrawal: null,
+    });
+
+    expect(outcome).toEqual({
+      kind: "failed",
+      message: HOST_RUN_UNCONFIRMED_MESSAGE,
+    });
   });
 });
 
@@ -11235,7 +11706,7 @@ describe("respawn (fixup B14)", () => {
       reachabilityProbe: async () => true,
       desktopLockWaitMs: DESKTOP_LOCK_WAIT_MS,
       desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
-      supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+      supervisorRun: SUPERVISOR_RUN_PORT,
     });
     writeInstallRecord("production", {
       version: "1.7.0",
@@ -11280,7 +11751,7 @@ describe("hostLifecycle wiring on success (fixup C2)", () => {
       reachabilityProbe: async () => true,
       desktopLockWaitMs: DESKTOP_LOCK_WAIT_MS,
       desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
-      supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+      supervisorRun: SUPERVISOR_RUN_PORT,
     });
     writeInstallRecord("production", {
       version: "1.7.0",
@@ -11312,7 +11783,7 @@ describe("hostLifecycle wiring on success (fixup C2)", () => {
       reachabilityProbe: async () => true,
       desktopLockWaitMs: DESKTOP_LOCK_WAIT_MS,
       desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
-      supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+      supervisorRun: SUPERVISOR_RUN_PORT,
     });
     writeInstallRecord("production", {
       version: "1.7.0",
@@ -11347,7 +11818,7 @@ describe("hostLifecycle wiring on success (fixup C2)", () => {
       reachabilityProbe: async () => true,
       desktopLockWaitMs: DESKTOP_LOCK_WAIT_MS,
       desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
-      supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+      supervisorRun: SUPERVISOR_RUN_PORT,
     });
     writeInstallRecord("production", {
       version: "1.7.0",
@@ -15324,7 +15795,7 @@ describe("CLI-owned service start attestation (closing A2)", () => {
       reachabilityProbe: async () => true,
       desktopLockWaitMs: DESKTOP_LOCK_WAIT_MS,
       desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
-      supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+      supervisorRun: SUPERVISOR_RUN_PORT,
     });
     writeInstallRecord("production", {
       version: "1.7.0",
@@ -15362,7 +15833,7 @@ describe("CLI-owned service start attestation (closing A2)", () => {
       reachabilityProbe: async () => false,
       desktopLockWaitMs: DESKTOP_LOCK_WAIT_MS,
       desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
-      supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+      supervisorRun: SUPERVISOR_RUN_PORT,
     });
     writeInstallRecord("production", {
       version: "1.7.0",
@@ -15395,7 +15866,7 @@ describe("CLI-owned service start attestation (closing A2)", () => {
       reachabilityProbe: async () => true,
       desktopLockWaitMs: DESKTOP_LOCK_WAIT_MS,
       desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
-      supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+      supervisorRun: SUPERVISOR_RUN_PORT,
     });
     vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
       new Error("ensure failed after side effects"),
@@ -15419,7 +15890,7 @@ describe("CLI-owned service start attestation (closing A2)", () => {
       reachabilityProbe: async () => true,
       desktopLockWaitMs: DESKTOP_LOCK_WAIT_MS,
       desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
-      supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+      supervisorRun: SUPERVISOR_RUN_PORT,
     });
     writeInstallRecord("production", {
       version: "1.7.0",
@@ -15448,7 +15919,7 @@ describe("CLI-owned service start attestation (closing A2)", () => {
       reachabilityProbe: async () => true,
       desktopLockWaitMs: DESKTOP_LOCK_WAIT_MS,
       desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
-      supervisorRun: { readSupervisorRun: readSupervisorRunMock },
+      supervisorRun: SUPERVISOR_RUN_PORT,
     });
     vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
       if (opts.args.includes("install")) {
