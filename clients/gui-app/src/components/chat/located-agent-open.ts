@@ -44,8 +44,9 @@ export function sameAgentAddress(
 
 /**
  * How the open task's list relates to an agent at an address: nothing listed
- * under its chat id, the one row listed there is this very agent, or a record
- * collides with it - an artifact under the id, a chat row under the id
+ * under its chat id, the listed address agrees, that address carries a
+ * different known public ID, or a record collides with it: an artifact
+ * under the id, a chat row under the id
  * with another owner or host, beside it or instead of it, or a row the host
  * is still converting from a terminal agent.
  * Every owner's row counts (`listedOwnersOf`), since tiles and sessions are
@@ -161,6 +162,8 @@ const NOT_CHECKED: AgentOpenVerdict = { kind: "not-checked" };
  * - The task's own list holds this very agent and the open lands on its tile
  *   already open (`opensOntoOpenTile`): that tile is focused as it is, with no
  *   expectation, unless the one held at the address contradicts it.
+ * - A known public-ID disagreement refuses unpinned reuse and legacy opens.
+ *   A new open on 1.49 or above can state its expectation for the host to check.
  * - A serving host whose `chat.subscribe` line is known and older than the
  *   expectation's would drop it unread. There the chip opens unpinned only
  *   when the list drew it and the app's old lookup names this same chat
@@ -264,7 +267,11 @@ export function decideAgentChipClick(input: {
   if (answer.match !== "agent") return NOT_IDENTIFIED;
   const { shown } = input;
   if (!sameAgentAddress(shown, answer.agent)) return NOT_IDENTIFIED;
-  if (shown.publicId !== null && answer.agent.publicId !== shown.publicId) {
+  if (
+    shown.publicId !== null &&
+    (answer.agent.publicId === null ||
+      !publicIdsEqual(shown.publicId, answer.agent.publicId))
+  ) {
     return NOT_IDENTIFIED;
   }
   return decideAgentOpen({

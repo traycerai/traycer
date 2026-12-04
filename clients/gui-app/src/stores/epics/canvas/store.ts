@@ -4198,6 +4198,7 @@ export function resolveTabEpicIdentity(
 export function applyEpicCanvasDesktopProjection(
   snapshot: DesktopPerWindowSnapshot,
 ): void {
+  const retiredBeforeApply = canvasWriteRule?.retired.size ?? 0;
   applyingDesktopProjection = true;
   try {
     // The guarded public `setState` wrapper validates this patch itself -
@@ -4212,12 +4213,16 @@ export function applyEpicCanvasDesktopProjection(
     // silently dropped by the subscriber below for the module's lifetime.
     applyingDesktopProjection = false;
   }
-  if (desktopProjectionOwed.size === 0) return;
-  const corrected = [...desktopProjectionOwed];
-  desktopProjectionOwed.clear();
   const bridge = desktopProjectionBridge;
   const retired = canvasWriteRule?.retired;
-  if (bridge === null || retired === undefined) return;
+  // A snapshot can retire a queued tile absent from the incoming canvas, so
+  // the unsettled queue can need scrubbing even with no corrected tab keys.
+  const needsCorrection =
+    desktopProjectionOwed.size > 0 ||
+    (retired !== undefined && retired.size > retiredBeforeApply);
+  const corrected = [...desktopProjectionOwed];
+  desktopProjectionOwed.clear();
+  if (!needsCorrection || bridge === null || retired === undefined) return;
   const state = useEpicCanvasStore.getState();
   const openTabs = new Set(state.openTabOrder);
   bridge.correctCanvases(

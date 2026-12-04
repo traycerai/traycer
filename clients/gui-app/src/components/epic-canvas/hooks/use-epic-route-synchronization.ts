@@ -205,7 +205,6 @@ export function useEpicRouteSynchronization(
   // for this task, so this read opens no stream of its own.
   const { chats: armChats, settled: armChatsSettled } =
     useEnvironmentArmChatState(epicId);
-  const activeHostId = useCanvasHostId();
   // The host whose projection feeds `records` - the EPIC SESSION's host, not
   // the app-wide active one this used to read. The two differ for the whole
   // of a re-point that is establishing and after one that failed: the
@@ -216,6 +215,7 @@ export function useEpicRouteSynchronization(
   // `isTileRefRecordLive`); everything else is judged against the session
   // host's projection, and the policing identity moves WITH the records - on
   // a committed re-point both flip together, never one before the other.
+  const activeHostId = useCanvasHostId();
   const sessionHostId = useEpicSessionHostId();
   const poolServesTask = sessionHostId === POOL_HOST_ID;
   const chatDeletions = useCloudChatDeletions();
@@ -766,7 +766,7 @@ export function useEpicRouteSynchronization(
       answer: agentAnswer,
       intent,
       state,
-      activeHostId,
+      sessionHostId,
       key,
     });
     if (install.kind === "refused") return;
@@ -862,7 +862,6 @@ export function useEpicRouteSynchronization(
     landingChatsAnswered,
     hasLandingCandidate,
     cloudLandingChat,
-    activeHostId,
     sessionHostId,
     servingWitnessPresent,
   ]);
@@ -1493,14 +1492,14 @@ function installAnswerExpectation(args: {
   answer: AgentFocusOpen | null;
   intent: TileOpenIntent;
   state: OpenEpicState;
-  activeHostId: string | null;
+  sessionHostId: string | null;
   key: string;
 }): ChatOpenExpectationInstall {
-  const { epicId, answer, intent, state, activeHostId, key } = args;
+  const { epicId, answer, intent, state, sessionHostId, key } = args;
   if (answer === null) return CHAT_OPEN_EXPECTATION_UNCHANGED;
   if (
     answer.expected === null &&
-    (activeHostId === null ||
+    (sessionHostId === null ||
       listedAgentMatch(
         state,
         {
@@ -1512,7 +1511,7 @@ function installAnswerExpectation(args: {
           ownerHostId: answer.target.hostId,
           publicId: answer.publicId,
         },
-        activeHostId,
+        sessionHostId,
       ) !== "same")
   ) {
     toast.error(AGENT_NOT_CHECKED_NOTICE, {

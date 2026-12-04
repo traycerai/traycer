@@ -753,6 +753,37 @@ describe("retirement corrections in the desktop write queue", () => {
     }
   });
 
+  it.each(["foreign tile", "last unchecked tile dropped"])(
+    "scrubs a pending B absent from the received snapshot: %s",
+    async (replacement) => {
+      vi.useFakeTimers();
+      if (replacement === "foreign tile") {
+        useEpicCanvasStore
+          .getState()
+          .openTileInTab(OTHER_TAB, chatTile(A, OWNER_A));
+      }
+      const before = echoSnapshot();
+      resetBaseline();
+      const desktop = desktopWith(before);
+      try {
+        openB();
+        fileB(false);
+        expect(desktop.update).not.toHaveBeenCalled();
+        desktop.receive({ ...before, revision: 16 });
+        expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+        await desktop.bridge.flush();
+
+        setEpicCanvasDesktopProjectionBridge(null);
+        resetBaseline();
+        applyEpicCanvasDesktopProjection(desktop.saved());
+        expect(openChatInstances()).not.toContain(B);
+      } finally {
+        desktop.bridge.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("corrects a tab with no pending local edit and suppresses an ordinary echo", async () => {
     vi.useFakeTimers();
     openB();

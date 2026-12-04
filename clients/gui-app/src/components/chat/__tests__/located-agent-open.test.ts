@@ -316,6 +316,19 @@ describe("decideAgentChipClick", () => {
     }
   });
 
+  it("accepts the re-check's public ID spelled in different case", () => {
+    expect(
+      click({
+        ...BASE,
+        now: answer(agent({ publicId: "AGT-PUBLIC-1" })),
+        servingChatSubscribeVersion: { major: 1, minor: 49 },
+      }),
+    ).toMatchObject({
+      kind: "open-here",
+      expected: { ownerUserId: "owner-1", publicId: "AGT-PUBLIC-1" },
+    });
+  });
+
   it("carries the re-check's public id when the chip was drawn without one", () => {
     for (const source of ["list", "host"] as const) {
       expect(

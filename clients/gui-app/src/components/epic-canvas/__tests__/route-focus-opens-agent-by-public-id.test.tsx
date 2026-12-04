@@ -54,6 +54,7 @@ import {
   EpicSessionContext,
   __getOpenEpicRegistryForTests,
   getOpenEpicRegistry,
+  handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
@@ -488,6 +489,7 @@ function mountWith(
     },
     writeCommand: null,
   });
+  handleHostIds.set(handle, HOST_ID);
   prepare(handle);
   render(
     <QueryClientProvider client={queryClient}>
