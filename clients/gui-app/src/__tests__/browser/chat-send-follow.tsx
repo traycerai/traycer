@@ -81,6 +81,7 @@ import { useRenderedMessages } from "@/stores/chats/rendered-messages";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import type { IDeviceDictationHost } from "@traycer-clients/shared/platform/runner-host";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -877,7 +878,7 @@ function submitFromComposer(input: ChatComposerSubmitInput): boolean {
   return true;
 }
 
-const runnerHost = new MockRunnerHost({
+const mockRunnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
   localHost: null,
@@ -886,6 +887,26 @@ const runnerHost = new MockRunnerHost({
   hasLocalHost: undefined,
   traycerCli: undefined,
 });
+/**
+ * `?dictation`: voice input on and this device able to transcribe, so the
+ * composer draws its microphone. Nothing here records: the specs only look.
+ */
+const DICTATION = new URLSearchParams(window.location.search).has("dictation");
+const deviceDictation: IDeviceDictationHost = {
+  isAvailable: () => Promise.resolve(true),
+  open: () => {
+    throw new Error("this fixture does not record");
+  },
+};
+if (DICTATION) useSettingsStore.setState({ voiceInputEnabled: true });
+const runnerHost = DICTATION
+  ? new Proxy(mockRunnerHost, {
+      get: (target, property, receiver): unknown =>
+        property === "deviceDictation"
+          ? deviceDictation
+          : Reflect.get(target, property, receiver),
+    })
+  : mockRunnerHost;
 let requestCounter = 0;
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   new MockHostMessenger<HostRpcRegistry>({

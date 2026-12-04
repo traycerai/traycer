@@ -126,6 +126,37 @@ test("draws the pickers again without the row", async ({ page }) => {
   await expect(pickers(page).first()).toBeVisible();
 });
 
+// The phone toolbar's second group: its model control and, with dictation
+// available, its microphone.
+test.describe("the phone toolbar's model and microphone", () => {
+  const PHONE_MODEL = '[data-chat-composer] button[aria-label="Select model"]';
+  const MICROPHONE =
+    '[data-chat-composer] button[aria-label="Start voice input"]';
+
+  test("are kept, hidden, on the row", async ({ page }) => {
+    await openComposer(page, "?focus-row&dictation");
+    for (const control of [PHONE_MODEL, MICROPHONE]) {
+      await expect(page.locator(control), control).toHaveCount(1);
+      await expect(page.locator(control), control).toBeHidden();
+    }
+  });
+
+  test("are drawn again in the opened sheet", async ({ page }) => {
+    await openComposer(page, "?focus-row&dictation");
+    const zone = await boxOf(page.locator(GRABBER));
+    await pullFrom(
+      page,
+      zone.x + zone.width / 2,
+      zone.y + zone.height / 2,
+      -60,
+    );
+    await expect(page.locator(EXPANDED)).toBeVisible();
+    for (const control of [PHONE_MODEL, MICROPHONE]) {
+      await expect(page.locator(control), control).toBeVisible();
+    }
+  });
+});
+
 test.describe("the pull zone on the row", () => {
   async function typeDraft(page: Page): Promise<number> {
     await openComposer(page, "?focus-row");
