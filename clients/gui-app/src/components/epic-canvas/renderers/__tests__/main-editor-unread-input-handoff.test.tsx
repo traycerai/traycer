@@ -200,22 +200,11 @@ describe("unread main editor input during handoff", () => {
             inputType: "insertText",
           }),
         );
-        if (_scenario === "other paragraph changed") {
-          const firstBlock = view.state.doc.firstChild;
-          if (firstBlock === null) throw new Error("Expected paragraph");
-          view.dispatch(view.state.tr.insertText("?", firstBlock.nodeSize + 5));
-        }
-        expect(handoff.current?.drain()).toBe(false);
-        expect(handoff.current?.prepareInstall(next)).toBeNull();
-        if (_scenario !== "other paragraph changed")
-          expect(Y.encodeStateAsUpdate(first.doc)).toEqual(outgoingBefore);
-        expect(first.fragment.toJSON()).not.toContain("Alpha!");
+        expect(handoff.current?.drain()).toBe(true);
+        expect(first.fragment.toJSON()).toContain("Alpha!");
+        expect(Y.encodeStateAsUpdate(first.doc)).not.toEqual(outgoingBefore);
       });
-      await waitFor(() => expect(first.fragment.toJSON()).toContain("!"));
-      const carried = body(
-        firstText.replace("Alpha", "Alpha!"),
-        _scenario === "other paragraph changed" ? secondText + "?" : secondText,
-      );
+      const carried = body(firstText.replace("Alpha", "Alpha!"), secondText);
       const prepared = handoff.current.prepareInstall(carried);
       if (prepared === null) throw new Error("Expected retry install");
       act(() => prepared.install());

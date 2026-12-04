@@ -43,7 +43,7 @@ export function draftQuoteMatchesBody(body: Node, range: QuotedRange): boolean {
 export function findUniqueDraftQuote(body: Node, quote: string): Range | null {
   if (quote.trim().length === 0) return null;
   const chars: string[] = [];
-  const positions: Array<Range | null> = [];
+  const positions: Range[] = [];
   let firstBlock = true;
   body.descendants((node, pos) => {
     let text = "";
@@ -52,7 +52,8 @@ export function findUniqueDraftQuote(body: Node, quote: string): Range | null {
     if (node.isBlock && (node.isTextblock || (node.isLeaf && text !== ""))) {
       if (!firstBlock) {
         chars.push(" ");
-        positions.push(null);
+        const previous = positions.at(-1);
+        positions.push({ from: previous?.to ?? pos, to: pos + 1 });
       }
       firstBlock = false;
     }
@@ -75,13 +76,7 @@ export function findUniqueDraftQuote(body: Node, quote: string): Range | null {
   ) {
     const first = positions.at(start);
     const last = positions.at(start + quote.length - 1);
-    if (
-      first === null ||
-      first === undefined ||
-      last === null ||
-      last === undefined
-    )
-      continue;
+    if (first === undefined || last === undefined) continue;
     const candidate = { from: first.from, to: last.to };
     if (!draftQuoteMatchesBody(body, { ...candidate, quotedText: quote }))
       continue;

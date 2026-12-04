@@ -34,6 +34,7 @@ import {
 import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
 import { notifyEditorHandoff } from "@/editor-core/editor-handoff-events";
 import { carrySelection } from "@/editor-core/carry-selection";
+import { flushEditorDOM } from "@/editor-core/flush-editor-dom";
 import { readEditorSelection } from "@/editor-core/read-editor-selection";
 import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
 import {
@@ -80,43 +81,6 @@ function withCleanup(action: () => void, cleanup: () => void): void {
   } finally {
     cleanup();
   }
-}
-
-function editableText(root: Node): string {
-  const walker = root.ownerDocument?.createTreeWalker(
-    root,
-    NodeFilter.SHOW_TEXT,
-  );
-  if (walker === undefined) return "";
-  let text = "";
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    let parent = node.parentElement;
-    let excluded = false;
-    while (parent !== null && parent !== root) {
-      if (
-        parent.getAttribute("contenteditable") === "false" ||
-        parent.classList.contains("ProseMirror-widget")
-      ) {
-        excluded = true;
-        break;
-      }
-      parent = parent.parentElement;
-    }
-    if (!excluded) text += node.nodeValue ?? "";
-  }
-  return text;
-}
-
-function inputHasLanded(editor: Editor, blocks: Node[]): boolean {
-  for (const dom of blocks) {
-    if (!editor.view.dom.contains(dom)) continue;
-    const position = editor.view.posAtDOM(dom, 0);
-    const node = editor.state.doc.resolve(position).parent;
-    if (!node.isTextblock || editableText(dom) !== node.textContent)
-      return false;
-  }
-  blocks.length = 0;
-  return true;
 }
 
 export interface PreparedEditorInstall {
@@ -317,7 +281,6 @@ export function useCollabTileEditor(
   const [fallbackBinding, setFallbackBinding] =
     useState<CollaborationBinding | null>(null);
   const composing = useRef(false);
-  const receivedInput = useRef<Node[]>([]);
   const inputSettledListeners = useRef(new Set<() => void>());
   if (fallbackBinding !== null && fallbackBinding.doc === doc)
     setFallbackBinding(null);
@@ -384,6 +347,11 @@ export function useCollabTileEditor(
 
   useLayoutEffect(() => {
     if (editor === null || editor.isDestroyed) return;
+    editor.view.updateState(editor.state);
+  }, [editor, placeholderText, titlePlaceholderText]);
+
+  useLayoutEffect(() => {
+    if (editor === null || editor.isDestroyed) return;
     const nextEditable = editable && !latest.isWriteSealed();
     if (editor.isEditable === nextEditable) return;
     const selection = editor.view.hasFocus()
@@ -419,41 +387,19 @@ export function useCollabTileEditor(
       if (!isChild(event)) composing.current = false;
       wake();
     };
-    const beforeInput = (event: Event) => {
-      if (!(event instanceof InputEvent) || isChild(event)) return;
-      const selection = editor.view.hasFocus()
-        ? readEditorSelection(editor.view)
-        : editor.state.selection;
-      if (selection.$from.depth === 0) return;
-      const pos = selection.$from.before();
-      const dom = editor.view.nodeDOM(pos);
-      if (dom !== null && !receivedInput.current.includes(dom))
-        receivedInput.current.push(dom);
-    };
-    const input = (event: Event) => {
-      if (!(event instanceof InputEvent)) return;
-      wake();
-      if (!isChild(event) && receivedInput.current.length === 0)
-        beforeInput(event);
-    };
     const transaction = () => {
       wake();
     };
     root.addEventListener("compositionstart", start);
     root.addEventListener("compositionend", end);
-    root.addEventListener("beforeinput", beforeInput);
-    root.addEventListener("input", input);
     editor.on("transaction", transaction);
     const stopChildChanges = observeEditorChildChanges(editor, wake);
     return () => {
       root.removeEventListener("compositionstart", start);
       root.removeEventListener("compositionend", end);
-      root.removeEventListener("beforeinput", beforeInput);
-      root.removeEventListener("input", input);
       editor.off("transaction", transaction);
       stopChildChanges();
       composing.current = false;
-      receivedInput.current = [];
     };
   }, [editor]);
 
@@ -463,8 +409,7 @@ export function useCollabTileEditor(
         editor === null ||
         editor.isDestroyed ||
         editor.view.composing ||
-        composing.current ||
-        !inputHasLanded(editor, receivedInput.current)
+        composing.current
       )
         return null;
       let mutations = 0;
@@ -521,14 +466,14 @@ export function useCollabTileEditor(
                       editor.view.coordsAtPos(anchor.position).top -
                       anchor.top;
               }
-              notifyEditorHandoff(
-                editor,
-                outgoing === undefined
-                  ? undefined
-                  : { previous, outgoing, successor: binding.doc },
-              );
             });
           }, stopObserving);
+          notifyEditorHandoff(
+            editor,
+            outgoing === undefined
+              ? undefined
+              : { previous, outgoing, successor: binding.doc },
+          );
         },
         dispose: () => {
           if (status !== "prepared") return;
@@ -558,7 +503,8 @@ export function useCollabTileEditor(
     () =>
       editor !== null &&
       !composing.current &&
-      inputHasLanded(editor, receivedInput.current) &&
+      !editor.view.composing &&
+      flushEditorDOM(editor.view) &&
       artifactImagesSettled(editor) &&
       drainEditorInput(editor),
     [editor],
