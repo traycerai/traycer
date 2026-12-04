@@ -864,13 +864,15 @@ realProcessScenarios(
         });
         // Its records are gone and it is still alive, as while it reports a
         // last crash. A start that got in now could not inherit. The second
-        // one is past its marker and inside the claim, which polls every
+        // one is past its own marker and inside the claim, which polls every
         // 100 ms; two seconds there is twenty looks at the lock.
         await vi.waitFor(
           async () =>
             expect(
-              (await readdir(home)).some((entry) =>
-                entry.startsWith("claiming."),
+              (await readdir(home)).some(
+                (entry) =>
+                  entry.startsWith("claiming.") &&
+                  entry !== `claiming.${first.pid}`,
               ),
             ).toBe(true),
           { timeout: 15_000 },
