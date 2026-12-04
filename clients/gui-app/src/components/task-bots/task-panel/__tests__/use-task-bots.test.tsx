@@ -49,6 +49,7 @@ import {
 } from "@/stores/notifications/notification-indicator-state";
 import { botStateLine, botStateWord } from "../task-thread-state";
 import {
+  archivedTaskBots,
   botGroup,
   taskChatRowOf,
   type TaskBotState,
@@ -655,5 +656,35 @@ describe("what goes with a bot when it is archived", () => {
       archived: true,
     });
     expect(ids(group.agents)).toEqual(["put-away"]);
+  });
+  // A terminal agent the host is still converting arrives as an ordinary,
+  // parentless row; archived, it is no bot to count or restore until the
+  // host reports the move done. Its id still makes a chat under it an agent.
+  it("lists an archived terminal agent being converted only once its move is done", () => {
+    const moving = {
+      ...row("moving", { parentId: null, threadOf: null, chatKind: null }, 7),
+      pendingMove: true,
+    };
+    const underMoving = row(
+      "under-moving",
+      { parentId: "moving", threadOf: null, chatKind: null },
+      8,
+    );
+
+    expect(
+      ids(
+        archivedTaskBots({ chats: [moving, underMoving], artifactIds: [] }).map(
+          (bot) => bot.chat,
+        ),
+      ),
+    ).toEqual([]);
+    expect(
+      ids(
+        archivedTaskBots({
+          chats: [{ ...moving, pendingMove: false }, underMoving],
+          artifactIds: [],
+        }).map((bot) => bot.chat),
+      ),
+    ).toEqual(["moving"]);
   });
 });

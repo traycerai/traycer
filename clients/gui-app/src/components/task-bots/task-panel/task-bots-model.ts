@@ -252,7 +252,9 @@ export function archivedTaskBots(input: {
   const archived: { readonly chat: TaskChatRow; readonly at: number }[] = [];
   for (const chat of input.chats) {
     if (chat.archivedAt === null || !restorable(chat)) continue;
-    if (roleOf(chat, census) !== "bot") continue;
+    // A terminal agent the host is still converting is no bot yet, archived
+    // or not; its id stays in the census above, for its children.
+    if (chat.pendingMove || roleOf(chat, census) !== "bot") continue;
     archived.push({ chat, at: chat.archivedAt });
   }
   return archived
