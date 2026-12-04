@@ -2054,6 +2054,49 @@ describe("useEpicRouteSynchronization", () => {
       });
     });
 
+    // A local chat the landing leaves out is no answer: the wait for the
+    // cloud's chats goes on, and a bot the cloud names next still wins.
+    it.each([
+      {
+        excluded: "a terminal agent being converted",
+        chat: { ...settledBotChat("local-excluded"), pendingMove: true },
+      },
+      {
+        excluded: "an agent",
+        chat: {
+          ...settledBotChat("local-excluded"),
+          chatKind: "agent" as const,
+        },
+      },
+    ])(
+      "waits for the cloud list when the only local chat is $excluded, then lands on the cloud's bot",
+      async ({ chat }) => {
+        await withRealCanvas("Shared task", async ({ tabId, mount }) => {
+          testState.useRealResolver = true;
+          holdTaskChats([chat]);
+          testState.records = [
+            landingRecord("spec-1", "spec"),
+            landingRecord("local-excluded", "chat"),
+          ];
+          testState.cloudChatListAnswered = false;
+          testState.hostDirectory = { "owner-host": REACHABLE_OWNER };
+          const hook = mount(routeIntent(tabId, undefined, undefined));
+          await act(async () => {
+            await Promise.resolve();
+          });
+          expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
+
+          testState.cloudChatListAnswered = true;
+          testState.cloudCollaboratorChatIds = new Set(["theirs-1"]);
+          hook.rerender(routeIntent(tabId, undefined, undefined));
+
+          await waitFor(() => {
+            expect(openedTileIds()).toEqual(["theirs-1"]);
+          });
+        });
+      },
+    );
+
     // A cloud row states no kind and no thread facts, so one with a parent
     // may be an agent or a thread, which a landing never opens.
     it("passes over a newer cloud row with a parent for a top-level one", async () => {
@@ -2091,6 +2134,26 @@ describe("useEpicRouteSynchronization", () => {
 
         await waitFor(() => {
           expect(openedTileIds()).toEqual(["spec-1"]);
+        });
+      });
+    });
+
+    // A chat id is not unique across owners: the viewer's agent leaves out
+    // its own cloud copy, never a collaborator's bot under the same id.
+    it("lands on a collaborator's bot that shares an id with the viewer's left-out agent", async () => {
+      await withRealCanvas("Shared task", async ({ tabId, mount }) => {
+        testState.useRealResolver = true;
+        holdTaskChats([{ ...settledBotChat("shared-id"), chatKind: "agent" }]);
+        testState.records = [landingRecord("shared-id", "chat")];
+        testState.cloudCollaboratorChatIds = new Set(["shared-id"]);
+        testState.hostDirectory = { "owner-host": REACHABLE_OWNER };
+
+        mount(routeIntent(tabId, undefined, undefined));
+
+        await waitFor(() => {
+          expect(openedTileRefs()).toMatchObject([
+            { id: "shared-id", type: "chat", hostId: "owner-host" },
+          ]);
         });
       });
     });

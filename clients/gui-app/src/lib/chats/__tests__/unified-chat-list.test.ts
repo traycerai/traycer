@@ -15,6 +15,7 @@ import {
   cloudChatRowLastActiveAt,
   indexOwnCloudChatsByLocalId,
   landingCloudChat,
+  landingCloudChatKey,
   localChatRowKey,
   mergeChatListEntries,
   selectUnfoldedCloudChats,
@@ -177,9 +178,23 @@ describe("landingCloudChat", () => {
     expect(
       landingCloudChat(
         [row("left-out", 900, true), kept],
-        new Set(["left-out"]),
+        new Set([landingCloudChatKey("left-out", VIEWER)]),
       ),
     ).toBe(kept);
+  });
+
+  it("keeps another owner's chat that shares a left-out chat's id", () => {
+    const theirs = {
+      ...row("shared", 900, false),
+      identity: { taskId: TASK, chatId: "shared", ownerUserId: "someone-else" },
+    };
+
+    expect(
+      landingCloudChat(
+        [theirs],
+        new Set([landingCloudChatKey("shared", VIEWER)]),
+      ),
+    ).toBe(theirs);
   });
 
   it("has nothing to land on when every row is passed over", () => {

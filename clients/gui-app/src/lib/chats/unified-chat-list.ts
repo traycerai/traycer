@@ -339,20 +339,36 @@ export function cloudChatLastActiveAt(chat: CloudChatSummary): number {
  *
  * A landing opens only a top-level chat. A cloud row states no kind and no
  * thread facts, so a row with a parent is passed over: it may be an agent or
- * a thread. `leftOutChatIds` are the chats whose records the landing already
- * left out by their role; their cloud rows are the same chats.
+ * a thread. `leftOut` holds the chats whose records the landing already left
+ * out by their role, each as {@link landingCloudChatKey} of its id and owner:
+ * a chat id is not unique across owners, so another owner's chat under the
+ * same id is a different chat and stays eligible.
  */
 export function landingCloudChat(
   chats: readonly CloudChatSummary[],
-  leftOutChatIds: ReadonlySet<string>,
+  leftOut: ReadonlySet<string>,
 ): CloudChatSummary | null {
   let best: CloudChatSummary | null = null;
   for (const chat of chats) {
     if (chat.parentChatId !== null) continue;
-    if (leftOutChatIds.has(chat.identity.chatId)) continue;
+    if (
+      leftOut.has(
+        landingCloudChatKey(chat.identity.chatId, chat.identity.ownerUserId),
+      )
+    ) {
+      continue;
+    }
     if (best === null || landsBefore(chat, best)) best = chat;
   }
   return best;
+}
+
+/** One chat as {@link landingCloudChat} leaves it out: its id and owner. */
+export function landingCloudChatKey(
+  chatId: string,
+  ownerUserId: string,
+): string {
+  return JSON.stringify([chatId, ownerUserId]);
 }
 
 function landsBefore(chat: CloudChatSummary, other: CloudChatSummary): boolean {

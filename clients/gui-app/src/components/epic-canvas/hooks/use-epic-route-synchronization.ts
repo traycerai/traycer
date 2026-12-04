@@ -44,6 +44,7 @@ import { armRowNamesHeldChat } from "@/lib/chats/compose-task-chat-list";
 import {
   cloudRowKeepsChatTileLive,
   landingCloudChat,
+  landingCloudChatKey,
 } from "@/lib/chats/unified-chat-list";
 import {
   cloudChatOpensLive,
@@ -185,9 +186,15 @@ export function useEpicRouteSynchronization(
     [cloudChatList],
   );
   const hasLandingCandidate = records.length > 0 || cloudLandingChat !== null;
+  // Only the chats a landing may choose count as an answer: an agent, a
+  // thread or a pending conversion projected here must not stop the wait for
+  // the cloud's chats. Read from the store as the landing reads it, not
+  // subscribed: the records and the cloud list re-render this hook whenever
+  // the answer can change, and a subscription would rerun the census at the
+  // token rate.
   const landingChatsAnswered = areLandingChatsAnswered(
     chatRecordListAuthoritative,
-    records,
+    autoOpenCandidates(records, false, handle.store.getState()),
     cloudChats,
   );
   const sessionHostId = useEpicSessionHostId();
@@ -646,7 +653,12 @@ export function useEpicRouteSynchronization(
       landingChats(
         epicState,
         landingChatsAnswered,
-        landingCloudChatAmong(cloudChatList, records, candidates),
+        landingCloudChatAmong(
+          cloudChatList,
+          records,
+          candidates,
+          epicState.chats.byId,
+        ),
       ),
     );
     // The person acted while this request was waiting, so it is theirs to lose
@@ -996,17 +1008,24 @@ function autoOpenCandidates(
 /**
  * The cloud chat a landing may open. The cloud lists the same chats as the
  * records, so a chat whose record `autoOpenCandidates` left out is left out
- * here too.
+ * here too, matched by its id and its owner: another owner's chat under the
+ * same id is a different chat. A record that names no owner leaves nothing
+ * out here; the parent rule still keeps its agents and threads out.
  */
 function landingCloudChatAmong(
   cloudChatList: { readonly chats: readonly CloudChatSummary[] } | undefined,
   records: ReadonlyArray<AutoOpenRecord>,
   candidates: ReadonlyArray<AutoOpenRecord>,
+  chats: OpenEpicState["chats"]["byId"],
 ): CloudChatSummary | null {
   const kept = new Set(candidates.map((record) => record.id));
   const leftOut = new Set<string>();
   for (const record of records) {
-    if (record.type === "chat" && !kept.has(record.id)) leftOut.add(record.id);
+    if (record.type !== "chat" || kept.has(record.id)) continue;
+    const owner = Object.hasOwn(chats, record.id)
+      ? chats[record.id].userId
+      : null;
+    if (owner !== null) leftOut.add(landingCloudChatKey(record.id, owner));
   }
   return landingCloudChat(cloudChatList?.chats ?? [], leftOut);
 }
@@ -1240,8 +1259,9 @@ function awaitedFocusArtifactId(args: {
 /**
  * Whether every chat a landing may choose has been heard of: this device's
  * chat records, and the chats only the cloud lists, a collaborator's above
- * all. The cloud list is waited for only when the records hold no chat: the
- * viewer's own chat wins whatever that list says.
+ * all. The cloud list is waited for only when the records hold no chat a
+ * landing may open (`records` are its candidates): the viewer's own chat wins
+ * whatever that list says.
  */
 function areLandingChatsAnswered(
   chatRecordListAuthoritative: boolean,
