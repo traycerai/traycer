@@ -52,23 +52,30 @@ import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 
+/** Who opens the open-tabs menu, where its trigger does not on its own. */
+export interface OpenTabsMenuControl {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}
+
 /**
  * The task's open tabs, listed from the name of the tab in front: the bots and
  * threads open in the task with their states, each with its close, then what
  * is open beside them and a new terminal, then the task's panel. `trigger` is
- * the name.
+ * the name. `control` is `null` for a menu its trigger opens on a press.
  */
 export function MobileOpenTabsMenu(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly trigger: ReactNode;
+  readonly control: OpenTabsMenuControl | null;
 }): ReactNode {
-  const { epicId, tabId } = props;
+  const { epicId, tabId, control } = props;
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [panelChosen, setPanelChosen] = useState(false);
   return (
     <>
-      <DropdownMenu>
+      <DropdownMenu open={control?.open} onOpenChange={control?.onOpenChange}>
         <DropdownMenuTrigger asChild>{props.trigger}</DropdownMenuTrigger>
         <DropdownMenuContent
           align="start"

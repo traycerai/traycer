@@ -29,6 +29,7 @@ import {
 } from "@/stores/sync/surface-sync-store";
 import { LINK_DOWN_ESCALATION_MS } from "@/lib/link-down-escalation";
 import { LONG_PRESS_MS } from "@/hooks/ui/use-long-press";
+import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 
 // The live tile icon is covered by the tab-strip tests; stub it here so this
 // test targets the bar's own composition (the title it reads).
@@ -52,6 +53,15 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
 }));
 // The title hook's cloud-list arm (a TanStack query) - this suite mounts no
 // QueryClient, and no tile here is a chat the projection lacks a record for.
+// The header path draws the front tab only while its task is on screen, and
+// mounts the task panel's drawer beside it; neither is under test here.
+vi.mock("@/components/epic-canvas/mobile/use-tab-presented", () => ({
+  useTabPresented: () => true,
+}));
+vi.mock("@/components/epic-canvas/mobile/mobile-task-panel-drawer", () => ({
+  MobileTaskPanelDrawer: () => null,
+}));
+
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatList: () => ({ data: undefined }),
   useCloudChatViewerId: () => "user-1",
@@ -472,6 +482,97 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       expect(screen.queryByRole("textbox")).toBeNull();
       fireEvent.click(screen.getByTestId("mobile-tile-title-trigger"));
       expect(onSwitch).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("renaming from the phone header's title (#4588)", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      const slot = document.createElement("div");
+      document.body.append(slot);
+      useMobileHeaderStore.setState({ frontTabSlot: slot });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      useMobileHeaderStore.getState().frontTabSlot?.remove();
+      useMobileHeaderStore.setState({ frontTabSlot: null });
+    });
+
+    function renderInHeader(tile: EpicCanvasTileRef) {
+      return render(
+        <MobileCurrentTileBar
+          epicId="epic-1"
+          tabId="tab-1"
+          inHeader
+          tile={tile}
+          onSwitch={null}
+          trailing={null}
+        />,
+      );
+    }
+
+    function touch(type: "pointerDown" | "pointerUp", target: HTMLElement) {
+      fireEvent[type](target, {
+        pointerType: "touch",
+        pointerId: 1,
+        isPrimary: true,
+        button: 0,
+        ctrlKey: false,
+      });
+    }
+
+    it("opens the title for editing on a hold, and sends the edit as the tab's rename", () => {
+      terminalAuthority.capability = "capable";
+      terminalAuthority.canMutate = true;
+      terminalAuthority.displayTitle = "Authority title";
+      renderInHeader(TERMINAL_TILE);
+      const front = screen.getByTestId("mobile-front-tab");
+      touch("pointerDown", front);
+      act(() => {
+        vi.advanceTimersByTime(LONG_PRESS_MS);
+      });
+      touch("pointerUp", front);
+      fireEvent.click(front);
+
+      expect(screen.queryByTestId("mobile-open-tabs")).toBeNull();
+      const input = screen.getByRole<HTMLInputElement>("textbox", {
+        name: "Tab title",
+      });
+      expect(input.value).toBe("Authority title");
+      fireEvent.change(input, { target: { value: "  Build log  " } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(terminalAuthority.renames).toEqual([
+        {
+          hostId: "host-A",
+          terminalId: "terminal-1",
+          manualTitle: "Build log",
+        },
+      ]);
+    });
+
+    it("opens the tab list on a tap, and no edit", () => {
+      renderInHeader(SPEC_TILE);
+      const front = screen.getByTestId("mobile-front-tab");
+      touch("pointerDown", front);
+      touch("pointerUp", front);
+      fireEvent.click(front);
+
+      expect(screen.queryByRole("textbox")).toBeNull();
+      expect(screen.getByTestId("mobile-open-tabs")).not.toBeNull();
+    });
+
+    it("keeps the title a tap that opens the tab list while the person's role is not known", () => {
+      mocks.handle.current?.dispose();
+      mocks.handle.current = newSession(null);
+      renderInHeader(SPEC_TILE);
+      const front = screen.getByTestId("mobile-front-tab");
+      touch("pointerDown", front);
+      act(() => {
+        vi.advanceTimersByTime(LONG_PRESS_MS);
+      });
+
+      expect(screen.queryByRole("textbox")).toBeNull();
+      expect(screen.getByTestId("mobile-open-tabs")).not.toBeNull();
     });
   });
 

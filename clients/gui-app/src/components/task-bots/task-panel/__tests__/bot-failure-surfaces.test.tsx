@@ -232,6 +232,7 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
         epicId={EPIC_ID}
         tabId={tabId}
         trigger={<button type="button">Open tabs</button>}
+        control={null}
       />,
       { wrapper: Providers },
     );
@@ -263,6 +264,7 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
         epicId={EPIC_ID}
         tabId={onA}
         trigger={<button type="button">Open tabs</button>}
+        control={null}
       />,
       { wrapper: Providers },
     );
@@ -278,6 +280,7 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
         epicId={EPIC_ID}
         tabId={onB}
         trigger={<button type="button">Open tabs</button>}
+        control={null}
       />,
       { wrapper: Providers },
     );
@@ -310,6 +313,7 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
         epicId={EPIC_ID}
         tabId={onB}
         trigger={<button type="button">Open tabs</button>}
+        control={null}
       />,
       { wrapper: Providers },
     );
@@ -325,6 +329,7 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
         epicId={EPIC_ID}
         tabId={onA}
         trigger={<button type="button">Open tabs</button>}
+        control={null}
       />,
       { wrapper: Providers },
     );

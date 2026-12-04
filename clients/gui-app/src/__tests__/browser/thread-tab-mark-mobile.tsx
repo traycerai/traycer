@@ -260,6 +260,8 @@ function FrontTab(): ReactNode {
           tile={front.ref}
           icon={label.icon}
           title={label.title}
+          terminalControl={label.terminalControl}
+          terminalHostClient={label.terminalHostClient}
         />
       )}
     </MobileTileLabel>

@@ -6,21 +6,16 @@ import {
   type MobileTileLabelParts,
 } from "@/components/epic-canvas/mobile/mobile-tile-label";
 import type { TerminalTabControl } from "@/components/epic-canvas/canvas/use-terminal-tab-control";
-import { useRenameCanvasTab } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 import { InlineTitleField } from "@/components/epic-canvas/mobile/inline-title-field";
-import { tileRenameKind } from "@/components/epic-canvas/mobile/use-switcher-rename";
+import { useTileTitleRename } from "@/components/epic-canvas/mobile/use-tile-title-rename";
 import { Button } from "@/components/ui/button";
 import { SquareStack } from "lucide-react";
-import { useChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
-import { useTerminalRenameFor } from "@/hooks/terminal/use-terminal-rename-for-mutation";
 import { useChatStreamSyncState } from "@/hooks/chats/use-chat-stream-sync-state";
 import { usePublishSurfaceSync } from "@/hooks/sync/use-publish-surface-sync";
 import { useStreamSyncingSpell } from "@/hooks/sync/use-stream-syncing-spell";
 import { SURFACE_SYNC_RANK } from "@/stores/sync/surface-sync-store";
 import { NO_STREAM_SYNCING_SPELL } from "@/lib/sync/stream-syncing-state";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
-import { useEpicNodeHostId, useEpicPermissionRole } from "@/lib/epic-selectors";
-import { isEditableRole } from "@/lib/epic-permissions";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
@@ -130,6 +125,8 @@ function MobileCurrentTileBarBody(
         tile={tile}
         icon={label.icon}
         title={label.title}
+        terminalControl={label.terminalControl}
+        terminalHostClient={label.terminalHostClient}
       />
     );
   }
@@ -207,10 +204,8 @@ function MobileCurrentTileBarBody(
 }
 
 /**
- * The bar's title, renamed in place on a hold: the canvas tab rename for agents
- * and artifacts, the host authority for a raw terminal (nothing while it is
- * still deciding, the legacy `terminal.rename` only off a capable host). Its
- * own component so the pane header, which never renames, reads none of it.
+ * The bar's title, renamed in place on a hold ({@link useTileTitleRename}).
+ * Its own component so the pane header, which never renames, reads none of it.
  */
 function MobileTileTitleField(props: {
   readonly epicId: string;
@@ -221,42 +216,7 @@ function MobileTileTitleField(props: {
   readonly terminalHostClient: HostClient<HostRpcRegistry> | null;
   readonly className: string;
 }) {
-  const { epicId, tabId, tile, terminalControl, terminalHostClient } = props;
-  const canMutate = isEditableRole(useEpicPermissionRole());
-  // A chat the host's chat store cannot address must not become EDITABLE:
-  // refusing at commit would discard what was typed. A same-id row on another
-  // host cannot decide this tile's editability; its owning host validates.
-  const projectedHostId = useEpicNodeHostId(tile.id);
-  const matchesProjection =
-    projectedHostId === null || projectedHostId === tile.hostId;
-  const chatWriteRoute = useChatWriteRoute(
-    tile.type === "chat" && matchesProjection,
-    tile.id,
-  );
-  const terminalRenamable =
-    terminalControl === null ||
-    terminalControl.mode === "legacy" ||
-    (terminalControl.mode === "capable" && terminalControl.canMutate);
-  const rename = useRenameCanvasTab(epicId, tabId);
-  const { mutate: renameLegacyTerminal } =
-    useTerminalRenameFor(terminalHostClient);
-  const commit = (next: string): void => {
-    if (tile.type !== "terminal") {
-      rename(tile, next);
-      return;
-    }
-    if (terminalControl?.mode === "capable") {
-      terminalControl.rename(next);
-      return;
-    }
-    if (terminalControl?.mode === "unknown") return;
-    renameLegacyTerminal({ sessionId: tile.id, title: next });
-  };
-  const editable =
-    tileRenameKind(tile) !== null &&
-    canMutate &&
-    chatWriteRoute !== "unavailable" &&
-    terminalRenamable;
+  const { editable, commit } = useTileTitleRename(props);
   return (
     <InlineTitleField
       value={props.title}
