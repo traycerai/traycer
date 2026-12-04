@@ -3295,12 +3295,35 @@ export function applyLandingHostDocument(
     existing.hostRevision > document.revision
   )
     return false;
+  // The 1.5.x window file saved the content and edit time without its
+  // mirror state. Only turn that content into a pending write when a
+  // live, older copy proves it is behind. A host tombstone can still
+  // remove an untouched imported row.
+  const restoredContentIsNewer =
+    desktopProjectionBridge !== null &&
+    existing !== undefined &&
+    existing.adoption.state === "unadopted" &&
+    existing.generation === 0 &&
+    existing.lastTouchedAt > document.lastTouchedAt &&
+    !sameJsonContent(existing.content, content);
   if (
     existing !== undefined &&
-    existing.generation > existing.syncedGeneration
+    (existing.generation > existing.syncedGeneration || restoredContentIsNewer)
   ) {
     // A local edit in flight wins on content; the host wins on placement.
-    adoptLandingDraft(document.draftId, document.adoption.hostId);
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.map((draft) =>
+        draft.id === document.draftId
+          ? {
+              ...draft,
+              adoption: document.adoption,
+              ...(restoredContentIsNewer
+                ? { generation: 1, localContentGeneration: 1 }
+                : {}),
+            }
+          : draft,
+      ),
+    }));
     // The document's OWNER, not its adoption host: this records whose
     // revision `document.revision` is, and the two differ on a replica.
     landingDraftRememberSynced(
@@ -3309,6 +3332,7 @@ export function applyLandingHostDocument(
       existing.syncedGeneration,
       document.ownerHostId,
     );
+    if (restoredContentIsNewer) notifyDraftLocalEdit(document.draftId);
     return true;
   }
   const next = landingRowFromHostDocument(document, content, existing);

@@ -12,13 +12,21 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DraftDocument } from "@traycer/protocol/host";
+import { hostRpcRegistry, type DraftDocument } from "@traycer/protocol/host";
+import { QueryClient } from "@tanstack/react-query";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import { writeLegacyStage } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/desktop-state-test-support";
 import { BOT_BOX_DRAFTS_ROUTE_KEY } from "@traycer-clients/shared/bot-box-draft-operations";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
+import { RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS } from "@/lib/drafts/draft-capability";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import type {
   DesktopPerWindowLandingDraft,
   DesktopPerWindowSnapshot,
@@ -398,6 +406,184 @@ afterEach(async () => {
   if (windowsDirectory !== "")
     await rm(windowsDirectory, { recursive: true, force: true });
   windowsDirectory = "";
+});
+
+describe("landing drafts saved by 1.5.x", () => {
+  it.each(["older live row", "newer live row", "tombstone"] as const)(
+    "reconciles a saved draft with a host %s and keeps the result after restart",
+    async (hostState) => {
+      vi.useRealTimers();
+      const main = await launchMain();
+      const draftId = "7d96d320-7484-4c1f-8d17-a7580d6f774e";
+      const windowId = "w0";
+      const localContent = doc("typed while the host was offline");
+      const lastTouchedAt = 1_796_391_533_704;
+      windowsDirectory = await mkdtemp(join(tmpdir(), "traycer-windows-"));
+      await writeFile(
+        join(windowsDirectory, "desktop-windows.json"),
+        JSON.stringify({
+          version: 2,
+          ownership: [],
+          windows: {
+            [windowId]: {
+              landingDrafts: [
+                {
+                  id: draftId,
+                  content: localContent,
+                  selection: { from: 2, to: 2 },
+                  lastTouchedAt,
+                  settings: null,
+                  composerMode: "chat",
+                  workspace: null,
+                  closed: false,
+                  accountFollowsDefault: true,
+                },
+              ],
+              activeLandingDraftId: draftId,
+            },
+          },
+        }),
+      );
+      const { windows } = await openWindowFile(main);
+      await launchDesktopDraftWindow(main, windowId, null);
+      const landing = await import("@/stores/home/landing-draft-store");
+      const { createDesktopPerWindowProjectionBridge } =
+        await import("@/lib/windows/per-window-projection-debounce");
+      const mirror = await import("@/lib/drafts/draft-mirror-coordinator");
+      const { EMPTY_LANDING_DRAFT_CONTENT } =
+        await import("@/stores/home/landing-draft-content");
+      const projection = createDesktopPerWindowProjectionBridge({
+        update: (patch) => windows.update(windowId, patch),
+      });
+      landing.setLandingDraftDesktopProjectionBridge(projection);
+      landing.applyLandingDraftDesktopProjection(
+        windows.landingProjection(windowId),
+      );
+      const hostContent =
+        hostState === "newer live row"
+          ? doc("edited on the host later")
+          : EMPTY_LANDING_DRAFT_CONTENT;
+      const entry = { ...mockLocalHostEntry, hostId: "host-1" };
+      let document: Extract<DraftDocument, { kind: "landing" }> = {
+        draftId,
+        kind: "landing",
+        target: { epicId: null, chatId: null, blockId: null },
+        revision: 1,
+        lastTouchedAt:
+          hostState === "newer live row"
+            ? lastTouchedAt + 40_000
+            : lastTouchedAt - 40_000,
+        workspace: null,
+        supersedes: null,
+        ownerHostId: entry.hostId,
+        origin: "own",
+        adoption: { state: "adopted", hostId: entry.hostId },
+        publication: {
+          status: "unpublished",
+          lastPublishedAt: null,
+          publishedRevision: null,
+          halted: null,
+        },
+        portable: {
+          content: hostContent,
+          selection: null,
+          runSettings: null,
+          composerMode: "chat",
+          blobHashes: [],
+          closed: false,
+        },
+      };
+      const messenger = new MockHostMessenger({
+        registry: hostRpcRegistry,
+        requestId: () => crypto.randomUUID(),
+        handlers: {},
+      });
+      const { callerVersion } = RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS;
+      messenger.setHandlerAtVersion("drafts.list", callerVersion, () => ({
+        drafts: hostState === "tombstone" ? [] : [document],
+        tombstones: hostState === "tombstone" ? [{ draftId, revision: 2 }] : [],
+        snapshotSeq: 2,
+      }));
+      messenger.setHandlerAtVersion(
+        "drafts.upsert",
+        callerVersion,
+        ({ draft }) => {
+          if (draft.kind !== "landing")
+            throw new Error("expected a landing upsert");
+          document = { ...document, ...draft, revision: document.revision + 1 };
+          return { draft: document };
+        },
+      );
+      const host = new HostClient({
+        registry: hostRpcRegistry,
+        invalidator: createHostQueryInvalidator(new QueryClient()),
+        findHostById: (id) => (id === entry.hostId ? entry : null),
+        messenger,
+      });
+      host.setRequestContext(
+        createRequestContextFixture({
+          identity: {
+            userId: ACCOUNT_A,
+            username: ACCOUNT_A,
+            providerHandle: null,
+          },
+          origin: "renderer",
+        }),
+      );
+      try {
+        expect(
+          landing.useLandingDraftStore.getState().drafts[0]?.content,
+        ).toEqual(localContent);
+        const session = mirror.acquireDraftMirrorSession({
+          hostId: entry.hostId,
+          streamClient: fakeDraftStreamClient(),
+          timing: undefined,
+          client: host.createRequester(entry),
+        });
+        await session.refresh();
+        await projection.flush();
+        await main.quit();
+        const next = await launchMain();
+        const reopened = await openWindowFile(next);
+        const savedDrafts = reopened.windows.get(windowId).landingDrafts;
+        const keepsLocal = hostState === "older live row";
+        expect(savedDrafts).toMatchObject(
+          hostState === "tombstone"
+            ? []
+            : [
+                {
+                  id: draftId,
+                  content: keepsLocal ? localContent : hostContent,
+                },
+              ],
+        );
+        expect(
+          messenger.calls.filter(({ method }) => method !== "drafts.list"),
+        ).toMatchObject(
+          keepsLocal
+            ? [
+                {
+                  method: "drafts.upsert",
+                  params: {
+                    draft: {
+                      draftId,
+                      revision: 1,
+                      lastTouchedAt,
+                      portable: { content: localContent },
+                    },
+                  },
+                },
+              ]
+            : [],
+        );
+      } finally {
+        mirror.releaseDraftMirrorSession(entry.hostId);
+        host.dispose();
+        projection.dispose();
+        landing.setLandingDraftDesktopProjectionBridge(null);
+      }
+    },
+  );
 });
 
 describe("landing draft folders during an import index hold", () => {
