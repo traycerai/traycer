@@ -3569,14 +3569,12 @@ function evictAdoptedLandingMirrors(
   drafts: ReadonlyArray<LandingDraftTab>,
 ): ReadonlyArray<LandingDraftTab> {
   const activeId = useLandingDraftStore.getState().activeDraftId;
-  // Replicas are the account directory's projection on this device and are
-  // not counted: the History list is the only place they show, so evicting
-  // one would silently drop a draft from the list while its cloud row
-  // remains. Own mirrors keep the cap.
+  // Only confirmed own mirrors count. A restored replica knows its host
+  // before the listing supplies its origin and must not evict an own row.
   const adopted = drafts.filter(
     (draft) =>
       draft.adoption.state === "adopted" &&
-      draft.origin !== "replica" &&
+      draft.origin === "own" &&
       draft.id !== activeId &&
       draft.generation <= draft.syncedGeneration,
   );
