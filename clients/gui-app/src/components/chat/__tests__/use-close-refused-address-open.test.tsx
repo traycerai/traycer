@@ -18,18 +18,24 @@ import {
   type ChatOpenAddress,
   type ChatOpenExpectationEntry,
 } from "@/lib/chats/chat-open-expectations";
+import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
 import { goBack } from "@/lib/commands/actions/history-navigation";
 import {
   navigateNestedFocus,
   type PrepareNestedFocusTarget,
 } from "@/lib/epic-nested-focus-navigation";
+import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import { routeNotificationForHost } from "@/lib/notifications/payload";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
 import {
   recoveryTiles,
   useTabRecoveryHistory,
 } from "@/lib/tab-recovery/history";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { reopenClosedTab } from "@/lib/tab-recovery/reopen";
+import {
+  useEpicCanvasStore,
+  type EpicCanvasStore,
+} from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { seedActiveEpicTabInTabsStore } from "@/stores/tabs/test-support/tabs-store-fixtures";
@@ -852,7 +858,7 @@ describe("what a refused open leaves to restore", () => {
     expect(recoveryTiles()).toEqual([]);
   });
 
-  it("retires every member in one observable step: off every canvas with its payload, its recovery entry pruned and the entry gone, and no restore run inside that notification brings one back", async () => {
+  it("retires every member in one observable step: off every canvas with its payload and the entry gone, its recovery entry pruned right after, and no restore run inside that notification brings one back", async () => {
     const bystander = (instanceId: string) =>
       makeOpenableNodeRef({
         id: `spec-${instanceId}`,
@@ -922,12 +928,13 @@ describe("what a refused open leaves to restore", () => {
     expect(inside).toEqual({
       onCanvases: [],
       payloads: ["inst-old"],
-      recovery: [],
+      recovery: ["inst-z"],
       held: null,
       afterRestore: [],
     });
     await settled();
     expect(chatInstances()).toEqual([]);
+    expect(recoveryTiles()).toEqual([]);
     expect(closedChatPayloads()).toEqual([["tab-y", "inst-old"]]);
   });
 
@@ -985,6 +992,175 @@ describe("what a refused open leaves to restore", () => {
       expect(chatInstances()).toEqual([["tab-x", "inst-older"]]);
     },
   );
+
+  const router: KeybindingRouter = {
+    getPathname: () => "/",
+    navigateHome: () => undefined,
+    navigateSettings: () => undefined,
+    navigateToEpic: () => undefined,
+    navigateToEpicTab: () => undefined,
+    navigateToEpicList: () => undefined,
+    navigateSettingsSection: () => undefined,
+    navigateToTabIntent: () => undefined,
+    goBack: () => undefined,
+    goForward: () => undefined,
+    isHistoryNavAvailable: () => false,
+    canGoBack: () => false,
+    canGoForward: () => false,
+  };
+
+  /**
+   * An expectation with two members: A observes the refusal in the
+   * visible header tab `tab-x`, B sits in `tab-z`, a header tab already closed
+   * whose recovery entry holds it.
+   */
+  function openMembersAtTheAddress(entry: EntryState): void {
+    fileExpectation();
+    openChatTile("tab-x", "inst-a");
+    useEpicCanvasStore.getState().openTileInTab(
+      "tab-x",
+      makeOpenableNodeRef({
+        id: "spec-bystander",
+        instanceId: "inst-bystander",
+        type: "spec",
+        name: "Bystander",
+        hostId: ADDRESS.hostId,
+      }),
+    );
+    openChatTile("tab-z", "inst-b");
+    seedActiveEpicTabInTabsStore("tab-z");
+    expect(
+      tabCommandCoordinator.closeRefAfterConfirmed({
+        kind: "epic",
+        id: "tab-z",
+      }),
+    ).toBe(true);
+    useEpicCanvasStore.getState().setActiveTab("tab-x");
+    if (entry === "checked") checkExpectation();
+    expect(recoveryTiles().map(({ tile }) => tile.instanceId)).toEqual([
+      "inst-b",
+    ]);
+  }
+
+  /** Whether `inst-a` has just left the canvas of `tab-x`, as `state` follows `previous`. */
+  function observerTileLeft(
+    state: EpicCanvasStore,
+    previous: EpicCanvasStore,
+  ): boolean {
+    return (
+      previous.canvasByTabId["tab-x"]?.tilesByInstanceId["inst-a"] !==
+        undefined &&
+      state.canvasByTabId["tab-x"]?.tilesByInstanceId["inst-a"] === undefined
+    );
+  }
+
+  it("keeps no copy of a member from a header tab duplicated inside the canvas notification of the members leaving", async () => {
+    openMembersAtTheAddress("unchecked");
+    let duplicated: string | null = null;
+    let duplicating = false;
+    const stopWatching = useEpicCanvasStore.subscribe((state, previous) => {
+      if (duplicating || !observerTileLeft(state, previous)) return;
+      duplicating = true;
+      duplicated = useEpicCanvasStore.getState().duplicateTab("tab-x");
+    });
+    try {
+      mountObservedBy("inst-a", refusal, vi.fn(retireThrough("tab-x")), true);
+    } finally {
+      stopWatching();
+    }
+    await settled();
+
+    expect(duplicated).not.toBeNull();
+    expect(chatInstances()).toEqual([]);
+    expect(closedChatPayloads()).toEqual([]);
+    expect(recoveryTiles()).toEqual([]);
+    expect(tokenHeld()).toBeNull();
+  });
+
+  it("keeps no copy of a member from a header tab duplicated inside the recovery-prune notification: the canvases are already written", async () => {
+    openMembersAtTheAddress("unchecked");
+    let duplicated: string | null = null;
+    let duplicating = false;
+    let onCanvasesInside: string[] | null = null;
+    const stopWatching = useTabRecoveryHistory.subscribe((state, previous) => {
+      if (duplicating || state.entries === previous.entries) return;
+      duplicating = true;
+      onCanvasesInside = chatInstances().map(([, instanceId]) => instanceId);
+      duplicated = useEpicCanvasStore.getState().duplicateTab("tab-x");
+    });
+    try {
+      mountObservedBy("inst-a", refusal, vi.fn(retireThrough("tab-x")), true);
+    } finally {
+      stopWatching();
+    }
+    await settled();
+
+    expect(duplicated).not.toBeNull();
+    expect(onCanvasesInside).toEqual([]);
+    expect(chatInstances()).toEqual([]);
+    expect(closedChatPayloads()).toEqual([]);
+    expect(recoveryTiles()).toEqual([]);
+    expect(tokenHeld()).toBeNull();
+  });
+
+  it.each(ENTRY_STATES)(
+    "with the expectation %s, restores nothing for a member of a closed header tab when Reopen Closed Tab runs inside the canvas notification of the members leaving",
+    async (entry) => {
+      openMembersAtTheAddress(entry);
+      const reopenings: Array<Promise<void>> = [];
+      let onCanvasesInside: string[] | null = null;
+      const stopWatching = useEpicCanvasStore.subscribe((state, previous) => {
+        if (reopenings.length > 0 || !observerTileLeft(state, previous)) return;
+        reopenings.push(reopenClosedTab(router));
+        onCanvasesInside = chatInstances().map(([, instanceId]) => instanceId);
+      });
+      try {
+        mountObservedBy("inst-a", refusal, vi.fn(retireThrough("tab-x")), true);
+      } finally {
+        stopWatching();
+      }
+      await Promise.all(reopenings);
+      await settled();
+
+      expect(reopenings).toHaveLength(1);
+      expect(onCanvasesInside).toEqual([]);
+      expect(chatInstances()).toEqual([]);
+      expect(closedChatPayloads()).toEqual([]);
+      expect(recoveryTiles()).toEqual([]);
+      expect(tokenHeld()).toBeNull();
+    },
+  );
+
+  it("marks the members it retires before the write and forgets them after, with no seal before it: Reopen Closed Tab inside the canvas notification restores nothing", async () => {
+    openMembersAtTheAddress("checked");
+    const reopenings: Array<Promise<void>> = [];
+    let onCanvasesInside: string[] | null = null;
+    let markedInside: boolean[] | null = null;
+    const stopWatching = useEpicCanvasStore.subscribe((state, previous) => {
+      if (reopenings.length > 0 || !observerTileLeft(state, previous)) return;
+      markedInside = ["inst-a", "inst-b"].map(isTileInstanceUnrestorable);
+      reopenings.push(reopenClosedTab(router));
+      onCanvasesInside = chatInstances().map(([, instanceId]) => instanceId);
+    });
+    try {
+      retireThrough("tab-x")(new Set(["inst-a", "inst-b"]));
+    } finally {
+      stopWatching();
+    }
+    await Promise.all(reopenings);
+    await settled();
+
+    expect(reopenings).toHaveLength(1);
+    expect(markedInside).toEqual([true, true]);
+    expect(onCanvasesInside).toEqual([]);
+    expect(chatInstances()).toEqual([]);
+    expect(closedChatPayloads()).toEqual([]);
+    expect(recoveryTiles()).toEqual([]);
+    expect(["inst-a", "inst-b"].map(isTileInstanceUnrestorable)).toEqual([
+      false,
+      false,
+    ]);
+  });
 });
 
 describe("the observer's focus when the active tile of a pane is refused", () => {

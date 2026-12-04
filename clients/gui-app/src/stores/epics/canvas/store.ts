@@ -1,7 +1,10 @@
 import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
 import type { FileArtifactVersion } from "@traycer/protocol/host/epic/file-artifact-versions";
 import { readTabStripLayout } from "@/stores/tabs/store";
-import { forgetUnrestorableTileInstances } from "@/lib/canvas/unrestorable-tile-instances";
+import {
+  forgetUnrestorableTileInstances,
+  markTileInstancesUnrestorable,
+} from "@/lib/canvas/unrestorable-tile-instances";
 import { captureHeaderLocation } from "@/lib/tab-recovery/header-layout";
 import {
   recordClosedHeaderTab,
@@ -791,11 +794,12 @@ export interface EpicCanvasStore {
   ) => void;
   /**
    * Retires the tile instances a refusal names, in every tab and pane of the
-   * task: their reopen entries are pruned first, then one state write takes
-   * them off every canvas and discards their Back/Forward payloads, so no
-   * subscriber sees one closed but restorable. Only these instances: a tile
-   * opened at the address since is another open's. Returns `focusTabId`'s
-   * focus target after it.
+   * task. They are marked unrestorable before any write, then one state write
+   * takes them off every canvas and discards their Back/Forward payloads, and
+   * only then are their reopen entries pruned and the marks forgotten: the
+   * first notification any subscriber sees has no member left to copy, move
+   * or restore. Only these instances: a tile opened at the address since is
+   * another open's. Returns `focusTabId`'s focus target after it.
    */
   retireRefusedChatTiles: (
     epicId: string,
@@ -3119,19 +3123,23 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         retireRefusedChatTiles: (epicId, members, focusTabId) => {
+          markTileInstancesUnrestorable(members);
           const before = get();
           const focusBefore = currentNestedFocusTargetForTab(
             before,
             focusTabId,
           );
-          pruneRecoveryTiles(
-            (tile, ownerEpicId) =>
-              ownerEpicId === epicId && members.has(tile.instanceId),
-          );
+          // Captures reading positions into the reading-position service
+          // only; it writes neither this store nor tab recovery.
           flushChatTabViewportHandoff(
             emptiedPaneHandoffTargets(before, epicId, members),
           );
           set((state) => withoutRetiredMembers(state, epicId, members));
+          pruneRecoveryTiles(
+            (tile, ownerEpicId) =>
+              ownerEpicId === epicId && members.has(tile.instanceId),
+          );
+          forgetUnrestorableTileInstances(members);
           const after = get();
           for (const [tabId, tab] of Object.entries(before.tabsById)) {
             if (tab?.epicId !== epicId) continue;
