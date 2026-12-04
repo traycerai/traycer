@@ -533,12 +533,27 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     canGoForward,
     zoomPercent,
     onAttemptedUrl: latchAttemptedUrl,
-    focusPage: (from) => {
+    focusPage: (from, acceptance) => {
       cancelAddressHandOff.current();
-      cancelAddressHandOff.current = focusBrowserGuestOnceShown(
-        registrationId,
-        from,
-      );
+      if (currentSurfaceAttachment?.status === "error") return;
+      let cancelled = false;
+      let cancelGuestWait = (): void => undefined;
+      const cancel = (): void => {
+        cancelled = true;
+        from.removeEventListener("blur", leave);
+        cancelGuestWait();
+      };
+      const leave = (): void => {
+        if (document.activeElement !== from) cancel();
+      };
+      cancelAddressHandOff.current = cancel;
+      from.addEventListener("blur", leave);
+      void acceptance.then((accepted) => {
+        if (cancelled) return;
+        from.removeEventListener("blur", leave);
+        if (!accepted || document.activeElement !== from) return;
+        cancelGuestWait = focusBrowserGuestOnceShown(registrationId, from);
+      });
     },
   });
 
@@ -647,6 +662,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
       })
       .catch((cause: unknown) => {
         if (!active) return;
+        cancelAddressHandOff.current();
         setSurfaceAttachment({
           bindingId,
           registrationId,
