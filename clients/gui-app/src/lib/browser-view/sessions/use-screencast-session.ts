@@ -502,6 +502,8 @@ export function useScreencastSession(
       readVideoPainting: () => videoActiveRef.current,
       readHostJudgesStalePress: () =>
         streamRef.current?.servesPresentedInput() ?? false,
+      readHostGuardsTouchTap: () =>
+        streamRef.current?.servesGuardedTouchTap() ?? false,
       readRequestNewTab: () => requestNewTabRef.current,
       readRequestCloseTab: () => requestCloseTabRef.current,
       listeners: {
@@ -891,6 +893,8 @@ export function useScreencastSession(
         hostSilence.noteProbe(frame.probeId);
       } else if (frame.kind === "inputAck") {
         controller.noteInputAck(frame.armEpoch, frame.lastSeq);
+      } else if (frame.kind === "guardedTapResult") {
+        controller.noteGuardedTapResult(frame);
       } else if (frame.kind === "captureMode") {
         onCaptureMode(frame.mode);
       } else if (frame.kind === "sdpOffer") {

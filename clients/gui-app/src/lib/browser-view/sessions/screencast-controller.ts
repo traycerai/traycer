@@ -9,6 +9,7 @@ import type {
   RefObject,
 } from "react";
 import {
+  BROWSER_GUARDED_TAP_TEXT_LIMIT,
   type BrowserScreencastCaptureMode,
   type BrowserScreencastClientFrame,
   type BrowserScreencastMetadata,
@@ -182,6 +183,9 @@ export interface ScreencastController {
    * presentation was retired is not a surface.
    */
   readonly notePresentedFrame: (frame: ScreencastPresentedFrame) => boolean;
+  readonly noteGuardedTapResult: (
+    result: Extract<BrowserScreencastServerFrame, { kind: "guardedTapResult" }>,
+  ) => void;
   /**
    * The JPEG presentation ended (a new or resized capture, a failure, a lost
    * transport): no painted frame is a surface until one that arrived after
@@ -448,6 +452,7 @@ type PendingInput =
       readonly up: ScreencastPointerInput;
       readonly surface: PressSurface;
       readonly press: PointerPress;
+      readonly composition: HeldText | null;
     }
   | {
       readonly kind: "pointer";
@@ -456,7 +461,7 @@ type PendingInput =
     }
   | { readonly kind: "lostPress" }
   | { readonly kind: "claim" }
-  | { readonly kind: "text"; readonly text: string; readonly stamp: TypedStamp }
+  | HeldText
   | {
       readonly kind: "key";
       readonly identity: string;
@@ -468,6 +473,13 @@ type PendingInput =
       readonly frame: ScreencastKeyboardInput;
     }
   | { readonly kind: "nav"; readonly frame: ScreencastNavInput };
+
+interface HeldText {
+  readonly kind: "text";
+  readonly text: string;
+  readonly stamp: TypedStamp;
+  readonly guardedSurface: PressSurface | null;
+}
 
 /**
  * What typed input names, taken when it is typed: held text or a held key can
@@ -521,6 +533,7 @@ export function createScreencastController(options: {
    * only once the stream is open.
    */
   readonly readHostJudgesStalePress: () => boolean;
+  readonly readHostGuardsTouchTap: () => boolean;
   /**
    * What the surface hosting this tile does with `mod+t`, or `null` where it
    * has no answer and the key belongs to the page.
@@ -554,6 +567,7 @@ export function createScreencastController(options: {
     listeners,
     readRequestCloseTab,
     readHostJudgesStalePress,
+    readHostGuardsTouchTap,
     readRequestNewTab,
     readVideoPainting,
     refs,
@@ -684,6 +698,7 @@ export function createScreencastController(options: {
   let navLoading = false;
   const suppressedPointers = new Set<number>();
   let pointerClickCount: PointerClickCount | null = null;
+  let pendingGuardedTapSeq: number | null = null;
   const pointerDowns = new Map<
     ScreencastPointerInput["button"],
     HeldPointer | LivePointer
@@ -787,8 +802,8 @@ export function createScreencastController(options: {
   const sendWireInput = (
     frame: ScreencastInputFrame,
     channel: BrowserInputChannelLabel | null,
-  ): void => {
-    if (activeArmEpoch === null) return;
+  ): number | null => {
+    if (activeArmEpoch === null) return null;
     if (frame.kind === "pointer" && frame.type === "down") {
       textTargetLost = false;
       setPendingKey(null);
@@ -830,7 +845,7 @@ export function createScreencastController(options: {
         lastMuxInputSeq = wire.seq;
         sendFrame(wire);
       }
-      return;
+      return wire.seq;
     }
     // The host keeps one sequence for the mux and the channels, and the mux
     // runs behind them: a later frame sent on a channel would arrive first and
@@ -841,6 +856,7 @@ export function createScreencastController(options: {
     if (transport !== null) inputTransport = null;
     lastMuxInputSeq = wire.seq;
     sendFrame(wire);
+    return wire.seq;
   };
 
   /**
@@ -909,11 +925,11 @@ export function createScreencastController(options: {
   // A pending wheel and the discrete input that follows it have to take the
   // same ordered paths. Once a wheel's own animation frame sends it, that
   // continuous input remains droppable.
-  const sendInput = (frame: ScreencastInputFrame): void => {
+  const sendInput = (frame: ScreencastInputFrame): number | null => {
     moveInput.flush();
     const wheel = wheelInput.take();
     if (wheel !== null) sendWireInput(wheel, "input-reliable");
-    sendWireInput(frame, inputTransportLabel(frame));
+    return sendWireInput(frame, inputTransportLabel(frame));
   };
 
   // The chain describes what the page received, using the original press
@@ -922,6 +938,7 @@ export function createScreencastController(options: {
     frame: ScreencastPointerInput,
     press: PointerPress,
   ): ScreencastPointerInput => {
+    pendingGuardedTapSeq = null;
     const counted = nextPointerClickCount(pointerClickCount, press, press.at);
     pointerClickCount = counted;
     const down = { ...frame, clickCount: counted.count };
@@ -929,11 +946,39 @@ export function createScreencastController(options: {
     return down;
   };
 
-  const sendPointerClick = (
+  const sendTouchTap = (
     down: ScreencastPointerInput,
     up: ScreencastPointerInput,
     press: PointerPress,
+    composition: HeldText | null,
+    aimed: boolean,
   ): void => {
+    if (composition !== null && !textTargetLost) {
+      const surface = composition.guardedSurface;
+      if (aimed && surface !== null && readHostGuardsTouchTap()) {
+        // This tap starts no multiclick chain, regardless of the result.
+        pointerClickCount = null;
+        pendingGuardedTapSeq = sendInput({
+          ...down,
+          clickCount: 1,
+          guardedTap: {
+            text: composition.text,
+            ...composition.stamp,
+            ...(surface.plane === "video" && surface.token !== null
+              ? { viewportEpoch: surface.token }
+              : {}),
+            releaseModifiers: up.modifiers,
+          },
+        });
+        return;
+      }
+      sendInput({
+        kind: "insertText",
+        text: composition.text,
+        ...composition.stamp,
+      });
+    }
+    if (dropsStalePress(aimed)) return;
     const { clickCount } = sendPointerDown(down, press);
     sendInput({ ...up, clickCount });
   };
@@ -971,6 +1016,7 @@ export function createScreencastController(options: {
     suppressedPointers.clear();
     pointerDowns.clear();
     pointerClickCount = null;
+    pendingGuardedTapSeq = null;
     moveInput.cancel();
     wheelInput.cancel();
     releaseCapturedPointer();
@@ -1125,8 +1171,7 @@ export function createScreencastController(options: {
   ): boolean => {
     const aimed = pressStillAimed(entry.surface);
     logTap(aimed ? "sent-on-arm" : "stale-on-arm", entry.surface.token);
-    if (dropsStalePress(aimed)) return false;
-    sendPointerClick(entry.down, entry.up, entry.press);
+    sendTouchTap(entry.down, entry.up, entry.press, entry.composition, aimed);
     return aimed;
   };
 
@@ -1203,7 +1248,10 @@ export function createScreencastController(options: {
       }
     }
     // After a stale replay, the first live press starts its own chain.
-    if (discardedOnReplay) pointerClickCount = null;
+    if (discardedOnReplay) {
+      pointerClickCount = null;
+      pendingGuardedTapSeq = null;
+    }
   };
 
   const noteArmed = (armEpoch: number): void => {
@@ -1264,10 +1312,13 @@ export function createScreencastController(options: {
         case "wheel":
           if (judged) pendingInput.push({ ...entry, navigated: true });
           break;
+        case "tap":
+          if (entry.composition !== null) claimControl();
+          pendingInput.push({ ...entry, composition: null });
+          break;
         case "pointer":
         case "lostPress":
         case "nav":
-        case "tap":
           pendingInput.push(entry);
           break;
       }
@@ -1282,10 +1333,14 @@ export function createScreencastController(options: {
    * re-arm it. A refused or lost arm drops the held text with the rest of
    * the transient input.
    */
-  const commitText = (text: string, stamp: TypedStamp): void => {
+  const commitText = (
+    text: string,
+    stamp: TypedStamp,
+    guardedSurface: PressSurface | null,
+  ): HeldText | null => {
     if (activeArmEpoch !== null) {
       if (!textTargetLost) sendInput({ kind: "insertText", text, ...stamp });
-      return;
+      return null;
     }
     armForGesture();
     // A same-URL reload can report loading both before and after committing
@@ -1293,18 +1348,20 @@ export function createScreencastController(options: {
     // boundary on a peer that cannot check the presented frame.
     if (navLoading) {
       claimControl();
-      return;
+      return null;
     }
     let held = 0;
     for (const entry of pendingInput) {
       if (entry.kind === "text") held += entry.text.length;
+      if (entry.kind === "tap") held += entry.composition?.text.length ?? 0;
     }
     const kept = text.slice(0, Math.max(0, PENDING_TEXT_LIMIT - held));
-    if (kept === "") return;
+    if (kept === "") return null;
     const last = pendingInput.at(-1);
     // A video stamp's `castSequence` is absent and a JPEG one's never is, so
     // text typed on the two planes never merges.
     if (
+      guardedSurface === null &&
       last?.kind === "text" &&
       last.stamp.castSequence === stamp.castSequence
     ) {
@@ -1312,10 +1369,13 @@ export function createScreencastController(options: {
         kind: "text",
         text: last.text + kept,
         stamp,
+        guardedSurface: null,
       };
-      return;
+      return null;
     }
-    pendingInput.push({ kind: "text", text: kept, stamp });
+    const entry: HeldText = { kind: "text", text: kept, stamp, guardedSurface };
+    pendingInput.push(entry);
+    return guardedSurface === null ? null : entry;
   };
 
   /**
@@ -1359,7 +1419,10 @@ export function createScreencastController(options: {
    * keyboard input. If the move leaves the composition open, the iOS shell
    * needs focus back on the composing input before it can confirm the text.
    */
-  const commitCompositionForPress = (): void => {
+  const commitCompositionForPress = (
+    guardedSurface: PressSurface | null,
+  ): HeldText | null => {
+    let commit: HeldText | null = null;
     if (composing && compositionVoidedBy === null) {
       setPendingKey(null);
       const value = openComposition?.input.value ?? "";
@@ -1368,33 +1431,49 @@ export function createScreencastController(options: {
         ? value.slice(heldBefore.length)
         : value;
       const added = addedToComposition(composed);
-      if (added !== "") commitText(added, typedStamp());
+      if (added !== "") {
+        const stamp = typedStamp();
+        if (
+          guardedSurface !== null &&
+          activeArmEpoch !== null &&
+          added.length <= BROWSER_GUARDED_TAP_TEXT_LIMIT
+        ) {
+          if (!textTargetLost) {
+            commit = { kind: "text", text: added, stamp, guardedSurface };
+          }
+        } else {
+          commit = commitText(added, stamp, guardedSurface);
+        }
+      }
       compositionCommitted = composed;
     } else {
       invalidateTextTarget("displaced");
     }
     const composition = openComposition;
     // A lost tap must not reopen the keyboard after focus leaves the IME.
-    if (composition === null || !isKeyInput(document.activeElement)) return;
+    if (composition === null || !isKeyInput(document.activeElement))
+      return commit;
     const otherKeyInput =
       composition.input === refs.imeInputRef.current
         ? refs.imeSpareInputRef
         : refs.imeInputRef;
     otherKeyInput.current?.focus();
     // `onCompositionEnd` clears it when the engine ended it during the move.
-    if (openComposition !== composition) return;
+    if (openComposition !== composition) return commit;
     composition.input.focus();
     if (openComposition !== composition || composition.nativeEndRequested) {
-      return;
+      return commit;
     }
     composition.nativeEndRequested = true;
     endNativeComposition();
+    return commit;
   };
 
   /** A press refused before it reached the page, in the order it was made. */
   const noteLostPress = (): void => {
     // A press the page never received breaks its multi-click chain.
     pointerClickCount = null;
+    pendingGuardedTapSeq = null;
     if (activeArmEpoch === null) {
       pendingInput.push({ kind: "lostPress" });
       return;
@@ -1702,7 +1781,7 @@ export function createScreencastController(options: {
 
   const onPointerDown = (event: ReactPointerEvent<HTMLButtonElement>): void => {
     event.preventDefault();
-    commitCompositionForPress();
+    commitCompositionForPress(null);
     // A new primary press proves that the previous pointer of this type lifted.
     if (event.isPrimary) {
       endLostPresses(
@@ -1992,7 +2071,24 @@ export function createScreencastController(options: {
       );
       return;
     }
-    commitCompositionForPress();
+    const wasArmed = activeArmEpoch !== null;
+    const commitSurface = currentSurface();
+    // The focus move can send a code-less key-up synchronously. Commit text
+    // by itself in that case so a page key-up handler cannot redirect it.
+    const blurOwesKeyUp = [...forwardedKeyDowns.values()].some(
+      ({ frame }) => frame.code === "",
+    );
+    const guardedSurface =
+      event.isPrimary &&
+      touch.downFrame !== null &&
+      commitSurface.token !== null &&
+      commitSurface.plane === touch.downSurface.plane &&
+      commitSurface.token === touch.downSurface.token &&
+      !blurOwesKeyUp &&
+      readHostGuardsTouchTap()
+        ? commitSurface
+        : null;
+    const composition = commitCompositionForPress(guardedSurface);
     const downSequence = touch.downSurface.token;
     // A tap belongs to the page as it stood under the press. Once that has
     // moved (`pressStillAimed`), the coordinates describe content that has
@@ -2008,6 +2104,9 @@ export function createScreencastController(options: {
     const lost = lostTapOutcome(aimed, pressed);
     if (pressed === null || lost !== null) {
       logTap(lost ?? "unmapped", downSequence);
+      if (wasArmed && composition !== null) {
+        commitText(composition.text, composition.stamp, null);
+      }
       noteLostPress();
       return;
     }
@@ -2033,7 +2132,13 @@ export function createScreencastController(options: {
     if (aimed) keyInput()?.focus();
     if (activeArmEpoch !== null) {
       logTap(aimed ? "sent" : "stale-frame", downSequence);
-      sendPointerClick(pressed, released, press);
+      sendTouchTap(
+        pressed,
+        released,
+        press,
+        wasArmed ? composition : null,
+        aimed,
+      );
       if (!aimed) noteLostPress();
       return;
     }
@@ -2041,12 +2146,18 @@ export function createScreencastController(options: {
     logTap(aimed ? "queued" : "stale-frame", downSequence);
     // Still waiting on the host's `armed`: queue the pair behind whatever the
     // finger did before it.
+    const queuedComposition =
+      composition !== null && pendingInput.at(-1) === composition
+        ? composition
+        : null;
+    if (queuedComposition !== null) pendingInput.pop();
     pendingInput.push({
       kind: "tap",
       down: pressed,
       up: released,
       surface: touch.downSurface,
       press,
+      composition: queuedComposition,
     });
   };
 
@@ -2275,6 +2386,15 @@ export function createScreencastController(options: {
       presentedFrame = frame;
       return true;
     },
+    noteGuardedTapResult: (result) => {
+      if (
+        result.armEpoch !== activeArmEpoch ||
+        pendingGuardedTapSeq !== result.seq
+      )
+        return;
+      pendingGuardedTapSeq = null;
+      if (result.outcome === "target-changed") noteLostPress();
+    },
     retirePresentedFrame: retirePresentation,
     noteViewportEpoch: (epoch) => {
       viewportEpoch = epoch;
@@ -2293,6 +2413,7 @@ export function createScreencastController(options: {
       // epoch only while that epoch's layout holds. Either way it takes
       // control. For a held wheel see `mapReplayWheel`.
       pointerClickCount = null;
+      pendingGuardedTapSeq = null;
     },
     setInputTransport: (transport) => {
       pendingInputTransport = transport;
@@ -2465,6 +2586,7 @@ export function createScreencastController(options: {
       // heard of, whether it began since or was under way at the first report.
       const foundLoading = loading && !navLoading;
       if (navigated || foundLoading) {
+        pendingGuardedTapSeq = null;
         invalidateTextTarget("navigated");
         carryHeldInputAcrossNavigation();
       }
@@ -2587,7 +2709,7 @@ export function createScreencastController(options: {
         if (text === "" || activeDialog !== null) return;
         // Typed text's path: sent when armed, otherwise it asks for control
         // and is held for the grant.
-        commitText(text, typedStamp());
+        commitText(text, typedStamp(), null);
       },
       onCompositionStart: (event) => {
         // The key that started it is part of the composition, not a key.
@@ -2630,7 +2752,7 @@ export function createScreencastController(options: {
         if (!ownComposition) return;
         const added = addedToComposition(event.data);
         if (added === "") return;
-        if (compositionVoidedBy === null) commitText(added, typedStamp());
+        if (compositionVoidedBy === null) commitText(added, typedStamp(), null);
         else if (compositionVoidedBy === "navigated") claimControl();
       },
       onInput: (event) => {
@@ -2671,7 +2793,7 @@ export function createScreencastController(options: {
         // or punctuation after a word, an emoji. Its keydown is `keyCode` 229
         // or `Unidentified`, so no key is held for it.
         if (native.data === null || native.data === "") return;
-        commitText(native.data, stamp);
+        commitText(native.data, stamp, null);
       },
     },
   };
@@ -2780,7 +2902,7 @@ function inputTransportLabel(
   if (frame.kind === "keyboard" || frame.kind === "insertText") {
     return frame.castSequence === undefined ? "input-reliable" : null;
   }
-  if (frame.kind !== "pointer") return null;
+  if (frame.kind !== "pointer" || frame.guardedTap !== undefined) return null;
   return frame.type === "move" || frame.type === "wheel"
     ? "input-lossy"
     : "input-reliable";

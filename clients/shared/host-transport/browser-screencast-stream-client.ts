@@ -100,6 +100,14 @@ export class BrowserScreencastStreamClient {
     );
   }
 
+  servesGuardedTouchTap(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      (version.major > 2 || (version.major === 2 && version.minor >= 3))
+    );
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;

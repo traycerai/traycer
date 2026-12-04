@@ -1,0 +1,108 @@
+--- a/protocol/src/host/browser/__tests__/browser-screencast-natural-control.test.ts
++++ b/protocol/src/host/browser/__tests__/browser-screencast-natural-control.test.ts
+@@
+ import {
+   browserScreencastClientFrameSchema,
+   browserScreencastServerFrameSchema,
+   browserScreencastV20,
++  browserScreencastV23,
+ } from "@traycer/protocol/host/browser/contracts";
+@@
+ describe("browser.screencast@2.0 natural-control frames", () => {
++  it("keeps guarded taps strict on 2.2 and decodes them on 2.3", () => {
++    const guardedTap = {
++      kind: "pointer" as const,
++      hasBinaryPayload: false as const,
++      armEpoch: 3,
++      seq: 4,
++      type: "down" as const,
++      castSequence: 7,
++      normalizedX: 0.25,
++      normalizedY: 0.75,
++      button: "left" as const,
++      buttons: 1,
++      modifiers: 0,
++      clickCount: 1,
++      deltaX: 0,
++      deltaY: 0,
++      guardedTap: {
++        text: "cat",
++        castSequence: 7,
++        releaseModifiers: 0,
++      },
++    };
++
++    expect(browserScreencastV20.clientFrameSchema.safeParse(guardedTap).success)
++      .toBe(false);
++    expect(browserScreencastV23.clientFrameSchema.safeParse(guardedTap).success)
++      .toBe(true);
++    expect(
++      browserScreencastV23.clientFrameSchema.safeParse({
++        ...guardedTap,
++        type: "up",
++      }).success,
++    ).toBe(false);
++    expect(
++      browserScreencastV23.clientFrameSchema.safeParse({
++        ...guardedTap,
++        type: "move",
++      }).success,
++    ).toBe(false);
++  });
++
++  it("keeps text and aim stamps independent and preserves release modifiers", () => {
++    const down = {
++      kind: "pointer" as const,
++      hasBinaryPayload: false as const,
++      armEpoch: 3,
++      seq: 4,
++      type: "down" as const,
++      castSequence: 7,
++      normalizedX: 0.25,
++      normalizedY: 0.75,
++      button: "left" as const,
++      buttons: 1,
++      modifiers: 8,
++      clickCount: 1,
++      deltaX: 0,
++      deltaY: 0,
++      guardedTap: {
++        text: "cat",
++        castSequence: null,
++        releaseModifiers: 0,
++      },
++    };
++
++    const parsed = browserScreencastV23.clientFrameSchema.safeParse(down);
++    expect(parsed.success).toBe(true);
++    if (!parsed.success || parsed.data.kind !== "pointer") return;
++    expect(parsed.data.castSequence).toBe(7);
++    expect(parsed.data.guardedTap).toEqual({
++      text: "cat",
++      castSequence: null,
++      releaseModifiers: 0,
++    });
++  });
+ });
+
+## Limitations / exact runnable paths
+
+These are test-only candidate hunks for `e7b6abf`. They depend on the approved
+`browserScreencastV23` export and `guardedTap` schema landing in the contract;
+they are not expected to compile before that production shape exists. The
+2.2 strict check intentionally uses the existing `browserScreencastV20` strict
+schema as a legacy peer example; once implemented, add a direct 2.2 contract
+export assertion if present rather than duplicating its schema.
+
+Likely focused command from `traycer/protocol/`:
+
+```sh
+bunx vitest run src/host/browser/__tests__/browser-screencast-natural-control.test.ts
+```
+
+Existing decoder fixture proves schema acceptance, not frame emission, mux
+ordering, armed/held tap buffering, or legacy text→down→up fallback. Those
+need the existing desktop bridge/stream tests after their exact harness and
+production entry point are identified on the implementation branch. No bridge
+test API is invented here. In particular, keep runtime hit-test equivalence in
+its own Chromium/CDP test; contract parsing cannot establish click targeting.

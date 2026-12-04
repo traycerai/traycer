@@ -2199,6 +2199,8 @@ export type BrowserScreencastIceServer = z.infer<
  */
 export const BROWSER_SCREENCAST_STUN_URL = "stun:stun.l.google.com:19302";
 
+export const BROWSER_GUARDED_TAP_TEXT_LIMIT = 16_384;
+
 const browserScreencastAgentCursorTypeSchema = lazySchema(() =>
   z.enum(["move", "down", "up"]),
 );
@@ -2474,13 +2476,32 @@ export const browserScreencastServerFrameV20Schema = lazySchema(() =>
     browserViewportEpochV20Schema,
   ]),
 );
+const browserScreencastViewportEpochSchema = lazySchema(() =>
+  browserViewportEpochV20Schema.extend({
+    // Absent on a 2.0 host; 2.1 hosts always supply logical capture geometry.
+    logicalViewport: browserViewportGeometrySchema.nullable().default(null),
+  }),
+);
+
+export const browserScreencastServerFrameV22Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastSharedServerFrameSchemas,
+    browserScreencastViewportEpochSchema,
+  ]),
+);
+
 export const browserScreencastServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserScreencastSharedServerFrameSchemas,
-    browserViewportEpochV20Schema.extend({
-      // Absent on a 2.0 host; 2.1 hosts always supply logical capture geometry.
-      logicalViewport: browserViewportGeometrySchema.nullable().default(null),
-    }),
+    browserScreencastViewportEpochSchema,
+    z
+      .object({
+        kind: z.literal("guardedTapResult"),
+        ...textFrameFields,
+        ...browserScreencastControlIdentitySchema,
+        outcome: z.enum(["applied", "target-changed", "unavailable"]),
+      })
+      .strict(),
   ]),
 );
 export type BrowserScreencastServerFrame = z.infer<
@@ -2537,7 +2558,72 @@ const browserScreencastInsertTextV21Schema = lazySchema(() =>
     .strict(),
 );
 
-const browserScreencastOtherClientFrameSchemas = () =>
+const browserScreencastPointerV22Schema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("pointer"),
+      ...textFrameFields,
+      ...browserScreencastControlIdentitySchema,
+      type: browserScreencastPointerTypeSchema,
+      // Exactly one correlation token is set, per display plane: JPEG tiles
+      // name the painted frame, video tiles name the host's viewport epoch
+      // (see the `viewportEpoch` server frame). Neither set is unmappable
+      // and the host rejects it.
+      castSequence: z.number().int().nonnegative().nullable().default(null),
+      viewportEpoch: z.number().int().nonnegative().nullable().default(null),
+      normalizedX: z.number(),
+      normalizedY: z.number(),
+      button: browserScreencastPointerButtonSchema,
+      buttons: z.number().int().min(0).max(31),
+      modifiers: z.number().int().min(0).max(15),
+      // Local click tracker; 0 for move/wheel.
+      clickCount: z.number().int().min(0).max(8),
+      deltaX: z.number(),
+      deltaY: z.number(),
+    })
+    .strict(),
+);
+
+const browserScreencastTypedCastSequenceSchema = lazySchema(() =>
+  z.number().int().nonnegative().nullable().optional(),
+);
+
+const browserScreencastPointerV23Schema = lazySchema(() =>
+  browserScreencastPointerV22Schema
+    .extend({
+      // One completed primary touch tap. The release inherits the down's
+      // aim, but its modifier mask belongs to the actual pointer-up event.
+      guardedTap: z
+        .object({
+          text: z.string().min(1).max(BROWSER_GUARDED_TAP_TEXT_LIMIT),
+          castSequence: browserScreencastTypedCastSequenceSchema,
+          viewportEpoch: z.number().int().nonnegative().optional(),
+          releaseModifiers: z.number().int().min(0).max(15),
+        })
+        .strict()
+        .optional(),
+    })
+    .refine(
+      (frame) =>
+        frame.guardedTap === undefined ||
+        (frame.type === "down" &&
+          frame.button === "left" &&
+          (frame.buttons & 1) !== 0),
+      {
+        path: ["guardedTap"],
+        message:
+          "A guarded tap carries its primary button down and release together.",
+      },
+    ),
+);
+
+const browserScreencastOtherClientFrameSchemas = <
+  Pointer extends
+    | typeof browserScreencastPointerV22Schema
+    | typeof browserScreencastPointerV23Schema,
+>(
+  pointer: Pointer,
+) =>
   [
     z
       .object({
@@ -2590,29 +2676,7 @@ const browserScreencastOtherClientFrameSchemas = () =>
         armEpoch: z.number().int().nonnegative(),
       })
       .strict(),
-    z
-      .object({
-        kind: z.literal("pointer"),
-        ...textFrameFields,
-        ...browserScreencastControlIdentitySchema,
-        type: browserScreencastPointerTypeSchema,
-        // Exactly one correlation token is set, per display plane: JPEG tiles
-        // name the painted frame, video tiles name the host's viewport epoch
-        // (see the `viewportEpoch` server frame). Neither set is unmappable
-        // and the host rejects it.
-        castSequence: z.number().int().nonnegative().nullable().default(null),
-        viewportEpoch: z.number().int().nonnegative().nullable().default(null),
-        normalizedX: z.number(),
-        normalizedY: z.number(),
-        button: browserScreencastPointerButtonSchema,
-        buttons: z.number().int().min(0).max(31),
-        modifiers: z.number().int().min(0).max(15),
-        // Local click tracker; 0 for move/wheel.
-        clickCount: z.number().int().min(0).max(8),
-        deltaX: z.number(),
-        deltaY: z.number(),
-      })
-      .strict(),
+    pointer,
     z
       .object({
         kind: z.literal("navigate"),
@@ -2747,19 +2811,19 @@ const browserScreencastOtherClientFrameSchemas = () =>
 
 export const browserScreencastClientFrameV21Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    ...browserScreencastOtherClientFrameSchemas(),
+    ...browserScreencastOtherClientFrameSchemas(
+      browserScreencastPointerV22Schema,
+    ),
     browserScreencastKeyboardV21Schema,
     browserScreencastInsertTextV21Schema,
   ]),
 );
 
-export const browserScreencastClientFrameSchema = lazySchema(() => {
-  // Input typed on a JPEG names what the viewer painted, and explicit null
-  // means it had no painted frame. Input typed on the video plane names
-  // nothing, whichever plane the viewer shows by the time it is sent.
-  const castSequence = z.number().int().nonnegative().nullable().optional();
-  return z.discriminatedUnion("kind", [
-    ...browserScreencastOtherClientFrameSchemas(),
+const browserScreencastStampedTextSchemas = () => {
+  // A JPEG names what the viewer painted, including explicit null for no
+  // painted frame. Text typed on video is unstamped across plane changes.
+  const castSequence = browserScreencastTypedCastSequenceSchema;
+  return [
     browserScreencastKeyboardV21Schema
       .extend({ castSequence })
       .refine(
@@ -2770,8 +2834,26 @@ export const browserScreencastClientFrameSchema = lazySchema(() => {
         },
       ),
     browserScreencastInsertTextV21Schema.extend({ castSequence }),
-  ]);
-});
+  ] as const;
+};
+
+export const browserScreencastClientFrameV22Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastOtherClientFrameSchemas(
+      browserScreencastPointerV22Schema,
+    ),
+    ...browserScreencastStampedTextSchemas(),
+  ]),
+);
+
+export const browserScreencastClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastOtherClientFrameSchemas(
+      browserScreencastPointerV23Schema,
+    ),
+    ...browserScreencastStampedTextSchemas(),
+  ]),
+);
 export type BrowserScreencastClientFrame = z.infer<
   typeof browserScreencastClientFrameSchema
 >;
@@ -2803,7 +2885,7 @@ export const browserScreencastV21 = defineStreamRpcContract({
   method: "browser.screencast",
   schemaVersion: { major: 2, minor: 1 } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
-  serverFrameSchema: browserScreencastServerFrameSchema,
+  serverFrameSchema: browserScreencastServerFrameV22Schema,
   clientFrameSchema: browserScreencastClientFrameV21Schema,
 });
 
@@ -2811,6 +2893,15 @@ export const browserScreencastV21 = defineStreamRpcContract({
 export const browserScreencastV22 = defineStreamRpcContract({
   method: "browser.screencast",
   schemaVersion: { major: 2, minor: 2 } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameV22Schema,
+  clientFrameSchema: browserScreencastClientFrameV22Schema,
+});
+
+/** A completed touch tap can guard its target around a composition commit. */
+export const browserScreencastV23 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: { major: 2, minor: 3 } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
   serverFrameSchema: browserScreencastServerFrameSchema,
   clientFrameSchema: browserScreencastClientFrameSchema,
