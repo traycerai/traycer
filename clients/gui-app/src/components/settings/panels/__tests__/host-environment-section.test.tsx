@@ -2117,7 +2117,7 @@ describe("TeamGiveDialog while its give is running", () => {
 });
 
 describe("the window that started a give", () => {
-  it("keeps its own dialog after its own start failed when a give to its team shows", async () => {
+  it("shows the under-way dialog after its own start failed and a give to its team shows", async () => {
     const calls = giveCalls();
     const events: string[] = [];
     let status = environmentStatusFixture({ move: null });
@@ -2151,11 +2151,72 @@ describe("the window that started a give", () => {
       });
       await statusRead.promise;
     });
-    expect(screen.getByRole("dialog").textContent).toContain(
-      "Use Mac mini for Acme?",
+    expect(
+      (await screen.findByTestId("give-under-way-dialog")).textContent,
+    ).toContain("Giving Mac mini to Acme");
+    expect(screen.queryByText("stage refused")).toBeNull();
+  });
+
+  it("shows the under-way dialog after a lost start is known not to have begun", async () => {
+    const calls = giveCalls();
+    const events: string[] = [];
+    const ownerRead = Promise.withResolvers<HostOwnershipResult>();
+    const readStarted = Promise.withResolvers<void>();
+    let ownerReads = 0;
+    mocks.auth.readHostOwnership.mockImplementation(() => {
+      ownerReads += 1;
+      if (ownerReads === 1)
+        return Promise.resolve(ownershipResult(PERSON_OWNER));
+      readStarted.resolve();
+      return ownerRead.promise;
+    });
+    let status = environmentStatusFixture({ move: null });
+    const runningRead = Promise.withResolvers<void>();
+    const section = await openGive({
+      ...giveHostHandlers(calls, events),
+      "environment.move.start": (request) => {
+        calls.starts.push(request);
+        throw new HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: "answer lost",
+          requestId: "give",
+          method: "environment.move.start",
+          fatalDetails: null,
+        });
+      },
+      "environment.status": () => {
+        if (status.move?.state === "running") runningRead.resolve();
+        return status;
+      },
+    });
+    installGiveAcceptanceTransport(() => true, events);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm at this computer" }),
     );
-    expect(screen.getByText("stage refused")).toBeTruthy();
-    expect(screen.queryByTestId("give-under-way-dialog")).toBeNull();
+    await readStarted.promise;
+    await act(async () => {
+      ownerRead.resolve(ownershipResult(PERSON_OWNER));
+      await ownerRead.promise;
+    });
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: "Confirm at this computer" })
+          .hasAttribute("disabled"),
+      ).toBe(false),
+    );
+    status = giveMoveStatus("running", GIVE_ATTEMPT_ID, GIVE_TARGET);
+    mocks.state.status = status;
+    act(() => section.setHostUsable(true));
+    await act(async () => {
+      await section.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.status"),
+      });
+      await runningRead.promise;
+    });
+    expect(
+      (await screen.findByTestId("give-under-way-dialog")).textContent,
+    ).toContain("Giving Mac mini to Acme");
   });
 
   it("keeps its own dialog when running status arrives before the start answer", async () => {

@@ -102,7 +102,8 @@ export function TeamGiveDialog(props: {
   });
   const start = useEnvironmentMoveStartMutation(props.client, null);
   const [attempt, setAttempt] = useState<GiveAttempt | null>(null);
-  // From a press on, this dialog's give is its own, whichever answer comes first.
+  // A press's give is this dialog's own, whichever of its answers comes first,
+  // until the press settles without a give: then this window started nothing.
   const [pressed, setPressed] = useState(false);
   const [notFinished, setNotFinished] = useState(props.openedUnfinished);
   // The computer said no move waits, yet its status shows none running: the
@@ -113,9 +114,10 @@ export function TeamGiveDialog(props: {
     props.hostId,
     team.environmentId,
   );
-  const followed = useOwnGiveFollowed(props.client, originAttempt, () =>
-    setAttempt(null),
-  );
+  const followed = useOwnGiveFollowed(props.client, originAttempt, () => {
+    setAttempt(null);
+    setPressed(false);
+  });
   const { given, ended, reread } = followed;
   const startUnknown = startOutcomeUnknown(originAttempt, followed);
   const ownership = useGiveOwnership(attempt, originAttempt, given);
@@ -146,6 +148,8 @@ export function TeamGiveDialog(props: {
         void plan.refetch().catch(ignoreError);
         return;
       case "failed": // Drawn from `start.error`.
+        setPressed(false);
+        return;
       case "sign_in_changed":
         return;
     }
