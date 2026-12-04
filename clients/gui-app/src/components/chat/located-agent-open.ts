@@ -74,8 +74,12 @@ export function listedAgentMatch(
 export interface OpenTaskView {
   readonly epicId: string;
   readonly matchFor: (agent: ReferencedAgent) => ListedAgentMatch;
-  /** Whether a chat tile at this chat id and bound host is open in the task. */
-  readonly hasOpenChatTile: (chatId: string, hostId: string) => boolean;
+  /**
+   * Whether opening this agent here lands on its tile already open, decided
+   * as the placement decides it: in the header tab the open targets, by its
+   * dedupe step. A tile open only in another header tab does not count.
+   */
+  readonly opensOntoOpenTile: (agent: ReferencedAgent) => boolean;
 }
 
 export type AgentOpenVerdict =
@@ -120,8 +124,9 @@ const NOT_CHECKED: AgentOpenVerdict = { kind: "not-checked" };
  *   the list drew, of a chat the list holds at the whole address. That cannot
  *   tell a same-owner recreation of the chat under the same storage id; it is
  *   the one open that is not exact.
- * - The task's own list holds this very agent and its tile is open: the tile
- *   is focused as it is, with no expectation.
+ * - The task's own list holds this very agent and the open lands on its tile
+ *   already open (`opensOntoOpenTile`): that tile is focused as it is, with no
+ *   expectation.
  * - A serving host whose `chat.subscribe` line is known and older than the
  *   expectation's would drop it unread. There the chip opens unpinned only
  *   when the list drew it and the app's old lookup names this same chat
@@ -150,10 +155,7 @@ export function decideAgentOpen(input: {
   ) {
     return NOT_CHECKED;
   }
-  if (
-    listed === "same" &&
-    openTask.hasOpenChatTile(agent.identity.chatId, agent.ownerHostId)
-  ) {
+  if (listed === "same" && openTask.opensOntoOpenTile(agent)) {
     return { kind: "open-here", agent, expected: null };
   }
   if (lineBelowExpectation(input.servingChatSubscribeVersion)) {

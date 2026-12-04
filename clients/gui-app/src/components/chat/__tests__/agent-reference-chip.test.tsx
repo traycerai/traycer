@@ -2631,35 +2631,53 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     expectEachRetainReleasedOnce(releases);
   });
 
-  describe("an open through the app's own tile navigation into a pane that already holds a tile", () => {
-    /** The task's tab, its canvas with one tile in its pane, and the default placement settings. */
-    function seedPopulatedPane(): void {
-      const previous = useSettingsStore.getState().tilePlacement;
-      useSettingsStore.setState({
-        tilePlacement: DEFAULT_TILE_PLACEMENT_SETTINGS,
-      });
-      onTestFinished(() => {
-        useSettingsStore.setState({ tilePlacement: previous });
-      });
-      navigation.mode = "real";
-      useEpicCanvasStore
-        .getState()
-        .openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
-      useEpicCanvasStore.getState().openTileInTab(
-        "tab-open",
+  /**
+   * The task's tab, active, with one other chat's tile in its pane, under the
+   * default placement settings and the app's own tile navigation. With
+   * `chatOpenInAnotherTab` the task has a second header tab, opened first and
+   * so not the active one, that holds the chat the chip names, opened there
+   * with no expectation.
+   */
+  function seedPopulatedPane(chatOpenInAnotherTab: boolean): void {
+    const previous = useSettingsStore.getState().tilePlacement;
+    useSettingsStore.setState({
+      tilePlacement: DEFAULT_TILE_PLACEMENT_SETTINGS,
+    });
+    onTestFinished(() => {
+      useSettingsStore.setState({ tilePlacement: previous });
+    });
+    navigation.mode = "real";
+    const store = useEpicCanvasStore.getState();
+    if (chatOpenInAnotherTab) {
+      store.openEpicTabWithId("tab-elsewhere", OPEN_TASK_ID, "Task");
+      store.openTileInTab(
+        "tab-elsewhere",
         makeOpenableNodeRef({
-          id: CHAT_B_ID,
-          instanceId: "instance-already-in-the-pane",
+          id: CHAT_A_ID,
+          instanceId: "instance-in-the-other-tab",
           type: "chat",
-          name: "Another chat",
+          name: "Fix the build",
           hostId: HOST_ID,
         }),
       );
     }
+    store.openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
+    store.openTileInTab(
+      "tab-open",
+      makeOpenableNodeRef({
+        id: CHAT_B_ID,
+        instanceId: "instance-already-in-the-pane",
+        type: "chat",
+        name: "Another chat",
+        hostId: HOST_ID,
+      }),
+    );
+  }
 
+  describe("an open through the app's own tile navigation into a pane that already holds a tile", () => {
     /** The click on the cross-host chat at rest; the other surface lets go once the tile is placed. */
     async function clickedIntoThePane(init: MouseEventInit) {
-      seedPopulatedPane();
+      seedPopulatedPane(false);
       const chat = await crossHostChatAtRest();
       const held = await clickWithAndHold(
         chat.handle,
@@ -2703,7 +2721,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     );
 
     it("lets the chat's state go at once, once, when the chat's tile is opened some other way while the click waits, and the open focuses it", async () => {
-      seedPopulatedPane();
+      seedPopulatedPane(false);
       const client = serveChat(AT_THE_LINE - 1);
       const releases = trackWitnessReleases();
       const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
@@ -2732,6 +2750,98 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
         expect(everySessionClosed(client)).toBe(true);
       });
       expectEachRetainReleasedOnce(releases);
+    });
+  });
+
+  describe("a chat whose tile is open only in another header tab of the task", () => {
+    function tilesOf(tabId: string): string[] {
+      return Object.keys(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+          {},
+      );
+    }
+
+    /** The open is a new tile in the active tab; the other tab and the active tab are as they were. */
+    function expectNewTileInTheActiveTab(): string {
+      const placed = tilesOf("tab-open")
+        .filter((instanceId) => instanceId !== "instance-already-in-the-pane")
+        .at(0);
+      expect(tilesOf("tab-open")).toHaveLength(2);
+      expect(tilesOf("tab-elsewhere")).toEqual(["instance-in-the-other-tab"]);
+      expect(useEpicCanvasStore.getState().activeTabId).toBe("tab-open");
+      if (placed === undefined) throw new Error("the open placed no tile");
+      return placed;
+    }
+
+    it("is a new open there: the expectation is filed for it, as for any chat not open in the tab", async () => {
+      seedPopulatedPane(true);
+      const client = serveChat(AT_THE_LINE);
+      const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
+      await answered(client, held);
+
+      state(client, "at-rest");
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expectNewTileInTheActiveTab();
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toMatchObject({
+        expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_A },
+        checked: false,
+      });
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it("keeps the state the click decided on for the new tile when the old lookup's winner opens unpinned: the tile's first read names the pool, and it is released once", async () => {
+      seedPopulatedPane(true);
+      const chat = await crossHostChatAtRest();
+      const held = await clickAndHold(chat.handle, CHAT_A_ID, AT_THE_LINE);
+      await answered(chat.client, held);
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      const instanceId = expectNewTileInTheActiveTab();
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+      chat.releaseOther();
+      expect(everySessionOpen(chat.client)).toBe(true);
+
+      const tile = mountServingReader(instanceId);
+
+      expect(tile.hosts[0]).toBe(POOL_HOST_ID);
+      tile.unmount();
+      await waitFor(() => {
+        expect(everySessionClosed(chat.client)).toBe(true);
+      });
+      expectEachRetainReleasedOnce(chat.releases);
+    });
+
+    it("is focused as it is when the tab the open targets holds it: no expectation, no retain, nothing subscribed", async () => {
+      seedPopulatedPane(false);
+      useEpicCanvasStore.getState().openTileInTab(
+        "tab-open",
+        makeOpenableNodeRef({
+          id: CHAT_A_ID,
+          instanceId: "instance-open-in-the-tab",
+          type: "chat",
+          name: "Fix the build",
+          hostId: HOST_ID,
+        }),
+      );
+      const client = serveChat(AT_THE_LINE);
+      const releases = trackWitnessReleases();
+      const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
+
+      await held.releaseAndSettle();
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([
+        "instance-open-in-the-tab",
+      ]);
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+      expect(client.sessions).toHaveLength(0);
+      expect(releases).toEqual([]);
     });
   });
 

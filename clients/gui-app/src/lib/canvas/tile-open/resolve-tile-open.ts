@@ -4,7 +4,11 @@
  * Pure: everything it reads is an argument, so the whole placement contract is
  * table-testable and the executor stays a dumb dispatcher.
  */
-import { findPaneTabForRef } from "@/stores/epics/canvas/actions";
+import {
+  findPaneTabForRef,
+  type PaneTabLocation,
+  type TileIdentity,
+} from "@/stores/epics/canvas/actions";
 import { TILE_KIND_BLANK } from "@/stores/epics/canvas/tile-kinds";
 import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
 import type { TilePane } from "@/stores/epics/canvas/tile-tree";
@@ -333,20 +337,33 @@ function opensIntoMobileSecondary(
 }
 
 /**
- * What a tile already on the canvas answers. A middle-click is explicitly asking
- * for a SECOND, fresh background tab, so it never dedupes (B4). `null` is no hit.
+ * The tile already on `canvas` that an open lands on instead of placing its
+ * own: the dedupe step of {@link resolveTileOpen}, and the only one. A
+ * middle-click is explicitly asking for a SECOND, fresh background tab, so it
+ * never dedupes (B4). `null` is no hit.
  */
+export function openTileHit(
+  open: {
+    readonly node: TileIdentity;
+    readonly dedupe: boolean;
+    readonly modifiers: TileOpenModifiers | null;
+  },
+  canvas: EpicCanvasState,
+): PaneTabLocation | null {
+  if (!open.dedupe || (open.modifiers ?? NO_MODIFIERS).middle) return null;
+  return findPaneTabForRef(canvas, open.node);
+}
+
+/** What a tile already on the canvas answers ({@link openTileHit}). */
 function resolveDedupeHit(args: {
   readonly intent: TileOpenIntent;
   readonly canvas: EpicCanvasState;
-  readonly modifiers: TileOpenModifiers;
   readonly mode: TileOpenMode;
   readonly mobileSlots: MobileTileOpenSlots | null;
   readonly tabId: string;
 }): TileOpenPlan | null {
-  const { intent, canvas, modifiers, mode, mobileSlots, tabId } = args;
-  if (!intent.dedupe || modifiers.middle) return null;
-  const existing = findPaneTabForRef(canvas, intent.node);
+  const { intent, canvas, mode, mobileSlots, tabId } = args;
+  const existing = openTileHit(intent, canvas);
   if (existing === null) return null;
   // A background open of an already-open tile changes nothing at all: it
   // must not pull focus to the existing instance.
@@ -395,7 +412,6 @@ export function resolveTileOpen(input: {
   const hit = resolveDedupeHit({
     intent,
     canvas,
-    modifiers,
     mode,
     mobileSlots,
     tabId,

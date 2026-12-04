@@ -9,7 +9,6 @@ import {
 import {
   __resetChatOpenExpectationsForTests,
   clearChatOpenExpectation,
-  hasOpenChatTileAt,
   markChatOpenExpectationChecked,
   readChatOpenExpectation,
   reissueCheckedChatOpenExpectation,
@@ -271,21 +270,6 @@ describe("reissuing a checked open expectation", () => {
 });
 
 describe("an open expectation while its tile is open", () => {
-  it("reads whether a chat tile at an address (task, chat id, bound host) is open", () => {
-    useEpicCanvasStore
-      .getState()
-      .openTileInTab(TAB, chatTile("inst-1", "host-1"));
-    const state = useEpicCanvasStore.getState();
-
-    expect(hasOpenChatTileAt(state, ADDRESS)).toBe(true);
-    expect(
-      hasOpenChatTileAt(state, { ...ADDRESS, hostId: "host-sibling" }),
-    ).toBe(false);
-    expect(hasOpenChatTileAt(state, { ...ADDRESS, epicId: "task-2" })).toBe(
-      false,
-    );
-  });
-
   it("is dropped when the last tile at its address closes, so a later ordinary open states nothing", () => {
     useEpicCanvasStore
       .getState()

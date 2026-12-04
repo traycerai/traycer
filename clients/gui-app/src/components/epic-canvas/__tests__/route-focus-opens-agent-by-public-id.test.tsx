@@ -1,4 +1,4 @@
-import { useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import {
   notifyManager,
@@ -18,7 +18,11 @@ import {
   resetNegotiatedStreamVersions,
 } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
-import { AgentFocusRequestEffects } from "@/components/epic-canvas/hooks/use-agent-focus-request";
+import {
+  AgentFocusRequestEffects,
+  useRouteFocusRequest,
+} from "@/components/epic-canvas/hooks/use-agent-focus-request";
+import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
 import {
   type EpicRouteFocusIntent,
   useEpicRouteSynchronization,
@@ -39,7 +43,10 @@ import {
   makeOpenableNodeRef,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import type {
+  EpicStreamClientFactory,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 /**
@@ -64,6 +71,7 @@ const SIBLING_HOST_ID = "host-sibling";
 const EPIC_ID = "route-focus-epic";
 const OTHER_TASK_ID = "route-focus-elsewhere";
 const TAB_ID = "route-focus-tab";
+const OTHER_TAB_ID = "route-focus-other-tab";
 const PUBLIC_ID = "agt-public-1";
 const CHAT_ID = "chat-storage-1";
 const OWNER_KEY = "owner-key-1";
@@ -256,24 +264,96 @@ const INTENT: EpicRouteFocusIntent = {
   focusTileInstanceId: undefined,
 };
 
+/**
+ * Whether the route also mounts {@link TileLeavesOnReuse}: set by the one test
+ * that closes the reused tile between the verdict and the open.
+ */
+const tileLeaves = { armed: false };
+
+/**
+ * Takes the chat's tile out of the route's tab, to another tab, in the commit
+ * that first shows the request as reusing it. A child's effects run before its
+ * parent's, so this lands after the verdict is published and before the route's
+ * own opening effect reads the canvas.
+ */
+function TileLeavesOnReuse(props: {
+  readonly intent: EpicRouteFocusIntent;
+}): null {
+  const { intent } = props;
+  const request = useRouteFocusRequest({
+    epicId: intent.epicId,
+    tabId: intent.tabId,
+    focusArtifactId: intent.focusArtifactId,
+    focusAgentPublicId: intent.focusAgentPublicId,
+    focusedAt: intent.focusedAt,
+    activeArtifactId: null,
+    activeArtifactRef: null,
+  });
+  const left = useRef(false);
+  useEffect(() => {
+    if (left.current || !request.agentTargetReusesOpenTile) return;
+    left.current = true;
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(OTHER_TAB_ID, chatTile("inst-moved"));
+    const canvas = store.canvasByTabId[TAB_ID];
+    const pane =
+      canvas === undefined
+        ? undefined
+        : collectPanes(canvas.root).find((candidate) =>
+            candidate.tabInstanceIds.includes("inst-in-the-tab"),
+          );
+    if (pane === undefined) throw new Error("the reused tile is not open");
+    store.closeCanvasTab(TAB_ID, pane.id, "inst-in-the-tab");
+  }, [request]);
+  return null;
+}
+
 /** The route's sync, and the component that asks for the agent it names. */
 function Route(props: { readonly intent: EpicRouteFocusIntent }): ReactNode {
   useEpicRouteSynchronization(props.intent);
   return props.intent.focusAgentPublicId !== undefined &&
     props.intent.focusArtifactId === undefined ? (
-    <AgentFocusRequestEffects
-      epicId={props.intent.epicId}
-      tabId={props.intent.tabId}
-      publicId={props.intent.focusAgentPublicId}
-      focusedAt={props.intent.focusedAt}
-    />
+    <>
+      <AgentFocusRequestEffects
+        epicId={props.intent.epicId}
+        tabId={props.intent.tabId}
+        publicId={props.intent.focusAgentPublicId}
+        focusedAt={props.intent.focusedAt}
+      />
+      {tileLeaves.armed ? <TileLeavesOnReuse intent={props.intent} /> : null}
+    </>
   ) : null;
+}
+
+function chatTile(instanceId: string): EpicCanvasTileRef {
+  return makeOpenableNodeRef({
+    id: CHAT_ID,
+    instanceId,
+    type: "chat",
+    name: "Fix the build",
+    hostId: HOST_ID,
+  });
+}
+
+/** The tiles open in the tab `tabId`, by instance. */
+function instancesIn(tabId: string): string[] {
+  return Object.keys(
+    useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ?? {},
+  );
 }
 
 let queryClient: QueryClient;
 const toastError = vi.spyOn(toast, "error");
 
 function mount(intent: EpicRouteFocusIntent): void {
+  mountWith(intent, () => undefined);
+}
+
+/** `prepare` sets up the open task's store before the route mounts. */
+function mountWith(
+  intent: EpicRouteFocusIntent,
+  prepare: (handle: OpenEpicStoreHandle) => void,
+): void {
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
@@ -283,6 +363,7 @@ function mount(intent: EpicRouteFocusIntent): void {
     },
     writeCommand: null,
   });
+  prepare(handle);
   render(
     <QueryClientProvider client={queryClient}>
       <EpicSessionContext value={handle}>
@@ -293,6 +374,7 @@ function mount(intent: EpicRouteFocusIntent): void {
 }
 
 beforeEach(() => {
+  tileLeaves.armed = false;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useEpicCanvasStore.getState().openEpicTabWithId(TAB_ID, EPIC_ID, "Route");
   recordsStore.set([]);
@@ -504,6 +586,122 @@ describe("a route that names an agent by its public id", () => {
         hostId: HOST_ID,
       }),
     ).toBeNull();
+  });
+
+  describe("with the agent's chat listed by the task and its tile open in the route's tab, beside another tile", () => {
+    /** The tab holds the chat's tile, then the bystander's, which is the one active; a second tab of the task is open behind it. */
+    function seedTabsHoldingTheChat(): void {
+      recordsStore.set([
+        {
+          id: CHAT_ID,
+          parentId: null,
+          name: "Fix the build",
+          type: "chat",
+          hostId: HOST_ID,
+        },
+        {
+          id: BYSTANDER_ID,
+          parentId: null,
+          name: "Bystander",
+          type: "spec",
+          hostId: HOST_ID,
+        },
+      ]);
+      const store = useEpicCanvasStore.getState();
+      store.openEpicTabWithId(OTHER_TAB_ID, EPIC_ID, "Other");
+      store.openTileInTab(TAB_ID, chatTile("inst-in-the-tab"));
+      store.openTileInTab(
+        TAB_ID,
+        makeOpenableNodeRef({
+          id: BYSTANDER_ID,
+          instanceId: "inst-bystander",
+          type: "spec",
+          name: "Bystander",
+          hostId: HOST_ID,
+        }),
+      );
+      store.setActiveTab(TAB_ID);
+    }
+
+    function listTheChat(handle: OpenEpicStoreHandle): void {
+      handle.store.setState({
+        chats: {
+          allIds: [CHAT_ID],
+          byId: {
+            [CHAT_ID]: {
+              ...chatProjection(CHAT_ID, "Fix the build"),
+              userId: OWNER_KEY,
+              hostId: HOST_ID,
+            },
+          },
+        },
+      });
+    }
+
+    const expectationOfTheChat = () =>
+      readChatOpenExpectation({
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        hostId: HOST_ID,
+      });
+
+    it("focuses that tile as it is: no new tile, no expectation", async () => {
+      seedTabsHoldingTheChat();
+      answerNow(agentAnswer(EPIC_ID));
+
+      mountWith(INTENT, listTheChat);
+
+      await waitFor(() => {
+        expect(activeArtifactId()).toBe(CHAT_ID);
+      });
+      expect(instancesIn(TAB_ID).sort()).toEqual([
+        "inst-bystander",
+        "inst-in-the-tab",
+      ]);
+      expect(instancesIn(OTHER_TAB_ID)).toEqual([]);
+      expect(expectationOfTheChat()).toBeNull();
+    });
+
+    it("opens a new tile with the expectation filed when that tile leaves the tab after the answer reused it and before the route opens it, and never opens one unexpected", async () => {
+      seedTabsHoldingTheChat();
+      tileLeaves.armed = true;
+      // Whatever the canvas holds at any moment: a chat tile in the route's
+      // tab is never there without its expectation, unless it is the tile
+      // the tab held from the start.
+      const unexpected: string[] = [];
+      const stopWatching = useEpicCanvasStore.subscribe((state) => {
+        for (const instanceId of Object.keys(
+          state.canvasByTabId[TAB_ID]?.tilesByInstanceId ?? {},
+        )) {
+          if (
+            instanceId !== "inst-in-the-tab" &&
+            instanceId !== "inst-bystander" &&
+            expectationOfTheChat() === null
+          ) {
+            unexpected.push(instanceId);
+          }
+        }
+      });
+      answerNow(agentAnswer(EPIC_ID));
+
+      mountWith(INTENT, listTheChat);
+
+      await waitFor(() => {
+        expect(activeArtifactId()).toBe(CHAT_ID);
+      });
+      stopWatching();
+      expect(unexpected).toEqual([]);
+      expect(instancesIn(OTHER_TAB_ID)).toEqual(["inst-moved"]);
+      const placed = instancesIn(TAB_ID).filter(
+        (instanceId) => instanceId !== "inst-bystander",
+      );
+      expect(placed).toHaveLength(1);
+      expect(placed).not.toContain("inst-in-the-tab");
+      expect(expectationOfTheChat()).toMatchObject({
+        expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
+      });
+      expect(toastError).not.toHaveBeenCalled();
+    });
   });
 
   it("does not count an active tab with the same chat id on another host as the agent, and opens the address", async () => {

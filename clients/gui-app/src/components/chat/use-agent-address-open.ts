@@ -19,11 +19,12 @@ import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
-import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
 import {
-  hasOpenChatTileAt,
-  setChatOpenExpectation,
-} from "@/lib/chats/chat-open-expectations";
+  modifiersFromMouseEvent,
+  type TileOpenIntent,
+} from "@/lib/canvas/tile-open/intent";
+import { openTileLandsOnOpenTile } from "@/lib/canvas/tile-open/open-tile";
+import { setChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
 import {
   ChatServingWitnessContext,
   readChatServingForOpen,
@@ -185,6 +186,26 @@ export function useAgentAddressOpen(args: {
       // The tile instance this click placed: the serving state the open was
       // decided on is parked for it until it reads.
       const placed: { instanceId: string | null } = { instanceId: null };
+      // The one intent this click opens with, and asks about: whether the
+      // open lands on a tile already open is decided on it, in the same
+      // synchronous step that opens.
+      const chatOpenIntent = (agent: ReferencedAgent): TileOpenIntent => ({
+        node: {
+          id: agent.identity.chatId,
+          instanceId: uuidv4(),
+          type: "chat",
+          name: label,
+          hostId: agent.ownerHostId,
+        },
+        target: { epicId: agent.identity.taskId },
+        // A chip is a button: there is no double-click on it to promote a
+        // preview, so `single` would leave the tile evictable by the next one.
+        gesture: "explicit",
+        modifiers,
+        placement: null,
+        dedupe: true,
+        source: "direct_ui",
+      });
       const act = (verdict: AgentOpenVerdict): void => {
         if (click.signal.aborted) return;
         switch (verdict.kind) {
@@ -208,23 +229,7 @@ export function useAgentAddressOpen(args: {
               );
             }
             const { placement } = openTileReportingPlacement(
-              {
-                node: {
-                  id: identity.chatId,
-                  instanceId: uuidv4(),
-                  type: "chat",
-                  name: label,
-                  hostId: ownerHostId,
-                },
-                target: { epicId: identity.taskId },
-                // A chip is a button: there is no double-click on it to promote a
-                // preview, so `single` would leave the tile evictable by the next one.
-                gesture: "explicit",
-                modifiers,
-                placement: null,
-                dedupe: true,
-                source: "direct_ui",
-              },
+              chatOpenIntent(verdict.agent),
               "user",
             );
             // Placed only when the open created a tile, under the id the
@@ -318,12 +323,8 @@ export function useAgentAddressOpen(args: {
                         agent,
                         taskHostId,
                       ),
-                    hasOpenChatTile: (chatId, hostId) =>
-                      hasOpenChatTileAt(useEpicCanvasStore.getState(), {
-                        epicId: handle.epicId,
-                        chatId,
-                        hostId,
-                      }),
+                    opensOntoOpenTile: (agent) =>
+                      openTileLandsOnOpenTile(chatOpenIntent(agent)),
                   };
             return decideAgentChipClick({
               shown,

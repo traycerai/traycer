@@ -33,10 +33,8 @@ import {
   useHostMethodSupport,
   useNegotiatedStreamMethodVersion,
 } from "@/hooks/host/use-host-supports-method";
-import {
-  hasOpenChatTileAt,
-  setChatOpenExpectation,
-} from "@/lib/chats/chat-open-expectations";
+import { setChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
+import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
 import type { HostRpcRegistry } from "@/lib/host";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
@@ -154,6 +152,12 @@ function useAgentFocusRequest(input: {
 export interface RouteFocusRequest {
   /** The address a public-id request was answered with; `null` otherwise. */
   readonly agentTarget: AgentFocusTarget | null;
+  /**
+   * The answer was decided as landing on a tile already open in this tab, so
+   * it files no expectation. On this path that is the only open verdict
+   * without one: a peer below the expectation's line is not checked.
+   */
+  readonly agentTargetReusesOpenTile: boolean;
   /** The id the request opens: the bare id, or the answered agent's chat id. */
   readonly requestedArtifactId: string | undefined;
   /**
@@ -216,6 +220,8 @@ function describeRouteFocusRequest(
     agentFocus.kind !== "none" && agentFocus.kind !== "refused";
   return {
     agentTarget,
+    agentTargetReusesOpenTile:
+      agentFocus.kind === "open" && agentFocus.expected === null,
     requestedArtifactId,
     requestKeyId:
       input.focusArtifactId ??
@@ -296,7 +302,7 @@ function decideFocusOpen(input: {
   readonly agent: ReferencedAgent;
   readonly epicId: string;
   readonly listed: ListedAgentMatch;
-  readonly answeredTileOpen: boolean;
+  readonly answeredTileReused: boolean;
   readonly servingSettled: boolean;
   readonly servingVersion: SchemaVersion | null;
 }): Verdict {
@@ -316,7 +322,7 @@ function decideFocusOpen(input: {
       openTask: {
         epicId: input.epicId,
         matchFor: () => input.listed,
-        hasOpenChatTile: () => input.answeredTileOpen,
+        opensOntoOpenTile: () => input.answeredTileReused,
       },
       servingChatSubscribeVersion,
     });
@@ -392,15 +398,24 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       : listedAgentMatch(state, agent, sessionHostId),
   );
   const answeredHostId = agent?.ownerHostId ?? null;
-  const answeredTileOpen = useEpicCanvasStore((state) =>
-    answeredChatId === null || answeredHostId === null
-      ? false
-      : hasOpenChatTileAt(state, {
-          epicId,
-          chatId: answeredChatId,
-          hostId: answeredHostId,
-        }),
-  );
+  // The route opens the answer into this request's tab with a plain intent
+  // (dedupe on, no modifiers): it lands on a tile already open only when that
+  // tab's dedupe finds one. One open only in another header tab is a new open.
+  const answeredTileReused = useEpicCanvasStore((state) => {
+    if (answeredChatId === null || answeredHostId === null) return false;
+    const canvas = state.canvasByTabId[tabId];
+    return (
+      canvas !== undefined &&
+      openTileHit(
+        {
+          node: { id: answeredChatId, type: "chat", hostId: answeredHostId },
+          dedupe: true,
+          modifiers: null,
+        },
+        canvas,
+      ) !== null
+    );
+  });
   // The line of the peer the tile will dial: the chat's host while it is
   // live, the pool at rest. Decided only once that peer is (the tile waits
   // for the same answer before it subscribes).
@@ -443,7 +458,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       agent,
       epicId,
       listed,
-      answeredTileOpen,
+      answeredTileReused,
       servingSettled,
       servingVersion,
     });
@@ -455,7 +470,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     epicId,
     publicId,
     listed,
-    answeredTileOpen,
+    answeredTileReused,
     servingSettled,
     servingVersion,
   ]);

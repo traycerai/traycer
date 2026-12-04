@@ -42,12 +42,12 @@ function agent(overrides: Partial<ReferencedAgent>): ReferencedAgent {
   };
 }
 
-/** The open task listing `listed`, with `tileOpen` as whether its chat tile is open. */
+/** The open task listing `listed`, with `tileOpen` as whether the open lands on its chat tile already open. */
 function openTask(listed: ListedAgentMatch, tileOpen: boolean): OpenTaskView {
   return {
     epicId: TASK,
     matchFor: () => listed,
-    hasOpenChatTile: () => tileOpen,
+    opensOntoOpenTile: () => tileOpen,
   };
 }
 
@@ -90,7 +90,7 @@ describe("decideAgentOpen in another task", () => {
     const elsewhere: OpenTaskView = {
       epicId: "another-task",
       matchFor: () => "absent",
-      hasOpenChatTile: () => false,
+      opensOntoOpenTile: () => false,
     };
 
     expect(
@@ -199,25 +199,26 @@ describe("decideAgentOpen for an agent of the open task", () => {
     });
   });
 
-  it("asks the task about the chat id and the host the answer names", () => {
-    const asked: Array<readonly [string, string]> = [];
+  it("asks the task whether the open lands on an open tile, about the agent the answer names", () => {
+    const asked: ReferencedAgent[] = [];
     const task: OpenTaskView = {
       epicId: TASK,
       matchFor: () => LISTED_SAME,
-      hasOpenChatTile: (chatId, hostId) => {
-        asked.push([chatId, hostId]);
+      opensOntoOpenTile: (opened) => {
+        asked.push(opened);
         return false;
       },
     };
+    const answered = agent({});
 
     decideAgentOpen({
       ...LIST,
-      agent: agent({}),
+      agent: answered,
       openTask: task,
       servingChatSubscribeVersion: null,
     });
 
-    expect(asked).toEqual([["chat-1", HOST]]);
+    expect(asked).toEqual([answered]);
   });
 });
 

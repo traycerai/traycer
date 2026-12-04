@@ -45,7 +45,7 @@ import {
 } from "@/stores/epics/canvas/types";
 import type { MobileTileOpenSlots, TileOpenIntent } from "./intent";
 import type { MobileTileOpenTarget } from "./mobile-tile-open-target-context";
-import { resolveTileOpen } from "./resolve-tile-open";
+import { openTileHit, resolveTileOpen } from "./resolve-tile-open";
 import { markTileOpenRequested } from "./tile-open-provenance";
 
 /**
@@ -160,6 +160,20 @@ export function openTileReportingPlacement(
     }),
   );
   return { target, placement };
+}
+
+/**
+ * Whether {@link openTileWithNavigation} of `intent`, run now, lands on a
+ * tile already open instead of placing one: the header tab it targets (a tab
+ * not open yet holds no tile, and none is minted here) and the placement's own
+ * dedupe step on that tab's canvas ({@link openTileHit}). A tile open only in
+ * another header tab is not one this open lands on.
+ */
+export function openTileLandsOnOpenTile(intent: TileOpenIntent): boolean {
+  const tabId = resolveHeaderTabId(intent, false);
+  if (tabId === null) return false;
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  return canvas !== undefined && openTileHit(intent, canvas) !== null;
 }
 
 function openTileThrough(

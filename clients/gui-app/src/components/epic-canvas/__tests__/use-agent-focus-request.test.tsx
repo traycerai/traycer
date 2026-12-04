@@ -66,6 +66,7 @@ const SIBLING_HOST_ID = "host-sibling";
 const TASK_ID = "task-open";
 const OTHER_TASK_ID = "task-elsewhere";
 const TAB_ID = "tab-1";
+const OTHER_TAB_ID = "tab-other";
 const PUBLIC_ID = "agt-public-1";
 const CHAT_ID = "chat-storage-1";
 const OWNER_KEY = "owner-key-1";
@@ -254,6 +255,52 @@ function tile(hostId: string): EpicCanvasTileRef {
   };
 }
 
+function projectedChat(chatId: string): ChatProjection {
+  return {
+    ...chatProjection(chatId, "Fix the build"),
+    userId: OWNER_KEY,
+    hostId: HOST_ID,
+  };
+}
+
+/** The open task's store listing the one chat `chatId`, as the answer's same agent. */
+function listChat(handle: OpenEpicStoreHandle, chatId: string): void {
+  handle.store.setState({
+    chats: { allIds: [chatId], byId: { [chatId]: projectedChat(chatId) } },
+  });
+}
+
+/**
+ * One epic open in two header tabs: the route's own tab `TAB_ID`, active, whose
+ * pane holds an unrelated tile, and `OTHER_TAB_ID`, which holds the chat the
+ * request names, opened there with no expectation.
+ */
+function holdChatInAnotherHeaderTab(): void {
+  const store = useEpicCanvasStore.getState();
+  store.openEpicTabWithId(TAB_ID, TASK_ID, "Task");
+  store.openTileInTab(
+    TAB_ID,
+    makeOpenableNodeRef({
+      id: "chat-unrelated",
+      instanceId: "inst-unrelated",
+      type: "chat",
+      name: "Unrelated",
+      hostId: HOST_ID,
+    }),
+  );
+  store.openEpicTabWithId(OTHER_TAB_ID, TASK_ID, "Task");
+  store.openTileInTab(
+    OTHER_TAB_ID,
+    makeOpenableNodeRef({
+      id: CHAT_ID,
+      instanceId: "inst-elsewhere",
+      type: "chat",
+      name: "Fix the build",
+      hostId: HOST_ID,
+    }),
+  );
+}
+
 let queryClient: QueryClient;
 const toastError = vi.spyOn(toast, "error");
 
@@ -419,11 +466,9 @@ describe("a route that names an agent by its public id", () => {
 
   it("opens an agent the task lists, whose tile is already open, as it is: no expectation is filed", async () => {
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-    useEpicCanvasStore
-      .getState()
-      .openEpicTabWithId("tab-open", TASK_ID, "Task");
+    useEpicCanvasStore.getState().openEpicTabWithId(TAB_ID, TASK_ID, "Task");
     useEpicCanvasStore.getState().openTileInTab(
-      "tab-open",
+      TAB_ID,
       makeOpenableNodeRef({
         id: CHAT_ID,
         instanceId: "inst-open",
@@ -469,6 +514,7 @@ describe("a route that names an agent by its public id", () => {
     await waitFor(() => {
       expect(latestRequest().agentTarget).not.toBeNull();
     });
+    expect(latestRequest().agentTargetReusesOpenTile).toBe(true);
     expect(
       readChatOpenExpectation({
         epicId: TASK_ID,
@@ -476,6 +522,39 @@ describe("a route that names an agent by its public id", () => {
         hostId: HOST_ID,
       }),
     ).toBeNull();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  });
+
+  it("files the expectation for an agent the task lists whose tile is open only in another header tab: the open is a new tile in this one", async () => {
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    holdChatInAnotherHeaderTab();
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+
+    mountWith(
+      {
+        focusArtifactId: undefined,
+        focusAgentPublicId: PUBLIC_ID,
+        active: null,
+      },
+      (handle) => {
+        listChat(handle, CHAT_ID);
+      },
+    );
+
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(latestRequest().agentTargetReusesOpenTile).toBe(false);
+    expect(
+      readChatOpenExpectation({
+        epicId: TASK_ID,
+        chatId: CHAT_ID,
+        hostId: HOST_ID,
+      }),
+    ).toMatchObject({
+      expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
+      askedText: PUBLIC_ID,
+    });
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   });
 
@@ -576,9 +655,9 @@ describe("a route that names an agent by its public id", () => {
       if (tileOpen) {
         useEpicCanvasStore
           .getState()
-          .openEpicTabWithId("tab-open", TASK_ID, "Task");
+          .openEpicTabWithId(TAB_ID, TASK_ID, "Task");
         useEpicCanvasStore.getState().openTileInTab(
-          "tab-open",
+          TAB_ID,
           makeOpenableNodeRef({
             id: OTHER_CHAT_ID,
             instanceId: "inst-open",
@@ -738,6 +817,7 @@ describe("a route that names a bare id", () => {
 
     expect(latestRequest()).toEqual({
       agentTarget: null,
+      agentTargetReusesOpenTile: false,
       requestedArtifactId: "bare-chat-1",
       requestKeyId: "bare-chat-1",
       activeSatisfiesRequest: false,
@@ -1185,14 +1265,6 @@ describe("a route that names an agent whose chat is served by another peer", () 
       state(client, "at-rest");
     }
 
-    function projectedChat(chatId: string): ChatProjection {
-      return {
-        ...chatProjection(chatId, "Fix the build"),
-        userId: OWNER_KEY,
-        hostId: HOST_ID,
-      };
-    }
-
     it("starts no attempt for an answer whose public id differs from the one carried, whatever the peer states", async () => {
       const otherChatId = "chat-storage-2";
       const base = agentAnswer({ taskId: TASK_ID });
@@ -1256,11 +1328,9 @@ describe("a route that names an agent whose chat is served by another peer", () 
 
     it("starts no attempt for an answer whose tile is already open, and focuses it as it is", async () => {
       useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-      useEpicCanvasStore
-        .getState()
-        .openEpicTabWithId("tab-open", TASK_ID, "Task");
+      useEpicCanvasStore.getState().openEpicTabWithId(TAB_ID, TASK_ID, "Task");
       useEpicCanvasStore.getState().openTileInTab(
-        "tab-open",
+        TAB_ID,
         makeOpenableNodeRef({
           id: CHAT_ID,
           instanceId: "inst-open",
@@ -1284,6 +1354,24 @@ describe("a route that names an agent whose chat is served by another peer", () 
       });
       expect(mocks.settleAttempt).not.toHaveBeenCalled();
       expect(expectationOf()).toBeNull();
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    });
+
+    it("runs the attempt for an answer whose tile is open only in another header tab, as for any new open", async () => {
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      holdChatInAnotherHeaderTab();
+
+      await mountSettledUnlined(agentAnswer({ taskId: TASK_ID }), (handle) => {
+        listChat(handle, CHAT_ID);
+      });
+
+      await waitFor(() => {
+        expect(latestRequest().agentTarget).not.toBeNull();
+      });
+      expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      expect(expectationOf()).toMatchObject({
+        expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
+      });
       useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     });
 
@@ -1514,11 +1602,9 @@ describe("a route that names an agent whose chat is served by another peer", () 
   it("focuses a tile already open as it is, files no expectation, and does not wait for the peer", async () => {
     serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-    useEpicCanvasStore
-      .getState()
-      .openEpicTabWithId("tab-open", TASK_ID, "Task");
+    useEpicCanvasStore.getState().openEpicTabWithId(TAB_ID, TASK_ID, "Task");
     useEpicCanvasStore.getState().openTileInTab(
-      "tab-open",
+      TAB_ID,
       makeOpenableNodeRef({
         id: CHAT_ID,
         instanceId: "inst-open",

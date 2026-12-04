@@ -108,14 +108,6 @@ function openChatTileKeys(state: CanvasTiles): ReadonlySet<string> {
   return keys;
 }
 
-/** Whether a chat tile at `address` (task, chat id and bound host) is open. */
-export function hasOpenChatTileAt(
-  state: CanvasTiles,
-  address: ChatOpenAddress,
-): boolean {
-  return openChatTileKeys(state).has(keyOf(address));
-}
-
 let watchingTileCloses = false;
 
 /**

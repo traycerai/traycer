@@ -35,6 +35,7 @@ import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import {
   MANUAL_TILE_OPEN,
+  openTileLandsOnOpenTile,
   openTileWithNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
@@ -98,7 +99,7 @@ import {
 } from "@/lib/nested-focus-navigation-intent";
 import { shouldYieldPaneActivationRouteFocus } from "@/components/epic-canvas/pane-activation";
 import { findHostedTileElement } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { tileIntent, type TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import { isCurrentEpicTabRoute } from "@/lib/epic-nested-focus-navigation";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
@@ -223,6 +224,7 @@ export function useEpicRouteSynchronization(
   // names an address (see `RouteFocusRequest`).
   const {
     agentTarget,
+    agentTargetReusesOpenTile,
     requestedArtifactId: routeRequestedArtifactId,
     requestKeyId,
     activeSatisfiesRequest,
@@ -671,6 +673,10 @@ export function useEpicRouteSynchronization(
       }
       return;
     }
+    const intent = tileIntent(target, { tabId }, "single", "deep_link");
+    // Otherwise the request decides again as a new open, and the key stays
+    // unspent so that answer opens.
+    if (!answerStillOpens(agentTargetReusesOpenTile, intent)) return;
     lastAutoOpenKey.current = key;
     if (
       routeTargetActive({
@@ -687,7 +693,7 @@ export function useEpicRouteSynchronization(
     // entry the user already navigated to, so the commit REPLACES rather than
     // pushing a second entry they would have to press Back through twice.
     openTileWithNavigation(
-      tileIntent(target, { tabId }, "single", "deep_link"),
+      intent,
       (targetEpicId, targetTabId, prepare) => {
         const focusTarget = prepare();
         if (focusTarget === null) return null;
@@ -735,6 +741,7 @@ export function useEpicRouteSynchronization(
     routeRequestedArtifactId,
     requestedArtifactId,
     agentTarget,
+    agentTargetReusesOpenTile,
     activeSatisfiesRequest,
     focusedAt,
     persistedFocus,
@@ -1309,6 +1316,18 @@ function routeAutoOpenTarget(args: {
     args.chats,
   );
   return landing === null ? null : landingTileRef(landing, args.session);
+}
+
+/**
+ * Whether the route may open `intent` under the answer it holds. An answer
+ * decided as reusing a tile open in this tab files no expectation, so it opens
+ * only while this open still lands on that tile, read where it opens.
+ */
+function answerStillOpens(
+  reusesOpenTile: boolean,
+  intent: TileOpenIntent,
+): boolean {
+  return !reusesOpenTile || openTileLandsOnOpenTile(intent);
 }
 
 /**
