@@ -1154,18 +1154,105 @@ describe("a Local pick whose computer moved to Personal", () => {
     expect(shownUnderPersonal()).toEqual(macShown);
   });
 
-  it("leaves a named entry that is pending alone", () => {
+  const otherShown = { hostId: "other", name: "Other desktop" } as const;
+  const orders = ["the move first", "the entry first"] as const;
+
+  function startEntryForOther(): void {
     answer("old", awaiting, V11);
     useSettingsEnvironmentPickStore.setState({ pick: oldLocal });
     showMacUnderPersonal();
     runningOn(["old", "mac"], {});
-    const view = renderPicker("mac");
-    act(() => useSettingsHostScopeStore.getState().requestHost("other"));
+  }
 
-    movesOldToPersonal(view, "mac");
+  it.each(orders)(
+    "carries the computer once a pending named entry is abandoned, with %s",
+    (order) => {
+      startEntryForOther();
+      const view = renderPicker("mac");
+      act(() => useSettingsHostScopeStore.getState().requestHost("other"));
+      const abandon = (): void => {
+        act(() =>
+          useSettingsHostScopeStore.getState().abandonHostEntry("other"),
+        );
+      };
 
-    expect(shownUnderPersonal()).toEqual(macShown);
-    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("other");
+      if (order === "the move first") {
+        movesOldToPersonal(view, "mac");
+        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+          oldLocal,
+        );
+        expect(shownUnderPersonal()).toEqual(macShown);
+        expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(
+          "other",
+        );
+        abandon();
+      } else {
+        abandon();
+        movesOldToPersonal(view, "mac");
+      }
+
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        PERSONAL_PICK,
+      );
+      expect(shownUnderPersonal()).toEqual(oldShown);
+    },
+  );
+
+  it.each(orders)(
+    "keeps the computer a pending named entry lands on, with %s",
+    (order) => {
+      startEntryForOther();
+      const view = renderPicker("mac");
+      act(() => useSettingsHostScopeStore.getState().requestHost("other"));
+      const land = (): void => {
+        act(() => {
+          const { pendingAct } = useSettingsHostScopeStore.getState();
+          useSettingsEnvironmentPickStore
+            .getState()
+            .followPick(pendingAct, PERSONAL_PICK);
+          useSettingsHostScopeStore
+            .getState()
+            .completeHostEntry(otherShown, PERSONAL_PICK);
+        });
+      };
+
+      if (order === "the move first") {
+        movesOldToPersonal(view, "mac");
+        land();
+      } else {
+        land();
+        movesOldToPersonal(view, "mac");
+      }
+
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        PERSONAL_PICK,
+      );
+      expect(shownUnderPersonal()).toEqual(otherShown);
+    },
+  );
+
+  it("shows the held default on the trigger until the list answers, then Personal with the computer", () => {
+    answer("old", awaiting, V11);
+    runningOn([], { state: "loading" });
+    const view = renderPicker("old");
+    const store = useSettingsEnvironmentPickStore;
+    const trigger = screen.getByTestId("environment-picker-trigger");
+    expect(store.getState().pick).toBeNull();
+    expect(store.getState().defaultPick).toEqual(oldLocal);
+
+    movesOldToPersonal(view, "old");
+
+    expect(store.getState().pick).toBeNull();
+    expect(store.getState().defaultPick).toEqual(oldLocal);
+    expect(trigger.textContent).toContain("Old laptop");
+    expect(trigger.textContent).not.toContain("Personal");
+
+    runningOn(["old"], {});
+    view.rerender(pickerElement("old"));
+
+    expect(store.getState().defaultPick).toEqual(PERSONAL_PICK);
+    expect(trigger.textContent).toBe("Personal");
+    expect(shownUnderPersonal()).toEqual(oldShown);
   });
 
   it("carries the computer when the list failed but still names it", () => {

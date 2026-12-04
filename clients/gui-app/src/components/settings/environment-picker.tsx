@@ -153,9 +153,11 @@ function useEnvironmentPickerModel(scope: HostScope): {
  * moved. Waits until that list has answered, so whether the computer's status
  * or the list answers first cannot change the result. A computer the list
  * does not name (hidden from this app) is not carried: Personal's own choice
- * stands, as it does for a computer that left the account. A named entry still
- * pending is the person's act and keeps the computer it names; one that has
- * landed has changed the pick, and this is no longer mounted.
+ * stands, as it does for a computer that left the account. While a named entry
+ * is pending, this waits for it too: an entry that lands has changed the pick,
+ * so there is nothing left to turn, and one that is abandoned leaves the Local
+ * pick for this to finish. Either way the order of the entry's answer and the
+ * move cannot change the computer shown.
  *
  * Mounted by the dropdown and by the upkeep alike; the first to write wins
  * and the other then finds no Local pick to turn.
@@ -165,8 +167,11 @@ function MovedPickCarry(props: { readonly pick: LocalPick }): ReactNode {
   const running = useHostsRunningPersonal(true);
   const answered = running.state !== "loading";
   const named = running.hosts.some((host) => host.hostId === hostId);
+  const entryPending = useSettingsHostScopeStore(
+    (state) => state.pendingHostId !== null,
+  );
   useEffect(() => {
-    if (!answered) return;
+    if (!answered || entryPending) return;
     const picks = useSettingsEnvironmentPickStore.getState();
     const onPick = picks.pick?.kind === "local" && picks.pick.hostId === hostId;
     const onDefault =
@@ -174,7 +179,7 @@ function MovedPickCarry(props: { readonly pick: LocalPick }): ReactNode {
       picks.defaultPick.kind === "local" &&
       picks.defaultPick.hostId === hostId;
     if (!onPick && !onDefault) return;
-    if (named && useSettingsHostScopeStore.getState().pendingHostId === null) {
+    if (named) {
       useSettingsHostScopeStore.setState((state) => ({
         hostByEnvironment: {
           ...state.hostByEnvironment,
@@ -184,7 +189,7 @@ function MovedPickCarry(props: { readonly pick: LocalPick }): ReactNode {
     }
     if (onPick) picks.setPickUnprompted(PERSONAL_PICK);
     else picks.setDefaultPick(PERSONAL_PICK, picks.defaultHostId);
-  }, [answered, named, hostId, hostName]);
+  }, [answered, entryPending, named, hostId, hostName]);
   return null;
 }
 
@@ -395,8 +400,11 @@ export function EnvironmentPicker(props: {
     ],
   };
   const openAddHost = useAddHostDialogStore((state) => state.openDialog);
+  // A default held on its moved computer (`moved`) is what the pages show
+  // until the carry turns it, so the trigger names it too.
+  const heldDefault = status.moved;
   const pick = useSettingsEnvironmentPickStore(
-    (state) => state.pick ?? model.defaultPick,
+    (state) => state.pick ?? heldDefault ?? model.defaultPick,
   );
   const setPick = useSettingsEnvironmentPickStore((state) => state.setPick);
   const openMoveSheet = useMoveSheetStore((state) => state.openSheet);
