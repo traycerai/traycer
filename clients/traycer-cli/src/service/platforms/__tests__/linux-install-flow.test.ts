@@ -1,5 +1,5 @@
 import { mkdtempSync } from "node:fs";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -250,7 +250,73 @@ afterAll(async () => {
   await rm(TEST_UNIT_DIR, { recursive: true, force: true });
 });
 
+/** `os.homedir()` reads USERPROFILE on Windows and HOME elsewhere. */
+function stubHome(home: string): void {
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home);
+}
+
+/** The home as a systemd unit's quoted `Environment=` value spells it. */
+function unitEscaped(home: string): string {
+  return home.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%");
+}
+
 describe("linux service install flow", () => {
+  it("writes exactly one HOME pin for the registering home", async () => {
+    const home = await mkdtemp(
+      join(tmpdir(), "traycer-linux-registering-home-"),
+    );
+    stubHome(home);
+    const { runner } = recordingRunner(() => false);
+
+    try {
+      await installWith(runner);
+
+      const unit = await readFile(unitFile(), "utf8");
+      expect(
+        unit
+          .split("\n")
+          .filter((line) => line.startsWith('Environment="HOME=')),
+      ).toEqual([`Environment=\"HOME=${unitEscaped(home)}\"`]);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("escapes systemd metacharacters in the registering home", async () => {
+    const home = `${tmpdir()}/traycer home%\"quoted\\home`;
+    stubHome(home);
+    const { runner } = recordingRunner(() => false);
+
+    try {
+      await installWith(runner);
+
+      const unit = await readFile(unitFile(), "utf8");
+      expect(
+        unit
+          .split("\n")
+          .filter((line) => line.startsWith('Environment="HOME=')),
+      ).toEqual([`Environment=\"HOME=${unitEscaped(home)}\"`]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("refuses a registering home with a line break before writing the unit", async () => {
+    stubHome(`${tmpdir()}/traycer-line-one\nline-two`);
+    const { runner } = recordingRunner(() => false);
+
+    try {
+      await expect(installWith(runner)).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_INSTALL_FAILED,
+      });
+      expect(await fileExists(unitFile())).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("refuses to install - writing NOTHING - when the user manager is unreachable, and says so", async () => {
     const { calls, runner } = recordingRunner(isUserManagerVersionProbe);
 

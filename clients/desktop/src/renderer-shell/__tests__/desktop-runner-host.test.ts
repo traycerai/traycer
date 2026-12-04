@@ -291,7 +291,12 @@ function buildFakeBridge(
           diskPressure: null,
           rejection: null,
         }),
-        delete: async () => {
+        delete: async (expectedToken) => {
+          if (
+            expectedToken !== undefined &&
+            (stored?.token ?? null) !== expectedToken
+          )
+            return "kept";
           stored = null;
         },
         deleteIfToken: async (expectedToken: string) => {
@@ -449,7 +454,15 @@ function buildFakeBridge(
       platform: "darwin",
       onCommand: (_handler) => ({ dispose: () => undefined }),
       getSnapshot: async () => ({ revision: 0, menus: [] }),
-      executeItem: async (_revision: number, _itemId: string) => undefined,
+      executeItem: async (
+        _revision: number,
+        _itemId: string,
+        _modality: "mouse" | "keyboard",
+      ) => undefined,
+      reportMenuSession: (
+        _phase: "open" | "close",
+        _modality: "mouse" | "keyboard",
+      ) => undefined,
       onChange: (_handler: () => void) => ({ dispose: () => undefined }),
       openTopLevel: async () => undefined,
     },
@@ -1525,7 +1538,8 @@ describe("DesktopRunnerHost.onLocalHostChange", () => {
       savedAt: expect.any(String),
       user: { id: "u1", email: "u1@example.com", name: "U One" },
     });
-    await host.tokenStore.delete();
+    await expect(host.tokenStore.delete("departed")).resolves.toBe("kept");
+    await host.tokenStore.delete("jwt-1");
     expect(await host.tokenStore.get()).toBeNull();
   });
 

@@ -33,6 +33,11 @@ import {
   startMigration,
 } from "../migration-engine";
 import type { EngineResult } from "../engine-types";
+import { removeAbandonedSupervisorLocks } from "../service-port";
+import {
+  killSupervisorLockHolder,
+  spawnSupervisorLockHolder,
+} from "../../../host/__tests__/supervisor-lock-test-worker";
 import {
   assertDone,
   assertStopped,
@@ -168,6 +173,61 @@ describe.skipIf(process.platform === "win32")(
         });
         expect(inventory.header.providerRoots).toEqual([PROVIDER_ROOT]);
         expect(inventory.header.fileCount).toBe(h.tree.fileCount);
+      });
+
+      it("removes dead supervisor locks from every host home before freezing the inventory", async () => {
+        const h = await scope.create();
+        const paths = [
+          "host/supervisor.lock",
+          "host/staging/supervisor.lock",
+          "host/dev-runs/slot-a/supervisor.lock",
+        ];
+        const worker = await spawnSupervisorLockHolder(
+          paths.map((path) => join(h.sourceRoot, path)),
+        );
+        await killSupervisorLockHolder(worker);
+        for (const path of paths) {
+          expect(existsSync(join(h.sourceRoot, path))).toBe(true);
+        }
+
+        let locksAbsentAtCopying = false;
+        const journal = assertDone(
+          await start(h, {
+            checkpoint: async (point) => {
+              if (point !== "after-journal:copying") return;
+              locksAbsentAtCopying = true;
+              for (const path of paths) {
+                expect(existsSync(join(h.sourceRoot, path))).toBe(false);
+              }
+            },
+          }),
+        );
+
+        expect(journal.phase).toBe("complete");
+        expect(locksAbsentAtCopying).toBe(true);
+        for (const path of paths) {
+          expect(existsSync(join(h.sourceRoot, path))).toBe(false);
+          expect(existsSync(join(h.destinationRoot, path))).toBe(false);
+        }
+        const inventory = await loadContentInventory({
+          destinationRoot: h.destinationRoot,
+          migrationId: journal.id,
+          digest: journal.copyManifest?.digest ?? WRONG_DIGEST,
+        });
+        const inventoryPaths = inventory.entries.map((entry) => entry.path);
+        for (const path of paths) expect(inventoryPaths).not.toContain(path);
+      });
+
+      it("leaves a live supervisor lock in its source host home", async () => {
+        const h = await scope.create();
+        const lockPath = join(h.sourceRoot, "host/staging/supervisor.lock");
+        const worker = await spawnSupervisorLockHolder([lockPath]);
+        try {
+          await removeAbandonedSupervisorLocks(h.sourceRoot);
+          expect(existsSync(lockPath)).toBe(true);
+        } finally {
+          await killSupervisorLockHolder(worker);
+        }
       });
 
       it("walks the phases in order and drives the ledger's quiesce, prepare and activate actions in that order", async () => {

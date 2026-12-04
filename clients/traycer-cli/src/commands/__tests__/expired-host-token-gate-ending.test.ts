@@ -172,7 +172,7 @@ describe("no-sign-in does not end a call from a live handle (a measured fact)", 
       const store = createCliCredentialsStore();
       const person = await personOf(world);
       try {
-        expect((await store.signOut(null)).outcome).toBe("deleted");
+        expect((await store.signOut(null, undefined)).outcome).toBe("deleted");
         // This process reads the file: the lease still holds the sign-in.
         await person.tokens.adoptStoredSignIn();
       } finally {

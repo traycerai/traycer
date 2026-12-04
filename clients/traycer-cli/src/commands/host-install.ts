@@ -310,6 +310,7 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             ? null
             : createServiceInstallLifecycle({
                 environment: ctx.runtime.environment,
+                command: "host install",
                 bootstrap: {
                   enableLinger: args.enableLinger,
                   allowSelfInvocation: args.allowSelfInvocation,

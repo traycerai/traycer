@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,6 +28,10 @@ import {
 import type { CommandResult } from "../../runner/runner";
 import { withUpdateContender } from "@traycer-clients/shared/host-update";
 import { supervisorRecordPath } from "@traycer/protocol/config/supervisor-record";
+import {
+  killSupervisorLockHolder,
+  spawnSupervisorLockHolder,
+} from "../../host/__tests__/supervisor-lock-test-worker";
 import {
   writeParkedAttempt,
   writeSupervisorFixture,
@@ -234,6 +239,75 @@ describe("stopServiceBeforeRuntimePurge", () => {
 });
 
 describe("runHostUninstall", () => {
+  async function uninstallForLockCase(all: boolean): Promise<void> {
+    const receivedOptions: UninstallHostOptions[] = [];
+    const deps = commandDeps({
+      stop: async () => undefined,
+      receivedOptions,
+      status: async () => NOT_INSTALLED_STATUS,
+      liveness: "unpublished",
+      successorAfterTeardown: null,
+      publishedPid: null,
+    });
+    await runHostUninstall(
+      { all, force: false },
+      COMMAND_CONTEXT,
+      deps,
+      testActuators(deps),
+    );
+  }
+
+  it("--all removes a killed supervisor's lock", async () => {
+    const hostHomeDir = await freshHostHome();
+    hostHomeState.current = hostHomeDir;
+    const lockPath = join(hostHomeDir, "supervisor.lock");
+    const holder = await spawnSupervisorLockHolder([lockPath]);
+    await killSupervisorLockHolder(holder);
+    expect(existsSync(lockPath)).toBe(true);
+
+    await uninstallForLockCase(true);
+
+    expect(existsSync(lockPath)).toBe(false);
+  });
+
+  it("--all keeps a live supervisor's lock", async () => {
+    const hostHomeDir = await freshHostHome();
+    hostHomeState.current = hostHomeDir;
+    const lockPath = join(hostHomeDir, "supervisor.lock");
+    const holder = await spawnSupervisorLockHolder([lockPath]);
+    try {
+      await uninstallForLockCase(true);
+      expect(existsSync(lockPath)).toBe(true);
+    } finally {
+      await killSupervisorLockHolder(holder);
+    }
+  });
+
+  it("plain uninstall leaves a killed supervisor's lock untouched", async () => {
+    const hostHomeDir = await freshHostHome();
+    hostHomeState.current = hostHomeDir;
+    const lockPath = join(hostHomeDir, "supervisor.lock");
+    const holder = await spawnSupervisorLockHolder([lockPath]);
+    await killSupervisorLockHolder(holder);
+
+    await uninstallForLockCase(false);
+
+    expect(existsSync(lockPath)).toBe(true);
+  });
+
+  it("plain uninstall leaves a live supervisor's lock untouched", async () => {
+    const hostHomeDir = await freshHostHome();
+    hostHomeState.current = hostHomeDir;
+    const lockPath = join(hostHomeDir, "supervisor.lock");
+    const holder = await spawnSupervisorLockHolder([lockPath]);
+    try {
+      await uninstallForLockCase(false);
+      expect(existsSync(lockPath)).toBe(true);
+    } finally {
+      await killSupervisorLockHolder(holder);
+    }
+  });
+
   // Windows has no open gap: without O_NOFOLLOW the reader looks first and
   // answers absent before it opens.
   it.skipIf(process.platform === "win32")(

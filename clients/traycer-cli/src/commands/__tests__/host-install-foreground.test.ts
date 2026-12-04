@@ -337,6 +337,25 @@ describe("host install - foreground-run guard", () => {
     );
   });
 
+  it("desktop install refuses a live foreground supervisor before its host answers", async () => {
+    await writeLiveForegroundRun();
+    mocks.findLiveIncumbentHostMock.mockResolvedValue(null);
+
+    const { buildHostInstallCommand } = await import("../host-install");
+    const caught: unknown = await buildHostInstallCommand(
+      baseArgs({ lifecycleOrigin: "desktop" }),
+    )(fakeCtx()).then(
+      () => null,
+      (err: unknown) => err,
+    );
+
+    expect(mocks.commitCalls).toEqual([]);
+    expect(caught).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+      details: { supervisorPid: process.pid, hostPid: null },
+    });
+  });
+
   it("(control) lifecycleOrigin 'terminal' over the same live foreground run still proceeds to commit", async () => {
     await writeLiveForegroundRun();
 

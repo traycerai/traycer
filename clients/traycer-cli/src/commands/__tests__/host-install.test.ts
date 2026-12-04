@@ -1513,6 +1513,7 @@ describe("buildHostInstallCommand", () => {
     // service-install lifecycle. Production is right; the field was carried in
     // this assertion from an earlier shape of the call.
     expect(mocks.createServiceInstallLifecycleMock).toHaveBeenCalledWith({
+      command: "host install",
       environment: "production",
       bootstrap: { enableLinger: false, allowSelfInvocation: true },
       force: false,
