@@ -370,6 +370,25 @@ export class ChatSessionRegistry {
     this.sessions.forceRelease(chatSessionKey(epicId, chatId, hostId));
   }
 
+  /**
+   * End now every session of one epic whose chat `ends` names, by the chat
+   * and the host the session reads it from: leased, warm, or kept for one
+   * tile.
+   */
+  forceReleaseWhere(
+    epicId: string,
+    ends: (chatId: string, hostId: string) => boolean,
+  ): void {
+    this.sessions.transact(() => {
+      for (const entry of this.sessions.entries()) {
+        const handle = entry.session;
+        if (handle.epicId !== epicId) continue;
+        if (!ends(handle.chatId, chatSessionKeyHostId(entry.key))) continue;
+        this.sessions.discard(entry.key, "released");
+      }
+    });
+  }
+
   /** Byte pressure uses the same active-work hold as the count cap. */
   evictOldestEligibleForByteBudget(): boolean {
     return this.sessions.evictOldestEligible(

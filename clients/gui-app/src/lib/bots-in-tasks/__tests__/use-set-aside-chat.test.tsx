@@ -14,6 +14,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 
 const EPIC_ID = "epic-set-aside";
@@ -73,14 +74,43 @@ function SetAsideProbe(): null {
   return null;
 }
 
-describe("useSetAsideChat", () => {
-  it("ends a warm session of the chat when its set-aside reason arrives, with no tile of it mounted", () => {
-    warmEpic(EPIC_ID, [
-      chatProjection(CHAT_ID, { hostId: HOST_ID, userId: OWNER_ID }),
-    ]);
-    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
-    handleHostIds.set(handle, HOST_ID);
+/** The task's chat `CHAT_ID` on `HOST_ID`, open in the task registry. */
+function warmTask(): OpenEpicStoreHandle {
+  warmEpic(EPIC_ID, [
+    chatProjection(CHAT_ID, { hostId: HOST_ID, userId: OWNER_ID }),
+  ]);
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  handleHostIds.set(handle, HOST_ID);
+  return handle;
+}
+
+function setAside(handle: OpenEpicStoreHandle): void {
+  act(() => {
+    handle.store.setState({
+      chatMigration: {
+        generation: "generation-1",
+        seq: 1,
+        result: {
+          runId: 1,
+          quiet: false,
+          outcome: "done",
+          reason: null,
+          kindlessAreUpdating: false,
+          exemptChatIds: [],
+          uncheckedChatIds: [],
+          setAsideChatIds: [{ ownerUserId: OWNER_ID, chatId: CHAT_ID }],
+          counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
+        },
+        lastFinished: null,
+      },
+    });
+  });
+}
+
+describe("a set-aside chat's sessions", () => {
+  it("end with a surface of the chat mounted when the reason arrives", () => {
+    const handle = warmTask();
     const session = warmSession();
     render(
       <EpicSessionContext value={handle}>
@@ -91,26 +121,17 @@ describe("useSetAsideChat", () => {
       getChatSessionRegistry().peek(EPIC_ID, CHAT_ID, HOST_ID),
     ).not.toBeNull();
 
-    act(() => {
-      handle.store.setState({
-        chatMigration: {
-          generation: "generation-1",
-          seq: 1,
-          result: {
-            runId: 1,
-            quiet: false,
-            outcome: "done",
-            reason: null,
-            kindlessAreUpdating: false,
-            exemptChatIds: [],
-            uncheckedChatIds: [],
-            setAsideChatIds: [{ ownerUserId: OWNER_ID, chatId: CHAT_ID }],
-            counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
-          },
-          lastFinished: null,
-        },
-      });
-    });
+    setAside(handle);
+
+    expect(session.closes()).toBe(1);
+    expect(getChatSessionRegistry().peek(EPIC_ID, CHAT_ID, HOST_ID)).toBeNull();
+  });
+
+  it("end with nothing of the chat mounted when the reason arrives", () => {
+    const handle = warmTask();
+    const session = warmSession();
+
+    setAside(handle);
 
     expect(session.closes()).toBe(1);
     expect(getChatSessionRegistry().peek(EPIC_ID, CHAT_ID, HOST_ID)).toBeNull();
