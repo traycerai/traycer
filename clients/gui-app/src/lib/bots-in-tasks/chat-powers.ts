@@ -41,6 +41,15 @@ export const CHAT_POWERS_NOTICE: Readonly<
     "This chat couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
 };
 
+/** What a panel row says of a chat that is not `full`, in its state line. */
+export const CHAT_POWERS_ROW_LINE: Readonly<
+  Record<Exclude<ChatPowers, "full">, string>
+> = {
+  unchecked: "Couldn't be checked",
+  updating: "Read-only until updated",
+  "set-aside": "Couldn't be updated",
+};
+
 /** Report for a chat set aside, wherever it is shown. */
 export const SET_ASIDE_REPORT_CONTEXT = createReportIssueContext({
   title: "This chat couldn't be updated",

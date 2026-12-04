@@ -52,7 +52,12 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { TaskChatRow } from "../task-bots-model";
 import { useTaskPanelChatDrag } from "../use-task-panel-chat-drag";
 
@@ -145,6 +150,9 @@ async function renderHarness(): Promise<Harness> {
       userId: OWNER_ID,
     }),
   ]);
+  const session = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (session === null) throw new Error(`${EPIC_ID} is not warm`);
+  handleHostIds.set(session, HOST_ID);
   mounted.editor = null;
   mounted.target = null;
   mounted.unmountRow = () => undefined;
@@ -207,12 +215,14 @@ function Panel(): ReactNode {
   const thread = rows.get(THREAD_ID);
   return (
     <QueryClientProvider client={queryClient}>
-      <RootDndProvider>
-        {bot === undefined ? null : <Row chat={bot} rowKind="bot" />}
-        {thread === undefined ? null : <Row chat={thread} rowKind="thread" />}
-        <MessageBox />
-        <TargetProbe />
-      </RootDndProvider>
+      <EpicSessionContext value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}>
+        <RootDndProvider>
+          {bot === undefined ? null : <Row chat={bot} rowKind="bot" />}
+          {thread === undefined ? null : <Row chat={thread} rowKind="thread" />}
+          <MessageBox />
+          <TargetProbe />
+        </RootDndProvider>
+      </EpicSessionContext>
     </QueryClientProvider>
   );
 }
@@ -354,6 +364,62 @@ function mentionedChatIds(editor: Harness["editor"]): ReadonlyArray<unknown> {
 }
 
 describe("a task panel row dragged to a message box", () => {
+  const DONE: ChatMigrationResult = {
+    runId: 1,
+    quiet: false,
+    outcome: "done",
+    reason: null,
+    kindlessAreUpdating: false,
+    exemptChatIds: [],
+    uncheckedChatIds: [],
+    setAsideChatIds: [],
+    counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
+  };
+
+  it.each([
+    [
+      "set aside, over its stated kind",
+      { setAsideChatIds: [{ ownerUserId: OWNER_ID, chatId: BOT_ID }] },
+      "bot",
+    ],
+    ["being updated, with no kind", { kindlessAreUpdating: true }, undefined],
+  ] as const)(
+    "starts no drag from the row of a chat %s, and mentions nothing",
+    async (_state, result, chatKind) => {
+      const { editor } = await renderHarness();
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+      act(() => {
+        handle.store.setState((state) => ({
+          chats: {
+            ...state.chats,
+            byId: {
+              ...state.chats.byId,
+              [BOT_ID]: { ...state.chats.byId[BOT_ID], chatKind },
+            },
+          },
+          chatMigration: {
+            generation: "generation-1",
+            seq: 1,
+            result: { ...DONE, ...result },
+            lastFinished: null,
+          },
+        }));
+      });
+
+      startDrag(BOT_ID);
+      await moveOverMessageBox();
+
+      expect(screen.queryByTestId("task-panel-chat-drag-overlay")).toBeNull();
+      expect(keptTaskPanelChatDragSource()).toBeNull();
+      release();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(mentionedChatIds(editor)).toEqual([]);
+    },
+  );
+
   it("mentions the row's chat, with the drag overlay up while it moves", async () => {
     const { editor } = await renderHarness();
     startDrag(BOT_ID);

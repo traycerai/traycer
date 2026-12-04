@@ -11,6 +11,7 @@ import {
   type EpicCanvasTaskPanelChatDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
+import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import type { TaskChatRow } from "./task-bots-model";
 
 /** What a draggable panel row puts on its element. */
@@ -31,7 +32,9 @@ export interface TaskPanelChatDrag {
  * keyboard sensor's, so Enter and Space reach the row's own buttons as they
  * always have. A coarse pointer gets no drag at all (`useDragSourceDisabled`).
  * A control inside the row that must keep its press stops it from reaching
- * the row ({@link stopRowDrag}).
+ * the row ({@link stopRowDrag}). A chat read-only or set aside while the
+ * task's chats are updated is no drag source: a mention offers it work it
+ * cannot take.
  */
 export function useTaskPanelChatDrag(input: {
   readonly epicId: string;
@@ -43,7 +46,9 @@ export function useTaskPanelChatDrag(input: {
 }): TaskPanelChatDrag {
   const { epicId, viewTabId, sessionHostId, chat, rowKind, label } = input;
   const occurrenceId = useId();
-  const dragDisabled = useDragSourceDisabled();
+  const deviceHasNoDrag = useDragSourceDisabled();
+  const powers = useChatPowers(chat.id);
+  const dragDisabled = deviceHasNoDrag || powers !== "full";
   const data = useMemo<EpicCanvasTaskPanelChatDragData>(
     () => ({
       kind: TASK_PANEL_CHAT_DND_TYPE,

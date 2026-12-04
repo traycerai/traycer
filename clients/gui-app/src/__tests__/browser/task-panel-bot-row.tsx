@@ -16,6 +16,8 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   setWorkingAgentsOpen,
   useWorkingAgentsOpen,
@@ -35,9 +37,10 @@ import "@/index.css";
 /**
  * THE TASK PANEL'S BOT ROW, in real Chrome with real mouse and keyboard input.
  *
- * The real `TaskPanelBotsTab` in a phone-width column over three bots, one
- * idle, one working with three agents and one whose last turn failed, on a
- * host that negotiated
+ * The real `TaskPanelBotsTab` in a phone-width column over five bots, one
+ * idle, one working with three agents, one whose last turn failed, and two
+ * the task's chat migration names, one that could not be checked and one set
+ * aside, on a host that negotiated
  * `epic.createChat` at the version that shows each row's New thread. The
  * stores a click lands in are the product's own: the task's canvas (a bot
  * opened is a chat tile of its id), the bot settings dialog store and the
@@ -52,6 +55,8 @@ interface BotRowProbe {
   readonly ready: true;
   /** The chat ids of the bots open as tiles in the task's canvas. */
   readonly openedBotIds: () => ReadonlyArray<string>;
+  /** The chat ids of every chat open as a tile in the task's canvas. */
+  readonly openedChatIds: () => ReadonlyArray<string>;
   /** The bot whose settings dialog is open, or `null`. */
   readonly settingsOpenFor: () => string | null;
   /** Whether the bot's "Working with N agents" list is marked open. */
@@ -73,14 +78,27 @@ const VIEW_TAB_ID = "bot-row-tab";
 const IDLE_BOT_ID = "bot-row-idle";
 const WORKING_BOT_ID = "bot-row-working";
 const FAILED_BOT_ID = "bot-row-failed";
+const UNCHECKED_BOT_ID = "bot-row-unchecked";
+const SET_ASIDE_BOT_ID = "bot-row-set-aside";
+const UNCHECKED_THREAD_ID = "bot-row-thread-unchecked";
+const SET_ASIDE_THREAD_ID = "bot-row-thread-set-aside";
+const OWNER_ID = "bot-row-owner";
 const NOW = Date.now();
 
 function botRow(id: string, title: string): TaskChatRow {
+  return threadRow(id, title, null);
+}
+
+function threadRow(
+  id: string,
+  title: string,
+  threadOf: string | null,
+): TaskChatRow {
   return {
     id,
     title,
-    parentId: null,
-    threadOf: null,
+    parentId: threadOf,
+    threadOf,
     chatKind: null,
     appearance: undefined,
     createdAt: NOW - 60_000,
@@ -110,6 +128,35 @@ const BOTS: ReadonlyArray<TaskBotSummary> = [
     chat: botRow(FAILED_BOT_ID, "Deploy checker"),
     state: { kind: "failed" },
     threads: [],
+    archivedThreadIds: [],
+  },
+  {
+    chat: botRow(UNCHECKED_BOT_ID, "Report writer"),
+    state: { kind: "idle" },
+    threads: [],
+    archivedThreadIds: [],
+  },
+  {
+    chat: botRow(SET_ASIDE_BOT_ID, "Old helper"),
+    state: { kind: "idle" },
+    threads: [
+      {
+        chat: threadRow(UNCHECKED_THREAD_ID, "Old question", SET_ASIDE_BOT_ID),
+        botId: SET_ASIDE_BOT_ID,
+        working: false,
+        needsYou: false,
+      },
+      {
+        chat: threadRow(
+          SET_ASIDE_THREAD_ID,
+          "Older question",
+          SET_ASIDE_BOT_ID,
+        ),
+        botId: SET_ASIDE_BOT_ID,
+        working: false,
+        needsYou: false,
+      },
+    ],
     archivedThreadIds: [],
   },
 ];
@@ -195,6 +242,65 @@ const SESSION = openFixtureSession({
 });
 handleHostIds.set(SESSION, HOST_ID);
 
+// Two of the bots, and the set-aside bot's two older threads (no stated
+// kind), carry a reason while the task's chats are updated: the status lane's
+// result names them unchecked or set aside, on this host.
+SESSION.store.setState({
+  chats: {
+    allIds: [
+      UNCHECKED_BOT_ID,
+      SET_ASIDE_BOT_ID,
+      UNCHECKED_THREAD_ID,
+      SET_ASIDE_THREAD_ID,
+    ],
+    byId: {
+      [UNCHECKED_BOT_ID]: chatProjection(UNCHECKED_BOT_ID, {
+        hostId: HOST_ID,
+        userId: OWNER_ID,
+      }),
+      [SET_ASIDE_BOT_ID]: chatProjection(SET_ASIDE_BOT_ID, {
+        hostId: HOST_ID,
+        userId: OWNER_ID,
+      }),
+      [UNCHECKED_THREAD_ID]: chatProjection(UNCHECKED_THREAD_ID, {
+        hostId: HOST_ID,
+        userId: OWNER_ID,
+        parentId: SET_ASIDE_BOT_ID,
+        threadOf: SET_ASIDE_BOT_ID,
+      }),
+      [SET_ASIDE_THREAD_ID]: chatProjection(SET_ASIDE_THREAD_ID, {
+        hostId: HOST_ID,
+        userId: OWNER_ID,
+        parentId: SET_ASIDE_BOT_ID,
+        threadOf: SET_ASIDE_BOT_ID,
+      }),
+    },
+  },
+  chatMigration: {
+    generation: "bot-row-generation",
+    seq: 1,
+    result: {
+      runId: 1,
+      quiet: false,
+      outcome: "done",
+      reason: null,
+      kindlessAreUpdating: false,
+      exemptChatIds: [],
+      uncheckedChatIds: [
+        { ownerUserId: OWNER_ID, chatId: UNCHECKED_BOT_ID },
+        { ownerUserId: OWNER_ID, chatId: UNCHECKED_THREAD_ID },
+      ],
+      setAsideChatIds: [
+        { ownerUserId: OWNER_ID, chatId: SET_ASIDE_BOT_ID },
+        { ownerUserId: OWNER_ID, chatId: SET_ASIDE_THREAD_ID },
+      ],
+      counts: { labelled: 3, unchecked: 1, setAside: 1, waiting: 0 },
+    },
+    lastFinished: null,
+  },
+});
+useDesktopDialogStore.setState({ reportIssueAvailable: true });
+
 /** The bot's fresh-thread plus shows from `epic.createChat` 1.6 on. */
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
@@ -204,20 +310,22 @@ const seededCanvas = useEpicCanvasStore.getState();
 
 const BOT_IDS: ReadonlySet<string> = new Set(BOTS.map((bot) => bot.chat.id));
 
-/** A thread the plus opens is a chat tile too, so only the bots' ids count. */
-function openedBotIds(): ReadonlyArray<string> {
+function openedChatIds(): ReadonlyArray<string> {
   const ids: string[] = [];
   for (const canvas of Object.values(
     useEpicCanvasStore.getState().canvasByTabId,
   )) {
     if (canvas === undefined) continue;
     for (const ref of Object.values(canvas.tilesByInstanceId)) {
-      if (ref !== undefined && ref.type === "chat" && BOT_IDS.has(ref.id)) {
-        ids.push(ref.id);
-      }
+      if (ref !== undefined && ref.type === "chat") ids.push(ref.id);
     }
   }
   return ids;
+}
+
+/** A thread the plus opens is a chat tile too, so only the bots' ids count. */
+function openedBotIds(): ReadonlyArray<string> {
+  return openedChatIds().filter((id) => BOT_IDS.has(id));
 }
 
 let agentsOpen: Readonly<Record<string, boolean>> = {};
@@ -237,6 +345,7 @@ function buildProbe(): BotRowProbe {
   return {
     ready: true,
     openedBotIds,
+    openedChatIds,
     settingsOpenFor: () =>
       useBotSettingsDialogStore.getState().target?.botChatId ?? null,
     agentsOpenFor: (chatId) => agentsOpen[chatId],

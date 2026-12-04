@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Plus, Settings } from "lucide-react";
+import { Lock, Plus, Settings } from "lucide-react";
 import {
   FailedIcon,
   NeedsYouDot,
@@ -13,12 +13,19 @@ import {
   addBotAction,
   botStartsThreads,
 } from "@/components/task-bots/task-panel-actions";
+import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { SET_CHAT_ARCHIVED_METHOD } from "@/hooks/epic/use-chat-archive-support";
 import { useEpicArchiveChats } from "@/hooks/epic/use-epic-chat-mutations";
 import { useRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { openThread, startFreshThread } from "@/lib/bots-in-tasks";
+import {
+  CHAT_POWERS_ROW_LINE,
+  SET_ASIDE_REPORT_CONTEXT,
+  type ChatPowers,
+} from "@/lib/bots-in-tasks/chat-powers";
+import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { epicMutationKeys } from "@/lib/query-keys";
@@ -346,6 +353,10 @@ function TaskBotBlock(props: {
  *
  * The row drags to a message box to mention the bot. The gear, the + and the
  * state link keep their press from starting it.
+ *
+ * While the task's chats are updated, a bot that carries a reason says so in
+ * its state line, unless it is working. One set aside does not open: its name
+ * is no control, and Report stands where the gear and the + would be.
  */
 function TaskBotRow(props: {
   readonly epicId: string;
@@ -360,6 +371,7 @@ function TaskBotRow(props: {
 }): ReactNode {
   const { epicId, bot, line, startsThreads, revealed } = props;
   const title = displayTitle(bot.chat.title, "bot");
+  const powers = useChatPowers(bot.chat.id);
   const {
     setNodeRef: dragRef,
     onPointerDown,
@@ -379,6 +391,7 @@ function TaskBotRow(props: {
       onPointerDown={onPointerDown}
       data-testid="task-panel-bot-row"
       data-chat-id={bot.chat.id}
+      data-chat-powers={powers}
       data-sidebar-node-id={bot.chat.id}
       className={cn(
         "group/bot relative flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-foreground/6",
@@ -400,53 +413,32 @@ function TaskBotRow(props: {
         )}
       >
         <div className="flex min-w-0 items-center gap-1.5">
-          <button
-            type="button"
-            className={cn(
-              "min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
-              cursorClass,
-            )}
-            onClick={() => {
-              openBotTab(epicId, bot.chat, props.sessionHostId);
-            }}
-          >
-            {title}
-          </button>
-        </div>
-        {bot.state.kind === "working" ? (
-          <TooltipWrapper
-            label="Show these agents"
-            side="top"
-            sideOffset={undefined}
-            align={undefined}
-          >
+          {powers === "set-aside" ? (
+            <span className="min-w-0 truncate text-ui-sm text-foreground">
+              {title}
+            </span>
+          ) : (
             <button
               type="button"
-              aria-label={`${line}: show these agents`}
-              className="relative -mx-1 flex w-fit max-w-full min-w-0 items-center gap-1.5 truncate rounded-sm px-1 text-start text-ui-xs text-muted-foreground outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-              onPointerDown={stopRowDrag}
+              className={cn(
+                "min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
+                cursorClass,
+              )}
               onClick={() => {
-                openBotAgents(epicId, bot.chat, props.sessionHostId);
+                openBotTab(epicId, bot.chat, props.sessionHostId);
               }}
             >
-              <WorkingDots />
-              <span className="truncate">{line}</span>
+              {title}
             </button>
-          </TooltipWrapper>
-        ) : (
-          <span
-            className={cn(
-              "flex min-w-0 items-center gap-1.5 truncate text-ui-xs",
-              bot.state.kind === "needs-you" && "text-warning-foreground",
-              bot.state.kind === "failed" && "text-destructive",
-              bot.state.kind === "idle" && "text-muted-foreground",
-            )}
-          >
-            {bot.state.kind === "needs-you" ? <NeedsYouDot /> : null}
-            {bot.state.kind === "failed" ? <FailedIcon /> : null}
-            <span className="truncate">{line}</span>
-          </span>
-        )}
+          )}
+        </div>
+        <TaskBotRowLine
+          epicId={epicId}
+          sessionHostId={props.sessionHostId}
+          bot={bot}
+          line={line}
+          powers={powers}
+        />
       </div>
       {/* Shown by opacity, never by display: the dialog the gear opens
             gives focus back to the gear on close, which a hidden gear cannot
@@ -460,15 +452,24 @@ function TaskBotRow(props: {
         )}
         onPointerDown={stopRowDrag}
       >
-        <PanelIconButton
-          label="Bot settings"
-          onClick={() => {
-            openBotSettings(epicId, bot.chat.id);
-          }}
-        >
-          <Settings />
-        </PanelIconButton>
-        {startsThreads ? (
+        {powers === "set-aside" ? (
+          <ReportIssueAction
+            context={SET_ASIDE_REPORT_CONTEXT}
+            presentation="icon"
+            variant="muted"
+            className={undefined}
+          />
+        ) : (
+          <PanelIconButton
+            label="Bot settings"
+            onClick={() => {
+              openBotSettings(epicId, bot.chat.id);
+            }}
+          >
+            <Settings />
+          </PanelIconButton>
+        )}
+        {startsThreads && powers !== "set-aside" ? (
           <TooltipWrapper
             label="New thread"
             side="top"
@@ -570,6 +571,7 @@ function TaskThreadRow(props: {
     sessionHostId: props.sessionHostId,
   });
   const inFront = useInFrontOnCanvas([thread.chat.id]);
+  const powers = useChatPowers(thread.chat.id);
   const {
     setNodeRef: dragRef,
     onPointerDown,
@@ -583,17 +585,36 @@ function TaskThreadRow(props: {
     rowKind: "thread",
     label: title,
   });
+  // Set aside: it does not open, and Report is all it offers.
+  if (powers === "set-aside") {
+    return (
+      <div
+        data-testid="task-panel-thread-row"
+        data-chat-powers={powers}
+        className={cn(THREAD_ROW_CLASS, "text-foreground/75")}
+      >
+        <Lock className="size-3 shrink-0" aria-hidden />
+        <span className="min-w-0 flex-1 truncate">{title}</span>
+        <span className="sr-only">{CHAT_POWERS_ROW_LINE[powers]}</span>
+        <ReportIssueAction
+          context={SET_ASIDE_REPORT_CONTEXT}
+          presentation="icon"
+          variant="muted"
+          className={undefined}
+        />
+      </div>
+    );
+  }
   return (
     <button
       ref={dragRef}
       onPointerDown={onPointerDown}
       type="button"
       data-testid="task-panel-thread-row"
+      data-chat-powers={powers}
       className={cn(
-        "relative ms-3 flex min-h-7 min-w-0 items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-xs outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
-        // The elbow from the bot down to this thread: the first one starts
-        // at the bot's row, each later one runs on from the thread above.
-        "before:pointer-events-none before:absolute before:-start-3 before:-top-4 before:h-[calc(50%+1rem)] before:w-2.25 before:rounded-es-md before:border-s-[1.5px] before:border-b-[1.5px] before:border-border first:before:-top-0.75 first:before:h-[calc(50%+0.1875rem)]",
+        THREAD_ROW_CLASS,
+        "hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
         props.unread ? "font-semibold text-foreground" : "text-foreground/75",
         inFront && "bg-foreground/6",
         cursorClass,
@@ -603,9 +624,87 @@ function TaskThreadRow(props: {
         openThread(props.epicId, thread.chat.id);
       }}
     >
+      {powers === "full" ? null : (
+        <Lock className="size-3 shrink-0" aria-hidden />
+      )}
       <span className="min-w-0 flex-1 truncate">{title}</span>
+      {powers === "full" ? null : (
+        <span className="sr-only">{CHAT_POWERS_ROW_LINE[powers]}</span>
+      )}
       {thread.working ? <WorkingDots /> : null}
       {thread.needsYou ? <PanelNeedsYouDot /> : null}
     </button>
+  );
+}
+
+/**
+ * A thread row's box, with the elbow from the bot down to it: the first one
+ * starts at the bot's row, each later one runs on from the thread above.
+ */
+const THREAD_ROW_CLASS =
+  "relative ms-3 flex min-h-7 min-w-0 items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-xs outline-none before:pointer-events-none before:absolute before:-start-3 before:-top-4 before:h-[calc(50%+1rem)] before:w-2.25 before:rounded-es-md before:border-s-[1.5px] before:border-b-[1.5px] before:border-border first:before:-top-0.75 first:before:h-[calc(50%+0.1875rem)]";
+
+/**
+ * A bot row's second line: the link to its working agents while it works,
+ * else why it is read-only or set aside while the task's chats are updated,
+ * else its state.
+ */
+function TaskBotRowLine(props: {
+  readonly epicId: string;
+  readonly sessionHostId: string;
+  readonly bot: TaskBotSummary;
+  readonly line: string;
+  readonly powers: ChatPowers;
+}): ReactNode {
+  const { epicId, bot, line, powers } = props;
+  if (bot.state.kind === "working") {
+    return (
+      <TooltipWrapper
+        label="Show these agents"
+        side="top"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <button
+          type="button"
+          aria-label={`${line}: show these agents`}
+          className="relative -mx-1 flex w-fit max-w-full min-w-0 items-center gap-1.5 truncate rounded-sm px-1 text-start text-ui-xs text-muted-foreground outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+          onPointerDown={stopRowDrag}
+          onClick={() => {
+            openBotAgents(epicId, bot.chat, props.sessionHostId);
+          }}
+        >
+          <WorkingDots />
+          <span className="truncate">{line}</span>
+        </button>
+      </TooltipWrapper>
+    );
+  }
+  if (powers !== "full") return <ChatPowersLine powers={powers} />;
+  return (
+    <span
+      className={cn(
+        "flex min-w-0 items-center gap-1.5 truncate text-ui-xs",
+        bot.state.kind === "needs-you" && "text-warning-foreground",
+        bot.state.kind === "failed" && "text-destructive",
+        bot.state.kind === "idle" && "text-muted-foreground",
+      )}
+    >
+      {bot.state.kind === "needs-you" ? <NeedsYouDot /> : null}
+      {bot.state.kind === "failed" ? <FailedIcon /> : null}
+      <span className="truncate">{line}</span>
+    </span>
+  );
+}
+
+/** Why a bot's row is read-only or set aside, in place of its state line. */
+function ChatPowersLine(props: {
+  readonly powers: Exclude<ChatPowers, "full">;
+}): ReactNode {
+  return (
+    <span className="flex min-w-0 items-center gap-1.5 truncate text-ui-xs text-muted-foreground">
+      <Lock className="size-3 shrink-0" aria-hidden />
+      <span className="truncate">{CHAT_POWERS_ROW_LINE[props.powers]}</span>
+    </span>
   );
 }

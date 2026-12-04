@@ -1,6 +1,12 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 import { layoutEditorUse, sharedPage } from "./support/layout-editor/pages.ts";
@@ -12,17 +18,26 @@ import { layoutEditorUse, sharedPage } from "./support/layout-editor/pages.ts";
 // idle bot, a working bot and a bot whose last turn failed, which reads
 // Failed as a chat that failed does.
 //
-// Pictures: the failed row is attached; TASK_PANEL_BOT_ROW_SHOTS_DIR=<dir>
-// also writes it into <dir>.
+// Two more bots carry a reason while the task's chats are updated: one that
+// could not be checked still opens and says why; one set aside opens nothing
+// and offers Report alone, which the keyboard reaches.
+//
+// Pictures: the failed, unchecked and set-aside rows are attached;
+// TASK_PANEL_BOT_ROW_SHOTS_DIR=<dir> also writes them into <dir>.
 
 const IDLE_BOT_ID = "bot-row-idle";
 const WORKING_BOT_ID = "bot-row-working";
 const FAILED_BOT_ID = "bot-row-failed";
+const UNCHECKED_BOT_ID = "bot-row-unchecked";
+const SET_ASIDE_BOT_ID = "bot-row-set-aside";
+const UNCHECKED_THREAD_ID = "bot-row-thread-unchecked";
+const SET_ASIDE_THREAD_ID = "bot-row-thread-set-aside";
 const SHOTS_DIR = process.env.TASK_PANEL_BOT_ROW_SHOTS_DIR;
 const IDLE_BOT_NAME = "Release helper";
 
 interface BotRowProbe {
   readonly openedBotIds: () => ReadonlyArray<string>;
+  readonly openedChatIds: () => ReadonlyArray<string>;
   readonly settingsOpenFor: () => string | null;
   readonly agentsOpenFor: (chatId: string) => boolean;
   readonly clickedControls: () => ReadonlyArray<string>;
@@ -241,20 +256,108 @@ test("a failed bot's row reads Failed in the failure colour with the chat failur
     iconInFailureColour: true,
   });
 
-  const shot = await row.screenshot();
-  await testInfo.attach("task-panel-bot-row-failed", {
-    body: shot,
-    contentType: "image/png",
-  });
-  if (SHOTS_DIR !== undefined) {
-    await mkdir(SHOTS_DIR, { recursive: true });
-    await writeFile(
-      path.join(SHOTS_DIR, "task-panel-bot-row-failed.png"),
-      shot,
-    );
-  }
+  await pictureOf(row, testInfo, "task-panel-bot-row-failed");
 
   const point = await centreOf(line);
   await page.mouse.click(point.x, point.y);
   await expect.poll(() => openedBotIds(page)).toEqual([FAILED_BOT_ID]);
 });
+
+test("a bot that could not be checked says so behind a lock in its state line, and still opens", async () => {
+  const page = getPage();
+  const row = rowOf(page, UNCHECKED_BOT_ID);
+  const line = row.getByText("Couldn't be checked", { exact: true });
+  await expect(line).toBeVisible();
+  await expect(row.locator("svg.lucide-lock")).toHaveCount(1);
+  await pictureOf(row, test.info(), "task-panel-bot-row-unchecked");
+
+  const point = await centreOf(line);
+  await page.mouse.click(point.x, point.y);
+  await expect.poll(() => openedBotIds(page)).toEqual([UNCHECKED_BOT_ID]);
+});
+
+test("a set-aside bot's row opens nothing wherever it is pressed, and offers Report alone", async () => {
+  const page = getPage();
+  const row = rowOf(page, SET_ASIDE_BOT_ID);
+  await expect(
+    row.getByText("Couldn't be updated", { exact: true }),
+  ).toBeVisible();
+  await expect(row.getByRole("button")).toHaveCount(1);
+  await expect(row.getByRole("button")).toHaveAccessibleName("Report issue");
+  await pictureOf(row, test.info(), "task-panel-bot-row-set-aside");
+
+  for (const target of [
+    page.getByTestId(`bot-mascot-${SET_ASIDE_BOT_ID}`),
+    row.getByText("Old helper", { exact: true }),
+    row.getByText("Couldn't be updated", { exact: true }),
+  ]) {
+    const point = await centreOf(target);
+    await page.mouse.click(point.x, point.y);
+  }
+  await nextFrames(page, 2);
+
+  expect(await openedBotIds(page)).toEqual([]);
+  expect(await settingsOpenFor(page)).toBeNull();
+});
+
+test("Tab reaches a set-aside bot's Report from the row above it", async () => {
+  const page = getPage();
+  await rowOf(page, UNCHECKED_BOT_ID)
+    .getByRole("button", { name: "New thread", exact: true })
+    .focus();
+
+  await page.keyboard.press("Tab");
+
+  await expect(page.locator(":focus")).toHaveAccessibleName("Report issue");
+  await expect(rowOf(page, SET_ASIDE_BOT_ID).locator(":focus")).toHaveCount(1);
+});
+
+test("a thread that could not be checked still opens, and names its reason to assistive technology", async () => {
+  const page = getPage();
+  const row = threadRowOf(page, "unchecked");
+  await expect(row).toHaveAccessibleName("Old question Couldn't be checked");
+  await expect(row.locator("svg.lucide-lock")).toHaveCount(1);
+
+  const point = await centreOf(row);
+  await page.mouse.click(point.x, point.y);
+
+  await expect
+    .poll(() => page.evaluate(() => window.__botRowProbe?.openedChatIds()))
+    .toEqual([UNCHECKED_THREAD_ID]);
+});
+
+test("a set-aside thread opens nothing when pressed, and offers Report alone", async () => {
+  const page = getPage();
+  const row = threadRowOf(page, "set-aside");
+  await expect(row.getByRole("button")).toHaveCount(1);
+  await expect(row.getByRole("button")).toHaveAccessibleName("Report issue");
+
+  const point = await centreOf(
+    row.getByText("Older question", { exact: true }),
+  );
+  await page.mouse.click(point.x, point.y);
+  await nextFrames(page, 2);
+
+  expect(
+    await page.evaluate(() => window.__botRowProbe?.openedChatIds()),
+  ).not.toContain(SET_ASIDE_THREAD_ID);
+});
+
+function threadRowOf(page: Page, powers: "unchecked" | "set-aside"): Locator {
+  return page.locator(
+    `[data-testid="task-panel-thread-row"][data-chat-powers="${powers}"]`,
+  );
+}
+
+/** The row's picture, attached and, with a shots directory, written into it. */
+async function pictureOf(
+  row: Locator,
+  testInfo: TestInfo,
+  name: string,
+): Promise<void> {
+  const shot = await row.screenshot();
+  await testInfo.attach(name, { body: shot, contentType: "image/png" });
+  if (SHOTS_DIR === undefined) return;
+  await mkdir(SHOTS_DIR, { recursive: true });
+  await writeFile(path.join(SHOTS_DIR, `${name}.png`), shot);
+}
