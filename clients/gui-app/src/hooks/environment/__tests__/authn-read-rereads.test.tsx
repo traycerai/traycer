@@ -28,7 +28,6 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
-import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { useSecretsRead } from "@/hooks/environment/use-environment-secrets-calls";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -65,10 +64,10 @@ afterEach(() => {
   useSettingsEnvironmentPickStore.setState({ pick: null });
 });
 
-function RotationReader(): ReactNode {
+function RotationReader(props: { readonly secretId: string }): ReactNode {
   useSecretsRead({
     method: "environment.secrets.rotation",
-    params: { environmentId: ENVIRONMENT_ID, secretId: SECRET_ID },
+    params: { environmentId: ENVIRONMENT_ID, secretId: props.secretId },
     enabled: true,
     poll: false,
   });
@@ -79,21 +78,6 @@ function SecretsListReader(): ReactNode {
   useSecretsRead({
     method: "environment.secrets.list",
     params: { environmentId: ENVIRONMENT_ID },
-    enabled: true,
-    poll: false,
-  });
-  return null;
-}
-
-function HistoryReader(props: { readonly subjectKey: string }): ReactNode {
-  useEnvironmentCloudQuery({
-    method: "environment.history",
-    params: {
-      environmentId: ENVIRONMENT_ID,
-      subject: { kind: "variable", key: props.subjectKey },
-    },
-    cacheKeyIdentity: [],
-    mapResponse: (response) => response,
     enabled: true,
     poll: false,
   });
@@ -129,11 +113,6 @@ function mountWindowHost(revision: { current: number }): TeamPageHarness {
       rotation: null,
       lastVerify: null,
     }),
-    "environment.history": () => ({
-      entries: [],
-      readerScope: "full",
-      hostStates: [],
-    }),
   });
   recordNegotiatedHostManifest(LOCAL_HOST_ID, {
     "environment.status": { major: 1, minor: 1 },
@@ -152,18 +131,15 @@ function readsOf(harness: TeamPageHarness, method: string): number {
   return harness.paramsOf(method).length;
 }
 
-function historyReadsOf(harness: TeamPageHarness, key: string): number {
+function rotationReadsOf(harness: TeamPageHarness, secretId: string): number {
   return harness
-    .paramsOf("environment.history")
+    .paramsOf("environment.secrets.rotation")
     .filter(
       (params) =>
         typeof params === "object" &&
         params !== null &&
-        "subject" in params &&
-        typeof params.subject === "object" &&
-        params.subject !== null &&
-        "key" in params.subject &&
-        params.subject.key === key,
+        "secretId" in params &&
+        params.secretId === secretId,
     ).length;
 }
 
@@ -174,7 +150,7 @@ describe("a Personal page on a computer that runs Personal", () => {
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
     render(
       <PersonalPageFrame section="shell">
-        <RotationReader />
+        <RotationReader secretId={SECRET_ID} />
       </PersonalPageFrame>,
       { wrapper: harness.Wrapper },
     );
@@ -199,7 +175,7 @@ describe("a Personal page on a computer that runs Personal", () => {
 });
 
 describe("a Local row's page", () => {
-  it("reads authn's secrets and the history its page shows again on focus, and not a history nobody observes", async () => {
+  it("reads authn's secrets and the rotation its page shows again on focus, and not a rotation nobody observes", async () => {
     const harness = mountWindowHost({ current: 1 });
     useSettingsEnvironmentPickStore.setState({
       pick: { kind: "local", hostId: LOCAL_HOST_ID, hostName: "Studio" },
@@ -207,15 +183,15 @@ describe("a Local row's page", () => {
     const page = (shown: boolean): ReactNode => (
       <PersonalPageFrame section="secrets">
         <SecretsListReader />
-        <HistoryReader subjectKey="SHOWN" />
-        {shown ? <HistoryReader subjectKey="UNOBSERVED" /> : null}
+        <RotationReader secretId="SHOWN" />
+        {shown ? <RotationReader secretId="UNOBSERVED" /> : null}
       </PersonalPageFrame>
     );
     const view = render(page(true), { wrapper: harness.Wrapper });
     await waitFor(() => {
       expect(readsOf(harness, "environment.secrets.list")).toBe(1);
-      expect(historyReadsOf(harness, "SHOWN")).toBe(1);
-      expect(historyReadsOf(harness, "UNOBSERVED")).toBe(1);
+      expect(rotationReadsOf(harness, "SHOWN")).toBe(1);
+      expect(rotationReadsOf(harness, "UNOBSERVED")).toBe(1);
     });
     await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
     view.rerender(page(false));
@@ -226,9 +202,9 @@ describe("a Local row's page", () => {
 
     await waitFor(() => {
       expect(readsOf(harness, "environment.secrets.list")).toBe(2);
-      expect(historyReadsOf(harness, "SHOWN")).toBe(2);
+      expect(rotationReadsOf(harness, "SHOWN")).toBe(2);
     });
     await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
-    expect(historyReadsOf(harness, "UNOBSERVED")).toBe(1);
+    expect(rotationReadsOf(harness, "UNOBSERVED")).toBe(1);
   });
 });

@@ -72,6 +72,12 @@ const REFUSAL_ID = /^(remote-\d+)#(\d+)-no-host-(\d+)$/;
 const MINUTE_MS = 60_000;
 /** Past the open-ack deadline several times over. */
 const WELL_PAST_OPEN_ACK_TIMEOUT_MS = SESSION_OPEN_ACK_TIMEOUT_MS * 4;
+/**
+ * The first three backoff waits of a never-ready session, then the fourth, with
+ * `Math.random` pinned to 0.5: three quarters of 1 s, 2 s, 4 s and 8 s.
+ */
+const FAILED_DIAL_WAITS_MS = [750, 1_500, 3_000] as const;
+const NEXT_RUNG_WAIT_MS = 6_000;
 
 const emptyRpcRegistry: VersionedRpcRegistry = defineVersionedRpcRegistry({});
 const emptyStreamRegistry: VersionedStreamRpcRegistry =
@@ -109,6 +115,11 @@ class FakeSocket implements StreamWebSocketLike {
     this.closeCalls += 1;
   }
 
+  /** The leg dies under the session. */
+  drop(): void {
+    this.onclose?.({ code: 1006, reason: "drop", wasClean: false });
+  }
+
   deliverControl(type: "host_detached" | "host_attached"): void {
     this.onmessage?.({ type: "text", data: JSON.stringify({ type }) });
   }
@@ -131,8 +142,28 @@ class FakeRelay {
     readonly bytes: Uint8Array;
   } | null = null;
 
+  private readonly binarySendListeners = new Set<() => void>();
+
   get hostStaticPublicKey(): Uint8Array {
     return this.hostKeys.publicKey;
+  }
+
+  /**
+   * The `legNumber`th leg (1-based) once it has sent its Noise initiator.
+   * Unlike `vi.waitFor`, awaiting this never moves the fake clock.
+   */
+  initiatorSentOn(legNumber: number): Promise<FakeSocket> {
+    return new Promise((resolve) => {
+      const check = (): void => {
+        const socket = this.sockets[legNumber - 1];
+        if (socket !== undefined && socket.binarySends.length > 0) {
+          this.binarySendListeners.delete(check);
+          resolve(socket);
+        }
+      };
+      this.binarySendListeners.add(check);
+      check();
+    });
   }
 
   readonly factory: IStreamWebSocketFactory = {
@@ -175,6 +206,9 @@ class FakeRelay {
         });
       }
       return;
+    }
+    for (const listener of this.binarySendListeners) {
+      listener();
     }
     if (this.hostless) {
       queueMicrotask(() => {
@@ -390,6 +424,44 @@ function expectStillOneParkedSocket(
   expect(relay.sockets[0]?.closeCalls).toBe(0);
   expect(spies.reportDialIndeterminate).not.toHaveBeenCalled();
   expect(spies.reportDialSuccess).not.toHaveBeenCalled();
+}
+
+/**
+ * Drops `socket` and proves the redial waits exactly `waitMs`. A dial's first
+ * act is its grant request, made in the call that starts it.
+ */
+async function expectRedialAfterDrop(
+  grants: Mock<AttachGrantProvider>,
+  socket: FakeSocket,
+  waitMs: number,
+): Promise<void> {
+  const requested = grants.mock.calls.length;
+  socket.drop();
+  await vi.advanceTimersByTimeAsync(waitMs - 1);
+  expect(grants).toHaveBeenCalledTimes(requested);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(grants).toHaveBeenCalledTimes(requested + 1);
+}
+
+/**
+ * An outage raises the backoff: three dials in a row lose their leg
+ * mid-handshake, then the fourth parks for an absent computer. The next failure
+ * is due `NEXT_RUNG_WAIT_MS`.
+ */
+async function parkAfterFailedDials(
+  relay: FakeRelay,
+  session: ParkedSession,
+  grants: Mock<AttachGrantProvider>,
+): Promise<FakeSocket> {
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
+  relay.hostless = false;
+  session.start();
+  for (const [index, waitMs] of FAILED_DIAL_WAITS_MS.entries()) {
+    const leg = await relay.initiatorSentOn(index + 1);
+    relay.hostless = index === FAILED_DIAL_WAITS_MS.length - 1;
+    await expectRedialAfterDrop(grants, leg, waitMs);
+  }
+  return relay.initiatorSentOn(FAILED_DIAL_WAITS_MS.length + 1);
 }
 
 interface CallOutcome {
@@ -645,9 +717,7 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
       // The host announces itself (the relay's one `host_attached` site) but
       // is still hostless for the NEXT attach, which therefore parks again.
       relay.sockets[0]?.deliverControl("host_attached");
-      // The redial waits out its first backoff rung (1 s, jittered), and its
-      // dial passes through real async work (key import).
-      await vi.advanceTimersByTimeAsync(5_000);
+      // The dial passes through real async work (key import).
       await vi.waitFor(() => {
         expect(relay.sockets).toHaveLength(2);
       });
@@ -661,6 +731,51 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
       expect(second.slice(0, 3)).toEqual([1, 2, 3]);
       expect(relay.sockets).toHaveLength(2);
       expect(session.isClosed()).toBe(false);
+    } finally {
+      session.close();
+    }
+  });
+
+  it("dials in the host_attached call that ends a park, arming no backoff and spending no rung", async () => {
+    const relay = new FakeRelay();
+    const spies = buildEvidence();
+    const grants = okGrantProvider();
+    const session = buildSession(relay, spies.evidence, grants);
+    try {
+      const parked = await parkAfterFailedDials(relay, session, grants);
+      expect(refusalNumbers(spies, 4)).toEqual([1]);
+      const requested = grants.mock.calls.length;
+      const attachedAt = Date.now();
+
+      relay.hostless = false;
+      parked.deliverControl("host_attached");
+
+      expect(grants).toHaveBeenCalledTimes(requested + 1);
+      // The park's timers went with its connection, and no backoff replaced
+      // them.
+      expect(vi.getTimerCount()).toBe(0);
+      const redial = await relay.initiatorSentOn(5);
+      expect(Date.now()).toBe(attachedAt);
+      expect(parked.closeCalls).toBe(1);
+
+      // That dial failing is a real failure, due the wait that was next before
+      // the computer came back.
+      await expectRedialAfterDrop(grants, redial, NEXT_RUNG_WAIT_MS);
+    } finally {
+      session.close();
+    }
+  });
+
+  it("waits out the raised backoff when a parked leg drops instead", async () => {
+    const relay = new FakeRelay();
+    const spies = buildEvidence();
+    const grants = okGrantProvider();
+    const session = buildSession(relay, spies.evidence, grants);
+    try {
+      const parked = await parkAfterFailedDials(relay, session, grants);
+      expect(refusalNumbers(spies, 4)).toEqual([1]);
+
+      await expectRedialAfterDrop(grants, parked, NEXT_RUNG_WAIT_MS);
     } finally {
       session.close();
     }

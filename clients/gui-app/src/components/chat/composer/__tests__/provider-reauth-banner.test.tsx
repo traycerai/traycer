@@ -64,7 +64,7 @@ type AwaitLoginVariables = {
     readonly providerId: string;
     readonly profileId: string | null;
   };
-  readonly signal: AbortSignal | undefined;
+  readonly signal: AbortSignal;
   readonly readsProfileOutcome: boolean;
 };
 // Mirrors `providers.cancelLogin`'s request fields the mocked hook forwards -

@@ -238,6 +238,7 @@ const LOCAL_PLANES = {
 const MOVE_ATTEMPT = {
   attemptId: ATTEMPT_ID,
   acceptanceId: ACCEPTANCE_ID,
+  target: { kind: "personal" },
 } as const;
 
 /** The computer's status while its accepted move runs: `applied` of `total` items done. */

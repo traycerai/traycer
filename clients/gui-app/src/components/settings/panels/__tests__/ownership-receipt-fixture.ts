@@ -4,5 +4,5 @@ import type { OwnershipReceipt } from "@/components/settings/panels/host-overvie
 export const NO_RECEIPT: OwnershipReceipt = {
   line: null,
   show: () => undefined,
-  giveStarted: () => undefined,
+  giveSent: () => () => undefined,
 };

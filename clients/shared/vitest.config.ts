@@ -1,8 +1,10 @@
 import { resolve as resolveTestSetup } from "node:path";
 import { defineConfig } from "vitest/config";
 import path from "path";
+import { vitestRunTemp } from "../../scripts/vitest-run-temp";
 
 export default defineConfig({
+  plugins: [vitestRunTemp()],
   resolve: {
     alias: [
       {

@@ -9,6 +9,7 @@ interface TeamProfileActionRequest {
   readonly profileId: string;
 }
 
+/** A team page names its environment; no computer's placement chose it, so its writes name no computer. */
 export function useTeamProfileActions(reread: () => Promise<unknown>) {
   const auth = useAuthService();
   const signOut = useMutation({
@@ -16,7 +17,7 @@ export function useTeamProfileActions(reread: () => Promise<unknown>) {
     retry: false,
     mutationFn: async (request: TeamProfileActionRequest) => {
       const result = await auth.signOutProfileRecord(
-        request.environmentId,
+        { environmentId: request.environmentId, expectedHost: null },
         request.providerId,
         request.profileId,
         null,
@@ -31,7 +32,7 @@ export function useTeamProfileActions(reread: () => Promise<unknown>) {
     retry: false,
     mutationFn: async (request: TeamProfileActionRequest) => {
       const result = await auth.removeProfileRecord(
-        request.environmentId,
+        { environmentId: request.environmentId, expectedHost: null },
         request.providerId,
         request.profileId,
         null,
@@ -48,7 +49,7 @@ export function useTeamProfileActions(reread: () => Promise<unknown>) {
       request: TeamProfileActionRequest & { readonly label: string },
     ) => {
       const result = await auth.nameProfileRecord(
-        request.environmentId,
+        { environmentId: request.environmentId, expectedHost: null },
         request.providerId,
         { profileId: request.profileId, name: request.label },
         null,

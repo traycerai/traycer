@@ -1,9 +1,9 @@
-// The configuration, MCP, policy, history and plans methods answered by authn
-// directly, in the shapes the host's forwarder answered.
+// The configuration, MCP, policy and plans methods answered by authn directly,
+// in the shapes the host's forwarder answered. The history is
+// `configuration-hosts.ts`'s.
 import { z } from "zod";
 import {
   environmentConfigurationRevisionResponseSchema,
-  environmentHistoryResponseSchema,
   type environmentConfigurationMcpServerDeleteRequestSchema,
   type environmentConfigurationMcpServerSetEnabledRequestSchema,
   type EnvironmentConfigurationItemDeleteRequest,
@@ -16,8 +16,6 @@ import {
   type EnvironmentConfigurationPolicyPutRequest,
   type EnvironmentConfigurationRevisionResponse,
   type EnvironmentConfigurationWriteResponse,
-  type EnvironmentHistoryRequest,
-  type EnvironmentHistoryResponse,
   type EnvironmentPlansListResponse,
   type EnvironmentPlansUnlinkResponse,
 } from "@traycer/protocol/host/environment/configuration-contracts";
@@ -54,9 +52,12 @@ import {
   readSettingsWithCapabilities,
   sendSettings,
   settingsRefusal,
+  writeSettingsForHost,
   type EnvironmentAnswer,
   type EnvironmentCloud,
 } from "./environment-cloud";
+import { readConfigurationHistoryAnswer } from "./configuration-hosts";
+import { isHostNotBound } from "./expected-host";
 
 function mutationOutcome(answer: EnvironmentAnswer): {
   outcome: "saved" | "forbidden" | "refused";
@@ -126,19 +127,15 @@ async function itemWriteOutcome(
       if (current === null) return { outcome: "conflict", current: null };
       let changedBy: string | null = null;
       try {
-        const query = new URLSearchParams({ subject: `${kind}:${key}` });
-        const history = parseSettings(
-          await sendSettings(
-            cloud,
-            "GET",
-            `${environmentPath(environmentId)}/history?${query.toString()}`,
-            null,
-          ),
-          environmentHistoryResponseSchema,
-        );
-        const matching = history.entries.filter(
-          (entry) => entry.at === current.updatedAt && entry.actor !== null,
-        );
+        const history = await readConfigurationHistoryAnswer(cloud, {
+          environmentId,
+          subject: { kind, key },
+        });
+        const matching = history
+          .entries()
+          .filter(
+            (entry) => entry.at === current.updatedAt && entry.actor !== null,
+          );
         if (matching.length === 1)
           changedBy = matching[0]?.actor?.label ?? null;
       } catch {
@@ -622,30 +619,6 @@ export async function putConfigurationPolicy(
   );
 }
 
-export async function readConfigurationHistory(
-  cloud: EnvironmentCloud,
-  request: EnvironmentHistoryRequest,
-): Promise<EnvironmentHistoryResponse> {
-  const query = new URLSearchParams();
-  if (request.subject !== null) {
-    query.set("subject", `${request.subject.kind}:${request.subject.key}`);
-  }
-  const history = parseSettings(
-    await sendSettings(
-      cloud,
-      "GET",
-      `${environmentPath(request.environmentId)}/history${query.size === 0 ? "" : `?${query.toString()}`}`,
-      null,
-    ),
-    environmentHistoryResponseSchema,
-  );
-  // The contract is newest first; authn lists oldest first. `toSorted` is stable.
-  return {
-    ...history,
-    entries: history.entries.toSorted((a, b) => b.at - a.at),
-  };
-}
-
 function planStatus(
   connection: AuthnHarnessConnection,
 ): "linked" | "pending" | "expired" | "empty" {
@@ -766,6 +739,10 @@ export async function readManagedProfileBinding(
   };
 }
 
+function planUnlinkPath(environmentId: string, profileId: string): string {
+  return `${environmentPath(environmentId)}/secrets/harness-connections/${encodeURIComponent(profileId)}`;
+}
+
 export async function unlinkConfigurationPlan(
   cloud: EnvironmentCloud,
   environmentId: string,
@@ -775,9 +752,39 @@ export async function unlinkConfigurationPlan(
   const answer = await sendSettings(
     cloud,
     "DELETE",
-    `${environmentPath(environmentId)}/secrets/harness-connections/${encodeURIComponent(profileId)}`,
+    planUnlinkPath(environmentId, profileId),
     { expectedBindingVersion },
   );
+  return planUnlinkOutcome(answer);
+}
+
+/**
+ * The same unlink, held to `hostId` still being in `environmentId` when one is
+ * named. Authn's `host_not_bound` refusal is answered apart from any other 409.
+ */
+export async function unlinkConfigurationPlanForHost(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  profileId: string,
+  expectedBindingVersion: number,
+  hostId: string | null,
+): Promise<
+  EnvironmentPlansUnlinkResponse | { readonly outcome: "host_not_bound" }
+> {
+  const path = planUnlinkPath(environmentId, profileId);
+  const body = { expectedBindingVersion };
+  const answer =
+    hostId === null
+      ? await sendSettings(cloud, "DELETE", path, body)
+      : await writeSettingsForHost(cloud, "DELETE", path, body, hostId);
+  if (isHostNotBound(answer.status, answer.body))
+    return { outcome: "host_not_bound" };
+  return planUnlinkOutcome(answer);
+}
+
+function planUnlinkOutcome(
+  answer: EnvironmentAnswer,
+): EnvironmentPlansUnlinkResponse {
   if (answer.status === 409)
     throw new EnvironmentCloudError(
       "invalid",

@@ -524,7 +524,10 @@ export function HostOverviewHeaderActions(props: {
   readonly isActive: boolean;
   /** A host with no dialable route cannot become this window's host. */
   readonly connectable: boolean;
-  /** A team owns this host, so it is never this window's host. */
+  /**
+   * A team owns this host and it is never this window's host: a team's
+   * sandbox, or a team's computer other than the one this app runs on.
+   */
   readonly teamOwned: boolean;
   /**
    * Clearing a custom name is the same write as saving one, with `null`. It

@@ -44,6 +44,7 @@ describe("hostsRunningConfiguration", () => {
   it("lists a host the cloud calls offline with an old report", () => {
     const { hosts } = hostsRunningConfiguration({
       rows: [row("a", { reachable: false, lastReportedAt: 1 })],
+      hiddenHostIds: [],
       localHostIds: NO_LOCAL,
       unreadHostIds: NO_LOCAL,
       personal: true,
@@ -53,9 +54,23 @@ describe("hostsRunningConfiguration", () => {
     expect(hosts.map((host) => host.hostId)).toEqual(["a"]);
   });
 
+  it("never adds a host the list hides from this app back from its own status", () => {
+    const { hosts } = hostsRunningConfiguration({
+      rows: [row("a", {})],
+      hiddenHostIds: ["hidden"],
+      localHostIds: NO_LOCAL,
+      unreadHostIds: NO_LOCAL,
+      personal: true,
+      runningByStatus: [firsthand("hidden", {}), firsthand("c", {})],
+      firsthand: [],
+    });
+    expect(hosts.map((host) => host.hostId)).toEqual(["a", "c"]);
+  });
+
   it("leaves out Local-row hosts, adds status-only hosts, lists a host once", () => {
     const { hosts } = hostsRunningConfiguration({
       rows: [row("a", {}), row("b", {}), row("local", {})],
+      hiddenHostIds: [],
       localHostIds: new Set(["local"]),
       unreadHostIds: NO_LOCAL,
       personal: true,
@@ -76,6 +91,7 @@ describe("hostsRunningConfiguration", () => {
   it("leaves out a host whose last report says it has a Local row", () => {
     const { hosts } = hostsRunningConfiguration({
       rows: [row("moved", {}), row("partial", { hasLocalRow: true })],
+      hiddenHostIds: [],
       localHostIds: NO_LOCAL,
       unreadHostIds: NO_LOCAL,
       personal: true,
@@ -88,6 +104,7 @@ describe("hostsRunningConfiguration", () => {
   it("counts a host that reported without saying whether it has a Local row", () => {
     const { hosts } = hostsRunningConfiguration({
       rows: [row("older", { hasLocalRow: null, lastReportedAt: 5 })],
+      hiddenHostIds: [],
       localHostIds: NO_LOCAL,
       unreadHostIds: NO_LOCAL,
       personal: true,
@@ -103,6 +120,7 @@ describe("hostsRunningConfiguration", () => {
         row("computer", { kind: "personal", lastReportedAt: null }),
         row("sandbox", { kind: "sandbox", lastReportedAt: null }),
       ],
+      hiddenHostIds: [],
       localHostIds: NO_LOCAL,
       unreadHostIds: NO_LOCAL,
       personal: true,
@@ -118,6 +136,7 @@ describe("hostsRunningConfiguration", () => {
         row("partial", { hasLocalRow: true }),
         row("silent", { kind: "personal", lastReportedAt: null }),
       ],
+      hiddenHostIds: [],
       localHostIds: NO_LOCAL,
       unreadHostIds: NO_LOCAL,
       personal: false,
@@ -131,6 +150,7 @@ describe("hostsRunningConfiguration", () => {
     const own = firsthand("own", { isLocalMachine: true });
     const input = {
       rows: [row("own", {})],
+      hiddenHostIds: [],
       localHostIds: NO_LOCAL,
       personal: true,
       runningByStatus: [own],
@@ -152,6 +172,7 @@ describe("hostsRunningConfiguration", () => {
     const own = firsthand("own", { isLocalMachine: true });
     const input = {
       rows: [],
+      hiddenHostIds: [],
       localHostIds: NO_LOCAL,
       personal: true,
       runningByStatus: [own],
@@ -176,6 +197,7 @@ describe("hostsRunningConfiguration", () => {
     ];
     const colliding = hostsRunningConfiguration({
       rows,
+      hiddenHostIds: [],
       localHostIds: NO_LOCAL,
       unreadHostIds: NO_LOCAL,
       personal: true,
@@ -191,6 +213,7 @@ describe("hostsRunningConfiguration", () => {
     ]);
     const unique = hostsRunningConfiguration({
       rows: [row("own", { hostLabel: "windows-test-machine" })],
+      hiddenHostIds: [],
       localHostIds: NO_LOCAL,
       unreadHostIds: NO_LOCAL,
       personal: true,

@@ -463,13 +463,23 @@ describe("dormant move call contracts", () => {
     expect(
       environmentStatusV13.responseSchema.parse({
         ...statusV12Answer,
-        move: { state: "done", attemptId: UUID, acceptanceId: UUID },
+        move: {
+          state: "done",
+          attemptId: UUID,
+          acceptanceId: UUID,
+          target: null,
+        },
       }).move,
-    ).toEqual({ state: "done", attemptId: UUID, acceptanceId: UUID });
+    ).toEqual({
+      state: "done",
+      attemptId: UUID,
+      acceptanceId: UUID,
+      target: null,
+    });
     expect(() =>
       environmentStatusV13.responseSchema.parse({
         ...statusV12Answer,
-        move: { state: "not_found", attemptId: "x" },
+        move: { state: "not_found", attemptId: "x", target: null },
       }),
     ).toThrow();
   });

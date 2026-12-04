@@ -66,6 +66,7 @@ import {
   openSandboxAutomationViaHttp,
   patchSandboxViaHttp,
   runSandboxVerbViaHttp,
+  updateSandboxVersionPolicyViaHttp,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   isVoiceName,
@@ -887,6 +888,26 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
   );
 
   bridge.handleInvoke(
+    RunnerHostInvoke.updateSandboxVersionPolicy,
+    async (
+      _event,
+      bearerToken: unknown,
+      sandboxId: unknown,
+      input: unknown,
+    ) => {
+      assertString(bearerToken, "updateSandboxVersionPolicy.bearerToken");
+      assertString(sandboxId, "updateSandboxVersionPolicy.sandboxId");
+      return updateSandboxVersionPolicyViaHttp(
+        config.serverBaseUrl,
+        bearerToken,
+        await iapProxyToken(),
+        sandboxId,
+        parseUpdateHostVersionPolicyInput(input),
+      );
+    },
+  );
+
+  bridge.handleInvoke(
     RunnerHostInvoke.keepSandbox,
     async (_event, bearerToken: unknown, sandboxId: unknown) => {
       assertString(bearerToken, "keepSandbox.bearerToken");
@@ -1105,6 +1126,11 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         typeof request.key !== "string"
       )
         return { kind: "failed" };
+      // An older renderer names no computer, which authn answers as before.
+      const expectedHostId =
+        "expectedHostId" in request ? request.expectedHostId : null;
+      if (expectedHostId !== null && typeof expectedHostId !== "string")
+        return { kind: "failed" };
       return replaceEnvironmentApiKeyViaHttp(
         bridge.options.authnBaseUrl,
         bearerToken,
@@ -1113,6 +1139,7 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
           profileId: request.profileId,
           harnessId: request.harnessId,
           key: request.key,
+          expectedHostId,
         },
       );
     },

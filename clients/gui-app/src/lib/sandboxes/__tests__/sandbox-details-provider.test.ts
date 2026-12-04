@@ -17,7 +17,10 @@ import {
 import { SANDBOX_LIST_FAILED } from "@/lib/sandboxes/sandbox-strings";
 import { getDetailsProvider } from "@/lib/settings-details-entry";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { beginEnvironmentCloudOperation } from "@/hooks/environment/use-environment-cloud";
+import {
+  beginEnvironmentCloudAnswers,
+  beginEnvironmentCloudOperation,
+} from "@/hooks/environment/use-environment-cloud";
 import { AUTO_SIZING_GROWING_SUMMARY_OVERRIDES } from "@/lib/sandboxes/__tests__/sandbox-auto-sizing-fixture";
 
 const NOW = 1_791_100_000_000;
@@ -39,6 +42,25 @@ describe("sandboxDetailsEntry", () => {
     }).export();
     expect(exported.sandboxId).toBe("sbx_support_42");
     expect(exported.status["Support reference"]).toBe("sbx_support_42");
+  });
+
+  it("shows Updating in the State row while the pod moves images", () => {
+    const entry = sandboxDetailsEntry({
+      summary: sandboxSummaryFixture({
+        kind: "automation",
+        state: "stopping",
+        updating: true,
+      }),
+      cost: null,
+      wakeString: null,
+      viewerUserId: null,
+      personal: true,
+      now: NOW,
+    });
+
+    expect(entry.status.find((row) => row.label === "State")?.value).toBe(
+      "Updating",
+    );
   });
 
   it("shows a failed row's support reference and keeps the raw code only in the export", () => {
@@ -488,7 +510,9 @@ function loadSandboxDetails(queryClient: QueryClient, sandboxId: string) {
     {
       auth: null,
       environmentCloud: beginEnvironmentCloudOperation(null),
+      environmentAnswers: beginEnvironmentCloudAnswers(null),
       queryClient,
+      ownHostId: null,
     },
   );
 }
@@ -570,6 +594,20 @@ describe("the Settings Details drawer's sandbox provider", () => {
     expect(entry.status().summary).toBe(
       "Awake · Linux · 2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · United States (West)",
     );
+  });
+
+  it("starts the status summary with Updating while an Automations pod moves images", async () => {
+    const summary = sandboxSummaryFixture({
+      id: "sbx-updating",
+      kind: "automation",
+      state: "stopping",
+      updating: true,
+    });
+    const queryClient = await listedOnce([{ sandboxes: [summary] }], "u-me");
+
+    const entry = await loadSandboxDetails(queryClient, "sbx-updating");
+
+    expect(entry.status().summary).toMatch(/^Updating ·/u);
   });
 
   it("omits the Region summary part for a row the server sends no label for", async () => {

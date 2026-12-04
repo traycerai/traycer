@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { HostRpcRegistry } from "@/lib/host";
+import type { ConfigurationHostAnswer } from "@traycer-clients/shared/environment/configuration-hosts";
+import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import type { EnvironmentInvitation } from "@traycer/protocol/host/environment/contracts";
 import { ChevronDown } from "lucide-react";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
@@ -225,11 +225,6 @@ export function EnvironmentPickUpkeep(): ReactNode {
   ) : null;
 }
 
-type EnvironmentHostList = ResponseOfMethod<
-  HostRpcRegistry,
-  "environment.host.list"
->;
-
 /**
  * Drops the computer chosen inside `configuration` (`hostId`, kept under
  * `environment`) on one input only: the content of a successful answer of the
@@ -273,10 +268,13 @@ function LeftConfigurationUpkeep(props: {
         event.query.state.dataUpdateCount <= asked
       )
         return;
-      const answer = cache.get<EnvironmentHostList>(entryHash)?.state.data;
+      const answer = cache.get<ConfigurationHostAnswer>(entryHash)?.state.data;
+      // The answer as this app may show it, with its computer as it is now.
       if (
         answer === undefined ||
-        answer.hosts.some((row) => row.hostId === hostId)
+        answer
+          .shown(readLocalHostIdSnapshot())
+          .hosts.some((row) => row.hostId === hostId)
       )
         return;
       // This answer judges this account's choice as it stands now.

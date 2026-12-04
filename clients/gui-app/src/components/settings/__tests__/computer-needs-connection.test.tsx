@@ -45,6 +45,7 @@ import {
   GIVE_ATTEMPT_ID,
   GIVE_PLAN,
   GIVE_PLAN_HASH,
+  GIVE_TARGET,
   GIVE_TEAM_ID,
   giveMoveStatus,
   giveStageFixture,
@@ -248,7 +249,8 @@ function connectComputer(initial: Partial<Failures>): Computer {
         answer("environment.move.stop", failures.stop);
         return { outcome: "stopped", profileResults: null };
       },
-      "environment.status": () => giveMoveStatus("running", GIVE_ATTEMPT_ID),
+      "environment.status": () =>
+        giveMoveStatus("running", GIVE_ATTEMPT_ID, GIVE_TARGET),
     },
   });
   const authn = fakeEnvironmentCloud((request) => {
@@ -391,7 +393,12 @@ async function openGive(onStarted: Mock<() => void>): Promise<Surface> {
         currentEnvironmentId={null}
         team={TEAM}
         onClose={() => undefined}
-        onStarted={onStarted}
+        onSent={(_team, answer) => {
+          void answer.then((result) => {
+            if (result.kind === "started") onStarted();
+          });
+          return () => undefined;
+        }}
         onGiven={() => undefined}
       />
     </Screen>,

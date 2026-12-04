@@ -1,10 +1,4 @@
-import {
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   queryOptions,
   useQuery,
@@ -12,8 +6,9 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
-import type { EnvironmentMoveOutcomeAnswer } from "@traycer/protocol/host/environment/move-contracts";
+import type { EnvironmentMoveTarget } from "@traycer/protocol/host/environment-schemas";
 import {
   TEAM_TRANSFER_DISCLOSURE,
   TEAM_TRANSFER_DISCLOSURE_VERSION,
@@ -23,10 +18,8 @@ import {
   giveNotFinishedLine,
   TEAM_TRANSFER_NOT_CONFIRMED,
 } from "@/components/settings/panels/team-give-copy";
-import {
-  answerCount,
-  answeredThisOpening,
-} from "@/components/settings/move/answered-this-opening";
+import { answeredThisOpening } from "@/components/settings/move/answered-this-opening";
+import { useStatusReadFromNow } from "@/components/settings/move/use-status-read-from-now";
 import { ClaimRunningWork } from "@/components/settings/team/claim-running-work";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -42,21 +35,26 @@ import {
   stageNeedsConnection,
   GIVE_NEEDS_CONNECTION,
 } from "@/lib/environment/computer-needs-connection";
-import {
-  useHostQuery,
-  useHostQueryEntryHash,
-} from "@/hooks/host/use-host-query";
+import { useHostQuery } from "@/hooks/host/use-host-query";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { authQueryKeys } from "@/lib/query-keys";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import {
+  isMoveNotAwaiting,
+  type EnvironmentMoveResult,
+} from "@traycer-clients/shared/environment/environment-move-flow";
+import { moveAttemptUnderWay } from "@/lib/environment/move-in-progress";
+import { useGiveAttempt } from "@/components/settings/panels/use-give-attempt";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 
 // Until `done`, the outcome is `environment.status@1.3`'s `move` on that read's own
 // poll; `done` is reported only after a fresh authn read on the confirming sign-in
 // shows the computer in the team. A status naming another attempt counts only after the start.
-// `onStarted` fires once the start answers that the give is under way.
+// `onSent` hands the start's answer to an owner that outlives this dialog,
+// which is told once the dialog is gone: from then on the answer is the owner's
+// alone to show.
 export function TeamGiveDialog(props: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly hostId: string;
@@ -64,7 +62,10 @@ export function TeamGiveDialog(props: {
   readonly currentEnvironmentId: string | null;
   readonly team: EnvironmentDescriptorV11;
   readonly onClose: () => void;
-  readonly onStarted: (team: EnvironmentDescriptorV11) => void;
+  readonly onSent: (
+    team: EnvironmentDescriptorV11,
+    answer: Promise<GiveAnswer>,
+  ) => () => void;
   readonly onGiven: (team: EnvironmentDescriptorV11) => void;
 }): ReactNode {
   const { team } = props;
@@ -86,6 +87,9 @@ export function TeamGiveDialog(props: {
   const start = useEnvironmentMoveStartMutation(props.client, null);
   const [attempt, setAttempt] = useState<GiveAttempt | null>(null);
   const [notFinished, setNotFinished] = useState(false);
+  // The computer said no move waits, yet its status shows none running: the
+  // refusal is all there is to show, with its Retry.
+  const [nothingRunning, setNothingRunning] = useState(false);
   const originAttempt = shownGiveAttempt(
     attempt,
     props.hostId,
@@ -93,77 +97,98 @@ export function TeamGiveDialog(props: {
   );
   const { given, ended, reread } = useGiveAttempt(props.client, originAttempt);
   const ownership = useGiveOwnership(attempt, originAttempt, given);
+  const releaseSent = useRef<(() => void) | null>(null);
+  useEffect(() => () => releaseSent.current?.(), []);
 
-  const settle = (
-    answer: EnvironmentMoveOutcomeAnswer,
-    press: GivePress,
-  ): void => {
-    if (answer.state === "needs_person" || answer.state === "not_found") {
-      setNotFinished(true);
-      return;
+  const settle = (answer: GiveAnswer, press: GivePress): void => {
+    switch (answer.kind) {
+      case "started": {
+        // `done` reads like `running` through the status. The re-read cancels one in flight,
+        // so every answer past `answersBefore` was asked after the start.
+        const answersBefore = reread();
+        setAttempt({ attemptId: answer.attemptId, answersBefore, press });
+        return;
+      }
+      case "not_finished":
+        setNotFinished(true);
+        if (answer.rereadPlan) void plan.refetch().catch(ignoreError);
+        return;
+      case "not_awaiting":
+        // Another give or move holding the computer is not this give
+        // failing: the plan read again says which.
+        void plan.refetch().catch(ignoreError);
+        return;
+      case "failed": // Drawn from `start.error`.
+      case "sign_in_changed":
+        return;
     }
-    press.onStarted(press.team);
-    // `done` reads like `running` through the status. The re-read cancels one in flight,
-    // so every answer past `answersBefore` was asked after the start.
-    const answersBefore = reread();
-    setAttempt({ attemptId: answer.attemptId, answersBefore, press });
   };
-  const confirm = (planHash: string): void => {
-    if (runtime === null) return;
+  const givePress = (): GivePress | null => {
+    if (runtime === null) return null;
     const userId = runtime.auth.currentAuthEra().identity;
     const operation = runtime.auth.environmentCloud();
-    if (userId === null || !operation.onOriginSignIn()) return;
-    const press: GivePress = {
+    if (userId === null || !operation.onOriginSignIn()) return null;
+    return {
       runtime,
       operation,
       userId,
       client: props.client,
       hostId: props.hostId,
       team,
-      onStarted: props.onStarted,
       onGiven: props.onGiven,
     };
+  };
+  // A give to this dialog's team already under way, started before this
+  // dialog opened, is this dialog's give and is followed as one.
+  const adoptGive = (attemptId: string): void => {
+    const press = givePress();
+    if (press === null) return;
+    const started: GiveAnswer = { kind: "started", attemptId };
+    releaseSent.current?.();
+    releaseSent.current = props.onSent(team, Promise.resolve(started));
+    settle(started, press);
+  };
+  const confirm = (planHash: string): void => {
+    const press = givePress();
+    if (press === null) return;
+    const { operation } = press;
     setAttempt(null);
     setNotFinished(false);
-    start.mutate(
-      {
+    const answer = start
+      .mutateAsync({
         hostId: props.hostId,
         target,
         planHash,
         keyChoices: [],
         personal: null,
-      },
-      {
-        onSuccess: (result) => {
-          if (
-            result.kind === "sign_in_changed" ||
-            !press.operation.onOriginSignIn()
-          )
-            return;
-          if (result.kind === "started") settle(result.outcome, press);
-          else {
-            setNotFinished(true);
-            void plan.refetch().catch(ignoreError);
-          }
-        },
-      },
-    );
+      })
+      .then(
+        (result) => giveAnswer(result, operation, team.label),
+        (error: unknown) => giveFailure(error, operation, team.label),
+      );
+    releaseSent.current?.();
+    releaseSent.current = props.onSent(team, answer);
+    void answer.then((settled) => settle(settled, press));
   };
 
+  const startSent = start.isPending || originAttempt !== null;
+  const elsewhere = !nothingRunning && underWayElsewhere(plan, startSent);
   const giving =
     start.isPending ||
-    (originAttempt !== null && !given && !ended) ||
-    (originAttempt !== null && ownership.isFetching);
-  let startError: string | null = null;
-  if (start.isError)
-    startError = stageNeedsConnection(start.error)
-      ? GIVE_NEEDS_CONNECTION
-      : start.error.message;
-  const ownershipNotConfirmed =
-    originAttempt !== null && ownership.data === "not_confirmed";
+    elsewhere ||
+    ownGiveUnderWay(originAttempt, given || ended, ownership.isFetching);
+  // Nothing of this dialog's own can be cancelled while it gives.
+  const cancelHeld = giving && !elsewhere;
+  const startError = giveStartError(
+    originAttempt !== null && ownership.data === "not_confirmed",
+    start.isError ? startFailureLine(start.error) : null,
+  );
   // A refused read keeps the last plan in the cache; it is not confirmed again.
   // Nor is a plan or refusal cached before this opening's own read answered.
-  const { shownPlan, planError } = answeredPlanRead(plan);
+  const { shownPlan, planError } = answeredPlanRead(
+    plan,
+    startSent || elsewhere,
+  );
   const versionDiffers =
     shownPlan !== undefined &&
     shownPlan.disclosureVersion !== TEAM_TRANSFER_DISCLOSURE_VERSION;
@@ -171,7 +196,9 @@ export function TeamGiveDialog(props: {
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !giving) props.onClose();
+        // Closing never cancels: a give under way goes on, and what its start
+        // answers is shown by `onSent`'s owner.
+        if (!open) props.onClose();
       }}
     >
       <DialogContent className="w-full sm:max-w-prose">
@@ -189,6 +216,16 @@ export function TeamGiveDialog(props: {
             <li key={line}>{line}</li>
           ))}
         </ul>
+        {elsewhere ? (
+          <MoveUnderWayWatch
+            client={props.client}
+            hostId={props.hostId}
+            team={team}
+            onThisGive={adoptGive}
+            onEnded={props.onClose}
+            onNothingRunning={() => setNothingRunning(true)}
+          />
+        ) : null}
         <ClaimRunningWork
           hostId={props.hostId}
           environmentId={props.currentEnvironmentId}
@@ -199,19 +236,18 @@ export function TeamGiveDialog(props: {
           versionDiffers={versionDiffers}
           planError={planError}
           onRetryPlan={() => {
+            setNothingRunning(false);
             redialHostForRetry(props.hostId);
             void plan.refetch().catch(ignoreError);
           }}
           notFinished={notFinished || ended}
-          startError={
-            ownershipNotConfirmed ? TEAM_TRANSFER_NOT_CONFIRMED : startError
-          }
+          startError={startError}
         />
         <div className="flex flex-wrap justify-end gap-2">
           <Button
             type="button"
             variant="outline"
-            disabled={giving}
+            disabled={cancelHeld}
             onClick={props.onClose}
           >
             Cancel
@@ -240,21 +276,122 @@ export function TeamGiveDialog(props: {
   );
 }
 
-/** The plan or refusal this opening's read answered; neither before it answers. */
-function answeredPlanRead<Plan>(plan: {
+/**
+ * Watches the computer's status, read again since the watch began, while a
+ * give or move this dialog did not start holds it. One the status names as a
+ * give to this dialog's team is `onThisGive`, once. One seen running and then
+ * not, which `onThisGive` did not take over, closes the dialog: the card's
+ * own read shows where the computer went. A first answer with none running, or a status that cannot be
+ * read, is `onNothingRunning`: the plan's refusal and its Retry are all there
+ * is to show.
+ */
+function MoveUnderWayWatch(props: {
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly hostId: string;
+  readonly team: EnvironmentDescriptorV11;
+  readonly onThisGive: (attemptId: string) => void;
+  readonly onEnded: () => void;
+  readonly onNothingRunning: () => void;
+}): ReactNode {
+  const { team, onThisGive, onEnded, onNothingRunning } = props;
+  const { data, unread } = useStatusReadFromNow(props.client, props.hostId);
+  const running = data !== null && moveAttemptUnderWay(data);
+  const thisGive =
+    data !== null &&
+    running &&
+    data.move !== null &&
+    givesToTeam(data.move.target, team)
+      ? data.move.attemptId
+      : null;
+  const seenRunning = useRef(false);
+  const toldThisGive = useRef(false);
+  useEffect(() => {
+    if (unread) {
+      onNothingRunning();
+      return;
+    }
+    if (data === null) return;
+    if (running) seenRunning.current = true;
+    if (thisGive !== null) {
+      if (!toldThisGive.current) onThisGive(thisGive);
+      toldThisGive.current = true;
+      return;
+    }
+    if (running) return;
+    if (seenRunning.current) onEnded();
+    else onNothingRunning();
+  }, [data, unread, running, thisGive, onThisGive, onEnded, onNothingRunning]);
+  return null;
+}
+
+function givesToTeam(
+  target: EnvironmentMoveTarget | null,
+  team: EnvironmentDescriptorV11,
+): boolean {
+  return (
+    target?.kind === "team" &&
+    target.environmentId === team.environmentId &&
+    target.teamId === team.ownerId
+  );
+}
+
+/** This opening's give runs until it is given or ended, and its owner is read. */
+function ownGiveUnderWay(
+  attempt: GiveAttempt | null,
+  settled: boolean,
+  ownershipReading: boolean,
+): boolean {
+  return attempt !== null && (!settled || ownershipReading);
+}
+
+/** The start's failure, or that the team could not be confirmed as owner after it. */
+function giveStartError(
+  ownershipNotConfirmed: boolean,
+  startFailure: string | null,
+): string | null {
+  return ownershipNotConfirmed ? TEAM_TRANSFER_NOT_CONFIRMED : startFailure;
+}
+
+interface AnsweredRead<Plan> {
   readonly data: Plan | undefined;
   readonly error: { readonly message: string } | null;
   readonly isFetchedAfterMount: boolean;
   readonly isFetching: boolean;
-}): {
+}
+
+/**
+ * The computer is busy with a give or move this opening did not start, so its
+ * plan read answers that no move waits for a word. Which team that is for is
+ * not known here, so nothing is claimed about it.
+ */
+function underWayElsewhere<Plan>(
+  plan: AnsweredRead<Plan>,
+  startSent: boolean,
+): boolean {
+  return (
+    !startSent && answeredThisOpening(plan) && isMoveNotAwaiting(plan.error)
+  );
+}
+
+/**
+ * The plan or refusal this opening's read answered; neither before it answers.
+ * Once this opening has sent a start, or the computer is busy with another,
+ * the plan no longer speaks for the computer and its refusal is not shown.
+ */
+function answeredPlanRead<Plan>(
+  plan: AnsweredRead<Plan>,
+  refusalSuperseded: boolean,
+): {
   readonly shownPlan: Plan | undefined;
   readonly planError: string | null;
 } {
   if (!answeredThisOpening(plan))
     return { shownPlan: undefined, planError: null };
-  return plan.error === null
-    ? { shownPlan: plan.data, planError: null }
-    : { shownPlan: undefined, planError: plan.error.message };
+  if (plan.error === null) return { shownPlan: plan.data, planError: null };
+  return {
+    shownPlan: undefined,
+    planError: refusalSuperseded ? null : plan.error.message,
+  };
 }
 
 interface GivePress {
@@ -264,8 +401,65 @@ interface GivePress {
   readonly client: HostClient<HostRpcRegistry>;
   readonly hostId: string;
   readonly team: EnvironmentDescriptorV11;
-  readonly onStarted: (team: EnvironmentDescriptorV11) => void;
   readonly onGiven: (team: EnvironmentDescriptorV11) => void;
+}
+
+/**
+ * What a give's start answered, as the sign-in that sent it reads it. A give
+ * that did not start, or whose start failed, carries the words this dialog
+ * shows for it.
+ */
+export type GiveAnswer =
+  | { readonly kind: "started"; readonly attemptId: string }
+  | {
+      readonly kind: "not_finished";
+      readonly failure: string;
+      readonly rereadPlan: boolean;
+    }
+  | { readonly kind: "failed"; readonly failure: string }
+  | { readonly kind: "not_awaiting" }
+  | { readonly kind: "sign_in_changed" };
+
+const SIGN_IN_CHANGED: GiveAnswer = { kind: "sign_in_changed" };
+
+function giveAnswer(
+  result: EnvironmentMoveResult,
+  operation: EnvironmentCloud,
+  teamLabel: string,
+): GiveAnswer {
+  if (result.kind === "sign_in_changed" || !operation.onOriginSignIn())
+    return SIGN_IN_CHANGED;
+  if (result.kind === "not_awaiting") return { kind: "not_awaiting" };
+  const failure = giveNotFinishedLine(teamLabel);
+  if (result.kind !== "started")
+    return { kind: "not_finished", failure, rereadPlan: true };
+  const { outcome } = result;
+  if (outcome.state === "needs_person" || outcome.state === "not_found")
+    return { kind: "not_finished", failure, rereadPlan: false };
+  return { kind: "started", attemptId: outcome.attemptId };
+}
+
+/** A failed start's line. The computer's want of a connection is said only before any acceptance. */
+function startFailureLine(error: Error): string {
+  return error instanceof HostRpcError && stageNeedsConnection(error)
+    ? GIVE_NEEDS_CONNECTION
+    : error.message;
+}
+
+/** A start that failed, in the words the dialog shows for it (`start.error`). */
+function giveFailure(
+  error: unknown,
+  operation: EnvironmentCloud,
+  teamLabel: string,
+): GiveAnswer {
+  if (!operation.onOriginSignIn()) return SIGN_IN_CHANGED;
+  return {
+    kind: "failed",
+    failure:
+      error instanceof Error
+        ? startFailureLine(error)
+        : giveNotFinishedLine(teamLabel),
+  };
 }
 
 interface GiveAttempt {
@@ -366,52 +560,6 @@ function useGiveOwnership(
     attempt.press.onGiven(attempt.press.team);
   }, [attempt, given, originAttempt, ownership.data, queryClient]);
   return ownership;
-}
-
-function useGiveAttempt(
-  client: HostClient<HostRpcRegistry>,
-  attempt: GiveAttempt | null,
-): {
-  readonly given: boolean;
-  readonly ended: boolean;
-  /** Reads the status again; returns the answers it had taken before. */
-  reread: () => number;
-} {
-  const entry = {
-    cacheKeyIdentity: undefined,
-    client: attempt?.press.client ?? client,
-    method: "environment.status",
-    params: {},
-  } as const;
-  const status = useHostQuery<HostRpcRegistry, "environment.status">({
-    ...entry,
-    options: { enabled: attempt !== null, poll: true },
-  });
-  const queryClient = useQueryClient();
-  const hash = useHostQueryEntryHash<HostRpcRegistry, "environment.status">(
-    entry,
-  );
-  const answers = useSyncExternalStore(
-    (onChange) => queryClient.getQueryCache().subscribe(onChange),
-    () => answerCount(queryClient, hash),
-  );
-  const move = status.data?.move ?? null;
-  const own =
-    attempt !== null && move?.attemptId === attempt.attemptId ? move : null;
-  const notHeld =
-    attempt !== null &&
-    own === null &&
-    status.data !== undefined &&
-    answers > attempt.answersBefore;
-  return {
-    given: own?.state === "done",
-    ended: own?.state === "needs_person" || notHeld,
-    reread: () => {
-      const before = answerCount(queryClient, hash);
-      void status.refetch().catch(ignoreError);
-      return before;
-    },
-  };
 }
 
 function GiveLines(props: {

@@ -35,9 +35,11 @@ import {
 } from "@/stores/composer/composer-toolbar-store";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import {
+  applyProfileSelection,
   commitProfileSelection,
   commitSelection,
 } from "@/stores/composer/commit-selection";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import {
   harnessCatalogEntryNeedsRefresh,
   useGuiHarnessCatalogForClient,
@@ -106,6 +108,7 @@ import { handleHarnessModelPickerKeyDown } from "@/components/home/pickers/harne
 import {
   deriveHarnessModelPickerPresentation,
   formatReasoningPosition,
+  modelPickerLabel,
   type ReasoningStep,
 } from "@/components/home/pickers/harness-model-picker-presentation";
 import type {
@@ -160,6 +163,7 @@ import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refus
 import { useOnTeamSandbox } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { teamSandboxHarnessBlocked } from "@/lib/sandboxes/team-sandbox-harness";
 import { withoutHiddenModelProviderRows } from "@/lib/providers/provider-hidden-model-providers";
+import { isClaudeDefaultModel } from "@/lib/model-label";
 
 export type { ReasoningFooterConfig, ServiceTierFooterConfig };
 
@@ -434,10 +438,12 @@ function useUltracodePickerControls(
             requested: ultracode,
             carried,
             offered,
-            modelLabel:
+            modelLabel: modelPickerLabel(
+              selection,
               selectedModel === null
                 ? selection.modelSlug
                 : modelDisplayLabel(selectedModel),
+            ),
             onChange,
           }
         : null,
@@ -1149,7 +1155,12 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     [activeProviderState],
   );
   const allProviderRows = useMemo(
-    () => rows.filter((row) => row.harnessId === resolvedActiveProviderId),
+    () =>
+      rows.filter(
+        (row) =>
+          row.harnessId === resolvedActiveProviderId &&
+          !isClaudeDefaultModel(row.harnessId, row.value),
+      ),
     [resolvedActiveProviderId, rows],
   );
   const providerRows = useMemo(
@@ -1213,7 +1224,14 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       // (provider, model)'s remembered effort/tier, or the model's defaults).
       // Selecting a model keeps the picker open; it only closes on an outside
       // click / escape (handled by Popover's onOpenChange -> closeOnly).
-      commitSelection(store, row.harnessId, row.value, activePanelProfileId);
+      const state = store.getState();
+      const profileId =
+        state.catalog.defaultsSignedOutAccount &&
+        state.selection.harnessId !== row.harnessId &&
+        activePanelProfileId === null
+          ? undefined
+          : activePanelProfileId;
+      commitSelection(store, row.harnessId, row.value, profileId);
     },
     [
       activePanelProfileId,
@@ -1270,12 +1288,21 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
               ? selection.profileId
               : undefined,
         });
-        commitSelection(
-          store,
-          providerId,
-          providerSwitchSlug(embedding, providerId),
-          resolvedProfileId,
-        );
+        // Revisiting Claude's rail entry must not replace a delegated model
+        // with the model remembered from a different chat.
+        if (
+          providerId !== selection.harnessId ||
+          !isClaudeDefaultModel(providerId, selection.modelSlug)
+        ) {
+          commitSelection(
+            store,
+            providerId,
+            providerSwitchSlug(embedding, providerId),
+            resolvedProfileId,
+          );
+        } else if (resolvedProfileId !== selection.profileId) {
+          applyProfileSelection(store, resolvedProfileId);
+        }
         setActiveRailEntry(providerId, resolvedProfileId);
         return;
       }
@@ -1291,6 +1318,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       railEntries,
       removedProfilesByHarnessId,
       selection.harnessId,
+      selection.modelSlug,
       selection.profileId,
       setActiveRailEntry,
       store,
@@ -1330,6 +1358,11 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
           providerSwitchSlug(embedding, providerId),
           profileId,
         );
+        if (store.getState().catalog.hostId !== null) {
+          useComposerHarnessMemoryStore
+            .getState()
+            .recordExplicitProfilePick(providerId, profileId);
+        }
       }
       setActiveRailEntry(providerId, profileId);
     },

@@ -82,7 +82,7 @@ async function withRecordSignIn<Answer extends { readonly kind: string }>(
   listedAuth: HostAuth,
   send: (authnBaseUrl: string, token: string) => Promise<Answer>,
 ): Promise<Exclude<Answer, { readonly kind: "unauthorized" }>> {
-  const auth = await resolveHostAuth();
+  const auth = await resolveHostAuth("required");
   if (auth === null) throw signedOutCliError();
   if (
     auth.userId !== listedAuth.userId ||
@@ -148,6 +148,7 @@ export function buildProfileRenameCommand(opts: {
           providerId,
           profileId,
           label,
+          null,
           null,
         ),
       );
@@ -256,6 +257,7 @@ async function setRecordEnabled(
       profileId,
       enabled,
       null,
+      null,
     ),
   );
   if (result.kind === "ok" && result.enabled !== null)
@@ -351,6 +353,7 @@ export function buildProfileRemoveCommand(opts: {
           target.environmentId,
           providerId,
           profileId,
+          null,
           null,
         ),
       );

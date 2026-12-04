@@ -79,13 +79,16 @@ const THIS_COMPUTER_SUFFIX = " (this computer)";
  *   status (`runningByStatus`) and the list does not name, which is what
  *   an older host's list leaves out, and a computer that moved moments ago;
  * - never a computer in `unreadHostIds` (this computer before its own status
- *   has answered): nothing is claimed about it until then.
+ *   has answered): nothing is claimed about it until then;
+ * - never a computer the list hides from this app (`hiddenHostIds`, from
+ *   `shownConfigurationHosts`), though its own status says it runs Personal.
  *
  * Names come from the list, else from the window's own row. A name two
  * hosts share marks this computer's copy ` (this computer)`.
  */
 export function hostsRunningConfiguration(input: {
   readonly rows: readonly EnvironmentHostRecordV12[];
+  readonly hiddenHostIds: readonly string[];
   /** The configuration is Personal. */
   readonly personal: boolean;
   readonly localHostIds: ReadonlySet<string>;
@@ -105,6 +108,7 @@ export function hostsRunningConfiguration(input: {
     input.personal &&
     (row.hasLocalRow === true ||
       (row.kind === "personal" && row.lastReportedAt === null));
+  const hidden = new Set(input.hiddenHostIds);
   const listed: Omit<RunningHost, "name">[] = input.rows
     .filter((row) => !unclaimed(row.hostId) && !keepsLocalRow(row))
     .map((row) => {
@@ -122,7 +126,12 @@ export function hostsRunningConfiguration(input: {
     });
   const listedIds = new Set(listed.map((host) => host.hostId));
   const unlisted: Omit<RunningHost, "name">[] = input.runningByStatus
-    .filter((host) => !listedIds.has(host.hostId) && !unclaimed(host.hostId))
+    .filter(
+      (host) =>
+        !listedIds.has(host.hostId) &&
+        !hidden.has(host.hostId) &&
+        !unclaimed(host.hostId),
+    )
     .map((host) => ({
       hostId: host.hostId,
       hostName: host.name,
