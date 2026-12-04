@@ -36,9 +36,11 @@ import {
 } from "../git-worktree-actions";
 import { isExternalActionConflictError } from "../ledger";
 import {
-  reconcileExternalAction,
+  reconcileExternalAction as reconcileWithRoots,
   verifySettledExternalActions,
 } from "../reconcile";
+
+const reconcileExternalAction = reconcileWithRoots.bind(null, []);
 
 // REAL git in isolated temp folders. Nothing here touches a user repository:
 // HOME and the global/system git config are redirected for the fixture's own
@@ -253,6 +255,7 @@ async function capture(fixture: Fixture): Promise<Snapshot> {
 
 function plan(fixture: Fixture) {
   return planGitWorktreeRelocation({
+    links: [],
     roots: {
       sourceRoot: fixture.sourceRoot,
       destinationRoot: fixture.destinationRoot,
@@ -383,7 +386,7 @@ describe(
     it("a crash after the effect, before the receipt, is recorded applied without running git again", async () => {
       const fixture = await makeFixture({ mutateSource: noMutation });
       const action = await planned(fixture);
-      await applyGitWorktree(action);
+      await applyGitWorktree(action, []);
       recorded.length = 0;
       const outcome = await reconcileExternalAction(action, "forward", [
         action,
@@ -437,7 +440,7 @@ describe(
       expect(repairRuns()).toHaveLength(0);
 
       // The write itself refuses too (the apply recheck), still without git.
-      const failure = await applyGitWorktree(action).then(
+      const failure = await applyGitWorktree(action, []).then(
         () => null,
         (cause: unknown) => cause,
       );
@@ -473,7 +476,7 @@ describe(
       expect(
         (await reconcileExternalAction(action, "forward", [action])).kind,
       ).toBe("conflict");
-      const failure = await applyGitWorktree(action).then(
+      const failure = await applyGitWorktree(action, []).then(
         () => null,
         (cause: unknown) => cause,
       );
@@ -495,7 +498,7 @@ describe(
       expect(
         (await reconcileExternalAction(action, "forward", [action])).kind,
       ).toBe("conflict");
-      const failure = await applyGitWorktree(action).then(
+      const failure = await applyGitWorktree(action, []).then(
         () => null,
         (cause: unknown) => cause,
       );
@@ -520,7 +523,7 @@ describe(
         applied.action,
       ]);
       expect(outcome.kind).toBe("conflict");
-      const failure = await invertGitWorktree(applied.action).then(
+      const failure = await invertGitWorktree(applied.action, []).then(
         () => null,
         (cause: unknown) => cause,
       );
@@ -683,6 +686,7 @@ describe(
   () => {
     async function planBoth(f: MultiFixture): Promise<ExternalAction[]> {
       const result = await planGitWorktreeRelocation({
+        links: [],
         roots: { sourceRoot: f.sourceRoot, destinationRoot: f.destinationRoot },
       });
       expect(result.blockers).toEqual([]);
@@ -796,7 +800,7 @@ describe(
       const actions = await planBoth(f);
       const [first, second] = actions as [ExternalAction, ExternalAction];
 
-      await applyGitWorktree(first); // effect on disk, no receipt
+      await applyGitWorktree(first, []); // effect on disk, no receipt
       recorded.length = 0;
       let ledger = [...actions];
       const one = await step(ledger, first, "forward");

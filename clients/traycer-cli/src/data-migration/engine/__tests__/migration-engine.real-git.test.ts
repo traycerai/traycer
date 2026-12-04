@@ -4,6 +4,8 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readlink,
+  symlink,
   realpath,
   rm,
   writeFile,
@@ -235,6 +237,48 @@ describe.skipIf(process.platform === "win32" || !gitSupportsRepair())(
         `${join(destination, ".git")}\n`,
       );
       expect(await readFile(fixture.adminGitdir)).not.toEqual(gitdirBefore);
+    });
+
+    it("moves and verifies rebased tracked and untracked absolute links", async () => {
+      const harness = await scope.create();
+      const fixture = await makeGitFixture(harness);
+      const sourceTarget = join(
+        harness.sourceRoot,
+        "notes",
+        "readme with space.txt",
+      );
+      const destinationTarget = join(
+        harness.destinationRoot,
+        "notes",
+        "readme with space.txt",
+      );
+      const names = ["tracked-link", "untracked-link"];
+      for (const name of names)
+        await symlink(sourceTarget, join(fixture.sourceWorktree, name));
+      git(fixture.sourceWorktree, "add", "tracked-link");
+      git(fixture.sourceWorktree, "commit", "-qm", "tracked link");
+      expect(
+        git(fixture.sourceWorktree, "status", "--porcelain"),
+      ).not.toContain(" tracked-link");
+
+      const journal = assertDone(
+        await startMigration(harness.makeDeps({}), {
+          destination: harness.destinationRoot,
+          acceptedSessionImpactDigest: null,
+          reviewImpact: false,
+        }),
+      );
+
+      expect(
+        journal.actions.filter(({ kind }) => kind === "git-metadata"),
+      ).toMatchObject([{ state: "applied" }]);
+      for (const name of names)
+        expect(await readlink(join(fixture.destinationWorktree, name))).toBe(
+          destinationTarget,
+        );
+      expect(
+        git(fixture.destinationWorktree, "status", "--porcelain"),
+      ).toContain(" M tracked-link");
     });
 
     describe("rollback restores the repository's admin entry byte for byte", () => {

@@ -223,6 +223,7 @@ export async function compareAndSetFileImage(
   path: string,
   expected: Buffer | null,
   next: Buffer | null,
+  proveMutationPath: (path: string) => Promise<void>,
 ): Promise<void> {
   const read = await readRegularFileBytesNoFollowProvingAbsence(path);
   if (read.kind === "not-regular") {
@@ -243,14 +244,22 @@ export async function compareAndSetFileImage(
     );
   }
   if (next === null) {
+    await proveMutationPath(path);
     await rm(path, { force: true });
     return;
   }
   const temp = `${path}.${randomUUID()}.tmp`;
+  await proveMutationPath(temp);
   try {
     await writeFile(temp, next, { flag: "wx" });
+    await proveMutationPath(path);
     await rename(temp, path);
   } catch (cause) {
+    try {
+      await proveMutationPath(temp);
+    } catch {
+      throw cause;
+    }
     await rm(temp, { force: true });
     throw cause;
   }

@@ -121,6 +121,7 @@ export type EngineCheckpoint =
   | "before-receipt-mirror"
   | "after-receipt-mirror"
   | "after-copy-file"
+  | "after-copy-link"
   | "before-cleanup-delete"
   | "after-cleanup-delete";
 

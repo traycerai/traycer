@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import {
   appendFile,
@@ -6,12 +7,13 @@ import {
   mkdir,
   readdir,
   readFile,
+  readlink,
   rm,
   stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { acquireMigrationCoordinatorLock } from "@traycer/protocol/config/data-migration-admission";
 import {
@@ -21,7 +23,12 @@ import {
   type SessionImpact,
   type Sha256Digest,
 } from "@traycer/protocol/config/data-migration-contracts";
-import { loadContentInventory, underRoot } from "../content-inventory";
+import {
+  diffSourceAgainstInventory,
+  loadContentInventory,
+  underRoot,
+} from "../content-inventory";
+import { verifyCopiedLinks } from "../copy-engine";
 import type { MigrationEngineDeps } from "../engine-deps";
 import {
   diagnoseMigration,
@@ -33,7 +40,11 @@ import {
   startMigration,
 } from "../migration-engine";
 import type { EngineResult } from "../engine-types";
-import { removeAbandonedSupervisorLocks } from "../service-port";
+import { cleanupSource } from "../source-cleanup";
+import {
+  posixServiceRelocationPort,
+  removeAbandonedSupervisorLocks,
+} from "../service-port";
 import {
   killSupervisorLockHolder,
   spawnSupervisorLockHolder,
@@ -228,6 +239,18 @@ describe.skipIf(process.platform === "win32")(
         } finally {
           await killSupervisorLockHolder(worker);
         }
+      });
+
+      it("moves an ordinary directory named supervisor.lock when no host is running", async () => {
+        const h = await scope.create();
+        const relative = "host/supervisor.lock";
+        await mkdir(underRoot(h.sourceRoot, relative));
+
+        const journal = assertDone(await start(h, {}));
+        expect(journal.phase).toBe("complete");
+        expect(await readdir(underRoot(h.destinationRoot, relative))).toEqual(
+          [],
+        );
       });
 
       it("walks the phases in order and drives the ledger's quiesce, prepare and activate actions in that order", async () => {
@@ -723,6 +746,35 @@ describe.skipIf(process.platform === "win32")(
     });
 
     describe("readonly advisory (inspectMigrationReadonly)", () => {
+      it("dry-runs and moves plain files at optional discovery directories", async () => {
+        const h = await scope.create();
+        const paths = ["host/dev-runs", "cli/bin"];
+        for (const relative of paths) {
+          const path = underRoot(h.sourceRoot, relative);
+          await mkdir(dirname(path), { recursive: true });
+          await writeFile(path, relative);
+        }
+        const services = posixServiceRelocationPort({
+          controller: null,
+          manifestPathFor: (label) => join(h.externalDir, label.id),
+        });
+        const advisory = await inspectMigrationReadonly(
+          h.makeDeps({ services }),
+          {
+            destination: h.destinationRoot,
+          },
+        );
+        expect(advisory.blockers).toEqual([]);
+        expect(existsSync(h.destinationRoot)).toBe(false);
+
+        const journal = assertDone(await start(h, { services }));
+        expect(journal.phase).toBe("complete");
+        for (const relative of paths)
+          expect(
+            await readFile(underRoot(h.destinationRoot, relative), "utf8"),
+          ).toBe(relative);
+      });
+
       it("refuses a missing data folder with source-absent and points at data init, writing nothing", async () => {
         const h = await scope.create();
         await rm(h.sourceRoot, { recursive: true, force: true });
@@ -787,10 +839,7 @@ describe.skipIf(process.platform === "win32")(
 
       it("lists every reason it would refuse: free space, service blockers and unsupported entries", async () => {
         const h = await scope.create();
-        await symlink(
-          join(h.sourceRoot, "notes"),
-          join(h.sourceRoot, "a-link"),
-        );
+        execFileSync("mkfifo", [join(h.sourceRoot, "pipe")]);
         h.services.quiesceBlockers = [
           {
             code: "service-registration-unsupported",
@@ -1355,17 +1404,224 @@ describe.skipIf(process.platform === "win32")(
         await expectCompleted(h, journal, h.initial);
       });
 
-      it("blocks on a symbolic link in the source, which is neither followed nor omitted", async () => {
+      it("copies links, verifies the copy again, and cleans up only the source tree", async () => {
         const h = await scope.create();
-        await symlink(
-          join(h.sourceRoot, "notes"),
-          join(h.sourceRoot, "a-link"),
+        const external = join(h.externalDir, "kept");
+        await mkdir(external);
+        await writeFile(join(external, "original"), "outside the move");
+        const distinctRoot = h.sourceRoot + "-sibling";
+        await mkdir(distinctRoot);
+        const outsideThroughDotDot =
+          h.sourceRoot + "/../" + basename(distinctRoot);
+        const invalidUtf8 = Buffer.from([0x6e, 0xff]);
+        const shortcut = join(h.externalDir, "shortcut");
+        await symlink(dirname(h.sourceRoot), shortcut, "dir");
+        const alternate = join(dirname(h.sourceRoot), ".TRAYCER", "notes");
+        const throughShortcut = join(shortcut, basename(h.sourceRoot), "notes");
+        const cases = [
+          [
+            "linked-dir",
+            join(h.sourceRoot, "notes"),
+            join(h.destinationRoot, "notes"),
+          ],
+          [
+            "linked-file",
+            "notes/readme with space.txt",
+            "notes/readme with space.txt",
+          ],
+          [
+            "through-link",
+            join(h.sourceRoot, "linked-dir", "readme with space.txt"),
+            join(h.destinationRoot, "linked-dir", "readme with space.txt"),
+          ],
+          ["external", external, external],
+          ["different-case", alternate, alternate],
+          ["through-shortcut", throughShortcut, throughShortcut],
+          [
+            "double-separator",
+            h.sourceRoot + "//notes",
+            h.sourceRoot + "//notes",
+          ],
+          [
+            "trailing-separator",
+            join(h.sourceRoot, "notes") + "/",
+            join(h.destinationRoot, "notes") + "/",
+          ],
+          [
+            "different-prefix",
+            join(distinctRoot, "notes"),
+            join(distinctRoot, "notes"),
+          ],
+          ["dot-dot", outsideThroughDotDot, outsideThroughDotDot],
+          [
+            "missing",
+            join(h.sourceRoot, "missing-target"),
+            join(h.destinationRoot, "missing-target"),
+          ],
+          ["relative-missing", invalidUtf8, invalidUtf8],
+        ] satisfies readonly (readonly [
+          string,
+          string | Buffer,
+          string | Buffer,
+        ])[];
+        for (const [path, target] of cases) {
+          await symlink(target, join(h.sourceRoot, path));
+        }
+
+        const journal = assertDone(await start(h, {}));
+        const inventory = await loadContentInventory({
+          destinationRoot: h.destinationRoot,
+          migrationId: journal.id,
+          digest: journal.copyManifest?.digest ?? WRONG_DIGEST,
+        });
+        expect(journal.copyManifest?.entryCount).toBe(
+          h.tree.fileCount + inventory.header.dirCount + cases.length,
         );
+        for (const [path, , expected] of cases) {
+          const dest = join(h.destinationRoot, path);
+          expect((await lstat(dest)).isSymbolicLink()).toBe(true);
+          expect(await readlink(dest, { encoding: "buffer" })).toEqual(
+            Buffer.from(expected),
+          );
+        }
+        await verifyCopiedLinks({
+          sourceRoot: h.sourceRoot,
+          destinationRoot: h.destinationRoot,
+          inventory,
+        });
+        expect(
+          await diffSourceAgainstInventory({
+            sourceRoot: h.sourceRoot,
+            inventory,
+            limit: 20,
+            signal: new AbortController().signal,
+          }),
+        ).toEqual([]);
+        const clean = assertDone(
+          await cleanupSource(h.makeDestinationDeps({}), {
+            migrationId: journal.id,
+          }),
+        );
+        expect(clean.cleanupProgress?.removedEntries).toBe(
+          journal.copyManifest?.entryCount,
+        );
+        expect(existsSync(h.sourceRoot)).toBe(false);
+        expect(await readFile(join(external, "original"), "utf8")).toBe(
+          "outside the move",
+        );
+      });
+
+      it.each([
+        ["worktrees", "git-worktree-is-link"],
+        ["Worktrees", "git-worktree-is-link"],
+        ["host/dev-runs", "participant-alias"],
+      ])(
+        "refuses an alias at %s before using it for engine work",
+        async (relative, code) => {
+          const h = await scope.create();
+          const external = join(h.externalDir, "alias-target");
+          await mkdir(join(external, "group", "slot"), { recursive: true });
+          await writeFile(
+            join(external, "group", "slot", ".git"),
+            "invalid git control file",
+          );
+          const path = underRoot(h.sourceRoot, relative);
+          await rm(path, { recursive: true, force: true });
+          await symlink(external, path, "dir");
+
+          const result = assertStopped(await start(h, {}));
+          expect(result.blockers).toMatchObject([{ code, object: path }]);
+          expect(await readlink(path)).toBe(external);
+          if (relative === "host/dev-runs") {
+            expect(h.maintenance.calls).toEqual([]);
+          } else {
+            expect(result.journal?.phase).toBe("quiescing");
+            expect(await readdir(h.destinationRoot)).toEqual([]);
+          }
+        },
+      );
+
+      it("refuses a Git admin path below an alias before opening Git control data", async () => {
+        const h = await scope.create();
+        const admin = join(h.externalDir, "admin");
+        await mkdir(admin);
+        await writeFile(join(admin, "commondir"), "must not be read");
+        const alias = join(h.sourceRoot, "admin-alias");
+        await symlink(h.externalDir, alias, "dir");
+        await writeFile(
+          underRoot(h.sourceRoot, "worktrees/g/dirty-like/.git"),
+          `gitdir: ${join(alias, "admin")}\n`,
+        );
+
         const result = assertStopped(await start(h, {}));
-        expect(result.reason).toBe("blocked");
-        expect(blockerCodes(result)).toEqual(["unsupported-entry"]);
-        expect(result.blockers[0]?.object).toBe("a-link");
-        expect(result.journal?.phase).toBe("quiescing");
+        expect(result.blockers).toMatchObject([
+          { code: "git-worktree-is-link", object: alias },
+        ]);
+      });
+
+      it("leaves a replacement link in place when copy readback does not match", async () => {
+        const h = await scope.create();
+        const relative = "copy-link";
+        await symlink("source-target", join(h.sourceRoot, relative));
+        const destination = join(h.destinationRoot, relative);
+        const result = assertStopped(
+          await start(h, {
+            checkpoint: async (point) => {
+              if (point !== "after-copy-link") return;
+              await rm(destination);
+              await symlink("replacement-target", destination);
+            },
+          }),
+        );
+        expect(result.blockers).toMatchObject([
+          { code: "destination-modified", object: relative },
+        ]);
+        expect(await readlink(destination)).toBe("replacement-target");
+      });
+
+      it("refuses a source link changed after the initial comparison during file copy", async () => {
+        const h = await scope.create();
+        const relative = "z-link";
+        const path = join(h.sourceRoot, relative);
+        await writeFile(join(h.sourceRoot, "a-copy-trigger"), "first file");
+        await symlink("first-target", path);
+        let replaced = false;
+        const result = assertStopped(
+          await start(h, {
+            checkpoint: async (point) => {
+              if (point !== "after-copy-file" || replaced) return;
+              replaced = true;
+              await rm(path);
+              await symlink("second-target", path);
+            },
+          }),
+        );
+        expect(result.blockers).toMatchObject([
+          { code: "source-modified", object: relative },
+        ]);
+        expect(result.journal?.phase).toBe("copying");
+        expect(await readlink(path)).toBe("second-target");
+        expect(await readdir(h.destinationRoot)).not.toContain(relative);
+      });
+
+      it("stops when a frozen source file is replaced with a link before copying", async () => {
+        const h = await scope.create();
+        const path = "notes/readme with space.txt";
+        const file = join(h.sourceRoot, path);
+        const result = assertStopped(
+          await start(h, {
+            checkpoint: async (point) => {
+              if (point !== "after-journal:copying") return;
+              await rm(file);
+              await symlink(join(h.sourceRoot, "host", "host-id"), file);
+            },
+          }),
+        );
+        expect(result.reason).toBe("conflict");
+        expect(result.blockers).toMatchObject([
+          { code: "source-type-changed", object: path },
+        ]);
+        expect(existsSync(join(h.destinationRoot, path))).toBe(false);
       });
 
       it("blocks when a managed provider-accounts record cannot be read", async () => {
