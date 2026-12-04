@@ -98,6 +98,10 @@ function describeLocalUpdate(
       localStatus = outcome.value.runningActivated
         ? "Host updated."
         : "Update installed. The host still needs to restart.";
+    } else if (outcome.value.runningActivated) {
+      // Apply can activate already-placed bytes. Its ordinary no-op result
+      // also reports a reachable host here, so discovery still owns the version.
+      localStatus = "Host is running. Checking its version.";
     }
     return { localStatus, failure: null };
   }

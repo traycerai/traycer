@@ -562,6 +562,28 @@ describe("useOlderHostUpdate remote write", () => {
     expect(patchCalls).toEqual([]);
   });
 
+  it("acknowledges a running host when the apply placed no new bytes", async () => {
+    const applyStaged: IHostManagement["applyStaged"] = () =>
+      Promise.resolve({
+        kind: "ok",
+        value: {
+          appliedVersion: TEST_FLOOR,
+          runningActivated: true,
+          applied: false,
+        },
+      });
+    await renderSignedIn(
+      { localHostId: HOST_ID, entry: null, applyStaged },
+      undefined,
+    );
+
+    updateButton().click();
+
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Host is running. Checking its version.",
+    );
+  });
+
   it("keeps a local apply failure inline", async () => {
     const applyStaged: IHostManagement["applyStaged"] = () =>
       Promise.resolve({
