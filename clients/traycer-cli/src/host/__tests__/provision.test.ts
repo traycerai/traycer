@@ -32,6 +32,15 @@ const mocks = vi.hoisted(() => ({
   lockHeld: false,
   lockAcquisitions: 0,
   gateStoreFormatFloorMock: vi.fn(),
+  readHostPidMetadataMock: vi.fn(
+    async (): Promise<import("../pid-metadata").HostPidMetadata | null> => null,
+  ),
+}));
+
+vi.mock("../pid-metadata", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../pid-metadata")>()),
+  readHostPidMetadata: mocks.readHostPidMetadataMock,
+  publishedHostProcessGoneAsync: async () => false,
 }));
 
 vi.mock("../../installer", () => ({
@@ -429,6 +438,51 @@ describe("provisionHost - Finding 1: lost fast-path prediction never stages insi
       "commit",
       "lock-exit",
     ]);
+  });
+
+  it("uses the exact cooperative stop when ensure upgrades a running 1.5.4 service", async () => {
+    createServiceControllerMock.mockReturnValue({
+      status: async () => ({
+        state: "running",
+        version: "1.5.4",
+        listenUrl: "ws://127.0.0.1:7100/rpc",
+        pid: 4242,
+      }),
+    });
+    readHostInstallRecordMock.mockResolvedValue(sampleRecord("1.5.4"));
+    stageHostInstallSourceMock.mockResolvedValue(sampleStaged("2.0.0"));
+    commitHostInstallSourceMock.mockResolvedValue({
+      record: sampleRecord("2.0.0"),
+      previous: sampleRecord("1.5.4"),
+      installGeneration: "id:install-2.0.0",
+    });
+    mocks.readHostPidMetadataMock.mockResolvedValueOnce({
+      pid: 4242,
+      hostId: "released-host",
+      websocketUrl: "ws://127.0.0.1:7100/rpc",
+      version: "1.5.4",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      processStartIdentity: "linux:fixture-boot 44",
+      processStartIdentityRead: "present",
+      layer0: null,
+      layer0Slot: null,
+    });
+
+    await expect(provisionHost(makeOpts({}))).resolves.toMatchObject({
+      action: "installed",
+    });
+    expect(createServiceInstallLifecycleMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        force: false,
+        shutdown: {
+          shutdownMode: "require-cooperative",
+          expectedShutdownHost: {
+            pid: 4242,
+            startIdentity: "linux:fixture-boot 44",
+          },
+        },
+      }),
+    );
   });
 });
 

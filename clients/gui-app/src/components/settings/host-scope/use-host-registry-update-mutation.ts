@@ -30,7 +30,7 @@ export type UpdateHostVersionPolicyMutation = UseMutationResult<
 export function useHostRegistryUpdateMutation(
   hostId: string | null,
 ): UpdateHostVersionPolicyMutation {
-  return useUpdateHostVersionPolicy(hostId ?? UNRESOLVED_HOST_ID);
+  return useUpdateHostVersionPolicy(hostId ?? UNRESOLVED_HOST_ID, "toast");
 }
 
 /**

@@ -55,8 +55,12 @@ const seams = vi.hoisted(() => ({
   effectiveHostId: "window-host",
   rows: new Map<string, unknown>(),
   openAttempts: [] as string[],
-  carriedHostIds: [] as string[],
-  openedSettings: [] as unknown[],
+  updateHostVersionPolicy: vi.fn((hostId: string, _input: unknown) =>
+    Promise.resolve({
+      kind: "ok",
+      result: { hostId, updatePolicy: "manual", desiredVersion: "latest" },
+    }),
+  ),
 }));
 
 vi.mock(
@@ -116,11 +120,17 @@ const directory = vi.hoisted(() => ({
   getLocalHostId: (): string | null => null,
 }));
 
+const testAuth = vi.hoisted(() => ({
+  updateHostVersionPolicy: seams.updateHostVersionPolicy,
+  listSandboxes: () =>
+    Promise.resolve({ kind: "ok", response: { sandboxes: [] } }),
+}));
+
 vi.mock("@/lib/host", () => ({
   useHostClient: () => hostClient,
   useHostRuntimeClient: () => hostClient,
   useOptionalHostClient: () => hostClient,
-  useHostBinding: () => ({ hostClient, directory }),
+  useHostBinding: () => ({ hostClient, directory, auth: testAuth }),
   useHostDirectory: () => directory,
   useAuthService: () => ({
     revalidateCurrentContext: () => Promise.resolve({ kind: "valid" }),
@@ -211,22 +221,6 @@ vi.mock("@/lib/host/use-durable-stream-transport", async (importOriginal) => {
     },
   };
 });
-
-vi.mock(
-  "@/components/settings/host-scope/carry-viewed-host-into-settings",
-  () => ({
-    carryViewedHostIntoSettingsScope: (hostId: string) => {
-      seams.carriedHostIds.push(hostId);
-    },
-  }),
-);
-vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
-  useSystemTabModalActions: () => ({
-    openSettings: (target: unknown) => {
-      seams.openedSettings.push(target);
-    },
-  }),
-}));
 
 vi.mock("@/components/epic-canvas/chat-stream-prewarm", () => ({
   ChatStreamPrewarm: () => null,
@@ -484,8 +478,7 @@ describe("a task tab whose computer falls below the minimum host version", () =>
     seams.minimumHostVersion = "2.0.0";
     seams.rows.clear();
     seams.openAttempts.length = 0;
-    seams.carriedHostIds.length = 0;
-    seams.openedSettings.length = 0;
+    seams.updateHostVersionPolicy.mockClear();
     sessionHostClients.clear();
     resetHostConnectionRegistryForTest();
     resetFakeDurableStreamTransports();
@@ -641,7 +634,7 @@ describe("a task tab whose computer falls below the minimum host version", () =>
     expect(streams.opened()).toBe(streamsBefore + 1);
   });
 
-  it("opens Settings, Host, Updates for the tab's computer from Update now", async () => {
+  it("requests the tab's host update and acknowledges it on the task banner", async () => {
     installStreams();
     publishTabRow("2.0.0");
     renderTabOnAnotherComputer(true);
@@ -651,15 +644,12 @@ describe("a task tab whose computer falls below the minimum host version", () =>
 
     fireEvent.click(within(card).getByRole("button", { name: "Update now" }));
 
-    expect(seams.carriedHostIds).toEqual([TAB_HOST_ID]);
-    expect(seams.openedSettings).toEqual([
-      {
-        section: "host",
-        resetToGeneral: false,
-        tab: "updates",
-        draft: null,
-        hostId: null,
-      },
+    expect(await within(card).findByText(/Update requested/)).toBeTruthy();
+    expect(seams.updateHostVersionPolicy.mock.calls).toEqual([
+      [
+        TAB_HOST_ID,
+        { desiredVersion: "latest", updatePolicy: undefined, force: undefined },
+      ],
     ]);
   });
   describe.each([

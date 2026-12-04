@@ -2822,6 +2822,42 @@ describe("provisionInstalledHostCredential", () => {
     expectCleanTeardown();
   });
 
+  it.each(["wire refusal", "ack without state", "ack with state"] as const)(
+    "names the host as the side to update on a released computer's %s",
+    async (handshake) => {
+      mocks.readHostPidMetadataMock.mockResolvedValue({
+        ...localHostMetadata(),
+        version: "1.5.4",
+      });
+      mocks.onSessionCreated = (session): void => {
+        setTimeout(() => {
+          const reason = fatalReason("Incompatible methods", "INCOMPATIBLE");
+          if (reason.kind !== "fatalError") throw new Error("expected refusal");
+          const options = capturedClientOptions();
+          const host = processReleasedHosts.currentInstance("host-1");
+          if (handshake === "wire refusal") {
+            options.door.refused(reason.details, host);
+          } else {
+            options.door.admitted(host);
+            if (handshake === "ack with state") {
+              options.onHostCredentialState(host.hostId, "missing");
+            }
+          }
+          session.emitStatus("closed", reason, null);
+        }, 0);
+      };
+
+      const outcome = await provisionInstalledHostCredential(
+        makeOptions({ deadlineMs: 2_000, progress: vi.fn() }),
+      );
+
+      expect(outcome).toEqual({ kind: "host-update-required" });
+      expect(formatCredentialProvisionNote(outcome)).toBe(
+        "the host is out of date - run 'traycer host update' to reinstall the latest host",
+      );
+    },
+  );
+
   it("reports not-adopted on a fatal close after a mint was invoked", async () => {
     const hostId = "host-1";
     mocks.mintFlowMock.mockResolvedValueOnce(provisionedOutcome());

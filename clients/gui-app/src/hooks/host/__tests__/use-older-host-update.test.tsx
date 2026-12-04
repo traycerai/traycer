@@ -134,7 +134,9 @@ interface OpenedRuntime {
 
 const opened: OpenedRuntime[] = [];
 
-function host154(updateState: "pending" | "current"): RemoteHostDirectoryEntry {
+function host154(
+  updateState: "pending" | "current" | "required",
+): RemoteHostDirectoryEntry {
   const base = remoteEntry(HOST_ID, null);
   return {
     ...base,
@@ -182,7 +184,7 @@ function installPolicyFetch(): void {
           JSON.stringify({
             host_id: HOST_ID,
             update_policy: "manual",
-            desired_version: "latest",
+            desired_version: "latest:4645de30-aef5-4d84-ae00-f492080a4de7",
           }),
           {
             status: 200,
@@ -519,7 +521,7 @@ describe("useOlderHostUpdate remote write", () => {
     ["network-error", "Couldn't reach Traycer to update this host."],
     ["not-found", "This host is no longer available."],
   ] as const)(
-    "reports the existing %s auth error without an inline remote failure or dial",
+    "reports the %s request failure inline without dialing",
     async (kind, message) => {
       patchAnswer = kind;
       await renderSignedIn(
@@ -534,16 +536,55 @@ describe("useOlderHostUpdate remote write", () => {
       updateButton().click();
 
       await waitFor(() => {
-        expect(authErrorToast.show).toHaveBeenCalledWith(
-          expect.objectContaining({ message }),
-          "Couldn't update this host.",
-        );
+        expect(screen.getByRole("alert").textContent).toBe(message);
       });
-      expect(screen.queryByTestId("host-ensure-failure-message")).toBeNull();
+      expect(authErrorToast.show).not.toHaveBeenCalled();
       expectLatestPatch();
       expectNoDial();
     },
   );
+
+  it("shows the local host's busy answer where the update was requested", async () => {
+    const applyStaged: IHostManagement["applyStaged"] = () =>
+      Promise.resolve({
+        kind: "busy",
+        continuation: "retry-with-force",
+        message: "The host has work in progress. Try again when it finishes.",
+      });
+    await renderSignedIn(
+      { localHostId: HOST_ID, entry: null, applyStaged },
+      undefined,
+    );
+
+    updateButton().click();
+
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "The host has work in progress. Try again when it finishes.",
+    );
+    expect(patchCalls).toEqual([]);
+  });
+
+  it("acknowledges a running host when the apply placed no new bytes", async () => {
+    const applyStaged: IHostManagement["applyStaged"] = () =>
+      Promise.resolve({
+        kind: "ok",
+        value: {
+          appliedVersion: TEST_FLOOR,
+          runningActivated: true,
+          applied: false,
+        },
+      });
+    await renderSignedIn(
+      { localHostId: HOST_ID, entry: null, applyStaged },
+      undefined,
+    );
+
+    updateButton().click();
+
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Host is running. Checking its version.",
+    );
+  });
 
   it("keeps a local apply failure inline", async () => {
     const applyStaged: IHostManagement["applyStaged"] = () =>
@@ -573,7 +614,7 @@ describe("useOlderHostUpdate remote write", () => {
     expectNoDial();
   });
 
-  it("does not fabricate Update pending when the directory row is not pending", async () => {
+  it("acknowledges the latest request independently of the directory status", async () => {
     await renderSignedIn(
       {
         localHostId: null,
@@ -592,7 +633,25 @@ describe("useOlderHostUpdate remote write", () => {
     await waitFor(() => {
       expect(updateButton().disabled).toBe(false);
     });
+    expect(screen.getByRole("status").textContent).toMatch(
+      /Update requested.*waits for running work to finish/,
+    );
     expect(screen.queryByText("Update pending")).toBeNull();
+    expectNoDial();
+  });
+
+  it("explains that a host below authn's support floor will update after check-in and idle", async () => {
+    await renderSignedIn(
+      { localHostId: null, entry: host154("required"), applyStaged: null },
+      undefined,
+    );
+
+    updateButton().click();
+
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Update required. The host will update after it checks in and its running work finishes.",
+    );
+    expectLatestPatch();
     expectNoDial();
   });
 
@@ -668,7 +727,7 @@ describe("useOlderHostUpdate remote write", () => {
     expectNoDial();
   });
 
-  it("reports missing runtime binding through the existing auth toast without inline failure or dial", async () => {
+  it("explains a missing sign-in at the gate without dialing", async () => {
     const runnerHost = new MockRunnerHost({
       signInUrl: "https://auth.traycer.invalid/sign-in",
       authnBaseUrl: AUTHN,
@@ -684,12 +743,11 @@ describe("useOlderHostUpdate remote write", () => {
     updateButton().click();
 
     await waitFor(() => {
-      expect(authErrorToast.show).toHaveBeenCalledWith(
-        expect.objectContaining({ message: "Sign in to update this host." }),
-        "Couldn't update this host.",
+      expect(screen.getByRole("alert").textContent).toBe(
+        "Sign in to update this host.",
       );
     });
-    expect(screen.queryByTestId("host-ensure-failure-message")).toBeNull();
+    expect(authErrorToast.show).not.toHaveBeenCalled();
     expect(patchCalls).toEqual([]);
     expectNoDial();
   });
