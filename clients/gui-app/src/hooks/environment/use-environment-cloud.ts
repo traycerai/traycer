@@ -90,8 +90,6 @@ export function environmentCloudQuery<
       viewerId,
       ...cacheKeyIdentity,
     ],
-    // Keyed where a host read of `method` would be, so the poll coordinator
-    // reads its method from the same stamp `useHostQuery` writes.
     meta: {
       ...stampHostRpcMethod(undefined, method),
       ...signInReadMeta(viewerId, null),
