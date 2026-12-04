@@ -279,12 +279,26 @@ export function hostTokenFileModule(
     createHostTokenFilePersistence: (options) => {
       const real = actual.createHostTokenFilePersistence(options);
       const writeSession = real.writeSession;
-      if (writeSession === undefined)
+      const writeSessionWithSignal = real.writeSessionWithSignal;
+      if (writeSession === undefined || writeSessionWithSignal === undefined)
         throw new Error("host-token persistence has no scoped writer");
       return {
         ...real,
         writeSession: async (userId, familyId, change) => {
           const next = await writeSession(userId, familyId, change);
+          if (next.current) {
+            publishLag.written?.();
+            if (publishLag.hold !== null) await publishLag.hold;
+          }
+          return next;
+        },
+        writeSessionWithSignal: async (userId, familyId, change, signal) => {
+          const next = await writeSessionWithSignal(
+            userId,
+            familyId,
+            change,
+            signal,
+          );
           if (next.current) {
             publishLag.written?.();
             if (publishLag.hold !== null) await publishLag.hold;
