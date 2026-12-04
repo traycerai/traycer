@@ -347,9 +347,10 @@ export function createEpicControlReplica(
   /** Counts publishes that touch the migration slice; see {@link publish}. */
   let migrationEventSeq = 0;
   /**
-   * Advances every time the status lane's binding is lost: a new control
+   * Advances every time the status lane's binding is lost (a new control
    * subscription, an in-band authority or security replacement, or a fresh
-   * cycle. A Try again's answer is taken only on the binding it was sent on.
+   * cycle) and every time a held socket ends a pending Try again. A Try
+   * again's answer is taken only while this is the number it was sent under.
    */
   let chatMigrationBinding = 0;
 
@@ -357,9 +358,10 @@ export function createEpicControlReplica(
    * The chat migration as the status socket's transition leaves it. A socket
    * going down HELD keeps its subscription, and its frames go on in order if
    * it resumes, so the reasons and the row stand: they are still the last the
-   * host said. Only a pending Try again ends, so the button is not stuck. A
-   * socket going down with its subscription gone loses the binding at once,
-   * rather than at the next open; that open is a fresh cycle and restates.
+   * host said. Only a pending Try again ends, so the button is not stuck, and
+   * its answer, which may still come, ends no later press. A socket going
+   * down with its subscription gone loses the binding at once, rather than at
+   * the next open; that open is a fresh cycle and restates.
    */
   function chatMigrationAcrossSocketStatus(
     event: Extract<EpicControlEvent, { kind: "transport-status" }>,
@@ -367,8 +369,10 @@ export function createEpicControlReplica(
     Pick<EpicControlProjection, "chatMigration" | "chatMigrationRetryPending">
   > | null {
     if (event.status === "open") return null;
-    if (event.continuity === "held")
+    if (event.continuity === "held") {
+      chatMigrationBinding += 1;
       return { chatMigrationRetryPending: false };
+    }
     return loseChatMigrationBinding();
   }
 

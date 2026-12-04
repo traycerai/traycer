@@ -218,8 +218,8 @@ describe("the chat migration on the lane arm", () => {
     expect(rig.handle.store.getState().chatMigrationRetryPending).toBe(false);
   });
 
-  it("a held status session that resumes keeps the reasons and the row with no frame between, and takes its next result", async () => {
-    const { rig } = openRig();
+  it("a held status session that resumes keeps the reasons and the row with no frame between, takes its next result, and the press the hold ended ends no later press", async () => {
+    const { rig, retries } = openRig();
     await opened(rig);
     rig.deliverStatusTransition(
       result({
@@ -248,6 +248,17 @@ describe("the chat migration on the lane arm", () => {
     );
     await rig.handle.flush();
     expect(chatMigrationOf(rig).lastFinished?.reason).toBe("storage");
+
+    // The press the hold ended may still be answered; that ends no later press.
+    rig.handle.store.getState().retryChatMigration();
+    await rig.handle.flush();
+    expect(retries.calls()).toBe(2);
+    retries.answer(0, new Error("timed out"));
+    await rig.handle.flush();
+    expect(rig.handle.store.getState().chatMigrationRetryPending).toBe(true);
+    retries.answer(1, STARTED);
+    await rig.handle.flush();
+    expect(rig.handle.store.getState().chatMigrationRetryPending).toBe(false);
   });
 
   it("a held status session that is then lost drops the reasons and the row", async () => {
