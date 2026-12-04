@@ -170,8 +170,12 @@ export function createEditorFocusScope(): EditorFocusScope {
                 clear();
                 return;
               }
-              owner.doc = view.state.doc;
-              owner.selection = readSelection(view);
+              // A writer seal has already captured the range before making
+              // the view read-only, which can reset its DOM selection.
+              if (view.editable) {
+                owner.doc = view.state.doc;
+                owner.selection = readSelection(view);
+              }
               const blurred = owner;
               // Wait for this DOM operation to finish before focusing a view
               // that may be in the middle of being removed.
