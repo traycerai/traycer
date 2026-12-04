@@ -24,3 +24,17 @@ test("a message sent into a bot's chat is drawn as sending before the host accep
   await expect(page.getByText("a message on its way")).toBeVisible();
   await expect(page.getByText("Sending…")).toBeVisible();
 });
+
+// A message parked for a chat its host dropped the records of: built and
+// handed on as the tile does, it is drawn as on its way while nothing is
+// sent and the host has not been asked yet.
+test("a message parked for a chat whose host dropped its records is drawn as sending", async ({
+  page,
+}) => {
+  await openCourier(page);
+  await page.evaluate(() => {
+    window.__followDriver?.park("a message parked for its host");
+  });
+  await expect(page.getByText("a message parked for its host")).toBeVisible();
+  await expect(page.getByText("Sending…")).toBeVisible();
+});

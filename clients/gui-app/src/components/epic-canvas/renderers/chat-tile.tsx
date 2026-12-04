@@ -310,6 +310,7 @@ import {
   useChatServingHostId,
 } from "@/lib/chats/chat-serving-witness";
 import {
+  pendingRowsWithParked,
   useEvictedChatSend,
   type EvictedChatSend,
 } from "@/hooks/chats/use-evicted-chat-send";
@@ -2983,19 +2984,11 @@ function useChatTileSessionViewModel(
   const parkedEvictedSends = props.evictedSend?.parked;
   const pendingUserMessages = useMemo(
     () =>
-      parkedEvictedSends === undefined || parkedEvictedSends.length === 0
-        ? state.pendingUserMessages
-        : [
-            ...state.pendingUserMessages,
-            ...parkedEvictedSends
-              .filter(
-                (send) =>
-                  send.onOriginSignIn() &&
-                  send.row.sender.type === "user" &&
-                  send.row.sender.userId === profile?.userId,
-              )
-              .map((send) => send.row),
-          ],
+      pendingRowsWithParked(
+        state.pendingUserMessages,
+        parkedEvictedSends,
+        profile?.userId,
+      ),
     [parkedEvictedSends, profile?.userId, state.pendingUserMessages],
   );
   const renderedMessages = useRenderedMessages(

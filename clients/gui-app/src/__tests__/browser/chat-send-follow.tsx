@@ -1,4 +1,14 @@
-import { useState, type ReactElement } from "react";
+import {
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactElement,
+} from "react";
+import {
+  parkedSend,
+  pendingRowsWithParked,
+  type ParkedEvictedSend,
+} from "@/hooks/chats/use-evicted-chat-send";
 import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -122,6 +132,12 @@ interface SendOptions {
 interface SendDriver {
   open: (kind: ScenarioKind) => void;
   send: (text: string, options: SendOptions) => string;
+  /**
+   * A message parked as the tile parks one for a chat its host dropped the
+   * records of (`parkedSend`): nothing is sent, and the row is drawn through
+   * the tile's own merge (`pendingRowsWithParked`).
+   */
+  park: (text: string) => void;
   host: {
     accept: (messageId: string) => void;
     turnStarted: (messageId: string) => void;
@@ -583,11 +599,41 @@ function readProbe(): ScrollProbe {
   };
 }
 
+/** The messages `driver.park` parked, as the tile holds them. */
+let parkedSends: readonly ParkedEvictedSend[] = [];
+const parkedListeners = new Set<() => void>();
+function subscribeParked(listener: () => void): () => void {
+  parkedListeners.add(listener);
+  return () => {
+    parkedListeners.delete(listener);
+  };
+}
+
 const driver: SendDriver = {
   probe: readProbe,
   ready: false,
   lastMessageId: () => lastSentMessageId,
   open,
+  park: (text) => {
+    const content = promptContent(text, false);
+    parkedSends = [
+      ...parkedSends,
+      parkedSend(
+        {
+          content,
+          contentText: text,
+          attachments: [],
+          settings: SETTINGS,
+          deliveryPolicy: "auto",
+          restore: { content, browserAnnotations: [] },
+          restartConfirmed: false,
+        },
+        { type: "user", userId: OWNER_ID },
+        () => true,
+      ),
+    ];
+    for (const listener of parkedListeners) listener();
+  },
   send: (text, options) => {
     const sent = handle.store.getState().sendMessage({
       content: promptContent(text, options.image),
@@ -946,6 +992,12 @@ const EMPTY_SET: ReadonlySet<string> = new Set();
 
 export function Fixture(): ReactElement {
   const state = useStore(handle.store);
+  const parked = useSyncExternalStore(subscribeParked, () => parkedSends);
+  // As the tile hands them on: the session's own, then the parked ones.
+  const pendingUserMessages = useMemo(
+    () => pendingRowsWithParked(state.pendingUserMessages, parked, OWNER_ID),
+    [parked, state.pendingUserMessages],
+  );
   const drillIn = useSubagentDrillIn(state.snapshotLoaded);
   const [scroll] =
     useState<ChatSessionMessagesSurfaceProps["scrollRequest"]>(null);
@@ -971,7 +1023,7 @@ export function Fixture(): ReactElement {
       events: state.events,
       rowContext: state.transcriptRowContext,
       setupCardWindows: state.transcriptDerived?.setupCardWindows ?? [],
-      pendingUserMessages: state.pendingUserMessages,
+      pendingUserMessages,
       pendingTurn: state.pendingTurn,
       turnObservedAt: state.turnObservedAt,
       queuedPromptMessageIds: queuedPromptIds,

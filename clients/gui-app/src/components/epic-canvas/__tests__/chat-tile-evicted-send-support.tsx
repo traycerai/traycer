@@ -660,10 +660,11 @@ export function resetEvictedSendFixture(): void {
   installLegendListTestClock();
   // The chat is a bot's, which draws as a conversation (the Courier skin).
   // That view's end-aligned list does not draw a row appended after mount
-  // under jsdom's layout, while a real browser does
-  // (`browser-tests/chat-send-courier-pending.spec.ts`). These files are
-  // about the parked send, so they read it in the Detailed view, which
-  // draws the same rows.
+  // under jsdom's layout. These files are about the parked send's delivery,
+  // so they read it in the Detailed view, which draws the same rows. The
+  // conversation's hand-off of the parked row is read at the renderer by
+  // `chat-tile-evicted-send-bubble.test.tsx`, and drawn in Chrome by
+  // `browser-tests/chat-send-courier-pending.spec.ts`.
   setCourierDetailedView(CHAT_ARTIFACT.id, true);
   publishEnvironmentArmScope(null);
   window.localStorage.clear();
