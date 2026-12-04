@@ -18,7 +18,7 @@ import type {
 } from "@traycer-clients/shared/auth/account-retirement";
 
 const pendingRemovalWrite = vi.hoisted(() => ({
-  hold: null as ((path: string) => Promise<void>) | null,
+  hold: null as ((path: string, data: unknown) => void | Promise<void>) | null,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -26,8 +26,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return {
     ...real,
     writeFile: async (...args: Parameters<typeof real.writeFile>) => {
-      const [path] = args;
-      if (typeof path === "string") await pendingRemovalWrite.hold?.(path);
+      const [path, data] = args;
+      if (typeof path === "string")
+        await pendingRemovalWrite.hold?.(path, data);
       return real.writeFile(...args);
     },
   };
@@ -866,6 +867,71 @@ describe("main owns retirement: sign-out lifecycle", () => {
         await removal?.catch(() => undefined);
         await adoption?.catch(() => undefined);
         observeVerification.mockRestore();
+        mainIpc.dispose();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it.each(["none", "prepare", "finalize"] as const)(
+    "publishes only the remaining bearer after cancellation with WAL fault at %s",
+    async (fault) => {
+      const key = createSigningKey("landed-rollback", "bearer");
+      const token = key.sign(
+        userBearerClaims("user-1", Date.now() + 60 * 60 * 1_000),
+      );
+      const pair = await shared.bootPair(null, null, null, {
+        realWatcher: false,
+      });
+      shared.mutableHarness.restoreFetch();
+      shared.mutableHarness.restoreFetch = shared.installMainBearerFetch(key);
+      const mainIpc = shared.registerMainAuthIpc(pair, false);
+      pair.file.gate.open = false;
+      const save = (t: string) =>
+        mainIpc.invoke(
+          RunnerHostInvoke.authTokenStoreSignIn,
+          { token: t, refreshToken: "dummy-refresh" },
+          shared.ACCOUNT_A,
+        );
+      try {
+        await expect(save("prior-bearer")).resolves.toBe("saved");
+        await expect(save(token)).resolves.toBe("saved");
+        if (fault !== "none") {
+          pendingRemovalWrite.hold = (path, data) => {
+            if (
+              path.includes(".meta.json.") &&
+              typeof data === "string" &&
+              data.includes('"pending": null') === (fault === "finalize")
+            ) {
+              throw Object.assign(new Error("blocked WAL write"), {
+                code: "EACCES",
+              });
+            }
+          };
+        }
+        const cancel = mainIpc.invoke(
+          RunnerHostInvoke.authTokenStoreCancelPendingSignIn,
+          "user-1",
+          token,
+        );
+        if (fault !== "none")
+          await expect(cancel).rejects.toThrow("did not land");
+        else await expect(cancel).resolves.toMatchObject({ kind: "kept" });
+        pendingRemovalWrite.hold = null;
+        const pendingRemains = fault === "prepare";
+        const remaining = pendingRemains ? token : "prior-bearer";
+        expect((await pair.file.store.get())?.token === remaining).toBe(true);
+        await expect(
+          mainIpc.invoke(
+            RunnerHostInvoke.authSessionSet,
+            shared.signedInSnapshot(token, shared.PROFILE_A),
+          ),
+        ).resolves.toMatchObject({
+          outcome: pendingRemains ? "accepted" : "superseded",
+        });
+        expect(pair.session.get().token === token).toBe(pendingRemains);
+      } finally {
+        pendingRemovalWrite.hold = null;
         mainIpc.dispose();
       }
     },

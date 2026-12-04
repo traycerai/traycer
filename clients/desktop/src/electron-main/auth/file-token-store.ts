@@ -912,6 +912,13 @@ export class FileTokenStore {
       await this.recoveryGate;
       if (this.disposed || (await this.store.hasCredentialUndo(token)))
         return null;
+      // A cancellation can land a displaced pair before the WAL finalizes.
+      // A still-pending bearer must agree with the credential we can serve.
+      if (
+        this.signInOwners.has(bearerFingerprint(token)) &&
+        (await this.store.read())?.token !== token
+      )
+        return null;
       const version = accept();
       if (version !== null) this.settleSignIn(token);
       return version;
