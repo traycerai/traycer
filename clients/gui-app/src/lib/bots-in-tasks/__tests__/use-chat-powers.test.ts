@@ -37,4 +37,25 @@ describe("chatPowersIn", () => {
     expect(chatPowersIn(STATE, LANE_HOST, CHAT, "host-b")).toBe("full");
     expect(chatPowersIn(STATE, LANE_HOST, CHAT, LANE_HOST)).toBe("set-aside");
   });
+
+  it("sets aside the lane host's chat the result names while the task holds no row of it, or another host's chat of the same id", () => {
+    const withoutRow = { ...STATE, chats: { allIds: [], byId: {} } };
+    const otherHostsRow = {
+      ...STATE,
+      chats: {
+        allIds: [CHAT],
+        byId: {
+          [CHAT]: chatProjection(CHAT, { hostId: "host-b", userId: "owner-2" }),
+        },
+      },
+    };
+
+    expect(chatPowersIn(withoutRow, LANE_HOST, CHAT, LANE_HOST)).toBe(
+      "set-aside",
+    );
+    expect(chatPowersIn(otherHostsRow, LANE_HOST, CHAT, LANE_HOST)).toBe(
+      "set-aside",
+    );
+    expect(chatPowersIn(otherHostsRow, LANE_HOST, CHAT, "host-b")).toBe("full");
+  });
 });

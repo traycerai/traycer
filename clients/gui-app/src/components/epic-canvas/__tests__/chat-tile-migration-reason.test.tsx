@@ -237,43 +237,49 @@ describe("a pending question drawn in full", () => {
 });
 
 describe("a chat set aside", () => {
-  it("closes an open conversation's reader when the reason arrives, shows its card with Report only, and reads nothing more", async () => {
-    const streams = { opened: 0, closed: 0 };
-    __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
-      streams.opened += 1;
-      setTimeout(() => {
-        callbacks.onConnectionStatus("open", null, null, null);
-        emitChatSnapshot(callbacks, "owner", []);
-      }, 0);
-      const client: ChatStreamClientHandle = {
-        sendAction: () => undefined,
-        sameTurnSteeringProtocolSupported: () => true,
-        queuedWorktreeIntentProtocolSupported: () => true,
-        draftBlobBridgeSupported: () => true,
-        requestTranscriptRange: () => undefined,
-        requestResnapshot: () => undefined,
-        close: () => {
-          streams.closed += 1;
-        },
-      };
-      return client;
-    });
-    useDesktopDialogStore.setState({ reportIssueAvailable: true });
-    renderChatTile();
-    await waitForOpenConversation();
-    publishKindlessRecord();
-    expect(streams).toEqual({ opened: 1, closed: 0 });
+  it.each([
+    ["with its row in the task", true],
+    ["with no row of it on its host", false],
+  ] as const)(
+    "%s, closes an open conversation's reader when the reason arrives, shows its card with Report only, and reads nothing more",
+    async (_what, withRow) => {
+      const streams = { opened: 0, closed: 0 };
+      __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
+        streams.opened += 1;
+        setTimeout(() => {
+          callbacks.onConnectionStatus("open", null, null, null);
+          emitChatSnapshot(callbacks, "owner", []);
+        }, 0);
+        const client: ChatStreamClientHandle = {
+          sendAction: () => undefined,
+          sameTurnSteeringProtocolSupported: () => true,
+          queuedWorktreeIntentProtocolSupported: () => true,
+          draftBlobBridgeSupported: () => true,
+          requestTranscriptRange: () => undefined,
+          requestResnapshot: () => undefined,
+          close: () => {
+            streams.closed += 1;
+          },
+        };
+        return client;
+      });
+      useDesktopDialogStore.setState({ reportIssueAvailable: true });
+      renderChatTile();
+      await waitForOpenConversation();
+      if (withRow) publishKindlessRecord();
+      expect(streams).toEqual({ opened: 1, closed: 0 });
 
-    setResult({ setAsideChatIds: NAMED });
+      setResult({ setAsideChatIds: NAMED });
 
-    await waitFor(() => {
-      expect(streams.closed).toBe(1);
-    });
-    expect(screen.getByText(SET_ASIDE_NOTICE)).not.toBeNull();
-    expect(
-      screen.getAllByRole("button").map((button) => button.textContent),
-    ).toEqual(["Report issue"]);
-    expect(chatHarness.sent).toEqual([]);
-    expect(streams.opened).toBe(1);
-  });
+      await waitFor(() => {
+        expect(streams.closed).toBe(1);
+      });
+      expect(screen.getByText(SET_ASIDE_NOTICE)).not.toBeNull();
+      expect(
+        screen.getAllByRole("button").map((button) => button.textContent),
+      ).toEqual(["Report issue"]);
+      expect(chatHarness.sent).toEqual([]);
+      expect(streams.opened).toBe(1);
+    },
+  );
 });

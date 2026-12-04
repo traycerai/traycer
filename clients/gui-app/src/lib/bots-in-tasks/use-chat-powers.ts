@@ -14,7 +14,9 @@ import type {
  *
  * The task's rows hold one chat per id, so a chat with the same id on another
  * host can hold that slot; its reason is not this chat's. A chat the task
- * holds no row for on `hostId` keeps today's powers.
+ * holds no row for on `hostId` keeps today's powers, unless the result names
+ * it set aside: that is decided by the lists alone, and a host mints its chat
+ * ids, so a set-aside name with this id on the lane's host is this chat.
  */
 export function chatPowersIn(
   state: Pick<OpenEpicState, "chats" | "chatMigration">,
@@ -27,15 +29,23 @@ export function chatPowersIn(
     Object.hasOwn(chats, chatId) && chats[chatId].hostId === hostId
       ? chats[chatId]
       : null;
+  if (chat === null) {
+    const setAside =
+      hostId !== null &&
+      hostId === laneHostId &&
+      (state.chatMigration.result?.setAsideChatIds.some(
+        (named) => named.chatId === chatId,
+      ) ??
+        false);
+    return setAside ? "set-aside" : "full";
+  }
   return chatPowers(
-    chat === null
-      ? null
-      : {
-          chatId,
-          ownerUserId: chat.userId,
-          originHostId: chat.hostId,
-          chatKind: chat.chatKind ?? null,
-        },
+    {
+      chatId,
+      ownerUserId: chat.userId,
+      originHostId: chat.hostId,
+      chatKind: chat.chatKind ?? null,
+    },
     { laneHostId, result: state.chatMigration.result },
   );
 }
