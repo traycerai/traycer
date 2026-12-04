@@ -202,6 +202,7 @@ export function createEditorFocusScope(): EditorFocusScope {
             binding?.editor === editor &&
             owner?.binding === binding &&
             !binding.view.isDestroyed &&
+            binding.view.editable &&
             binding.view.root.activeElement === binding.view.dom
           ) {
             owner.doc = binding.view.state.doc;
