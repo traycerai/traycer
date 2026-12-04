@@ -990,12 +990,15 @@ export function createScreencastController(options: {
     pendingInput = pendingInput.filter((entry) => entry.kind !== "composition");
   };
 
-  const invalidateTextTarget = (by: CompositionVoid): void => {
-    if (openComposition?.mirror) retireMirroredComposition();
+  const invalidateLegacyTextTarget = (by: CompositionVoid): void => {
     setPendingKey(null);
     // A composition already displaced is cancelled for good: a navigation
     // after it must not have its commit take control.
-    if (composing && compositionVoidedBy !== "displaced") {
+    if (
+      composing &&
+      !openComposition?.mirror &&
+      compositionVoidedBy !== "displaced"
+    ) {
       compositionVoidedBy = by;
     }
   };
@@ -1301,7 +1304,8 @@ export function createScreencastController(options: {
    * were made on, so they go as they were made and the host refuses them if
    * that page is gone; an older host would land some of them, so there only a
    * tap is kept, judged on its frame when it is replayed (`pressStillAimed`).
-   * A nav is a request about no page at all.
+   * A nav is a request about no page at all. A mirrored word stays in
+   * order with those requests until the host withdraws its target.
    */
   const carryHeldInputAcrossNavigation = (): void => {
     const judged = readHostJudgesStalePress();
@@ -1323,11 +1327,10 @@ export function createScreencastController(options: {
         case "claim":
           claimControl();
           break;
-        case "composition":
-          break;
         case "wheel":
           if (judged) pendingInput.push({ ...entry, navigated: true });
           break;
+        case "composition":
         case "pointer":
         case "lostPress":
         case "nav":
@@ -1427,7 +1430,6 @@ export function createScreencastController(options: {
       armEpoch === null ||
       !gestureArmed ||
       textTargetLost ||
-      navLoading ||
       activeDialog !== null
     )
       return null;
@@ -1449,9 +1451,7 @@ export function createScreencastController(options: {
       compositionCapability?.target?.targetToken !==
         mirror.target.targetToken ||
       textTargetLost ||
-      navLoading ||
-      activeDialog !== null ||
-      compositionVoidedBy !== null
+      activeDialog !== null
     )
       return false;
     const frame: ScreencastCompositionInput = {
@@ -1596,7 +1596,7 @@ export function createScreencastController(options: {
       if (added !== "") commitText(added, typedStamp());
       compositionCommitted = composed;
     } else {
-      invalidateTextTarget("displaced");
+      invalidateLegacyTextTarget("displaced");
     }
     const composition = openComposition;
     // A lost tap must not reopen the keyboard after focus leaves the IME.
@@ -1713,7 +1713,7 @@ export function createScreencastController(options: {
   };
 
   const requestNav = (frame: ScreencastNavInput): void => {
-    invalidateTextTarget("displaced");
+    invalidateLegacyTextTarget("displaced");
     if (activeArmEpoch !== null) {
       sendInput(frame);
       return;
@@ -2494,7 +2494,7 @@ export function createScreencastController(options: {
       // still owed its up, which the host holds until the dialog closes.
       if (dialog !== null) {
         retireMirroredComposition();
-        invalidateTextTarget("displaced");
+        invalidateLegacyTextTarget("displaced");
       }
       activeDialog = dialog;
     },
@@ -2709,16 +2709,16 @@ export function createScreencastController(options: {
       }
     },
     noteNavState: (url, loading) => {
-      // A redirect or navigation takes the target away from held keys and
-      // composition alike. A repeated report does not, and a stream's first
-      // one is no navigation: its URL says where the page already was.
+      // URL and loading changes invalidate ordinary typing. A mirrored word
+      // uses the host's editable offer, which it withdraws on document commit.
+      // The first URL report says where the page already was.
       const navigated = navUrl !== null && url !== navUrl;
       // Input made while a page loads is not for the page that will be there
       // (`holdKey`, `holdWheel`), so neither is what is held when a load is
       // heard of, whether it began since or was under way at the first report.
       const foundLoading = loading && !navLoading;
       if (navigated || foundLoading) {
-        invalidateTextTarget("navigated");
+        invalidateLegacyTextTarget("navigated");
         carryHeldInputAcrossNavigation();
       }
       navUrl = url;
@@ -2846,17 +2846,18 @@ export function createScreencastController(options: {
         // The key that started it is part of the composition, not a key.
         setPendingKey(null);
         composing = true;
+        const mirror = startMirroredComposition();
         openComposition = {
           input: event.currentTarget,
           heldBefore: event.currentTarget.value,
-          mirror: startMirroredComposition(),
+          mirror,
           nativeEndRequested: false,
         };
         compositionCommitted = null;
         compositionVoidedBy = null;
         if (activeDialog !== null) compositionVoidedBy = "displaced";
-        else if (activeArmEpoch === null && navLoading) {
-          // An unarmed composition can outlive an ambiguous same-URL load.
+        else if (mirror === null && activeArmEpoch === null && navLoading) {
+          // An unarmed legacy composition can outlive an ambiguous same-URL load.
           compositionVoidedBy = "navigated";
         }
         listeners.onComposingChange(true);

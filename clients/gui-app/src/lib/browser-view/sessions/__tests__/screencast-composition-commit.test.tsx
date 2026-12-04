@@ -259,6 +259,119 @@ describe("marked text on an authorized route", () => {
     expect(mirroredInput(sent)).toEqual([]);
   });
 
+  it("commits the whole marked word once through same-document URL changes", () => {
+    const mounted = mountController(undefined);
+    const { controller, imeInput, sent } = mounted;
+    armViaGesture(mounted, 1);
+    advertiseCompositionTarget(controller);
+    controller.noteNavState("https://first.test/search", false);
+
+    compose(imeInput, "c");
+    controller.noteNavState("https://first.test/search?q=c", false);
+    composeTo(imeInput, "ca");
+    controller.noteNavState(
+      "https://first.test/search?q=ca#suggestions",
+      false,
+    );
+    composeTo(imeInput, "cat");
+    controller.noteNavState("https://first.test/search?q=c", false);
+    fireEvent.compositionEnd(imeInput, { data: "cat" });
+
+    expect(mirroredInput(sent)).toEqual([
+      "update c",
+      "update ca",
+      "update cat",
+      "commit cat",
+    ]);
+  });
+
+  it("keeps held composition frames in order across an interrupted reload", () => {
+    const { controller, imeInput, sent } = mountController(undefined);
+    fireEvent.focus(imeInput);
+    advertiseCompositionTarget(controller);
+    controller.noteNavState("https://first.test", false);
+
+    compose(imeInput, "c");
+    controller.requestNav({ kind: "reload" });
+    composeTo(imeInput, "cat");
+    fireEvent.compositionEnd(imeInput, { data: "cat" });
+    controller.noteNavState("https://first.test", true);
+    controller.noteNavState("https://first.test", false);
+    controller.noteArmed(1);
+
+    expect(
+      sent.flatMap((frame) =>
+        frame.kind === "reload" ? ["reload"] : mirroredInput([frame]),
+      ),
+    ).toEqual(["update c", "reload", "update cat", "commit cat"]);
+  });
+
+  it("finishes an open word and starts another while the same target is loading", () => {
+    const { controller, imeInput, sent } = mountController(undefined);
+    fireEvent.focus(imeInput);
+    advertiseCompositionTarget(controller);
+    controller.noteNavState("https://first.test", false);
+
+    compose(imeInput, "c");
+    controller.noteNavState("https://first.test", true);
+    controller.noteArmed(1);
+    composeTo(imeInput, "cat");
+    fireEvent.compositionEnd(imeInput, { data: "cat" });
+    compose(imeInput, "next");
+    fireEvent.compositionEnd(imeInput, { data: "next" });
+    controller.noteNavState("https://first.test", false);
+
+    expect(mirroredInput(sent)).toEqual([
+      "update c",
+      "update cat",
+      "commit cat",
+      "update next",
+      "commit next",
+    ]);
+  });
+
+  it("drops queued and open words on a document cut and uses the next target", () => {
+    const { controller, imeInput, sent } = mountController(undefined);
+    fireEvent.focus(imeInput);
+    advertiseCompositionTarget(controller);
+    controller.noteNavState("https://first.test", false);
+    compose(imeInput, "queued");
+    fireEvent.compositionEnd(imeInput, { data: "queued" });
+    compose(imeInput, "open");
+
+    controller.noteNavState("https://first.test", true);
+    controller.noteCompositionCapability({
+      kind: "compositionCapability",
+      hasBinaryPayload: false,
+      supported: false,
+      target: null,
+    });
+    controller.noteNavState("https://second.test", false);
+    const run = controller.noteFrameArrived(8, FRAME_METADATA);
+    controller.notePresentedFrame({ sequence: 8, run });
+    controller.noteCompositionCapability({
+      kind: "compositionCapability",
+      hasBinaryPayload: false,
+      supported: true,
+      target: {
+        targetToken: "editable-next",
+        aim: { kind: "jpeg", castSequence: 8 },
+      },
+    });
+    composeTo(imeInput, "old word");
+    fireEvent.compositionEnd(imeInput, { data: "old word" });
+    controller.noteArmed(1);
+    compose(imeInput, "next");
+    fireEvent.compositionEnd(imeInput, { data: "next" });
+
+    expect(mirroredInput(sent)).toEqual(["update next", "commit next"]);
+    expect(
+      sent.flatMap((frame) =>
+        frame.kind === "composition" ? [frame.targetToken] : [],
+      ),
+    ).toEqual(["editable-next", "editable-next"]);
+  });
+
   it("keeps distinct held snapshots, a nonterminal empty update, and the final", () => {
     const { controller, imeInput, sent } = mountController(undefined);
     fireEvent.focus(imeInput);
