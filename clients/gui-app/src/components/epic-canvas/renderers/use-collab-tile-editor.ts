@@ -35,21 +35,23 @@ import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
 import { notifyEditorHandoff } from "@/editor-core/editor-handoff-events";
 import { carrySelection } from "@/editor-core/carry-selection";
 import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
-import { transferArtifactEditorPresence } from "@/editor-core/extensions/build-artifact-extensions";
+import {
+  artifactCaretAwarenessKey,
+  transferArtifactEditorPresence,
+} from "@/editor-core/extensions/build-artifact-extensions";
 import { captureReportIssueError } from "@/lib/report-issue-error-capture";
 import type { EditorFocusHandover } from "./editor-focus-handover";
 
 export interface PreparedEditorInstall {
-  readonly validate: () => boolean;
   readonly install: () => void;
   readonly fallback: (error: unknown) => void;
   readonly dispose: () => void;
 }
 
 export interface EditorHandoff {
+  readonly ownsBinding: (binding: CollaborationBinding) => boolean;
   readonly drain: () => boolean;
   readonly onInputSettled: (listener: () => void) => () => void;
-  readonly fallback: (binding: CollaborationBinding, error: unknown) => void;
   readonly prepareInstall: (
     binding: CollaborationBinding,
   ) => PreparedEditorInstall | null;
@@ -500,7 +502,6 @@ export function useCollabTileEditor(
       let status: "prepared" | "installed" | "disposed" | "failed" = "prepared";
       const validate = () => status === "prepared" && !editor.isDestroyed;
       return {
-        validate,
         install: () => {
           if (!validate()) throw new Error("Stale editor handoff");
           status = "installed";
@@ -547,32 +548,37 @@ export function useCollabTileEditor(
     () => editor !== null && !composing.current && drainEditorInput(editor),
     [editor],
   );
+  const ownsBinding = useCallback(
+    (binding: CollaborationBinding) => {
+      if (editor === null || editor.isDestroyed) return false;
+      const current = editorYjsBinding(editor);
+      return (
+        current?.doc === binding.doc &&
+        current.type === binding.fragment &&
+        artifactCaretAwarenessKey.getState(editor.state) === binding.awareness
+      );
+    },
+    [editor],
+  );
   const onInputSettled = useCallback((listener: () => void) => {
     inputSettledListeners.current.add(listener);
     return () => {
       inputSettledListeners.current.delete(listener);
     };
   }, []);
-  const fallback = useCallback(
-    (binding: CollaborationBinding, error: unknown) => {
-      if (editor === null || editor.isDestroyed) return;
-      focusHandover?.capture(editor);
-      setFallbackBinding(binding);
-      void error;
-      destroyFailedEditor(editor, null, () =>
-        setGeneration((value) => value + 1),
-      );
-    },
-    [editor, focusHandover],
-  );
   useLayoutEffect(() => {
     if (editor === null || registerHandoff === undefined) return undefined;
-    return registerHandoff({ drain, onInputSettled, prepareInstall, fallback });
+    return registerHandoff({
+      ownsBinding,
+      drain,
+      onInputSettled,
+      prepareInstall,
+    });
   }, [
     drain,
     editor,
-    fallback,
     onInputSettled,
+    ownsBinding,
     prepareInstall,
     registerHandoff,
   ]);

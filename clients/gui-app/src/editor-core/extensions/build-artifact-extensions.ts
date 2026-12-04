@@ -134,7 +134,7 @@ interface CaretStorage {
   users: Array<{ clientId: number; [key: string]: unknown }>;
 }
 
-export const artifactCaretAwarenessKey = new PluginKey(
+export const artifactCaretAwarenessKey = new PluginKey<Awareness>(
   "artifactCaretAwareness",
 );
 
@@ -145,6 +145,10 @@ export function createArtifactCaretAwarenessPlugin(
 ): Plugin {
   return new Plugin({
     key: artifactCaretAwarenessKey,
+    state: {
+      init: () => awareness,
+      apply: (_transaction, value) => value,
+    },
     view: () => {
       const update = () => {
         storage.users = Array.from(
