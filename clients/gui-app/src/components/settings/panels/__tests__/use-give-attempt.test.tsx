@@ -13,6 +13,8 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { AuthService } from "@/lib/auth/auth-service";
+import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
+import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { authQueryKeys, hostQueryKeys } from "@/lib/query-keys";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
@@ -117,6 +119,46 @@ afterEach(() => {
 });
 
 describe("useGiveAttempt", () => {
+  it("re-reads an unread owner answer after the sign-in moves", async () => {
+    const status = Promise.withResolvers<typeof emptyStatus>();
+    const rig = setup(0, status.promise);
+    const first = Promise.withResolvers<HostOwnershipResult>();
+    const second = Promise.withResolvers<HostOwnershipResult>();
+    rig.read
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const source = signalSource(USER);
+    const unsubscribe = subscribeSignInReadsReask({
+      auth: source.auth,
+      queryClient: rig.queryClient,
+    });
+    try {
+      const hook = renderHook(() => useGiveAttempt(rig.client, rig.give), {
+        wrapper: rig.wrapper,
+      });
+      await act(async () => {
+        status.resolve(emptyStatus);
+        await status.promise;
+      });
+      await waitFor(() => expect(rig.read).toHaveBeenCalledOnce());
+      rig.era.mockReturnValue({ identity: USER, credentialGeneration: 2 });
+      act(() => source.move("bearer"));
+      await act(async () => {
+        first.resolve({ kind: "unauthorized" });
+        await first.promise;
+      });
+      await waitFor(() => expect(rig.read).toHaveBeenCalledTimes(2));
+      await act(async () => {
+        second.resolve(owner("team", TEAM));
+        await second.promise;
+      });
+      await waitFor(() => expect(hook.result.current.confirmed).toBe(true));
+      expect(hook.result.current.given).toBe(true);
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it.each([
     ["target team", owner("team", TEAM), true],
     ["another team", owner("team", "other"), false],

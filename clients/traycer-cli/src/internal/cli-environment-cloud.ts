@@ -20,9 +20,15 @@ import type { HostAuth } from "./host-auth";
 /** On the stored sign-in the command started with, so the move runs here as in the app. */
 export interface CliEnvironmentCloud {
   readonly cloud: EnvironmentCloud;
-  /** It refused the one refresh, or the one resend after an accepted one; an unreachable refresh judges nothing. */
-  readonly signInRejected: () => boolean;
+  /**
+   * Read after the stored file: `changed` once it no longer holds this command's sign-in, else `rejected`
+   * once authn refused the one refresh or the one resend after an accepted one, else null. An unreachable
+   * refresh judges nothing.
+   */
+  readonly signInRefusal: () => SignInRefusal;
 }
+
+export type SignInRefusal = "changed" | "rejected" | null;
 
 /** `not-own`: no longer the sign-in this command holds (a sign-out, another sign-in, another process's refresh). */
 type OwnRefresh = "refreshed" | "not-own" | "rejected" | "unreachable";
@@ -137,6 +143,9 @@ export function createCliEnvironmentCloud(auth: HostAuth): CliEnvironmentCloud {
       transport,
       onOriginSignIn,
     },
-    signInRejected: () => rejected,
+    signInRefusal: () => {
+      if (!onOriginSignIn()) return "changed";
+      return rejected ? "rejected" : null;
+    },
   };
 }
