@@ -36,6 +36,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     installRealPoolChatTransport,
     installRealPoolTransportForFirstStream,
     installRecordingChatTransport,
+    markCanvasChatSetAside,
     mountPoolSession,
     openCanvasChat,
     OWNER_NODE,
@@ -402,6 +403,33 @@ describe("TabGroupView with the live and published chat renderers", () => {
     expect(capabilityReads).not.toHaveBeenCalled();
     expect(clientSubscriptions).toHaveBeenCalledTimes(4);
     expect(readinessSubscriptions).toHaveBeenCalledTimes(9);
+  });
+
+  it("starts no owner read beside the copy of a chat set aside when its owner returns", async () => {
+    await renegotiateCurrentPoolSession(chatSubscribeV17.schemaVersion);
+    installRealPoolTransportForFirstStream();
+    const authority = createCanvasAuthority("dead");
+    await clearChatPartCache(undefined);
+    const node = { ...OWNER_NODE, instanceId: "owner-return-set-aside" };
+    openCanvasChat(node);
+    renderCanvas();
+    await advanceLegendListTime(0);
+    expect(await screen.findByText("here is the change")).not.toBeNull();
+
+    act(() => markCanvasChatSetAside());
+    expect(
+      await screen.findByText(
+        "This chat couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
+      ),
+    ).not.toBeNull();
+    const callbacksBeforeOwnerReturns = canvas.canvasStreamCallbacks.length;
+
+    act(() => restoreCanvasOwner(authority));
+    await advanceLegendListTime(0);
+
+    expect(canvas.canvasStreamCallbacks).toHaveLength(
+      callbacksBeforeOwnerReturns,
+    );
   });
 
   it.each([

@@ -62,6 +62,8 @@ import {
   useChatSessionHandle,
   usePoolChatLeaseTakenOver,
 } from "@/lib/registries/chat-session-registry";
+import { usePublishedChatSetAside } from "@/lib/bots-in-tasks/use-chat-powers";
+import { useSetAsideChat } from "@/lib/bots-in-tasks/use-set-aside-chat";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import {
   useHostRefusesEpicStore,
@@ -1437,8 +1439,13 @@ function PoolCopyOwnerProbe(props: {
   const { node } = props;
   const ownerLease = useHostLease(node.ownerHostId);
   const parked = useEpicParked(node.taskId);
+  // A chat set aside reads nothing: by its row, or by the copy's identity as
+  // the published tile beside this reads it.
+  const setAside = useSetAsideChat(node.chatId, node.ownerHostId);
+  const copySetAside = usePublishedChatSetAside(node);
   useChatSessionHandle(node.chatId, node.ownerHostId, {
-    enabled: ownerLease?.status === "ready" && !parked,
+    enabled:
+      ownerLease?.status === "ready" && !parked && !setAside && !copySetAside,
     instanceId: node.instanceId,
     ownerUserId: undefined,
     ownerProbe: true,
@@ -1457,8 +1464,10 @@ function PoolCopyStreamProbe(props: {
   const { liveTab, epicId, handshake, ownerUserId, handingOff, onAdopted } =
     props;
   const parked = useEpicParked(epicId);
+  // A chat set aside reads nothing, from its own host or from the pool.
+  const setAside = useSetAsideChat(liveTab.id, liveTab.hostId);
   const handle = useChatSessionHandle(liveTab.id, liveTab.hostId, {
-    enabled: !parked,
+    enabled: !parked && !setAside,
     instanceId: liveTab.instanceId,
     ownerUserId,
     poolRecoveryHandshake: handshake,
