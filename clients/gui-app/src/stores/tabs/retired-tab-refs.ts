@@ -6,6 +6,7 @@ import {
   type SplitSide,
   type StripItem,
 } from "@/stores/tabs/layout";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import type { TabRef } from "@/stores/tabs/types";
 
 /**
@@ -107,8 +108,4 @@ function isRetiredRef(ref: unknown): boolean {
     typeof ref.kind === "string" &&
     RETIRED_TAB_KINDS.has(ref.kind)
   );
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

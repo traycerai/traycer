@@ -174,12 +174,13 @@ async function writeFactoryKind(
       if (!RETRIED_CODES.has(error.code) || Date.now() >= deadline) {
         return "failed";
       }
-      await delay(
-        Math.min(
-          CLOUD_HOME_RETRY_MAX_MS,
-          CLOUD_HOME_RETRY_FIRST_MS * 2 ** attempt,
-        ),
+      const wait = Math.min(
+        CLOUD_HOME_RETRY_MAX_MS,
+        CLOUD_HOME_RETRY_FIRST_MS * 2 ** attempt,
       );
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, wait);
+      });
     }
   }
 }
@@ -271,10 +272,4 @@ function readPersistedLandings(
     }
   }
   return landings;
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    window.setTimeout(resolve, ms);
-  });
 }
