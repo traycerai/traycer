@@ -7,9 +7,7 @@ import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
-  useMemo,
   useRef,
-  useState,
 } from "react";
 import {
   autoUpdate,
@@ -25,11 +23,18 @@ import { type MarkdownArtifactKind } from "@traycer/protocol/common/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { cn } from "@/lib/utils";
 import {
+  draftRangeTextMatches,
+  remapDraftAnchor,
+  type DraftAnchor,
+} from "@/lib/comments/draft-body-projection";
+import {
   usePaneFocused,
   usePanePortalContainer,
 } from "@/components/epic-tabs/pane-visibility-context";
 import {
+  commentDraftEditorIdentity,
   useCommentThreadsStore,
+  type DraftRange,
   useDraftRange,
 } from "@/stores/comments/comment-threads-store";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -37,12 +42,32 @@ import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-th
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { CommentComposer } from "./comment-composer";
 
+const EMPTY_DRAFT_COMPOSER = { content: null, dirty: false, pending: false };
+
+function draftBelongsToEditor(draft: DraftRange, editor: Editor): boolean {
+  return (
+    !editor.isDestroyed &&
+    (draft.bodyEditor === undefined ||
+      draft.bodyEditor === commentDraftEditorIdentity(editor))
+  );
+}
+
+function updateDraftComposer(
+  epicId: string,
+  draftId: string,
+  patch: Partial<NonNullable<DraftRange["composer"]>>,
+): void {
+  const store = useCommentThreadsStore.getState();
+  const draft = store.draftByEpicId[epicId];
+  if (draft?.draftId !== draftId) return;
+  store.updateDraft(epicId, draftId, {
+    composer: { ...(draft.composer ?? EMPTY_DRAFT_COMPOSER), ...patch },
+  });
+}
+
 export interface FloatingDraftPopoverProps {
   readonly epicId: string;
-  /** The host serving the TILE this draft was opened over - passed down by
-   *  `collab-tile-body.tsx` from `useTabHostClient()`. The thread must be
-   *  created on the host that serves the artifact being annotated, not on
-   *  whichever one the app is currently pointed at (D15). */
+  /** The published task session's client, also used by the thread list. */
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly artifactType: MarkdownArtifactKind;
   readonly artifactId: string;
@@ -90,39 +115,9 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   const createThread = useCreateCommentThreadForClient(hostClient);
   const floatingRef = useRef<HTMLDialogElement | null>(null);
   const attachment = useEditorOverlayAttachment(editor);
-  const [authoredDraft, setAuthoredDraft] = useState<{
-    readonly draftId: string;
-    readonly content: JsonContent;
-  } | null>(null);
-  const draftId = ownedDraft?.draftId ?? null;
-  const draftContent =
-    draftId !== null && authoredDraft?.draftId === draftId
-      ? authoredDraft.content
-      : null;
-  const rememberContent = useCallback(
-    (content: JsonContent, empty: boolean) => {
-      if (draftId === null) return;
-      setAuthoredDraft(empty ? null : { draftId, content });
-    },
-    [draftId],
-  );
-  // One create mutation serves every draft this box shows, and its pending
-  // state follows only the latest call. Only the draft whose create is in
-  // flight is frozen and cannot be sent again; a draft opened after it was
-  // cancelled is a new composer the reader can type into and send at once.
-  const [savingDraftId, setSavingDraftId] = useState<string | null>(null);
-  const sharedDraft = useMemo(
-    () => ({
-      content: draftContent,
-      dirty: draftContent !== null,
-      pending: draftId !== null && savingDraftId === draftId,
-      onChange: rememberContent,
-    }),
-    [draftContent, draftId, rememberContent, savingDraftId],
-  );
   // This component retains the text when the portal unmounts. Keep its park
   // veto in place for the lifetime of that text.
-  useEpicDraftGuard(epicId, draftContent !== null);
+  useEpicDraftGuard(epicId, ownedDraft?.composer?.dirty === true);
   // Render into the pane's portal host so this kept-mounted composer (its typed
   // draft survives focus changes) is hidden with the pane instead of covering a
   // focused split partner. `null` outside a pane falls back to `document.body`.
@@ -136,16 +131,16 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
 
   const dismiss = useCallback(
     (force: boolean) => {
-      if (!force && draftContent !== null) {
+      const current = useCommentThreadsStore.getState().draftByEpicId[epicId];
+      if (!force && current?.composer?.dirty === true) {
         const confirmed = window.confirm(
           "Discard this comment draft? Unsaved text will be lost.",
         );
         if (!confirmed) return;
       }
-      setAuthoredDraft(null);
       setDraft(epicId, null);
     },
-    [draftContent, epicId, setDraft],
+    [epicId, setDraft],
   );
   const draftActive = ownedDraft !== null;
   const handleDocumentKeyDown = useEffectEvent((event: KeyboardEvent) => {
@@ -235,33 +230,30 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
     };
   }, [attachment, draftActive, paneFocused]);
 
-  // Re-map the saved draft range through every editor transaction so local
-  // and remote edits keep the from/to offsets aligned with the original
-  // text. Without this, submitting after any intervening edit would write
-  // the threadAnchor mark over the wrong characters (or fail outright when
-  // the offsets fall outside the doc). When the entire range collapses
-  // (the quoted text was deleted) we drop the draft so the user notices
-  // and re-selects.
-  useEffect(() => {
+  // The range belongs to the draft independently of the editor selection.
+  // Collaborative projections resolve its Yjs endpoints; local edits use
+  // normal ProseMirror mapping and refresh those endpoints.
+  useLayoutEffect(() => {
     if (!draftActive) return;
-    const handleTransaction = (props: { transaction: Transaction }) => {
-      if (!props.transaction.docChanged) return;
+    const handleTransaction = ({
+      transaction,
+    }: {
+      transaction: Transaction;
+    }) => {
+      if (!transaction.docChanged) return;
       const current =
         useCommentThreadsStore.getState().draftByEpicId[epicId] ?? null;
       if (
         current === null ||
         current.tileId !== tileId ||
-        current.artifactId !== artifactId
+        current.artifactId !== artifactId ||
+        !draftBelongsToEditor(current, editor)
       )
         return;
-      const from = props.transaction.mapping.map(current.from, 1);
-      const to = props.transaction.mapping.map(current.to, -1);
-      if (from === current.from && to === current.to) return;
-      if (from >= to) {
-        setDraft(epicId, null);
-        return;
+      const mapped = remapDraftAnchor(editor, current, transaction);
+      if (mapped !== current) {
+        setDraft(epicId, mapped === null ? null : { ...current, ...mapped });
       }
-      setDraft(epicId, { ...current, from, to });
     };
     editor.on("transaction", handleTransaction);
     return () => {
@@ -271,22 +263,37 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
 
   const handleSubmit = useCallback(
     async (content: JsonContent) => {
-      if (ownedDraft === null) return;
-      // Track this submitted selection until its acknowledgement, including
-      // while the draft UI is dismissed. Its original offsets can be invalid
-      // by then, even though the thread has already been saved successfully.
-      let from = ownedDraft.from;
-      let to = ownedDraft.to;
+      const current = useCommentThreadsStore.getState().draftByEpicId[epicId];
+      if (
+        ownedDraft === null ||
+        current?.draftId !== ownedDraft.draftId ||
+        current.composer?.pending === true ||
+        !draftBelongsToEditor(current, editor)
+      )
+        return;
+
+      if (!draftRangeTextMatches(editor.state.doc, current)) {
+        setDraft(epicId, null);
+        return;
+      }
+
+      // Track the submitted anchor until acknowledgement, even after UI teardown.
+      const submitted: { anchor: DraftAnchor | null } = { anchor: current };
       const mapSubmittedRange = ({
         transaction,
       }: {
         transaction: Transaction;
       }) => {
-        from = transaction.mapping.map(from, 1);
-        to = transaction.mapping.map(to, -1);
+        if (submitted.anchor !== null) {
+          submitted.anchor = remapDraftAnchor(
+            editor,
+            submitted.anchor,
+            transaction,
+          );
+        }
       };
       editor.on("transaction", mapSubmittedRange);
-      setSavingDraftId(ownedDraft.draftId);
+      updateDraftComposer(epicId, current.draftId, { pending: true });
       // Anchor attachment belongs to this save's result. Per-call `mutate`
       // callbacks can be dropped when the observer switches or unmounts.
       const data = await createThread
@@ -295,25 +302,30 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
           artifactType,
           artifactId,
           content,
-          quotedText: ownedDraft.quotedText,
+          quotedText: current.quotedText,
         })
         .finally(() => {
           editor.off("transaction", mapSubmittedRange);
-          setSavingDraftId((saving) =>
-            saving === ownedDraft.draftId ? null : saving,
-          );
+          updateDraftComposer(epicId, current.draftId, { pending: false });
         });
       // The thread is saved even if decorating the document fails. Retiring
       // this draft first prevents an attachment failure from offering a retry
       // that would create another thread.
       const currentDraft =
         useCommentThreadsStore.getState().draftByEpicId[epicId];
-      if (currentDraft?.draftId === ownedDraft.draftId) {
-        setAuthoredDraft(null);
-        setDraft(epicId, null);
-      }
+      if (currentDraft?.draftId === current.draftId) setDraft(epicId, null);
       if (editor.isDestroyed) return;
-      applyThreadAnchorMark(editor, from, to, data.threadId);
+      if (
+        submitted.anchor !== null &&
+        draftRangeTextMatches(editor.state.doc, submitted.anchor)
+      ) {
+        applyThreadAnchorMark(
+          editor,
+          submitted.anchor.from,
+          submitted.anchor.to,
+          data.threadId,
+        );
+      }
       onCreated(data.threadId);
     },
     [
@@ -349,11 +361,19 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
           epicId={epicId}
           hostClient={hostClient}
           initialContent={null}
+          sharedDraft={{
+            ...(ownedDraft.composer ?? EMPTY_DRAFT_COMPOSER),
+            onChange: (content, empty) => {
+              updateDraftComposer(epicId, ownedDraft.draftId, {
+                content: empty ? null : content,
+                dirty: !empty,
+              });
+            },
+          }}
           placeholder="Start a thread…"
           focusOnMount
-          sharedDraft={sharedDraft}
           submitLabel="Comment"
-          isPending={sharedDraft.pending}
+          isPending={ownedDraft.composer?.pending === true}
           onSubmit={handleSubmit}
           onCancel={() => dismiss(false)}
           leadingActions={null}

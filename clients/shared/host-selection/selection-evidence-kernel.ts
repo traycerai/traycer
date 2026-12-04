@@ -50,16 +50,20 @@
  * tombstones there.
  */
 import {
+  normalizeSelectionServing,
   SELECTION_AUTHORITY_CONTRACT_VERSION,
   type HostLeaseSnapshot,
   type LiveSessionAnnouncement,
+  type NoPeerPresentation,
   type SelectionAttachResult,
   type SelectionAuthorityClient,
   type SelectionAuthoritySnapshot,
   type SelectionChange,
+  type SelectionFinalStopEvidence,
   type SelectionIncompatibility,
   type SelectionSubscription,
   type SelectionTransportKind,
+  type ServingPeer,
 } from "./selection-authority-contract";
 import {
   RESTART_INTENT_EPISODE_MS,
@@ -91,6 +95,9 @@ export interface SelectionKernelSnapshot {
    */
   readonly targetHostId: string | null;
   readonly effectiveHostId: string | null;
+  /** Part of the selection slice; see `ServingPeer`. */
+  readonly servingPeer: ServingPeer | null;
+  readonly noPeerPresentation: NoPeerPresentation | null;
   readonly leases: readonly HostLeaseSnapshot[];
   /**
    * The authority revision this window's SELECTION slice reflects, or -1 while
@@ -108,6 +115,8 @@ const DETACHED_SNAPSHOT: SelectionKernelSnapshot = {
   preferredHostId: null,
   targetHostId: null,
   effectiveHostId: null,
+  servingPeer: null,
+  noPeerPresentation: null,
   leases: [],
   selectionRevision: -1,
 };
@@ -123,8 +132,7 @@ export interface SelectionEvidenceKernelOptions {
 }
 
 interface KernelSessionRecord {
-  readonly hostId: string;
-  readonly transportKind: SelectionTransportKind;
+  readonly announcement: Omit<LiveSessionAnnouncement, "sessionId">;
   /** {@link SelectionEvidenceKernel.sleeps} when this session opened. */
   readonly sleepsBeforeOpen: number;
 }
@@ -145,6 +153,7 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
    * survived (decision 8).
    */
   private readonly sessions = new Map<string, KernelSessionRecord>();
+  private readonly pendingFinalStops: SelectionFinalStopEvidence[] = [];
 
   /**
    * Restart tombstones observed while this window had no accepted
@@ -287,7 +296,7 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
   localSessionCount(hostId: string): number {
     let count = 0;
     for (const session of this.sessions.values()) {
-      if (session.hostId === hostId) count += 1;
+      if (session.announcement.hostId === hostId) count += 1;
     }
     return count;
   }
@@ -338,13 +347,18 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     hostId: string,
     sessionId: string,
     transportKind: SelectionTransportKind,
+    hostInstanceId: string | null | undefined,
   ): void {
     // A session opening is the window awake, whether or not the wake signal
     // arrived: a missed one must not leave every later failure inert.
     this.noteResumed();
-    this.sessions.set(sessionId, {
+    const announcement = {
       hostId,
       transportKind,
+      ...(hostInstanceId === undefined ? {} : { hostInstanceId }),
+    };
+    this.sessions.set(sessionId, {
+      announcement,
       sleepsBeforeOpen: this.sleeps,
     });
     // The host is back, so the restart it announced is over - the same rule
@@ -356,10 +370,9 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     this.sleptSessionFailures.delete(hostId);
     void this.options.client.reportEvidence({
       kind: "session",
-      hostId,
+      ...announcement,
       sessionId,
       transition: "established",
-      transportKind,
       at: this.options.now(),
     });
   }
@@ -406,8 +419,18 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     hostId: string,
     attemptId: string,
     transportKind: SelectionTransportKind,
+    hostInstanceId: string | undefined,
   ): void {
-    this.reportDial(hostId, attemptId, transportKind, "success");
+    void this.options.client.reportEvidence({
+      kind: "dial",
+      hostId,
+      attemptId,
+      outcome: "success",
+      absentParkId: null,
+      ...(hostInstanceId === undefined ? {} : { hostInstanceId }),
+      transportKind,
+      at: this.options.now(),
+    });
   }
 
   /**
@@ -578,13 +601,27 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     });
   }
 
+  reportFinalStop(hostId: string, hostInstanceId: string): void {
+    const report: SelectionFinalStopEvidence = {
+      kind: "final-stop",
+      hostId,
+      hostInstanceId,
+      at: this.options.now(),
+    };
+    if (this.current.attached) {
+      void this.options.client.reportEvidence(report);
+    } else {
+      this.pendingFinalStops.push(report);
+    }
+  }
+
   // ------------------------------------------------------------- internals
 
   private reportDial(
     hostId: string,
     attemptId: string,
     transportKind: SelectionTransportKind,
-    outcome: "success" | "timeout" | "indeterminate",
+    outcome: "timeout" | "indeterminate",
   ): void {
     void this.options.client.reportEvidence({
       kind: "dial",
@@ -600,11 +637,7 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
   private inventory(): readonly LiveSessionAnnouncement[] {
     const announcements: LiveSessionAnnouncement[] = [];
     for (const [sessionId, session] of this.sessions) {
-      announcements.push({
-        hostId: session.hostId,
-        sessionId,
-        transportKind: session.transportKind,
-      });
+      announcements.push({ ...session.announcement, sessionId });
     }
     return announcements;
   }
@@ -644,6 +677,9 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
         // down, so anything that arrives after it should be interpreted
         // against the episode, not ahead of it.
         this.flushRetainedRestartIntents();
+        for (const report of this.pendingFinalStops.splice(0)) {
+          void this.options.client.reportEvidence(report);
+        }
         return result;
       });
   }
@@ -694,6 +730,11 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
       preferredHostId: change.preferredHostId,
       targetHostId: change.targetHostId,
       effectiveHostId: change.effectiveHostId,
+      ...normalizeSelectionServing(
+        change.effectiveHostId,
+        change.servingPeer,
+        change.noPeerPresentation,
+      ),
       leases: this.current.leases,
       selectionRevision: revision,
     });
@@ -732,6 +773,16 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
       effectiveHostId: selectionIsFresher
         ? snapshot.effectiveHostId
         : this.current.effectiveHostId,
+      ...(selectionIsFresher
+        ? normalizeSelectionServing(
+            snapshot.effectiveHostId,
+            snapshot.servingPeer,
+            snapshot.noPeerPresentation,
+          )
+        : {
+            servingPeer: this.current.servingPeer,
+            noPeerPresentation: this.current.noPeerPresentation,
+          }),
       leases: leasesAreFresher ? snapshot.leases : this.current.leases,
       selectionRevision: this.appliedSelectionRevision,
     });

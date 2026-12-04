@@ -1,3 +1,4 @@
+import { hostFloorRefusal } from "../host/compat-recovery";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import { isReleasedSignInRefusal } from "@traycer-clients/shared/host-transport/released-sign-on";
 import {
@@ -176,6 +177,14 @@ export interface BotSnapshot {
 // The mint refusal that ended a client's command: each read on it fails with
 // that refusal's line, as the command did when the mint came before the dial.
 const refusalEndingReads = new WeakMap<BotStreamClient, CliError>();
+const botStreamHostVersions = new WeakMap<BotStreamClient, string>();
+
+export function botStreamHostFloorRefusal(
+  client: BotStreamClient,
+  code: string,
+): CliError | null {
+  return hostFloorRefusal(code, botStreamHostVersions.get(client));
+}
 
 /**
  * The mint refusal's line when one ended the command `client` serves (it is
@@ -256,6 +265,8 @@ export async function withLocalBotStream<T>(
       limit,
       refused: (ending) => refused(ending, endpoint),
       run: async (client, dial) => {
+        if (endpoint.hostVersion !== undefined)
+          botStreamHostVersions.set(client, endpoint.hostVersion);
         // A reported refusal is evidence; the gate decides, and the read ends
         // in the same turn as its answer.
         const stopRefusals = tokens.onRefusalEndingCommand((evidence) => {
@@ -377,6 +388,16 @@ export function readBotSnapshot(
         const admissionError = localTeamAdmissionCliError(retryCause);
         if (admissionError !== null) {
           finish(() => reject(admissionError));
+          return;
+        }
+      }
+      if (reason?.kind === "fatalError") {
+        const floorError = botStreamHostFloorRefusal(
+          client,
+          reason.details.code,
+        );
+        if (floorError !== null) {
+          finish(() => reject(floorError));
           return;
         }
       }

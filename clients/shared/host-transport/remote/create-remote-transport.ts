@@ -42,6 +42,7 @@ import { decodeHostPublicKey } from "./noise-channel";
 import { processReleasedHosts } from "../released-sign-on";
 import {
   acquireRemoteSession,
+  readReadyPoolSessionHandshake,
   type RemoteSessionIdentity,
 } from "./active-remote-sessions";
 import { TEAM_MEMBER_REMOVED_FATAL_CODE } from "../../host-client/host-connection-reconnect-engine";
@@ -114,6 +115,8 @@ export interface CreateRemoteTransportOptions<
   readonly door: HostDoorObserver | null;
   /** `RemoteSessionOptions.showsNobodySignedIn`: `true` only where {@link door} feeds a surface that shows that state. */
   readonly showsNobodySignedIn: boolean;
+  /** `RemoteSessionOptions.takesOwnDeleteVerdict`: absent where the session feeds no task tabs that close on a delete. */
+  readonly takesOwnDeleteVerdict?: boolean;
   readonly onState: HostTokenStateSink;
   /**
    * Whether this client currently holds a CLOUD capability - a session the
@@ -213,6 +216,8 @@ export interface CreateRemoteTransportOptions<
    * inheriting the only value any consumer could have passed.
    */
   readonly clientIdentity: FirstPartyClientIdentity;
+  /** See {@link RemoteSessionOptions.windowLineageId}. */
+  readonly windowLineageId?: () => string;
   /**
    * Whether the process-wide wake sweep may proactively poke or force-drop
    * the session this consumer acquires - the consumer's statement that a
@@ -594,6 +599,7 @@ export function createRemoteHostTransport<
         // host's own background workers, which no client-side gate can reach.
         cloudAuthorized,
         showsNobodySignedIn: options.showsNobodySignedIn,
+        takesOwnDeleteVerdict: options.takesOwnDeleteVerdict,
         ...hostTokenSessionAuth(
           {
             tokens: options.hostTokens,
@@ -613,6 +619,7 @@ export function createRemoteHostTransport<
         requestId: options.requestId,
         evidence: options.evidence,
         clientIdentity: options.clientIdentity,
+        windowLineageId: options.windowLineageId,
         // The one production fill. Every client session gets the silence
         // verdict; a composition that should not make silence claims (a
         // host-to-host dialer) passes `null` at its own constructor.
@@ -673,6 +680,12 @@ export interface CreatePoolTransportOptions<
   readonly requestId: () => string;
   /** See {@link CreateRemoteTransportOptions.clientIdentity}. */
   readonly clientIdentity: FirstPartyClientIdentity;
+  /**
+   * See {@link RemoteSessionOptions.windowLineageId}. The server pool refuses
+   * a save from a connection whose number a newer connection has passed, so
+   * each call must return a higher number than the one before.
+   */
+  readonly windowLineageId?: () => string;
   /** See {@link CreateRemoteTransportOptions.proactiveWakeEligible}. */
   readonly proactiveWakeEligible: boolean;
 }
@@ -716,15 +729,13 @@ export function createPoolHostTransport<
   if (bearerSource === null || !canProvideBearer(bearerSource)) {
     return null;
   }
-  const identity: RemoteSessionIdentity = {
+  const identity = poolSessionIdentity({
     hostId: options.entry.hostId,
     userId: options.userId,
-    hostPublicKey: "",
-    relayAttachUrl: poolUrl,
+    poolUrl,
     authRecovery: options.auth === null ? "terminal" : "revalidate",
     authEpoch: authEpochFor(bearerSource),
-    openAuth: "pool-bearer",
-  };
+  });
   const session = acquireRemoteSession(
     identity,
     { proactiveWakeEligible: options.proactiveWakeEligible },
@@ -744,6 +755,7 @@ export function createPoolHostTransport<
         requestId: options.requestId,
         evidence: poolSessionPresence,
         clientIdentity: options.clientIdentity,
+        windowLineageId: options.windowLineageId,
         // `host.status` is one of the two floor methods the pool serves
         // genuinely, so the silence verdict works exactly as on a host.
         livenessProbe: HOST_STATUS_LIVENESS_PROBE,
@@ -756,7 +768,50 @@ export function createPoolHostTransport<
   };
 }
 
-/** Reads the current user bearer string from the shared bearer source. */
+function poolSessionIdentity(input: {
+  readonly hostId: string;
+  readonly userId: string;
+  readonly poolUrl: string;
+  readonly authRecovery: RemoteSessionIdentity["authRecovery"];
+  readonly authEpoch: string;
+}): RemoteSessionIdentity {
+  return {
+    hostId: input.hostId,
+    userId: input.userId,
+    hostPublicKey: "",
+    relayAttachUrl: input.poolUrl,
+    authRecovery: input.authRecovery,
+    authEpoch: input.authEpoch,
+    openAuth: "pool-bearer",
+  };
+}
+
+/** The ready handshake a durable pool transport would acquire now. */
+export function readReadyDurablePoolHandshake(
+  entry: PoolHostDirectoryEntry,
+  userId: string,
+  bearerSource: OpenFrameBearerSource,
+) {
+  const authEpoch = authEpochLabels.get(bearerSource);
+  if (
+    entry.websocketUrl === null ||
+    bearerSource.identity.userId !== userId ||
+    authEpoch === undefined ||
+    !canProvideBearer(bearerSource)
+  ) {
+    return null;
+  }
+  return readReadyPoolSessionHandshake(
+    poolSessionIdentity({
+      hostId: entry.hostId,
+      userId,
+      poolUrl: entry.websocketUrl,
+      authRecovery: "revalidate",
+      authEpoch,
+    }),
+  );
+}
+
 /**
  * Stable per-auth-context label for the session cache key.
  *

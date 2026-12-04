@@ -8,7 +8,7 @@ import {
 import { hostStatusSupportsIdleActivation } from "@traycer/protocol/framework/host-update-idle-capability";
 import { resolveHostAuth } from "../internal/host-auth";
 import {
-  callHostRpcAtResolvedEndpoint,
+  callHostUpdateRpcAtEndpoint,
   PLAIN_DISPATCH,
   resolveEndpoint,
 } from "../internal/host-rpc";
@@ -18,12 +18,15 @@ import {
   type HostUpdateRunArgs,
 } from "./update-run";
 import {
+  publishedHostProcessGoneAsync,
   readHostPidMetadata,
   readHostPidMetadataEvidence,
   samePublishedHostProcess,
   type HostPidMetadata,
 } from "./pid-metadata";
 import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
+import { isHostBelowCompatibilityFloor } from "./compat-recovery";
+import { ReleasedHostShutdownIdentityError } from "../service/platforms/desktop-agent-shutdown";
 import { withStopTargetGuard } from "../service/stop-target";
 import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, CliError, isErrnoException } from "../runner/errors";
@@ -33,9 +36,17 @@ async function readIdleActivationHost(
   environment: Environment,
   requireCooperativeStop: boolean,
 ): Promise<HostPidMetadata | null> {
+  const initial = await readHostPidMetadata(environment);
+  if (initial === null) return null;
+  if (
+    requireCooperativeStop &&
+    initial.processStartIdentity === null &&
+    isHostBelowCompatibilityFloor(initial.version) &&
+    !(await publishedHostProcessGoneAsync(initial))
+  ) {
+    throw new ReleasedHostShutdownIdentityError();
+  }
   try {
-    const initial = await readHostPidMetadata(environment);
-    if (initial === null) return null;
     if (requireCooperativeStop) {
       if (initial.processStartIdentity === null) return null;
       const verdict = await getPublishedProcessIdentityVerdict(
@@ -55,12 +66,18 @@ async function readIdleActivationHost(
       initial.websocketUrl !== endpoint.websocketUrl
     )
       return null;
-    const status = await callHostRpcAtResolvedEndpoint(
+    const status = await callHostUpdateRpcAtEndpoint(
       "host.status",
       {},
       endpoint,
-      auth,
-      { ...PLAIN_DISPATCH, failFast: true, responseTimeoutMs: 5_000 },
+      {
+        auth,
+        dispatch: {
+          ...PLAIN_DISPATCH,
+          failFast: true,
+          responseTimeoutMs: 5_000,
+        },
+      },
     );
     if (
       status.updatesExternallyManaged === true ||

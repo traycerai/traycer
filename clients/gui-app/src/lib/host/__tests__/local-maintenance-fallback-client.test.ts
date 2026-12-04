@@ -3,6 +3,7 @@ import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client
 import {
   HostRpcError,
   RetryableTransportError,
+  ShutdownDispatchedRequestError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { HOST_RESTARTING_FATAL_CODE } from "@traycer/protocol/framework/index";
 import { markUpdateRestartRefusedBeforeEntry } from "@traycer/protocol/host-transport/remote/rpc-types";
@@ -1063,6 +1064,43 @@ describe("createLocalMaintenanceFallbackClient", () => {
       expect(rpc).toHaveBeenCalledTimes(rpcCount);
     },
   );
+
+  it("does not reissue an unresolved written Install through IPC after the manifest changes", async () => {
+    handshakeAdvertisesMaintenance(LOCAL_HOST_ID);
+    const served = servingManagement();
+    const fixture = buildOverviewHostFixture({
+      hostId: LOCAL_HOST_ID,
+      isLocalMachine: true,
+    });
+    const uncertainty = new ShutdownDispatchedRequestError(
+      "install-cutoff",
+      "host.update.install",
+    );
+    const rpc = vi.fn(() => {
+      handshakeAbsent(LOCAL_HOST_ID);
+      return Promise.reject(uncertainty);
+    });
+    const client = createLocalMaintenanceFallbackClient({
+      client: new Proxy(fixture.client, {
+        get(target, property, receiver): unknown {
+          if (property === "request") return rpc;
+          return Reflect.get(target, property, receiver);
+        },
+      }),
+      localHostId: LOCAL_HOST_ID,
+      management: served.management,
+    });
+
+    await expect(
+      client.request("host.update.install", {
+        version: "1.2.0",
+        force: false,
+        acceptStoreFormatLoss: false,
+      }),
+    ).rejects.toBe(uncertainty);
+    expect(rpc).toHaveBeenCalledOnce();
+    expect(served.installCalls).toEqual([]);
+  });
 
   it("does not re-serve an already-aborted requestWithSignal even if the handshake flips to absent", async () => {
     // Discriminator: without the abort guard, the catch would see

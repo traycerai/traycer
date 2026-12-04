@@ -1,4 +1,5 @@
 export { TraycerApp, type TraycerAppProps } from "@/traycer-app";
+export { initializeWindowLineage } from "@/lib/host/window-lineage";
 export {
   isMobileApp,
   setMobileApp,

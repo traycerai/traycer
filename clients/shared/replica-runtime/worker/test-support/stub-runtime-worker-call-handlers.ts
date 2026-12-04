@@ -32,6 +32,8 @@ export function stubRuntimeWorkerCallHandlers(
     // FAIL-CLOSED: refused, never a minted id. A stub that answered
     // `enqueued` would hand a caller an id to wait on for a command nothing
     // queued, which is the never-settles hang this call kind exists to avoid.
+    "command/adopt-replacement": () =>
+      Promise.resolve({ value: { accepted: false }, transfer: NO_TRANSFER }),
     "command/enqueue": () =>
       Promise.resolve({
         value: { outcome: "refused" as const },
@@ -46,6 +48,9 @@ export function stubRuntimeWorkerCallHandlers(
       Promise.resolve({ value: { bytes: null }, transfer: NO_TRANSFER }),
     "attachment/cancel": () =>
       Promise.resolve({ value: { cancelled: false }, transfer: NO_TRANSFER }),
+    // Nothing held, so a swap carries nothing.
+    "chat-creations/read": () =>
+      Promise.resolve({ value: { creations: [] }, transfer: NO_TRANSFER }),
     "root/encode": () =>
       Promise.resolve({
         value: { update: new Uint8Array() },
@@ -65,6 +70,17 @@ export function stubRuntimeWorkerCallHandlers(
           hostStateVector: null,
           awarenessFrames: [],
         },
+        transfer: NO_TRANSFER,
+      }),
+    "body/accept-carry": () =>
+      Promise.resolve({ value: { covered: false }, transfer: NO_TRANSFER }),
+    "body/takeover-seed": () =>
+      Promise.resolve({ value: { seed: null }, transfer: NO_TRANSFER }),
+    "body/pause-sending": () =>
+      Promise.resolve({ value: {}, transfer: NO_TRANSFER }),
+    "body/read-carry": () =>
+      Promise.resolve({
+        value: { bodies: [], complete: false },
         transfer: NO_TRANSFER,
       }),
     // Refused, never accepted: an unowned `true` tells the main thread to drop

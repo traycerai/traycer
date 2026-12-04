@@ -1094,6 +1094,10 @@ import {
   artifactSubscribeV10,
   artifactSubscribeV11,
   artifactSubscribeV12,
+  artifactSubscribeV13,
+  artifactSubscribeV14,
+  artifactSubscribeV15,
+  artifactSubscribeV16,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   epicGetWorkspaceContextV10,
@@ -16090,10 +16094,12 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       // @1.1 adds the server-only `bodySync` frame (a body served from the
       // host's local copy before its cloud sync, and when that sync lands).
       // @1.2 adds the `bodyMoved` unavailable code (a body that moved off its
-      // room onto the revision chain). Earlier minors stay installed and
-      // FROZEN: the host gates each on the negotiated minor
-      // (`ARTIFACT_SUBSCRIBE_BODY_SYNC_MINOR`, `ARTIFACT_SUBSCRIBE_BODY_MOVED_MINOR`).
-      latestMinor: 2,
+      // room onto the revision chain). @1.3 adds read-only docs, @1.4 adds
+      // their optional seed coverage receipt, and @1.5 the optional chain
+      // position on `doc`, `docUpdate` and `docAck`. Producers gate each
+      // addition on the negotiated minor. @1.6 lets the client state the
+      // minimum chain position it needs on the established subscription.
+      latestMinor: 6,
       versions: {
         0: {
           contract: artifactSubscribeV10,
@@ -16103,6 +16109,18 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         2: {
           contract: artifactSubscribeV12,
+        },
+        3: {
+          contract: artifactSubscribeV13,
+        },
+        4: {
+          contract: artifactSubscribeV14,
+        },
+        5: {
+          contract: artifactSubscribeV15,
+        },
+        6: {
+          contract: artifactSubscribeV16,
         },
       },
     },

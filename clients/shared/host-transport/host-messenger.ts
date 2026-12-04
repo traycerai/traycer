@@ -2,6 +2,7 @@ import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import {
   HostRpcError,
   HostTransportFailureError,
+  markMayHaveReachedHost,
   type RequestOfMethod,
   type RequiredHostMethodVersion,
   type ResponseOfMethod,
@@ -24,6 +25,20 @@ export {
   type ResponseOfMethod,
   type UnaryCallerContract,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
+
+/** The closing host accepted this call for dispatch or replay and did not answer it. */
+export class ShutdownDispatchedRequestError extends HostTransportFailureError {
+  constructor(requestId: string, method: string) {
+    super({
+      code: "RPC_ERROR",
+      message: "WebSocket closed before next frame (code=1000, reason='ok')",
+      requestId,
+      method,
+      fatalDetails: null,
+    });
+    markMayHaveReachedHost(this);
+  }
+}
 
 /** A local connection's open acknowledgement did not grant this capability. */
 export class HostCapabilityMissingError extends HostRpcError {
@@ -51,6 +66,8 @@ export class HostCapabilityMissingError extends HostRpcError {
 export interface HostTransportEndpoint {
   readonly hostId: string;
   readonly websocketUrl: string | null;
+  /** Version from local discovery, when that endpoint published one. */
+  readonly hostVersion?: string;
 }
 
 /**

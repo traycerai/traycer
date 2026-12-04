@@ -52,7 +52,10 @@ import { writeStderr } from "../runner/std-write";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { worktreeDeleteDeclineMessage } from "@traycer-clients/shared/worktree/worktree-delete-decline-copy";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
-import { clientCompatibilityRecoveryHint } from "../host/compat-recovery";
+import {
+  clientCompatibilityRecoveryHint,
+  hostFloorRefusal,
+} from "../host/compat-recovery";
 
 // Stream timing knobs. A worktree delete is a one-shot: it runs a teardown script (which can be slow) then removes the
 // worktree, so the ping/pong keepalive must outlast a quiet teardown. A fatal
@@ -254,7 +257,15 @@ function deleteOnStoredSignIn(
     },
     refused: (ending) => Promise.reject(refusalEndingCliError(ending)),
     run: (client, dial) =>
-      deleteOnClient(worktreePath, ctx, client, dial, hostId, session, judged),
+      deleteOnClient(
+        worktreePath,
+        ctx,
+        client,
+        dial,
+        endpoint,
+        session,
+        judged,
+      ),
   });
 }
 
@@ -264,10 +275,11 @@ async function deleteOnClient(
   ctx: CommandContext,
   client: WsStreamClient<HostStreamRpcRegistry>,
   dial: LocalStreamDial,
-  hostId: string,
+  endpoint: HostTransportEndpoint,
   session: CliHostSession,
   judged: Set<string>,
 ): Promise<WorktreeDeleteOutcome | null> {
+  const { hostId, hostVersion } = endpoint;
   const lease = session.signInLease;
   const tokens = session.tokens;
   let admitted = false;
@@ -282,7 +294,7 @@ async function deleteOnClient(
   const fatalClose = (details: FatalErrorDetails): CliError =>
     admitted && readDoorReason(details.doorReason) === "token_expired"
       ? streamDroppedCliError()
-      : fatalCloseToCliError(details);
+      : fatalCloseToCliError(details, hostVersion);
 
   // A mint refusal that ends the command ends it with the gate's line, decided
   // in the same turn as the close, while the host has admitted no open of it.
@@ -310,7 +322,7 @@ async function deleteOnClient(
     const rejection = await tokens
       .signInRejectionNow({ signIn: verdict.signIn, order: null })
       .catch(() => "unread" as const);
-    if (rejection !== null) return fatalCloseToCliError(details);
+    if (rejection !== null) return fatalCloseToCliError(details, hostVersion);
     const stored = hostSignInKey(readLeaseBearer(lease));
     if (stored === null) return signedOutCliError();
     return !admitted && !judged.has(stored)
@@ -866,7 +878,12 @@ function streamDroppedCliError(): CliError {
  * is a sentence that has to not contradict the host's own reason. Driving that
  * through the whole stream harness would test the harness.
  */
-export function fatalCloseToCliError(details: FatalErrorDetails): CliError {
+export function fatalCloseToCliError(
+  details: FatalErrorDetails,
+  hostVersion: string | null | undefined,
+): CliError {
+  const floorError = hostFloorRefusal(details.code, hostVersion);
+  if (floorError !== null) return floorError;
   if (isReleasedSignInRefusal(details)) return fatalCloseByCode(details);
   return (
     namedTeamAdmissionCliError(details) ??

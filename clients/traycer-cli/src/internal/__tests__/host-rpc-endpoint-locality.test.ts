@@ -1,3 +1,8 @@
+import {
+  UNARY_CAPABILITY_GRACEFUL_SHUTDOWN,
+  UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
+} from "@traycer/protocol/framework/index";
+import { startLocalUnaryPeer } from "../../../../shared/host-transport/__tests__/fixtures/local-unary-peer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostTokenTable } from "../../../../shared/auth/host-token-store";
 import { CLI_ERROR_CODES } from "../../runner/errors";
@@ -56,7 +61,7 @@ const harness = vi.hoisted(() => {
     sockets: [] as InstanceType<typeof RecordingSocket>[],
     dialedUrls: [] as string[],
     mintsAsked: [] as string[],
-    state: { table: new Map() as HostTokenTable },
+    state: { table: new Map() as HostTokenTable, realSockets: false },
   };
 });
 
@@ -112,20 +117,35 @@ vi.mock("@traycer-clients/shared/host-transport/remote/grant-client", () => ({
   },
 }));
 
-vi.mock("../../../../shared/host-transport/whatwg-ws-factory", () => {
-  const factory = () => ({
-    create: (url: string) => {
-      harness.dialedUrls.push(url);
-      const socket = new harness.RecordingSocket();
-      harness.sockets.push(socket);
-      return socket;
-    },
-  });
-  return {
-    createWhatwgWebSocketFactory: factory,
-    createWhatwgWebSocketFactoryWith: () => factory(),
-  };
-});
+vi.mock(
+  "../../../../shared/host-transport/whatwg-ws-factory",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../../../shared/host-transport/whatwg-ws-factory")
+      >();
+    const fake = () => ({
+      create: (url: string) => {
+        harness.dialedUrls.push(url);
+        const socket = new harness.RecordingSocket();
+        harness.sockets.push(socket);
+        return socket;
+      },
+    });
+    return {
+      createWhatwgWebSocketFactory: () =>
+        harness.state.realSockets
+          ? actual.createWhatwgWebSocketFactory()
+          : fake(),
+      createWhatwgWebSocketFactoryWith: (
+        makeSocket: (url: string) => WebSocket,
+      ) =>
+        harness.state.realSockets
+          ? actual.createWhatwgWebSocketFactoryWith(makeSocket)
+          : fake(),
+    };
+  },
+);
 
 const params = {
   epicId: "epic-1",
@@ -136,6 +156,7 @@ const params = {
 beforeEach(() => {
   USER_ID = nextCasePerson().userId;
   vi.useFakeTimers();
+  harness.state.realSockets = false;
   harness.sockets.splice(0);
   harness.dialedUrls.splice(0);
   harness.mintsAsked.splice(0);
@@ -234,5 +255,58 @@ describe("a call to an explicit endpoint that is this machine's host", () => {
 
     expect(harness.dialedUrls).toEqual([url]);
     expect(openFrameOf(socket)?.token).toBe(HELD_TOKEN);
+  });
+});
+
+it("keeps the ordinary CLI one-shot reply after a negotiated shutdown notice", async () => {
+  vi.useRealTimers();
+  harness.state.realSockets = true;
+  const peer = await startLocalUnaryPeer();
+  const call = callHostRpcAtEndpoint(
+    "host.update.activate",
+    { attemptId: "cli-activate", force: true },
+    { hostId: HOST_ID, websocketUrl: peer.url },
+  );
+  void call.catch(() => undefined);
+  const open = await peer.next();
+  if (open.kind !== "frame" || open.frame.kind !== "open") {
+    throw new Error("expected an ordinary CLI OPEN");
+  }
+  expect(open.frame.token).toBe(HELD_TOKEN);
+  expect(open.frame.capabilities).toEqual(
+    expect.arrayContaining([
+      UNARY_CAPABILITY_GRACEFUL_SHUTDOWN,
+      UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
+    ]),
+  );
+  peer.send(open.connection, {
+    kind: "openAck",
+    manifest: open.frame.manifest,
+    optionalManifest: open.frame.optionalManifest,
+    capabilities: [UNARY_CAPABILITY_GRACEFUL_SHUTDOWN],
+  });
+  const pending = await peer.next();
+  if (pending.kind !== "frame" || pending.frame.kind !== "request") {
+    throw new Error("expected the ordinary CLI request");
+  }
+  expect(pending.connection).toBe(open.connection);
+  expect(pending.frame.method).toBe("host.update.activate");
+  peer.send(open.connection, {
+    kind: "shutdownNotice",
+    unresolvedRequestIds: [],
+  });
+  const result = { outcome: "accepted", attemptId: "cli-activate" };
+  peer.send(open.connection, {
+    kind: "response",
+    requestId: pending.frame.requestId,
+    method: pending.frame.method,
+    schemaVersion: pending.frame.schemaVersion,
+    result,
+    error: null,
+  });
+  await expect(call).resolves.toStrictEqual(result);
+  expect(await peer.next()).toMatchObject({
+    kind: "close",
+    connection: open.connection,
   });
 });

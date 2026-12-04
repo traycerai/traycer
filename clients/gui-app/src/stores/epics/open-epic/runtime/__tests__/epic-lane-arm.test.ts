@@ -309,6 +309,7 @@ function buildArmRig(): ArmRig {
       replacements.push({ reason, transition });
     },
     artifactStreamClientFactory: artifacts.factory,
+    readBodyPosition: () => null,
     readDocSeed: () => null,
     onRoomEvent: () => undefined,
     onProbeOutcome: (outcome) => {
