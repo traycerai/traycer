@@ -401,6 +401,7 @@ describe("<FileArtifactViewer />", () => {
       openSavedFile: null,
       downloadFile: null,
       saveRoute: "download",
+      localPathSave: null,
       downloadUrl,
     };
     const signed = "https://cdn.example.test/data.bin?sig=dl";
@@ -447,6 +448,7 @@ describe("<FileArtifactViewer />", () => {
       openSavedFile: null,
       downloadFile: null,
       saveRoute: "download",
+      localPathSave: null,
       downloadUrl,
     };
     mocks.urlAnswer = () => Promise.reject(new Error("relay down"));
@@ -480,6 +482,7 @@ describe("<FileArtifactViewer />", () => {
       openSavedFile: null,
       downloadFile: null,
       saveRoute: "download",
+      localPathSave: null,
       downloadUrl,
     };
     mocks.urlResponse = {
@@ -513,6 +516,7 @@ describe("<FileArtifactViewer />", () => {
       openSavedFile: null,
       downloadFile: null,
       saveRoute: "download",
+      localPathSave: null,
       downloadUrl,
     };
     const bytes = Uint8Array.from([3, 4, 5]);
@@ -541,6 +545,7 @@ describe("<FileArtifactViewer />", () => {
       openSavedFile: null,
       downloadFile: null,
       saveRoute: "share",
+      localPathSave: null,
       downloadUrl: null,
     };
     mocks.fileSave = shareOnly;

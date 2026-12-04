@@ -9,7 +9,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
-import type { QuoteChatTarget } from "./quote-chat-targets";
+import { chatTargetMeta, type QuoteChatTarget } from "./quote-chat-targets";
 
 interface ChatTargetMenuProps {
   /** Chats this Task can send to, open ones first. Empty is a valid state. */
@@ -136,14 +136,4 @@ function ChatTargetItem(props: {
       )}
     </DropdownMenuItem>
   );
-}
-
-/**
- * The one line of trailing meta a row gets. Being unreachable outranks being
- * recent: on a row the user cannot pick, why is the only useful thing to say.
- */
-function chatTargetMeta(target: QuoteChatTarget): string | null {
-  if (target.isOnOtherHost) return "On a different host";
-  if (target.isLastFocused) return "Last used";
-  return null;
 }

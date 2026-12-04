@@ -463,6 +463,9 @@ export class MobileFileSave implements IFileSaveHost {
    */
   readonly saveRoute = "share" as const;
 
+  /** `null`: no host runs on a phone, so nothing is ever staged on it. */
+  readonly localPathSave = null;
+
   async saveFile(request: FileSaveRequest): Promise<SavedFileLocation | null> {
     const name = toFileName(request.name, request.type);
     const written = await Filesystem.writeFile({

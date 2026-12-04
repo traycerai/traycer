@@ -7,7 +7,7 @@ import { FeatureVideo } from "/snippets/feature-video.jsx";
 
 The **File Tree** panel lets you browse a workspace folder.
 
-Use it to inspect files, open files in an external editor, or copy file paths. It is read-only: you can't create, rename, move, or delete files from the tree.
+Use it to inspect files, open files in an external editor, download them, or copy file paths. It is read-only: you can't create, rename, move, or delete files from the tree.
 
 **File Tree** starts hidden. To show it, right-click the sidebar rail and check **File Tree**. Then open it from its icon in the rail. Click a folder to expand it. Click a file to open it in a preview tab; double-click to keep the tab open.
 
@@ -39,10 +39,16 @@ Right-click a file or folder for:
 |---|---|
 | An editor name | Open the item in that editor. Traycer lists the editors it finds installed: VS Code, Cursor, Windsurf, Zed, VSCodium, and Code - OSS. |
 | **Finder** | Show the item in Finder. macOS only. |
+| **Open to the Side** | Open the file in a split beside the current tab. Files only. |
+| **Open Terminal Here** | Open a terminal on that host in the folder, or in the folder a file is in. |
+| **Mention in Chat** | Add the item as a mention to a chat's composer. Choose a chat or **New chat**. Chats on a different host can't be chosen. |
+| **Download…** | Save a copy of the file on this computer, where you choose. On a folder it reads **Download Folder…** and asks which folder to put it in. |
 | **Copy Path** | Copy the full path. |
 | **Copy Relative Path** | Copy the path relative to the workspace folder. |
 
-Editors and Finder appear only when the tree shows a folder on this computer. On a remote host, the menu offers only the copy actions.
+Editors and Finder appear only when the tree shows a folder on this computer. The other items work on any host. **Download…** is available in the desktop app.
+
+While a download runs, a notice shows its progress with **Cancel**. When it finishes, **Open file** opens what was saved.
 
 ## When The Tree Can't Load
 

@@ -54,6 +54,7 @@ function fileSaveHost(
     downloadFile: null,
     downloadUrl: null,
     saveRoute: "share",
+    localPathSave: null,
   };
 }
 

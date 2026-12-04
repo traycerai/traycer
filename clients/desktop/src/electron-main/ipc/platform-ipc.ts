@@ -69,7 +69,13 @@ import type {
   FileDownloadUrlInput,
   FileSaveInput,
   FileSaveResult,
+  LocalPathSaveChooseInput,
+  LocalPathSaveCommitInput,
+  LocalPathSaveDiscardInput,
+  LocalPathSaveTargetResult,
 } from "../../ipc-contracts/platform-types";
+import { createLocalPathSaveTargets } from "../app/local-path-save";
+import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import {
   app,
   BrowserWindow,
@@ -234,6 +240,63 @@ export function registerPlatformIpc(
       if (failure.length > 0) {
         throw new Error(failure);
       }
+    },
+  );
+
+  const localPathSaveTargets = createLocalPathSaveTargets({
+    dataRoot: traycerDataRoot,
+    newId: randomUUID,
+  });
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.fileLocalPathSaveChoose,
+    async (
+      event,
+      input: unknown,
+    ): Promise<LocalPathSaveTargetResult | null> => {
+      const request = parseLocalPathSaveChooseInput(input);
+      const name = path.basename(request.name) || "download";
+      if (request.kind === "file") {
+        const filePath = await pickSavePath(event.sender, name, "");
+        if (filePath === null) return null;
+        return localPathSaveTargets.remember(event.sender.id, {
+          kind: "file",
+          filePath,
+        });
+      }
+      const parentDirectory = await pickSaveDirectory(event.sender);
+      if (parentDirectory === null) return null;
+      return localPathSaveTargets.remember(event.sender.id, {
+        kind: "directory",
+        parentDirectory,
+        name,
+      });
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.fileLocalPathSaveCommit,
+    async (event, input: unknown): Promise<FileSaveResult> => {
+      const request = parseLocalPathSaveCommitInput(input);
+      const saved = await localPathSaveTargets.commit(
+        event.sender.id,
+        request.targetId,
+        request.stagedPath,
+      );
+      savedFilePaths.add(saved.path);
+      return saved;
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.fileLocalPathSaveDiscard,
+    async (event, input: unknown): Promise<void> => {
+      const request = parseLocalPathSaveDiscardInput(input);
+      await localPathSaveTargets.discard(
+        event.sender.id,
+        request.targetId,
+        request.stagedPath,
+      );
     },
   );
 
@@ -743,6 +806,61 @@ async function pickSavePath(
       : await dialog.showSaveDialog(window, options);
   if (result.canceled || !result.filePath) return null;
   return result.filePath;
+}
+
+/** The native folder chooser over the sender's window; `null` when dismissed. */
+async function pickSaveDirectory(sender: WebContents): Promise<string | null> {
+  const options = {
+    properties: ["openDirectory" as const, "createDirectory" as const],
+  };
+  const window = BrowserWindow.fromWebContents(sender);
+  const result =
+    window === null || window.isDestroyed()
+      ? await dialog.showOpenDialog(options)
+      : await dialog.showOpenDialog(window, options);
+  const directory = result.filePaths.at(0);
+  if (result.canceled || directory === undefined) return null;
+  return directory;
+}
+
+function parseLocalPathSaveChooseInput(
+  input: unknown,
+): LocalPathSaveChooseInput {
+  if (!isRecord(input) || typeof input.name !== "string") {
+    throw new Error("file.localPathSave.choose requires a string name");
+  }
+  if (input.kind !== "file" && input.kind !== "directory") {
+    throw new Error("file.localPathSave.choose requires a file or directory");
+  }
+  return { name: input.name, kind: input.kind };
+}
+
+function parseLocalPathSaveCommitInput(
+  input: unknown,
+): LocalPathSaveCommitInput {
+  if (
+    !isRecord(input) ||
+    typeof input.targetId !== "string" ||
+    typeof input.stagedPath !== "string"
+  ) {
+    throw new Error(
+      "file.localPathSave.commit requires a target and a staged path",
+    );
+  }
+  return { targetId: input.targetId, stagedPath: input.stagedPath };
+}
+
+function parseLocalPathSaveDiscardInput(
+  input: unknown,
+): LocalPathSaveDiscardInput {
+  if (
+    !isRecord(input) ||
+    typeof input.targetId !== "string" ||
+    (input.stagedPath !== null && typeof input.stagedPath !== "string")
+  ) {
+    throw new Error("file.localPathSave.discard requires a target");
+  }
+  return { targetId: input.targetId, stagedPath: input.stagedPath };
 }
 
 /**

@@ -15,6 +15,9 @@
  *
  * The items live in a child mounted only while a row is captured, keeping the
  * menu's host-scoped data hooks off the panel's render path.
+ *
+ * The editor targets are this machine's alone; the actions below them
+ * (`FileTreeRowActionItems`) are offered on any host.
  */
 import {
   useCallback,
@@ -34,10 +37,12 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import type { EpicCanvasDragSourceData } from "@/components/epic-canvas/dnd/dnd";
 import {
   extractPierreItemPathFromEvent,
   type PierreActivationEvent,
 } from "@/components/epic-canvas/pierre-tree-adapter";
+import { FileTreeRowActionItems } from "@/components/epic-canvas/sidebar/file-tree-row-action-items";
 import {
   OPEN_TARGET_ICONS,
   resolveOpenMenuState,
@@ -62,8 +67,20 @@ interface FileTreeContextMenuRow {
 }
 
 export interface FileTreeRowContextMenuProps {
+  readonly epicId: string;
+  /** The view tab the tree sits in; tiles the menu opens land on its canvas. */
+  readonly tabId: string;
   readonly hostId: string | null;
   readonly workspacePath: string;
+  /**
+   * What the row at a tree path is - the same answer the tree gives a drag.
+   * `null` for a row that is neither an openable file nor a mentionable folder.
+   */
+  readonly resolveRowSource: (
+    treePath: string,
+  ) => EpicCanvasDragSourceData | null;
+  /** Latches the tree's host, as opening a row does. */
+  readonly onLatchHost: () => void;
   /**
    * The tree container, which becomes the menu's trigger. Exactly ONE element:
    * `ContextMenuTrigger asChild` merges its props onto this node through
@@ -126,19 +143,24 @@ export function FileTreeRowContextMenu(props: FileTreeRowContextMenuProps) {
       {row === null ? null : (
         <FileTreeRowContextMenuContent
           row={row}
+          epicId={props.epicId}
+          tabId={props.tabId}
           hostId={props.hostId}
           workspacePath={props.workspacePath}
+          resolveRowSource={props.resolveRowSource}
+          onLatchHost={props.onLatchHost}
         />
       )}
     </ContextMenu>
   );
 }
 
-interface FileTreeRowContextMenuContentProps {
+type FileTreeRowContextMenuContentProps = Omit<
+  FileTreeRowContextMenuProps,
+  "children"
+> & {
   readonly row: FileTreeContextMenuRow;
-  readonly hostId: string | null;
-  readonly workspacePath: string;
-}
+};
 
 function FileTreeRowContextMenuContent(
   props: FileTreeRowContextMenuContentProps,
@@ -227,6 +249,15 @@ function FileTreeRowContextMenuContent(
         );
       })}
       {openTargets.length > 0 ? <ContextMenuSeparator /> : null}
+      <FileTreeRowActionItems
+        epicId={props.epicId}
+        tabId={props.tabId}
+        hostId={hostId}
+        workspacePath={workspacePath}
+        absolutePath={absolutePath}
+        source={props.resolveRowSource(row.treePath)}
+        onLatchHost={props.onLatchHost}
+      />
       <ContextMenuItem
         data-testid="epic-file-tree-row-copy-path"
         onSelect={() => copyAbsolutePath(absolutePath)}
