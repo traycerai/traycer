@@ -62,6 +62,8 @@ import {
   mountTeamPage,
   poolSource,
   resetTeamPageHarness,
+  setTeamEnvironmentCloudOverride,
+  teamHostBoundary,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
   GIVE_ACCEPTANCE_ID,
@@ -450,6 +452,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   resetTeamPageHarness();
   resetNegotiatedManifests();
   useAuthStore.setState({
@@ -1672,64 +1675,178 @@ describe("TeamGiveDialog while its give is running", () => {
     expect(toasts.error).not.toHaveBeenCalled();
   });
 
-  it("keeps an unseen lost start open for the person and replans after Cancel", async () => {
-    const calls = giveCalls();
-    const events: string[] = [];
-    const ownerRead = Promise.withResolvers<HostOwnershipResult>();
-    mocks.auth.readHostOwnership
-      .mockResolvedValueOnce(ownershipResult(PERSON_OWNER))
-      .mockReturnValue(ownerRead.promise);
-    await openGive({
-      ...giveHostHandlers(calls, events),
-      "environment.move.start": (request) => {
-        calls.starts.push(request);
-        throw new HostTransportFailureError({
-          code: "RPC_ERROR",
-          message: "answer lost",
-          requestId: "give",
-          method: "environment.move.start",
-          fatalDetails: null,
+  it.each(["stage", "acceptance"] as const)(
+    "retries when the %s answer is lost before start",
+    async (where) => {
+      const calls = giveCalls();
+      const events: string[] = [];
+      await openGive({
+        ...giveHostHandlers(calls, events),
+        "environment.move.stage": (request) => {
+          calls.stages.push(request);
+          if (where === "stage")
+            throw new HostTransportFailureError({
+              code: "RPC_ERROR",
+              message: "answer lost",
+              requestId: "give",
+              method: "environment.move.stage",
+              fatalDetails: null,
+            });
+          return GIVE_STAGE;
+        },
+      });
+      if (where === "acceptance") {
+        const auth = teamHostBoundary.auth;
+        if (auth === null) throw new Error("missing auth fixture");
+        const cloud = auth.environmentCloud();
+        setTeamEnvironmentCloudOverride({
+          ...cloud,
+          transport: () => Promise.reject(new TypeError("network lost")),
         });
-      },
-      "environment.status": () => environmentStatusFixture({ move: null }),
-    });
-    installGiveAcceptanceTransport(() => true, events);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Confirm at this computer" }),
-    );
-    await waitFor(() =>
-      expect(mocks.auth.readHostOwnership.mock.calls.length).toBeGreaterThan(1),
-    );
-    await act(async () => {
-      ownerRead.resolve(ownershipResult(PERSON_OWNER));
-      await ownerRead.promise;
-    });
-    const notice =
-      "No reply came back from the Traycer host, so this may or may not have gone through.";
-    expect(await screen.findByText(notice)).toBeTruthy();
-    expect(screen.queryByTestId("team-give-not-finished")).toBeNull();
-    const cancel = screen.getByRole("button", { name: "Cancel" });
-    expect(cancel.hasAttribute("disabled")).toBe(false);
-    const plansBefore = calls.plans.length;
-    fireEvent.click(cancel);
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(toasts.error).not.toHaveBeenCalled();
-    expect(toasts.success).not.toHaveBeenCalled();
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Environment" }), {
-      key: "ArrowDown",
-    });
-    fireEvent.click(await screen.findByRole("option", { name: /Acme/ }));
-    await waitFor(() =>
-      expect(calls.plans.length).toBeGreaterThan(plansBefore),
-    );
-    await waitFor(() =>
+      } else installGiveAcceptanceTransport(() => true, events);
+      fireEvent.click(
+        screen.getByRole("button", { name: "Confirm at this computer" }),
+      );
       expect(
-        screen
-          .getByRole("button", { name: "Confirm at this computer" })
-          .hasAttribute("disabled"),
-      ).toBe(false),
-    );
-  });
+        await screen.findByText(
+          where === "stage" ? "answer lost" : "Connect to manage settings.",
+        ),
+      ).toBeTruthy();
+      expect(
+        screen.queryByText(
+          "No reply came back from the Traycer host, so this may or may not have gone through.",
+        ),
+      ).toBeNull();
+      expect(calls.starts).toHaveLength(0);
+      const confirm = screen.getByRole("button", {
+        name: "Confirm at this computer",
+      });
+      await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+      fireEvent.click(confirm);
+      await waitFor(() => expect(calls.stages).toHaveLength(2));
+      expect(toasts.error).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["person", "unreadable then person", "closed"] as const)(
+    "settles an unseen lost start for %s",
+    async (caseName) => {
+      const calls = giveCalls();
+      const events: string[] = [];
+      const first = Promise.withResolvers<HostOwnershipResult>();
+      const next = Promise.withResolvers<HostOwnershipResult>();
+      const readStarted = Promise.withResolvers<void>();
+      let ownerReads = 0;
+      let statusReads = 0;
+      mocks.auth.readHostOwnership.mockImplementation(() => {
+        ownerReads += 1;
+        if (ownerReads === 1)
+          return Promise.resolve(ownershipResult(PERSON_OWNER));
+        readStarted.resolve();
+        return caseName === "unreadable then person" && ownerReads > 2
+          ? next.promise
+          : first.promise;
+      });
+      const section = await openGive({
+        ...giveHostHandlers(calls, events),
+        "environment.move.start": (request) => {
+          calls.starts.push(request);
+          throw new HostTransportFailureError({
+            code: "RPC_ERROR",
+            message: "answer lost",
+            requestId: "give",
+            method: "environment.move.start",
+            fatalDetails: null,
+          });
+        },
+        "environment.status": () => {
+          statusReads += 1;
+          return environmentStatusFixture({ move: null });
+        },
+      });
+      installGiveAcceptanceTransport(() => true, events);
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      fireEvent.click(
+        screen.getByRole("button", { name: "Confirm at this computer" }),
+      );
+      await readStarted.promise;
+      const notice =
+        "No reply came back from the Traycer host, so this may or may not have gone through.";
+      expect(await screen.findByText(notice)).toBeTruthy();
+      if (caseName === "closed") {
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      }
+      await act(async () => {
+        if (caseName === "unreadable then person")
+          first.resolve({ kind: "network-error" });
+        else first.resolve(ownershipResult(PERSON_OWNER));
+        await first.promise;
+      });
+      if (caseName === "unreadable then person") {
+        expect(screen.getByText(notice)).toBeTruthy();
+        expect(
+          screen
+            .getByRole("button", { name: "Confirm at this computer" })
+            .hasAttribute("disabled"),
+        ).toBe(true);
+        const now = Date.now();
+        const clock = vi.spyOn(Date, "now").mockReturnValue(now + 1000);
+        await act(async () => {
+          await section.queryClient.invalidateQueries({
+            predicate: (query) => query.queryKey.includes("environment.status"),
+          });
+        });
+        await waitFor(() => expect(ownerReads).toBeGreaterThan(2));
+        await act(async () => {
+          next.resolve(ownershipResult(PERSON_OWNER));
+          await next.promise;
+        });
+        clock.mockRestore();
+      }
+      if (caseName === "closed") {
+        await waitFor(() =>
+          expect(
+            screen
+              .getByRole("combobox", { name: "Environment" })
+              .hasAttribute("disabled"),
+          ).toBe(false),
+        );
+        section.unmount();
+        expect(useHandedGivesStore.getState().gives).toHaveLength(0);
+      } else {
+        await waitFor(() =>
+          expect(
+            screen
+              .getByRole("button", { name: "Confirm at this computer" })
+              .hasAttribute("disabled"),
+          ).toBe(false),
+        );
+        expect(screen.queryByText(notice)).toBeNull();
+        expect(screen.queryByTestId("team-give-not-finished")).toBeNull();
+        const beforeRetry = statusReads;
+        fireEvent.click(
+          screen.getByRole("button", { name: "Confirm at this computer" }),
+        );
+        await waitFor(() => expect(calls.stages).toHaveLength(2));
+        await waitFor(() => expect(statusReads).toBeGreaterThan(beforeRetry));
+        await waitFor(() =>
+          expect(
+            screen
+              .getByRole("button", { name: "Confirm at this computer" })
+              .hasAttribute("disabled"),
+          ).toBe(false),
+        );
+        const afterSettlement = statusReads;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(6000);
+        });
+        expect(statusReads).toBe(afterSettlement);
+      }
+      expect(toasts.error).not.toHaveBeenCalled();
+      expect(toasts.success).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["no attempt", "matching attempt"] as const)(
     "hands an unseen lost start to the watcher, then reads %s",

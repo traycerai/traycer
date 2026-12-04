@@ -21,6 +21,7 @@ import { giveNotFinishedLine } from "@/components/settings/panels/team-give-copy
 import type { GiveAnswer } from "@/components/settings/panels/team-give-dialog";
 import {
   useGiveAttempt,
+  type GiveAttemptRecord,
   type FollowedGive,
 } from "@/components/settings/panels/use-give-attempt";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -97,10 +98,11 @@ function useOwnershipReceipt(
   // A give whose dialog went with the card ends here: once an owner read
   // answered after its start names its team, or its own record ends it.
   // The status's `done` alone is not the receipt: an owner read confirms it.
-  const { confirmed, ended, attemptId, reread } = useGiveAttempt(
+  const attempt = useGiveAttempt(
     client,
     followedHeldGive(startedGive, { auth, userId, hostId }),
   );
+  const { confirmed, attemptId, reread } = attempt;
   if (
     startedGive !== null &&
     (confirmed || ownerReadNamesTeam(ownership, startedGive))
@@ -108,13 +110,7 @@ function useOwnershipReceipt(
     setShown({ holder, line: startedGive.line });
     setStarted(null);
   }
-  // A give that ended unfinished is over here; a dialog still open shows
-  // the end itself, and one released leaves it to this section, once.
-  const [endedReleased, setEndedReleased] = useState<HeldGive | null>(null);
-  if (ended && startedGive !== null) {
-    setStarted(null);
-    if (!startedGive.send.watched) setEndedReleased(startedGive);
-  }
+  useHeldGiveEnding(startedGive, attempt, () => setStarted(null));
   useHandOverOnUnmount(
     { holder, hostId, userId, takesBack: readsOwner },
     withSeenAttempt(startedGive, attemptId),
@@ -126,10 +122,6 @@ function useOwnershipReceipt(
         send: { watched: false },
       }),
   );
-  useEffect(() => {
-    if (endedReleased !== null)
-      toast.error(giveNotFinishedLine(endedReleased.teamLabel));
-  }, [endedReleased]);
   const { refetch } = ownership;
   // When the host drops first, the dialog's ownership invalidation dies with it.
   const onReturn = useCallback(() => {
@@ -211,6 +203,27 @@ function followedHeldGive(
     team: { environmentId: give.environmentId, teamId: give.teamId },
     ...signIn,
   };
+}
+
+/**
+ * A held give that ended unfinished, or whose lost start never began, is over
+ * here. Only the first is said: by a dialog still open, or by this section,
+ * once, for one released.
+ */
+function useHeldGiveEnding(
+  give: HeldGive | null,
+  attempt: Pick<GiveAttemptRecord, "ended" | "notBegun">,
+  release: () => void,
+): void {
+  const [endedReleased, setEndedReleased] = useState<HeldGive | null>(null);
+  if (give !== null && (attempt.ended || attempt.notBegun)) {
+    release();
+    if (attempt.ended && !give.send.watched) setEndedReleased(give);
+  }
+  useEffect(() => {
+    if (endedReleased !== null)
+      toast.error(giveNotFinishedLine(endedReleased.teamLabel));
+  }, [endedReleased]);
 }
 
 /** An owner read answered since the give started names its team. */
