@@ -1481,9 +1481,12 @@ export function createScreencastController(options: {
       operation.kind === "update" &&
       previous?.kind === "composition" &&
       previous.frame.compositionId === mirror.compositionId &&
-      previous.frame.operation.kind === "update"
+      previous.frame.operation.kind === "update" &&
+      previous.frame.operation.text === operation.text &&
+      previous.frame.operation.selectionStart === operation.selectionStart &&
+      previous.frame.operation.selectionEnd === operation.selectionEnd
     )
-      pendingInput.pop();
+      return true;
     pendingInput.push({
       kind: "composition",
       armEpoch: mirror.armEpoch,
@@ -2880,7 +2883,13 @@ export function createScreencastController(options: {
         if (composing) {
           const open = openComposition;
           if (open?.mirror) {
-            if (event.currentTarget === open.input)
+            const native = event.nativeEvent;
+            if (
+              event.currentTarget === open.input &&
+              native instanceof InputEvent &&
+              native.isComposing &&
+              native.inputType === "insertCompositionText"
+            )
               updateMirroredComposition(open);
             return;
           }
