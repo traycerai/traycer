@@ -100,8 +100,25 @@ export function executeApplicationMenuItem(
   revision: number,
   itemId: string,
 ): void {
+  const resolved = resolveAction(sender, revision, itemId);
+  if (resolved === null) return;
+  const { window, action } = resolved;
+  const focused = webContents.getFocusedWebContents();
+  const target =
+    focused !== null &&
+    BrowserWindow.fromWebContents(focused.hostWebContents ?? focused) === window
+      ? focused
+      : sender;
+  action.item.click({}, window, target);
+}
+
+function resolveAction(
+  sender: WebContents,
+  revision: number,
+  itemId: string,
+): { window: BrowserWindow; action: MenuAction; menu: Menu } | null {
   const window = BrowserWindow.fromWebContents(sender);
-  if (window === null || window.isDestroyed()) return;
+  if (window === null || window.isDestroyed()) return null;
   const binding = snapshots.get(sender);
   if (
     binding === undefined ||
@@ -121,13 +138,21 @@ export function executeApplicationMenuItem(
   ) {
     throw new Error("This application menu action is unavailable.");
   }
-  // The renderer restores its original editor before invoking. Electron's
-  // documented click method handles native roles and checkbox/radio changes.
-  const focused = webContents.getFocusedWebContents();
-  const target =
-    focused !== null &&
-    BrowserWindow.fromWebContents(focused.hostWebContents ?? focused) === window
-      ? focused
-      : sender;
-  action.item.click({}, window, target);
+  return { window, action, menu: binding.menu };
+}
+
+export function resolveMouseMenuReload(
+  sender: WebContents,
+  revision: number,
+  itemId: string,
+): { window: BrowserWindow; ignoreCache: boolean } {
+  const resolved = resolveAction(sender, revision, itemId);
+  if (resolved === null)
+    throw new Error("This application menu action is unavailable.");
+  const items = resolved.menu.getMenuItemById(desktopTopLevelMenuItemId("view"))
+    ?.submenu?.items;
+  const index = items?.indexOf(resolved.action.item) ?? -1;
+  if (index !== 0 && index !== 1)
+    throw new Error("This application menu action is unavailable.");
+  return { window: resolved.window, ignoreCache: index === 1 };
 }
