@@ -902,7 +902,23 @@ export class FileTokenStore {
     };
   }
 
-  settleSignIn(token: string): void {
+  acceptVerifiedSignIn(
+    token: string,
+    accept: () => number | null,
+  ): Promise<number | null> {
+    // Only the final publication takes the mutation lane. Verification itself
+    // can run while cancel or undo holds it.
+    return this.enqueue(async () => {
+      await this.recoveryGate;
+      if (this.disposed || (await this.store.hasCredentialUndo(token)))
+        return null;
+      const version = accept();
+      if (version !== null) this.settleSignIn(token);
+      return version;
+    });
+  }
+
+  private settleSignIn(token: string): void {
     this.signInOwners.delete(bearerFingerprint(token));
     if (this.lastSignIn?.saved.token === token) this.lastSignIn = null;
   }

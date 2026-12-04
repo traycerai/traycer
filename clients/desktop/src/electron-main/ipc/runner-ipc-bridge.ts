@@ -394,7 +394,10 @@ export interface IpcAuthTokenStore {
   delete(): Promise<void>;
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept">;
   deleteIfAccount(accountId: string): Promise<AccountCredentialDeletion>;
-  settleSignIn?(token: string): void;
+  acceptVerifiedSignIn?(
+    token: string,
+    accept: () => number | null,
+  ): Promise<number | null>;
   cancelPendingSignIn?(
     accountId: string,
     pendingToken: string,

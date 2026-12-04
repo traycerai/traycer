@@ -17,6 +17,22 @@ import type {
   RendererAccountRetirementStatus,
 } from "@traycer-clients/shared/auth/account-retirement";
 
+const pendingRemovalWrite = vi.hoisted(() => ({
+  hold: null as ((path: string) => Promise<void>) | null,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...real,
+    writeFile: async (...args: Parameters<typeof real.writeFile>) => {
+      const [path] = args;
+      if (typeof path === "string") await pendingRemovalWrite.hold?.(path);
+      return real.writeFile(...args);
+    },
+  };
+});
+
 function installReceiptLocks(): () => void {
   const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
   let lockQueue = Promise.resolve();
@@ -752,6 +768,104 @@ describe("main owns retirement: sign-out lifecycle", () => {
         releaseSave.resolve();
         signIn.mockRestore();
         undo.mockRestore();
+        mainIpc.dispose();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it.each([
+    ["cancel", "before removal"],
+    ["undo", "before removal"],
+    ["cancel", "while removal writes"],
+    ["undo", "while removal writes"],
+  ] as const)(
+    "a pending %s respects main adoption %s",
+    async (kind, order) => {
+      const key = createSigningKey("pending-removal", "bearer");
+      const token = key.sign(
+        userBearerClaims("user-1", Date.now() + 60 * 60 * 1_000),
+      );
+      const pair = await shared.bootPair(null, null, null, {
+        realWatcher: false,
+      });
+      shared.mutableHarness.restoreFetch();
+      shared.mutableHarness.restoreFetch = shared.installMainBearerFetch(key);
+      const mainIpc = shared.registerMainAuthIpc(pair, false);
+      pair.file.gate.open = false;
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const verified = Promise.withResolvers<void>();
+      const reconcile = pair.file.store.reconcileAccountRetirements.bind(
+        pair.file.store,
+      );
+      const observeVerification = vi
+        .spyOn(pair.file.store, "reconcileAccountRetirements")
+        .mockImplementation(async () => {
+          await reconcile();
+          verified.resolve();
+        });
+      let removal: Promise<unknown> | undefined;
+      let adoption: Promise<unknown> | undefined;
+      try {
+        await expect(
+          mainIpc.invoke(
+            RunnerHostInvoke.authTokenStoreSignIn,
+            { token, refreshToken: "pending-refresh" },
+            shared.ACCOUNT_A,
+          ),
+        ).resolves.toBe("saved");
+        const adopt = () =>
+          mainIpc.invoke(
+            RunnerHostInvoke.authSessionSet,
+            shared.signedInSnapshot(token, shared.PROFILE_A),
+          );
+        const remove = () =>
+          kind === "undo"
+            ? mainIpc.invoke(
+                RunnerHostInvoke.authTokenStoreDeleteIfToken,
+                token,
+              )
+            : mainIpc.invoke(
+                RunnerHostInvoke.authTokenStoreCancelPendingSignIn,
+                "user-1",
+                token,
+              );
+        if (order === "while removal writes") {
+          const marker = kind === "undo" ? ".quarantine.json." : ".meta.json.";
+          pendingRemovalWrite.hold = async (path) => {
+            if (!path.includes(marker)) return;
+            pendingRemovalWrite.hold = null;
+            entered.resolve();
+            await release.promise;
+          };
+          removal = remove();
+          await entered.promise;
+          adoption = adopt();
+          await verified.promise;
+          release.resolve();
+        } else {
+          adoption = adopt();
+          await expect(adoption).resolves.toMatchObject({
+            outcome: "accepted",
+          });
+          removal = remove();
+        }
+        await removal;
+        if (order === "before removal") {
+          expect((await pair.file.store.get())?.token === token).toBe(true);
+          expect(pair.session.get().token === token).toBe(true);
+        } else {
+          await expect(adoption).resolves.toEqual({ outcome: "superseded" });
+          expect(await pair.file.store.get()).toBeNull();
+          expect(pair.session.get().token).toBeNull();
+        }
+      } finally {
+        pendingRemovalWrite.hold = null;
+        release.resolve();
+        await removal?.catch(() => undefined);
+        await adoption?.catch(() => undefined);
+        observeVerification.mockRestore();
         mainIpc.dispose();
       }
     },

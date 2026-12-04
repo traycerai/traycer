@@ -321,6 +321,7 @@ export interface SignInFileChange {
 
 export interface ObservableCredentialsMutationStore extends CredentialsMutationStore {
   observe(precedingToken: string | null): Promise<CredentialsStoreObservation>;
+  hasCredentialUndo(token: string): Promise<boolean>;
   signOutIfTokenObserved(
     expectedToken: string,
     readPending: () => PendingSignInOwnership,
@@ -1054,6 +1055,20 @@ export function createCredentialsMutationStore(
     if (credentials === null) return null;
     const quarantined = await readQuarantinedDigests(qPath);
     return quarantined.has(digestToken(credentials.token)) ? null : credentials;
+  }
+
+  async function hasCredentialUndo(token: string): Promise<boolean> {
+    const digest = digestToken(token);
+    const [quarantined, sidecar] = await Promise.all([
+      readQuarantinedDigests(qPath),
+      readSidecar(paths.metaPath),
+    ]);
+    return (
+      quarantined.has(digest) ||
+      (sidecar.kind === "present" &&
+        (sidecar.state.pending?.undoTokenDigest === digest ||
+          sidecar.state.undoTokenDigest === digest))
+    );
   }
 
   async function observe(
@@ -1852,6 +1867,7 @@ export function createCredentialsMutationStore(
   return {
     read,
     observe,
+    hasCredentialUndo,
     rotate,
     signIn: (credentials, preserveRefreshTokenIfBlank, signal) =>
       writeSignIn(credentials, preserveRefreshTokenIfBlank, signal, null),
