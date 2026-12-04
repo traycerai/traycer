@@ -15,17 +15,13 @@ import {
   useSyncExternalStore,
 } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
-import { NodeSelection, type Selection } from "@tiptap/pm/state";
-import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { ExternalChange, type EditorView } from "@uiw/react-codemirror";
+import type { EditorView } from "@uiw/react-codemirror";
 import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
 import {
   notifyEditorChildChange,
   notifyEditorInputSettled,
-  registerEditorChildHandoff,
   registerEditorInputDrain,
 } from "@/editor-core/editor-input-drain";
-import { carrySelection } from "@/editor-core/carry-selection";
 import { observeArtifactEditorEditable } from "@/editor-core/editor-editability";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -61,51 +57,6 @@ const MermaidCodeEditor = lazy(() =>
 const RENDER_DEBOUNCE_MS = 500;
 const ATTR_DEBOUNCE_MS = 300;
 const EMPTY_PLACEHOLDER = "graph TD\n  A --> B";
-
-function successorDiagram(
-  doc: ProseMirrorNode,
-  mapped: Selection,
-  previousCode: string,
-): ProseMirrorNode | null {
-  const candidates: ProseMirrorNode[] = [];
-  doc.descendants((node) => {
-    if (node.type.name === "mermaidBlock") candidates.push(node);
-  });
-  const exact = candidates.filter((node) => node.attrs.code === previousCode);
-  if (exact.length === 1) return exact[0] ?? null;
-  if (
-    mapped instanceof NodeSelection &&
-    mapped.node.type.name === "mermaidBlock"
-  )
-    return mapped.node;
-  if (candidates.length === 1) return candidates[0] ?? null;
-  return null;
-}
-
-function mapSourcePosition(
-  before: string,
-  after: string,
-  position: number,
-): number {
-  let prefix = 0;
-  while (
-    prefix < before.length &&
-    prefix < after.length &&
-    before[prefix] === after[prefix]
-  )
-    prefix += 1;
-  let suffix = 0;
-  while (
-    suffix < before.length - prefix &&
-    suffix < after.length - prefix &&
-    before[before.length - suffix - 1] === after[after.length - suffix - 1]
-  )
-    suffix += 1;
-  if (position <= prefix) return position;
-  if (position >= before.length - suffix)
-    return position + after.length - before.length;
-  return prefix + Math.min(position - prefix, after.length - prefix - suffix);
-}
 
 interface RenderState {
   readonly status: "idle" | "pending" | "ready" | "error";
@@ -165,14 +116,9 @@ export function MermaidNodeView(props: NodeViewProps) {
 
   const draftRef = useRef(draft);
   const sourceRef = useRef<EditorView | null>(null);
-  const resetSourceHistoryRef = useRef<(() => void) | null>(null);
-  const setSourceView = useCallback(
-    (view: EditorView | null, resetHistory: (() => void) | null) => {
-      sourceRef.current = view;
-      resetSourceHistoryRef.current = resetHistory ?? null;
-    },
-    [],
-  );
+  const setSourceView = useCallback((view: EditorView | null) => {
+    sourceRef.current = view;
+  }, []);
   const draftEdited = useRef(false);
   const pendingDraftRef = useRef(pendingDraft);
   const onSourceUpdate = useCallback(
@@ -244,42 +190,6 @@ export function MermaidNodeView(props: NodeViewProps) {
       }),
     [commitDraft, editing, editor, getPos],
   );
-
-  useLayoutEffect(() => {
-    const ref = sourceRef;
-    return registerEditorChildHandoff(editor, (nextDoc) => {
-      const source = ref.current;
-      if (!editing || source === null) return () => {};
-      const pos = getPos();
-      if (typeof pos !== "number") return null;
-      const mapped = carrySelection(
-        NodeSelection.create(editor.state.doc, pos),
-        editor.state.doc,
-        nextDoc,
-      );
-      const before = source.state.doc.toString();
-      const successor = successorDiagram(nextDoc, mapped, before);
-      if (successor === null) return null;
-      const code: unknown = successor.attrs.code;
-      if (typeof code !== "string") return null;
-      const current = source.state.selection.main;
-      const anchor = mapSourcePosition(before, code, current.anchor);
-      const head = mapSourcePosition(before, code, current.head);
-      return () => {
-        if (ref.current !== source || !source.dom.isConnected) return;
-        if (before !== code)
-          source.dispatch({
-            changes: { from: 0, to: before.length, insert: code },
-            selection: { anchor, head },
-            annotations: ExternalChange.of(true),
-          });
-        const resetHistory = resetSourceHistoryRef.current;
-        if (resetHistory === null)
-          throw new Error("Diagram source history is unavailable");
-        resetHistory();
-      };
-    });
-  }, [editing, editor, getPos]);
 
   // Debounced attribute commit - writes flow to Yjs at most every 300ms.
   const attrTimerRef = useRef<number | null>(null);

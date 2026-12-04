@@ -147,6 +147,7 @@ import { createAppQueryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
 import { CollabTileBody } from "../collab-tile-body";
+import type { EditorHandoff } from "../use-collab-tile-editor";
 
 const TEST_ID = "collab-tile";
 const EPOCH = "epoch-1";
@@ -1396,10 +1397,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     return { rig, view };
   }
 
-  async function prepareBoundDraft() {
-    const originalText = "The quoted words remain visible here!";
+  async function prepareBoundDraft(originalText: string) {
     const quote = "quoted words";
-    const rangeStart = originalText.indexOf(quote) + 1;
+    const rangeStart = originalText.lastIndexOf(quote) + 1;
     const rangeEnd = rangeStart + quote.length;
     const seed = makeBodySeed("bound-draft-seed", originalText);
     const rig = rigUnderTestWithSeeds(new Map([[NODE_A.id, seed]]));
@@ -1413,6 +1413,18 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       undefined,
     );
     fixture.mountDraftPopover = true;
+    const handoff: { current: EditorHandoff | null } = { current: null };
+    Object.assign(rig.handle, {
+      registerBodyEditorInstall: (
+        _artifactId: string,
+        value: EditorHandoff,
+      ) => {
+        handoff.current = value;
+        return () => {
+          handoff.current = null;
+        };
+      },
+    });
     await rig.announceEpoch("editor");
     const view = render(
       <QueryClientProvider client={queryClient}>
@@ -1456,6 +1468,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(editor.state.selection.from).toBe(1);
     expect(editor.state.selection.to).toBe(3);
     return {
+      handoff,
       bodyDoc,
       draft,
       editor,
@@ -1470,8 +1483,66 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     };
   }
 
+  it("retained handoff never reanchors a deleted duplicate quote onto the other occurrence", async () => {
+    const args = await prepareBoundDraft("quoted words, then quoted words");
+    const seed = makeBodySeed(
+      "synthetic-successor",
+      "quoted words, then changed words",
+    );
+    const receiving = rigUnderTestWithSeeds(new Map([[NODE_A.id, seed]]));
+    await receiving.announceEpoch("editor");
+    const release = receiving.handle.store
+      .getState()
+      .acquireArtifactBodyLease(NODE_A.id);
+    try {
+      await settleLeaseAttach(receiving.handle);
+      await receiving.seedDoc(NODE_A.id, seed.docGuid, false);
+      const { getArtifactFragment, getArtifactBodyAwareness } =
+        receiving.handle.store.getState();
+      const fragment = getArtifactFragment(NODE_A.id);
+      const awareness = getArtifactBodyAwareness(NODE_A.id);
+      const doc = fragment?.doc ?? null;
+      if (doc === null || fragment === null || awareness === null)
+        throw new Error("Successor fixture has no body");
+      if (args.handoff.current === null)
+        throw new Error("Handoff unregistered");
+      const prepared = args.handoff.current.prepareInstall({
+        doc,
+        fragment,
+        awareness,
+      });
+      if (prepared === null) throw new Error("Successor was refused");
+
+      act(() => {
+        prepared.install();
+        const draft = useCommentThreadsStore.getState().draftByEpicId[EPIC_ID];
+        expect(draft?.bodyDoc === args.bodyDoc).toBe(true);
+        expect(draft?.from).toBe(args.rangeStart);
+        args.view.rerender(
+          <QueryClientProvider client={args.queryClient}>
+            {tileElement(receiving.handle, COMMENT_NODE_A, args.client)}
+          </QueryClientProvider>,
+        );
+      });
+      expect(latestBodyEditor()).toBe(args.editor);
+      const draft = useCommentThreadsStore.getState().draftByEpicId[EPIC_ID];
+      expect(draft?.draftId).toBe(args.draft.draftId);
+      expect(JSON.stringify(draft?.composer?.content)).toContain(
+        "Unsent words stay attached",
+      );
+      expect({
+        boundToSuccessor: draft?.bodyDoc === doc,
+        from: draft?.from,
+      }).toEqual({ boundToSuccessor: false, from: args.rangeStart });
+    } finally {
+      release();
+    }
+  });
+
   it("retains an open composer during a move and clears it on positive loss", async () => {
-    const args = await prepareBoundDraft();
+    const args = await prepareBoundDraft(
+      "The quoted words remain visible here!",
+    );
     const composer = composerEditorAt(0);
     fixture.moving = true;
     fixture.commentsUnavailable = true;
@@ -1781,7 +1852,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   });
 
   it("tracks a remote insert before the quote independently of the editor selection and submits the shifted range", async () => {
-    const args = await prepareBoundDraft();
+    const args = await prepareBoundDraft(
+      "The quoted words remain visible here!",
+    );
     const insertText = "A remote prefix ";
     await applyRemoteBodyMutation(
       args.editor,
@@ -1856,7 +1929,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   ])(
     "a remote insert $label the quote $remains draft state",
     async ({ mutate, remains }) => {
-      const args = await prepareBoundDraft();
+      const args = await prepareBoundDraft(
+        "The quoted words remain visible here!",
+      );
       await applyRemoteBodyMutation(
         args.editor,
         args.bodyDoc,
@@ -1886,7 +1961,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   );
 
   it("retires a bound draft when a local edit changes the frozen quote", async () => {
-    const args = await prepareBoundDraft();
+    const args = await prepareBoundDraft(
+      "The quoted words remain visible here!",
+    );
 
     act(() => {
       args.editor.commands.insertContentAt(args.rangeStart + 6, "-changed");
@@ -1905,7 +1982,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   });
 
   it("retires the bound draft when a remote Yjs update deletes its paragraph", async () => {
-    const args = await prepareBoundDraft();
+    const args = await prepareBoundDraft(
+      "The quoted words remain visible here!",
+    );
     await applyRemoteBodyMutation(
       args.editor,
       args.bodyDoc,

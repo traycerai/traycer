@@ -27,7 +27,6 @@ import { CommentDecorationsExtension } from "./comment-decorations-extension";
 import { CommentShortcutExtension } from "./comment-shortcut-extension";
 import { MarkdownClipboard } from "./markdown-clipboard-extension";
 import { ArtifactFindExtension } from "./artifact-find-extension";
-import { RetainRichNodeView } from "./retain-rich-node-view";
 import { MermaidNodeView } from "../nodes/mermaid/mermaid-node-view";
 import { WireframeNodeView } from "../nodes/wireframe/wireframe-node-view";
 import { ArtifactImageNodeView } from "../nodes/image/artifact-image-node-view";
@@ -126,9 +125,10 @@ export function transferArtifactEditorPresence(
   const lease = presenceLeases.get(editor);
   if (lease === undefined) return;
   const release = holdEditorPresence(awareness, user);
-  lease.release();
+  const releasePrevious = lease.release;
   lease.release = release;
   lease.provider.awareness = awareness;
+  releasePrevious();
 }
 
 interface CaretStorage {
@@ -319,7 +319,6 @@ export function buildArtifactExtensions(
     // Tile-local find paints search matches and tracks the active match in
     // ProseMirror document positions rather than mounted DOM text.
     ArtifactFindExtension,
-    RetainRichNodeView,
     // Global Cmd+Opt+M shortcut to start a comment draft from the current
     // selection. Mounted on every artifact editor; tiles that don't support
     // comments pass `onCommentShortcut: null` so the keystroke is a no-op.

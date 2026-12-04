@@ -21,7 +21,7 @@ function body(first: string, second: string) {
 }
 
 describe("unread main editor input during handoff", () => {
-  it("does not treat an unread formatting change as an empty composition", async () => {
+  it("admits after beforeinput is cancelled without a transaction", async () => {
     const first = body("Alpha", "Beta");
     const next = body("Alpha remote", "Beta");
     const user = { name: "Synthetic", color: "#112233" };
@@ -50,39 +50,28 @@ describe("unread main editor input during handoff", () => {
     document.body.append(editor.view.dom);
     act(() => {
       editor.view.focus();
-      const paragraph = editor.view.dom.querySelector("p");
-      if (paragraph === null) throw new Error("Expected paragraph");
+      const widget = document.createElement("span");
+      widget.setAttribute("contenteditable", "false");
+      widget.textContent = "synthetic cursor";
+      editor.view.dom.querySelector("p")?.append(widget);
       editor.view.dom.dispatchEvent(
         new InputEvent("beforeinput", {
           bubbles: true,
-          data: "",
-          inputType: "insertFromComposition",
+          data: "!",
+          inputType: "insertText",
         }),
       );
-      paragraph.innerHTML = "<strong>Alpha</strong>";
-      editor.view.dom.dispatchEvent(
-        new InputEvent("input", {
-          bubbles: true,
-          data: "",
-          inputType: "insertFromComposition",
-        }),
-      );
-      expect(handoff.current?.prepareInstall(next)).toBeNull();
     });
-    await waitFor(() =>
-      expect(
-        editor.state.doc.firstChild?.firstChild?.marks.some(
-          (mark) => mark.type.name === "bold",
-        ),
-      ).toBe(true),
-    );
+    expect(handoff.current.drain()).toBe(true);
+    const prepared = handoff.current.prepareInstall(next);
+    expect(prepared).not.toBeNull();
+    prepared?.dispose();
     hook.unmount();
     first.awareness.destroy();
     next.awareness.destroy();
     first.doc.destroy();
     next.doc.destroy();
   });
-
   it("admits a changed successor after an empty composition input with no DOM change", async () => {
     const first = body("Alpha", "Beta");
     const next = body("Alpha remote", "Beta");
@@ -195,7 +184,6 @@ describe("unread main editor input during handoff", () => {
       window
         .getSelection()
         ?.setBaseAndExtent(text, text.length, text, text.length);
-      const sameNodeChanged = firstText.includes("remote");
       act(() => {
         view.dom.dispatchEvent(
           new InputEvent("beforeinput", {
@@ -212,36 +200,33 @@ describe("unread main editor input during handoff", () => {
             inputType: "insertText",
           }),
         );
-        const prepared = handoff.current?.prepareInstall(next);
-        if (sameNodeChanged) {
-          expect(prepared).toBeNull();
-        } else {
-          if (prepared === null || prepared === undefined)
-            throw new Error("Expected prepared install");
-          prepared.install();
+        if (_scenario === "other paragraph changed") {
+          const firstBlock = view.state.doc.firstChild;
+          if (firstBlock === null) throw new Error("Expected paragraph");
+          view.dispatch(view.state.tr.insertText("?", firstBlock.nodeSize + 5));
         }
+        expect(handoff.current?.drain()).toBe(false);
+        expect(handoff.current?.prepareInstall(next)).toBeNull();
+        if (_scenario !== "other paragraph changed")
+          expect(Y.encodeStateAsUpdate(first.doc)).toEqual(outgoingBefore);
+        expect(first.fragment.toJSON()).not.toContain("Alpha!");
       });
-      if (sameNodeChanged) {
-        await waitFor(() => expect(first.fragment.toJSON()).toContain("!"));
-        const carried = body("Alpha! remote", "Beta");
-        const prepared = handoff.current.prepareInstall(carried);
-        if (prepared === null) throw new Error("Expected retry install");
-        act(() => prepared.install());
-        expect(carried.fragment.toJSON()).toContain("!");
-        carried.awareness.destroy();
-        carried.doc.destroy();
-      } else {
-        await waitFor(() =>
-          expect(editor.state.doc.textContent).toContain("!"),
-        );
-        expect(Y.encodeStateAsUpdate(first.doc)).toEqual(outgoingBefore);
-        expect(next.fragment.toJSON()).toContain("!");
-      }
+      await waitFor(() => expect(first.fragment.toJSON()).toContain("!"));
+      const carried = body(
+        firstText.replace("Alpha", "Alpha!"),
+        _scenario === "other paragraph changed" ? secondText + "?" : secondText,
+      );
+      const prepared = handoff.current.prepareInstall(carried);
+      if (prepared === null) throw new Error("Expected retry install");
+      act(() => prepared.install());
+      expect(carried.fragment.toJSON()).toContain("!");
       expect(editor.view).toBe(view);
       expect(editor.state.doc.textContent.match(/!/g)).toHaveLength(1);
       if (firstText.includes("remote"))
         expect(editor.state.doc.textContent).toContain("remote");
       hook.unmount();
+      carried.awareness.destroy();
+      carried.doc.destroy();
       first.awareness.destroy();
       next.awareness.destroy();
       first.doc.destroy();

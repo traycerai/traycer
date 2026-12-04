@@ -379,7 +379,7 @@ describe("collaborative tile editor handoff", () => {
     second.doc.destroy();
   });
 
-  it("refuses while composing and retries received input after the final transaction", async () => {
+  it("refuses while composing and admits a no-op input", async () => {
     const first = body("Alpha");
     const second = body("Alpha remote");
     const user = { name: "Synthetic", color: "#112233" };
@@ -460,7 +460,7 @@ describe("collaborative tile editor handoff", () => {
       await Promise.resolve();
     });
     expect(active.drain()).toBe(true);
-    expect(answers.at(-1)).toBe(false);
+    expect(answers.at(-1)).toBe(true);
     act(() => editor.view.dispatch(editor.view.state.tr.insertText("y", 3)));
     await waitFor(() => expect(answers.at(-1)).toBe(true));
     expect(first.fragment.toJSON()).toContain("xy");
@@ -472,7 +472,7 @@ describe("collaborative tile editor handoff", () => {
     second.doc.destroy();
   });
 
-  it("keeps a changed-node preparation blocked across a remote update", async () => {
+  it("admits a no-op input after a remote update", async () => {
     const first = body("Alpha");
     const second = body("Different");
     const user = { name: "Synthetic", color: "#112233" };
@@ -547,7 +547,7 @@ describe("collaborative tile editor handoff", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(answers.at(-1)).toBe(false);
+    expect(answers.at(-1)).toBe(true);
     act(() => editor.view.dispatch(editor.view.state.tr.insertText("!", 3)));
     await waitFor(() => expect(answers.at(-1)).toBe(true));
     expect(activeHandoff.drain()).toBe(true);

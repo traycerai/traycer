@@ -518,6 +518,12 @@ function useOwnedDraftForBody(args: {
     hasPositiveLoss,
   } = args;
   const draft = useDraftRange(epicId);
+  const unresolvedHandoff = useRef<{
+    draftId: string;
+    doc: Y.Doc;
+    previous: import("@tiptap/pm/model").Node;
+    draft: { from: number; to: number; quotedText: string };
+  } | null>(null);
   const ownedDraft = draftRangeOwnedByTile(draft, tileId, artifactId);
   const editorIdentity =
     editor === null || ownedDraft === null
@@ -539,16 +545,35 @@ function useOwnedDraftForBody(args: {
       );
       if (
         draft === null ||
-        draft.bodyDoc !== documents.outgoing ||
         draft.bodyEditor !== commentDraftEditorIdentity(editor)
       )
         return;
+      const prior = unresolvedHandoff.current;
+      let source = null;
+      if (draft.bodyDoc === documents.outgoing) {
+        source = { previous: documents.previous, draft };
+      } else if (
+        prior?.draftId === draft.draftId &&
+        prior.doc === documents.outgoing
+      ) {
+        source = prior;
+      }
+      if (source === null) return;
       const range = carryDraftQuote(
-        documents.previous,
+        source.previous,
         editor.state.doc,
-        draft,
+        source.draft,
       );
-      if (range === null) return;
+      if (range === null) {
+        unresolvedHandoff.current = {
+          draftId: draft.draftId,
+          doc: documents.successor,
+          previous: source.previous,
+          draft: source.draft,
+        };
+        return;
+      }
+      unresolvedHandoff.current = null;
       const bodyRelativeRange = captureDraftRelativeRange(
         editor,
         documents.successor,
@@ -588,10 +613,22 @@ function useOwnedDraftForBody(args: {
       )
         return;
 
-      const range =
-        current.bodyDoc === doc
-          ? current
-          : findUniqueDraftQuote(editor.state.doc, current.quotedText);
+      const unresolved = unresolvedHandoff.current;
+      let range;
+      if (current.bodyDoc === doc) {
+        range = current;
+      } else if (
+        unresolved?.draftId === current.draftId &&
+        unresolved.doc === doc
+      ) {
+        range = carryDraftQuote(
+          unresolved.previous,
+          editor.state.doc,
+          unresolved.draft,
+        );
+      } else {
+        range = findUniqueDraftQuote(editor.state.doc, current.quotedText);
+      }
       if (
         range === null ||
         !draftQuoteMatchesBody(editor.state.doc, {
@@ -602,6 +639,7 @@ function useOwnedDraftForBody(args: {
         return;
       const bodyRelativeRange = captureDraftRelativeRange(editor, doc, range);
       if (bodyRelativeRange === null) return;
+      unresolvedHandoff.current = null;
 
       store.updateDraft(epicId, current.draftId, {
         bodyDoc: doc,

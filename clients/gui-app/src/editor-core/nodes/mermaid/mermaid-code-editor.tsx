@@ -1,26 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import CodeMirror, {
   type ReactCodeMirrorRef,
-  basicSetup,
-  Compartment,
   EditorView,
   keymap,
 } from "@uiw/react-codemirror";
 import { Prec } from "@codemirror/state";
 import { useCodeMirrorTheme } from "@/editor-core/use-code-mirror-theme";
 import { mermaidStreamLanguage } from "./mermaid-simple-mode";
-
-// Recreating this compartment drops the source editor's old undo history
-// without replacing its view or moving focus.
-const mermaidSetup = new Compartment();
-const mermaidSetupExtensions = basicSetup({
-  lineNumbers: false,
-  foldGutter: false,
-  highlightActiveLine: false,
-  highlightActiveLineGutter: false,
-  autocompletion: false,
-  indentOnInput: false,
-});
 
 export interface MermaidCodeEditorProps {
   readonly value: string;
@@ -36,10 +22,7 @@ export interface MermaidCodeEditorProps {
    */
   readonly focusOnMount: boolean;
   readonly placeholder: string;
-  readonly onSourceView: (
-    view: EditorView | null,
-    resetHistory: (() => void) | null,
-  ) => void;
+  readonly onSourceView: (view: EditorView | null) => void;
   readonly onSourceUpdate: () => void;
 }
 
@@ -68,18 +51,7 @@ export function MermaidCodeEditor(props: MermaidCodeEditorProps) {
 
   const ref = useRef<ReactCodeMirrorRef>(null);
   const { onSourceView } = props;
-  const onCreateEditor = useCallback(
-    (view: EditorView) => {
-      onSourceView(view, () => {
-        view.dispatch({ effects: mermaidSetup.reconfigure([]) });
-        view.dispatch({
-          effects: mermaidSetup.reconfigure(mermaidSetupExtensions),
-        });
-      });
-    },
-    [onSourceView],
-  );
-  useEffect(() => () => onSourceView(null, null), [onSourceView]);
+  useEffect(() => () => onSourceView(null), [onSourceView]);
   const latestValueRef = useRef(value);
   useEffect(() => {
     latestValueRef.current = value;
@@ -108,7 +80,6 @@ export function MermaidCodeEditor(props: MermaidCodeEditorProps) {
   // Precedence-high keymap so our bindings win over CodeMirror defaults.
   const extensions = useMemo(
     () => [
-      mermaidSetup.of(mermaidSetupExtensions),
       mermaidStreamLanguage,
       EditorView.lineWrapping,
       Prec.high(
@@ -147,13 +118,20 @@ export function MermaidCodeEditor(props: MermaidCodeEditorProps) {
     <div className="tc-node-mermaid__codemirror">
       <CodeMirror
         ref={ref}
-        onCreateEditor={onCreateEditor}
+        onCreateEditor={onSourceView}
         onUpdate={props.onSourceUpdate}
         value={value}
         height="100%"
         theme={cmTheme}
         placeholder={placeholder}
-        basicSetup={false}
+        basicSetup={{
+          lineNumbers: false,
+          foldGutter: false,
+          highlightActiveLine: false,
+          highlightActiveLineGutter: false,
+          autocompletion: false,
+          indentOnInput: false,
+        }}
         extensions={extensions}
         onChange={updateCode}
       />

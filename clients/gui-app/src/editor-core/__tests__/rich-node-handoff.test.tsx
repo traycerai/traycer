@@ -64,50 +64,6 @@ function body(label: string) {
 afterEach(cleanup);
 
 describe("rich node handoff", () => {
-  it("keeps an open image lightbox when the image moves past a paragraph", async () => {
-    const first = body("one");
-    const next = body("two");
-    const content = next.editor.getJSON().content;
-    if (content.length !== 3) throw new Error("Expected blocks");
-    const [code, image, paragraph] = content;
-    next.editor.commands.setContent({
-      type: "doc",
-      content: [code, paragraph, image],
-    });
-    next.editor.destroy();
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <EditorContext.Provider value={{ editor: first.editor }}>
-          <EditorContent editor={first.editor} />
-        </EditorContext.Provider>
-      </QueryClientProvider>,
-    );
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Open Synthetic image" }),
-    );
-    const dialog = await screen.findByRole("dialog");
-    dialog.focus();
-    let before = -1;
-    first.editor.state.doc.descendants((node, pos) => {
-      if (node.type.name === "image") before = pos;
-    });
-    const node = first.editor.view.nodeDOM(before);
-    const prepared = prepareCollaborationState(first.editor, next, user);
-    if (prepared === null) throw new Error("Expected successor");
-    let after = -1;
-    prepared.state.doc.descendants((item, pos) => {
-      if (item.type.name === "image") after = pos;
-    });
-    act(() => first.editor.view.updateState(prepared.state));
-    expect(first.editor.view.nodeDOM(after)).toBe(node);
-    expect(screen.getByRole("dialog")).toBe(dialog);
-    expect(document.activeElement).toBe(dialog);
-    first.editor.destroy();
-    first.awareness.destroy();
-    next.awareness.destroy();
-    first.doc.destroy();
-    next.doc.destroy();
-  });
   it("keeps a focused code control and an open image lightbox across independent swaps", async () => {
     const first = body("one");
     const second = body("two");
