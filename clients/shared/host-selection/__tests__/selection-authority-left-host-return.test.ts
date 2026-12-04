@@ -140,6 +140,166 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it("settles the window return without spending the pool's separate credit", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: true,
+    });
+    s.answer("a");
+    s.drop("a");
+    s.refuse("a");
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "dial",
+      hostId: "a",
+      attemptId: "return-a",
+      outcome: "success",
+      absentParkId: null,
+      transportKind: "remote-relay",
+      at: s.clock.now(),
+    });
+    s.clock.advance(15_000);
+    s.answer("b");
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "compat",
+      hostId: "b",
+      probedOnSessionId: "b-1",
+      hostVersion: "2",
+      verdict: "compatible",
+      incompatibility: null,
+      at: s.clock.now(),
+    });
+    s.clock.advance(4_000);
+    s.answer("a");
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "compat",
+      hostId: "a",
+      probedOnSessionId: "a-2",
+      hostVersion: "2",
+      verdict: "compatible",
+      incompatibility: null,
+      at: s.clock.now(),
+    });
+    expect(s.effective()).toBe("b");
+    expect(s.servingPeer()).toEqual({ kind: "pool" });
+    s.clock.elapseWithoutFiring(1_000);
+    const before = selectionChanges(s.authority).length;
+    s.authority.fleet.publish(0, null, [fleetHost("a", "remote")]);
+    expect(s.effective()).toBe("a");
+    expect(s.servingPeer()).toEqual({ kind: "pool" });
+    expect(
+      selectionChanges(s.authority)
+        .slice(before)
+        .some((change) => change.returnedToLeftHost === true),
+    ).toBe(true);
+    s.clock.advance(5_000);
+    expect(s.servingPeer()).toEqual(computer("a"));
+    s.authority.dispose();
+  });
+  it("does not advance pool credit for a sessionless departure at a fleet update", () => {
+    const s = scene({
+      hostIds: ["a", "b", "c"],
+      preferred: "b",
+      poolConfigured: true,
+    });
+    s.refuse("b");
+    s.refuse("c");
+    s.answer("a");
+    s.drop("a");
+    s.refuse("a");
+    for (const hostId of ["b", "a"])
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "dial",
+        hostId,
+        attemptId: `success-${hostId}`,
+        outcome: "success",
+        absentParkId: null,
+        transportKind: "remote-relay",
+        at: s.clock.now(),
+      });
+    s.clock.advance(15_000);
+    s.answer("b");
+    s.answer("c");
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "compat",
+      hostId: "c",
+      probedOnSessionId: "c-1",
+      hostVersion: "2",
+      verdict: "compatible",
+      incompatibility: null,
+      at: s.clock.now(),
+    });
+    expect(s.effective()).toBe("b");
+    expect(s.servingPeer()).toEqual({ kind: "pool" });
+    s.clock.elapseWithoutFiring(5_000);
+    s.authority.fleet.publish(0, null, [
+      fleetHost("a", "remote"),
+      fleetHost("c", "remote"),
+    ]);
+    expect(s.effective()).toBe("c");
+    expect(s.servingPeer()).toEqual({ kind: "pool" });
+    s.clock.advance(5_000);
+    expect(s.servingPeer()).toEqual(computer("c"));
+    s.authority.dispose();
+  });
+  it("settles a mature return when the incumbent restart hold expires before fleet removal", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: "a",
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.refuse("a");
+    s.answer("a");
+    s.clock.advance(5_000);
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "restart-intent",
+      hostId: "b",
+      tombstoneId: "restart-b",
+      expiresAt: null,
+      at: s.clock.now(),
+    });
+    s.drop("b");
+    s.clock.elapseWithoutFiring(RESTART_INTENT_EPISODE_MS);
+    const before = selectionChanges(s.authority).length;
+    s.authority.fleet.publish(0, null, [fleetHost("b", "remote")]);
+    const changes = selectionChanges(s.authority).slice(before);
+    expect(
+      changes.some(
+        (change) =>
+          change.previousEffectiveHostId === "b" &&
+          change.effectiveHostId === "a" &&
+          change.cause === "recovery",
+      ),
+    ).toBe(true);
+    expect(s.effective()).toBe("b");
+    s.authority.dispose();
+  });
+  it("does not treat a serving-only session loss as a window return", () => {
+    const s = scene({
+      hostIds: ["a", "b", "c"],
+      preferred: "a",
+      poolConfigured: true,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.refuse("a");
+    expect(s.effective()).toBe("b");
+    s.answer("a");
+    s.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+    expect(s.servingPeer()).toEqual(computer("a"));
+    expect(s.effective()).toBe("b");
+    s.drop("a");
+    s.drop("b");
+    s.refuse("b");
+    expect(s.effective()).toBe("a");
+    s.answer("c");
+    expect(s.effective()).toBe("c");
+    s.authority.dispose();
+  });
   it("preserves the pool credit when the fleet removes its candidate at the deadline", () => {
     const s = scene({
       hostIds: ["a", "b", "c"],

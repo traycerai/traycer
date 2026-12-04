@@ -1094,81 +1094,90 @@ describe("mountSelectionAuthorityBridge", () => {
     expect(toastSpy).not.toHaveBeenCalled();
   });
 
-  it("narrates a return covered by an attach after the bridge mounts", async () => {
-    const authority = buildAuthority({
-      localHostId: null,
-      hosts: ["a", "b", "c"].map((hostId) => ({
-        hostId,
-        kind: "remote" as const,
-        teamOwned: false,
-        route: "relay" as const,
-      })),
-      identityKey: "acct-covered-notice",
-      seedPreferred: "a",
-    });
-    const engine = authority.engine;
-    const reporter = "reconnecting-window";
-    const first = engine.attach(reporter, {
-      attachSeq: engine.allocateAttachSeq(reporter),
-      callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
-      liveSessions: [],
-    });
-    if (!first.ok) throw new Error("attach refused");
-    const session = (
-      hostId: string,
-      sessionId: string,
-      transition: "established" | "lost",
-    ) =>
-      engine.ingestEvidence(reporter, first.incarnationId, {
-        kind: "session",
-        hostId,
-        sessionId,
-        transition,
-        transportKind: "remote-relay",
-        at: authority.clock.now(),
+  it.each(["covered", "live", "superseded"] as const)(
+    "handles a %s return before the bridge mounts",
+    async (when) => {
+      const authority = buildAuthority({
+        localHostId: null,
+        hosts: ["a", "b", "c"].map((hostId) => ({
+          hostId,
+          kind: "remote" as const,
+          teamOwned: false,
+          route: "relay" as const,
+        })),
+        identityKey: "acct-covered-notice",
+        seedPreferred: "a",
       });
-    session("a", "a1", "established");
-    session("b", "b1", "established");
-    session("a", "a1", "lost");
-    killHost(engine, "a");
-    session("a", "a2", "established");
-    expect(engine.snapshot().effectiveHostId).toBe("b");
-    authority.clock.elapseWithoutFiring(RETURN_TO_TARGET_STABILITY_MS);
-    const client = new BufferedSelectionAuthorityClient(
-      {
-        allocateAttachSeq: () => engine.allocateAttachSeq(reporter),
-        attach: (request) => Promise.resolve(engine.attach(reporter, request)),
-        reportEvidence: (inc, report) => {
-          engine.ingestEvidence(reporter, inc, report);
-          return Promise.resolve();
+      const engine = authority.engine;
+      const reporter = "reconnecting-window";
+      const first = engine.attach(reporter, {
+        attachSeq: engine.allocateAttachSeq(reporter),
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [],
+      });
+      if (!first.ok) throw new Error("attach refused");
+      const session = (
+        hostId: string,
+        sessionId: string,
+        transition: "established" | "lost",
+      ) =>
+        engine.ingestEvidence(reporter, first.incarnationId, {
+          kind: "session",
+          hostId,
+          sessionId,
+          transition,
+          transportKind: "remote-relay",
+          at: authority.clock.now(),
+        });
+      session("a", "a1", "established");
+      session("b", "b1", "established");
+      session("a", "a1", "lost");
+      killHost(engine, "a");
+      session("a", "a2", "established");
+      expect(engine.snapshot().effectiveHostId).toBe("b");
+      if (when === "covered")
+        authority.clock.elapseWithoutFiring(RETURN_TO_TARGET_STABILITY_MS);
+      const client = new BufferedSelectionAuthorityClient(
+        {
+          allocateAttachSeq: () => engine.allocateAttachSeq(reporter),
+          attach: (request) =>
+            Promise.resolve(engine.attach(reporter, request)),
+          reportEvidence: (inc, report) => {
+            engine.ingestEvidence(reporter, inc, report);
+            return Promise.resolve();
+          },
+          activate: (inc, hostId) => engine.activate(reporter, inc, hostId),
+          onSelectionChanged: (listener) => engine.onSelectionChanged(listener),
+          onLeasesChanged: (listener) => engine.onLeasesChanged(listener),
+          onReattachRequired: (listener) => engine.onReattachRequired(listener),
         },
-        activate: (inc, hostId) => engine.activate(reporter, inc, hostId),
-        onSelectionChanged: (listener) => engine.onSelectionChanged(listener),
-        onLeasesChanged: (listener) => engine.onLeasesChanged(listener),
-        onReattachRequired: (listener) => engine.onReattachRequired(listener),
-      },
-      silentAuthorityLog,
-    );
-    const kernel = new SelectionEvidenceKernel({
-      client,
-      now: () => authority.clock.now(),
-      log: silentAuthorityLog,
-    });
-    kernel.sessionEstablished("a", "a2", "remote-relay", undefined);
-    kernel.sessionEstablished("b", "b1", "remote-relay", undefined);
-    kernel.sessionEstablished("c", "c1", "remote-relay", undefined);
-    await kernel.start();
-    const toastSpy = vi.spyOn(toast, "info");
-    const bridge = mountBridge({ client, kernel });
-    expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to a");
-    bridge.dispose();
-    const replacement = mountBridge({ client, kernel });
-    expect(toastSpy).toHaveBeenCalledTimes(1);
-    replacement.dispose();
-    kernel.dispose();
-    client.dispose();
-    authority.dispose();
-  });
+        silentAuthorityLog,
+      );
+      const kernel = new SelectionEvidenceKernel({
+        client,
+        now: () => authority.clock.now(),
+        log: silentAuthorityLog,
+      });
+      kernel.sessionEstablished("a", "a2", "remote-relay", undefined);
+      kernel.sessionEstablished("b", "b1", "remote-relay", undefined);
+      kernel.sessionEstablished("c", "c1", "remote-relay", undefined);
+      await kernel.start();
+      if (when !== "covered")
+        authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+      if (when === "superseded") await client.activate("b");
+      const toastSpy = vi.spyOn(toast, "info");
+      const bridge = mountBridge({ client, kernel });
+      if (when === "superseded") expect(toastSpy).not.toHaveBeenCalled();
+      else expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to a");
+      bridge.dispose();
+      const replacement = mountBridge({ client, kernel });
+      expect(toastSpy).toHaveBeenCalledTimes(when === "superseded" ? 0 : 1);
+      replacement.dispose();
+      kernel.dispose();
+      client.dispose();
+      authority.dispose();
+    },
+  );
 
   it("narrates a speculative return only when it becomes ready", async () => {
     const authority = buildAuthority({

@@ -748,11 +748,8 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
 
   private applySelection(revision: number, change: SelectionChange): void {
     if (revision <= this.appliedSelectionRevision) return;
-    if (
-      this.pendingReturnNotice !== null &&
-      revision > this.pendingReturnNotice.revision
-    )
-      this.pendingReturnNotice = null;
+    this.pendingReturnNotice =
+      change.returnedToLeftHost === true ? { revision, change } : null;
     this.appliedSelectionRevision = revision;
     this.publish({
       attached: true,
