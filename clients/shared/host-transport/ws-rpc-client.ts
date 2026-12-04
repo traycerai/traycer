@@ -68,6 +68,7 @@ import {
   negotiatedVersionMeetsRequirement,
   selectUnaryPeerVersion,
   RetryableTransportError,
+  ShutdownDispatchedRequestError,
   type HostRequestAuthority,
   type HostRequestOptions,
   type HostTransportEndpoint,
@@ -101,6 +102,7 @@ import {
   UNARY_CAPABILITY_IDEMPOTENCY_KEY,
   UNARY_CAPABILITY_PERSISTENT_SESSION,
   UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
+  UNARY_CAPABILITY_GRACEFUL_SHUTDOWN,
   type ClientHandshakeIdentity,
   type FirstPartyClientIdentity,
   type ClientFrame,
@@ -195,6 +197,7 @@ const LOCAL_UNARY_OPEN_CAPABILITIES: readonly string[] = [
   CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
   UNARY_CAPABILITY_PERSISTENT_SESSION,
   UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
+  UNARY_CAPABILITY_GRACEFUL_SHUTDOWN,
 ];
 
 /**
@@ -206,6 +209,7 @@ const LOCAL_UNARY_OPEN_CAPABILITIES: readonly string[] = [
 const LOCAL_UNARY_ONE_SHOT_CAPABILITIES: readonly string[] = [
   CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
   UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
+  UNARY_CAPABILITY_GRACEFUL_SHUTDOWN,
 ];
 
 /**
@@ -2305,7 +2309,11 @@ async function executeAvailableMethodRequest<Payload, Response>(
     throw markedAfterSend(cause);
   }
   if (responseFrame.error !== null) {
-    const shutdown = localShutdownResponseRefusal(responseFrame, method);
+    const shutdown = localShutdownResponseRefusal(
+      responseFrame,
+      requestId,
+      method,
+    );
     if (shutdown !== null) throw shutdown;
     const answer = HostRpcError.fromWireEnvelope(
       responseFrame.error,
@@ -3033,6 +3041,8 @@ function openSession(options: SessionOptions): Session {
   // is what the attestation grace below waits for.
   let requestSent = false;
   let requestReplaySafe = false;
+  let gracefulShutdownNegotiated = false;
+  let shutdownNoticeReceived = false;
   let failure: HostRpcError | null = null;
   // Non-null only for the duration of the attestation grace: the ambiguous
   // post-send response timeout that will be raised unless, within the
@@ -3148,12 +3158,14 @@ function openSession(options: SessionOptions): Session {
    * frame, a frame that answers nothing of this request's, and grace expiry are
    * all downstream of a fate already decided, so none of them may substitute
    * its own error and make the reported failure race-dependent. An authority
-   * abort is the one caller-owned cancellation that still overrides.
+   * abort or the host listing this call as accepted for dispatch overrides.
    */
   const failAll = (error: HostRpcError): void => {
     const ambiguous = ambiguousResponseTimeout;
     const settled =
-      ambiguous !== null && !(error instanceof HostRequestAbortedError)
+      ambiguous !== null &&
+      !(error instanceof HostRequestAbortedError) &&
+      !(error instanceof ShutdownDispatchedRequestError)
         ? ambiguous
         : error;
     ambiguousResponseTimeout = null;
@@ -3317,7 +3329,10 @@ function openSession(options: SessionOptions): Session {
       return;
     }
     const frameParse = hostFrameSchema.safeParse(parsed);
-    if (!frameParse.success) {
+    if (
+      !frameParse.success ||
+      (frameParse.data.kind === "shutdownNotice" && !gracefulShutdownNegotiated)
+    ) {
       const malformed = new HostRpcError({
         code: "RPC_ERROR",
         message: `Malformed host frame: ${truncate(event.data)}`,
@@ -3334,6 +3349,27 @@ function openSession(options: SessionOptions): Session {
       return;
     }
     const frame = frameParse.data;
+    if (frame.kind === "openAck") {
+      gracefulShutdownNegotiated =
+        frame.capabilities?.includes(UNARY_CAPABILITY_GRACEFUL_SHUTDOWN) ===
+        true;
+    }
+    if (frame.kind === "shutdownNotice") {
+      if (shutdownNoticeReceived) return;
+      shutdownNoticeReceived = true;
+      if (multiplex !== null) {
+        multiplex.onShutdownNotice(frame.unresolvedRequestIds);
+      } else if (!requestSent) {
+        failAll(
+          transientFailure(
+            "WebSocket closed before next frame (code=1000, reason='ok')",
+          ),
+        );
+      } else if (frame.unresolvedRequestIds.includes(requestId)) {
+        failAll(new ShutdownDispatchedRequestError(requestId, method));
+      }
+      return;
+    }
     // The one entry for every frame of this socket. A frame from a host
     // process that is no longer the host's is never handed on as an answer:
     // nothing that host refused, admitted or advertised reaches any caller.
@@ -3526,6 +3562,14 @@ function openSession(options: SessionOptions): Session {
       // this exact connection negotiated a non-null idempotency key. A key an
       // older host stripped or never advertised never reaches this branch.
       if (frame.kind === "request") {
+        if (shutdownNoticeReceived) {
+          throw (
+            failure ??
+            transientFailure(
+              "WebSocket closed before next frame (code=1000, reason='ok')",
+            )
+          );
+        }
         requestSent = true;
         requestReplaySafe = typeof frame.idempotencyKey === "string";
       }
