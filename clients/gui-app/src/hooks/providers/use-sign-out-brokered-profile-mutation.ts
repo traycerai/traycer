@@ -28,6 +28,7 @@ import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { environmentCloudHostError } from "@/lib/environment/environment-cloud-calls";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
+import { retireProfileUsage } from "@/lib/rate-limits/retire-profile-usage";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import { PROVIDER_INVALIDATIONS } from "@/hooks/providers/invalidations";
@@ -232,8 +233,14 @@ export function useSignOutBrokeredProfile(): UseMutationResult<
         }
       });
     },
-    onSuccess: (_data, _connection, context) => {
+    onSuccess: (_data, connection, context) => {
       if (context.hostId === null) return;
+      retireProfileUsage(
+        queryClient,
+        context.hostId,
+        connection.providerId,
+        connection.profileId,
+      );
       for (const method of PROVIDER_INVALIDATIONS) {
         void queryClient.invalidateQueries({
           queryKey: hostQueryKeys.methodScope(context.hostId, method),

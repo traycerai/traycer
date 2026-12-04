@@ -32,6 +32,7 @@ import {
   isHostTransportFailure,
   toastFromHostError,
 } from "@/lib/host-error-toast";
+import { retireProfileUsageForRecord } from "@/lib/rate-limits/retire-profile-usage";
 import { commitAuthoritativeProvidersList } from "@/hooks/providers/commit-authoritative-providers-list";
 import {
   selectMutationContext,
@@ -419,7 +420,16 @@ export function useProvidersDestinationAwaitLoginForClient(
       mutationKey: providersMutationKeys.awaitLogin(),
       onMutate: () => ({ hostId: args.getCacheHostId() }),
       onSuccess: async (data: AwaitLoginAnswer, variables, context) => {
-        if (targeted || context.hostId === null) return;
+        if (context.hostId === null) return;
+        if (data.profileOutcome?.kind === "signed-in") {
+          retireProfileUsageForRecord(
+            queryClient,
+            context.hostId,
+            variables.request.providerId,
+            data.profileOutcome.profileId,
+          );
+        }
+        if (targeted) return;
         const next = data.state;
         if (next === null) {
           // This re-read is the one the caller's lookup uses, and it finishes before the caller's handler.

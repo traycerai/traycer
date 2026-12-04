@@ -193,9 +193,11 @@ function readProviderRateLimits(
   // was cancelled (`cancelQueries` idles the query synchronously) or it has
   // just settled and is about to clear. Joining it would hand this caller no
   // read at all, so it is treated as absent.
+  const queryState = queryClient.getQueryState(queryKey);
   if (
     pending !== undefined &&
-    queryClient.getQueryState(queryKey)?.fetchStatus !== "idle"
+    queryState !== undefined &&
+    queryState.fetchStatus !== "idle"
   ) {
     if (!opts.force || pending.force) return pending.promise;
     return pending.promise.then(() =>
