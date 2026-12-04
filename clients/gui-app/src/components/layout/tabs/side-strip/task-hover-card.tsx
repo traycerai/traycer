@@ -186,6 +186,7 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
         ownedByViewer,
         hostId: chat.originHostId,
         userId: chat.ownerUserId,
+        pendingMove: chat.pendingMove,
       });
     }
     return list;

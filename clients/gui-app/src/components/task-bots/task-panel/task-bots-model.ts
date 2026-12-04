@@ -28,6 +28,8 @@ export interface TaskChatRow {
   readonly ownedByViewer: boolean;
   readonly hostId: string | null;
   readonly userId: string | null;
+  /** See {@link ChatProjection.pendingMove}. */
+  readonly pendingMove: boolean;
 }
 
 /** One chat that goes with a bot, and the host it is on. */
@@ -84,6 +86,7 @@ export function taskChatRowOf(chat: ChatProjection): TaskChatRow {
     ownedByViewer: chat.ownedByViewer,
     hostId: chat.hostId,
     userId: chat.userId,
+    pendingMove: chat.pendingMove,
   };
 }
 

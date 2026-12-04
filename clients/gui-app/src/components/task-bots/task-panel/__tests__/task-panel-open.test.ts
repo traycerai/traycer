@@ -41,6 +41,7 @@ function botRow(id: string): TaskChatRow {
     ownedByViewer: true,
     hostId: TEST_HOST_ID,
     userId: "user-1",
+    pendingMove: false,
   };
 }
 
@@ -93,6 +94,21 @@ describe("openBotTab", () => {
 
     expect(paneLayout(canvasOf(tabId))).toEqual([
       { role: "bots", tabs: ["chat-bot-b"] },
+      { role: "threads", tabs: [THREAD.id] },
+    ]);
+  });
+
+  it("opens nothing for a terminal agent the host is still converting", () => {
+    const tabId = openTaskTab();
+    useEpicCanvasStore.getState().openSidePaneTileInTab(tabId, THREAD);
+
+    openBotTab(
+      TASK_ID,
+      { ...botRow("chat-moving"), pendingMove: true },
+      TEST_HOST_ID,
+    );
+
+    expect(paneLayout(canvasOf(tabId))).toEqual([
       { role: "threads", tabs: [THREAD.id] },
     ]);
   });

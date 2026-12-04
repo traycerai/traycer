@@ -166,4 +166,27 @@ describe("bot panes", () => {
       ["other-task", "person"],
     );
   });
+
+  // A top-level terminal agent arrives as an ordinary chat row while the host
+  // converts it; until the host says the move is done it cannot be opened.
+  describe("a terminal agent the host is still converting", () => {
+    const moving = chat({ id: "moving", createdAt: 4, updatedAt: 10 });
+    const pending = { ...moving, pendingMove: true };
+
+    it("is no settled bot until the move is done", () => {
+      expect(settledTaskChatRole(pending, OPEN_TASK)).toBeNull();
+      expect(settledTaskChatRole(moving, OPEN_TASK)).toBe("bot");
+    });
+
+    it("is left out of the Bots list and the landing's bots", () => {
+      expect(
+        botsForPane([...records, pending], OPEN_TASK).map((row) => row.id),
+      ).toEqual(["person", "other-task"]);
+      expect(
+        settledBotsForPane([...records, pending], OPEN_TASK).map(
+          (row) => row.id,
+        ),
+      ).toEqual(["other-task", "person"]);
+    });
+  });
 });

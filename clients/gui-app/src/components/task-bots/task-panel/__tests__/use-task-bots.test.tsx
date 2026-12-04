@@ -603,6 +603,7 @@ describe("what goes with a bot when it is archived", () => {
       ownedByViewer: true,
       hostId: "host-1",
       userId: null,
+      pendingMove: false,
     };
   }
   const chats: ReadonlyArray<TaskChatRow> = [

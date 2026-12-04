@@ -17,6 +17,7 @@ export type TaskChatRole = "bot" | "thread" | "agent" | "artifact-chat";
 /**
  * One chat row, reduced to the fields classification reads. `threadOf` and
  * `chatKind` are `null` when the record plane has not stated them.
+ * `pendingMove` is a terminal agent the host is still converting into a chat.
  */
 export interface ClassifiableTaskChat {
   readonly id: string;
@@ -26,6 +27,7 @@ export interface ClassifiableTaskChat {
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly archivedAt: number | null;
+  readonly pendingMove: boolean;
 }
 
 /**
@@ -40,6 +42,7 @@ export interface TaskChatSource {
   readonly archivedAt: number | null;
   readonly threadOf?: string | null;
   readonly chatKind?: ChatKind | null;
+  readonly pendingMove?: boolean;
 }
 
 /**
@@ -86,6 +89,7 @@ export function classifiableChat(source: TaskChatSource): ClassifiableTaskChat {
     createdAt: source.createdAt,
     updatedAt: source.updatedAt,
     archivedAt: source.archivedAt,
+    pendingMove: source.pendingMove === true,
   };
 }
 
@@ -156,15 +160,18 @@ export function classifyTaskChat(
 
 /**
  * The row's role, or `null` for a bot whose role rests on a parent this task
- * has not shown yet, which may still turn out to be its own chat. What only a
- * bot has (the Bots list and its count, Bot settings, a new thread, the
- * conversation view, a tab of its own when the task opens) reads this, never
+ * has not shown yet, which may still turn out to be its own chat, and for a
+ * terminal agent the host is still converting into a chat, which cannot be
+ * opened until the host says the move is done. What only a bot has (the Bots
+ * list and its count, Bot settings, a new thread, the conversation view, a
+ * tab of its own when the task opens) reads this, never
  * {@link classifyTaskChat}.
  */
 export function settledTaskChatRole(
   record: ClassifiableTaskChat,
   census: TaskChatCensus,
 ): TaskChatRole | null {
+  if (record.pendingMove) return null;
   const reading = readTaskChat(record, census);
   return reading.parentUnresolved ? null : reading.role;
 }

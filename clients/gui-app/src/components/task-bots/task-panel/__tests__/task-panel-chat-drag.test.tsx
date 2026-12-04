@@ -81,6 +81,7 @@ function taskChatRow(
     ownedByViewer: true,
     hostId: HOST_ID,
     userId: OWNER_ID,
+    pendingMove: false,
   };
 }
 

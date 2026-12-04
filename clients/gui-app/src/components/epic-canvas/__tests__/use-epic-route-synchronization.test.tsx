@@ -1870,6 +1870,37 @@ describe("useEpicRouteSynchronization", () => {
     });
   });
 
+  it("leaves out a terminal agent the host is still converting when it seeds the bots pane", async () => {
+    await withRealCanvas("Moving agent", async ({ store, tabId, mount }) => {
+      testState.records = [];
+      act(() => {
+        store.getState().ensureEmptyPaneInTab(tabId);
+      });
+      const seededPaneId = activePaneIdOf(store, tabId);
+      const hook = mount(routeIntent(tabId, seededPaneId, undefined));
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      holdTaskChats([
+        { ...settledBotChat("bot-1"), updatedAt: 1 },
+        {
+          ...settledBotChat("chat-moving"),
+          chatKind: undefined,
+          pendingMove: true,
+          updatedAt: 5,
+        },
+      ]);
+      testState.records = [
+        landingRecord("bot-1", "chat"),
+        landingRecord("chat-moving", "chat"),
+      ];
+      hook.rerender(routeIntent(tabId, seededPaneId, undefined));
+
+      expect(botsPaneChatIds(store, tabId)).toEqual(["bot-1"]);
+    });
+  });
+
   // The seeded pane is restored from storage, so a task reloaded before its
   // records answered must still land its bots there.
   it("seeds the bots pane when the app reloads between the seeded opener pane and the task's records", async () => {

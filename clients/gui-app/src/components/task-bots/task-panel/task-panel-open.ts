@@ -33,12 +33,16 @@ import type { TaskChatRow } from "./task-bots-model";
  * the left when the task has none), as the published copy when the bot's
  * computer is known to refuse the task's store. Mints the task's view tab
  * when it has none. The chat marks itself seen once it shows.
+ *
+ * Opens nothing for a terminal agent the host is still converting into a
+ * chat, as the task's chat list leaves its row unopenable.
  */
 export function openBotTab(
   taskId: string,
   bot: TaskChatRow,
   sessionHostId: string,
 ): void {
+  if (bot.pendingMove) return;
   const node = taskChatTileRef({
     taskId,
     chatId: bot.id,
