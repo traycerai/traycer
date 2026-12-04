@@ -1847,7 +1847,14 @@ describe("<HostOverviewSettingsCard /> follows the rail", () => {
   };
 
   it("writes Personal, the host, the team, and a move, and leaves a stopped move that has no Local row", async () => {
-    useSettingsEnvironmentPickStore.setState({ pick: localPick });
+    // Personal is written over another computer's Local pick; this host's own
+    // turns into Personal by the pick upkeep instead.
+    const spareLocalPick = {
+      kind: "local",
+      hostId: "spare",
+      hostName: "Spare desktop",
+    } as const;
+    useSettingsEnvironmentPickStore.setState({ pick: spareLocalPick });
     renderCard(
       environmentStatusFixture({
         planes: {
@@ -1905,7 +1912,7 @@ describe("<HostOverviewSettingsCard /> follows the rail", () => {
     });
     cleanup();
 
-    useSettingsEnvironmentPickStore.setState({ pick: localPick });
+    useSettingsEnvironmentPickStore.setState({ pick: spareLocalPick });
     renderCard(
       environmentStatusFixture({
         setup: { stage: "moving_settings", state: "running" },

@@ -672,6 +672,10 @@ function railFollowOwner(
  * Overview's opening is still the person's newest act (`followPick`), so a
  * source that answers late never replaces a pick made after the Overview
  * opened, and a write the person did not make leaves the follow going.
+ *
+ * This host's own Local pick turning into Personal is not written here: the
+ * pick upkeep makes that change (`EnvironmentPickUpkeep`), and keeps this host
+ * shown under Personal when it moved there.
  */
 function useMatchEnvironmentRail(
   hostId: string,
@@ -687,10 +691,12 @@ function useMatchEnvironmentRail(
   );
   const nextKey = pick === null ? null : railFollowKey(pick);
   const currentKey = railFollowKey(current);
+  const onOwnLocalPick = current.kind === "local" && current.hostId === hostId;
   const held = useRef<string | null>(null);
   useEffect(() => {
     const owner = railFollowOwner(railFollowRef, hostId, isLocalMachine);
     if (pick === null || nextKey === null) return;
+    if (pick.kind === "personal" && onOwnLocalPick) return;
     if (held.current === nextKey) return;
     held.current = nextKey;
     if (nextKey === currentKey) return;
@@ -701,6 +707,7 @@ function useMatchEnvironmentRail(
     pick,
     nextKey,
     currentKey,
+    onOwnLocalPick,
     followPick,
     railFollowRef,
   ]);
