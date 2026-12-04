@@ -181,6 +181,27 @@ async function expectUnlocked(): Promise<void> {
   });
 }
 
+const KEY_SHAPED = "sk-ant-fixture1234567890example";
+
+/** The saved key-shaped value shows as dots with Remove, and in no field. */
+async function expectKeyHidden(regionName: string): Promise<void> {
+  const row = await screen.findByRole("region", { name: regionName });
+  expect(within(row).getByTestId("env-masked-value").textContent).toBe(
+    "••••••••",
+  );
+  expect(
+    within(row).getByRole("button", { name: "Remove ANTHROPIC_API_KEY" }),
+  ).toBeTruthy();
+  expect(
+    Array.from(
+      document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+        "input, textarea",
+      ),
+      (element) => element.value,
+    ),
+  ).not.toContain(KEY_SHAPED);
+}
+
 function mountEditor(
   items: () => { items: EnvironmentConfigurationItem[] },
   put: () => EnvironmentConfigurationItemWriteResponse,
@@ -1472,7 +1493,7 @@ describe("TeamTextItems editor", () => {
     ).toMatchObject([{ key: "NODE_ENV", revision: 1, value: { value: "" } }]);
   });
 
-  it("snaps a saved name back and writes the stored key with a changed value", async () => {
+  it("keeps a saved name read-only and writes its changed value at the stored revision", async () => {
     let items = [variable("development", 1)];
     const harness = mountEditor(
       () => ({ items }),
@@ -1483,35 +1504,63 @@ describe("TeamTextItems editor", () => {
     );
     render(<TextItemsPage />, { wrapper: harness.Wrapper });
     const row = await screen.findByRole("region", { name: "NODE_ENV" });
-    fireEvent.change(within(row).getByLabelText("Name for NODE_ENV"), {
-      target: { value: "RENAMED" },
-    });
-    fireEvent.blur(within(row).getByLabelText("Name for NODE_ENV"));
     expect(within(row).getByLabelText("Name for NODE_ENV")).toHaveProperty(
-      "value",
-      "NODE_ENV",
+      "readOnly",
+      true,
     );
-    expect(
-      harness.paramsOf("environment.configuration.items.put"),
-    ).toHaveLength(0);
-    fireEvent.change(within(row).getByLabelText("Name for NODE_ENV"), {
-      target: { value: "RENAMED" },
-    });
-    fireEvent.change(within(row).getByLabelText("Value for NODE_ENV"), {
-      target: { value: "next" },
-    });
-    fireEvent.blur(within(row).getByLabelText("Name for NODE_ENV"));
+    const field = within(row).getByLabelText("Value for NODE_ENV");
+    fireEvent.change(field, { target: { value: "next" } });
+    fireEvent.blur(field);
     await expectUnlocked();
-    const saved = screen.getByRole("region", { name: "NODE_ENV" });
-    expect(within(saved).getByLabelText("Name for NODE_ENV")).toHaveProperty(
-      "value",
-      "NODE_ENV",
-    );
     expect(
       harness.paramsOf("environment.configuration.items.put"),
     ).toMatchObject([
       { key: "NODE_ENV", revision: 1, value: { value: "next" } },
     ]);
+  });
+
+  it("masks a saved key-shaped team variable", async () => {
+    const item = configurationItem({
+      kind: "variable",
+      key: "ANTHROPIC_API_KEY",
+      os: "any",
+      value: { value: KEY_SHAPED },
+      revision: 1,
+    });
+    const harness = mountEditor(
+      () => ({ items: [item] }),
+      () => ({ outcome: "saved", revision: 2 }),
+    );
+    render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    await expectKeyHidden("ANTHROPIC_API_KEY");
+  });
+
+  it("masks a saved key-shaped provider variable", async () => {
+    const item = configurationItem({
+      kind: "env_override",
+      key: "claude:ANTHROPIC_API_KEY",
+      os: "any",
+      value: { value: KEY_SHAPED },
+      revision: 1,
+    });
+    const harness = mountEditor(
+      () => ({ items: [item] }),
+      () => ({ outcome: "saved", revision: 2 }),
+    );
+    render(<ProviderEnvPage />, { wrapper: harness.Wrapper });
+    await expectKeyHidden("claude:ANTHROPIC_API_KEY");
+  });
+
+  it("masks a saved key-shaped Personal variable", async () => {
+    const item = configurationItem({
+      kind: "variable",
+      key: "ANTHROPIC_API_KEY",
+      os: "any",
+      value: { value: KEY_SHAPED },
+      revision: 1,
+    });
+    mountAuthPersonalVariables([item], "user-example", "token-example");
+    await expectKeyHidden("ANTHROPIC_API_KEY");
   });
 
   it("strips a provider prefix from the visible name and writes the prefixed key", async () => {

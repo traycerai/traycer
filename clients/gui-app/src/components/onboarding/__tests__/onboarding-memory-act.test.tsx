@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import {
   chooseTraycer,
+  cloudPuts,
+  cloudPutRequests,
   clickAdvance,
   currentStepId,
   defaultProviders,
@@ -107,12 +109,14 @@ describe("the Memory act: what it shows", () => {
     await screen.findByTestId("onboarding-memory-not-now");
     await settled();
     expect(paramsOf("config.agentMemories.set")).toEqual([]);
+    expect(cloudPuts()).toEqual([]);
     expect(paramsOf("providers.setNativeMemory")).toEqual([]);
 
     fireEvent.click(screen.getByTestId("onboarding-memory-not-now"));
     await expectOnStep("session-import");
     await settled();
     expect(paramsOf("config.agentMemories.set")).toEqual([]);
+    expect(cloudPuts()).toEqual([]);
     expect(paramsOf("providers.setNativeMemory")).toEqual([]);
   });
 
@@ -234,6 +238,7 @@ describe("the Memory act: whose settings the host runs", () => {
     await expectOnStep("session-import");
     await settled();
     expect(paramsOf("config.agentMemories.set")).toEqual([]);
+    expect(cloudPuts()).toEqual([]);
   }
 
   it("refuses the choice on a computer that runs a team's settings", async () => {
@@ -268,8 +273,18 @@ describe("the Memory act: finishing", () => {
 
     await clickAdvance();
     await waitFor(() =>
-      expect(paramsOf("config.agentMemories.set")).toHaveLength(1),
+      expect(cloudPutRequests()).toEqual([
+        {
+          environmentId: "env-personal",
+          kind: "agent_memory",
+          key: "memory",
+          os: null,
+          value: { enabled: true },
+          revision: 4,
+        },
+      ]),
     );
+    expect(paramsOf("config.agentMemories.set")).toEqual([]);
     expect(useOnboardingStore.getState().completedAt).toBeNull();
 
     act(() => world.setGate?.resolve());
@@ -286,8 +301,18 @@ describe("the Memory act: finishing", () => {
     await chooseTraycer();
     await clickAdvance();
     await waitFor(() =>
-      expect(paramsOf("config.agentMemories.set")).toHaveLength(1),
+      expect(cloudPutRequests()).toEqual([
+        {
+          environmentId: "env-personal",
+          kind: "agent_memory",
+          key: "memory",
+          os: null,
+          value: { enabled: true },
+          revision: 4,
+        },
+      ]),
     );
+    expect(paramsOf("config.agentMemories.set")).toEqual([]);
 
     fireEvent.click(screen.getByTestId("onboarding-back"));
     await expectOnStep("providers");
@@ -310,7 +335,17 @@ describe("the Memory act: finishing", () => {
     fireEvent.keyDown(document.body, { key: "Enter" });
     await expectOnStep("session-import");
 
-    expect(paramsOf("config.agentMemories.set")).toEqual([{ enabled: true }]);
+    expect(cloudPutRequests()).toEqual([
+      {
+        environmentId: "env-personal",
+        kind: "agent_memory",
+        key: "memory",
+        os: null,
+        value: { enabled: true },
+        revision: 4,
+      },
+    ]);
+    expect(paramsOf("config.agentMemories.set")).toEqual([]);
     expect(paramsOf("providers.setNativeMemory")).toEqual([
       { harnessId: "claude", nativeMemory: false },
       { harnessId: "codex", nativeMemory: false },
