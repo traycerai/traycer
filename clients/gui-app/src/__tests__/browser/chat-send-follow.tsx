@@ -79,6 +79,8 @@ import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-st
 import { queueWithDrainingPrompts } from "@/stores/chats/chat-send-state";
 import { useRenderedMessages } from "@/stores/chats/rendered-messages";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { ThemeProvider } from "@/providers/theme-provider";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -824,6 +826,10 @@ const queryClient = new QueryClient({
  */
 const FOCUS_ROW = new URLSearchParams(window.location.search).has("focus-row");
 if (FOCUS_ROW) setPhoneLayoutOnly(true);
+// The app's `ThemeProvider` is mounted below, as the phone toolbar's options
+// sheet reads the resolved theme. It writes the settings' text size onto
+// `<html>`; 16px keeps every rem this fixture's specs measure where it was.
+useSettingsStore.setState({ uiFontSize: 16 });
 
 /**
  * `?courier`: the transcript as a bot's chat draws it, under the Courier skin
@@ -1160,13 +1166,15 @@ const rootRoute = createRootRoute({
           fallback={<div data-fixture-runtime-fallback />}
         >
           <LazyMotion features={domAnimation}>
-            <TooltipProvider>
-              <EpicSessionContext value={EPIC_SESSION}>
-                <TabHostContext.Provider value={HOST_ID}>
-                  <Fixture />
-                </TabHostContext.Provider>
-              </EpicSessionContext>
-            </TooltipProvider>
+            <ThemeProvider>
+              <TooltipProvider>
+                <EpicSessionContext value={EPIC_SESSION}>
+                  <TabHostContext.Provider value={HOST_ID}>
+                    <Fixture />
+                  </TabHostContext.Provider>
+                </EpicSessionContext>
+              </TooltipProvider>
+            </ThemeProvider>
           </LazyMotion>
         </HostRuntimeProvider>
       </RunnerHostProvider>

@@ -9,7 +9,9 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 const COMPOSER = "[data-chat-composer]";
 const EDITOR = "[data-composer-editor]";
-const SEND = '[data-testid="toolbar-item-send"] button';
+// By its name: the phone's toolbar draws the row, and the desktop's draws
+// the composer without it.
+const SEND = '[data-chat-composer] button[aria-label="Send"]';
 const GRABBER = "[data-composer-grabber]";
 const DRAFT_GRABBER = "[data-composer-draft-grabber]";
 const EXPANDED = "[data-composer-expanded]";
@@ -17,9 +19,17 @@ const SHEET = "[data-composer-shell]";
 const ONE_PIXEL_PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
+/**
+ * Every toolbar control but Send: the desktop toolbar's items, and the phone
+ * toolbar's attach and permissions controls.
+ */
 function pickers(page: Page): Locator {
   return page.locator(
-    '[data-testid^="toolbar-item-"]:not([data-testid="toolbar-item-send"])',
+    [
+      '[data-testid^="toolbar-item-"]:not([data-testid="toolbar-item-send"])',
+      '[data-chat-composer] button[aria-label="Attach"]',
+      '[data-testid="composer-mobile-options-trigger"]',
+    ].join(", "),
   );
 }
 
