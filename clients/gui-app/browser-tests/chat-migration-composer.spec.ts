@@ -1,4 +1,12 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -10,6 +18,9 @@ import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 // (`chat-tile-migration-*.test.tsx`). The fixture
 // (`src/__tests__/browser/chat-migration-composer.tsx`) is the real chat tile
 // with fake transports, which record every frame the app sends.
+//
+// Pictures: each screen a reason puts in the chat is attached;
+// CHAT_MIGRATION_COMPOSER_SHOTS_DIR=<dir> also writes them into <dir>.
 
 type Reason = "updating" | "unchecked" | "set-aside";
 
@@ -20,6 +31,10 @@ declare global {
       readonly giveReason: (reason: Reason) => void;
       readonly endReason: () => void;
       readonly sent: () => ReadonlyArray<string>;
+      readonly askQuestion: () => void;
+      readonly labelAgent: () => void;
+      readonly startThread: () => void;
+      readonly setDarkTheme: () => void;
     };
   }
 }
@@ -31,7 +46,17 @@ const NOTICES: Readonly<Record<Reason, string>> = {
     "This chat couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
 };
 
-test.use({ viewport: { width: 900, height: 700 }, colorScheme: "light" });
+const SHOTS_DIR = process.env.CHAT_MIGRATION_COMPOSER_SHOTS_DIR;
+const AGENT_NOTICE =
+  "Agents take their work from their bot. Message the bot instead.";
+const THREAD_REFUSED =
+  "This task's chats are still being updated. Try again in a few minutes.";
+
+test.use({
+  viewport: { width: 900, height: 700 },
+  colorScheme: "light",
+  deviceScaleFactor: 1,
+});
 
 /** The tile's message box. */
 function messageBox(page: Page): Locator {
@@ -110,4 +135,109 @@ test("a chat takes typing and sends again once its reason ends", async ({
   await typeIntoMessageBox(page, "typed after");
   await page.keyboard.press("Enter");
   await expect.poll(() => sends(page)).toBe(2);
+});
+
+/** The chat tile at `size`, loaded, with no reason yet. */
+async function openAt(
+  page: Page,
+  size: { readonly width: number; readonly height: number },
+): Promise<void> {
+  await page.setViewportSize(size);
+  await page.goto(fixture("chat-migration-composer"));
+  await expect(page.getByText("An earlier message")).toBeVisible();
+  await expect(messageBox(page)).toBeVisible();
+}
+
+function give(page: Page, reason: Reason): Promise<void> {
+  return page.evaluate(
+    (given) => window.__migrationComposer?.giveReason(given),
+    reason,
+  );
+}
+
+async function picture(
+  page: Page,
+  testInfo: TestInfo,
+  name: string,
+): Promise<void> {
+  await nextFrames(page, 3);
+  const shot = await page.screenshot({ animations: "disabled" });
+  await testInfo.attach(name, { body: shot, contentType: "image/png" });
+  if (SHOTS_DIR === undefined) return;
+  await mkdir(SHOTS_DIR, { recursive: true });
+  await writeFile(path.join(SHOTS_DIR, `${name}.png`), shot);
+}
+
+/** The unchecked notice with its two actions. */
+async function expectUncheckedNotice(page: Page): Promise<void> {
+  await expect(page.getByText(NOTICES.unchecked)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Report issue" }),
+  ).toBeVisible();
+}
+
+const DESKTOP_SHOT = { width: 900, height: 420 };
+const PHONE_SHOT = { width: 390, height: 560 };
+
+for (const [suffix, size] of [
+  ["", DESKTOP_SHOT],
+  ["-phone", PHONE_SHOT],
+] as const) {
+  test(`picture: updating${suffix}`, async ({ page }, testInfo) => {
+    await openAt(page, size);
+    await give(page, "updating");
+    await expect(page.getByText(NOTICES.updating)).toBeVisible();
+    await picture(page, testInfo, `updating${suffix}`);
+  });
+
+  test(`picture: unchecked${suffix}`, async ({ page }, testInfo) => {
+    await openAt(page, size);
+    await give(page, "unchecked");
+    await expectUncheckedNotice(page);
+    await picture(page, testInfo, `unchecked${suffix}`);
+  });
+}
+
+test("picture: unchecked-dark", async ({ page }, testInfo) => {
+  await openAt(page, DESKTOP_SHOT);
+  await give(page, "unchecked");
+  await page.evaluate(() => window.__migrationComposer?.setDarkTheme());
+  await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+  await expectUncheckedNotice(page);
+  await picture(page, testInfo, "unchecked-dark");
+});
+
+test("picture: set-aside", async ({ page }, testInfo) => {
+  await openAt(page, DESKTOP_SHOT);
+  await give(page, "set-aside");
+  await expect(page.getByText(NOTICES["set-aside"])).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Report issue" }),
+  ).toBeVisible();
+  await picture(page, testInfo, "set-aside");
+});
+
+test("picture: question-card", async ({ page }, testInfo) => {
+  await openAt(page, { width: 900, height: 600 });
+  await give(page, "updating");
+  await page.evaluate(() => window.__migrationComposer?.askQuestion());
+  await expect(page.getByTestId("interview-card")).toBeVisible();
+  await expect(page.getByText(NOTICES.updating)).toBeVisible();
+  await picture(page, testInfo, "question-card");
+});
+
+test("picture: agent", async ({ page }, testInfo) => {
+  await openAt(page, DESKTOP_SHOT);
+  await page.evaluate(() => window.__migrationComposer?.labelAgent());
+  await expect(page.getByText(AGENT_NOTICE)).toBeVisible();
+  await picture(page, testInfo, "agent");
+});
+
+test("picture: thread-refused", async ({ page }, testInfo) => {
+  await openAt(page, DESKTOP_SHOT);
+  await give(page, "updating");
+  await page.evaluate(() => window.__migrationComposer?.startThread());
+  await expect(page.getByText(THREAD_REFUSED)).toBeVisible();
+  await picture(page, testInfo, "thread-refused");
 });

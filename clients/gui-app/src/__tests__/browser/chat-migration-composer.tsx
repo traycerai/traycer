@@ -1,3 +1,4 @@
+import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -10,17 +11,24 @@ import {
 import { LazyMotion, domAnimation } from "motion/react";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   guiAgentModelOptionSchema,
   guiHarnessOptionSchema,
 } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
+import { Toaster } from "@/components/ui/sonner";
+import { createBotThread } from "@/lib/bots-in-tasks";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
   hostRpcRegistry,
+  useHostBinding,
   type HostRpcRegistry,
   type MessengerFactory,
 } from "@/lib/host";
@@ -32,7 +40,11 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -44,13 +56,16 @@ import "@/index.css";
  *
  * The real `ChatTile` over the real chat session store and a real task store;
  * only the two transports are fakes: the chat's stream, which records the
- * frames the app sends, and the host's RPCs, which answer nothing (the model
- * catalog the composer sends with is seeded). The tile
- * decides for itself what a reason closes.
+ * frames the app sends, and the host's RPCs, which only refuse a new thread, as
+ * a host does while the task's chats are in their old format. The model
+ * catalog the composer sends with is seeded. The host serves Try again and
+ * reporting is available. The tile decides for itself what a reason closes.
  *
  * `window.__migrationComposer` is the driver: `giveReason` writes the task's
- * migration result naming the chat, `endReason` an empty result, and `sent` lists the frames sent to the chat's stream.
- * `browser-tests/chat-migration-composer.spec.ts` types into it.
+ * migration result naming the chat, `endReason` an empty result, and `sent`
+ * lists the frames sent to the chat's stream.
+ * `browser-tests/chat-migration-composer.spec.ts` types into it and takes the
+ * pictures of its screens.
  */
 
 type Reason = "updating" | "unchecked" | "set-aside";
@@ -60,6 +75,13 @@ interface MigrationComposerDriver {
   readonly giveReason: (reason: Reason) => void;
   readonly endReason: () => void;
   readonly sent: () => ReadonlyArray<string>;
+  /** The chat's running turn asks a question, drawn in full (Detailed view). */
+  readonly askQuestion: () => void;
+  /** The chat's record comes to state that it is an agent's. */
+  readonly labelAgent: () => void;
+  /** The person asks for a new thread under the chat. */
+  readonly startThread: () => void;
+  readonly setDarkTheme: () => void;
 }
 
 declare global {
@@ -74,8 +96,65 @@ const OWNER_ID = "owner-migration-composer";
 const HOST_ID = "host-migration-composer";
 
 const sentFrames: string[] = [];
+/** When the transcript's message was written. */
+const SENT_AT = Date.UTC(2026, 11, 4, 9, 30);
+let stream: ChatStreamCallbacks | null = null;
 
-function sendSnapshot(callbacks: ChatStreamCallbacks): void {
+const QUESTION: Message = {
+  role: "assistant",
+  messageId: "message-question",
+  startedAt: 2,
+  sender: {
+    type: "agent",
+    harnessId: "claude",
+    agentId: "claude",
+    displayName: "Claude",
+    reply: { expectsReply: false },
+    inReplyTo: null,
+  },
+  blocks: [
+    {
+      type: "interview",
+      blockId: "question-1",
+      status: "streaming",
+      timestamp: 3,
+      toolName: "AskUserQuestion",
+      title: "Need input",
+      description: "One decision is required.",
+      questions: [
+        {
+          questionId: null,
+          question: "Which branch should the release go from?",
+          header: null,
+          options: [
+            { label: "main", description: null, preview: null },
+            { label: "development", description: null, preview: null },
+          ],
+          multiSelect: false,
+          allowsCustomAnswer: null,
+        },
+      ],
+      answers: [],
+      error: null,
+      metadata: null,
+      outcome: null,
+      draftAnswers: [],
+      settlement: null,
+      diagnostics: [],
+      delivery: null,
+      settlementExtensions: {},
+    },
+  ],
+  timestamp: 3,
+  turnId: "turn-1",
+  usage: null,
+  reasoningEffort: null,
+  serviceTier: null,
+  envCredentialVar: null,
+  imageResolutions: [],
+};
+
+function sendSnapshot(callbacks: ChatStreamCallbacks, asking: boolean): void {
   callbacks.onConnectionStatus("open", null, null, null);
   callbacks.onSnapshot({
     kind: "snapshot",
@@ -122,9 +201,10 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
               },
               browserAnnotations: [],
             },
-            timestamp: 1,
+            timestamp: SENT_AT,
             sessionAnchor: null,
           },
+          ...(asking ? [QUESTION] : []),
         ],
         events: [],
         archivedAt: null,
@@ -133,12 +213,29 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
       queue: { status: "idle", items: [] },
-      runStatus: "idle",
-      turnInProgress: false,
-      sendWouldQueue: false,
-      activeTurn: null,
+      runStatus: asking ? "running" : "idle",
+      turnInProgress: asking,
+      sendWouldQueue: asking,
+      activeTurn: asking
+        ? {
+            agentMode: "regular",
+            sameTurnSteeringSupported: true,
+            turnId: "turn-1",
+            status: "running",
+            harnessId: "claude",
+            model: "claude-sonnet-4-5",
+            profileId: null,
+            userMessageId: "message-1",
+            startedAt: 1,
+            updatedAt: 1,
+            reasoningEffort: null,
+            serviceTier: null,
+          }
+        : null,
       pendingApprovals: [],
-      pendingInterviews: [],
+      pendingInterviews: asking
+        ? [{ blockId: "question-1", requestedAt: 3 }]
+        : [],
       worktreeBinding: {
         entries: [
           {
@@ -179,7 +276,8 @@ useAuthStore.setState({
 });
 
 __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
-  setTimeout(() => sendSnapshot(callbacks), 0);
+  stream = callbacks;
+  setTimeout(() => sendSnapshot(callbacks, false), 0);
   return {
     sendAction: (frame) => {
       sentFrames.push(frame.kind);
@@ -248,33 +346,49 @@ function setResult(result: Partial<ChatMigrationResult>): void {
   });
 }
 
-// The chat as the task lists it: no stated kind, on the status lane's host.
-// With no migration result it carries no reason.
-SESSION.store.getState().applyChatRecords(
-  [
-    {
-      chatId: CHAT_ID,
-      ownerUserId: OWNER_ID,
-      originHostId: HOST_ID,
-      title: "An older chat",
-      isTitleEditedByUser: false,
-      parentChatId: null,
-      createdAt: 1,
-      updatedAt: 1,
-      archived: false,
-      archivedAt: null,
-      runSettingsSummary: null,
-      revision: 1,
-      visibility: "private",
-      origin: "own",
-      docResident: false,
-      head: null,
-      evicted: false,
-      pendingMove: false,
-    },
-  ],
-  null,
-);
+// The chat as the task lists it, on the status lane's host. With no stated
+// kind and no migration result it carries no reason.
+function listChat(chatKind: "agent" | null, revision: number): void {
+  SESSION.store.getState().applyChatRecords(
+    [
+      {
+        chatId: CHAT_ID,
+        ownerUserId: OWNER_ID,
+        originHostId: HOST_ID,
+        title: "An older chat",
+        isTitleEditedByUser: false,
+        parentChatId: null,
+        createdAt: 1,
+        updatedAt: 1,
+        archived: false,
+        archivedAt: null,
+        runSettingsSummary: null,
+        revision,
+        visibility: "private",
+        origin: "own",
+        docResident: false,
+        head: null,
+        evicted: false,
+        pendingMove: false,
+        ...(chatKind === null ? {} : { chatKind }),
+      },
+    ],
+    null,
+  );
+}
+listChat(null, 1);
+
+recordNegotiatedHostManifest(HOST_ID, {
+  "epic.createChat": { major: 1, minor: 6, supportedMajors: [1] },
+  "epic.retryChatMigration": { major: 1, minor: 0 },
+});
+useDesktopDialogStore.setState({ reportIssueAvailable: true });
+
+function askQuestion(): void {
+  if (stream === null) throw new Error("the chat has no stream yet");
+  setCourierDetailedView(CHAT_ID, true);
+  sendSnapshot(stream, true);
+}
 
 function giveReason(reason: Reason): void {
   setResult(REASONS[reason]);
@@ -347,8 +461,35 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   new MockHostMessenger<HostRpcRegistry>({
     registry,
     requestId: () => `chat-migration-composer-${String(++requestCounter)}`,
-    handlers: {},
+    handlers: {
+      "epic.createChat": () => {
+        throw new HostRpcError({
+          code: "TASK_UPDATING",
+          message: "The host refused this create. Nothing was changed.",
+          requestId: "chat-migration-composer-refused",
+          method: "epic.createChat",
+          fatalDetails: null,
+        });
+      },
+    },
   });
+
+/** Holds the page back until the host client can send a request. */
+export function RequestContext(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  const binding = useHostBinding();
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (ready || binding === null) return;
+    const unsubscribe = binding.hostClient.onChange(() => setReady(true));
+    binding.hostClient.setRequestContext(
+      createRendererContextFixture({ bearerToken: "fixture" }),
+    );
+    return unsubscribe;
+  }, [binding, ready]);
+  return ready ? props.children : null;
+}
 
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");
@@ -364,28 +505,33 @@ const rootRoute = createRootRoute({
           remoteFetcher={() => Promise.resolve({ kind: "hosts", entries: [] })}
           fallback={<div data-fixture-runtime-fallback />}
         >
-          <LazyMotion features={domAnimation}>
-            <TooltipProvider>
-              <EpicSessionContext value={SESSION}>
-                <TabHostProvider hostId={HOST_ID}>
-                  <div className="flex h-safe-dvh w-full flex-col bg-canvas text-foreground">
-                    <ChatTile
-                      node={{
-                        id: CHAT_ID,
-                        instanceId: "inst-migration-composer",
-                        type: "chat",
-                        name: "An older chat",
-                        hostId: HOST_ID,
-                      }}
-                      viewTabId="tab-migration-composer"
-                      tileId="pane-migration-composer"
-                      isActive
-                    />
-                  </div>
-                </TabHostProvider>
-              </EpicSessionContext>
-            </TooltipProvider>
-          </LazyMotion>
+          <ThemeProvider>
+            <RequestContext>
+              <LazyMotion features={domAnimation}>
+                <TooltipProvider>
+                  <EpicSessionContext value={SESSION}>
+                    <TabHostProvider hostId={HOST_ID}>
+                      <div className="flex h-safe-dvh w-full flex-col bg-canvas text-foreground">
+                        <ChatTile
+                          node={{
+                            id: CHAT_ID,
+                            instanceId: "inst-migration-composer",
+                            type: "chat",
+                            name: "An older chat",
+                            hostId: HOST_ID,
+                          }}
+                          viewTabId="tab-migration-composer"
+                          tileId="pane-migration-composer"
+                          isActive
+                        />
+                      </div>
+                      <Toaster />
+                    </TabHostProvider>
+                  </EpicSessionContext>
+                </TooltipProvider>
+              </LazyMotion>
+            </RequestContext>
+          </ThemeProvider>
         </HostRuntimeProvider>
       </RunnerHostProvider>
     </QueryClientProvider>
@@ -407,4 +553,8 @@ window.__migrationComposer = {
   giveReason,
   endReason: () => setResult({}),
   sent: () => [...sentFrames],
+  askQuestion,
+  labelAgent: () => listChat("agent", 2),
+  startThread: () => createBotThread(EPIC_ID, CHAT_ID, null),
+  setDarkTheme: () => useSettingsStore.getState().setTheme("dark"),
 };
