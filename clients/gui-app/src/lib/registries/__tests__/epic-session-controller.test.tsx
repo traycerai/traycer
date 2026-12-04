@@ -15162,6 +15162,29 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           secondComputerHandle,
           "expected the second returning computer handle",
         );
+        const heldAtSecondRestart = registry.heldArtifactBody(
+          rig.epicId,
+          rig.artifactId,
+        );
+        assertTestFixture(heldAtSecondRestart, "expected the held display");
+        expect(
+          heldAtSecondRestart.source,
+          event("second restart holds the displayed source"),
+        ).toBe(computerHandle);
+        const sourceMountedBodies = computerHandle.mountedBodyIds;
+        const successorMountedBodies = secondComputerHandle.mountedBodyIds;
+        assertTestFixture(
+          sourceMountedBodies,
+          "expected the source mount reader",
+        );
+        assertTestFixture(
+          successorMountedBodies,
+          "expected the successor mount reader",
+        );
+        expect(
+          sourceMountedBodies(),
+          event("displayed source remains mounted before the second seed"),
+        ).toContain(rig.artifactId);
         expect(
           secondComputerHandle.hostId,
           event("second computer eligibility host"),
@@ -15428,6 +15451,14 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
             event("attributed current attachment ACK"),
           ).toBe(false);
         });
+        expect(
+          sourceMountedBodies(),
+          event("retired source no longer owns the mounted editor"),
+        ).not.toContain(rig.artifactId);
+        expect(
+          successorMountedBodies(),
+          event("current successor owns the mounted editor"),
+        ).toContain(rig.artifactId);
         owed.clear();
         const placementCountsAfterCurrentAck = new Map(
           allBodyLanes().map((lane) => [lane, lane.updates.length] as const),

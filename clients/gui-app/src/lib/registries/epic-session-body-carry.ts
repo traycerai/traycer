@@ -164,14 +164,15 @@ export function reserveEpicSessionBodyCarry(
   const crossesPool =
     ownsOutgoing &&
     (outgoing.hostId === POOL_HOST_ID || successor.hostId === POOL_HOST_ID);
-  const heldBodies = crossesPool
-    ? holdMountedBodies(
-        outgoing,
-        new Set(
-          registry.heldArtifactBodies(epicId).map((body) => body.artifactId),
-        ),
-      )
-    : [];
+  const heldBodies =
+    ownsOutgoing && (crossesPool || hasInheritedSources)
+      ? holdMountedBodies(
+          outgoing,
+          new Set(
+            registry.heldArtifactBodies(epicId).map((body) => body.artifactId),
+          ),
+        )
+      : [];
   const keepsOutgoing =
     ownsOutgoing &&
     (heldBodies.length > 0 ||
