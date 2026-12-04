@@ -2555,6 +2555,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     cause: SelectionChangeCause,
     now: number,
     preserveServing: boolean,
+    previewOnly: boolean,
   ): DerivedSelection {
     const preferredHostId = this.preferredHostId;
     // M5: the target is the preference, or the local host when there is none.
@@ -2591,7 +2592,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         this.isUsable(lease.hostId, admittedLeases) &&
         (lease.status === "ready" ||
           (this.isIncumbentHost(lease.hostId) &&
-            this.hasProvedAliveAtLeastOnce(lease.hostId))) &&
+            this.hasProvedAliveAtLeastOnce(lease.hostId) &&
+            !this.isHeldOnlyByOwnEnsure(lease.hostId))) &&
         (lease.hostId === targetHostId ||
           lease.hostId === localHostId ||
           this.isAutomaticCandidate(lease.hostId, admittedLeases)),
@@ -2630,7 +2632,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       hasAdmitted &&
       current !== null &&
       unadmitted.some((entry) => entry.hostId === current) &&
-      this.leaseFor(current, leases)?.status === "ready" &&
+      readyAlternative &&
       this.leaseFor(desired, candidates)?.status !== "ready"
     ) {
       desired = this.deriveDesiredEffective(
@@ -2655,9 +2657,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       preferredHostId,
       targetHostId,
       effectiveHostId,
-      ...(preserveServing &&
-      this.options.poolConfigured &&
-      this.selection.servingPeer?.kind === "pool"
+      ...(previewOnly ||
+      (preserveServing &&
+        this.options.poolConfigured &&
+        this.selection.servingPeer?.kind === "pool")
         ? {
             servingPeer: this.selection.servingPeer,
             noPeerPresentation: this.selection.noPeerPresentation,
@@ -4138,7 +4141,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     let desired: DerivedSelection;
     try {
       leases = this.deriveLeases(now, "failover");
-      desired = this.deriveSelection(leases, "failover", now, true);
+      desired = this.deriveSelection(leases, "failover", now, true, true);
     } finally {
       this.coldStartHold = previousHold;
       this.pendingDampingDeadline = previousDamping;
@@ -4248,7 +4251,13 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       ? this.deriveLeases(now, cause)
       : initialLeases;
     this.trackUsability(leases, now);
-    const derived = this.deriveSelection(leases, cause, now, preserveServing);
+    const derived = this.deriveSelection(
+      leases,
+      cause,
+      now,
+      preserveServing,
+      false,
+    );
     const previousEffectiveHostId = this.selection.effectiveHostId;
     const confirmedSpeculativeReturn =
       previousEffectiveHostId !== null &&

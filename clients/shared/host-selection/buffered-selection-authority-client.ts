@@ -211,7 +211,10 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
           selection.event.change.returnedToLeftHost === true &&
           selection.event.change.effectiveHostId ===
             result.snapshot.effectiveHostId &&
-          !this.buffer.some((entry) => entry.kind === "reattach")
+          !this.buffer.some(
+            (entry) =>
+              entry.kind === "reattach" && entry.revision > selection.revision,
+          )
             ? selection.event
             : undefined;
         const epoch = this.reattachEpoch;

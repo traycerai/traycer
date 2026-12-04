@@ -25,6 +25,7 @@ import {
   BufferedSelectionAuthorityClient,
   RotatingSelectionAuthorityClient,
 } from "../buffered-selection-authority-client";
+import { SelectionEvidenceKernel } from "../selection-evidence-kernel";
 
 const WINDOW = "w";
 
@@ -141,6 +142,198 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it("retains a new-account return after an older buffered identity trigger", async () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: "a",
+      poolConfigured: false,
+    });
+    const makeClient = () =>
+      new BufferedSelectionAuthorityClient(
+        {
+          allocateAttachSeq: () => s.engine.allocateAttachSeq("cold"),
+          attach: (request) =>
+            Promise.resolve(s.engine.attach("cold", request)),
+          reportEvidence: (inc, report) => {
+            s.engine.ingestEvidence("cold", inc, report);
+            return Promise.resolve();
+          },
+          activate: (inc, hostId) => s.engine.activate("cold", inc, hostId),
+          onSelectionChanged: (listener) =>
+            s.engine.onSelectionChanged(listener),
+          onLeasesChanged: (listener) => s.engine.onLeasesChanged(listener),
+          onReattachRequired: (listener) =>
+            s.engine.onReattachRequired(listener),
+        },
+        silentAuthorityLog,
+      );
+    const client = new RotatingSelectionAuthorityClient(
+      makeClient,
+      silentAuthorityLog,
+    );
+    const kernel = new SelectionEvidenceKernel({
+      client,
+      now: s.clock.now,
+      log: silentAuthorityLog,
+    });
+    s.authority.identity.set("new-account");
+    s.authority.fleet.publish(1, null, [
+      fleetHost("a", "remote"),
+      fleetHost("b", "remote"),
+    ]);
+    const live = s.engine.attach("live", {
+      attachSeq: s.engine.allocateAttachSeq("live"),
+      callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+      liveSessions: [],
+    });
+    if (!live.ok) throw new Error("attach refused");
+    const report = (evidence: SelectionEvidenceReport) =>
+      s.engine.ingestEvidence("live", live.incarnationId, evidence);
+    const session = (
+      hostId: string,
+      sessionId: string,
+      transition: "established" | "lost",
+    ) =>
+      report({
+        kind: "session",
+        hostId,
+        sessionId,
+        transition,
+        transportKind: "remote-relay",
+        at: s.clock.now(),
+      });
+    session("a", "a1", "established");
+    session("b", "b1", "established");
+    session("a", "a1", "lost");
+    for (let i = 0; i < 3; i++)
+      report({
+        kind: "dial",
+        hostId: "a",
+        attemptId: `refuse-${i}`,
+        outcome: "confirmed-refusal",
+        absentParkId: null,
+        transportKind: "remote-relay",
+        at: s.clock.now(),
+      });
+    session("a", "a2", "established");
+    s.clock.advance(RETURN_MS);
+    expect((await kernel.start()).ok).toBe(true);
+    expect(kernel.takeReturnNotice()?.change.returnedToLeftHost).toBe(true);
+    expect(kernel.takeReturnNotice()).toBeNull();
+    kernel.dispose();
+    client.dispose();
+    s.authority.dispose();
+  });
+  it("does not start pool credit while previewing a fleet change", () => {
+    const s = scene({
+      hostIds: ["a", "b", "c"],
+      preferred: null,
+      poolConfigured: true,
+    });
+    s.authority.fleet.publish(0, null, [
+      fleetHost("a", "remote"),
+      fleetHost("b", "remote"),
+      { ...fleetHost("c", "remote"), teamOwned: true },
+    ]);
+    s.answer("a");
+    s.answer("b");
+    s.answer("c");
+    s.drop("a");
+    s.refuse("a");
+    expect(s.effective()).toBe("b");
+    expect(s.servingPeer()).toEqual(computer("b"));
+    s.drop("b");
+    s.clock.elapseWithoutFiring(CEILING_MS);
+    s.authority.fleet.publish(0, null, [
+      fleetHost("a", "remote"),
+      fleetHost("b", "remote"),
+      fleetHost("c", "remote"),
+    ]);
+    expect(s.effective()).toBe("c");
+    expect(s.servingPeer()).toEqual(computer("c"));
+    s.authority.dispose();
+  });
+  it("returns immediately when an ensure alone holds the local incumbent", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "l",
+        hosts: [fleetHost("a", "remote"), fleetHost("l", "local")],
+      },
+      initialIdentityKey: "acct",
+      seedPreferred: "a",
+      clock,
+      localHostEnsure: { ensureReady: () => new Promise(() => {}) },
+    });
+    const engine = authority.engine;
+    const attached = engine.attach(WINDOW, {
+      attachSeq: engine.allocateAttachSeq(WINDOW),
+      callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+      liveSessions: [],
+    });
+    if (!attached.ok) throw new Error("attach refused");
+    const session = (
+      hostId: string,
+      sessionId: string,
+      transition: "established" | "lost",
+    ) =>
+      engine.ingestEvidence(WINDOW, attached.incarnationId, {
+        kind: "session",
+        hostId,
+        sessionId,
+        transition,
+        transportKind: hostId === "l" ? "local-ws" : "remote-relay",
+        at: clock.now(),
+      });
+    session("a", "a1", "established");
+    session("l", "l1", "established");
+    session("a", "a1", "lost");
+    for (let i = 0; i < 3; i++)
+      engine.ingestEvidence(WINDOW, attached.incarnationId, {
+        kind: "dial",
+        hostId: "a",
+        attemptId: `refuse-${i}`,
+        outcome: "confirmed-refusal",
+        absentParkId: null,
+        transportKind: "remote-relay",
+        at: clock.now(),
+      });
+    expect(engine.snapshot().effectiveHostId).toBe("l");
+    session("l", "l1", "lost");
+    session("a", "a2", "established");
+    expect(engine.snapshot().effectiveHostId).toBe("a");
+    authority.dispose();
+  });
+  it("takes a ready fallback when a speculative incumbent and target are connecting", () => {
+    const s = scene({
+      hostIds: ["a", "b", "c"],
+      preferred: "b",
+      poolConfigured: false,
+    });
+    s.refuse("b");
+    s.refuse("c");
+    s.answer("a");
+    s.drop("a");
+    s.refuse("a");
+    const dial = (hostId: string) =>
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "dial",
+        hostId,
+        attemptId: `proof-${hostId}`,
+        outcome: "success",
+        absentParkId: null,
+        transportKind: "remote-relay",
+        at: s.clock.now(),
+      });
+    dial("a");
+    expect(s.effective()).toBe("a");
+    s.clock.advance(1_000);
+    dial("b");
+    s.answer("c");
+    expect(s.effective()).toBe("c");
+    s.authority.dispose();
+  });
   it.each(["completion-first", "timer-first"] as const)(
     "settles a due return before ensure completion in %s order",
     async (order) => {
