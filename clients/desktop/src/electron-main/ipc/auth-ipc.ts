@@ -195,8 +195,9 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
   } | null = null;
   const observeSession = async (): Promise<void> => {
     const started = ++revision;
-    const credentials = await bridge.authTokenStore.get();
-    if (started !== revision) return;
+    const store = bridge.authTokenStore;
+    const credentials = await (store.getSettledSignIn?.() ?? store.get());
+    if (started !== revision || credentials === undefined) return;
     const previous = observed;
     observed =
       credentials === null
@@ -481,14 +482,17 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
     }),
   );
   if (tokens.sessionScoped === true && tokens.forgetSession !== undefined) {
-    const stop = bridge.authTokenStore.subscribe(() => {
+    const observeChange = (): void => {
       void observeSession().catch(() => undefined);
-    });
+    };
+    const stop = bridge.authTokenStore.subscribe(observeChange);
+    bridge.authSession.on("change", observeChange);
     bridge.disposeFns.push(() => {
       revision += 1;
+      bridge.authSession.off("change", observeChange);
       stop();
     });
-    void observeSession().catch(() => undefined);
+    observeChange();
   } else {
     bridge.disposeFns.push(
       forgetHostTokensOnSignOut(

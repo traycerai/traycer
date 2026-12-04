@@ -1707,8 +1707,13 @@ export function accountCredentialDeletion(
       typeof email === "string" &&
       typeof name === "string"
     ) {
+      const blockedByPendingSignIn = objectField(
+        value,
+        "blockedByPendingSignIn",
+      );
       return {
         kind,
+        ...(blockedByPendingSignIn === true ? { blockedByPendingSignIn } : {}),
         credentials: {
           token,
           refreshToken,

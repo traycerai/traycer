@@ -2879,10 +2879,11 @@ export class AuthService
       accountId === null
         ? this.tokenStore
             .delete(authnBaseUrl, expectedToken)
-            .then((outcome) =>
-              outcome === "kept"
-                ? { kind: "kept" as const }
-                : { kind: "unscoped" as const },
+            .then<AccountCredentialDeletion | { kind: "unscoped" }>(
+              (outcome) =>
+                outcome === "kept"
+                  ? { kind: "kept", credentials: null }
+                  : { kind: "unscoped" },
             )
         : this.tokenStore.deleteIfAccount(
             accountId,
@@ -2890,12 +2891,20 @@ export class AuthService
             authnBaseUrl,
             expectedToken,
           )
-    ).then(
-      (outcome) => ({ kind: "ok" as const, outcome }),
-      (error: unknown) => ({ kind: "error" as const, error }),
-    );
+    ).catch((error: unknown) => ({ kind: "error" as const, error }));
     if (this.isDisposed()) {
       return false;
+    }
+    if (deletion.kind === "kept") {
+      const sameSession =
+        deletion.credentials !== null &&
+        sameSignInSession(priorBearer, deletion.credentials.token);
+      if (this.isIdentityCurrent(generation)) await this.requestReconcile();
+      return (
+        pendingToken === null &&
+        deletion.blockedByPendingSignIn !== true &&
+        !sameSession
+      );
     }
     if (!this.isIdentityCurrent(generation)) return pendingToken === null;
     if (
@@ -2908,12 +2917,7 @@ export class AuthService
       this.restoreAfterFailedSignOut(priorStatus, deletion.error);
       return false;
     }
-    const removed = deletion.outcome;
-    if (removed.kind === "kept") {
-      await this.requestReconcile();
-      return pendingToken === null;
-    }
-    this.applySignOutRemoval(removed, pendingToken !== null);
+    this.applySignOutRemoval(deletion, pendingToken !== null);
     this.setLastError(null);
     // Drop any in-flight reconcile that raced the delete chain (a superseded
     // finalization's signIn may have re-written the file and notified before

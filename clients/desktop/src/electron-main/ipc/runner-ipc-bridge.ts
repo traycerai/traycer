@@ -380,6 +380,7 @@ export interface IpcDesktopAuthSession {
  */
 export interface IpcAuthTokenStore {
   get(): Promise<StoredCredentials | null>;
+  getSettledSignIn?(): Promise<StoredCredentials | null | undefined>;
   getSignInStorageLow(): boolean;
   reconcileAccountRetirements?(): Promise<void>;
   subscribeSignInStorageLow(listener: (low: boolean) => void): () => void;

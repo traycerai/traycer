@@ -2337,7 +2337,12 @@ export type AccountCredentialDeletion =
       /** The removed pair's refresh token: its server session is this one. */
       readonly refreshToken: string;
     }
-  | { readonly kind: "kept"; readonly credentials: StoredCredentials | null }
+  | {
+      readonly kind: "kept";
+      readonly credentials: StoredCredentials | null;
+      /** A pending replacement can still restore the requested sign-in. */
+      readonly blockedByPendingSignIn?: true;
+    }
   | { readonly kind: "absent" };
 
 /**

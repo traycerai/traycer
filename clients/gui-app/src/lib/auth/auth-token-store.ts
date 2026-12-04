@@ -138,25 +138,13 @@ export class AuthTokenStore {
     return this.enqueue(async () => {
       let removed: AccountCredentialDeletion;
       if (pendingToken === null) {
-        // Resolve rotations within the captured sign-in, then compare the
-        // exact pair under the backing store's lock before ending its session.
-        let capturedToken = expectedToken;
-        if (authnBaseUrl !== null || capturedToken === undefined) {
-          const stored = await this.tokenStore.get();
-          if (
-            stored !== null &&
-            (stored.user.id !== accountId ||
-              (expectedToken !== undefined &&
-                !sameSignInSession(expectedToken, stored.token)))
-          )
-            return { kind: "kept", credentials: stored };
-          capturedToken = stored?.token ?? expectedToken ?? null;
-        }
-        removed = await this.tokenStore.deleteIfAccount(
+        return this.deleteCapturedAccount(
           accountId,
-          capturedToken,
+          authnBaseUrl,
+          expectedToken,
         );
-      } else if (this.tokenStore.cancelPendingSignIn !== undefined) {
+      }
+      if (this.tokenStore.cancelPendingSignIn !== undefined) {
         removed = await this.tokenStore.cancelPendingSignIn(
           accountId,
           pendingToken,
@@ -173,6 +161,47 @@ export class AuthTokenStore {
       }
       return removed;
     });
+  }
+
+  private async deleteCapturedAccount(
+    accountId: string,
+    authnBaseUrl: string | null,
+    expectedToken: string | null | undefined,
+  ): Promise<AccountCredentialDeletion> {
+    let capturedToken = expectedToken ?? null;
+    if (authnBaseUrl !== null || expectedToken === undefined) {
+      const stored = await this.tokenStore.get();
+      if (
+        stored !== null &&
+        stored.user.id === accountId &&
+        (expectedToken === undefined ||
+          sameSignInSession(expectedToken, stored.token))
+      ) {
+        capturedToken = stored.token;
+      }
+    }
+    const removed = await this.tokenStore.deleteIfAccount(
+      accountId,
+      capturedToken,
+    );
+    if (authnBaseUrl === null) return removed;
+    if (removed.kind === "deleted") {
+      await signOutSessionViaHttp(authnBaseUrl, removed.refreshToken);
+    } else if (
+      removed.kind === "kept" &&
+      removed.blockedByPendingSignIn !== true &&
+      capturedToken !== null &&
+      removed.credentials?.user.id === accountId &&
+      sameSignInSession(capturedToken, removed.credentials.token)
+    ) {
+      // A refresh won the local compare, but the server sign-in is still the
+      // one this request intended to end.
+      await signOutSessionViaHttp(
+        authnBaseUrl,
+        removed.credentials.refreshToken,
+      );
+    }
+    return removed;
   }
 
   get retiresAccountsInMain(): boolean {

@@ -1,3 +1,4 @@
+import { unsignedJwt } from "@traycer-clients/shared/test-fixtures/unsigned-jwt";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import { describe, expect, it, vi } from "vitest";
 import * as shared from "./main-owns-retirement.fixture";
@@ -557,10 +558,23 @@ describe("main owns retirement: sign-out lifecycle", () => {
     shared.TEST_TIMEOUT_MS,
   );
 
-  it(
-    "keeps a same-account replacement that lands before explicit sign-out reaches main",
-    async () => {
-      const pair = await shared.bootOnA();
+  it.each([
+    { change: "an independent sign-in", sameFamily: false },
+    { change: "a refresh of the captured sign-in", sameFamily: true },
+  ])(
+    "keeps the local pair when $change lands before sign-out reaches main",
+    async ({ sameFamily }) => {
+      const familyId = "captured-family";
+      const original = unsignedJwt({ familyId, iat: 1 });
+      const pair = await shared.bootPair(
+        original,
+        shared.ACCOUNT_A,
+        shared.PROFILE_A,
+        {
+          realWatcher: false,
+        },
+      );
+      const writer = await shared.openFileStore(pair.file.environment, false);
       const disposeAuthInvoke = shared.registerAuthTokenStoreInvokes(pair);
       const entered = Promise.withResolvers<void>();
       const resume = Promise.withResolvers<void>();
@@ -575,15 +589,34 @@ describe("main owns retirement: sign-out lifecycle", () => {
           return deleteIfAccount(accountId, expectedToken);
         });
       const replacement = {
-        token: "account-a2-token",
+        token: unsignedJwt({
+          familyId: sameFamily ? familyId : "independent-family",
+          iat: 2,
+        }),
         refreshToken: "account-a2-refresh",
       };
+      const fetchBeforeSignOut = globalThis.fetch;
+      const revoked: boolean[] = [];
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation((input, init) => {
+          const url = input instanceof Request ? input.url : input.toString();
+          if (!url.endsWith("/api/v3/auth/sign-out")) {
+            return fetchBeforeSignOut(input, init);
+          }
+          revoked.push(
+            init?.body ===
+              JSON.stringify({ refreshToken: replacement.refreshToken }),
+          );
+          return Promise.resolve(new Response(null, { status: 204 }));
+        });
       const signOut = pair.first.service.signOut();
       try {
         await entered.promise;
-        await pair.file.store.signIn(replacement, shared.ACCOUNT_A);
+        await writer.signIn(replacement, shared.ACCOUNT_A);
         resume.resolve();
-        await expect(signOut).resolves.toBe(true);
+        await expect(signOut).resolves.toBe(!sameFamily);
+        expect(revoked).toEqual(sameFamily ? [true] : []);
         expect((await pair.file.store.get())?.token === replacement.token).toBe(
           true,
         );
@@ -593,6 +626,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
       } finally {
         resume.resolve();
         await signOut.catch(() => undefined);
+        fetchSpy.mockRestore();
         parked.mockRestore();
         disposeAuthInvoke();
       }

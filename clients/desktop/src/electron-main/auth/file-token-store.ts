@@ -553,6 +553,16 @@ export class FileTokenStore {
     });
   }
 
+  /** A saved sign-in can still roll back to its displaced pair. */
+  getSettledSignIn(): Promise<StoredCredentials | null | undefined> {
+    return this.enqueue(async () => {
+      const stored = await this.get();
+      return stored !== null && this.signInOwnerOf(stored.token) !== null
+        ? undefined
+        : stored;
+    });
+  }
+
   getSignInStorageLow(): boolean {
     return this.signInStorageLow;
   }
@@ -793,6 +803,17 @@ export class FileTokenStore {
     }
     if (result.kind === "kept" && result.credentials !== null) {
       this.rememberFile(result.credentials, ++this.nextObservation);
+      const pending = this.lastSignIn;
+      if (
+        cancellation === null &&
+        pending !== null &&
+        pending.saved.token === result.credentials.token &&
+        pending.displaced !== null &&
+        pending.displaced.token === expectedToken &&
+        pending.displaced.user.id === accountId
+      ) {
+        return { ...result, blockedByPendingSignIn: true };
+      }
     }
     return result;
   }
