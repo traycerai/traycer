@@ -1008,6 +1008,50 @@ it.each(["refusal", "reconnect", "accepted then reconnect"] as const)(
   },
 );
 
+async function unverifyOpeningAccount(): Promise<void> {
+  const { useAuthStore } = await import("@/stores/auth/auth-store");
+  const auth = useAuthStore.getState();
+  if (auth.profile === null || auth.contextMetadata === null)
+    throw new Error("expected the saved identity");
+  auth.setUnverifiedSession(auth.profile, auth.contextMetadata);
+}
+
+function installFifoTakeLocks(): {
+  readonly requests: string[];
+  readonly restore: () => void;
+} {
+  const requests: string[] = [];
+  const previous = Object.getOwnPropertyDescriptor(navigator, "locks");
+  let unlocked = Promise.resolve();
+  Object.defineProperty(navigator, "locks", {
+    configurable: true,
+    value: {
+      request(
+        name: string,
+        _options: LockOptions,
+        callback: (lock: Lock) => Promise<unknown>,
+      ): Promise<unknown> {
+        requests.push(name);
+        const result = unlocked.then(() =>
+          callback({ name, mode: "exclusive" }),
+        );
+        unlocked = result.then(
+          () => undefined,
+          () => undefined,
+        );
+        return result;
+      },
+    },
+  });
+  return {
+    requests,
+    restore: () => {
+      if (previous === undefined) Reflect.deleteProperty(navigator, "locks");
+      else Object.defineProperty(navigator, "locks", previous);
+    },
+  };
+}
+
 it.each([
   ["modal", "signed-in", "on time"],
   ["side chat", "signed-in", "on time"],
@@ -1017,8 +1061,9 @@ it.each([
   ["modal", "signed-in", "when a listed chat has no first message"],
   ["modal", "signed-in", "after an unavailable return"],
   ["modal", "signed-in", "without a dialable host"],
+  ["modal", "signed-in", "with a dialable sibling"],
 ] as const)(
-  "returns a resumed %s opening at its saved deadline while %s (%s)",
+  "resolves a resumed %s opening at its saved deadline while %s (%s)",
   async (surface, status, timing) => {
     const { main, ledger, renderer } = await start();
     const destination = { ...target, ...address, chatId: "pending-opening" };
@@ -1154,7 +1199,16 @@ it.each([
       publicationRedirectRevision: null,
     };
     const late = Promise.withResolvers<ListChatRecordsResponseV17>();
-    const listed = timing === "when a listed chat has no first message";
+    const readySibling = timing === "with a dialable sibling";
+    const refusedReturn = timing === "after an unavailable return";
+    const twoWindows = [
+      "with a dialable sibling",
+      "after an unavailable return",
+    ].includes(timing);
+    const listed = [
+      "when a listed chat has no first message",
+      "with a dialable sibling",
+    ].includes(timing);
     const list = vi.fn(
       (): ListChatRecordsResponseV17 | Promise<ListChatRecordsResponseV17> => {
         if (
@@ -1200,7 +1254,7 @@ it.each([
           createdAt: sentAt,
           updatedAt: sentAt,
         },
-        messages: [],
+        messages: readySibling ? [{ role: "user", messageId }] : [],
         events: [],
       },
     }));
@@ -1238,50 +1292,22 @@ it.each([
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     cleanup.push(() => vi.useRealTimers());
     vi.setSystemTime(sentAt + 5_000);
-    if (status === "unverified") {
-      const { useAuthStore } = await import("@/stores/auth/auth-store");
-      const auth = useAuthStore.getState();
-      if (auth.profile === null || auth.contextMetadata === null)
-        throw new Error("expected the saved identity");
-      auth.setUnverifiedSession(auth.profile, auth.contextMetadata);
-    }
-    const requestTakeLock = vi.fn();
-    if (timing === "after an unavailable return") {
-      const previous = Object.getOwnPropertyDescriptor(navigator, "locks");
-      let unlocked = Promise.resolve();
-      Object.defineProperty(navigator, "locks", {
-        configurable: true,
-        value: {
-          request(
-            name: string,
-            _options: LockOptions,
-            callback: (lock: Lock) => Promise<unknown>,
-          ): Promise<unknown> {
-            requestTakeLock(name);
-            const result = unlocked.then(() =>
-              callback({ name, mode: "exclusive" }),
-            );
-            unlocked = result.then(
-              () => undefined,
-              () => undefined,
-            );
-            return result;
-          },
-        },
-      });
-      cleanup.push(() => {
-        if (previous === undefined) Reflect.deleteProperty(navigator, "locks");
-        else Object.defineProperty(navigator, "locks", previous);
-      });
+    if (status === "unverified") await unverifyOpeningAccount();
+    const locks = installFifoTakeLocks();
+    cleanup.push(locks.restore);
+    if (refusedReturn) {
       list.mockImplementationOnce(() => emptyList);
       list.mockImplementationOnce(() => late.promise);
     }
     const stop = startHeldChatDraftTakes({
       windowStartedAt: Date.now(),
-      clientFor: () => (timing === "without a dialable host" ? null : client),
+      clientFor: () =>
+        ["without a dialable host", "with a dialable sibling"].includes(timing)
+          ? null
+          : client,
     });
     cleanup.push(stop);
-    if (timing === "after an unavailable return") {
+    if (twoWindows) {
       cleanup.push(
         startHeldChatDraftTakes({
           windowStartedAt: Date.now(),
@@ -1315,8 +1341,8 @@ it.each([
       if (timing === "after a slow reply") late.resolve(emptyList);
       else late.reject(new Error("the response frame timed out"));
       await vi.advanceTimersByTimeAsync(1);
-    } else if (timing === "after an unavailable return") {
-      expect(requestTakeLock).toHaveBeenCalledTimes(2);
+    } else if (refusedReturn) {
+      expect(locks.requests).toHaveLength(2);
       expect(
         afterHandoff.selectInitialChatHandoff(
           afterHandoff.useInitialChatHandoffStore.getState(),
@@ -1329,7 +1355,8 @@ it.each([
       await vi.advanceTimersByTimeAsync(5_000);
       expect(list).toHaveBeenCalledTimes(1);
     }
-    expect(readReplica).toHaveBeenCalledTimes(listed ? 1 : 0);
+    if (readySibling) await vi.advanceTimersByTimeAsync(1_000);
+    expect(readReplica).toHaveBeenCalledTimes(Number(listed));
     await restarted.flush();
     reopened.clock.advance(1_000);
     const restored =
@@ -1337,15 +1364,16 @@ it.each([
         ? afterModal.useNewConversationModalStore.getState()
             .draftPatchesByEpicId[address.epicId]?.content
         : reader.composer.readComposerDraftSnapshot(address).content;
-    expect(restored).toEqual(MESSAGE_CONTENT);
+    expect(restored).toEqual(readySibling ? undefined : MESSAGE_CONTENT);
     expect(reader.port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
     expect(reader.session.sent).toEqual([]);
-    expect(
-      afterHandoff.selectInitialChatHandoff(
-        afterHandoff.useInitialChatHandoffStore.getState(),
-        handoff,
-      ),
-    ).toBeNull();
+    if (!readySibling)
+      expect(
+        afterHandoff.selectInitialChatHandoff(
+          afterHandoff.useInitialChatHandoffStore.getState(),
+          handoff,
+        ),
+      ).toBeNull();
     await afterSends.close();
   },
 );

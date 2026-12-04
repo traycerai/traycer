@@ -1,5 +1,6 @@
 import {
   chatRecoveryDraftId,
+  HELD_LANDING_SEND_DEADLINE_MS,
   parseMirroredDraftRow,
   type ChatDraftTakeProjection,
 } from "@traycer-clients/shared/landing-send-operations";
@@ -9,7 +10,9 @@ import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-targe
 import { resolveDraftImageBytes } from "@/lib/drafts/resolve-draft-image-bytes";
 import { buildUnrecordedPromptHandoff } from "@/lib/drafts/unrecorded-prompt-handoff";
 import {
-  decideChatOpeningAtDeadline,
+  deadlineReadinessUntil,
+  decideAtDeadline,
+  waitForDeadlineReadiness,
   waitForLandingSendDeadline,
   waitForLandingSendRetry,
   type HeldLandingSendsDeps,
@@ -93,31 +96,41 @@ export function startHeldChatDraftTakes(
           take.initialCreate && !take.queueEdit && !take.returned
             ? (initialHandoffFor(take)?.createdAt ?? startedAt)
             : null;
+        const readyBy =
+          openingSentAt === null
+            ? null
+            : deadlineReadinessUntil(
+                openingSentAt + HELD_LANDING_SEND_DEADLINE_MS,
+                startedAt,
+              );
         if (openingSentAt !== null)
           await waitForLandingSendDeadline(openingSentAt, driver.signal);
-        if (!current()) return;
-        const task = async (): Promise<void> => {
+        const task = async (): Promise<number | undefined> => {
           if (!current()) return;
           if (take.returned) {
             await saveDisplacedTake(take, current);
             return;
           }
-          const openingDecision =
-            openingSentAt === null
-              ? null
-              : await decideChatOpeningAtDeadline(take.scope, deps, {
-                  sentAt: openingSentAt,
-                  startedAt,
-                  signal: driver.signal,
-                });
-          if (!current()) return;
-          if (openingDecision !== "given-up") {
+          if (readyBy !== null) {
+            const decision = await decideAtDeadline(
+              { ...take.scope, lookupBudget: "transport" },
+              deps,
+              readyBy,
+            );
+            if (!current()) return;
+            if (decision === "awaiting-readiness") return readyBy;
+            if (decision === "landed") {
+              const client = deps.clientFor(take.scope.hostId);
+              if (
+                client !== null &&
+                !(await checkRecordedSend(take, client, current))
+              )
+                return;
+            }
+          } else {
             const client = deps.clientFor(take.scope.hostId);
-            const needsReturn =
-              client === null
-                ? openingDecision === "landed"
-                : await checkRecordedSend(take, client, current);
-            if (!needsReturn) return;
+            if (client !== null) await checkRecordedSend(take, client, current);
+            return;
           }
           // Keep the decision under the take lock until main accepts it.
           // A sibling acquiring the lock early would ask the host again.
@@ -130,13 +143,23 @@ export function startHeldChatDraftTakes(
         };
         const browser: { readonly locks?: LockManager } = navigator;
         const locks = browser.locks;
-        if (locks === undefined) await task();
-        else
-          await locks.request(
-            `traycer:chat-draft-take:${key}`,
-            { signal: driver.signal },
-            task,
+        while (current()) {
+          const waitingUntil =
+            locks === undefined
+              ? await task()
+              : await locks.request(
+                  `traycer:chat-draft-take:${key}`,
+                  { signal: driver.signal },
+                  task,
+                );
+          if (waitingUntil === undefined) return;
+          await waitForDeadlineReadiness(
+            take.scope,
+            deps,
+            waitingUntil,
+            driver.signal,
           );
+        }
       };
       const work = run();
       void work

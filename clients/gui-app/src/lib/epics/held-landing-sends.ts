@@ -786,7 +786,10 @@ export function waitForLandingSendDeadline(
   );
 }
 
-function deadlineReadinessUntil(deadline: number, startedAt: number): number {
+export function deadlineReadinessUntil(
+  deadline: number,
+  startedAt: number,
+): number {
   return deadline <= startedAt
     ? startedAt + OVERDUE_STARTUP_READINESS_MS
     : deadline + RUNNING_DEADLINE_READINESS_MS;
@@ -796,33 +799,6 @@ function deadlineReadinessUntil(deadline: number, startedAt: number): number {
 function lateReadinessUntil(readyBy: number): number {
   const seenAt = Date.now();
   return seenAt <= readyBy ? readyBy : seenAt + RUNNING_DEADLINE_READINESS_MS;
-}
-
-/** Use the landing readiness window and the host RPC budget for an opening. */
-export async function decideChatOpeningAtDeadline(
-  target: DeadlineTarget & { readonly chatId: string },
-  deps: HeldLandingSendsDeps,
-  timing: {
-    readonly sentAt: number;
-    readonly startedAt: number;
-    readonly signal: AbortSignal;
-  },
-): Promise<"landed" | "given-up"> {
-  const readyBy = deadlineReadinessUntil(
-    timing.sentAt + HELD_LANDING_SEND_DEADLINE_MS,
-    timing.startedAt,
-  );
-  while (!timing.signal.aborted) {
-    const decision = await decideAtDeadline(
-      { ...target, lookupBudget: "transport" },
-      deps,
-      readyBy,
-    );
-    if (decision !== "awaiting-readiness")
-      return decision === "landed" ? "landed" : "given-up";
-    await waitForDeadlineReadiness(target, deps, readyBy, timing.signal);
-  }
-  return "given-up";
 }
 
 type DeadlineTarget = Pick<
@@ -857,7 +833,7 @@ async function readNamedChatExistence(
   }
 }
 
-async function decideAtDeadline(
+export async function decideAtDeadline(
   stamp: DeadlineTarget,
   deps: HeldLandingSendsDeps,
   readyBy: number,
@@ -892,7 +868,7 @@ async function decideAtDeadline(
 }
 
 /** A sibling can use the lock while this window is waiting to be able to ask. */
-function waitForDeadlineReadiness(
+export function waitForDeadlineReadiness(
   target: DeadlineTarget,
   deps: HeldLandingSendsDeps,
   readyBy: number,
