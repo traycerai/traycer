@@ -6,6 +6,7 @@ import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import {
@@ -242,6 +243,8 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
           // replaced the entry; fail only the handoff still carrying these ids.
           // The toast (with the host's reason) is the shared create hook's.
           if (hasMessage) {
+            if (hostWriteFailureOutcome(error, args.hostId) !== "unknown")
+              settleDesktopChatDraftSend(draftScope, messageId, false);
             useInitialChatHandoffStore
               .getState()
               .markFailedByAction(

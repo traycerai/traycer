@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
   SEEDED,
   SANDBOX_HOST,
@@ -29,15 +31,13 @@ import {
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { handPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
 import { useInitialChatHandoffDriver } from "@/hooks/chats/use-initial-chat-handoff-driver";
-import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
-import { captureComposerDraftDeliveries } from "@/lib/drafts/draft-mirror-coordinator";
 import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { createMessageSessionHarness } from "./message-session-harness";
 
-it("takes the modal draft at sandbox handoff and owes no delete until the fallback is delivered", async () => {
+it("keeps the modal take through sandbox creation and owes deletion after the fallback is returned", async () => {
   const ledger = await LandingSendsTestMain.start(null);
   onTestFinished(() => ledger.remove());
   installDesktopLandingSends(ledger.openWindow("renderer").landingSends);
@@ -138,31 +138,21 @@ it("takes the modal draft at sandbox handoff and owes no delete until the fallba
   const first = session.sent.find(({ kind }) => kind === "send");
   if (first?.kind !== "send") throw new Error("expected fallback send");
   expect(first.accountContext).toEqual(accountContext);
-  act(() => session.rejectSend(first.clientActionId, "Retry the message"));
-  const address = { epicId, chatId };
-  await waitFor(() =>
-    expect(readComposerDraftSnapshot(address).content).toEqual(MESSAGE_CONTENT),
-  );
-  expect(ledger.view().deliveries).toEqual([]);
-
-  const sent = session.handle.store.getState().sendMessage({
-    content: MESSAGE_CONTENT,
-    sender: { type: "user", userId },
-    settings: PICKED_SETTINGS,
-    attachments: [],
-    deliveryPolicy: "auto",
-    restore: {
-      content: MESSAGE_CONTENT,
-      browserAnnotations: [],
-      ...captureComposerDraftDeliveries(address, SANDBOX_HOST),
-    },
+  await act(async () => {
+    session.rejectSend(first.clientActionId, "Retry the message");
+    await ledger.service.flush();
+    ledger.clock.advance(1_000);
   });
-  if (sent === null) throw new Error("expected a retry");
-  act(() => session.startDelivery(sent.messageId));
-  expect(ledger.view().deliveries).toContainEqual(
-    expect.objectContaining({
-      draftId,
-      deleteTarget: { hostId: TASK_PIN_HOST, accountId: userId },
-    }),
-  );
+  expect(
+    await readFile(
+      join(ledger.directory, "composer-drafts-by-task.json"),
+      "utf8",
+    ),
+  ).toContain("fix the login bug");
+  expect(ledger.view().deliveries).toMatchObject([
+    { draftId, deleteTarget: { hostId: TASK_PIN_HOST, accountId: userId } },
+  ]);
+  expect(
+    await readFile(join(ledger.directory, "landing-sends.json"), "utf8"),
+  ).not.toContain(first.clientActionId);
 });

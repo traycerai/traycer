@@ -5306,16 +5306,24 @@ export class DesktopStateService {
     });
   }
 
-  restoreChatDraftTake(take: DraftTake): boolean {
+  canRestoreChatDraftTake(take: DraftTake, newAddress: boolean): boolean {
     if (take.clearGeneration !== this.ledger.cutoffs.clearGeneration)
       return false;
     const slot = this.draftTakeSlot(take.address);
+    return slot === null
+      ? newAddress
+      : slot.draftId === take.freshId && !slot.used;
+  }
+
+  restoreChatDraftTake(take: DraftTake, newAddress: boolean): boolean {
+    if (!this.canRestoreChatDraftTake(take, newAddress)) return false;
     const submitted = parseMirroredDraftRow(take.submitted);
-    if (slot?.draftId !== take.freshId || slot.used || submitted === null)
-      return false;
+    if (submitted === null) return false;
     this.installDraftTakeSlot(take.address, {
-      ...slot,
-      row: moveDraftPayload(submitted, slot.draftId),
+      draftId: take.freshId,
+      row: moveDraftPayload(submitted, take.freshId),
+      editId: null,
+      leased: true,
       used: true,
     });
     return true;

@@ -586,7 +586,7 @@ async function settleImportedHandoff(
       selectInitialChatHandoff(store.getState(), handoff),
       handoff,
     );
-  await waitFor(Math.max(0, deadline - Date.now()), signal);
+  await waitForLandingSendDeadline(handoff.createdAt, signal);
   let landed: boolean | null = null;
   for (let retries = 0; current(); retries += 1) {
     try {
@@ -713,7 +713,7 @@ async function settleAtDeadline(
   // Preserve the time a recovered stamp became actionable, including when
   // its first complete view reached this document before the driver mounted.
   let readyBy = readinessDeadline();
-  await waitFor(Math.max(0, deadlineOf(stamp) - Date.now()), signal);
+  await waitForLandingSendDeadline(stamp.sentAt, signal);
   let resumedReadyBy: number | null = null;
   let readRetries = 0;
   for (;;) {
@@ -764,6 +764,27 @@ async function settleAtDeadline(
       readRetries += 1;
     }
   }
+}
+
+/** Wait for the shared first-message deadline from the saved dispatch time. */
+export function waitForLandingSendDeadline(
+  sentAt: number,
+  signal: AbortSignal,
+): Promise<void> {
+  return waitFor(
+    Math.max(0, sentAt + HELD_LANDING_SEND_DEADLINE_MS - Date.now()),
+    signal,
+  );
+}
+
+/** At the deadline, a complete view from the sending host can prove absence. */
+export async function readInitialChatAtDeadline(
+  target: DeadlineTarget & { readonly chatId: string },
+  deps: HeldLandingSendsDeps,
+): Promise<"exists" | "absent" | "unknown"> {
+  const decision = await decideAtDeadline(target, deps, lateReadinessUntil(0));
+  if (decision === "landed") return "exists";
+  return decision === "deadline-absent" ? "absent" : "unknown";
 }
 
 function deadlineReadinessUntil(deadline: number, startedAt: number): number {

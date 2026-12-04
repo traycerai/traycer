@@ -1,5 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { subscribeRemoteSessionReadiness } from "@traycer-clients/shared/host-transport/remote/index";
+import { startHeldChatDraftTakes } from "@/lib/epics/held-chat-draft-takes";
 import { startHeldLandingSends } from "@/lib/epics/held-landing-sends";
 import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
@@ -8,6 +9,15 @@ import {
   getHostBindingSnapshot,
   subscribeHostBindingSnapshot,
 } from "@/lib/host/runtime";
+
+import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
+
+function clientFor(hostId: string) {
+  const client = resolveNamedHostClient(getHostBindingSnapshot(), hostId);
+  return dialableHostEndpoint(client?.getActiveHost() ?? null) === null
+    ? null
+    : client;
+}
 
 function subscribeClientChanges(listener: () => void): () => void {
   let directorySubscription =
@@ -34,12 +44,6 @@ function subscribeClientChanges(listener: () => void): () => void {
 export function HeldLandingSendsDriver(): ReactNode {
   useEffect(() => {
     if (!desktopLandingSends()) return undefined;
-    const clientFor = (hostId: string) => {
-      const client = resolveNamedHostClient(getHostBindingSnapshot(), hostId);
-      return dialableHostEndpoint(client?.getActiveHost() ?? null) === null
-        ? null
-        : client;
-    };
     return startHeldLandingSends({
       windowStartedAt: performance.timeOrigin,
       clientFor,
@@ -47,5 +51,14 @@ export function HeldLandingSendsDriver(): ReactNode {
       subscribeClientChanges,
     });
   }, []);
+  const hydrated = useWindowsBridgeHydrated();
+  useEffect(() => {
+    if (!desktopLandingSends() || !hydrated) return undefined;
+    return startHeldChatDraftTakes({
+      windowStartedAt: performance.timeOrigin,
+      clientFor,
+      subscribeClientChanges,
+    });
+  }, [hydrated]);
   return null;
 }

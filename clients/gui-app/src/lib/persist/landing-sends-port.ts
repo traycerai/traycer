@@ -9,6 +9,7 @@ import {
 } from "@traycer-clients/shared/landing-send-operations";
 import type {
   ChatDraftSendScope,
+  ChatDraftTakeProjection,
   DesktopDraftDelivery,
   LandingDraftDeleteTarget,
   LandingDraftRetirementSnapshot,
@@ -475,17 +476,38 @@ export function reserveDesktopSandboxDraft(
   return answer.kind === "chat-draft-send-tracked";
 }
 
+export function prepareDesktopSandboxDraftReturn(
+  sandboxSendId: string,
+  accountId: string | null,
+  address: DraftTakeAddress | null,
+): "ordinary" | "slot" | "displaced" | "held" | "cleared" {
+  if (bridge === null || accountId === null) return "ordinary";
+  const answer = callLandingRetirement({
+    kind: "prepare-sandbox-draft-return",
+    sandboxSendId,
+    accountId,
+    address,
+  });
+  heard(answer);
+  if (answer.kind !== "chat-draft-send-settled") return "held";
+  return answer.returned === undefined || answer.returned === "saved"
+    ? "ordinary"
+    : answer.returned;
+}
+
 export function finishDesktopSandboxDraftReturn(
   sandboxSendId: string,
   accountId: string | null,
-): void {
-  if (bridge === null || accountId === null) return;
-  heard(
-    callLandingRetirement({
-      kind: "finish-sandbox-draft-return",
-      sandboxSendId,
-      accountId,
-    }),
+): boolean {
+  if (bridge === null || accountId === null) return true;
+  const answer = callLandingRetirement({
+    kind: "finish-sandbox-draft-return",
+    sandboxSendId,
+    accountId,
+  });
+  heard(answer);
+  return (
+    answer.kind === "chat-draft-send-settled" && answer.returned !== "held"
   );
 }
 
@@ -532,10 +554,19 @@ export function settleDesktopChatDraftSend(
     observeDesktopChatDraftSends(scope, [messageId]);
     return false;
   }
+  return returnDesktopDraftTake(scope, messageId, {});
+}
+
+export function returnDesktopDraftTake(
+  scope: ChatDraftSendScope,
+  messageId: string,
+  evidence: { queueEdit?: true; clientActionId?: string; fromChat?: true },
+): boolean {
   const answer = callLandingRetirement({
     kind: "refuse-chat-draft-send",
     scope,
     messageId,
+    ...evidence,
   });
   if (
     answer.kind === "chat-draft-send-settled" &&
@@ -564,6 +595,17 @@ export function prepareDesktopChatImageRetry(
       clientActionId,
     }).kind === "chat-draft-send-tracked"
   );
+}
+
+export function readDesktopChatDraftTakes(
+  accountId: string,
+): readonly ChatDraftTakeProjection[] | null {
+  if (bridge === null) return [];
+  const answer = callLandingRetirement({
+    kind: "read-chat-draft-takes",
+    accountId,
+  });
+  return answer.kind === "chat-draft-takes" ? answer.takes : null;
 }
 
 export function readDesktopDisplacedChatDrafts(
@@ -605,31 +647,19 @@ export function settleDesktopQueueEditDraft(
   scope: ChatDraftSendScope | null,
   actionId: string,
   accepted: boolean,
-): void {
-  if (bridge === null || scope === null) return;
-  const answer = callLandingRetirement(
-    accepted
-      ? {
-          kind: "confirm-chat-draft-sends",
-          scope,
-          messageIds: [actionId],
-          queueEdit: true,
-        }
-      : {
-          kind: "refuse-chat-draft-send",
-          scope,
-          messageId: actionId,
-          queueEdit: true,
-        },
+): boolean {
+  if (bridge === null || scope === null) return false;
+  if (!accepted)
+    return returnDesktopDraftTake(scope, actionId, { queueEdit: true });
+  heard(
+    callLandingRetirement({
+      kind: "confirm-chat-draft-sends",
+      scope,
+      messageIds: [actionId],
+      queueEdit: true,
+    }),
   );
-  if (
-    answer.kind === "chat-draft-send-settled" &&
-    (answer.returned === "slot" ||
-      answer.returned === "cleared" ||
-      answer.returned === "held")
-  )
-    mainDraftHandBacks.add(actionId);
-  heard(answer);
+  return false;
 }
 
 /** A null answer holds proof until main can read its pending edits. */
