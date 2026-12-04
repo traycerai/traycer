@@ -48,7 +48,7 @@ export interface CliEnvironmentCloud {
   readonly signInRejected: () => boolean;
   readonly synchronize: () => Promise<SignInSync>;
   readonly sendTask: TaskBearerSender;
-  readonly lease: BearerLease;
+  readonly bindLease: (lease: BearerLease) => void;
 }
 
 /** Strict callers keep the sign-in with which their operation began. */
@@ -89,7 +89,7 @@ function createEnvironmentCloud(
   originalToken: string,
 ): CliEnvironmentCloud {
   const originalFamily = readAccessTokenFamilyId(originalToken);
-  const lease: BearerLease = new MutableBearerLease(auth.token, auth.userId);
+  let lease: BearerLease = new MutableBearerLease(auth.token, auth.userId);
   let verifiedToken: string | null = followAccount ? null : auth.token;
   let refreshSpent = false;
   let taskRefresh: {
@@ -121,7 +121,6 @@ function createEnvironmentCloud(
           stored.user.id !== auth.userId ||
           stored.token.length === 0 ||
           (followAccount &&
-            originalFamily !== null &&
             readAccessTokenFamilyId(stored.token) !== originalFamily)
         ) {
           verifiedToken = null;
@@ -141,6 +140,11 @@ function createEnvironmentCloud(
     const next = readTail.then(read, read);
     readTail = next;
     return next;
+  };
+
+  const bindLease = (next: BearerLease): void => {
+    lease = next;
+    verifiedToken = null;
   };
 
   const refreshSignIn = async (
@@ -381,6 +385,6 @@ function createEnvironmentCloud(
     signInRejected: () => rejected,
     synchronize,
     sendTask,
-    lease,
+    bindLease,
   };
 }

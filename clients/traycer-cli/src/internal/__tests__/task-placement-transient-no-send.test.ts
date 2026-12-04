@@ -52,6 +52,7 @@ describe("remote task placement transient preflight", () => {
         return syncCount <= 2 ? "valid" : "transient";
       },
       async () => "unreachable",
+      () => undefined,
     );
     relay = new FakeRelayHost();
     relayFactory.current = relay.factory;

@@ -67,6 +67,7 @@ export function taskCloud(email: string | null): TaskCloud {
     () => "tok",
     async () => "valid",
     async (_refused, _signal) => "not-own",
+    () => undefined,
   );
 }
 
@@ -75,6 +76,7 @@ export function taskCloudWithState(
   bearer: TaskCloud["bearer"],
   synchronize: TaskCloud["synchronize"],
   refreshSignIn: (refused: string, signal: AbortSignal) => Promise<OwnRefresh>,
+  bindLease: TaskCloud["bindLease"],
 ): TaskCloud {
   const user = createAuthenticatedUserFixture({});
   const cloud: TaskCloud = {
@@ -85,7 +87,6 @@ export function taskCloudWithState(
       teamSubscriptions: [acmeTeamSubscription()],
     },
     environment: unusedEnvironmentCloud(),
-    allowsFamilyChange: true,
     sendTask: async (request) => {
       const sent = request.bearer ?? (await checkedTaskBearer(cloud));
       const answer = await request.send(sent);
@@ -109,11 +110,7 @@ export function taskCloudWithState(
     },
     bearer,
     synchronize,
-    lease: {
-      identity: { userId: user.user.id },
-      getBearerToken: bearer,
-      rotate: () => undefined,
-    },
+    bindLease,
   };
   return cloud;
 }

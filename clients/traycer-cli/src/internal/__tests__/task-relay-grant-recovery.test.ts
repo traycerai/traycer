@@ -16,6 +16,7 @@ import { FakeRelayHost } from "../../../../shared/host-transport/remote/__tests_
 import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
 import { unsignedJwt } from "../../../../shared/test-fixtures/unsigned-jwt";
 import { PLAIN_DISPATCH } from "../host-rpc";
+import { CliError, CLI_ERROR_CODES } from "../../runner/errors";
 import { openTaskPlacement, readTaskCloud } from "../task-placement";
 import { hostRow } from "./task-cloud-test-support";
 
@@ -166,18 +167,17 @@ describe("remote placement attach-grant recovery", () => {
       expectedRefreshBearers: [`Bearer ${opaqueA}`],
       refusalStatus: null,
       rotateBeforePlacement: false,
+      expectSignInRejection: false,
     },
     {
-      label: "family-bearing successor",
+      label: "family-bearing successor after first 401",
       original: familylessOriginal,
       successor: familyBearingB,
-      expectedAttachBearers: [
-        `Bearer ${familylessOriginal}`,
-        `Bearer ${familyBearingB}`,
-      ],
+      expectedAttachBearers: [`Bearer ${familylessOriginal}`],
       expectedRefreshBearers: [`Bearer ${familylessOriginal}`],
       refusalStatus: null,
       rotateBeforePlacement: false,
+      expectSignInRejection: true,
     },
     {
       label: "family-bearing successor adopted before placement",
@@ -187,6 +187,7 @@ describe("remote placement attach-grant recovery", () => {
       expectedRefreshBearers: [],
       refusalStatus: null,
       rotateBeforePlacement: true,
+      expectSignInRejection: true,
     },
     {
       label: "typed membership refusal",
@@ -196,6 +197,7 @@ describe("remote placement attach-grant recovery", () => {
       expectedRefreshBearers: [],
       refusalStatus: 403,
       rotateBeforePlacement: false,
+      expectSignInRejection: false,
     },
   ])(
     "handles the actual relay grant with $label",
@@ -206,6 +208,7 @@ describe("remote placement attach-grant recovery", () => {
       expectedRefreshBearers,
       refusalStatus,
       rotateBeforePlacement,
+      expectSignInRejection,
     }) => {
       await saveToken(original);
       relay = new FakeRelayHost();
@@ -267,14 +270,26 @@ describe("remote placement attach-grant recovery", () => {
       });
       if (rotateBeforePlacement && successor !== null)
         await saveToken(successor);
-      const placement = await openTaskPlacement(
-        cloud,
-        hostRow("remote-host", "Synthetic host", {
-          publicKey: Buffer.from(relay.hostStaticPublicKey).toString(
-            "base64url",
-          ),
-        }),
-      );
+      const row = hostRow("remote-host", "Synthetic host", {
+        publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
+      });
+      if (rotateBeforePlacement) {
+        const placementError = await openTaskPlacement(cloud, row).then(
+          () => null,
+          (error: unknown) => error,
+        );
+        expect(placementError).toBeInstanceOf(CliError);
+        if (!(placementError instanceof CliError))
+          throw new Error("family change did not return a CLI sign-in error");
+        expect(placementError.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
+        expect(placementError.message).toBe(
+          "traycer: sign in again with `traycer login`, then retry.",
+        );
+        expect(attachBearers).toEqual([]);
+        expect(refreshBearers).toEqual([]);
+        return;
+      }
+      const placement = await openTaskPlacement(cloud, row);
       try {
         let requestError: unknown;
         try {
@@ -293,13 +308,24 @@ describe("remote placement attach-grant recovery", () => {
               "TEAM_MEMBERSHIP_REQUIRED",
             );
           }
+        if (expectSignInRejection) {
+          expect(requestError).toBeInstanceOf(CliError);
+          if (!(requestError instanceof CliError))
+            throw new Error("family change did not return a CLI sign-in error");
+          expect(requestError.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
+          expect(requestError.message).toBe(
+            "traycer: sign in again with `traycer login`, then retry.",
+          );
+        }
         expect(attachBearers).toEqual(expectedAttachBearers);
         expect(refreshBearers).toEqual(expectedRefreshBearers);
         expect(relay.attachGrants).toEqual(
-          refusalStatus === null ? ["synthetic-relay-grant"] : [],
+          refusalStatus === null && !expectSignInRejection
+            ? ["synthetic-relay-grant"]
+            : [],
         );
         expect(relay.unaryRequests).toHaveLength(
-          refusalStatus === null ? 1 : 0,
+          refusalStatus === null && !expectSignInRejection ? 1 : 0,
         );
       } finally {
         placement.close();

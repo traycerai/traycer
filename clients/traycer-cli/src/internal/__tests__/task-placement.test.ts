@@ -194,6 +194,7 @@ describe("readTaskHosts", () => {
       () => token,
       async () => "valid",
       refreshSignIn,
+      () => undefined,
     );
 
     await expect(readTaskHosts(cloud)).resolves.toEqual([
@@ -214,6 +215,7 @@ describe("readTaskHosts", () => {
       () => "original-token",
       async () => "valid",
       refreshSignIn,
+      () => undefined,
     );
 
     const error = await rejection(() => readTaskHosts(changedCloud));
@@ -228,6 +230,7 @@ describe("readTaskHosts", () => {
       () => "must-not-be-read",
       async () => "lost",
       async () => "not-own",
+      () => undefined,
     );
 
     const error = await rejection(() => readTaskHosts(cloud));
@@ -243,6 +246,7 @@ describe("readTaskHosts", () => {
       () => "current-token",
       async () => "valid",
       refreshSignIn,
+      () => undefined,
     );
 
     const error = await rejection(() => readTaskHosts(cloud));
@@ -259,6 +263,7 @@ describe("readTaskHosts", () => {
       () => "current-token",
       async () => "valid",
       refreshSignIn,
+      () => undefined,
     );
 
     const error = await rejection(() => readTaskHosts(cloud));
@@ -281,6 +286,7 @@ describe("readTaskHosts", () => {
       () => token,
       async () => "valid",
       refreshSignIn,
+      () => undefined,
     );
 
     const error = await rejection(() => readTaskHosts(rotatingCloud));

@@ -90,7 +90,6 @@ export interface CreateRemoteTransportOptions<
   readonly bearer: BearerSourceProvider;
   readonly beforeGrant?: (stillAsked: () => boolean) => Promise<boolean>;
   readonly mintSignal?: AbortSignal;
-  readonly allowTaskFamilyChange?: boolean;
   readonly sendGrant?: (
     token: string,
     send: (token: string) => Promise<RelayPassMintOutcome>,
@@ -330,9 +329,7 @@ export function createRemoteHostTransport<
         const source = bearer();
         if (source === null) return null;
         const token = deriveBearerToken(source);
-        return token !== null &&
-          (options.allowTaskFamilyChange === true ||
-            readAccessTokenFamilyId(token) === family)
+        return token !== null && readAccessTokenFamilyId(token) === family
           ? { source, token }
           : null;
       };
@@ -387,7 +384,8 @@ export function createRemoteHostTransport<
         const canRetryInNewEra = (): boolean => {
           const latest = currentBearer();
           return (
-            options.allowTaskFamilyChange === true &&
+            options.sendGrant !== undefined &&
+            family === null &&
             latest !== null &&
             latest.token !== token &&
             isIssuedHostTokenEra(options.hostTokens.era(options.userId)) &&
@@ -413,7 +411,8 @@ export function createRemoteHostTransport<
               token,
               (bearer) => {
                 if (
-                  options.allowTaskFamilyChange === true &&
+                  options.sendGrant !== undefined &&
+                  family === null &&
                   currentBearer()?.token === bearer &&
                   stillAsked()
                 )
