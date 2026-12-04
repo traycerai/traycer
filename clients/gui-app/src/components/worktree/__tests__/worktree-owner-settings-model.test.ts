@@ -88,12 +88,7 @@ function baseInput(
   overrides: Partial<OwnerSettingsHeaderInput>,
 ): OwnerSettingsHeaderInput {
   return {
-    ownerKind: "chat",
-    chatSettings: BASE_CHAT_SETTINGS,
-    tuiHarnessId: null,
-    tuiModel: null,
-    tuiReasoningEffort: null,
-    tuiProfileId: null,
+    settings: BASE_CHAT_SETTINGS,
     harnesses: [claudeHarnessEntry()],
     profiles: [],
     ...overrides,
@@ -105,7 +100,7 @@ describe("deriveOwnerSettingsHeader", () => {
     const profileId = "profile-1";
     const view = deriveOwnerSettingsHeader(
       baseInput({
-        chatSettings: {
+        settings: {
           ...BASE_CHAT_SETTINGS,
           serviceTier: "fast",
           profileId,
@@ -138,7 +133,7 @@ describe("deriveOwnerSettingsHeader", () => {
 
     const view = deriveOwnerSettingsHeader(
       baseInput({
-        chatSettings: {
+        settings: {
           ...BASE_CHAT_SETTINGS,
           model: "claude-fable-5",
         },
@@ -158,7 +153,7 @@ describe("deriveOwnerSettingsHeader", () => {
       }),
     );
 
-    expect(view?.modelLabel).toBe("Fable 5 (1M)");
+    expect(view.modelLabel).toBe("Fable 5 (1M)");
   });
 
   it.each([
@@ -171,11 +166,11 @@ describe("deriveOwnerSettingsHeader", () => {
     // rendering behind a closed padlock again.
     const view = deriveOwnerSettingsHeader(
       baseInput({
-        chatSettings: { ...BASE_CHAT_SETTINGS, permissionMode },
+        settings: { ...BASE_CHAT_SETTINGS, permissionMode },
       }),
     );
 
-    expect(view?.permissionMode).toBe(permissionMode);
+    expect(view.permissionMode).toBe(permissionMode);
   });
 
   it("badges the ambient profile when the provider has two or more", () => {
@@ -183,7 +178,7 @@ describe("deriveOwnerSettingsHeader", () => {
     // ambient row's `profileCommitId()` of null and earns its own mark.
     const view = deriveOwnerSettingsHeader(
       baseInput({
-        chatSettings: { ...BASE_CHAT_SETTINGS, profileId: null },
+        settings: { ...BASE_CHAT_SETTINGS, profileId: null },
         profiles: [
           providerProfile("ambient", "ambient", "Terminal account"),
           providerProfile("profile-1", "managed", "Work account"),
@@ -191,7 +186,7 @@ describe("deriveOwnerSettingsHeader", () => {
       }),
     );
 
-    expect(view?.profileAccentDot?.label).toBe("Terminal account");
+    expect(view.profileAccentDot?.label).toBe("Terminal account");
   });
 
   it("omits the accent dot when the provider has a single profile", () => {
@@ -199,21 +194,21 @@ describe("deriveOwnerSettingsHeader", () => {
     const profileId = "profile-1";
     const view = deriveOwnerSettingsHeader(
       baseInput({
-        chatSettings: { ...BASE_CHAT_SETTINGS, profileId },
+        settings: { ...BASE_CHAT_SETTINGS, profileId },
         profiles: [providerProfile(profileId, "managed", "Work account")],
       }),
     );
 
-    expect(view?.profileAccentDot).toBeNull();
+    expect(view.profileAccentDot).toBeNull();
   });
 
   it("falls back to raw slugs when the catalog is empty", () => {
     const view = deriveOwnerSettingsHeader(baseInput({ harnesses: [] }));
 
     expect(view).not.toBeNull();
-    expect(view?.harnessName).toBe(BASE_CHAT_SETTINGS.harnessId);
-    expect(view?.modelLabel).toBe(BASE_CHAT_SETTINGS.model);
-    expect(view?.reasoningLabel).toBe(BASE_CHAT_SETTINGS.reasoningEffort);
+    expect(view.harnessName).toBe(BASE_CHAT_SETTINGS.harnessId);
+    expect(view.modelLabel).toBe(BASE_CHAT_SETTINGS.model);
+    expect(view.reasoningLabel).toBe(BASE_CHAT_SETTINGS.reasoningEffort);
   });
 
   it("omits the accent dot when the profile id isn't in the profiles list", () => {
@@ -221,7 +216,7 @@ describe("deriveOwnerSettingsHeader", () => {
     // guessing a color from an opaque host-generated id.
     const view = deriveOwnerSettingsHeader(
       baseInput({
-        chatSettings: { ...BASE_CHAT_SETTINGS, profileId: "unknown-profile" },
+        settings: { ...BASE_CHAT_SETTINGS, profileId: "unknown-profile" },
         profiles: [
           providerProfile("other-profile", "managed", "Other"),
           providerProfile("third-profile", "managed", "Third"),
@@ -229,18 +224,18 @@ describe("deriveOwnerSettingsHeader", () => {
       }),
     );
 
-    expect(view?.profileAccentDot).toBeNull();
+    expect(view.profileAccentDot).toBeNull();
   });
 
   it("omits the accent dot when the provider cache is cold", () => {
     const view = deriveOwnerSettingsHeader(
       baseInput({
-        chatSettings: { ...BASE_CHAT_SETTINGS, profileId: null },
+        settings: { ...BASE_CHAT_SETTINGS, profileId: null },
         profiles: [],
       }),
     );
 
-    expect(view?.profileAccentDot).toBeNull();
+    expect(view.profileAccentDot).toBeNull();
   });
 
   it.each([{ serviceTier: null }, { serviceTier: "" }])(
@@ -248,11 +243,11 @@ describe("deriveOwnerSettingsHeader", () => {
     ({ serviceTier }) => {
       const view = deriveOwnerSettingsHeader(
         baseInput({
-          chatSettings: { ...BASE_CHAT_SETTINGS, serviceTier },
+          settings: { ...BASE_CHAT_SETTINGS, serviceTier },
         }),
       );
 
-      expect(view?.serviceTierLabel).toBeNull();
+      expect(view.serviceTierLabel).toBeNull();
     },
   );
 
@@ -261,110 +256,13 @@ describe("deriveOwnerSettingsHeader", () => {
     ({ reasoningEffort }) => {
       const view = deriveOwnerSettingsHeader(
         baseInput({
-          chatSettings: { ...BASE_CHAT_SETTINGS, reasoningEffort },
+          settings: { ...BASE_CHAT_SETTINGS, reasoningEffort },
         }),
       );
 
-      expect(view?.reasoningLabel).toBeNull();
+      expect(view.reasoningLabel).toBeNull();
     },
   );
-
-  it("resolves harness + model for a TUI agent, nulling chat-only fields", () => {
-    const view = deriveOwnerSettingsHeader(
-      baseInput({
-        ownerKind: "terminal-agent",
-        chatSettings: null,
-        tuiHarnessId: "claude",
-        tuiModel: "sonnet-4.5",
-      }),
-    );
-
-    expect(view).toEqual({
-      harnessId: "claude",
-      harnessName: "Claude Code",
-      modelLabel: "Claude Sonnet 4.5",
-      reasoningLabel: null,
-      serviceTierLabel: null,
-      profileAccentDot: null,
-      permissionMode: null,
-    });
-  });
-
-  it("resolves managed-profile TUI identity: badge, model, and effort", () => {
-    const profileId = "profile-1";
-    const view = deriveOwnerSettingsHeader(
-      baseInput({
-        ownerKind: "terminal-agent",
-        chatSettings: null,
-        tuiHarnessId: "claude",
-        tuiModel: "sonnet-4.5",
-        tuiReasoningEffort: "high",
-        tuiProfileId: profileId,
-        profiles: [
-          providerProfile("ambient", "ambient", "Terminal account"),
-          providerProfile(profileId, "managed", "Work account"),
-        ],
-      }),
-    );
-
-    expect(view).toEqual({
-      harnessId: "claude",
-      harnessName: "Claude Code",
-      modelLabel: "Claude Sonnet 4.5",
-      reasoningLabel: "High",
-      serviceTierLabel: null,
-      profileAccentDot: {
-        profileId,
-        accentColor: null,
-        label: "Work account",
-      },
-      permissionMode: null,
-    });
-  });
-
-  it("keeps ambient TUI agents unbadged even when the provider has multiple profiles", () => {
-    // Terminal ambient is the bare harness mark - unlike chats, which badge the
-    // ambient Terminal account once 2+ profiles exist.
-    const view = deriveOwnerSettingsHeader(
-      baseInput({
-        ownerKind: "terminal-agent",
-        chatSettings: null,
-        tuiHarnessId: "claude",
-        tuiModel: "sonnet-4.5",
-        tuiReasoningEffort: "medium",
-        tuiProfileId: null,
-        profiles: [
-          providerProfile("ambient", "ambient", "Terminal account"),
-          providerProfile("profile-1", "managed", "Work account"),
-        ],
-      }),
-    );
-
-    expect(view?.profileAccentDot).toBeNull();
-    expect(view?.reasoningLabel).toBe("Medium");
-    expect(view?.serviceTierLabel).toBeNull();
-  });
-
-  it("degrades a tombstoned/unknown TUI profile to bare harness with no badge", () => {
-    const view = deriveOwnerSettingsHeader(
-      baseInput({
-        ownerKind: "terminal-agent",
-        chatSettings: null,
-        tuiHarnessId: "claude",
-        tuiModel: "sonnet-4.5",
-        tuiReasoningEffort: "high",
-        tuiProfileId: "deleted-profile",
-        profiles: [
-          providerProfile("ambient", "ambient", "Terminal account"),
-          providerProfile("profile-1", "managed", "Work account"),
-        ],
-      }),
-    );
-
-    expect(view?.profileAccentDot).toBeNull();
-    expect(view?.modelLabel).toBe("Claude Sonnet 4.5");
-    expect(view?.reasoningLabel).toBe("High");
-  });
 
   describe("serviceTierLabel", () => {
     function withTiers(
@@ -392,19 +290,19 @@ describe("deriveOwnerSettingsHeader", () => {
     it("resolves the advertised name of the chosen tier", () => {
       const view = deriveOwnerSettingsHeader(
         baseInput({
-          chatSettings: { ...BASE_CHAT_SETTINGS, serviceTier: "ultrafast" },
+          settings: { ...BASE_CHAT_SETTINGS, serviceTier: "ultrafast" },
           harnesses: withTiers(TIERS),
         }),
       );
 
-      expect(view?.serviceTierLabel).toBe("Ultrafast");
+      expect(view.serviceTierLabel).toBe("Ultrafast");
     });
 
     it("resolves the advertised default tier label for a stored request", () => {
       const entry = claudeHarnessEntry();
       const view = deriveOwnerSettingsHeader(
         baseInput({
-          chatSettings: { ...BASE_CHAT_SETTINGS, serviceTier: "priority" },
+          settings: { ...BASE_CHAT_SETTINGS, serviceTier: "priority" },
           harnesses: [
             {
               ...entry,
@@ -420,86 +318,18 @@ describe("deriveOwnerSettingsHeader", () => {
         }),
       );
 
-      expect(view?.serviceTierLabel).toBe("Flex");
+      expect(view.serviceTierLabel).toBe("Flex");
     });
 
     it("falls back to the raw id when the catalog has no matching tier", () => {
       const view = deriveOwnerSettingsHeader(
         baseInput({
-          chatSettings: { ...BASE_CHAT_SETTINGS, serviceTier: "ultrafast" },
+          settings: { ...BASE_CHAT_SETTINGS, serviceTier: "ultrafast" },
           harnesses: withTiers([{ id: "priority", label: "Fast" }]),
         }),
       );
 
-      expect(view?.serviceTierLabel).toBe("ultrafast");
+      expect(view.serviceTierLabel).toBe("ultrafast");
     });
-  });
-
-  it("never shows a speed tier for TUI agents (no serviceTier on the record)", () => {
-    const view = deriveOwnerSettingsHeader(
-      baseInput({
-        ownerKind: "terminal-agent",
-        chatSettings: null,
-        tuiHarnessId: "claude",
-        tuiModel: "sonnet-4.5",
-        tuiReasoningEffort: "high",
-        tuiProfileId: "profile-1",
-        profiles: [
-          providerProfile("ambient", "ambient", "Terminal account"),
-          providerProfile("profile-1", "managed", "Work account"),
-        ],
-      }),
-    );
-
-    expect(view?.serviceTierLabel).toBeNull();
-  });
-
-  it("falls back to the raw slug for a TUI agent when the catalog is empty", () => {
-    const view = deriveOwnerSettingsHeader(
-      baseInput({
-        ownerKind: "terminal-agent",
-        chatSettings: null,
-        tuiHarnessId: "claude",
-        tuiModel: "sonnet-4.5",
-        harnesses: [],
-      }),
-    );
-
-    expect(view?.harnessName).toBe("claude");
-    expect(view?.modelLabel).toBe("sonnet-4.5");
-  });
-
-  it("returns a null modelLabel for a TUI agent with no selected model", () => {
-    const view = deriveOwnerSettingsHeader(
-      baseInput({
-        ownerKind: "terminal-agent",
-        chatSettings: null,
-        tuiHarnessId: "claude",
-        tuiModel: null,
-      }),
-    );
-
-    expect(view?.modelLabel).toBeNull();
-  });
-
-  it("returns null for a chat with no persisted settings", () => {
-    const view = deriveOwnerSettingsHeader(
-      baseInput({ ownerKind: "chat", chatSettings: null }),
-    );
-
-    expect(view).toBeNull();
-  });
-
-  it("returns null for a terminal agent with no harness", () => {
-    const view = deriveOwnerSettingsHeader(
-      baseInput({
-        ownerKind: "terminal-agent",
-        chatSettings: null,
-        tuiHarnessId: null,
-        tuiModel: "sonnet-4.5",
-      }),
-    );
-
-    expect(view).toBeNull();
   });
 });

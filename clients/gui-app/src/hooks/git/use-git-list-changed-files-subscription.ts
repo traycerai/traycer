@@ -23,6 +23,7 @@ import {
   type RepoMode,
   type RepoState,
 } from "@traycer/protocol/host/git-schemas";
+import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
 import { gitQueryKeys } from "@/lib/query-keys/git-query-keys";
 import { writeGitListChangedFilesResponse } from "@/lib/git/write-list-changed-files-response";
 import {
@@ -379,8 +380,16 @@ export function useGitListChangedFilesSubscription(args: {
     [args.hostId, args.runningDir, args.ignoreWhitespace, args.enabled],
   );
 
+  const hostUpdateRetries = useRetryOnHostUpdate(args.hostId, () => {
+    const key = entryKeyFor({ ...stableArgs, wsStreamClient });
+    return key !== null && subscriptions.get(key)?.terminated === true;
+  });
+
   // Local effect to manage this hook's subscription lifecycle.
   useEffect(() => {
+    // Every reader of a stopped entry hears the same update and lets go of it,
+    // so the entry leaves the map and the first one back opens a fresh one.
+    void hostUpdateRetries;
     if (
       !stableArgs.enabled ||
       stableArgs.hostId === null ||
@@ -438,7 +447,7 @@ export function useGitListChangedFilesSubscription(args: {
         notifyEntryChanged(key);
       }
     };
-  }, [stableArgs, queryClient, wsStreamClient]);
+  }, [stableArgs, queryClient, wsStreamClient, hostUpdateRetries]);
 
   // Read current cache state via useQuery with disabled fetching.
   // The subscription effect above feeds cache updates, so this renders

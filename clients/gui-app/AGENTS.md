@@ -203,14 +203,14 @@ both through the one seam (`useMakeActiveHost`); no other picker writes it, and
 bridge. Surface pickers write a per-surface pin (`useSurfaceHostPin`), and a
 surface with no usable pin resolves its default before `useEffectiveHostId()`.
 Task panels (git diff, file tree, browsers, new terminal) first default to
-the sole known host across the task's GUI and terminal agents. Zero or
+the sole known host across the task's agents. Zero or
 multiple agent hosts fall back to `effective`. This derived default never
 writes a pin; composers and already-open tiles keep their separate
 placement/binding rules. The Pull Requests panel has no pin and no picker: it
 follows the canvas host (`useCanvasHostId`), because every host serves the
 same cloud-backed list.
 Git Diff's automatic root selection must not latch a host: workspace bindings
-can arrive before GUI/TUI agent records. Explicit workspace picks still latch.
+can arrive before agent records. Explicit workspace picks still latch.
 Palette browser and new-terminal flows read the target task projection and
 share their sidebar's surface pin through `useActiveEpicSurfaceHostPin`.
 

@@ -45,18 +45,21 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
 
   beforeEach(() => {
     pool = new PoolArmClient();
-    publishEnvironmentArmScope({
-      poolHostId: "pool-host-id",
-      client: pool,
-      viewerId: "viewer-1",
-      environmentIds: [FIRST_ENVIRONMENT, SECOND_ENVIRONMENT],
-      environmentIdByTeamId: new Map([[FIRST_TEAM, FIRST_ENVIRONMENT]]),
-      supported: new Set(["environment.communicationGraph.subscribe"]),
-    });
+    publishEnvironmentArmScope(
+      {
+        poolHostId: "pool-host-id",
+        client: pool,
+        viewerId: "viewer-1",
+        environmentIds: [FIRST_ENVIRONMENT, SECOND_ENVIRONMENT],
+        environmentIdByTeamId: new Map([[FIRST_TEAM, FIRST_ENVIRONMENT]]),
+        supported: new Set(["environment.communicationGraph.subscribe"]),
+      },
+      false,
+    );
   });
 
   afterEach(() => {
-    publishEnvironmentArmScope(null);
+    publishEnvironmentArmScope(null, false);
     resetHostConnectionRegistryForTest();
   });
 
@@ -250,7 +253,7 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
   });
 
   it("is settled with no arm to read", () => {
-    publishEnvironmentArmScope(null);
+    publishEnvironmentArmScope(null, false);
 
     const view = renderHook(() => useEnvironmentArmGraphEvents(EPIC_ID));
 

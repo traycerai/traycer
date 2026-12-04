@@ -130,6 +130,11 @@ vi.mock("../../../host/cgroup-relocation", async (importOriginal) => {
 
 vi.mock("../../../internal/host-rpc", () => ({
   callHostRpcAtEndpoint: MOCKS.callHostRpcAtEndpoint,
+  callHostUpdateRpcAtEndpoint: (
+    method: string,
+    params: unknown,
+    endpoint: unknown,
+  ) => MOCKS.callHostRpcAtEndpoint(method, params, endpoint),
   callHostRpcAtEndpointRequiringCapability:
     MOCKS.callHostRpcAtEndpointRequiringCapability,
   requireHostRpcCapabilityAtEndpoint: MOCKS.requireHostRpcCapabilityAtEndpoint,
@@ -647,6 +652,44 @@ describe("requestCooperativeShutdown", () => {
     expect(legacyRequest.onWirePayload).not.toHaveProperty("restartCause");
   });
 
+  it("gives recovery guidance before an exact update can address an unstamped released host", async () => {
+    MOCKS.readHostPidMetadata.mockResolvedValue({
+      ...LIVE_METADATA,
+      version: "1.5.4",
+    });
+    await expect(
+      requestStrictCooperativeShutdown(
+        "production",
+        "restart",
+        null,
+        undefined,
+        undefined,
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      message: expect.stringContaining(
+        "stop it from its terminal or service manager",
+      ),
+    });
+    expect(MOCKS.callHostRpcAtEndpoint).not.toHaveBeenCalled();
+  });
+
+  it("refuses to send a takeover claim to a live unstamped released host", async () => {
+    MOCKS.readHostPidMetadata.mockResolvedValue({
+      ...LIVE_METADATA,
+      version: "1.5.4",
+    });
+    await expect(
+      requestCooperativeShutdown("production", "takeover", "shutdown"),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      message: expect.stringContaining(
+        "process identity could not be verified",
+      ),
+    });
+    expect(MOCKS.callHostRpcAtEndpoint).not.toHaveBeenCalled();
+  });
+
   it("reports a commit denial as busy when an exact update stop requires cooperative shutdown", async () => {
     const exactHost = {
       ...LIVE_METADATA,
@@ -724,7 +767,7 @@ describe("requestCooperativeShutdown", () => {
       expect(
         MOCKS.callHostRpcAtEndpoint.mock.calls.map((call) => call[0]),
       ).toEqual(["lifecycle.claimShutdown", "lifecycle.releaseShutdown"]);
-      expect(manager).toHaveBeenCalledTimes(1);
+      expect(manager).toHaveBeenCalledTimes(2);
     } finally {
       rmSync(intentPath, { recursive: true, force: true });
     }

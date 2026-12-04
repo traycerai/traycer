@@ -62,6 +62,9 @@ function createSource(
     encodeBodyPeerAwareness: () => [],
     settleColdState: () => ({ accepted: false, reason: "not-held" as const }),
     sendBodyUpdate: () => ({ kind: "sent" }),
+    readBodyReplaySource: () => null,
+    retryArtifactBody: () => {},
+    setArtifactPublishedSeqDemand: () => {},
     renameArtifact: () => false,
     deleteArtifact: () => false,
     reparentArtifact: () => false,
@@ -74,14 +77,13 @@ function createSource(
     applyChatRecordTouches: () => {},
     applyChatRecordDelta: () => {},
     applyConfirmedChatMutation: () => {},
-    applyTuiAgentRecords: () => {},
-    applyTuiAgentRecordTouches: () => {},
-    applyTuiAgentRecordDelta: () => {},
     markChatRecordListAuthoritative: () => {},
     markChatRecordListNotAuthoritative: () => {},
-    markTuiAgentRecordListAuthoritative: () => {},
-    markTuiAgentRecordListNotAuthoritative: () => {},
     beginPendingChatCreation: () => {},
+    carryPendingChatCreations: () => {},
+    readPendingChatCreations: () => [],
+    carryProvisionalRecords: () => {},
+    retireProvisionalRecords: () => {},
     clearPendingChatCreation: () => {},
     expirePendingChatCreationForCloudRow: () => {},
     republishRecordsForCurrentUser: () => {},
@@ -92,6 +94,7 @@ function createSource(
     retryWriteCommand: () => {},
     discardWriteCommand: () => {},
     enqueueWriteCommand: () => null,
+    adoptReplacementWrites: () => false,
     readWriteCommandIntent: () => null,
     encodeRootState: () => Promise.resolve(new Uint8Array()),
     applyRootUpdate: () => Promise.resolve(false),
@@ -168,7 +171,12 @@ describe("bodies.materialize", () => {
     );
 
     return Promise.all([
-      expect(ports.bodies.materialize("artifact-1")).resolves.toBeNull(),
+      expect(
+        ports.bodies.materialize({
+          artifactId: "artifact-1",
+          sourceDocGuid: null,
+        }),
+      ).resolves.toBeNull(),
     ]).then(() => {
       expect(encodeColdState).not.toHaveBeenCalled();
     });
@@ -190,9 +198,97 @@ describe("bodies.materialize", () => {
       createSource({ bodyDocKey: () => "doc-1", encodeColdState: () => null }),
     );
 
-    await expect(ports.bodies.materialize("artifact-1")).resolves.toMatchObject(
-      { docKey: "doc-1", update: null },
+    await expect(
+      ports.bodies.materialize({
+        artifactId: "artifact-1",
+        sourceDocGuid: null,
+      }),
+    ).resolves.toMatchObject({ docKey: "doc-1", update: null });
+  });
+});
+
+describe("settled completion receipts", () => {
+  it("returns a requested receipt across new, awaiting, and superseding holds", async () => {
+    const offered: { attachment: string | null } = {
+      attachment: "attachment-a",
+    };
+    const ports = buildEpicRuntimeCorePorts(
+      createSource({
+        bodyDocKey: (artifactId) => artifactId,
+        bodyAttachment: () => offered.attachment,
+        encodeColdState: () => ({
+          update: Uint8Array.of(0, 0),
+          docGuid: "body-guid",
+          seedMode: "full",
+          hostStateVector: null,
+        }),
+        admitBodyUpdate: () => "worker-owned",
+        dirtyProjectionRevision: () => 23,
+      }),
+      { onDocUpdate: () => {}, onAwareness: () => {} },
     );
+    const request = {
+      artifactId: "room-a",
+      sourceDocGuid: null,
+      binding: "binding-a",
+    };
+    const first = await ports.bodies.materialize(request);
+    if (first?.hold === undefined || first.attachment === undefined) {
+      throw new Error("expected the first exact named grant");
+    }
+    const update = {
+      docKey: request.artifactId,
+      binding: request.binding,
+      docGuid: "body-guid",
+      update: Uint8Array.of(3),
+      localSequence: 7,
+      completion: {
+        id: "lost-answer",
+        target: {
+          docGuid: "body-guid",
+          attachment: first.attachment,
+          hold: first.hold,
+        },
+        sources: [],
+        rendererSequences: [7],
+        placement: { kind: "write" as const },
+      },
+    };
+    const admission = { kind: "worker-owned", dirtyRevision: 23 };
+    expect(ports.bodies.admitUpdate?.(update)).toEqual({
+      outcome: { kind: "sent" },
+      admission,
+    });
+
+    const recover = {
+      ...request,
+      previousHold: first.hold,
+      pendingCompletionIds: ["lost-answer"],
+    };
+    const expected = [{ id: "lost-answer", admission }];
+    offered.attachment = null;
+    const awaiting = await ports.bodies.materialize(recover);
+    expect(awaiting?.update).toBeNull();
+    expect(awaiting?.attachment).toBeUndefined();
+    expect(awaiting?.hold).not.toBe(first.hold);
+    expect(awaiting?.settledCompletions).toEqual(expected);
+
+    offered.attachment = "attachment-c";
+    const successor = await ports.bodies.materialize(recover);
+    expect(successor?.settledCompletions).toEqual(expected);
+    expect(
+      ports.bodies.release(request.artifactId, request.binding, first.hold)
+        .released,
+    ).toBe(false);
+    const otherRoom = await ports.bodies.materialize({
+      ...recover,
+      artifactId: "room-b",
+    });
+    expect(otherRoom?.settledCompletions).toBeUndefined();
+
+    await ports.bodies.materialize(request);
+    const forgotten = await ports.bodies.materialize(recover);
+    expect(forgotten?.settledCompletions).toBeUndefined();
   });
 });
 
@@ -292,14 +388,8 @@ describe("commands.apply", () => {
         detachTransport: record("detachTransport"),
         applyChatRecordDelta: record("applyChatRecordDelta"),
         applyConfirmedChatMutation: record("applyConfirmedChatMutation"),
-        applyTuiAgentRecords: record("applyTuiAgentRecords"),
-        applyTuiAgentRecordDelta: record("applyTuiAgentRecordDelta"),
         markChatRecordListAuthoritative: record("markAuthoritative"),
         markChatRecordListNotAuthoritative: record("markNotAuthoritative"),
-        markTuiAgentRecordListAuthoritative: record("markTuiAuthoritative"),
-        markTuiAgentRecordListNotAuthoritative: record(
-          "markTuiNotAuthoritative",
-        ),
         beginPendingChatCreation: record("beginPendingChatCreation"),
         clearPendingChatCreation: record("clearPendingChatCreation"),
         republishRecordsForCurrentUser: record("republish"),
@@ -336,14 +426,6 @@ describe("commands.apply", () => {
       payload: {},
     });
     ports.commands.apply({
-      kind: "mark-tui-agent-records-authoritative",
-      payload: {},
-    });
-    ports.commands.apply({
-      kind: "mark-tui-agent-records-not-authoritative",
-      payload: {},
-    });
-    ports.commands.apply({
       kind: "clear-pending-chat-creation",
       payload: { chatId: "chat-1" },
     });
@@ -370,8 +452,6 @@ describe("commands.apply", () => {
       'applyConfirmedChatMutation({"kind":"remove","ownerUserId":"user-1","originHostId":"host-1","chatId":"chat-1"})',
       "markAuthoritative()",
       "markNotAuthoritative()",
-      "markTuiAuthoritative()",
-      "markTuiNotAuthoritative()",
       'clearPendingChatCreation("chat-1")',
       "republish()",
       "reproject()",
@@ -432,38 +512,57 @@ describe("commands.apply", () => {
     expect(begun).toEqual([pending]);
   });
 
-  it("routes each record-touch arm to its OWN plane, so a transposed pair cannot pass", () => {
-    // The two arms take the same payload shape and differ only in which
-    // plane they reach, which is exactly the pair a copy-paste transposes.
-    // Distinct patches per plane are what makes the swap observable: asserting
-    // only that each method was called once survives it, and so does asserting
-    // a shared fixture landed somewhere.
+  it("carries each retained creation that narrows and drops the rest", () => {
+    const carried: unknown[] = [];
+    const ports = buildPorts(
+      createSource({
+        carryPendingChatCreations: (creations) => carried.push(...creations),
+      }),
+    );
+    const creation = {
+      pending: {
+        chatId: "chat-1",
+        hostId: "host-1",
+        parentChatId: null,
+        title: "",
+        ownerUserId: "user-1",
+      },
+      ownerUserId: "user-1",
+      createdAt: 42,
+    };
+
+    ports.commands.apply({
+      kind: "carry-pending-chat-creations",
+      payload: {
+        creations: [
+          creation,
+          { ...creation, createdAt: null },
+          { ...creation, ownerUserId: "user-2" },
+          { ...creation, pending: { chatId: "chat-2" } },
+        ],
+      },
+    });
+
+    expect(carried).toEqual([creation]);
+  });
+
+  it("routes a chat record-touch to applyChatRecordTouches", () => {
     const chatTouches: unknown[] = [];
-    const tuiTouches: unknown[] = [];
     const ports = buildPorts(
       createSource({
         applyChatRecordTouches: (patches) => chatTouches.push(patches),
-        applyTuiAgentRecordTouches: (patches) => tuiTouches.push(patches),
       }),
     );
     const chatTouched = [
       { id: "chat-1", ownerUserId: "user-1", updatedAt: 40, revision: 4 },
-    ];
-    const tuiTouched = [
-      { id: "agent-1", ownerUserId: "user-1", updatedAt: 70, revision: 7 },
     ];
 
     ports.commands.apply({
       kind: "apply-chat-record-touches",
       payload: { touched: chatTouched },
     });
-    ports.commands.apply({
-      kind: "apply-tui-agent-record-touches",
-      payload: { touched: tuiTouched },
-    });
 
     expect(chatTouches).toEqual([chatTouched]);
-    expect(tuiTouches).toEqual([tuiTouched]);
   });
 });
 
@@ -508,11 +607,122 @@ describe("bodies.materialize — the lease it stands on", () => {
     return { source, leases, releases };
   }
 
+  it.each(["reacquire", "release"])(
+    "keeps discard demand available for the new binding to %s",
+    async (next) => {
+      const scope = { epoch: 0 };
+      const rig = leasedSource({
+        bodyAttachment: () => `attachment-${scope.epoch}`,
+        bodyWriteEpoch: () => scope.epoch,
+        discardUnsyncedEdits: () => {
+          scope.epoch += 1;
+        },
+        admitBodyUpdate: () => "worker-owned",
+        dirtyProjectionRevision: () => 5,
+      });
+      const ports = buildPorts(rig.source);
+      const request = {
+        artifactId: "art-1",
+        sourceDocGuid: null,
+        binding: "old",
+      };
+      const first = await ports.bodies.materialize(request);
+      if (
+        first?.hold === undefined ||
+        first.attachment === undefined ||
+        first.docGuid === null
+      ) {
+        throw new Error("expected a named body grant");
+      }
+      const update = {
+        docKey: first.docKey,
+        binding: "old",
+        docGuid: first.docGuid,
+        localSequence: 1,
+        update: Uint8Array.of(1),
+      };
+      const replay = {
+        ...update,
+        completion: {
+          id: "discarded-completion",
+          target: {
+            attachment: first.attachment,
+            docGuid: first.docGuid,
+            hold: first.hold,
+          },
+          rendererSequences: [1],
+          sources: [],
+          placement: { kind: "write" as const },
+        },
+      };
+      expect(ports.bodies.admitUpdate?.(replay)).toMatchObject({
+        admission: { kind: "worker-owned" },
+      });
+
+      ports.commands.apply({
+        kind: "discard-unsynced-edits",
+        payload: { previousBinding: "old", nextBinding: "new" },
+      });
+
+      expect(rig.releases).toEqual([]);
+      expect(
+        ports.bodies.release(first.docKey, "old", first.hold).released,
+      ).toBe(false);
+      expect(ports.bodies.admitUpdate?.(replay)).toMatchObject({
+        admission: { kind: "refused" },
+      });
+      expect(
+        ports.bodies.admitUpdate?.({
+          ...update,
+          binding: "new",
+          attachment: `attachment-${scope.epoch}`,
+        }),
+      ).toMatchObject({ admission: { kind: "refused" } });
+      const settle = await ports.bodies.settle({
+        ...update,
+        binding: "new",
+        hold: first.hold,
+        generation: 1,
+      });
+      expect(settle.accepted).toBe(false);
+
+      if (next === "release") {
+        expect(
+          ports.bodies.release(first.docKey, "new", first.hold).released,
+        ).toBe(true);
+        expect(rig.releases).toEqual(["art-1"]);
+        return;
+      }
+      const fresh = await ports.bodies.materialize({
+        ...request,
+        binding: "new",
+        previousHold: first.hold,
+        pendingCompletionIds: ["discarded-completion"],
+      });
+      if (fresh?.hold === undefined)
+        throw new Error("expected a successor grant");
+      expect(fresh.hold).not.toBe(first.hold);
+      expect(fresh.attachment).toBe("attachment-1");
+      expect(fresh.settledCompletions).toBeUndefined();
+      expect(rig.releases).toEqual(["art-1"]);
+      expect(
+        ports.bodies.release(first.docKey, "new", first.hold).released,
+      ).toBe(false);
+      expect(
+        ports.bodies.release(first.docKey, "new", fresh.hold).released,
+      ).toBe(true);
+      expect(rig.releases).toEqual(["art-1", "art-1"]);
+    },
+  );
+
   it("takes the runtime lease before encoding, so the body is held at all", async () => {
     const rig = leasedSource({});
     const ports = buildPorts(rig.source);
 
-    const materialized = await ports.bodies.materialize("art-1");
+    const materialized = await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
 
     expect(materialized).not.toBeNull();
     expect(rig.leases).toEqual(["art-1"]);
@@ -545,7 +755,9 @@ describe("bodies.materialize — the lease it stands on", () => {
     const rig = leasedSource({ encodeColdState: () => null });
     const ports = buildPorts(rig.source);
 
-    await expect(ports.bodies.materialize("art-1")).resolves.toMatchObject({
+    await expect(
+      ports.bodies.materialize({ artifactId: "art-1", sourceDocGuid: null }),
+    ).resolves.toMatchObject({
       // `leasedSource` keys bodies by ROOM, so this also pins that the awaiting
       // answer names the doc key rather than echoing the artifact id.
       docKey: "room-art-1",
@@ -564,8 +776,14 @@ describe("bodies.materialize — the lease it stands on", () => {
     const rig = leasedSource({ encodeColdState: () => null });
     const ports = buildPorts(rig.source);
 
-    await ports.bodies.materialize("art-1");
-    await ports.bodies.materialize("art-1");
+    await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
+    await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
 
     expect(rig.leases).toEqual(["art-1", "art-1"]);
     // The second came straight back off; the first is still held.
@@ -578,10 +796,13 @@ describe("bodies.materialize — the lease it stands on", () => {
     // open, so it comes off here or it never does.
     const rig = leasedSource({ encodeColdState: () => null });
     const ports = buildPorts(rig.source);
-    await ports.bodies.materialize("art-1");
+    await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
     expect(rig.releases).toEqual([]);
 
-    ports.bodies.release("room-art-1");
+    ports.bodies.release("room-art-1", undefined, undefined);
 
     expect(rig.releases).toEqual(["art-1"]);
   });
@@ -592,7 +813,10 @@ describe("bodies.materialize — the lease it stands on", () => {
     // exactly these entries. That is why the corner is named for the HOLDS.
     const rig = leasedSource({ encodeColdState: () => null });
     const ports = buildPorts(rig.source);
-    await ports.bodies.materialize("art-1");
+    await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
 
     ports.releaseAllBodyHolds();
 
@@ -618,12 +842,17 @@ describe("bodies.materialize — the lease it stands on", () => {
     });
     const ports = buildPorts(rig.source);
 
-    await expect(ports.bodies.materialize("art-1")).resolves.toMatchObject({
+    await expect(
+      ports.bodies.materialize({ artifactId: "art-1", sourceDocGuid: null }),
+    ).resolves.toMatchObject({
       update: null,
     });
     // The host's `doc` frame lands, which is what the retry is waiting for.
     seeded = true;
-    const granted = await ports.bodies.materialize("art-1");
+    const granted = await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
 
     expect(granted?.update).toEqual(new Uint8Array([4, 5]));
     expect(rig.leases).toEqual(["art-1", "art-1"]);
@@ -639,8 +868,14 @@ describe("bodies.materialize — the lease it stands on", () => {
     const rig = leasedSource({});
     const ports = buildPorts(rig.source);
 
-    await ports.bodies.materialize("art-1");
-    await ports.bodies.materialize("art-1");
+    await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
+    await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
 
     expect(rig.leases).toEqual(["art-1", "art-1"]);
     // The second lease came straight back off; the first is still held.
@@ -652,7 +887,10 @@ describe("bodies.materialize — the lease it stands on", () => {
       settleColdState: () => ({ accepted: true as const, settledBytes: 12 }),
     });
     const ports = buildPorts(rig.source);
-    await ports.bodies.materialize("art-1");
+    await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
 
     await ports.bodies.settle({
       docKey: "room-art-1",
@@ -675,7 +913,10 @@ describe("bodies.materialize — the lease it stands on", () => {
       }),
     });
     const ports = buildPorts(rig.source);
-    await ports.bodies.materialize("art-1");
+    await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
 
     await ports.bodies.settle({
       docKey: "room-art-1",
@@ -711,8 +952,14 @@ describe("bodies.materialize — the lease it stands on", () => {
     });
     const ports = buildPorts(rig.source);
 
-    await ports.bodies.materialize("art-1");
-    await ports.bodies.materialize("art-1");
+    await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
+    await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
 
     // THE REDDENING ASSERTION pre-fix: an early return on an existing binding
     // would produce `["observe:0"]` and stop there - a SECOND materialize
@@ -748,7 +995,10 @@ describe("bodies.materialize — forward-only vs not-held", () => {
     // the whole arm dark.
     const ports = buildPorts(coldRefusingSource(new Uint8Array([7])));
 
-    const materialized = await ports.bodies.materialize("art-1");
+    const materialized = await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
 
     expect(materialized).not.toBeNull();
     expect(materialized?.docGuid).toBeNull();
@@ -772,7 +1022,9 @@ describe("bodies.materialize — forward-only vs not-held", () => {
     // the pin above (`bodyDocKey: () => null`) is the one that covers it.
     const ports = buildPorts(coldRefusingSource(null));
 
-    await expect(ports.bodies.materialize("art-1")).resolves.toMatchObject({
+    await expect(
+      ports.bodies.materialize({ artifactId: "art-1", sourceDocGuid: null }),
+    ).resolves.toMatchObject({
       docKey: "room-art-1",
       update: null,
     });
@@ -826,7 +1078,10 @@ describe("the body return leg's ownership of its bytes", () => {
       },
     );
 
-    await ports.bodies.materialize("artifact-1");
+    await ports.bodies.materialize({
+      artifactId: "artifact-1",
+      sourceDocGuid: null,
+    });
     // Captured into a const: TypeScript will not narrow a `let` that a closure
     // assigns, so calling `emit` directly reads as possibly-null.
     const emitUpdate = observer.emit;

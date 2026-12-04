@@ -163,6 +163,7 @@ function useTestPlacementTarget(): LandingPlacementTarget {
 }
 
 vi.mock("@/lib/host/runtime", () => ({
+  useHostBinding: () => null,
   useHostClient: () => ({
     request: homeMocks.request,
     requestWithOptions: (method: string, payload: unknown): Promise<unknown> =>
@@ -198,13 +199,6 @@ vi.mock("@/lib/host/runtime", () => ({
     // submit - see `homeMocks.getLocalHostId` for the default and the
     // sender-host-placement cases below for the assertions.
     directory: { getLocalHostId: homeMocks.getLocalHostId },
-  }),
-}));
-
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgentForClient: () => ({
-    create: () => Promise.resolve(),
-    isPending: false,
   }),
 }));
 

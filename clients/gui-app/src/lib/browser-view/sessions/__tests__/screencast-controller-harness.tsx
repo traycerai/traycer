@@ -1,17 +1,65 @@
 import { useRef } from "react";
 import { fireEvent, render } from "@testing-library/react";
-import type { BrowserScreencastClientFrame } from "@traycer/protocol/host/browser/contracts";
+import type {
+  BrowserScreencastClientFrame,
+  BrowserScreencastServerFrame,
+} from "@traycer/protocol/host/browser/contracts";
 import {
   createScreencastController,
   type ScreencastController,
+  type ScreencastDialog,
+  type ScreencastPresentedFrame,
 } from "@/lib/browser-view/sessions/screencast-controller";
 
 export const FRAME_SIZE = { width: 800, height: 600 } as const;
+
+/** A received JPEG frame showing the page unscrolled at the frame's size. */
+export const FRAME_METADATA = {
+  offsetTop: 0,
+  pageScaleFactor: 1,
+  deviceWidth: FRAME_SIZE.width,
+  deviceHeight: FRAME_SIZE.height,
+  scrollOffsetX: 0,
+  scrollOffsetY: 0,
+  timestamp: 8,
+} as const;
+
+/** A painted frame of the run the controller starts in (no frame received yet). */
+export function presentedAt(sequence: number): ScreencastPresentedFrame {
+  return { sequence, run: 0 };
+}
+
+/** An alert the page opened under `armEpoch`. */
+export function pageDialog(armEpoch: number): ScreencastDialog {
+  const frame: Extract<
+    BrowserScreencastServerFrame,
+    { readonly kind: "dialogOpened" }
+  > = {
+    kind: "dialogOpened",
+    hasBinaryPayload: false,
+    generation: 1,
+    type: "alert",
+    message: "Continue?",
+    defaultValue: "",
+  };
+  return { ...frame, armEpoch };
+}
 
 export type PointerFrame = Extract<
   BrowserScreencastClientFrame,
   { readonly kind: "pointer" }
 >;
+
+/** What reached the page, in order: typed text and pointer presses. */
+export function pageInput(
+  sent: readonly BrowserScreencastClientFrame[],
+): string[] {
+  return sent.flatMap((frame) => {
+    if (frame.kind === "insertText") return [`insertText ${frame.text}`];
+    if (frame.kind === "pointer") return [frame.type];
+    return [];
+  });
+}
 
 export function pointerFrames(
   sent: readonly BrowserScreencastClientFrame[],
@@ -21,16 +69,40 @@ export function pointerFrames(
   );
 }
 
+/** Each pointer frame sent, as its type and the frame and epoch it names. */
+export function aimedAt(
+  sent: readonly BrowserScreencastClientFrame[],
+): Array<readonly [string, number | null, number | null]> {
+  return pointerFrames(sent).map((frame) => [
+    frame.type,
+    frame.castSequence,
+    frame.viewportEpoch,
+  ]);
+}
+
+/**
+ * A click made with nothing painted to aim it at: it names no surface, so the
+ * host refuses it, and it takes control there.
+ */
+export const UNAIMED_CLICK = [
+  ["down", null, null],
+  ["up", null, null],
+] as const;
+
 export interface MountedController {
   readonly controller: ScreencastController;
   /** Frames that went out on the mux (`sendFrame`). */
   readonly sent: BrowserScreencastClientFrame[];
   /** Arm epochs the controller reported as CONTROL, not a bare pre-arm. */
   readonly engaged: number[];
+  /** What the controller reported for "Composing text…", in order. */
+  readonly composingReports: boolean[];
   readonly overlay: HTMLElement;
   readonly image: HTMLImageElement;
   readonly video: HTMLVideoElement;
   readonly imeInput: HTMLInputElement;
+  /** The second hidden input, where a press during a composition moves focus. */
+  readonly imeSpareInput: HTMLInputElement;
   /**
    * What `readVideoPainting` answers: whether the video plane has DECODED a
    * frame. Both surfaces are mounted here, so this is what decides which one
@@ -38,6 +110,11 @@ export interface MountedController {
    * plane and the whole loader window.
    */
   readonly setVideoPainting: (value: boolean) => void;
+  /**
+   * What `readHostJudgesStalePress` answers: `true` (the default) is a host
+   * serving `browser.screencast@2.2`, `false` an older one such as v1.5.4.
+   */
+  readonly setHostJudgesStalePress: (value: boolean) => void;
   /**
    * What `readRequestNewTab` answers: the hosting surface's `mod+t` action, or
    * `null` (the default) for a surface with none, where the chord belongs to
@@ -73,9 +150,11 @@ export function mountController(
 ): MountedController {
   const sent: BrowserScreencastClientFrame[] = [];
   let videoPainting = false;
+  let hostJudgesStalePress = true;
   let requestNewTab: (() => void) | null = null;
   let requestCloseTab: (() => void) | null = null;
   const engaged: number[] = [];
+  const composingReports: boolean[] = [];
   const captured: { current: ScreencastController | null } = { current: null };
 
   function Harness(): React.JSX.Element {
@@ -85,13 +164,14 @@ export function mountController(
     const imageRef = useRef<HTMLImageElement | null>(null);
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const imeInputRef = useRef<HTMLInputElement | null>(null);
+    const imeSpareInputRef = useRef<HTMLInputElement | null>(null);
     const controllerRef = useRef<ScreencastController | null>(null);
     controllerRef.current ??= createScreencastController({
       readHostIsMac: options?.readHostIsMac ?? (() => null),
-      readControlPlaneRttMs: () => null,
       readRequestNewTab: () => requestNewTab,
       readRequestCloseTab: () => requestCloseTab,
       readVideoPainting: () => videoPainting,
+      readHostJudgesStalePress: () => hostJudgesStalePress,
       refs: {
         tileRef,
         viewportRef,
@@ -99,12 +179,13 @@ export function mountController(
         imageRef,
         videoRef,
         imeInputRef,
+        imeSpareInputRef,
       },
       sendFrame: (frame) => sent.push(frame),
       listeners: {
         onControlEngaged: (epoch) => engaged.push(epoch),
         onLocalArmCleared: () => {},
-        onComposingChange: () => {},
+        onComposingChange: (composing) => composingReports.push(composing),
         onDialogSettled: () => {},
       },
     });
@@ -121,6 +202,10 @@ export function mountController(
             {...controllerRef.current.overlayHandlers}
           />
           <input ref={imeInputRef} {...controllerRef.current.imeHandlers} />
+          <input
+            ref={imeSpareInputRef}
+            {...controllerRef.current.imeHandlers}
+          />
         </div>
       </div>
     );
@@ -135,23 +220,31 @@ export function mountController(
   if (overlay === null) throw new Error("no overlay button");
   if (captured.current === null) throw new Error("controller not created");
   const controller: ScreencastController = captured.current;
+  controller.noteStreamOpened(false);
   controller.setFrameSize({ ...FRAME_SIZE });
   const video = view.container.querySelector("video");
   if (video === null) throw new Error("no video surface");
   video.getBoundingClientRect = () =>
     new DOMRect(0, 0, FRAME_SIZE.width, FRAME_SIZE.height);
-  const imeInput = view.container.querySelector("input");
-  if (imeInput === null) throw new Error("no IME input");
+  const imeInputs = view.container.querySelectorAll("input");
+  if (imeInputs.length !== 2) throw new Error("no IME inputs");
+  const imeInput = imeInputs[0];
+  const imeSpareInput = imeInputs[1];
   return {
     controller,
     sent,
     engaged,
+    composingReports,
     overlay,
     image,
     video,
     imeInput,
+    imeSpareInput,
     setVideoPainting: (value) => {
       videoPainting = value;
+    },
+    setHostJudgesStalePress: (value) => {
+      hostJudgesStalePress = value;
     },
     setRequestNewTab: (value) => {
       requestNewTab = value;
@@ -227,6 +320,28 @@ export function firePointerMove(
   });
 }
 
+/** A move of the primary button held down: a drag. */
+export function fireDragMove(overlay: HTMLElement, point: PointerPoint): void {
+  fireEvent.pointerMove(overlay, {
+    pointerId: SYNTHETIC_POINTER_ID,
+    clientX: point.clientX,
+    clientY: point.clientY,
+    button: 0,
+    buttons: 1,
+  });
+}
+
+/** The claims the controller asked the host for, in order. */
+export function armRequests(
+  sent: readonly BrowserScreencastClientFrame[],
+): ReadonlyArray<{ readonly kind: string; readonly armEpoch: number }> {
+  return sent.flatMap((frame) =>
+    frame.kind === "arm" || frame.kind === "preArm"
+      ? [{ kind: frame.kind, armEpoch: frame.armEpoch }]
+      : [],
+  );
+}
+
 /** A full click gesture - press then release at the same point. */
 export function firePointerPress(
   overlay: HTMLElement,
@@ -234,4 +349,18 @@ export function firePointerPress(
 ): void {
   firePointerDown(overlay, point);
   firePointerUp(overlay, point);
+}
+
+/** A finger’s tap translated into a click. */
+export function fireTap(overlay: HTMLElement, point: PointerPoint): void {
+  const finger = { pointerId: 2, pointerType: "touch", ...point };
+  fireEvent.pointerDown(overlay, { ...finger, button: 0, buttons: 1 });
+  fireEvent.pointerUp(overlay, { ...finger, button: 0, buttons: 0 });
+}
+
+export function typeText(mounted: MountedController, data: string): void {
+  fireEvent(
+    mounted.imeInput,
+    new InputEvent("input", { bubbles: true, inputType: "insertText", data }),
+  );
 }

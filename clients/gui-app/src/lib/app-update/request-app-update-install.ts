@@ -44,6 +44,10 @@ import { appLogger } from "@/lib/logger";
 export async function requestAppUpdateInstall(
   bridge: DesktopAppUpdatesBridge,
 ): Promise<void> {
+  if (readMainAppUpdatePromptBridge() !== null) {
+    await bridge.installUpdate();
+    return;
+  }
   const check = await unsyncableWorkAcrossWindows();
   if (!check.otherWindowsUnknown && check.epics.length === 0) {
     void bridge.installUpdate();
@@ -183,9 +187,62 @@ interface AppLifecycleUnsyncableReader {
   unsyncableWorkAcrossWindows(): Promise<CrossWindowUnsyncableReport>;
 }
 
+interface MainAppUpdateInstallRequest extends UpdateUnsyncedConfirmation {
+  readonly requestId: string;
+}
+
+interface QuitRequestWithdrawal {
+  readonly requestId: string;
+}
+
+interface MainAppUpdatePromptBridge {
+  onAppUpdateInstallRequested(
+    handler: (request: MainAppUpdateInstallRequest) => void,
+  ): { dispose(): void };
+  onQuitRequestWithdrawn(handler: (request: QuitRequestWithdrawal) => void): {
+    dispose(): void;
+  };
+  acknowledgeQuitRequest(requestId: string): Promise<void>;
+  respondToQuitRequest(response: {
+    readonly requestId: string;
+    readonly decision: "userConfirmedDiscard" | "userCancelled";
+  }): Promise<void>;
+}
+
 interface WindowWithRunnerHost {
   runnerHost?: {
-    readonly appLifecycle?: Partial<AppLifecycleUnsyncableReader>;
+    readonly appLifecycle?: Partial<
+      AppLifecycleUnsyncableReader & MainAppUpdatePromptBridge
+    >;
+  };
+}
+
+export function readMainAppUpdatePromptBridge(): MainAppUpdatePromptBridge | null {
+  if (typeof window === "undefined") return null;
+  const lifecycle = (window as WindowWithRunnerHost).runnerHost?.appLifecycle;
+  if (lifecycle === undefined) return null;
+  const {
+    onAppUpdateInstallRequested,
+    onQuitRequestWithdrawn,
+    acknowledgeQuitRequest,
+    respondToQuitRequest,
+  } = lifecycle;
+  if (
+    onAppUpdateInstallRequested === undefined ||
+    onQuitRequestWithdrawn === undefined ||
+    acknowledgeQuitRequest === undefined ||
+    respondToQuitRequest === undefined
+  )
+    return null;
+  return {
+    onAppUpdateInstallRequested: (handler) =>
+      onAppUpdateInstallRequested.call(lifecycle, handler),
+    onQuitRequestWithdrawn: (handler) =>
+      onQuitRequestWithdrawn.call(lifecycle, handler),
+    acknowledgeQuitRequest: (requestId) =>
+      acknowledgeQuitRequest.call(lifecycle, requestId),
+    respondToQuitRequest: (response) =>
+      respondToQuitRequest.call(lifecycle, response),
   };
 }
 

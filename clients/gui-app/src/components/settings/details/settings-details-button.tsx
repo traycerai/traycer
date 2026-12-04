@@ -27,6 +27,7 @@ import { useHostBinding, useHostClient } from "@/lib/host";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { saveBlobToDisk } from "@/lib/files/save-blob-to-disk";
 import { settingsDetailsQueryKeys } from "@/lib/query-keys/settings-details-query-keys";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import type { DetailsSubject } from "@/lib/settings-details-entry";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
@@ -88,6 +89,7 @@ function DetailsSession(props: {
         viewerUserId,
         ownHostId,
       ),
+      meta: signInReadMeta(viewerUserId, null),
       queryFn: load,
       staleTime: 0,
       gcTime: 0,

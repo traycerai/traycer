@@ -115,6 +115,7 @@ import { getHostFsLayout } from "../../host/host-paths";
 import { DEV_DESKTOP_SLOT_ENV } from "../../host/dev-desktop-slot";
 import { __resetHostRemovalStateForTest } from "../../host/host-removal-state";
 import { QuitTransactions } from "../quit-transaction";
+import { NO_SUPERVISOR_RUN } from "../../host/__tests__/fixtures/no-supervisor-run";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
@@ -184,14 +185,7 @@ function newController(): HostController {
     desktopLockPollIntervalMs: DESKTOP_LOCK_POLL_INTERVAL_MS,
     // No supervisor run: the quit's stop is the service host's, never a
     // terminal-started one this app leaves alone.
-    supervisorRun: {
-      readSupervisorRun: async () => ({
-        state: "not-running",
-        supervisorPid: null,
-        admittedAs: null,
-        cliVersion: null,
-      }),
-    },
+    supervisorRun: NO_SUPERVISOR_RUN,
   });
 }
 
@@ -307,12 +301,18 @@ function newQuitter(
     withdrawDecision: () => undefined,
     askNatively: async () => ({ kind: "keep", remember: false }),
     publishState: () => undefined,
-    unsyncedEditsGate: async () => "proceed",
+    createUnsyncedEditsGate: () => ({
+      check: async () => true,
+      seal: async () => () => undefined,
+      restorePresentation: () => undefined,
+    }),
     runUpdateInstallSequence: async () => {
       updateSeqCalls += 1;
     },
-    authorizeQuitAfterFlush: () => {
+    authorizeQuitAfterFlush: async (commit) => {
+      if (!commit()) return false;
       authorized += 1;
+      return true;
     },
     authorizeQuitNow: () => undefined,
     stayOpen: () => undefined,

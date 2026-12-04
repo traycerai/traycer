@@ -58,6 +58,7 @@ vi.mock("@/lib/host", () => ({
 }));
 
 vi.mock("@/lib/host/runtime", () => ({
+  useHostBinding: () => null,
   useOptionalHostClient: () => state.client,
 }));
 
@@ -94,7 +95,6 @@ const STAGE: StagedSandbox = {
   step: "creating",
   stepAt: null,
   failure: null,
-  terminalLaunch: null,
   openTerminal: false,
   sendTaken: false,
   handedOffSandboxId: null,

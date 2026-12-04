@@ -37,7 +37,15 @@ export function readSyncNullableStringFor(
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
-function syncNumberOf(value: unknown, fallback: number): number {
+/** A synchronous numeric read for one argument; anything but a safe integer is null. */
+export function readSyncNullableNumberFor(
+  channel: string,
+  argument: string,
+): number | null {
+  return syncNumberOf(ipcRenderer.sendSync(channel, argument), null);
+}
+
+function syncNumberOf<F>(value: unknown, fallback: F): number | F {
   return typeof value === "number" && Number.isSafeInteger(value)
     ? value
     : fallback;

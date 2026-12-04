@@ -108,6 +108,8 @@ function setEffectiveHostId(hostId: string | null): void {
     preferredHostId: hostId,
     targetHostId: hostId,
     effectiveHostId: hostId,
+    servingPeer: hostId === null ? null : { kind: "computer", hostId },
+    noPeerPresentation: null,
     leases: [],
     selectionRevision: 1,
   });
@@ -2717,7 +2719,6 @@ describe("agent.gui.listCommands is keyed by the selected profile (real hook -> 
         serviceTier: "",
       },
       onSettingsChange: null,
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       hostId: null,

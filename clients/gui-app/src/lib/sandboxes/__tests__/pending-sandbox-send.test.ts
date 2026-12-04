@@ -621,7 +621,6 @@ describe("handPendingSandboxSend", () => {
       sendTaken: true,
       ownerId: null,
       openTerminal: false,
-      terminalLaunch: null,
     });
   });
 
@@ -1805,7 +1804,6 @@ describe("the pick through the run toolbar store, as a sandbox's catalog answers
         serviceTier: "",
       },
       onSettingsChange: null,
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       hostId: "sbx-host",
@@ -1825,7 +1823,6 @@ describe("the pick through the run toolbar store, as a sandbox's catalog answers
       models: [model("claude", "claude-sonnet")],
       modelsLoaded: true,
       modelsFailed: false,
-      tuiOnly: false,
     });
 
     // The toolbar shows the first agent this host can run in Codex's place...

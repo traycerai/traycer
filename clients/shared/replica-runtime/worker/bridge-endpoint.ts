@@ -27,6 +27,7 @@ import {
   buildMainCall,
   buildRuntimeWorkerCall,
   CALL_RESPONSE_PARSERS,
+  hasValidBodyCallRequest,
   isMainToWorkerFrame,
   isWorkerToMainFrame,
   MAIN_CALL_RESPONSE_PARSERS,
@@ -531,6 +532,9 @@ async function serve(
   call: RuntimeWorkerCall,
 ): Promise<ServedReply> {
   try {
+    if (!hasValidBodyCallRequest(call)) {
+      throw new TypeError(`Invalid request for ${call.kind}`);
+    }
     switch (call.kind) {
       case "attachment/read": {
         const reply = await handlers["attachment/read"](call.request);
@@ -560,6 +564,34 @@ async function serve(
           transfer: reply.transfer,
         };
       }
+      case "body/accept-carry": {
+        const reply = await handlers["body/accept-carry"](call.request);
+        return {
+          result: { outcome: "ok", value: reply.value },
+          transfer: reply.transfer,
+        };
+      }
+      case "body/takeover-seed": {
+        const reply = await handlers["body/takeover-seed"](call.request);
+        return {
+          result: { outcome: "ok", value: reply.value },
+          transfer: reply.transfer,
+        };
+      }
+      case "body/pause-sending": {
+        const reply = await handlers["body/pause-sending"](call.request);
+        return {
+          result: { outcome: "ok", value: reply.value },
+          transfer: reply.transfer,
+        };
+      }
+      case "body/read-carry": {
+        const reply = await handlers["body/read-carry"](call.request);
+        return {
+          result: { outcome: "ok", value: reply.value },
+          transfer: reply.transfer,
+        };
+      }
       case "body/update": {
         const reply = await handlers["body/update"](call.request);
         return {
@@ -581,6 +613,13 @@ async function serve(
           transfer: reply.transfer,
         };
       }
+      case "chat-creations/read": {
+        const reply = await handlers["chat-creations/read"](call.request);
+        return {
+          result: { outcome: "ok", value: reply.value },
+          transfer: reply.transfer,
+        };
+      }
       case "root/encode": {
         const reply = await handlers["root/encode"](call.request);
         return {
@@ -590,6 +629,13 @@ async function serve(
       }
       case "root/apply": {
         const reply = await handlers["root/apply"](call.request);
+        return {
+          result: { outcome: "ok", value: reply.value },
+          transfer: reply.transfer,
+        };
+      }
+      case "command/adopt-replacement": {
+        const reply = await handlers["command/adopt-replacement"](call.request);
         return {
           result: { outcome: "ok", value: reply.value },
           transfer: reply.transfer,

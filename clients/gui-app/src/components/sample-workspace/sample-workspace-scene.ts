@@ -186,7 +186,6 @@ export const SAMPLE_RESTORE: ChatRestoreContextValue = {
 export const SAMPLE_SELF_AGENT: AgentRow = {
   id: SAMPLE_CHAT_ID,
   title: "Sample agent",
-  surface: "gui",
   activity: "turn",
   hostId: SAMPLE_HOST_ID,
 };
@@ -194,7 +193,6 @@ export const SAMPLE_AGENT_DESCENDANTS: ReadonlyArray<AgentRow> = [
   {
     id: "sample-workspace-agent-child",
     title: "Sample reviewer",
-    surface: "gui",
     activity: "turn",
     hostId: SAMPLE_HOST_ID,
   },

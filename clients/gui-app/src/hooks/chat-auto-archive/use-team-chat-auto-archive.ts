@@ -16,6 +16,7 @@ import {
   type ChosenSignIn,
 } from "@/lib/auth/auth-service";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import {
   authQueryKeys,
   chatAutoArchiveMutationKeys,
@@ -36,6 +37,7 @@ export function useTeamChatAutoArchiveQuery(
   return useQuery(
     queryOptions({
       queryKey: authQueryKeys.teamChatAutoArchive(auth, userId, teamId ?? ""),
+      meta: signInReadMeta(userId, null),
       queryFn: async () => {
         if (auth === null || teamId === null) throw new Error();
         const era = auth.currentAuthEra();

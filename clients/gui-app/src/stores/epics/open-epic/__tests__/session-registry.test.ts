@@ -614,6 +614,78 @@ describe("OpenEpicSessionRegistry", () => {
     expect(clean.disposed).toBe(true);
   });
 
+  // A command the host has answered, or one dropped before dispatch, owes
+  // nothing: it stays listed only until the person dismisses it. A command
+  // still waiting on an answer, or one whose refusal the person has not
+  // seen, is work the session would lose.
+  it.each([
+    {
+      label: "committed",
+      evicted: true,
+      state: "committed",
+      delivery: "settled",
+      resolution: { kind: "committed", hostId: "pool", entityVersion: null },
+    },
+    {
+      label: "abandoned",
+      evicted: true,
+      state: "abandoned",
+      delivery: "settled",
+      resolution: { kind: "abandoned" },
+    },
+    {
+      label: "rejected",
+      evicted: false,
+      state: "rejected",
+      delivery: "settled",
+      resolution: {
+        kind: "rejected",
+        code: "conflict",
+        reason: "Refused",
+        retryable: true,
+      },
+    },
+    {
+      label: "superseded",
+      evicted: false,
+      state: "superseded",
+      delivery: "settled",
+      resolution: { kind: "superseded", observedAtMs: 0, via: "merge" },
+    },
+    {
+      label: "pending with an unknown outcome",
+      evicted: false,
+      state: "pending",
+      delivery: "unknown-outcome",
+      resolution: null,
+    },
+  ] as const)(
+    "evicts a session whose only write command is $label: $evicted",
+    ({ evicted, state, delivery, resolution }) => {
+      const registry = new OpenEpicSessionRegistry({ maxLive: 1 });
+      const written = buildTestHandle("written", false);
+      const record: CommandRecord<EpicWriteCommandIntent> = {
+        commandId: "cmd-written",
+        intent: { kind: "update-epic-title", title: "Written", updatedAt: 0 },
+        state,
+        delivery,
+        issuedAtMs: 0,
+        attempts: 1,
+        expectedEntityVersion: null,
+        resolution,
+      };
+      written.handle.store.setState({ writeCommands: [record] });
+      const clean = buildTestHandle("clean", false);
+
+      registry.acquire("written", () => h(written));
+      registry.acquire("clean", () => h(clean));
+
+      expect(registry.size()).toBe(1);
+      expect(written.disposed).toBe(evicted);
+      expect(clean.disposed).toBe(!evicted);
+    },
+  );
+
   it("evicts a never-loaded, unmounted, empty session", () => {
     // `snapshotLoaded` defaults to false and is deliberately not part of
     // `holdsNothingToLose` - a session that never received a snapshot has
@@ -2630,10 +2702,7 @@ describe("retained unsynced buffers across a host re-point (F10)", () => {
     const next = buildRetentionHandle(EPIC, false, 0);
     expect(repoint(registry, rig.handle, next.handle, IDENTITY_A)).toBe(true);
 
-    // The retention gate is DELIBERATELY unchanged: a clean outgoing handle
-    // is still not retained, even though it has a pending write command - the
-    // two are different questions (unsynced Y.Doc edits vs. an in-flight
-    // command), and this dispose sibling only extends the write-command side.
+    // The outgoing handle and its command have both been retired.
     expect(registry.getUnsyncedEdits()).toHaveLength(0);
 
     const outcome = await raceAgainstHang(waiter);

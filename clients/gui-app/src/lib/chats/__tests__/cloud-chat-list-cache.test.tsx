@@ -31,17 +31,23 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 
 const VIEWER = "viewer-a";
 const TASK_ID = "task-1";
+const LOCAL_HOST = mockLocalHostEntry.hostId;
+const OTHER_HOST = "host-elsewhere";
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
-function row(chatId: string, isOwnedByViewer: boolean): CloudChatSummary {
+function row(
+  chatId: string,
+  isOwnedByViewer: boolean,
+  ownerHostId: string,
+): CloudChatSummary {
   return {
     identity: {
       taskId: TASK_ID,
       chatId,
       ownerUserId: isOwnedByViewer ? VIEWER : "someone-else",
     },
-    ownerHostId: mockLocalHostEntry.hostId,
+    ownerHostId,
     createdAt: 0,
     visibility: "task",
     title: null,
@@ -146,19 +152,22 @@ afterEach(() => {
 });
 
 describe("readCloudKnownChatIds", () => {
-  it("reads the slot the real hook wrote, viewer-owned rows only", async () => {
+  // A collaborator's row counts only when the reading host owns it: that host
+  // minted the id, so it names the chat a tile bound there shows.
+  it("reads the slot the real hook wrote: the viewer's rows and this host's", async () => {
     const harness = createHarness(() => [
-      row("mine", true),
-      row("theirs", false),
+      row("mine", true, LOCAL_HOST),
+      row("theirs-here", false, LOCAL_HOST),
+      row("theirs-elsewhere", false, OTHER_HOST),
     ]);
 
     await mountList(harness);
 
-    expect(readIds(harness)).toEqual(new Set(["mine"]));
+    expect(readIds(harness)).toEqual(new Set(["mine", "theirs-here"]));
   });
 
   it("finds that slot at the key the hook's own builder produced", async () => {
-    const harness = createHarness(() => [row("mine", true)]);
+    const harness = createHarness(() => [row("mine", true, LOCAL_HOST)]);
 
     await mountList(harness);
 
@@ -171,7 +180,7 @@ describe("readCloudKnownChatIds", () => {
           taskId: TASK_ID,
         }),
       ),
-    ).toEqual({ chats: [row("mine", true)] });
+    ).toEqual({ chats: [row("mine", true, LOCAL_HOST)] });
   });
 
   it("refuses to answer before anything has asked", () => {

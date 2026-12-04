@@ -9,6 +9,7 @@ import {
 } from "./desktop-release-feed";
 
 import { config } from "../../config";
+import { fetchDesktopReleaseObject } from "./staging-release-auth";
 
 function desktopCdnBase(): string {
   return config.environment === "staging"
@@ -47,10 +48,14 @@ export async function fetchDesktopReleaseIndex(
   signal: AbortSignal | undefined,
 ): Promise<DesktopReleaseIndex> {
   const timeout = AbortSignal.timeout(20_000);
-  const response = await fetch(`${desktopCdnBase()}${channel}/index.json`, {
-    headers: { accept: "application/json" },
-    signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
-  });
+  const response = await fetchDesktopReleaseObject(
+    `${desktopCdnBase()}${channel}/index.json`,
+    {
+      headers: { accept: "application/json" },
+      signal:
+        signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
+    },
+  );
   if (!response.ok) {
     await response.body?.cancel();
     throw new Error(

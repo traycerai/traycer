@@ -10,7 +10,6 @@ import {
   authRetryDelayMs,
 } from "@traycer-clients/shared/auth/auth-validation";
 import type {
-  EnvironmentProvidersFetchResult,
   SandboxGrantsFetchResult,
   TeamEnvironmentFetchResult,
   SecretRequestDecideFetchResult,
@@ -218,17 +217,6 @@ describe("AuthService cloud calls", () => {
 
       expect(getTeamEnvironment).not.toHaveBeenCalled();
     });
-
-    it("getEnvironmentProviders answers unauthorized and never reaches the runner host", async () => {
-      const { service, host } = makeService();
-      const getEnvironmentProviders = vi.spyOn(host, "getEnvironmentProviders");
-
-      await expect(service.getEnvironmentProviders("env-1")).resolves.toEqual({
-        kind: "unauthorized",
-      });
-
-      expect(getEnvironmentProviders).not.toHaveBeenCalled();
-    });
   });
 
   describe("signed in, environments", () => {
@@ -250,29 +238,6 @@ describe("AuthService cloud calls", () => {
         teamCall !== undefined &&
           teamCall[0] === BEARER &&
           teamCall[1] === "team-1",
-      ).toBe(true);
-    });
-
-    it("getEnvironmentProviders hands the runner host the bearer and the environment and returns its result", async () => {
-      const { service, host } = await signedInService();
-      const result: EnvironmentProvidersFetchResult = {
-        kind: "ok",
-        counts: { providerSecretCount: 1, connectedPlanCount: 2 },
-      };
-      const getEnvironmentProviders = vi
-        .spyOn(host, "getEnvironmentProviders")
-        .mockResolvedValue(result);
-
-      await expect(service.getEnvironmentProviders("env-1")).resolves.toBe(
-        result,
-      );
-
-      expect(getEnvironmentProviders).toHaveBeenCalledTimes(1);
-      const providersCall = getEnvironmentProviders.mock.calls.at(0);
-      expect(
-        providersCall !== undefined &&
-          providersCall[0] === BEARER &&
-          providersCall[1] === "env-1",
       ).toBe(true);
     });
   });

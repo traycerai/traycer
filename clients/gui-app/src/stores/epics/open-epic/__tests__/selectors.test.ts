@@ -12,7 +12,6 @@ import type { EpicNodeRecord } from "@/lib/artifacts/node-display";
 import {
   projectArtifactsSliceForTests as projectArtifacts,
   projectChatsSliceForTests as projectChats,
-  projectTerminalAgentsSliceForTests as projectTerminalAgents,
 } from "@/stores/epics/open-epic/__tests__/projection-helpers-test-shims";
 import { projectTreeSlice } from "@/stores/epics/open-epic/projection-helpers";
 import type { EpicTreeNodeType } from "@/stores/epics/open-epic/types";
@@ -30,8 +29,7 @@ function buildTreeRecords(
 ): ReadonlyArray<BuildTreeRow> {
   const artifacts = projectArtifacts(doc);
   const chats = projectChats(doc, currentUserId);
-  const tuiAgents = projectTerminalAgents(doc, currentUserId);
-  const tree = projectTreeSlice(artifacts, chats, tuiAgents);
+  const tree = projectTreeSlice(artifacts, chats);
   return Object.values(tree.nodeById).map((node) => ({
     id: node.id,
     parentId: node.parentId,
@@ -103,38 +101,6 @@ function makeMeta(): SnapshotMetaEpic {
     unresolvedRepos: [],
     hostStateVectorBase64: "AA==",
   };
-}
-
-function makeTerminalAgentProjectionDoc(
-  terminalAgentArgs: unknown,
-  shouldSetTerminalAgentArgs: boolean,
-  harnessId: string,
-): Y.Doc {
-  const doc = new Y.Doc();
-  const epic = doc.getMap("epic");
-  const tuiAgents = new Y.Map<unknown>();
-  const terminalAgent = new Y.Map<unknown>();
-  terminalAgent.set("id", "terminal-1");
-  terminalAgent.set("harnessId", harnessId);
-  terminalAgent.set("title", "Codex");
-  terminalAgent.set("parentId", null);
-  terminalAgent.set("createdAt", 0);
-  terminalAgent.set("updatedAt", 0);
-  terminalAgent.set("userId", "user-1");
-  terminalAgent.set("hostId", "host-1");
-  terminalAgent.set("workspaceFolders", ["/repo"]);
-  terminalAgent.set("model", null);
-  terminalAgent.set("reasoningEffort", null);
-  terminalAgent.set("agentMode", "regular");
-  terminalAgent.set("harnessSessionId", null);
-  if (shouldSetTerminalAgentArgs) {
-    terminalAgent.set("terminalAgentArgs", terminalAgentArgs);
-  }
-  terminalAgent.set("terminalShellCommand", null);
-  terminalAgent.set("terminalShellArgs", null);
-  tuiAgents.set("terminal-1", terminalAgent);
-  epic.set("tuiAgents", tuiAgents);
-  return doc;
 }
 
 describe("open-epic-store doc projection", () => {
@@ -209,84 +175,6 @@ describe("open-epic-store doc projection", () => {
     expect(match).toBeDefined();
     expect(match?.type).toBe("review");
     expect(match?.name).toBe("Code review");
-  });
-
-  it("rejects terminal agents without agentMode", () => {
-    const doc = new Y.Doc();
-    const epic = doc.getMap("epic");
-    const tuiAgents = new Y.Map<unknown>();
-    const terminalAgent = new Y.Map<unknown>();
-    terminalAgent.set("id", "terminal-1");
-    terminalAgent.set("harnessId", "codex");
-    terminalAgent.set("title", "Codex");
-    terminalAgent.set("parentId", null);
-    terminalAgent.set("createdAt", 0);
-    terminalAgent.set("updatedAt", 0);
-    terminalAgent.set("hostId", "host-1");
-    terminalAgent.set("workspaceFolders", ["/repo"]);
-    terminalAgent.set("model", null);
-    terminalAgent.set("harnessSessionId", null);
-    terminalAgent.set("terminalShellCommand", null);
-    terminalAgent.set("terminalShellArgs", null);
-    tuiAgents.set("terminal-1", terminalAgent);
-    epic.set("tuiAgents", tuiAgents);
-
-    const projected = projectTerminalAgents(doc, null);
-
-    expect(projected.byId["terminal-1"]).toBeUndefined();
-  });
-
-  it("rejects Cursor records from the terminal-agent projection", () => {
-    const doc = makeTerminalAgentProjectionDoc(null, false, "cursor");
-
-    const projected = projectTerminalAgents(doc, null);
-
-    expect(projected.byId["terminal-1"]).toBeUndefined();
-  });
-
-  it("projects durable terminal-agent args with fallback and override semantics", () => {
-    const cases: ReadonlyArray<{
-      readonly label: string;
-      readonly rawValue: unknown;
-      readonly shouldSetRawValue: boolean;
-      readonly expected: string | null;
-    }> = [
-      {
-        label: "missing legacy field",
-        rawValue: undefined,
-        shouldSetRawValue: false,
-        expected: null,
-      },
-      {
-        label: "explicit null",
-        rawValue: null,
-        shouldSetRawValue: true,
-        expected: null,
-      },
-      {
-        label: "explicit empty-string override",
-        rawValue: "",
-        shouldSetRawValue: true,
-        expected: "",
-      },
-      {
-        label: "non-empty override",
-        rawValue: "--dangerously-skip-permissions",
-        shouldSetRawValue: true,
-        expected: "--dangerously-skip-permissions",
-      },
-    ];
-
-    cases.forEach(({ label, rawValue, shouldSetRawValue, expected }) => {
-      const projected = projectTerminalAgents(
-        makeTerminalAgentProjectionDoc(rawValue, shouldSetRawValue, "codex"),
-        null,
-      );
-
-      expect(projected.byId["terminal-1"].terminalAgentArgs, label).toBe(
-        expected,
-      );
-    });
   });
 
   it("rejects chat settings without agentMode", () => {
@@ -385,48 +273,6 @@ describe("open-epic-store doc projection", () => {
     const records = buildTreeRecords(doc, "user-a");
 
     expect(records.map((record) => record.id)).toEqual(["mine"]);
-  });
-
-  it("filters foreign-owner terminal agents out of shim-built tree records", () => {
-    const doc = new Y.Doc();
-    const epic = doc.getMap("epic");
-    const tuiAgents = new Y.Map<unknown>();
-
-    const makeAgent = (
-      id: string,
-      userId: string | null,
-      title: string,
-    ): Y.Map<unknown> => {
-      const agent = new Y.Map<unknown>();
-      agent.set("id", id);
-      agent.set("harnessId", "codex");
-      agent.set("title", title);
-      agent.set("parentId", null);
-      agent.set("createdAt", 0);
-      agent.set("updatedAt", 0);
-      if (userId !== null) agent.set("userId", userId);
-      agent.set("hostId", "host-1");
-      agent.set("workspaceFolders", ["/repo"]);
-      agent.set("model", null);
-      agent.set("reasoningEffort", null);
-      agent.set("agentMode", "regular");
-      agent.set("harnessSessionId", null);
-      agent.set("terminalShellCommand", null);
-      agent.set("terminalShellArgs", null);
-      return agent;
-    };
-
-    tuiAgents.set("mine", makeAgent("mine", "user-a", "Mine"));
-    tuiAgents.set("theirs", makeAgent("theirs", "user-b", "Theirs"));
-    tuiAgents.set("legacy", makeAgent("legacy", null, "Legacy"));
-    epic.set("tuiAgents", tuiAgents);
-
-    const records = buildTreeRecords(doc, "user-a");
-
-    expect(records.map((record) => record.id).sort()).toEqual([
-      "legacy",
-      "mine",
-    ]);
   });
 
   it("preserves child-of-review parent links in buildEpicNodeTree", () => {

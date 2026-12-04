@@ -29,9 +29,9 @@
  * only ever dropped by a page reload. The same grace applies while a fetch
  * is still in flight, including `"session"`: last-ref drop schedules abort
  * instead of cancelling immediately, so a remount joins the live request,
- * and a transfer nobody re-acquires is cancelled. A resolved `"session"`
- * blob still stays for the rest of the app session. A failed fetch never
- * poisons the entry - the next acquire retries.
+ * and a transfer nobody re-acquires is cancelled. The `"while-mounted"`
+ * policy aborts a pending fetch at last release and retains a resolved blob
+ * for the usual grace window. A failed fetch leaves the entry retryable.
  *
  * `acquire()` returns a LEASE bound to the exact entry instance it was
  * issued against, not a hash string a caller separately remembers. This
@@ -47,7 +47,7 @@
  * having dropped it.
  */
 
-export type ImageBlobRetention = "grace" | "session";
+export type ImageBlobRetention = "grace" | "session" | "while-mounted";
 
 /**
  * The blob URL, plus the media type it was ACTUALLY created with.
@@ -206,6 +206,12 @@ export interface ImageBlobCache {
     fetcher: ScopedImageBytesFetcher,
     retention: ImageBlobRetention,
   ) => ImageBlobLease;
+  /** Abort this acquisition if it is still the current pending entry. */
+  supersedePending: (
+    scopeKey: string,
+    subject: string,
+    pending: ImageBlobLease["promise"],
+  ) => void;
   /** Live entry count (diagnostics/tests). */
   size: () => number;
   /**
@@ -219,6 +225,12 @@ export interface ImageBlobCache {
    * no-op. A later `acquire()` for the same identity starts a fresh fetch.
    */
   discard: (scopeKey: string, subject: string) => void;
+  /** Drop the entry only if it still holds the exact rejected resolution. */
+  discardResolved: (
+    scopeKey: string,
+    subject: string,
+    resolution: ImageBlobResolution,
+  ) => void;
   /**
    * Drops every entry immediately, bypassing grace/session retention,
    * aborting in-flight fetches, and revoking every live URL. Identity
@@ -272,8 +284,12 @@ export function createImageBlobCache(
     if (target.refCount > 0) target.refCount -= 1;
     if (target.refCount > 0) return;
     if (entries.get(identity) !== target) return;
-    // In-flight and resolved share the grace window: a remount inside it
-    // rejoins the live fetch instead of aborting a still-wanted transfer.
+    if (target.retention === "while-mounted" && target.inFlight !== null) {
+      // A pending artifact read can poll the host. Stop it when its final
+      // reader leaves, while giving resolved blobs their normal reuse window.
+      dropEntry(identity, target);
+      return;
+    }
     scheduleRevoke(identity, target);
   };
 
@@ -376,6 +392,16 @@ export function createImageBlobCache(
     entries.delete(hash);
   };
 
+  const supersedePending: ImageBlobCache["supersedePending"] = (
+    scopeKey,
+    subject,
+    pending,
+  ) => {
+    const identity = buildScopedImageCacheKey(scopeKey, subject);
+    const entry = entries.get(identity);
+    if (entry?.inFlight === pending) dropEntry(identity, entry);
+  };
+
   const discard = (scopeKey: string, subject: string): void => {
     // Same derivation as `acquire`, for the same reason: the map is keyed by
     // the scoped identity, so a bare subject matches nothing. `discard` is
@@ -388,11 +414,28 @@ export function createImageBlobCache(
     dropEntry(identity, entry);
   };
 
+  const discardResolved: ImageBlobCache["discardResolved"] = (
+    scopeKey,
+    subject,
+    resolution,
+  ) => {
+    const identity = buildScopedImageCacheKey(scopeKey, subject);
+    const entry = entries.get(identity);
+    if (entry?.resolved === resolution) dropEntry(identity, entry);
+  };
+
   const clear = (): void => {
     for (const [hash, entry] of entries) dropEntry(hash, entry);
   };
 
-  return { acquire, size: () => entries.size, discard, clear };
+  return {
+    acquire,
+    supersedePending,
+    size: () => entries.size,
+    discard,
+    discardResolved,
+    clear,
+  };
 }
 
 /**

@@ -6,7 +6,11 @@ import {
   type RequiredHostMethodVersion,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
-import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import {
+  resolveNamedHostClient,
+  resolvePoolTierHostClient,
+} from "@/lib/host/binding-host-client";
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -1404,6 +1408,20 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
   const notificationHost = useNotificationResolveHost();
   const notificationHostId = notificationHost.hostId;
   const client = notificationHost.client;
+  // The cloud feed's own mutations are account-wide: dispatch sends each to
+  // the peer that answers it whichever requester carries it. While the pool
+  // serves the app with no computer serving the notifications there is no
+  // host requester, so they ride the pool's; otherwise the host's, as before.
+  const hostBinding = useHostBinding();
+  const cloudFeedClient = useMemo(
+    () =>
+      client !== null ||
+      hostBinding === null ||
+      readProcessHostRpcTierPlan().pool === null
+        ? client
+        : resolvePoolTierHostClient(hostBinding.hostClient),
+    [client, hostBinding],
+  );
   const queryClient = useQueryClient();
   const globalMarkAsRead = useNotificationsStore((state) => state.markAsRead);
   const globalMarkAllAsRead = useNotificationsStore(
@@ -1499,25 +1517,25 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       context.servingGeneration;
   const captureCloudMutationContext = useCallback(
     (): CloudFeedMutationContext => ({
-      hostId: client?.getActiveHostId() ?? null,
+      hostId: cloudFeedClient?.getActiveHostId() ?? null,
       sessionEpoch: useCloudNotificationsStore.getState().sessionEpoch,
       servingGeneration:
         useCloudNotificationsStore.getState().servingGeneration,
       accountId: useAuthStore.getState().contextMetadata?.userId ?? null,
     }),
-    [client],
+    [cloudFeedClient],
   );
   const isCurrentCloudMutation = useCallback(
     (context: CloudFeedMutationContext | null): boolean =>
       context !== null &&
       liveFeedMode.current === "cloud" &&
       cloudFeedAuthorizedNow(context.accountId) &&
-      client?.getActiveHostId() === context.hostId &&
+      cloudFeedClient?.getActiveHostId() === context.hostId &&
       useCloudNotificationsStore.getState().sessionEpoch ===
         context.sessionEpoch &&
       (useAuthStore.getState().contextMetadata?.userId ?? null) ===
         context.accountId,
-    [client],
+    [cloudFeedClient],
   );
   /**
    * Settles a cloud write's answer. A refusal takes the lane down only while
@@ -1556,7 +1574,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     CloudFeedMutationScope,
     CloudMarkReadVariables
   >({
-    client,
+    client: cloudFeedClient,
     method: "host.notifications.cloudFeed.markRead",
     mapVariables: (variables) => {
       if (variables.bulkFeed !== null) {
@@ -1605,7 +1623,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     CloudFeedMutationScope,
     CloudFeedBulkVariables
   >({
-    client,
+    client: cloudFeedClient,
     method: "host.notifications.cloudFeed.markAllRead",
     mapVariables: (variables) => {
       if (
@@ -1659,7 +1677,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     CloudFeedMutationScope,
     CloudFeedEntryVariables
   >({
-    client,
+    client: cloudFeedClient,
     method: "host.notifications.cloudFeed.clear",
     mapVariables: (variables) => {
       if (
@@ -1701,7 +1719,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     CloudFeedMutationScope,
     CloudFeedBulkVariables
   >({
-    client,
+    client: cloudFeedClient,
     method: "host.notifications.cloudFeed.clearAll",
     mapVariables: (variables) => {
       if (
@@ -1930,7 +1948,6 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
   // notification host: its rows live in that host's store alone. Each write
   // re-projects that host's stream, whose next delta carries the change; the
   // local write below only shows it before then.
-  const hostBinding = useHostBinding();
   // That host's dots read its own `indicatorState` again once it leaves the
   // fork-only set (`useCloudIndicatorRows`), so each write through it
   // re-asks that cache, as the notification host's writes do, whether or not
@@ -3145,11 +3162,9 @@ function navigationPayloadFromKnown(
     case "workspace_operation_failed":
       return { kind: "chat", epicId: known.epicId, chatId: known.chatId };
     case "epic":
-      // TUI agent-stopped rows use the persisted `epic` payload shape, but
-      // their actionable entity is the terminal agent itself. The canvas
-      // addresses that record through the same chat-shaped route used for
-      // `terminal-agent` tiles, so retain `tuiAgentId` instead of degrading
-      // the click to the owning epic.
+      // Old terminal-agent-stopped rows use the persisted `epic` payload
+      // shape. The agent they name is a chat with the same id now, so the
+      // click opens that chat instead of degrading to the owning epic.
       return {
         kind: "chat",
         epicId: known.epicId,
@@ -3188,9 +3203,8 @@ function navigationPayloadFromKnown(
     // The chat's queue is paused and its remedy lives in that chat.
     case "managed_command_delivery_parked":
       return { kind: "chat", epicId: known.epicId, chatId: known.chatId };
-    // A chat's recovery opens that chat. A terminal agent's opens its task:
-    // the detached folder is a fact about the task's workspace, and the row
-    // never names the agent's tile.
+    // A chat's recovery opens that chat. A row naming no chat opens its task:
+    // the detached folder is a fact about the task's workspace.
     case "workspace_recovery":
       return known.chatId === null
         ? { kind: "epic", epicId: known.epicId }

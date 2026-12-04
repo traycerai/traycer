@@ -13,18 +13,17 @@ import { cliError, CLI_ERROR_CODES, type CliError } from "./runner/errors";
  * runs inside an agent session, and is untouched when a person types it.
  *
  * `ask` is refused as well as `never`: the question is put to the user through
- * the agent's chat, which a CLI process has no handle on. That is the same
- * outcome a terminal agent gets from the tool, and the refusal names the tool
- * for a session that does have it.
+ * the agent's chat, which a CLI process has no handle on. The refusal names
+ * the tool, which can ask.
  *
- * WHAT THIS IS, AND IS NOT. Like `AgentCliSurface`, the signal is a variable in
+ * WHAT THIS IS, AND IS NOT. The signal is a variable in
  * the session's own environment (`TRAYCER_AGENT_ID`, set by the host on every
  * agent spawn), so it holds for an agent that does not go out of its way and is
  * not an authorization boundary against one that clears it. A plain
  * `git worktree add` is out of reach of either.
  *
- * A leaf module, like `agent-surface.ts`, so a command can import the predicate
- * without pulling in the program builder.
+ * A leaf module, so a command can import the predicate without pulling in the
+ * program builder.
  */
 export const WORKTREE_CREATE_COMMAND_PATH = "worktree create";
 
@@ -80,9 +79,9 @@ export function agentWorktreeCreateRefusal(policy: "ask" | "never"): CliError {
 }
 
 /**
- * The check itself, run by `withRunner` beside the readonly-surface check and
- * for the same reason: hiding a command is presentation only, and an agent
- * that types it anyway still reaches the action. A no-op for every other
+ * The check itself, run by `withRunner` because hiding a command is
+ * presentation only, and an agent that types it anyway still reaches the
+ * action. A no-op for every other
  * command, for a person, and under `allow`.
  */
 export function assertAgentWorktreeCreateAllowed(

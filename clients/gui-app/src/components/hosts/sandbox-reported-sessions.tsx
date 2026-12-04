@@ -41,7 +41,8 @@ interface ReportedSession {
 
 /**
  * The named sessions in the host's own list, each a link to it: a chat opens
- * its task, a terminal or terminal agent the tile open on it in this window.
+ * its task, a terminal the tile open on it in this window. A terminal agent
+ * opens nothing.
  * A chat in another member's task has no name and is not listed; the count
  * and the pills hold it. A terminal agent not renamed is `Terminal agent`.
  */
@@ -145,15 +146,14 @@ function ReportedSessionItem(props: {
   );
 }
 
-/** The tile open in this window on a terminal or terminal-agent session. */
+/** The tile open in this window on a terminal session. */
 function useOpenSessionTile(
   session: ReportedSession,
   hostId: string,
 ): EpicCanvasTileRef | null {
   const canvases = useEpicCanvasStore((state) => state.canvasByTabId);
   const tabsById = useEpicCanvasStore((state) => state.tabsById);
-  if (session.kind === "chat" || session.taskId === null) return null;
-  const type = session.kind === "terminal" ? "terminal" : "terminal-agent";
+  if (session.kind !== "terminal" || session.taskId === null) return null;
   const tile = Object.entries(canvases)
     .filter(([tabId]) => tabsById[tabId]?.epicId === session.taskId)
     .flatMap(([, canvas]) =>
@@ -161,7 +161,7 @@ function useOpenSessionTile(
     )
     .find(
       (candidate) =>
-        candidate?.type === type &&
+        candidate?.type === "terminal" &&
         candidate.id === session.sessionId &&
         candidate.hostId === hostId,
     );

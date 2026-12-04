@@ -52,8 +52,7 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 /** The agent-record writes a host other than the owner may make. */
 export type OwnerGoneRecordWriteMethod =
   | "epic.setChatArchived"
-  | "epic.deleteChat"
-  | "epic.deleteTuiAgent";
+  | "epic.deleteChat";
 
 /** The minor at which each write gained the non-owner (`requested`) arm. */
 const OWNER_GONE_RECORD_WRITE_FLOORS: Readonly<
@@ -61,7 +60,6 @@ const OWNER_GONE_RECORD_WRITE_FLOORS: Readonly<
 > = {
   "epic.setChatArchived": { major: 1, minor: 1 },
   "epic.deleteChat": { major: 1, minor: 2 },
-  "epic.deleteTuiAgent": { major: 1, minor: 1 },
 };
 
 /**

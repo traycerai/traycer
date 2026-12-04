@@ -3,6 +3,7 @@ import {
   MANAGED_ACCOUNT_UNCONFIRMED,
 } from "../internal/managed-host-auth";
 import { execFileSync } from "node:child_process";
+import { readCliBinaryVersion } from "../store/cli-binary-version";
 import {
   access,
   lstat,
@@ -33,7 +34,10 @@ import {
 // The SAME predicate `finalizePendingCliUpgrade` declines a publication
 // with, so the card and the publish path cannot disagree about whether a
 // staged record will ever be applied.
-import { wouldDowngradeCli } from "../upgrade/downgrade-floor";
+import {
+  versionForDowngradeCheck,
+  wouldDowngradeCli,
+} from "../upgrade/downgrade-floor";
 import {
   markerDescribesUpgrade,
   readPostFinalizeMarker,
@@ -77,6 +81,7 @@ import {
 } from "../manifest/cli-manifest";
 import {
   effectiveUpgradeGuidance,
+  isHostBelowCompatibilityFloor,
   clientCompatibilityRecoveryHintForVector,
   resolveCompatRecovery,
   type CompatRecoveryPlan,
@@ -444,6 +449,7 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
         {
           hostId: pidMetadata.hostId,
           websocketUrl: pidMetadata.websocketUrl,
+          hostVersion: pidMetadata.version,
         },
         opts.environment,
         pidMetadata.pid,
@@ -750,6 +756,13 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
     const stagedExists = await pendingUpgradeFinalisable({
       stagedBinaryPath: pendingUpgrade.pending.stagedBinaryPath,
     });
+    const declaredVersion = await readCliBinaryVersion(
+      pendingUpgrade.binaryPath,
+    );
+    const installedVersion = versionForDowngradeCheck(
+      declaredVersion,
+      pendingUpgrade.currentVersion,
+    );
     // The same pair `finalizePendingCliUpgrade` reads, in the same order:
     // ordering AND consent. A record the person asked for by name with
     // `--allow-downgrade` WILL be published on the next restart, so calling it
@@ -757,7 +770,7 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
     // completes it. Only an unconsented backwards record is stale.
     const supersededByOrdering =
       wouldDowngradeCli({
-        installedVersion: pendingUpgrade.currentVersion,
+        installedVersion,
         candidateVersion: pendingUpgrade.pending.version,
       }) && !pendingUpgrade.pending.allowDowngrade;
     // ...with ONE exception, and it is the superseded record's own marker.
@@ -790,6 +803,7 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
         stagedAt: pendingUpgrade.pending.stagedAt,
       },
       stagedExists,
+      declaredVersion,
     );
     if (settled !== null && !supersededOverFailedMarker) {
       issues.push(settled);
@@ -861,7 +875,7 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
         message:
           `cli upgrade staged ${pendingUpgrade.pending.version} at ` +
           `${pendingUpgrade.pending.stagedBinaryPath}, but the installed cli is ` +
-          `${pendingUpgrade.currentVersion}, which is newer. The swap will not be ` +
+          `${installedVersion}, which is newer. The swap will not be ` +
           `applied. To install ${pendingUpgrade.pending.version} anyway, run ` +
           // The whole quoted command stays inside ONE literal. The
           // parseability guard scans this source for single-quoted traycer
@@ -882,7 +896,7 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
           stagedBinaryPath: pendingUpgrade.pending.stagedBinaryPath,
           stagedAt: pendingUpgrade.pending.stagedAt,
           reason: pendingUpgrade.pending.reason,
-          currentVersion: pendingUpgrade.currentVersion,
+          currentVersion: installedVersion,
           binaryPath: pendingUpgrade.binaryPath,
           source: pendingUpgrade.source,
           finalizeMarker: finalizeMarkerDetail(finalizeMarker),
@@ -1392,6 +1406,7 @@ function postFinalizeMarkerIssue(
   read: PostFinalizeMarkerRead,
   pending: PendingUpgradeFacts,
   stagedExists: boolean,
+  declaredVersion: string | null,
 ): DoctorIssue | null {
   if (read.status !== "present") return null;
   const marker = read.marker;
@@ -1444,6 +1459,8 @@ function postFinalizeMarkerIssue(
   // report every completed swap as a missing-stage failure.
   if (marker.status === "swap-failed" && !stagedExists) return null;
   if (marker.status === "swapped") {
+    if (declaredVersion !== null && declaredVersion !== pending.version)
+      return null;
     // The bytes are already swapped; only the manifest is behind. INFO, not
     // warning: nothing is broken and nothing is at risk, so this must not
     // flip `host doctor`'s exit code (which keys off error/fatal) for a
@@ -1784,7 +1801,7 @@ async function probeHostRpc(
         err instanceof HostRpcError &&
         (err.code === "INCOMPATIBLE" || err.code === "DOWNGRADE_UNSUPPORTED")
       )
-        return incompatibleRpcIssue(websocketUrl, err, environment);
+        return incompatibleRpcIssue(endpoint, err, environment);
       const retryable =
         caught instanceof CliError &&
         caught.code === CLI_ERROR_CODES.HOST_UNREACHABLE;
@@ -1834,7 +1851,7 @@ async function probeHostRpc(
           : { ...issue, message: earlier.message };
       }
       if (err.code === "INCOMPATIBLE" || err.code === "DOWNGRADE_UNSUPPORTED") {
-        return incompatibleRpcIssue(websocketUrl, err, environment);
+        return incompatibleRpcIssue(endpoint, err, environment);
       }
       if (
         err instanceof HostTransportFailureError &&
@@ -1944,29 +1961,25 @@ function hostInstantText(epochMs: number | null): string | null {
 // trigger: an ordinary launch no longer auto-updates, so a genuinely-stale
 // host must be routed to an UPDATE, not an ineffective restart loop.
 async function incompatibleRpcIssue(
-  websocketUrl: string | null,
+  endpoint: HostTransportEndpoint,
   err: HostRpcError,
   environment: Environment,
 ): Promise<DoctorIssue> {
+  const { websocketUrl, hostVersion } = endpoint;
   const source = await readInstallSource(environment);
   const routing = routeIncompatibleRecovery(
     err.code,
     err.fatalDetails?.upgradeGuidance ?? null,
     source,
+    hostVersion,
   );
 
-  // AN EPOCH REJECTION WINS over the guidance-derived summary, and resolves the
-  // remedy through the install vector's own mechanism. `routing.plan.summary`
-  // answers "which side is stale" from two booleans; the host has already
-  // answered that and gone further - it named the generation it needs - so
-  // restating the vaguer answer beside it would be printing the worse of two.
-  //
-  // The `manual` vector is the only one that reaches the network here (see
-  // `clientCompatibilityRecoveryHintForVector`), and it cannot throw: an
-  // unreachable feed degrades the advice rather than replacing a compatibility
-  // rejection with a registry error.
+  // For hosts at the floor or with an unknown version, a required client
+  // epoch gives more specific advice through the CLI's install source.
   const epochHint = await clientCompatibilityRecoveryHintForVector({
-    requirement: err.fatalDetails?.clientCompatibilityRequirement ?? null,
+    requirement: isHostBelowCompatibilityFloor(hostVersion)
+      ? null
+      : (err.fatalDetails?.clientCompatibilityRequirement ?? null),
     source,
     readFeedEpoch: readCliFeedCompatibilityEpoch,
   });
@@ -2020,9 +2033,10 @@ export function routeIncompatibleRecovery(
   rpcCode: string,
   upgradeGuidance: IncompatibilityUpgradeGuidance | null,
   source: CliInstallSource,
+  hostVersion: string | null | undefined,
 ): IncompatibleRecoveryRouting {
   const plan = resolveCompatRecovery(
-    effectiveUpgradeGuidance(rpcCode, upgradeGuidance),
+    effectiveUpgradeGuidance(rpcCode, upgradeGuidance, hostVersion),
     source,
   );
 

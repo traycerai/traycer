@@ -190,6 +190,45 @@ export function requestedAgentReadiness(
   return { kind: "unusable" };
 }
 
+/**
+ * A staged chat carries its selected account into routing. Its executable and
+ * OpenCode line still have to be ready on the sandbox.
+ */
+export function stagedChatAgentReadiness(
+  harnessId: GuiHarnessId,
+  harnesses: ReadonlyArray<GuiHarnessOption> | undefined,
+  providers: ReadonlyArray<ProviderCliState> | undefined,
+  opencodeLine: OpencodeLine | null,
+): RequestedAgentReadiness {
+  if (harnesses === undefined) return { kind: "waiting" };
+  const traycerEnabled =
+    providers?.find((row) => row.providerId === "traycer")?.enabled ??
+    harnesses.find((row) => row.id === "traycer")?.enabled;
+  if (traycerEnabled === false) return { kind: "traycer-off" };
+  const harness = harnesses.find((row) => row.id === harnessId);
+  const credentialOnly =
+    harness?.unavailableReason === "missing-credential" &&
+    harness.sandboxCredentialMode !== "unsupported";
+  const executable = credentialOnly
+    ? [{ ...harness, available: true, availabilityPending: false }]
+    : harnesses;
+  // The catalog carries the sandbox's Traycer Inference switch. With that
+  // switch on and the executable ready, ordinary harnesses can launch while
+  // providers.list is still loading.
+  const launchProviders =
+    traycerEnabled === true &&
+    !isOpencodeFamilyHarness(harnessId) &&
+    (harness?.available || credentialOnly)
+      ? (providers ?? [])
+      : providers;
+  return requestedAgentReadiness(
+    harnessId,
+    executable,
+    launchProviders,
+    opencodeLine,
+  );
+}
+
 /** What a surface's send hands to its task. */
 export interface PendingSandboxSendInput {
   /** The surface whose stage the send takes. */
@@ -238,7 +277,6 @@ export function handPendingSandboxSend(
     clientRequestId: stage.clientRequestId ?? id,
     ownerId: null,
     sendTaken: true,
-    terminalLaunch: null,
     openTerminal: input.request.kind === "terminal",
   });
   usePendingSandboxSendStore.getState().add({
@@ -887,7 +925,6 @@ function installReturnedLandingDraft(
     selection: null,
     lastTouchedAt: Date.now(),
     settings: send.settings,
-    composerMode: "chat",
     // The task's sandbox started empty: the message named no folder here.
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     closed: true,

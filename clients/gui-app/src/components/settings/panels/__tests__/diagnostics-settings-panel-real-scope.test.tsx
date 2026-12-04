@@ -3,6 +3,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { use, type ReactNode } from "react";
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   hostOptionsFixture,
@@ -142,7 +143,7 @@ function setupFixtures(): {
       name: hostId === "host-a" ? "Host A" : "Host X",
       isLocalMachine: false,
       isActive: hostId === "host-a",
-      entry: remoteEntry(hostId, null),
+      entry: supportedRemoteEntry(hostId),
     }),
   );
   harness.clients = { "host-a": hostA.client, "host-x": hostX.client };
@@ -192,6 +193,15 @@ afterEach(() => {
   });
   useSettingsHostScopeStore.getState().reset();
 });
+
+function supportedRemoteEntry(hostId: string): RemoteHostDirectoryEntry {
+  const entry = remoteEntry(hostId, null);
+  return {
+    ...entry,
+    version: "2.0.0",
+    remoteStatus: { ...entry.remoteStatus, appVersion: "2.0.0" },
+  };
+}
 
 describe("<DiagnosticsSettingsPanel /> with the real Settings Host scope", () => {
   it("writes log verbosity to X after the Settings host moves from A to X", async () => {

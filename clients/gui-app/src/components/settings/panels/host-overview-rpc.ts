@@ -6,7 +6,7 @@ import {
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
-  HostTransportFailureError,
+  mayHaveReachedHost,
   type HostRpcError,
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -503,15 +503,16 @@ export function useHostServiceRegister(
       },
       onError: (error, _variables, context) => {
         if (context === undefined || context.hostId === null) return;
-        if (!(error instanceof HostTransportFailureError)) {
-          // A real refusal or host error, not the restart shape: release the
-          // dispatch-armed latch, there is no restart to guard.
+        if (!isDispatchOutcomeUnknown(error)) {
+          // A refusal, a host error, or a request that never left, not the
+          // restart shape: release the dispatch-armed latch, there is no
+          // restart to guard.
           useHostServiceWriteLatchStore
             .getState()
             .releaseRegisterRestartLikely(context.hostId);
           return;
         }
-        // The transport DROPPED - the probable-success restart. The latch
+        // Sent and unanswered - the probable-success restart. The latch
         // stays armed (dispatch armed it). The caches must not be left
         // describing the pre-register service, and `refetchType: "none"` is
         // what makes this stale-only: the default refetches active observers
@@ -602,15 +603,14 @@ export function useHostServiceDeregister(
       },
       onError: (error, _variables, context) => {
         if (context === undefined || context.hostId === null) return;
-        // A transport DROP is deregister's probable-dispatch shape, exactly as
-        // it is register's: the request can reach the host and start the
+        // An unknown outcome is deregister's probable-dispatch shape, exactly
+        // as it is register's: the request can reach the host and start the
         // detached CLI just as the supervised process exits, losing the
         // `accepted` answer. Releasing here would re-enable lifecycle controls
         // over a host that is shutting down, so the dispatch-armed latch stays
-        // held — its bounded timer backstops the case where nothing was
-        // dispatched at all. Only an error that definitively PRECEDED
-        // execution refutes the dispatch.
-        if (error instanceof HostTransportFailureError) return;
+        // held, with its bounded timer as the backstop. A request that never
+        // left, or that the host refused, refutes the dispatch.
+        if (isDispatchOutcomeUnknown(error)) return;
         useHostServiceWriteLatchStore
           .getState()
           .releaseDeregisterAccepted(context.hostId);
@@ -718,28 +718,8 @@ export function useHostUpdateInstall(
           classifyInstallOutcome(response),
         );
       },
-      onError: (error, _variables, context) => {
-        if (context === undefined || context.hostId === null) return;
-        // A transport DROP is this dispatch's probable-success shape, exactly
-        // as it is register's and deregister's — and the strongest instance of
-        // it: the swap is DETACHED and outlives the request by design, and the
-        // process that would have answered is the one being replaced.
-        // Releasing re-enables Restart and the service verbs over a swap that
-        // is already running. The bounded 60s timer backstops the case where
-        // nothing was dispatched at all. Only an error that definitively
-        // PRECEDED execution refutes the dispatch.
-        //
-        // NOT the same call as `dispatch-indeterminate`, which also cannot
-        // attribute its dispatch and DOES release (O3): there the socket is
-        // healthy and the release is paired with a `host.status` refresh, so
-        // observation corrects the page within one poll. Here the socket is
-        // down — the reason register's arm invalidates with
-        // `refetchType: "none"` — and no observation is coming.
-        if (error instanceof HostTransportFailureError) return;
-        useHostServiceWriteLatchStore
-          .getState()
-          .releaseUpdateInstallAccepted(context.hostId);
-      },
+      onError: (error, _variables, context) =>
+        settleUpdateDispatchError(queryClient, context, error),
     },
   });
 }
@@ -857,28 +837,8 @@ function boundDispatchOptions(
         classifyBoundDispatchOutcome(response),
       );
     },
-    onError: (error, _variables, context) => {
-      if (context === undefined || context.hostId === null) return;
-      // A transport DROP is this dispatch's probable-success shape, exactly
-      // as it is register's and deregister's — and the strongest instance of
-      // it: the swap is DETACHED and outlives the request by design, and the
-      // process that would have answered is the one being replaced.
-      // Releasing re-enables Restart and the service verbs over a swap that
-      // is already running. The bounded 60s timer backstops the case where
-      // nothing was dispatched at all. Only an error that definitively
-      // PRECEDED execution refutes the dispatch.
-      //
-      // NOT the same call as `dispatch-indeterminate`, which also cannot
-      // attribute its dispatch and DOES release (O3): there the socket is
-      // healthy and the release is paired with a `host.status` refresh, so
-      // observation corrects the page within one poll. Here the socket is
-      // down — the reason register's arm invalidates with
-      // `refetchType: "none"` — and no observation is coming.
-      if (error instanceof HostTransportFailureError) return;
-      useHostServiceWriteLatchStore
-        .getState()
-        .releaseUpdateInstallAccepted(context.hostId);
-    },
+    onError: (error, _variables, context) =>
+      settleUpdateDispatchError(queryClient, context, error),
   };
 }
 
@@ -1085,6 +1045,47 @@ function settleUpdateDispatch(
     });
   }
   invalidateUpdateReads(queryClient, hostId);
+}
+
+/**
+ * Whether a dispatch that ended in an error may be running on the host. The one
+ * rule for the three update calls and for register and deregister: it decides
+ * the latch and the refresh here, and the message at each caller.
+ * {@link mayHaveReachedHost} answers it, never the error's class: a request that
+ * was sent can end in a plain `HostRpcError`, the class a refusal has too, and
+ * one that never left can end in the class a dropped answer has.
+ */
+export function isDispatchOutcomeUnknown(error: unknown): boolean {
+  return mayHaveReachedHost(error);
+}
+
+/**
+ * The settle for a dispatch that ended in an error instead of an answer.
+ *
+ * An unknown outcome is this dispatch's probable-success shape, exactly as it is
+ * register's and deregister's: the swap is DETACHED and outlives the request by
+ * design, and the process that would have answered may be the one being
+ * replaced. Releasing would re-enable Restart and the service verbs over a swap
+ * that is already running, so the latch stays armed, with its bounded 60s timer
+ * as the backstop, and the reads are refreshed because the session can be
+ * healthy (a slow relay, a reply past the response timeout).
+ *
+ * NOT the same call as a host-answered `dispatch-indeterminate`, which releases
+ * the latch (O3): this settle has no answer to release it on.
+ */
+function settleUpdateDispatchError(
+  queryClient: QueryClient,
+  context: HostUpdateDispatchContext | undefined,
+  error: unknown,
+): void {
+  if (context === undefined || context.hostId === null) return;
+  if (isDispatchOutcomeUnknown(error)) {
+    invalidateUpdateReads(queryClient, context.hostId);
+    return;
+  }
+  useHostServiceWriteLatchStore
+    .getState()
+    .releaseUpdateInstallAccepted(context.hostId);
 }
 
 /**

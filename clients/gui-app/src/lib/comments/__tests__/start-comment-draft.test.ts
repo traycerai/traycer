@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
+import * as Y from "yjs";
 import { startCommentDraft } from "@/lib/comments/start-comment-draft";
 import type { DraftRange } from "@/stores/comments/comment-threads-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -43,6 +44,7 @@ afterEach(() => {
 describe("startCommentDraft", () => {
   it("stores the selected range with the owning tile and artifact", () => {
     const editor = makeEditor("hello world");
+    const bodyDoc = new Y.Doc();
     editor.commands.setTextSelection({ from: 1, to: 6 });
 
     const drafts: Array<DraftRange | null> = [];
@@ -53,6 +55,7 @@ describe("startCommentDraft", () => {
         tabId: "tab-a",
         tileId: "tile-a",
         artifactId: "spec-a",
+        bodyDoc,
       },
       (_epicId, draft) => {
         drafts.push(draft);
@@ -64,14 +67,15 @@ describe("startCommentDraft", () => {
     const captured = drafts[0];
     if (captured === null) throw new Error("the draft was cleared, not stored");
     expect(captured.draftId.length).toBeGreaterThan(0);
-    expect({ ...captured, draftId: "" }).toEqual({
-      draftId: "",
+    expect(captured).toMatchObject({
       tileId: "tile-a",
       artifactId: "spec-a",
+      bodyDoc,
       from: 1,
       to: 6,
       quotedText: "hello",
     });
+    expect(typeof captured.bodyEditor).toBe("symbol");
     expect(useLeftPanelStore.getState().getActivePanelId("tab-a")).toBe(
       "comments",
     );
@@ -92,6 +96,7 @@ describe("startCommentDraft", () => {
         tabId: "tab-a",
         tileId: "tile-a",
         artifactId: "spec-a",
+        bodyDoc: new Y.Doc(),
       },
       () => {
         called = true;

@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import type { MintLinkLoginCodeResponse } from "@traycer/protocol/auth/link-login";
 import type { AuthService } from "@/lib/auth/auth-service";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { LinkLoginMintError } from "@/lib/auth/link-login-mint-error";
 import { useHostBinding } from "@/lib/host";
 import { authQueryKeys } from "@/lib/query-keys";
@@ -43,6 +44,7 @@ function linkLoginCodeQueryOptions(
   // refetch of the null placeholder query — it could never mint.
   return queryOptions<MintLinkLoginCodeResponse | null>({
     queryKey: authQueryKeys.linkLoginCode(auth, userId),
+    meta: signInReadMeta(userId, null),
     enabled: active,
     queryFn: async ({ signal }) => {
       const result = await auth.mintLinkLoginCode(signal);

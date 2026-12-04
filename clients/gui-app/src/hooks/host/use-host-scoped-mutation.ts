@@ -13,10 +13,7 @@ import type {
   RequestOfMethod,
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import {
-  hostRpcServingTierHostId,
-  readProcessHostRpcTierPlan,
-} from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import {
   useHostMutation,
@@ -245,12 +242,7 @@ export function useHostScopedMutationForClient<
           // pool-only read is filed under the pool whichever host carried this.
           void queryClient.invalidateQueries({
             queryKey: hostQueryKeys.methodScope(
-              hostRpcServingTierHostId(
-                method,
-                sentOn,
-                readProcessHostRpcTierPlan(),
-                null,
-              ),
+              readServingTierHostId(method, sentOn, null, null),
               method,
             ),
           });
@@ -286,7 +278,6 @@ const PROVIDER_MUTATION_OPERATIONS: Readonly<
   // (today: Antigravity, whose key has no provider-wide form at all).
   [providersMutationKeys.setProfileApiKey()[0]]: "api_key",
   [providersMutationKeys.clearProfileApiKey()[0]]: "api_key",
-  [providersMutationKeys.setTerminalAgentArgs()[0]]: "terminal_args",
   [providersMutationKeys.setEnvOverride()[0]]: "env_override",
   [providersMutationKeys.deleteEnvOverride()[0]]: "env_override",
   [providersMutationKeys.renameProfile()[0]]: "profile",

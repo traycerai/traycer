@@ -16,6 +16,7 @@ import {
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbox-control-unavailable-reason";
 import type { AuthService } from "@/lib/auth/auth-service";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -27,6 +28,7 @@ export function sandboxCostQueryOptions(
 ) {
   return queryOptions<SandboxCost | null>({
     queryKey: sandboxQueryKeys.cost(auth, userId, sandboxId),
+    meta: signInReadMeta(userId, null),
     queryFn: async () => {
       const result = await auth.getSandboxCost(sandboxId);
       if (result.kind === "ok") return result.cost;

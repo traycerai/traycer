@@ -266,6 +266,7 @@ export interface TileIdentity {
   readonly tabId?: string | null;
   readonly id: string;
   readonly hostId?: string | null;
+  readonly ownerUserId?: string;
 }
 
 /** The bound host of a tile kind that has one; null for the rest. */
@@ -295,7 +296,10 @@ export function findPaneTabForRef(
       if (ref === undefined) continue;
       if (
         (ref.id !== node.id && tileContentId(ref) !== tileContentId(node)) ||
-        tileHostId(ref) !== hostId
+        tileHostId(ref) !== hostId ||
+        (node.type === "chat" &&
+          node.ownerUserId !== undefined &&
+          (ref.type !== "chat" || ref.ownerUserId !== node.ownerUserId))
       )
         continue;
       return { pane, index, instanceId, ref };
@@ -593,7 +597,7 @@ export function openTile(
   // Fill-in-place: a permanent open while the active tab is a blank "New tab"
   // replaces that blank at its index rather than stacking a second tab (browser
   // new-tab semantics; mirrors `openTileInPane`). Without this, opening content
-  // over the placeholder blank an empty epic seeds - e.g. a terminal-agent tile
+  // over the placeholder blank an empty epic seeds - e.g. a terminal tile
   // landing after `EmptyEpicBlankRoot` runs - leaves a phantom "New tab" beside
   // it. Preview opens keep appending: a hover-preview must not consume a blank.
   const active = preview ? null : resolveActiveTabInstance(target);

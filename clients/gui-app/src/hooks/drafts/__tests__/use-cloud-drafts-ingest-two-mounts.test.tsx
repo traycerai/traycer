@@ -8,6 +8,7 @@ import {
   cloudDraftHeadReading,
   cloudDraftHeadSettled,
   resetDraftMirrorCoordinatorForTests,
+  settleLandingAppliesForTests,
   sweepAbsentCloudDraftMirrors,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
@@ -148,7 +149,6 @@ function replicaMirror(id: string): LandingDraftTab {
     selection: null,
     lastTouchedAt: 1,
     settings: null,
-    composerMode: "chat",
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     ...freshLandingMirrorState(),
     adoption: { state: "adopted", hostId: OWNER_HOST_ID },
@@ -207,6 +207,15 @@ function headReadFailures(warnSpy: {
 
 async function nextTick(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/**
+ * Lets every read that resolved reach the landing store, if it is going to:
+ * an install waits on the coordinator's landing apply turn.
+ */
+async function afterInstalls(): Promise<void> {
+  await nextTick();
+  await settleLandingAppliesForTests();
 }
 
 /**
@@ -337,7 +346,7 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
 
     // A read that lands after its mount went away installs nothing.
     resolveAll({ kind: "ok", record: HEAD });
-    await nextTick();
+    await afterInstalls();
     expect(landingIds()).toEqual([]);
     expect(cloudDraftHeadSettled(pendingRow)).toBe(false);
 
@@ -376,7 +385,7 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     // The abandoned continuation resolves with a good head: it installs
     // nothing and does not disturb the survivor's claim.
     abandonedRead.resolve({ kind: "ok", record: HEAD });
-    await nextTick();
+    await afterInstalls();
     expect(landingIds()).toEqual([]);
     expect(cloudDraftHeadReading(pendingRow)).toBe(true);
     expect(cloudDraftHeadSettled(pendingRow)).toBe(true);
@@ -480,8 +489,9 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
 
     // The survivor's read decides the head.
     readsOn(SECOND_CLIENT, "draft-8")[0].resolve({ kind: "ok", record: HEAD });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(landingIds()).toEqual(["draft-8"]);
+    await vi.waitFor(() => {
+      expect(landingIds()).toEqual(["draft-8"]);
+    });
     expect(cloudDraftHeadReading(failingRow)).toBe(false);
     expect(cloudDraftHeadSettled(failingRow)).toBe(true);
     expect(readsFor("draft-8")).toHaveLength(4);
@@ -699,7 +709,7 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     for (const head of heads) {
       readsFor(head.identity.chatId)[0].resolve({ kind: "ok", record: HEAD });
     }
-    await nextTick();
+    await afterInstalls();
     expect(landingIds()).toEqual([]);
     for (const head of heads) {
       readsFor(head.identity.chatId)[1].resolve({ kind: "ok", record: HEAD });

@@ -19,6 +19,7 @@ import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fix
 import type { SandboxSetupBuildCalls } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import type { EnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   HostRuntimeProvider,
   hostRpcRegistry,
@@ -40,7 +41,7 @@ import {
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import {
-  sandboxHostEntryFixture,
+  sandboxHostListItemFixture,
   sandboxSummaryFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { budgetCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
@@ -188,7 +189,7 @@ const readyStatus = environmentStatusResponseSchemaV13.parse({
 const localHost = {
   hostId: HOST_A,
   websocketUrl: "ws://127.0.0.1:9/host-a",
-  version: "1.2.3-fixture",
+  version: "2.0.0-fixture",
   pid: 17,
   systemHostName: "landing-start-host-a",
   displayName: "Landing start host A",
@@ -260,7 +261,16 @@ class FixtureRunnerHost extends MockRunnerHost {
       guestConfigured: true,
     });
     sandbox = createdSandbox;
-    directoryEntries = [sandboxHostEntryFixture(HOST_B, "awake", false)];
+    const hostRow = sandboxHostListItemFixture(HOST_B, "awake", false);
+    directoryEntries = [
+      hostListItemToDirectoryEntry(
+        {
+          ...hostRow,
+          status: { ...hostRow.status, appVersion: localHost.version },
+        },
+        "wss://relay.example.test",
+      ),
+    ];
     this.setHosts(directoryEntries);
     return Promise.resolve({
       kind: "ok",
@@ -286,7 +296,7 @@ const runnerHost = new FixtureRunnerHost({
 function hostStatus() {
   return {
     ready: true,
-    hostVersion: "1.2.3-fixture",
+    hostVersion: "2.0.0-fixture",
     protocolVersion: { major: 1, minor: 2 },
     busy: false,
     busySessionCount: 0,
@@ -393,7 +403,6 @@ async function installAndRehydrateDraft(): Promise<void> {
     selection: null,
     lastTouchedAt: Date.now(),
     settings: mode === "resubmit" ? resubmitSettings : PICKED_SETTINGS,
-    composerMode: "chat",
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     closed: false,
     returnedSandbox: null,

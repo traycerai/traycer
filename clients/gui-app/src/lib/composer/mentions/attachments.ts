@@ -29,7 +29,6 @@ export function mentionAttachmentFromSuggestion(
     entry.kind === "epic" ||
     entry.kind === "epic-artifact" ||
     entry.kind === "epic-chat" ||
-    entry.kind === "epic-terminal-agent" ||
     entry.kind === "epic-terminal"
   ) {
     return entityMentionAttachmentFromSuggestion(entry);
@@ -51,12 +50,7 @@ function entityMentionAttachmentFromSuggestion(
   entry: Extract<
     MentionSuggestionEntry,
     {
-      kind:
-        | "epic"
-        | "epic-artifact"
-        | "epic-chat"
-        | "epic-terminal-agent"
-        | "epic-terminal";
+      kind: "epic" | "epic-artifact" | "epic-chat" | "epic-terminal";
     }
   >,
 ): EntityMentionAttachment {
@@ -99,29 +93,6 @@ function entityMentionAttachmentFromSuggestion(
       artifactType: null,
       chatId: entry.chatId,
       terminalAgentId: null,
-      terminalId: null,
-      botId: null,
-      botTrunkChatId: null,
-      status: null,
-    };
-  }
-
-  if (entry.kind === "epic-terminal-agent") {
-    return {
-      kind: "mention",
-      contextType: "terminal-agent",
-      path: entry.token,
-      pathKind: null,
-      relPath: null,
-      absolutePath: null,
-      workspacePath: null,
-      label: entry.label,
-      description: entry.description,
-      epicId: entry.epicId,
-      artifactId: null,
-      artifactType: null,
-      chatId: null,
-      terminalAgentId: entry.terminalAgentId,
       terminalId: null,
       botId: null,
       botTrunkChatId: null,

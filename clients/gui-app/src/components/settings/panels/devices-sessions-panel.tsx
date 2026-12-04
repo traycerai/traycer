@@ -243,7 +243,7 @@ export function DevicesSessionsPanel() {
         if (session.current && binding !== null) {
           await useSignOutConfirmStore
             .getState()
-            .signOut(queryClient, binding.auth);
+            .signOut(queryClient, binding.auth, "signOutAfterRevocation");
         }
       } catch (error) {
         setActionError(actionErrorFromStepUpError(error));
@@ -272,7 +272,7 @@ export function DevicesSessionsPanel() {
       }
       await useSignOutConfirmStore
         .getState()
-        .signOut(queryClient, binding.auth);
+        .signOut(queryClient, binding.auth, "signOutAfterRevocation");
     } catch (error) {
       setActionError(actionErrorFromStepUpError(error));
     }

@@ -72,12 +72,6 @@ const OWNER_KEYED: readonly string[] = [
 ];
 
 const BASELINE: Readonly<Record<string, BaselineEntry>> = {
-  "traycer-cli/src/commands/monitor.ts::countedHostId": {
-    class: "HOST-ID-LIFETIME",
-    reason:
-      "Ruling G4: the monitor's consecutive auth refreshes counted per host id, the 1.5.4 bound on refreshes",
-    ref: "cli-v1.5.4:clients/traycer-cli/src/commands/monitor.ts:504-519",
-  },
   "shared/host-selection/selection-authority-engine.ts::preferredHostId": {
     class: "NOT-AN-ANSWER",
     reason: "The person's preferred host, a selection, not a host answer",
@@ -136,6 +130,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
         "Electron browser-view bookkeeping (partitions, windows, requests), not a host or mint answer",
     },
   "desktop/src/electron-main/browser-view/debug/browser-frame-routes.ts::detachedChildSessionIds":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Electron browser-view bookkeeping (partitions, windows, requests), not a host or mint answer",
+    },
+  "desktop/src/electron-main/browser-view/debug/browser-debug-session.ts::claimedSessionIds":
     {
       class: "NOT-AN-ANSWER",
       reason:
@@ -245,6 +245,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "RULING",
     ruling: "G1",
   },
+  "shared/auth/host-token-renewals.ts::at": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Each renewable host id's due time, rebuilt from the held tokens on every call and dropped when it returns",
+  },
   "shared/auth/host-token-source.ts::mintedWith": {
     class: "RULING",
     ruling: "G4",
@@ -306,12 +311,23 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       "Liveness evidence keyed by session inside the host id; a restart is itself an evidence event, so the per-host lifetime is the design",
     ref: "desktop-v1.5.4:clients/shared/host-selection/selection-authority-engine.ts:778",
   },
+  "shared/host-selection/selection-authority-engine.ts::seenPoolTombstoneIds": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Deduplicates individual pool restart announcements by tombstone id and clears on identity change",
+  },
   "shared/host-selection/selection-authority-engine.ts::seenTombstoneIds": {
     class: "HOST-ID-LIFETIME",
     reason:
       "Liveness evidence keyed by session inside the host id; a restart is itself an evidence event, so the per-host lifetime is the design",
     ref: "desktop-v1.5.4:clients/shared/host-selection/selection-authority-engine.ts:792",
   },
+  "shared/host-selection/selection-authority-engine.ts::stoppedHostInstanceIds":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Deduplicates terminal notices by host process UUID inside each host's evidence",
+    },
   "shared/host-selection/selection-authority-engine.ts::usableSince": {
     class: "HOST-ID-LIFETIME",
     reason:
@@ -521,6 +537,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "NOT-AN-ANSWER",
     reason: "Local record of what this command already wrote",
   },
+  "traycer-cli/src/host/lifecycle-files.ts::latestWrittenRecordText": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The text this process last wrote to each supervisor record, keyed by the file's path; it holds no host answer",
+  },
   "traycer-cli/src/internal/cli-host-tokens.ts::leases": {
     class: "NOT-AN-ANSWER",
     reason: "An object cache of bearer sources",
@@ -563,12 +584,13 @@ describe("host-id-keyed stores of host and mint answers", () => {
     expect(unlisted(BASELINE)).toEqual([]);
   });
 
-  it("fails when the monitor's per-host-id refresh counter is not listed, and passes when it is", () => {
-    const MONITOR = "traycer-cli/src/commands/monitor.ts::countedHostId";
-    expect(found.map((store) => store.key)).toContain(MONITOR);
-    const { [MONITOR]: _listed, ...without } = BASELINE;
+  it("fails when the stream client's per-host-id redial counter is not listed, and passes when it is", () => {
+    const COUNTER =
+      "shared/host-transport/ws-stream-client.ts::noProgressHostId";
+    expect(found.map((store) => store.key)).toContain(COUNTER);
+    const { [COUNTER]: _listed, ...without } = BASELINE;
     expect(unlisted(without)).toHaveLength(1);
-    expect(unlisted(without)[0]).toContain(MONITOR);
+    expect(unlisted(without)[0]).toContain(COUNTER);
     expect(unlisted(BASELINE)).toEqual([]);
   });
 

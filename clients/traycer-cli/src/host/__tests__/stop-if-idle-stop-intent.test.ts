@@ -127,6 +127,7 @@ function inner(calls: string[]): ServiceController {
     restart: unimplemented,
     stopForRestart: unimplemented,
     relaunchAfterRestart: unimplemented,
+    relaunchRegistration: unimplemented,
     hostStartAdoptionLabel: unimplemented,
     retireCompetingRegistration: unimplemented,
     takeoverDesktopRegistration: unimplemented,

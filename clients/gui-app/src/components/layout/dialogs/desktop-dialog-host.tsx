@@ -1,6 +1,7 @@
 import { DraftsDialog } from "@/components/composer/drafts/drafts-dialog";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { appLogger } from "@/lib/logger";
 import { resolveDesktopSupportBridge } from "@/lib/windows/desktop-capabilities";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useActiveEpicId } from "@/stores/epics/canvas/canvas-selectors";
@@ -10,7 +11,10 @@ import { useEpicOpenInNewWindowFlow } from "@/components/layout/hooks/use-epic-o
 import { UnsyncedEpicMoveDialog } from "@/components/layout/dialogs/unsynced-epic-move-dialog";
 import { InstallGuidanceDialog } from "@/components/layout/dialogs/install-guidance-dialog";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
-import { confirmAppUpdateInstall } from "@/lib/app-update/request-app-update-install";
+import {
+  confirmAppUpdateInstall,
+  readMainAppUpdatePromptBridge,
+} from "@/lib/app-update/request-app-update-install";
 import { AboutDetailsDialog } from "./desktop/about-details-dialog";
 import { LogsChooserDialog } from "./desktop/logs-chooser-dialog";
 import { OpenEpicInNewWindowDialog } from "./desktop/open-epic-in-new-window-dialog";
@@ -43,6 +47,63 @@ export function DesktopDialogHost(): ReactNode {
   // consent.
   const [updateInstallConfirmPending, setUpdateInstallConfirmPending] =
     useState(false);
+  const mainUpdatePromptBridge = useMemo(
+    () => readMainAppUpdatePromptBridge(),
+    [],
+  );
+  const mainUpdateRequestId = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (mainUpdatePromptBridge === null) return;
+    const requests = mainUpdatePromptBridge.onAppUpdateInstallRequested(
+      (request) => {
+        mainUpdateRequestId.current = request.requestId;
+        useDesktopDialogStore.getState().openUpdateUnsyncedConfirm(request);
+        void mainUpdatePromptBridge
+          .acknowledgeQuitRequest(request.requestId)
+          .catch((error: unknown) => {
+            appLogger.error(
+              "[app-update] failed to acknowledge confirmation",
+              {},
+              error,
+            );
+          });
+      },
+    );
+    const withdrawals = mainUpdatePromptBridge.onQuitRequestWithdrawn(
+      ({ requestId }) => {
+        if (mainUpdateRequestId.current !== requestId) return;
+        mainUpdateRequestId.current = null;
+        close();
+      },
+    );
+    const cancelMainPrompt = (): void => {
+      const requestId = mainUpdateRequestId.current;
+      if (requestId === null) return;
+      mainUpdateRequestId.current = null;
+      void mainUpdatePromptBridge
+        .respondToQuitRequest({
+          requestId,
+          decision: "userCancelled",
+        })
+        .catch((error: unknown) => {
+          appLogger.error(
+            "[app-update] failed to cancel confirmation",
+            {},
+            error,
+          );
+        });
+    };
+    const unsubscribe = useDesktopDialogStore.subscribe((state) => {
+      if (state.activeDialog !== "update-unsynced-confirm") cancelMainPrompt();
+    });
+    return () => {
+      requests.dispose();
+      withdrawals.dispose();
+      unsubscribe();
+      cancelMainPrompt();
+    };
+  }, [close, mainUpdatePromptBridge]);
 
   // If guidance disappears while the dialog is open (defensive - there's no
   // normal flow that clears it mid-display), don't leave a stale dialog with no
@@ -140,6 +201,24 @@ export function DesktopDialogHost(): ReactNode {
           onConfirm={() => {
             const bridge = appUpdates.bridge;
             if (bridge === null || updateInstallConfirmPending) return;
+            const requestId = mainUpdateRequestId.current;
+            if (requestId !== null && mainUpdatePromptBridge !== null) {
+              mainUpdateRequestId.current = null;
+              close();
+              void mainUpdatePromptBridge
+                .respondToQuitRequest({
+                  requestId,
+                  decision: "userConfirmedDiscard",
+                })
+                .catch((error: unknown) => {
+                  appLogger.error(
+                    "[app-update] failed to send confirmation",
+                    {},
+                    error,
+                  );
+                });
+              return;
+            }
             setUpdateInstallConfirmPending(true);
             // The door closes the dialog itself on install, or replaces the
             // rows with the fresh full set and leaves it open when the

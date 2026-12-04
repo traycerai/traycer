@@ -87,6 +87,7 @@ interface HostRequestWaiter<Response> {
 
 interface HostRequestJob {
   readonly mode: RpcSchedulingMode;
+  readonly releaseOnCancel: boolean;
   readonly requestKey: string;
   readonly authority: HostRequestAuthority;
   readonly authorityDomain: HostRequestAuthorityDomain;
@@ -402,6 +403,11 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
   ): HostRequestJob {
     return {
       mode,
+      releaseOnCancel:
+        mode === "latest" &&
+        this.schedulingPolicy.releaseCancelledLatestRead?.(
+          submission.method,
+        ) === true,
       requestKey,
       authority: submission.authority,
       authorityDomain: submission.authorityDomain,
@@ -437,6 +443,12 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
       }
       if (job.started && job.waiters.size === 0 && job.mode !== "fifo") {
         job.controller.abort("last-cancelable-waiter-detached");
+        if (job.releaseOnCancel && queue.active === job) {
+          // A sent call may stay pending at the transport until its deadline.
+          // Its late completion no longer owns this queue's active slot.
+          queue.active = null;
+          this.drain(key, queue);
+        }
       }
     };
     waiter.signal.addEventListener("abort", abort, { once: true });
@@ -487,8 +499,8 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
         job.waiters.clear();
         if (queue.active === job) {
           queue.active = null;
+          this.drain(key, queue);
         }
-        this.drain(key, queue);
       });
   }
 

@@ -1,4 +1,6 @@
+import { recordTabReloadKey } from "../tab-reload-key";
 import { EventEmitter } from "node:events";
+import type { Input } from "electron";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
@@ -25,14 +27,23 @@ import type {
 } from "../menu-controller";
 
 interface CapturedMenuItem {
+  readonly id?: string;
   readonly label?: string;
   readonly enabled?: boolean;
+  readonly accelerator?: string;
+  readonly registerAccelerator?: boolean;
   readonly submenu?: readonly CapturedMenuItem[];
-  readonly click?: (menuItem: unknown, browserWindow: unknown) => void;
+  readonly click?: (
+    menuItem: unknown,
+    browserWindow: unknown,
+    event: { readonly triggeredByAccelerator: boolean },
+  ) => void;
 }
 
 const electronState = vi.hoisted(() => {
   const getAllWindows = vi.fn();
+  const onApp = vi.fn();
+  const offApp = vi.fn();
   const getFocusedWindow = vi.fn();
   const fromFrame = vi.fn();
   const getAllWebContents = vi.fn();
@@ -67,9 +78,15 @@ const electronState = vi.hoisted(() => {
     static getFocusedWindow(): unknown {
       return getFocusedWindow();
     }
+    // No fake page is an app window's, so a guest reloads itself.
+    static fromWebContents(_contents: unknown): unknown {
+      return null;
+    }
   }
   return {
     setApplicationMenu: vi.fn(),
+    onApp,
+    offApp,
     getAllWindows,
     getFocusedWindow,
     fromFrame,
@@ -121,6 +138,8 @@ vi.mock("electron", () => ({
   },
   BrowserWindow: electronState.MockBrowserWindow,
   app: {
+    on: electronState.onApp,
+    off: electronState.offApp,
     isPackaged: false,
     quit: vi.fn(),
     showAboutPanel: vi.fn(),
@@ -156,6 +175,16 @@ import { app } from "electron";
 import log from "electron-log";
 import { buildMenuBridge } from "../../../electron-preload/menu-bridge";
 import { MenuController } from "../menu-controller";
+import {
+  noteAppKeyHolder,
+  noteHeldGuestFocus,
+} from "../../app/held-guest-focus";
+import { isFromDebugger } from "../../browser-view/manager/browser-view-agent-focus";
+import { registerBrowserViewWebContents } from "../../browser-view/browser-session";
+import {
+  debuggerKey,
+  personKey,
+} from "../../browser-view/manager/__tests__/input-event-fixtures";
 
 class FakeHost extends EventEmitter implements IpcHostLifecycle {
   private snapshot: DesktopPublishedHostSnapshot | null = null;
@@ -491,10 +520,12 @@ class MultiWindowRegistry extends EventEmitter implements MenuWindowRegistry {
 }
 
 class FakeAppContents {
+  private static nextId = 1;
+  readonly id = FakeAppContents.nextId++;
   private readonly emitter = new EventEmitter();
   destroyed = false;
   devToolsFocused = false;
-  readonly focusedFrame: object | null = null;
+  focusedFrame: object | null = null;
   readonly toggleDevTools = vi.fn<() => void>();
   readonly reload = vi.fn<() => void>();
   readonly reloadIgnoringCache = vi.fn<() => void>();
@@ -504,6 +535,17 @@ class FakeAppContents {
 
   on(event: string, listener: (...args: unknown[]) => void): this {
     this.emitter.on(event, listener);
+    return this;
+  }
+  once(event: string, listener: (...args: unknown[]) => void): this {
+    this.emitter.once(event, listener);
+    return this;
+  }
+  getType(): "window" | "webview" {
+    return "window";
+  }
+  off(event: string, listener: (...args: unknown[]) => void): this {
+    this.emitter.off(event, listener);
     return this;
   }
   emit(event: string, ...args: Array<unknown>): boolean {
@@ -518,6 +560,21 @@ class FakeAppContents {
   }
   isDevToolsFocused(): boolean {
     return this.devToolsFocused;
+  }
+}
+
+/** A browser tile's page inside `hostWebContents`. */
+class FakeGuestContents extends FakeAppContents {
+  override getType(): "webview" {
+    return "webview";
+  }
+
+  readonly hostWebContents: FakeAppContents;
+  readonly devToolsWebContents = null;
+
+  constructor(host: FakeAppContents) {
+    super();
+    this.hostWebContents = host;
   }
 }
 
@@ -701,6 +758,129 @@ function createReloadIpcHarness(window: FakeAppWindow): {
   };
 }
 
+/**
+ * App windows whose pages each hold a guest's keyboard focus, as the card over
+ * a page waiting on `prompt()` or the key catcher reports it. `addWindow`
+ * registers another and tells the controller through the registry's `change`.
+ */
+function heldGuestWindows(platform: NodeJS.Platform): {
+  readonly window: FakeAppWindow;
+  readonly guest: FakeGuestContents;
+  readonly controller: MenuController;
+  readonly addWindow: (windowId: string) => {
+    readonly window: FakeAppWindow;
+    readonly guest: FakeGuestContents;
+  };
+} {
+  const records: { windowId: string; window: FakeAppWindow }[] = [];
+  const pages: FakeAppContents[] = [];
+  electronState.getAllWebContents.mockReturnValue(pages);
+  const registry = new AppWindowRegistry(records, "window-a");
+  const addWindow = (windowId: string) => {
+    const window = new FakeAppWindow();
+    const guest = new FakeGuestContents(window.webContents);
+    pages.push(window.webContents, guest);
+    noteHeldGuestFocus(guest, true);
+    records.push({ windowId, window });
+    registry.emit("change");
+    return { window, guest };
+  };
+  const first = addWindow("window-a");
+  const controller = new MenuController({
+    appName: "Traycer",
+    platform,
+    windowRegistry: registry,
+    host: new FakeHost(),
+    authSession: new DesktopAuthSession(),
+    perWindowState: new PerWindowState(null),
+    tray: null,
+    zoomController: new FakeZoomController(),
+    dispatchRendererCommand: () => true,
+    checkForUpdates: () => Promise.resolve(),
+    localHostLanes: new FakeLocalHostLanes(true, false),
+  });
+  controller.install();
+  return { ...first, controller, addWindow };
+}
+
+type Modifier = "control" | "meta" | "shift";
+
+/** A key-down reaching the app page; true when main claimed it. */
+function pressOnAppPage(
+  window: FakeAppWindow,
+  key: string,
+  code: string,
+  modifiers: readonly Modifier[],
+): boolean {
+  const preventDefault = vi.fn();
+  window.webContents.emit(
+    "before-input-event",
+    { preventDefault },
+    keyDown(key, code, modifiers),
+  );
+  return preventDefault.mock.calls.length > 0;
+}
+
+/** The person's key-down, as Electron's `before-input-event` gives it. */
+function keyDown(
+  key: string,
+  code: string,
+  modifiers: readonly Modifier[],
+): Input {
+  return {
+    ...personKey(key, code),
+    control: modifiers.includes("control"),
+    meta: modifiers.includes("meta"),
+    shift: modifiers.includes("shift"),
+  };
+}
+
+/**
+ * `heldGuestWindows`' guest as a tile no longer held, whose page has the
+ * window's keyboard focus until `focusAppPage` moves it to the app page.
+ */
+function focusedTile(platform: NodeJS.Platform): {
+  readonly window: FakeAppWindow;
+  readonly guest: FakeGuestContents;
+  readonly controller: MenuController;
+  readonly focusAppPage: () => void;
+} {
+  const { window, guest, controller } = heldGuestWindows(platform);
+  noteHeldGuestFocus(guest, false);
+  const guestFrame = {};
+  const appFrame = {};
+  window.webContents.focusedFrame = guestFrame;
+  electronState.fromFrame.mockImplementation((frame: unknown) =>
+    frame === guestFrame
+      ? guest
+      : frame === appFrame
+        ? window.webContents
+        : undefined,
+  );
+  return {
+    window,
+    guest,
+    controller,
+    focusAppPage: () => {
+      window.webContents.focusedFrame = appFrame;
+    },
+  };
+}
+
+/**
+ * Fires an item's accelerator in `window`, as the native menu does for a key
+ * its page left unconsumed.
+ */
+function fireAccelerator(
+  topLevel: string,
+  label: string,
+  window: FakeAppWindow,
+): void {
+  menuItemInTopLevel(topLevel, label).click?.({}, window, {
+    triggeredByAccelerator: true,
+  });
+}
+
 function requestIdFromCommand(payload: unknown): string {
   if (
     typeof payload !== "object" ||
@@ -716,6 +896,8 @@ function requestIdFromCommand(payload: unknown): string {
 describe("MenuController", () => {
   beforeEach(() => {
     electronState.setApplicationMenu.mockClear();
+    electronState.onApp.mockClear();
+    electronState.offApp.mockClear();
     electronState.getAllWindows.mockClear();
     electronState.getAllWindows.mockReturnValue([]);
     electronState.getFocusedWindow.mockReset();
@@ -1005,6 +1187,217 @@ describe("MenuController", () => {
     },
   );
 
+  it("runs Reload for its Ctrl+R off macOS on the guest the app page holds", () => {
+    const { window, guest, controller } = heldGuestWindows("linux");
+
+    expect(pressOnAppPage(window, "r", "KeyR", ["control"])).toBe(true);
+
+    expect(guest.reload).toHaveBeenCalledOnce();
+    expect(guest.reloadIgnoringCache).not.toHaveBeenCalled();
+    expect(window.webContents.reload).not.toHaveBeenCalled();
+    expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  // As the native accelerators read it: Colemak types R on the key where US
+  // has S, and P where US has R.
+  it("reads Reload's key by the letter it types, not where it sits", () => {
+    const { window, guest, controller } = heldGuestWindows("linux");
+
+    expect(pressOnAppPage(window, "r", "KeyS", ["control"])).toBe(true);
+    expect(pressOnAppPage(window, "p", "KeyR", ["control"])).toBe(false);
+
+    expect(guest.reload).toHaveBeenCalledOnce();
+    controller.dispose();
+  });
+
+  it("runs Reload once, after the earlier keys, for a Ctrl+R held while focus is handed back", () => {
+    const { window, guest, controller } = heldGuestWindows("linux");
+    // Agent-focus's contract (`noteAppKeyHolder`): the person's keys are
+    // held for a hand-back, and sent on through the debugger.
+    noteAppKeyHolder(window.webContents, (input) => !isFromDebugger(input));
+    const sentOn = (input: Input): void => {
+      window.webContents.emit(
+        "before-input-event",
+        { preventDefault: () => undefined },
+        input,
+      );
+    };
+
+    expect(pressOnAppPage(window, "a", "KeyA", [])).toBe(false);
+    expect(pressOnAppPage(window, "r", "KeyR", ["control"])).toBe(false);
+    expect(guest.reload).not.toHaveBeenCalled();
+    sentOn(debuggerKey("a", "KeyA"));
+    expect(guest.reload).not.toHaveBeenCalled();
+    sentOn({ ...debuggerKey("r", "KeyR"), control: true });
+    expect(guest.reload).toHaveBeenCalledOnce();
+
+    noteAppKeyHolder(window.webContents, null);
+    controller.dispose();
+  });
+
+  it("runs Reload for a window registered after install", () => {
+    const { addWindow, controller } = heldGuestWindows("linux");
+    const later = addWindow("window-b");
+
+    expect(pressOnAppPage(later.window, "r", "KeyR", ["control"])).toBe(true);
+
+    expect(later.guest.reload).toHaveBeenCalledOnce();
+    controller.dispose();
+  });
+
+  // The native menu's accelerator runs these for the app page's key, and its
+  // click reloads the held guest (`reload-focused-page.test.ts`).
+  it.each([
+    ["linux", "Force Reload", "R", ["control", "shift"]],
+    ["darwin", "Reload", "r", ["meta"]],
+  ] as const)(
+    "on %s, leaves %s's key to the native menu",
+    (platform, _label, key, modifiers) => {
+      const { window, guest, controller } = heldGuestWindows(platform);
+
+      expect(pressOnAppPage(window, key, "KeyR", modifiers)).toBe(false);
+
+      expect(guest.reload).not.toHaveBeenCalled();
+      expect(guest.reloadIgnoringCache).not.toHaveBeenCalled();
+      controller.dispose();
+    },
+  );
+
+  it("leaves typing, and Ctrl+R in a focused terminal or composer, to the app page", () => {
+    const { window, guest, controller } = heldGuestWindows("linux");
+
+    expect(pressOnAppPage(window, "r", "KeyR", [])).toBe(false);
+    expect(pressOnAppPage(window, "R", "KeyR", ["shift"])).toBe(false);
+    noteHeldGuestFocus(guest, false);
+    expect(pressOnAppPage(window, "r", "KeyR", ["control"])).toBe(false);
+
+    expect(guest.reload).not.toHaveBeenCalled();
+    expect(window.webContents.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("drops a tab's late Reload after focus moves to another tab", () => {
+    const { window, guest, controller } = focusedTile("linux");
+    const other = new FakeGuestContents(window.webContents);
+    const otherFrame = {};
+    recordTabReloadKey(keyDown("r", "KeyR", ["control"]), guest.id, "linux");
+    window.webContents.focusedFrame = otherFrame;
+    electronState.fromFrame.mockReturnValue(other);
+
+    fireAccelerator("View", "Reload", window);
+
+    expect(other.reload).not.toHaveBeenCalled();
+    expect(guest.reload).not.toHaveBeenCalled();
+    expect(window.webContents.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it.each([1, 2])(
+    "drops %s late Force Reload callbacks after focus moves from the receiving tab to the app page",
+    (presses) => {
+      const { window, guest, controller, focusAppPage } = focusedTile("linux");
+      const key = keyDown("R", "KeyR", ["control", "shift"]);
+      for (let press = 0; press < presses; press++) {
+        recordTabReloadKey(key, guest.id, "linux");
+      }
+      focusAppPage();
+
+      for (let press = 0; press < presses; press++) {
+        fireAccelerator("View", "Force Reload", window);
+      }
+
+      expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
+      expect(guest.reloadIgnoringCache).not.toHaveBeenCalled();
+      controller.dispose();
+    },
+  );
+
+  it("runs Reload for a tab's Ctrl+R its page left", () => {
+    const { window, guest, controller } = focusedTile("linux");
+    recordTabReloadKey(keyDown("r", "KeyR", ["control"]), guest.id, "linux");
+
+    fireAccelerator("View", "Reload", window);
+
+    expect(guest.reload).toHaveBeenCalledOnce();
+    expect(window.webContents.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("runs Reload for nothing on the app page's Ctrl+R with a tab open, and Force Reload on the app page's key", () => {
+    const { window, guest, controller, focusAppPage } = focusedTile("linux");
+    recordTabReloadKey(
+      keyDown("R", "KeyR", ["control", "shift"]),
+      guest.id,
+      "linux",
+    );
+    focusAppPage();
+
+    fireAccelerator("View", "Reload", window);
+    pressOnAppPage(window, "R", "KeyR", ["control", "shift"]);
+    fireAccelerator("View", "Force Reload", window);
+
+    expect(guest.reload).not.toHaveBeenCalled();
+    expect(window.webContents.reload).not.toHaveBeenCalled();
+    expect(window.webContents.reloadIgnoringCache).toHaveBeenCalledOnce();
+    controller.dispose();
+  });
+
+  it("lets a popup answer its own Force Reload after a tab kept the earlier key", () => {
+    const { window, guest, controller } = focusedTile("linux");
+    recordTabReloadKey(
+      keyDown("R", "KeyR", ["control", "shift"]),
+      guest.id,
+      "linux",
+    );
+    const popup = new FakeAppWindow();
+    const created = electronState.onApp.mock.calls.find(
+      ([event]) => event === "web-contents-created",
+    )?.[1];
+    if (typeof created !== "function")
+      throw new Error("Popup key listener missing");
+    created({}, popup.webContents);
+    pressOnAppPage(popup, "R", "KeyR", ["control", "shift"]);
+
+    fireAccelerator("View", "Force Reload", popup);
+
+    expect(popup.webContents.reloadIgnoringCache).toHaveBeenCalledOnce();
+    expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
+    expect(guest.reloadIgnoringCache).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it.each(["linux", "win32"] as const)(
+    "reloads a focused browser popup from the keyboard menu on %s",
+    (platform) => {
+      const { window, guest, controller } = focusedTile(platform);
+      const popup = new FakeAppWindow();
+      popup.focused = true;
+      window.focused = false;
+      registerBrowserViewWebContents(popup.webContents);
+
+      fireAccelerator("View", "Reload", popup);
+
+      expect(popup.webContents.reload).toHaveBeenCalledOnce();
+      expect(window.webContents.reload).not.toHaveBeenCalled();
+      expect(guest.reload).not.toHaveBeenCalled();
+      popup.webContents.emit("destroyed");
+      controller.dispose();
+    },
+  );
+
+  it("runs Reload clicked in the menu with the app page focused", () => {
+    const { window, controller, focusAppPage } = focusedTile("linux");
+    focusAppPage();
+
+    menuItemInTopLevel("View", "Reload").click?.({}, window, {
+      triggeredByAccelerator: false,
+    });
+
+    expect(window.webContents.reload).toHaveBeenCalledOnce();
+    controller.dispose();
+  });
+
   it("preserves a pending approval after a failed load and resets on replacement or process loss", () => {
     const window = new FakeAppWindow();
     const registry = new AppWindowRegistry(
@@ -1144,7 +1537,6 @@ describe("MenuController", () => {
           selection: null,
           lastTouchedAt: 0,
           settings: null,
-          composerMode: null,
           workspace: null,
           closed: null,
         },
@@ -1232,7 +1624,7 @@ describe("MenuController", () => {
     controller.install();
     const closeTab = menuItem("Close Tab");
     expect(closeTab.enabled).toBe(true);
-    closeTab.click?.(null, null);
+    closeTab.click?.(null, null, { triggeredByAccelerator: false });
 
     expect(dispatchRendererCommand).toHaveBeenCalledWith("epic.closeTab", null);
     controller.dispose();
@@ -1686,6 +2078,7 @@ describe("MenuController", () => {
       menuItemInTopLevel("Help", "Toggle Developer Tools").click?.(
         null,
         window,
+        { triggeredByAccelerator: false },
       );
     }
 
@@ -1873,7 +2266,7 @@ describe("MenuController", () => {
       const item = menuItemInTopLevel("Help", "Toggle Developer Tools");
 
       configState.canOpenDevTools = false;
-      item.click?.(null, a);
+      item.click?.(null, a, { triggeredByAccelerator: false });
 
       expect(a.webContents.toggleDevTools).not.toHaveBeenCalled();
       controller.dispose();
