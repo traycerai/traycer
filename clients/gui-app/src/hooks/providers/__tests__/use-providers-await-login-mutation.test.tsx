@@ -9,12 +9,17 @@ import type {
 import { DEFAULT_PROVIDER_NATIVE_CAPABILITIES } from "@traycer/protocol/host/provider-schemas";
 import {
   HostRequestAbortedError,
+  HostMethodVersionUnsatisfiedError,
   HostRpcError,
   HostTransportFailureError,
   RetryableTransportError,
   type RequestOfMethod,
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -136,6 +141,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetNegotiatedManifests();
   activeSignInFetch?.restore();
   activeSignInFetch = null;
   authServiceForTest?.dispose();
@@ -312,13 +318,16 @@ describe("useProvidersAwaitLogin overlay merge", () => {
   });
 
   it("clears the previous ambient account after a successful reconnect before a timeout", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "host.getRateLimitUsage": { major: 6, minor: 1 },
+    });
     const { queryClient, wrapper } = makeWrapper();
     const usageKey = hostQueryKeys.method<
       HostRpcRegistry,
       "host.getRateLimitUsage"
     >(HOST_ID, "host.getRateLimitUsage", {
       accountContext: { type: "PERSONAL" },
-      providerId: "codex",
+      providerId: "antigravity",
       profileId: null,
     });
     const otherKey = hostQueryKeys.method<
@@ -326,22 +335,14 @@ describe("useProvidersAwaitLogin overlay merge", () => {
       "host.getRateLimitUsage"
     >(HOST_ID, "host.getRateLimitUsage", {
       accountContext: { type: "PERSONAL" },
-      providerId: "codex",
+      providerId: "antigravity",
       profileId: "other",
     });
     const oldAccount: AvailableProviderRateLimits = {
-      provider: "codex",
+      provider: "antigravity",
       available: true,
-      planType: "plus",
-      limitId: null,
-      limitName: null,
-      primary: { usedPercent: 70, resetsAt: null, durationMinutes: 300 },
-      secondary: null,
-      extraWindows: [],
-      credits: null,
-      individualLimit: null,
-      resetCredits: null,
-      rateLimitReachedType: null,
+      planName: "old account",
+      groups: [],
     };
     const oldEnvelope = buildProviderRateLimitEnvelopeFromSnapshot(
       undefined,
@@ -351,7 +352,7 @@ describe("useProvidersAwaitLogin overlay merge", () => {
     queryClient.setQueryData(usageKey, oldEnvelope);
     queryClient.setQueryData(otherKey, oldEnvelope);
     mocks.requestWithOptions.mockResolvedValue({
-      state: v21Echo({ providerId: "codex" }),
+      state: v21Echo({ providerId: "antigravity" }),
       existingProfileId: null,
       codeRejected: false,
       refusal: null,
@@ -359,17 +360,23 @@ describe("useProvidersAwaitLogin overlay merge", () => {
     const { result } = renderHook(() => useProvidersAwaitLogin(), { wrapper });
     await act(async () => {
       await result.current.mutateAsync({
-        request: { providerId: "codex", profileId: null },
+        request: { providerId: "antigravity", profileId: null },
         signal: new AbortController().signal,
         readsProfileOutcome: false,
       });
+    });
+    expect(
+      mocks.requestWithOptions.mock.calls[0]?.[2].requiredHostMethodVersion,
+    ).toEqual({
+      method: "host.getRateLimitUsage",
+      version: { major: 6, minor: 1 },
     });
     expect(queryClient.getQueryData(usageKey)).toBeUndefined();
     expect(queryClient.getQueryData(otherKey)).toEqual(oldEnvelope);
     queryClient.setQueryData<ProviderRateLimitEnvelope>(usageKey, (previous) =>
       buildProviderRateLimitEnvelopeFromSnapshot(
         previous,
-        { provider: "codex", available: false, reason: "timeout" },
+        { provider: "antigravity", available: false, reason: "timeout" },
         2,
       ),
     );
@@ -379,20 +386,23 @@ describe("useProvidersAwaitLogin overlay merge", () => {
   });
 
   it("keeps ambient usage when a reconnect does not authenticate", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "host.getRateLimitUsage": { major: 6, minor: 1 },
+    });
     const { queryClient, wrapper } = makeWrapper();
     const key = hostQueryKeys.method<HostRpcRegistry, "host.getRateLimitUsage">(
       HOST_ID,
       "host.getRateLimitUsage",
       {
         accountContext: { type: "PERSONAL" },
-        providerId: "codex",
+        providerId: "antigravity",
         profileId: null,
       },
     );
     queryClient.setQueryData(key, "previous usage");
     mocks.requestWithOptions.mockResolvedValue({
       state: v21Echo({
-        providerId: "codex",
+        providerId: "antigravity",
         auth: {
           status: "unauthenticated",
           badgeText: null,
@@ -407,10 +417,156 @@ describe("useProvidersAwaitLogin overlay merge", () => {
     const { result } = renderHook(() => useProvidersAwaitLogin(), { wrapper });
     await act(async () => {
       await result.current.mutateAsync({
-        request: { providerId: "codex", profileId: null },
+        request: { providerId: "antigravity", profileId: null },
         signal: new AbortController().signal,
         readsProfileOutcome: false,
       });
+    });
+    expect(queryClient.getQueryData(key)).toBe("previous usage");
+  });
+
+  it.each([0, 1] as const)(
+    "keeps ambient usage for a no-job reply on capability 6.%i",
+    async (minor) => {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "host.getRateLimitUsage": { major: 6, minor },
+      });
+      const { queryClient, wrapper } = makeWrapper();
+      const key = hostQueryKeys.method<
+        HostRpcRegistry,
+        "host.getRateLimitUsage"
+      >(HOST_ID, "host.getRateLimitUsage", {
+        accountContext: { type: "PERSONAL" },
+        providerId: "antigravity",
+        profileId: null,
+      });
+      queryClient.setQueryData(key, "previous usage");
+      mocks.requestWithOptions.mockResolvedValue({
+        state: minor === 0 ? v21Echo({ providerId: "antigravity" }) : null,
+        existingProfileId: null,
+        codeRejected: false,
+        refusal: null,
+      });
+      const { result } = renderHook(() => useProvidersAwaitLogin(), {
+        wrapper,
+      });
+      await act(async () => {
+        await result.current.mutateAsync({
+          request: { providerId: "antigravity", profileId: null },
+          signal: new AbortController().signal,
+          readsProfileOutcome: false,
+        });
+      });
+      expect(queryClient.getQueryData(key)).toBe("previous usage");
+      expect(
+        mocks.requestWithOptions.mock.calls[0]?.[2].requiredHostMethodVersion,
+      ).toEqual(
+        minor === 0
+          ? null
+          : {
+              method: "host.getRateLimitUsage",
+              version: { major: 6, minor: 1 },
+            },
+      );
+    },
+  );
+
+  it("keeps usage when the negotiated capability is stale at dispatch", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "host.getRateLimitUsage": { major: 6, minor: 1 },
+    });
+    const { queryClient, wrapper } = makeWrapper();
+    const key = hostQueryKeys.method<HostRpcRegistry, "host.getRateLimitUsage">(
+      HOST_ID,
+      "host.getRateLimitUsage",
+      {
+        accountContext: { type: "PERSONAL" },
+        providerId: "antigravity",
+        profileId: null,
+      },
+    );
+    queryClient.setQueryData(key, "previous usage");
+    const requirement = {
+      method: "host.getRateLimitUsage",
+      version: { major: 6, minor: 1 },
+    };
+    mocks.requestWithOptions
+      .mockRejectedValueOnce(
+        new HostMethodVersionUnsatisfiedError({
+          requirement,
+          negotiated: { major: 6, minor: 0 },
+          requestId: "req",
+          method: "providers.awaitLogin",
+          hostId: HOST_ID,
+        }),
+      )
+      .mockResolvedValueOnce({
+        state: v21Echo({ providerId: "antigravity" }),
+        existingProfileId: null,
+        codeRejected: false,
+        refusal: null,
+      });
+    const { result } = renderHook(() => useProvidersAwaitLogin(), { wrapper });
+    await act(async () => {
+      await result.current.mutateAsync({
+        request: { providerId: "antigravity", profileId: null },
+        signal: new AbortController().signal,
+        readsProfileOutcome: false,
+      });
+    });
+    expect(mocks.requestWithOptions).toHaveBeenCalledTimes(2);
+    expect(
+      mocks.requestWithOptions.mock.calls[1]?.[2].requiredHostMethodVersion,
+    ).toBeNull();
+    expect(queryClient.getQueryData(key)).toBe("previous usage");
+  });
+
+  it("keeps usage when the ambient reconnect is cancelled before its answer", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "host.getRateLimitUsage": { major: 6, minor: 1 },
+    });
+    const { queryClient, wrapper } = makeWrapper();
+    const key = hostQueryKeys.method<HostRpcRegistry, "host.getRateLimitUsage">(
+      HOST_ID,
+      "host.getRateLimitUsage",
+      {
+        accountContext: { type: "PERSONAL" },
+        providerId: "antigravity",
+        profileId: null,
+      },
+    );
+    queryClient.setQueryData(key, "previous usage");
+    let resolveAnswer: (answer: AwaitLoginResponse) => void = () => {
+      throw new Error("request not started");
+    };
+    mocks.requestWithOptions.mockImplementationOnce(
+      () =>
+        new Promise<AwaitLoginResponse>((resolve) => {
+          resolveAnswer = resolve;
+        }),
+    );
+    const { result } = renderHook(() => useProvidersAwaitLogin(), { wrapper });
+    const controller = new AbortController();
+    let completion: Promise<AwaitLoginAnswer> | undefined;
+    act(() => {
+      completion = result.current.mutateAsync({
+        request: { providerId: "antigravity", profileId: null },
+        signal: controller.signal,
+        readsProfileOutcome: false,
+      });
+    });
+    await waitFor(() =>
+      expect(mocks.requestWithOptions).toHaveBeenCalledTimes(1),
+    );
+    await act(async () => {
+      controller.abort();
+      resolveAnswer({
+        state: v21Echo({ providerId: "antigravity" }),
+        existingProfileId: null,
+        codeRejected: false,
+        refusal: null,
+      });
+      await completion;
     });
     expect(queryClient.getQueryData(key)).toBe("previous usage");
   });
@@ -669,6 +825,45 @@ describe("useProvidersAwaitLogin after host loss", () => {
       throw new Error("Await mutation did not start.");
     return { hook, completion };
   }
+
+  it("keeps Antigravity usage when a host-loss retry returns no job", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "host.getRateLimitUsage": { major: 6, minor: 1 },
+    });
+    mocks.requestWithOptions
+      .mockRejectedValueOnce(transportFailure())
+      .mockResolvedValueOnce(ordinaryAwaitAnswer());
+    const { queryClient, wrapper } = makeWrapper();
+    const key = hostQueryKeys.method<HostRpcRegistry, "host.getRateLimitUsage">(
+      HOST_ID,
+      "host.getRateLimitUsage",
+      {
+        accountContext: { type: "PERSONAL" },
+        providerId: "antigravity",
+        profileId: null,
+      },
+    );
+    queryClient.setQueryData(key, "previous usage");
+    const hook = renderHook(() => useProvidersAwaitLogin(), { wrapper });
+    let completion: Promise<AwaitLoginAnswer> | undefined;
+    act(() => {
+      completion = hook.result.current.mutateAsync({
+        request: { providerId: "antigravity", profileId: null },
+        signal: new AbortController().signal,
+        readsProfileOutcome: false,
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => {
+      emitRecovery(HOST_ID);
+      await vi.advanceTimersByTimeAsync(0);
+      await completion;
+    });
+    expect(mocks.requestWithOptions).toHaveBeenCalledTimes(2);
+    expect(queryClient.getQueryData(key)).toBe("previous usage");
+  });
 
   it("retries after 5 seconds without a recovery event, but not before", async () => {
     mocks.requestWithOptions

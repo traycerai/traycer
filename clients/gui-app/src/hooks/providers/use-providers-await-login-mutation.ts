@@ -1,6 +1,8 @@
 import { useMutation, type UseMutationResult } from "@tanstack/react-query";
 import {
   HostRpcError,
+  HostMethodVersionUnsatisfiedError,
+  type RequiredHostMethodVersion,
   type RequestOfMethod,
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -36,6 +38,11 @@ import {
   retireProfileUsage,
   retireProfileUsageForRecord,
 } from "@/lib/rate-limits/retire-profile-usage";
+import {
+  ANTIGRAVITY_USAGE_REQUIREMENT,
+  supportsAntigravityUsage,
+} from "@/lib/rate-limits/antigravity-usage-capability";
+import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { commitAuthoritativeProvidersList } from "@/hooks/providers/commit-authoritative-providers-list";
 import {
   selectMutationContext,
@@ -265,32 +272,72 @@ async function askAcrossHostAway(
   }
 }
 
+// Only a response from a dispatch that enforced the 6.1 host capability can
+// prove the Antigravity ambient await used the fixed completion contract.
+const guardedAmbientAnswers = new WeakSet<AwaitLoginAnswer>();
+
 async function awaitWithRecording(
   client: HostClient<HostRpcRegistry>,
   variables: AwaitLoginVariables,
   recordSignInRequest: SignInRequestRecorder,
-  targeted: boolean,
+  mode: { readonly targeted: boolean; readonly ambientReconnect: boolean },
 ): Promise<AwaitLoginAnswer> {
+  const { targeted, ambientReconnect } = mode;
+  let guardedAnswer = false;
   const ask = (request: AwaitLoginRequest): Promise<AwaitLoginResponse> =>
-    askAcrossHostAway(client, variables.signal, () =>
-      client.requestWithOptions("providers.awaitLogin", request, {
-        responseTimeoutMs: PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
-        idempotencyKey: null,
-        requiredHostMethodVersion: targeted
-          ? {
-              method: "providers.awaitLogin",
-              version: { major: 2, minor: 4 },
-            }
-          : null,
-        signal: variables.signal,
-      }),
-    );
+    askAcrossHostAway(client, variables.signal, async () => {
+      const hostId = client.getActiveHostId();
+      const guarded =
+        ambientReconnect &&
+        request.providerId === "antigravity" &&
+        request.profileId === null &&
+        hostId !== null &&
+        supportsAntigravityUsage(
+          readNegotiatedMethodVersion(hostId, "host.getRateLimitUsage"),
+        );
+      function requirement(
+        requireCapability: boolean,
+      ): RequiredHostMethodVersion | null {
+        if (requireCapability) return ANTIGRAVITY_USAGE_REQUIREMENT;
+        if (targeted)
+          return {
+            method: "providers.awaitLogin",
+            version: { major: 2, minor: 4 },
+          };
+        return null;
+      }
+      const send = (requireCapability: boolean): Promise<AwaitLoginResponse> =>
+        client.requestWithOptions("providers.awaitLogin", request, {
+          responseTimeoutMs: PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
+          idempotencyKey: null,
+          requiredHostMethodVersion: requirement(requireCapability),
+          signal: variables.signal,
+        });
+      try {
+        const response = await send(guarded);
+        guardedAnswer = guarded;
+        return response;
+      } catch (error) {
+        if (!guarded || !(error instanceof HostMethodVersionUnsatisfiedError))
+          throw error;
+        guardedAnswer = false;
+        return send(false);
+      }
+    });
+  function answerWithProof(
+    answer: AwaitLoginResponse,
+    reason: SignInRecordingEnd | null,
+  ): AwaitLoginAnswer {
+    const result = { ...answer, signInRecordingEnded: reason };
+    if (guardedAnswer) guardedAmbientAnswers.add(result);
+    return result;
+  }
   const answer = await ask(variables.request);
   const signInRequest = signInRequestToRecord(answer);
-  if (signInRequest === null) return { ...answer, signInRecordingEnded: null };
+  if (signInRequest === null) return answerWithProof(answer, null);
   const recording = await recordSignInRequest(signInRequest, variables.signal);
   if (recording.kind === "ended") {
-    return { ...answer, signInRecordingEnded: recording.reason };
+    return answerWithProof(answer, recording.reason);
   }
   const next = await ask({
     ...variables.request,
@@ -300,10 +347,7 @@ async function awaitWithRecording(
   // step ends here rather than recording or asking once more.
   const askedAgain =
     signInRequestToRecord(next)?.operationId === recording.recordedOperationId;
-  return {
-    ...next,
-    signInRecordingEnded: askedAgain ? "already-recorded" : null,
-  };
+  return answerWithProof(next, askedAgain ? "already-recorded" : null);
 }
 
 function isCompletedAmbientReconnect(
@@ -316,6 +360,8 @@ function isCompletedAmbientReconnect(
     data.existingProfileId === null &&
     (data.refusal ?? null) === null &&
     !data.codeRejected &&
+    data.signInRecordingEnded === null &&
+    (data.installation ?? null) === null &&
     data.state?.auth.status === "authenticated"
   );
 }
@@ -348,10 +394,11 @@ export function useProvidersAwaitLogin(): UseMutationResult<
 > {
   const client = useTabHostClient();
   const tabHostId = useTabHostId();
-  return useProvidersAwaitLoginForClient({
-    client,
-    getCacheHostId: () => tabHostId,
-  });
+  return useProvidersAwaitLoginCore(
+    { client, getCacheHostId: () => tabHostId },
+    false,
+    true,
+  );
 }
 
 /**
@@ -402,6 +449,22 @@ export function useProvidersDestinationAwaitLoginForClient(
   AwaitLoginVariables,
   AwaitLoginContext
 > {
+  return useProvidersAwaitLoginCore(args, targeted, false);
+}
+
+function useProvidersAwaitLoginCore(
+  args: {
+    readonly client: HostClient<HostRpcRegistry> | null;
+    readonly getCacheHostId: () => string | null;
+  },
+  targeted: boolean,
+  ambientReconnect: boolean,
+): UseMutationResult<
+  AwaitLoginAnswer,
+  HostRpcError,
+  AwaitLoginVariables,
+  AwaitLoginContext
+> {
   const queryClient = useQueryClient();
   const recordSignInRequest = useProviderSignInRecording();
   const client = args.client;
@@ -422,12 +485,10 @@ export function useProvidersDestinationAwaitLoginForClient(
             hostClientUnavailableError("providers.awaitLogin"),
           );
         }
-        return awaitWithRecording(
-          client,
-          variables,
-          recordSignInRequest,
+        return awaitWithRecording(client, variables, recordSignInRequest, {
           targeted,
-        );
+          ambientReconnect,
+        });
       }),
     ...withHostMutationLifecycleBoundary<
       AwaitLoginAnswer,
@@ -447,7 +508,11 @@ export function useProvidersDestinationAwaitLoginForClient(
           );
         }
         if (targeted) return;
-        if (isCompletedAmbientReconnect(data, variables.request.profileId)) {
+        if (
+          !variables.signal.aborted &&
+          guardedAmbientAnswers.has(data) &&
+          isCompletedAmbientReconnect(data, variables.request.profileId)
+        ) {
           retireProfileUsage(
             queryClient,
             context.hostId,
