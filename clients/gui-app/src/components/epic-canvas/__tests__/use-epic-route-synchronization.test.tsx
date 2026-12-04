@@ -2111,6 +2111,32 @@ describe("useEpicRouteSynchronization", () => {
       });
     });
 
+    it("passes over a cloud-listed chat named set aside before its record arrives", async () => {
+      await withRealCanvas("Updated task", async ({ tabId, mount }) => {
+        testState.useRealResolver = true;
+        testState.records = [];
+        testState.cloudOwnerHostId = "host-1";
+        testState.cloudChatIds = new Set(["cloud-set-aside", "cloud-older"]);
+        testState.cloudChatActivity = {
+          "cloud-set-aside": 900,
+          "cloud-older": 100,
+        };
+        holdMigrationResult({
+          setAsideChatIds: [
+            { ownerUserId: "user-1", chatId: "cloud-set-aside" },
+          ],
+        });
+
+        mount(routeIntent(tabId, undefined, undefined));
+
+        await waitFor(() => {
+          expect(openedTileIds()).toEqual([
+            `published-chat:${EPIC_ID}:user-1:cloud-older`,
+          ]);
+        });
+      });
+    });
+
     it("keeps a landing made before the reason arrived", async () => {
       await landWith({
         chats: [{ ...kindlessBotChat("bot-1"), updatedAt: 1 }],

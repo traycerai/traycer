@@ -121,6 +121,7 @@ import {
   legacyTaskPaneRoles,
 } from "@/lib/bots-in-tasks/bot-tabs";
 import { chatPowersIn } from "@/lib/bots-in-tasks/use-chat-powers";
+import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { isCurrentEpicTabRoute } from "@/lib/epic-nested-focus-navigation";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
@@ -221,7 +222,8 @@ export function useEpicRouteSynchronization(
             { chats: poolRows.filter(cloudRowIsViewersOwn) },
             records,
             candidates,
-            epicState.chats.byId,
+            epicState,
+            sessionHostId,
           ) !== null),
     };
   }, [
@@ -730,7 +732,8 @@ export function useEpicRouteSynchronization(
           cloudChatList,
           records,
           candidates,
-          epicState.chats.byId,
+          epicState,
+          sessionHostId,
         ),
       ),
     );
@@ -1097,8 +1100,10 @@ function landingCloudChatAmong(
   cloudChatList: { readonly chats: readonly CloudChatSummary[] } | undefined,
   records: ReadonlyArray<AutoOpenRecord>,
   candidates: ReadonlyArray<AutoOpenRecord>,
-  chats: OpenEpicState["chats"]["byId"],
+  epicState: Pick<OpenEpicState, "chats" | "chatMigration">,
+  laneHostId: string | null,
 ): CloudChatSummary | null {
+  const chats = epicState.chats.byId;
   const kept = new Set(candidates.map((record) => record.id));
   const leftOut = new Set<string>();
   for (const record of records) {
@@ -1108,7 +1113,35 @@ function landingCloudChatAmong(
       : null;
     if (owner !== null) leftOut.add(landingCloudChatKey(record.id, owner));
   }
-  return landingCloudChat(cloudChatList?.chats ?? [], leftOut);
+  const cloudChats = cloudChatList?.chats ?? [];
+  for (const chat of cloudChats) {
+    if (
+      cloudChatNamedWithReason(chat, epicState.chatMigration.result, laneHostId)
+    ) {
+      leftOut.add(
+        landingCloudChatKey(chat.identity.chatId, chat.identity.ownerUserId),
+      );
+    }
+  }
+  return landingCloudChat(cloudChats, leftOut);
+}
+
+/**
+ * Whether the status lane's result names a listed chat of its host set aside
+ * or unchecked, by the chat's own identity: a reason known before the chat's
+ * record arrives. A listed chat's kind is not known, so the result's flag for
+ * every kind-less chat is no reason here.
+ */
+function cloudChatNamedWithReason(
+  chat: CloudChatSummary,
+  result: ChatMigrationResult | null,
+  laneHostId: string | null,
+): boolean {
+  if (result === null || chat.ownerHostId !== laneHostId) return false;
+  const { chatId, ownerUserId } = chat.identity;
+  return [...result.setAsideChatIds, ...result.uncheckedChatIds].some(
+    (named) => named.chatId === chatId && named.ownerUserId === ownerUserId,
+  );
 }
 
 /**
