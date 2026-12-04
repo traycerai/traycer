@@ -8,7 +8,6 @@ import {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
-import type { EnvironmentMoveTarget } from "@traycer/protocol/host/environment-schemas";
 import {
   TEAM_TRANSFER_DISCLOSURE,
   TEAM_TRANSFER_DISCLOSURE_VERSION,
@@ -46,7 +45,16 @@ import {
   type EnvironmentMoveResult,
 } from "@traycer-clients/shared/environment/environment-move-flow";
 import { moveAttemptUnderWay } from "@/lib/environment/move-in-progress";
-import { useGiveAttempt } from "@/components/settings/panels/use-give-attempt";
+import {
+  givesToTeam,
+  useGiveAttempt,
+  type FollowedGive,
+  type GiveAttemptRecord,
+} from "@/components/settings/panels/use-give-attempt";
+import {
+  HOST_UNKNOWN_OUTCOME_NOTICE,
+  isUnknownOutcomeTransportFailure,
+} from "@/lib/host-error-toast";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 
 // Until `done`, the outcome is `environment.status@1.3`'s `move` on that read's own
@@ -95,18 +103,27 @@ export function TeamGiveDialog(props: {
     props.hostId,
     team.environmentId,
   );
-  const { given, ended, reread } = useGiveAttempt(props.client, originAttempt);
+  const followed = useOwnGiveFollowed(props.client, originAttempt, () =>
+    setAttempt(null),
+  );
+  const { given, ended, reread } = followed;
+  const startUnknown = startOutcomeUnknown(originAttempt, followed);
   const ownership = useGiveOwnership(attempt, originAttempt, given);
   const releaseSent = useRef<(() => void) | null>(null);
   useEffect(() => () => releaseSent.current?.(), []);
 
   const settle = (answer: GiveAnswer, press: GivePress): void => {
     switch (answer.kind) {
-      case "started": {
+      case "started":
+      case "unknown": {
         // `done` reads like `running` through the status. The re-read cancels one in flight,
         // so every answer past `answersBefore` was asked after the start.
         const answersBefore = reread();
-        setAttempt({ attemptId: answer.attemptId, answersBefore, press });
+        setAttempt({
+          attemptId: answer.kind === "started" ? answer.attemptId : null,
+          answersBefore,
+          press,
+        });
         return;
       }
       case "not_finished":
@@ -177,11 +194,12 @@ export function TeamGiveDialog(props: {
     start.isPending ||
     elsewhere ||
     ownGiveUnderWay(originAttempt, given || ended, ownership.isFetching);
-  // Nothing of this dialog's own can be cancelled while it gives.
-  const cancelHeld = giving && !elsewhere;
+  // Nothing of this dialog's own can be cancelled while it gives, as far as
+  // it knows: one that may never have started does not hold the dialog open.
+  const cancelHeld = giving && !(elsewhere || startUnknown);
   const startError = giveStartError(
     originAttempt !== null && ownership.data === "not_confirmed",
-    start.isError ? startFailureLine(start.error) : null,
+    startRefusal(start.error, startUnknown),
   );
   // A refused read keeps the last plan in the cache; it is not confirmed again.
   // Nor is a plan or refusal cached before this opening's own read answered.
@@ -300,7 +318,10 @@ function MoveUnderWayWatch(props: {
     data !== null &&
     running &&
     data.move !== null &&
-    givesToTeam(data.move.target, team)
+    givesToTeam(data.move.target, {
+      environmentId: team.environmentId,
+      teamId: team.ownerId,
+    })
       ? data.move.attemptId
       : null;
   const seenRunning = useRef(false);
@@ -324,14 +345,73 @@ function MoveUnderWayWatch(props: {
   return null;
 }
 
-function givesToTeam(
-  target: EnvironmentMoveTarget | null,
-  team: EnvironmentDescriptorV11,
+/**
+ * This opening's give as the computer's records follow it. A lost start that
+ * never began is forgotten: the dialog is as before it, and says nothing.
+ */
+function useOwnGiveFollowed(
+  client: HostClient<HostRpcRegistry>,
+  attempt: GiveAttempt | null,
+  forget: () => void,
+): GiveAttemptRecord {
+  const followed = useGiveAttempt(client, followedGive(attempt));
+  if (followed.notBegun) forget();
+  return followed;
+}
+
+/** The give this opening started, as the computer's records follow it. */
+function followedGive(attempt: GiveAttempt | null): FollowedGive | null {
+  if (attempt === null) return null;
+  const { press } = attempt;
+  return {
+    attemptId: attempt.attemptId,
+    answersBefore: attempt.answersBefore,
+    team: {
+      environmentId: press.team.environmentId,
+      teamId: press.team.ownerId,
+    },
+    auth: press.runtime.auth,
+    userId: press.userId,
+    hostId: press.hostId,
+  };
+}
+
+/** The start's answer was lost, and nothing has said yet what came of it. */
+function startOutcomeUnknown(
+  attempt: GiveAttempt | null,
+  followed: {
+    readonly attemptId: string | null;
+    readonly given: boolean;
+    readonly ended: boolean;
+  },
 ): boolean {
   return (
-    target?.kind === "team" &&
-    target.environmentId === team.environmentId &&
-    target.teamId === team.ownerId
+    attempt !== null &&
+    followed.attemptId === null &&
+    !followed.given &&
+    !followed.ended
+  );
+}
+
+/**
+ * The start's refusal. A lost answer is followed instead, and says only that
+ * it was lost, for as long as nothing has said what came of it.
+ */
+function startRefusal(error: Error | null, unknown: boolean): string | null {
+  if (error === null) return null;
+  if (!startAnswerLost(error)) return startFailureLine(error);
+  return unknown ? HOST_UNKNOWN_OUTCOME_NOTICE : null;
+}
+
+/**
+ * Only the start's own lost answer leaves the give possibly begun: a lost
+ * answer to the stage or the acceptance means the start was never sent.
+ */
+function startAnswerLost(error: unknown): boolean {
+  return (
+    error instanceof HostRpcError &&
+    error.method === "environment.move.start" &&
+    isUnknownOutcomeTransportFailure(error)
   );
 }
 
@@ -411,6 +491,8 @@ interface GivePress {
  */
 export type GiveAnswer =
   | { readonly kind: "started"; readonly attemptId: string }
+  /** The start's answer was lost: the computer may have started it. */
+  | { readonly kind: "unknown" }
   | {
       readonly kind: "not_finished";
       readonly failure: string;
@@ -453,6 +535,7 @@ function giveFailure(
   teamLabel: string,
 ): GiveAnswer {
   if (!operation.onOriginSignIn()) return SIGN_IN_CHANGED;
+  if (startAnswerLost(error)) return { kind: "unknown" };
   return {
     kind: "failed",
     failure:
@@ -463,7 +546,8 @@ function giveFailure(
 }
 
 interface GiveAttempt {
-  readonly attemptId: string;
+  /** Null when the start's answer was lost. */
+  readonly attemptId: string | null;
   readonly answersBefore: number;
   readonly press: GivePress;
 }
