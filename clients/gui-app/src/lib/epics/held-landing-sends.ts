@@ -694,9 +694,8 @@ async function restoreImportedHandoffDraft(
  * The deadline's settlement, in one window at a time. The stamp is read
  * from main again under the lock: another window, a Clear or the create's
  * own answer may have settled it. Only the sending account may look; the
- * account is checked again once the host answered. Once decided, the
- * settlement runs until main answers it or the driver stops: its own
- * landing takes the stamp, and a lost answer is asked again.
+ * account is checked again once the host answers. A confirmed landing is
+ * retried until main saves it. A refused give-up needs a fresh read and lookup.
  */
 async function settleAtDeadline(
   draftId: string,
@@ -716,6 +715,8 @@ async function settleAtDeadline(
   await waitFor(Math.max(0, deadlineOf(stamp) - Date.now()), signal);
   let resumedReadyBy: number | null = null;
   let readRetries = 0;
+  let rejectedNegative = false;
+  let retryReadyBy: number | null = null;
   for (;;) {
     if (signal.aborted) return;
     const outcome = await withLock(
@@ -723,7 +724,8 @@ async function settleAtDeadline(
       signal,
       async () => {
         const view = readLandingSendStamps();
-        if (view === null) return "retry";
+        if (view === null || (rejectedNegative && view.coverage !== "complete"))
+          return "retry";
         const stamps = { ...view.clearedStamps, ...view.stamps };
         const live = Object.hasOwn(stamps, draftId) ? stamps[draftId] : null;
         if (!sameStamp(live, stamp))
@@ -733,51 +735,41 @@ async function settleAtDeadline(
           resumedReadyBy ??= lateReadinessUntil(readyBy);
           readyBy = Math.max(readyBy, resumedReadyBy);
         }
-        // A failed direct list can hold this stamp without removing the cached
-        // view. Latch that hold for this lookup's negative result as well.
-        const readHold = new AbortController();
-        const stopRead = useLandingSendStamps.subscribe(({ ledgerRead }) => {
-          if (
-            ledgerRead.kind === "held" &&
-            !ledgerRead.visibleDraftIds.has(draftId)
-          )
-            readHold.abort();
-        });
-        try {
-          const decided = await decideAtDeadline(stamp, deps, readyBy);
-          if (decided === "awaiting-readiness") return decided;
-          const release = decided === "landed" ? holdLandingAcks() : null;
-          try {
-            const settled = await settleLandingSendOnce(
-              draftId,
-              stamp,
-              decided,
-              decided === "landed"
-                ? driver
-                : AbortSignal.any([signal, readHold.signal]),
-            );
-            if (settled === "settled")
-              applySettled(
-                draftId,
-                stamp,
-                decided === "landed" ? "landed" : "given-up",
-              );
-            if (
-              settled === "stopped" &&
-              readHold.signal.aborted &&
-              !signal.aborted
-            )
-              return "retry";
-          } finally {
-            release?.();
-          }
-          return "done";
-        } finally {
-          stopRead();
+        if (rejectedNegative) {
+          retryReadyBy ??= lateReadinessUntil(readyBy);
+          readyBy = Math.max(readyBy, retryReadyBy);
         }
+        const decided = await decideAtDeadline(stamp, deps, readyBy);
+        if (decided === "awaiting-readiness") return decided;
+        if (decided !== "landed") {
+          if (signal.aborted) return "done";
+          const settled = settleLandingSend({
+            draftId,
+            stamp,
+            outcome: decided,
+          });
+          if (settled !== "settled") return "recheck";
+          applySettled(draftId, stamp, "given-up");
+          return "done";
+        }
+        const release = holdLandingAcks();
+        try {
+          if (
+            (await settleLandingSendOnce(draftId, stamp, "landed", driver)) ===
+            "settled"
+          )
+            applySettled(draftId, stamp, "landed");
+        } finally {
+          release();
+        }
+        return "done";
       },
     );
     if (outcome === "done") return;
+    if (outcome === "recheck") {
+      rejectedNegative = true;
+      retryReadyBy = null;
+    }
     if (outcome === "awaiting-readiness") {
       readRetries = 0;
       await waitForDeadlineReadiness(stamp, deps, readyBy, signal);
