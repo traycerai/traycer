@@ -676,6 +676,7 @@ export function useEpicRouteSynchronization(
         epicId,
         tabId,
         handle,
+        session: { epicId, sessionHostId, servingWitnessPresent },
         spendKey: () => {
           lastAutoOpenKey.current = key;
         },
@@ -1098,18 +1099,28 @@ function holdForLandingBotTabs(args: {
   readonly epicId: string;
   readonly tabId: string;
   readonly handle: OpenEpicStoreHandle;
+  readonly session: Omit<LandingSession, "chats">;
   readonly spendKey: () => void;
 }): boolean {
   if (args.hasExplicitFocus || !args.landingAwaitsFirstRecords) return false;
   if (args.chatRecordListFailed) return false;
   if (!args.chatRecordsAnswered) return true;
   const epicState = args.handle.store.getState();
+  const session = { ...args.session, chats: epicState.chats };
+  // In a pool-served task a bot opens as the landing opens any chat there:
+  // its published copy while its owner is not live here.
   const nodes = landingBotTiles({
     taskId: args.epicId,
     chats: epicState.chats,
     artifactIds: taskArtifactIds(epicState),
     sessionHostId: args.handle.hostId,
-  });
+  }).map(
+    (node) =>
+      poolChatLandingTileRef(
+        { id: node.id, type: node.type, name: node.name, hostId: node.hostId },
+        session,
+      ) ?? node,
+  );
   if (nodes.length === 0) return false;
   const canvasStore = useEpicCanvasStore.getState();
   const before = canvasStore.canvasByTabId[args.tabId];
@@ -1345,40 +1356,63 @@ function landingChats(
   return { recencyByNodeId: epicNodeRecency(state), cloudChat };
 }
 
+/** What a landing reads to choose how a chat opens. */
+interface LandingSession {
+  readonly epicId: string;
+  readonly chats: OpenEpicState["chats"];
+  readonly sessionHostId: string | null;
+  readonly servingWitnessPresent: boolean;
+}
+
+/**
+ * A chat record's tile in a pool-served task: bound to its owner while the
+ * owner is live here, its published copy otherwise. `null` outside the pool,
+ * and for a record that is not a chat or whose chat names no owner.
+ */
+function poolChatLandingTileRef(
+  record: {
+    readonly id: string;
+    readonly type: string;
+    readonly name: string;
+    readonly hostId: string;
+  },
+  session: LandingSession,
+): EpicCanvasTileRef | null {
+  if (session.sessionHostId !== POOL_HOST_ID || record.type !== "chat") {
+    return null;
+  }
+  const ownerUserId = session.chats.byId[record.id]?.userId ?? null;
+  if (ownerUserId === null) return null;
+  return makeChatOpenTileRef({
+    taskId: session.epicId,
+    chatId: record.id,
+    ownerHostId: record.hostId,
+    ownerUserId,
+    ownerIsUnreachable:
+      record.hostId === POOL_HOST_ID ||
+      !cloudChatOpensLive(
+        readHostDirectoryEntry(record.hostId),
+        session.servingWitnessPresent,
+      ),
+    ownerRefusesStore: false,
+    name: record.name,
+    sessionHostId: POOL_HOST_ID,
+  });
+}
+
 /** Bind a live chat to its owner, and read a published copy on the session host. */
 function landingTileRef(
   landing: AutoOpenLanding<CloudChatSummary>,
-  session: {
-    readonly epicId: string;
-    readonly chats: OpenEpicState["chats"];
-    readonly sessionHostId: string | null;
-    readonly servingWitnessPresent: boolean;
-  },
+  session: LandingSession,
 ): EpicCanvasTileRef {
   if (landing.kind === "record") {
     const { record } = landing;
-    const poolChatOwnerUserId =
-      session.sessionHostId === POOL_HOST_ID && record.type === "chat"
-        ? (session.chats.byId[record.id]?.userId ?? null)
-        : null;
-    if (poolChatOwnerUserId !== null) {
-      return makeChatOpenTileRef({
-        taskId: session.epicId,
-        chatId: record.id,
-        ownerHostId: record.hostId,
-        ownerUserId: poolChatOwnerUserId,
-        ownerIsUnreachable:
-          record.hostId === POOL_HOST_ID ||
-          !cloudChatOpensLive(
-            readHostDirectoryEntry(record.hostId),
-            session.servingWitnessPresent,
-          ),
-        ownerRefusesStore: false,
-        name: record.name,
-        sessionHostId: POOL_HOST_ID,
-      });
-    }
-    return { ...record, instanceId: uuidv4() };
+    return (
+      poolChatLandingTileRef(record, session) ?? {
+        ...record,
+        instanceId: uuidv4(),
+      }
+    );
   }
   const { chat } = landing;
   return makeCloudChatOpenTileRef({

@@ -1940,6 +1940,34 @@ describe("useEpicRouteSynchronization", () => {
     });
   });
 
+  it("seeds a pool-served task's bot as its published copy while its owner is not listed here", async () => {
+    await withRealCanvas(
+      "Pool-served bots",
+      async ({ store, tabId, mount }) => {
+        testState.sessionHostId = POOL_HOST_ID;
+        testState.records = [];
+        act(() => {
+          store.getState().ensureEmptyPaneInTab(tabId);
+        });
+        const seededPaneId = activePaneIdOf(store, tabId);
+        const hook = mount(routeIntent(tabId, seededPaneId, undefined));
+        await act(async () => {
+          await Promise.resolve();
+        });
+
+        holdTaskChats([{ ...settledBotChat("bot-1"), hostId: "owner-host" }]);
+        testState.records = [
+          { ...landingRecord("bot-1", "chat"), hostId: "owner-host" },
+        ];
+        hook.rerender(routeIntent(tabId, seededPaneId, undefined));
+
+        expect(botsPaneChatIds(store, tabId)).toEqual([
+          `published-chat:${EPIC_ID}:user-1:bot-1`,
+        ]);
+      },
+    );
+  });
+
   // The seeded pane is restored from storage, so a task reloaded before its
   // records answered must still land its bots there.
   it("seeds the bots pane when the app reloads between the seeded opener pane and the task's records", async () => {
