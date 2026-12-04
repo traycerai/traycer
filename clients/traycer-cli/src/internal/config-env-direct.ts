@@ -1,11 +1,16 @@
-// A signed-in command line writes the variables and the selected shell of the
-// environment this computer is in at authn, whether or not a host is running:
-// a host can only propose a change, which would wait in review. Desktop, an
-// agent session, a computer authn confirms is Local, one never enrolled, and a
-// command line never signed in keep today's way (the host, else the shared
-// file).
+// A signed-in command line, Desktop's and an agent session's included, writes
+// the variables and the selected shell of the environment this computer is in
+// at authn, whether or not a host is running: a host in an environment refuses
+// a change to it. A computer authn confirms is Local, one never enrolled, and
+// a command line with no person's sign-in keep today's way (the host, else the
+// shared file).
 import { readdir, readFile } from "node:fs/promises";
-import { defaultShellPath } from "@traycer/protocol/config/store";
+import {
+  defaultShellArgs,
+  defaultShellPath,
+  updateCliConfig,
+} from "@traycer/protocol/config/store";
+import type { ShellEntry } from "@traycer/protocol/config/schema";
 import {
   hostOsOfPlatform,
   type HostOs,
@@ -22,10 +27,8 @@ import {
   type EnvironmentHttpMethod,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import { z, type ZodType } from "zod";
-import { isAgentSession } from "../agent-worktree-create";
 import { config } from "../config";
 import { readHostPidMetadataEvidence } from "../host/pid-metadata";
-import { runByDesktop } from "../host/update-contender";
 import {
   CLI_ERROR_CODES,
   CliError,
@@ -58,6 +61,7 @@ import {
   ownershipUnconfirmedCliError,
   storedCredentialRejectedCliError,
 } from "./host-door-words";
+import { currentCliAuthMode } from "./managed-host-auth";
 import type { HostAuth } from "./host-auth";
 
 // The host already prints these when it refuses an environment write.
@@ -67,6 +71,8 @@ const ENVIRONMENT_STALE_MESSAGE =
   "This setting was changed somewhere else just now.";
 const ENVIRONMENT_HELD_MESSAGE =
   "This change waits for your approval in the dashboard.";
+/** A host in an environment, of a save sent to it: the change is made at authn, not on a computer. */
+const HOST_REFUSES_ENVIRONMENT_SAVE = "Change this in the dashboard.";
 
 const HOSTS_PATH =
   "api/v3/hosts?include=binding,owner,remoteAccess,sandboxState";
@@ -419,13 +425,13 @@ interface SignIn {
 }
 
 /**
- * Null where today's way is taken without asking authn: Desktop, an agent
- * session, no sign-in. Sign-in is the credentials file, not `resolveHostAuth`:
- * the existing config tests mock that function, and they have no credentials
- * file.
+ * The person's sign-in this computer holds, or null: none stored, or a machine
+ * whose sign-in is managed (`resolveHostAuth`'s rule). Sign-in is the
+ * credentials file, not `resolveHostAuth`: the existing config tests mock that
+ * function, and they have no credentials file.
  */
 async function commandSignIn(): Promise<SignIn | null> {
-  if (isAgentSession(process.env) || runByDesktop()) return null;
+  if (currentCliAuthMode() !== "interactive") return null;
   const stored = await readCredentials();
   if (stored === null || stored.token.length === 0) return null;
   return {
@@ -486,10 +492,12 @@ async function handOver(signIn: SignIn, environmentId: string): Promise<void> {
  * computer's running host (`handOver`). Elsewhere it goes today's
  * way: `viaHost`, then `toFile` when no host answered (`viaHost` is null).
  * `viaHost` gets the sign-in to ask the host under, or null for the stored
- * one (no sign-in is held). When authn could not be reached before anything
- * was sent that changes the environment, a running host takes the save as
- * today. With none, the unreachable error stands and the shared file is not
- * written.
+ * one (no sign-in is held). When authn could not be reached on the read of
+ * this computer's placement, a running host takes the save: it saves it as
+ * its own on a Local computer and refuses it in an environment, where the
+ * unreachable error is what the command says. Once the computer is known to
+ * be in an environment, or with no host running, the unreachable error
+ * stands and the shared file is not written.
  */
 export async function saveConfig<T>(save: {
   readonly inEnvironment: (target: EnvironmentTarget) => Promise<T>;
@@ -519,7 +527,11 @@ export async function saveConfig<T>(save: {
         return inEnvironment({ ...placement, environmentId });
     } else {
       if (!unreachableBeforeChange.has(error)) throw error;
-      const answered = await save.viaHost(pinnedHostAuth(signIn));
+      if (placement?.kind === "environment") throw error;
+      const answered = await placedByHost(
+        () => save.viaHost(pinnedHostAuth(signIn)),
+        error,
+      );
       if (answered === null) throw error;
       return answered;
     }
@@ -528,6 +540,27 @@ export async function saveConfig<T>(save: {
   if (answered !== null) return answered;
   pinnedHostAuth(signIn);
   return save.toFile();
+}
+
+/**
+ * A save handed to a running host because authn could not say where this
+ * computer is placed. A host in an environment refuses it, and then what
+ * stopped the save is `unreachable`.
+ */
+async function placedByHost<T>(
+  ask: () => Promise<T | null>,
+  unreachable: CliError,
+): Promise<T | null> {
+  try {
+    return await ask();
+  } catch (error) {
+    if (
+      error instanceof CliError &&
+      error.message === HOST_REFUSES_ENVIRONMENT_SAVE
+    )
+      throw unreachable;
+    throw error;
+  }
 }
 
 /**
@@ -836,4 +869,151 @@ export async function saveEnvironmentShell(
     );
   }
   return next;
+}
+
+/** `config shell add`, `remove` and `revert-args`: each names one remembered shell. */
+interface ShellEntryOperation {
+  readonly op: "add" | "remove" | "revertArgs";
+  readonly path: string;
+}
+
+/** What a shell entry operation left on a computer in an environment. */
+interface ShellEntryEffect {
+  /** The selection in force after it. */
+  readonly selection: ShellSelection;
+  readonly entries: readonly ShellEntry[];
+  /** `remove` forgot an entry, `revertArgs` cleared one's flags. */
+  readonly entryChanged: boolean;
+}
+
+function shellPathsEqual(a: string, b: string): boolean {
+  return process.platform === "win32"
+    ? a.toLowerCase() === b.toLowerCase()
+    : a === b;
+}
+
+/**
+ * Whether `path` has a remembered entry in `file`, counting the one a legacy
+ * file is seeded with: `selection` with flags other than its family's.
+ */
+function hasShellEntry(
+  file: CliConfig,
+  selection: ShellSelection,
+  path: string,
+): boolean {
+  if (file.shell.entries.some((entry) => shellPathsEqual(entry.path, path)))
+    return true;
+  if (
+    selection.path === null ||
+    selection.args === null ||
+    !shellPathsEqual(selection.path, path)
+  )
+    return false;
+  const family = defaultShellArgs(selection.path);
+  return !sameSelection(selection, { path: selection.path, args: family });
+}
+
+/** The selection an entry operation leaves, from the one in force; null when it leaves it as it is. */
+function selectionAfterEntryOperation(
+  file: CliConfig,
+  inForce: ShellSelection,
+  operation: ShellEntryOperation,
+): ShellSelection | null {
+  const selected =
+    inForce.path !== null && shellPathsEqual(inForce.path, operation.path);
+  switch (operation.op) {
+    case "add":
+      return {
+        path: operation.path,
+        args: [...defaultShellArgs(operation.path)],
+      };
+    case "remove":
+      return selected ? { path: null, args: null } : null;
+    case "revertArgs":
+      return selected && hasShellEntry(file, inForce, operation.path)
+        ? { path: inForce.path, args: [...defaultShellArgs(operation.path)] }
+        : null;
+  }
+}
+
+/**
+ * The operation's change to the remembered shells alone: the shared file's
+ * selection is this computer's own and is not the environment's.
+ */
+async function changeShellEntries(operation: ShellEntryOperation): Promise<{
+  readonly entries: readonly ShellEntry[];
+  readonly changed: boolean;
+}> {
+  return updateCliConfig((current) => {
+    const entries = current.shell.entries;
+    let next = entries;
+    let changed = false;
+    switch (operation.op) {
+      case "add":
+        next = [
+          ...entries.filter(
+            (entry) => !shellPathsEqual(entry.path, operation.path),
+          ),
+          { path: operation.path, args: null },
+        ];
+        break;
+      case "remove":
+        next = entries.filter(
+          (entry) => !shellPathsEqual(entry.path, operation.path),
+        );
+        changed = next.length !== entries.length;
+        break;
+      case "revertArgs":
+        changed = entries.some((entry) =>
+          shellPathsEqual(entry.path, operation.path),
+        );
+        next = entries.map((entry) =>
+          shellPathsEqual(entry.path, operation.path)
+            ? { path: entry.path, args: null }
+            : entry,
+        );
+        break;
+    }
+    return {
+      next:
+        next === entries
+          ? null
+          : { ...current, shell: { ...current.shell, entries: next } },
+      result: { entries: next, changed },
+    };
+  });
+}
+
+/**
+ * A shell entry operation in the environment, by the host's rules for a
+ * computer in one: the selection it leaves is written there (a put, or a
+ * delete when it leaves the system default) when it moves the one in force,
+ * and the remembered shells change in the shared file once authn has accepted
+ * that. Null when the environment has no shell and the operation moves none
+ * there: the change is this computer's own, made in the shared file by the
+ * caller.
+ */
+export async function saveEnvironmentShellEntry(
+  target: EnvironmentTarget,
+  operation: ShellEntryOperation,
+): Promise<ShellEntryEffect | null> {
+  const rows = await readItemRows(target, "shell");
+  const environment =
+    rowsInForce(rows, shellValueSchema).get(SHELL_KEY) ?? null;
+  const file = await readCliConfig();
+  const inForce: ShellSelection = environment ?? file.shell;
+  const moved = selectionAfterEntryOperation(file, inForce, operation);
+  const next = moved === null || sameSelection(moved, inForce) ? null : moved;
+  if (environment === null && (next === null || next.path === null))
+    return null;
+  if (next !== null) {
+    if (next.path === null) await deleteItem(target, rows, "shell", SHELL_KEY);
+    else
+      await putItem(target, rows, "shell", SHELL_KEY, {
+        path: next.path,
+        args: [...(next.args ?? [])],
+      });
+  }
+  const { entries, changed } = await changeShellEntries(operation);
+  return { selection: next ?? inForce, entries, entryChanged: changed };
 }

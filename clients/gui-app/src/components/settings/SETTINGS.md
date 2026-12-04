@@ -847,12 +847,9 @@ route returns. Unresolved picks ignore Personal membership results, including
 cached hosts.
 
 The Environment dropdown uses `useEnvironmentPick()`, and `PersonalPageFrame`
-decides each Environment page's source, one rule per pick. A team reads the
-cloud. A Local row reads that computer's own host pages. Personal reads the
-cloud unless the window's host runs Personal by the dropdown's own rule
-(`hostRunsPersonal`: it reports Personal and has no Local row), when that
-host's pages stay; while that host's status is unknown the page shows
-loading. A cloud-read page mounts `ConfigurationSourceBoundary` before it,
+decides each Environment page's source, one rule per pick. A team and
+Personal read and write the cloud. A Local row reads that computer's own host
+pages. A cloud-read page mounts `ConfigurationSourceBoundary` before it,
 resolves its descriptor through `environment.list@1.1` (the team's row, or
 the `ownerKind: "user"` row for Personal), and provides
 `ConfigurationSourceContext` with the environment id, room id, provider
@@ -1297,8 +1294,7 @@ every needs-choice row has Keep locally, Remove from this computer, or
 Resolve.
 
 **Team ▸ Review** (`move/team-environment-review-session.tsx`).
-A page read from the sign-in service, a team's or Personal's (when the
-window's computer does not run Personal), lists the configuration's held
+A page read from the sign-in service, a team's or Personal's, lists the configuration's held
 changes for the page's held kinds; Secrets can open the complete review.
 Review addresses that environment on the person's sign-in, even with no
 computer connected. A team's Admins and Editors, and Personal's owner, may

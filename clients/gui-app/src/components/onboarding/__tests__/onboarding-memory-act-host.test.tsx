@@ -14,6 +14,7 @@ import {
 } from "@testing-library/react";
 import {
   HOST_ID,
+  cloudPuts,
   OTHER_HOST,
   callsTo,
   chooseTraycer,
@@ -106,9 +107,7 @@ describe("the Memory act: the host is picked while a save is running", () => {
     await chooseTraycer();
     await providerSwitch("codex");
     await clickAdvance();
-    await waitFor(() =>
-      expect(paramsOf("config.agentMemories.set")).toHaveLength(1),
-    );
+    await waitFor(() => expect(cloudPuts()).toHaveLength(1));
 
     await pickOtherHost();
     act(() => world.setGate?.resolve());
@@ -119,9 +118,8 @@ describe("the Memory act: the host is picked while a save is running", () => {
     expect(methodsSentTo(OTHER_HOST.hostId)).not.toContain(
       "providers.setNativeMemory",
     );
-    expect(methodsSentTo(OTHER_HOST.hostId)).not.toContain(
-      "config.agentMemories.set",
-    );
+    expect(cloudPuts()).toHaveLength(1);
+    expect(paramsOf("config.agentMemories.set")).toEqual([]);
     expect(methodsSentTo(OTHER_HOST.hostId)).not.toContain(
       "environment.status",
     );
@@ -165,9 +163,7 @@ describe("the Memory act: the host is picked while a save is running", () => {
     await chooseTraycer();
     await providerSwitch("codex");
     await clickAdvance();
-    await waitFor(() =>
-      expect(paramsOf("config.agentMemories.set")).toHaveLength(1),
-    );
+    await waitFor(() => expect(cloudPuts()).toHaveLength(1));
 
     await pickOtherHost();
     await pickHost("MacBook Pro");
@@ -189,9 +185,7 @@ describe("the Memory act: the host is picked while a save is running", () => {
     await chooseTraycer();
     await providerSwitch("codex");
     await clickAdvance();
-    await waitFor(() =>
-      expect(paramsOf("config.agentMemories.set")).toHaveLength(1),
-    );
+    await waitFor(() => expect(cloudPuts()).toHaveLength(1));
 
     await pickOtherHost();
     // The picked machine leaves the host list: the page has no client for it
@@ -261,9 +255,7 @@ describe("the Memory act's save: the picker names another host but the client st
     act(() => {
       saved = current().memory.save();
     });
-    await waitFor(() =>
-      expect(paramsOf("config.agentMemories.set")).toHaveLength(1),
-    );
+    await waitFor(() => expect(cloudPuts()).toHaveLength(1));
 
     // The client still addresses the first host; only the picker's name moves.
     act(() => current().pickHost(OTHER_HOST.hostId));
@@ -329,47 +321,6 @@ function BoundMemoryHook(props: {
   return null;
 }
 
-describe("the Memory act's save: a held write outlives a choice made on another host", () => {
-  it("sends the first host no second set after a choice on another host replaced its draft", async () => {
-    world.otherHosts = [OTHER_HOST];
-    world.setAnswers = ["queued"];
-    let latest: RebindProbe | null = null;
-    const current = (): RebindProbe => {
-      if (latest === null) throw new Error("the hook has not rendered yet");
-      return latest;
-    };
-    renderInHost(
-      <RebindableMemoryHost
-        onRender={(probe) => {
-          latest = probe;
-        }}
-      />,
-    );
-    await waitFor(() => expect(current().memory.rows).toHaveLength(2));
-    act(() => current().memory.choose());
-    await waitFor(() => expect(current().memory.chosen).toBe(true));
-    await act(async () => {
-      await current().memory.save();
-    });
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
-
-    // A choice on the other host replaces the draft kept for the first.
-    act(() => current().bindTo(OTHER_HOST.hostId));
-    act(() => current().memory.choose());
-    act(() => current().bindTo(HOST_ID));
-    await waitFor(() => expect(current().memory.rows).toHaveLength(2));
-    act(() => current().memory.choose());
-    await waitFor(() => expect(current().memory.chosen).toBe(true));
-    let saved = true;
-    await act(async () => {
-      saved = await current().memory.save();
-    });
-
-    expect(saved).toBe(false);
-    expect(paramsOf("config.agentMemories.set")).toHaveLength(1);
-  });
-});
-
 describe("the Memory act: Settings reads the host after the act is left mid-save", () => {
   /** The hook with a save held on the first host, in a binding that can move. */
   async function startHeldSave(): Promise<() => RebindProbe> {
@@ -398,9 +349,7 @@ describe("the Memory act: Settings reads the host after the act is left mid-save
     act(() => {
       void current().memory.save();
     });
-    await waitFor(() =>
-      expect(paramsOf("config.agentMemories.set")).toHaveLength(1),
-    );
+    await waitFor(() => expect(cloudPuts()).toHaveLength(1));
 
     // The person moves to B, whose first read is held open, and leaves.
     world.getGate = deferred();

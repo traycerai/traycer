@@ -253,16 +253,116 @@ function selectedAuthService(): AuthService {
   return mocks.authService;
 }
 
+const environmentSaveFixture = vi.hoisted(() => ({
+  enabled: false,
+  outcome: "saved" as "saved" | "conflict",
+  put: vi.fn(),
+}));
+
+vi.mock(
+  "@/hooks/environment/use-host-own-environment",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/environment/use-host-own-environment")
+      >();
+    return {
+      ...actual,
+      useHostOwnEnvironment: (
+        ...args: Parameters<typeof actual.useHostOwnEnvironment>
+      ) => {
+        const own = actual.useHostOwnEnvironment(...args);
+        return environmentSaveFixture.enabled
+          ? { environmentId: "env-test", resolved: true, retry: () => {} }
+          : own;
+      },
+    };
+  },
+);
+vi.mock("@/hooks/environment/use-environment-cloud", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/environment/use-environment-cloud")
+    >();
+  return {
+    ...actual,
+    useEnvironmentCloudQuery: (
+      options: Parameters<typeof actual.useEnvironmentCloudQuery>[0],
+    ) => {
+      const result = actual.useEnvironmentCloudQuery({
+        ...options,
+        enabled: environmentSaveFixture.enabled ? false : options.enabled,
+      });
+      return environmentSaveFixture.enabled
+        ? {
+            ...result,
+            data: [
+              {
+                kind: "env_override",
+                key: "claude-code:ANTHROPIC_API_KEY",
+                os: null,
+                revision: 7,
+              },
+            ],
+            isLoading: false,
+          }
+        : result;
+    },
+  };
+});
+vi.mock(
+  "@/hooks/environment/team/use-configuration-item-mutations",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/environment/team/use-configuration-item-mutations")
+      >();
+    return {
+      ...actual,
+      useConfigurationItemMutations: () => {
+        const result = actual.useConfigurationItemMutations();
+        if (!environmentSaveFixture.enabled) return result;
+        return {
+          ...result,
+          put: {
+            ...result.put,
+            isPending: false,
+            mutate: (
+              request: unknown,
+              options: {
+                onSuccess: (result: {
+                  outcome: string;
+                  changedBy: null;
+                }) => void;
+              },
+            ) => {
+              environmentSaveFixture.put(request);
+              options.onSuccess({
+                outcome: environmentSaveFixture.outcome,
+                changedBy: null,
+              });
+            },
+          },
+        };
+      },
+    };
+  },
+);
+
 vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
   useHostCredentialRefusal: () => mocks.credentialRefusal,
 }));
 
 beforeEach(() => {
+  environmentSaveFixture.enabled = false;
+  environmentSaveFixture.outcome = "saved";
+  environmentSaveFixture.put.mockReset();
   activeSignInFetch = installSignInRequestFetchHarness();
   authServiceForTest = signInRequestAuthService(activeSignInFetch.client);
 });
 
 afterEach(() => {
+  environmentSaveFixture.enabled = false;
   mocks.credentialRefusal = null;
   mocks.tabClient = { id: "tab-client" };
   mocks.realAwaitClient = null;
@@ -2146,6 +2246,77 @@ describe("<ProviderReauthBanner />", () => {
     expect(authenticateButton).toHaveProperty("disabled", true);
     expect(screen.queryByText("Starting Claude Code…")).toBeNull();
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+  });
+
+  it("saves a token to the tab host environment and probes after the write", async () => {
+    environmentSaveFixture.enabled = true;
+    mocks.setEnvOverrideMutate.mockClear();
+    mocks.refreshProviders.mockClear();
+    render(
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="claude-code"
+        state={claudeState(CLAUDE_CAP)}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />,
+    );
+    fireEvent.change(
+      screen.getByPlaceholderText("Paste your ANTHROPIC_API_KEY"),
+      { target: { value: "  example-token  " } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(environmentSaveFixture.put).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "env-test",
+      kind: "env_override",
+      key: "claude-code:ANTHROPIC_API_KEY",
+      os: null,
+      value: { value: "example-token" },
+      revision: 7,
+    });
+    expect(mocks.setEnvOverrideMutate).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(mocks.refreshProviders).toHaveBeenCalledTimes(1),
+    );
+  });
+
+  it("keeps the draft and shows feedback when the environment write conflicts", async () => {
+    environmentSaveFixture.enabled = true;
+    environmentSaveFixture.outcome = "conflict";
+    mocks.refreshProviders.mockClear();
+    render(
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="claude-code"
+        state={claudeState(CLAUDE_CAP)}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />,
+    );
+    const input = screen.getByPlaceholderText<HTMLInputElement>(
+      "Paste your ANTHROPIC_API_KEY",
+    );
+    fireEvent.change(input, { target: { value: "  example-token  " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(environmentSaveFixture.put).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "env-test",
+      kind: "env_override",
+      key: "claude-code:ANTHROPIC_API_KEY",
+      os: null,
+      value: { value: "example-token" },
+      revision: 7,
+    });
+    expect(
+      await screen.findByText("Changed by another member a moment ago"),
+    ).toBeDefined();
+    expect(input.value).toBe("  example-token  ");
+    expect(mocks.refreshProviders).not.toHaveBeenCalled();
   });
 
   it("saves a pasted token as an env override for the first credential var", () => {

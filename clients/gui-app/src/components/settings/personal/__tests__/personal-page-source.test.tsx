@@ -49,7 +49,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import { act, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
@@ -349,7 +349,7 @@ describe("PersonalPageFrame's source, one per pick", () => {
     expect(mounted.sent("environment.configuration.items")).toHaveLength(0);
   });
 
-  it("keeps the host's pages for Personal when the window's host runs Personal", async () => {
+  it("reads Personal from the cloud when the window's host runs Personal", async () => {
     const mounted = mountPage({
       pick: { kind: "personal" },
       methods: WINDOW_METHODS,
@@ -358,32 +358,18 @@ describe("PersonalPageFrame's source, one per pick", () => {
     });
 
     await waitFor(() => {
-      expect(mounted.sent("config.shell.get").length).toBeGreaterThan(0);
+      expect(mounted.sent("environment.configuration.items")).toEqual([
+        { environmentId: "env-personal" },
+      ]);
     });
-    expect(mounted.sent("environment.configuration.items")).toHaveLength(0);
+    expectNoHostReads(mounted);
   });
 
-  it("shows a spinner and sends neither source's reads until the host's status answers, then mounts the right one", async () => {
-    let answer: (status: EnvironmentStatusResponseV13) => void = () =>
-      undefined;
+  it("reads Personal from the cloud before the host has handshaked", async () => {
     const mounted = mountPage({
       pick: { kind: "personal" },
-      methods: WINDOW_METHODS,
-      status: () =>
-        new Promise((resolve) => {
-          answer = resolve;
-        }),
-    });
-
-    await waitFor(() => {
-      expect(mounted.sent("environment.status").length).toBeGreaterThan(0);
-    });
-    expect(screen.getByTestId("personal-source-loading")).toBeTruthy();
-    expectNoHostReads(mounted);
-    expect(mounted.sent("environment.configuration.items")).toHaveLength(0);
-
-    act(() => {
-      answer(environmentStatusFixture({ principal: null }));
+      methods: null,
+      status: () => environmentStatusFixture({}),
     });
 
     await waitFor(() => {
@@ -391,20 +377,7 @@ describe("PersonalPageFrame's source, one per pick", () => {
         { environmentId: "env-personal" },
       ]);
     });
-    expect(screen.queryByTestId("personal-source-loading")).toBeNull();
     expectNoHostReads(mounted);
-  });
-
-  it("shows the spinner and reads nothing before the window's host has handshaked", () => {
-    const mounted = mountPage({
-      pick: { kind: "personal" },
-      methods: null,
-      status: () => environmentStatusFixture({}),
-    });
-
-    expect(screen.getByTestId("personal-source-loading")).toBeTruthy();
-    expectNoHostReads(mounted);
-    expect(mounted.sent("environment.configuration.items")).toHaveLength(0);
   });
 
   it.each(["unreachable", "vanished"] as const)(

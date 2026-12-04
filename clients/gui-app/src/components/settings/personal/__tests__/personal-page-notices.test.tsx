@@ -1201,25 +1201,6 @@ describe("a Personal page read from the cloud, with a hold another computer prop
       environmentName: "Personal",
     });
   });
-
-  it("sends a hold from the window's own computer to the host's retrospective sheet when it runs Personal", async () => {
-    const host = hostWith(
-      {},
-      { review: [reviewEntryFixture({ key: "WALK_OUTAGE" })] },
-    );
-    renderPage(host, PERSONAL_CLOUD_PAGE);
-
-    const [row] = await screen.findAllByTestId("personal-review-row");
-    fireEvent.click(within(row).getByRole("button", { name: "Review" }));
-
-    expect(useRetrospectiveSheetStore.getState()).toMatchObject({
-      open: true,
-      target: { hostId: ACCESS_HOST_ID, hostName: ACCESS_HOST_NAME },
-    });
-    expect(useRetrospectiveSheetStore.getState().target).not.toHaveProperty(
-      "environmentId",
-    );
-  });
 });
 
 describe("a Personal page's holds of kinds beyond its edited ones", () => {
@@ -1647,27 +1628,6 @@ describe("Permissions through a computer", () => {
     panel: "permissions",
   };
   const BROWSER_SWITCH = "Let agents use the in-app browser";
-
-  it("lists the Browser tab's hold and reads the computer's notices, but not its overrides", async () => {
-    const host = hostWith(
-      {},
-      {
-        review: [
-          reviewEntryFixture({ kind: "browser_agent_access", key: "browser" }),
-        ],
-      },
-    );
-    const log = renderPage(host, {
-      ...PERSONAL_CLOUD_PAGE,
-      section: "permissions",
-    });
-
-    const rows = await screen.findAllByTestId("personal-review-row");
-    expect(rows).toHaveLength(1);
-    await settled(log);
-    expect(host.reads.localOverrides).toBe(0);
-    expect(log.notices).toBeGreaterThan(0);
-  });
 
   it("puts the Browser group in an inert region under the team line on a team's computer, and leaves the rest of the page editable", async () => {
     renderPage(

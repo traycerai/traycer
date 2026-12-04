@@ -537,9 +537,7 @@ function settingsWaitedHostId(input: {
  * host: the active host, and no host while the lists have not listed it,
  * never another computer in its place. Environment pages
  * read through the host the Environment dropdown names: a Local row's
- * computer, and the window's own host for Personal when that host runs it.
- * A team, and Personal on a window whose host does not run it, read the
- * cloud instead (`PersonalPageFrame`).
+ * computer. A team and Personal read the cloud instead (`PersonalPageFrame`).
  */
 export const WINDOW_HOST_SELECTION: HostScopeSelection = {
   scopedHostId: null,
