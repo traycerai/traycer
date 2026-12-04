@@ -37,6 +37,10 @@ import {
   hostTokenSessionAuth,
   type HostTokenStateSink,
 } from "@traycer-clients/shared/auth/host-token-lease";
+import {
+  isUsableHostToken,
+  type HostToken,
+} from "@traycer-clients/shared/auth/host-token-store";
 import { decodeHostPublicKey } from "./noise-channel";
 import { processReleasedHosts } from "../released-sign-on";
 import {
@@ -316,22 +320,48 @@ export function createRemoteHostTransport<
       // A closed session's mints report nothing: its grant mint and its
       // fresh-mint recovery can answer after the last consumer has left.
       let sessionClosed = false;
-      // A claim dial can turn into a fresh OPEN too. Bind the host token to
-      // its relay grant so a different dial or a relay reauth cannot lend it.
+      // The host token this session most recently obtained or was told of,
+      // assigned in event order: the one a mint returns, as it returns, and
+      // the one a store announce for this host carries. A save's outcome
+      // assigns nothing. A value from an earlier era of the person's is none.
+      type Held = {
+        readonly token: HostToken | null;
+        readonly era: number;
+        readonly order: number;
+      };
+      let assigned = 0;
+      let latest: Held | null = null;
+      // The latest a store announce assigned: an attach's OPEN takes it over
+      // its own token only if it came after that token, and never another
+      // attach's mint, which a different dial or a relay reauth bought.
+      let announced: Held | null = null;
+      const presentable = (held: Held | null): string | null => {
+        // Read first: reading the era can retire it, announced or not, and a
+        // value from before is none.
+        const era = options.hostTokens.era(options.userId);
+        return isIssuedHostTokenEra(era) &&
+          held !== null &&
+          held.era === era &&
+          isUsableHostToken(held.token, Date.now())
+          ? held.token.token
+          : null;
+      };
       const openingTokens = new WeakMap<
         AttachGrant,
-        { readonly token: string; readonly current: () => boolean }
+        { readonly own: Held; readonly current: () => boolean }
       >();
       const onState: HostTokenStateSink = (stateHostId, kind) => {
         if (!sessionClosed) options.onState(stateHostId, kind);
       };
-      // `null` when the person signed out or was replaced while authn answered.
+      // `null` when the person's era moves before authn answers or before the
+      // save settles.
       const mintInEra = async (
         {
           source,
           token,
         }: { readonly source: OpenFrameBearerSource; readonly token: string },
         era: number,
+        stillAsked: () => boolean,
       ): Promise<RelayPassMintOutcome | null> => {
         const current = (): boolean =>
           options.hostTokens.era(options.userId) === era &&
@@ -343,11 +373,29 @@ export function createRemoteHostTransport<
           token,
         );
         if (!current()) return null;
-        if (outcome.kind === "ok")
-          openingTokens.set(outcome.grant, {
-            token: outcome.hostToken.token,
-            current: () => !sessionClosed && current(),
-          });
+        if (outcome.kind !== "ok" || !stillAsked()) return outcome;
+        assigned += 1;
+        const own: Held = { token: outcome.hostToken, era, order: assigned };
+        latest = own;
+        openingTokens.set(outcome.grant, {
+          own,
+          current: () => !sessionClosed && current(),
+        });
+        created.notifyBearerRotated();
+        await options.hostTokens
+          .adopt(
+            options.userId,
+            options.hostId,
+            outcome.hostToken,
+            era,
+            stillAsked,
+          )
+          .catch(() => undefined);
+        if (!current()) return null;
+        // A save that settles with no announce for this host is pushed here,
+        // as an announce is: the push at the mint may have carried a sign-in
+        // the session no longer sends.
+        if (latest === own) created.notifyBearerRotated();
         return outcome;
       };
       // authn refused the sign-in: refresh, unless the dial sequence this
@@ -369,7 +417,7 @@ export function createRemoteHostTransport<
         if (refreshed !== "rotated" && refreshed !== "adopted") return refused;
         if (!stillAsked()) return refused;
         const signIn = signInNow();
-        return signIn === null ? null : mintInEra(signIn, era);
+        return signIn === null ? null : mintInEra(signIn, era, stillAsked);
       };
       const grantProvider: SignInBudgetedGrantProvider = async (
         sequence,
@@ -402,7 +450,7 @@ export function createRemoteHostTransport<
             detail: "the attach was retired before the relay pass was minted",
             context: "",
           };
-        const first = await mintInEra(signIn, era);
+        const first = await mintInEra(signIn, era, stillAsked);
         const minted =
           first?.kind === "sign-in-rejected" && stillAsked()
             ? await mintAfterSignInRefresh(first, era, sequence, stillAsked)
@@ -413,21 +461,9 @@ export function createRemoteHostTransport<
             detail: "signed out while the relay pass was minted",
             context: "",
           };
-        // The session discards this answer: nothing is stored or reported.
-        if (!stillAsked())
-          return minted.kind === "ok"
-            ? { kind: "ok", grant: minted.grant }
-            : minted.provision;
-        if (minted.kind === "ok") {
-          await options.hostTokens.adopt(
-            options.userId,
-            options.hostId,
-            minted.hostToken,
-            era,
-            stillAsked,
-          );
-          return { kind: "ok", grant: minted.grant };
-        }
+        if (minted.kind === "ok") return { kind: "ok", grant: minted.grant };
+        // An answer for an attach the session has moved past reports nothing.
+        if (!stillAsked()) return minted.provision;
         if (minted.kind === "not-admitted" || minted.kind === "not-a-member")
           onState(options.hostId, minted.kind);
         else if (minted.kind === "unreachable")
@@ -442,11 +478,15 @@ export function createRemoteHostTransport<
         takeOpenHostToken: (grant) => {
           const opening = openingTokens.get(grant) ?? null;
           openingTokens.delete(grant);
-          return opening;
+          if (opening === null) return null;
+          const token = presentable(
+            announced !== null && announced.order > opening.own.order
+              ? announced
+              : opening.own,
+          );
+          return token === null ? null : { token, current: opening.current };
         },
-        hostToken: () =>
-          options.hostTokens.current(options.userId, options.hostId)?.token ??
-          null,
+        hostToken: () => presentable(latest),
         releasedSignOn: {
           signIn: bearer,
           mayPresentSignIn: options.opensReleasedWay,
@@ -496,8 +536,19 @@ export function createRemoteHostTransport<
         if (
           change.userId === options.userId &&
           change.hostId === options.hostId
-        )
+        ) {
+          // The era first: reading it can drop the person's tokens, and a token
+          // read before that would be stamped with the era that retired it.
+          const era = options.hostTokens.era(options.userId);
+          assigned += 1;
+          announced = {
+            token: options.hostTokens.current(options.userId, options.hostId),
+            era,
+            order: assigned,
+          };
+          latest = announced;
           created.notifyBearerRotated();
+        }
       });
       // A team host ends a removed member's session with this fatal; the app
       // turns the first report for a team into its one toast and one close of

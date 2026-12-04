@@ -42,8 +42,14 @@ export async function checkUpdateOrigin(
     return "origin-changed";
   }
   const foreground = await findForegroundHostRun(environment);
+  // A run that cannot be told yet is not taken for a terminal run: the origin
+  // then has to be startable by its registration, the stricter answer.
+  const terminalHostPid =
+    foreground === null || foreground === "in-motion"
+      ? null
+      : foreground.hostPid;
   const canStart =
-    foreground?.hostPid === origin.pid ||
+    terminalHostPid === origin.pid ||
     (await hasStartableRegistration(environment).catch(() => false));
   const verdict = await getPublishedProcessIdentityVerdict(
     origin.pid,

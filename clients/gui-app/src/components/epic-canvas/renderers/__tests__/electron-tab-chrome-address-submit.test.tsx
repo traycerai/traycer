@@ -42,7 +42,7 @@ function AddressBarHarness(props: {
     action: BrowserViewElectronTabControlAction,
     origin: BrowserViewElectronTabControlOrigin,
   ) => Promise<void>;
-  readonly focusPage: () => void;
+  readonly focusPage: (from: Element, acceptance: Promise<boolean>) => void;
 }): ReactElement {
   const chrome = useElectronTabChrome({
     profile: "primary",
@@ -202,9 +202,11 @@ describe("address bar submit routes through the real chrome hook", () => {
     );
   });
 
-  it("focuses the page only after the tab accepts the address", async () => {
+  it("passes the unresolved acceptance to the focus consumer synchronously", async () => {
     const held = holdNavigations();
-    const focusPage = vi.fn();
+    const focusPage = vi.fn(
+      (_from: Element, _acceptance: Promise<boolean>) => undefined,
+    );
     render(
       <AddressBarHarness
         liveUrl="https://example.com/"
@@ -216,56 +218,50 @@ describe("address bar submit routes through the real chrome hook", () => {
     addressField().focus();
     submitFormValue("https://other.example/page");
 
-    // The navigate is in flight. Enter has not handed the keyboard over yet,
-    // so the caret is still in the field.
+    // The tile owns the pending handoff and waits for this acceptance promise.
     expect(held.control.mock.calls).toEqual([
       [{ kind: "navigate", url: "https://other.example/page" }, "tileChrome"],
     ]);
-    expect(focusPage).not.toHaveBeenCalled();
+    expect(focusPage).toHaveBeenCalledOnce();
     expect(document.activeElement).toBe(addressField());
-
-    await held.acceptNavigate(0);
-
-    expect(focusPage).toHaveBeenCalledExactlyOnceWith(addressField());
+    expect(focusPage.mock.calls[0]?.[0]).toBe(addressField());
+    const acceptance = focusPage.mock.calls[0]?.[1];
+    expect(acceptance).toBeInstanceOf(Promise);
+    let accepted: boolean | undefined;
+    void acceptance.then((value) => {
+      accepted = value;
+    });
+    expect(accepted).toBeUndefined();
     expect(held.control.mock.invocationCallOrder[0]).toBeLessThan(
       focusPage.mock.invocationCallOrder[0],
     );
+    await held.acceptNavigate(0);
+    expect(await acceptance).toBe(true);
+    expect(accepted).toBe(true);
   });
 
-  it("keeps the address focused when the person leaves and returns before the tab accepts", async () => {
+  it("does not deliver focus after navigation refusal", async () => {
     const held = holdNavigations();
-    const focusPage = vi.fn();
-    render(
-      <>
-        <AddressBarHarness
-          liveUrl="https://example.com/"
-          control={held.control}
-          navigationsEnded={0}
-          focusPage={focusPage}
-        />
-        <input aria-label="Notes" />
-      </>,
+    const focusPage = vi.fn(
+      (_from: Element, _acceptance: Promise<boolean>) => undefined,
     );
-    const address = addressField();
-    address.focus();
+    render(
+      <AddressBarHarness
+        liveUrl="https://example.com/"
+        control={held.control}
+        navigationsEnded={0}
+        focusPage={focusPage}
+      />,
+    );
+    addressField().focus();
     submitFormValue("https://other.example/page");
 
-    // Enter recorded the address field. The navigate is still in flight.
-    expect(focusPage).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(address);
-
-    const notes = screen.getByRole("textbox", { name: "Notes" });
-    if (!(notes instanceof HTMLInputElement)) {
-      throw new Error("expected Notes to be an <input>");
-    }
-    notes.focus();
-    expect(document.activeElement).toBe(notes);
-    address.focus();
-
-    await held.acceptNavigate(0);
-
-    expect(focusPage).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(address);
+    expect(focusPage).toHaveBeenCalledOnce();
+    const acceptance = focusPage.mock.calls[0]?.[1];
+    expect(acceptance).toBeInstanceOf(Promise);
+    await held.rejectNavigate(0);
+    expect(await acceptance).toBe(false);
+    expect(document.activeElement).toBe(addressField());
   });
 });
 
@@ -517,7 +513,6 @@ describe("address field draft", () => {
 
     expect(addressField().value).toBe(PAGE_A);
     expect(control.mock.calls).toEqual([[{ kind: "reload" }, "tileChrome"]]);
-    expect(focusPage).not.toHaveBeenCalled();
   });
 
   it("drops typed text when the page moves after Back", () => {
@@ -631,7 +626,9 @@ describe("a navigation main refuses", () => {
 
   it("keeps a refused address as typed text, with the caret in the field, until Escape", async () => {
     const held = holdNavigations();
-    const focusPage = vi.fn();
+    const focusPage = vi.fn(
+      (_from: Element, _acceptance: Promise<boolean>) => undefined,
+    );
     const documentKeyDown = vi.fn();
     const { rerender } = render(
       <AddressBarHarness
@@ -657,7 +654,10 @@ describe("a navigation main refuses", () => {
     const refused = addressField();
     expect(refused.value).toBe(MALFORMED);
     expect(document.activeElement).toBe(refused);
-    expect(focusPage).not.toHaveBeenCalled();
+    expect(focusPage).toHaveBeenCalledOnce();
+    const acceptance = focusPage.mock.calls[0]?.[1];
+    expect(acceptance).toBeInstanceOf(Promise);
+    expect(await acceptance).toBe(false);
 
     rerender(
       <AddressBarHarness
