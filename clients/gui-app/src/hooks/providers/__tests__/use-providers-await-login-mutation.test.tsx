@@ -32,6 +32,11 @@ import {
   type SignInRequestFetchHarness,
   type SignInRequestFetchReply,
 } from "@traycer-clients/shared/test-fixtures/provider-sign-in-request-test-support";
+import {
+  buildProviderRateLimitEnvelopeFromSnapshot,
+  type ProviderRateLimitEnvelope,
+  type AvailableProviderRateLimits,
+} from "@/lib/rate-limits/rate-limit-envelope";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
@@ -304,6 +309,110 @@ describe("useProvidersAwaitLogin overlay merge", () => {
     mocks.tabHostId.mockReset();
     mocks.changeListeners.length = 0;
     mocks.requestContext.current = null;
+  });
+
+  it("clears the previous ambient account after a successful reconnect before a timeout", async () => {
+    const { queryClient, wrapper } = makeWrapper();
+    const usageKey = hostQueryKeys.method<
+      HostRpcRegistry,
+      "host.getRateLimitUsage"
+    >(HOST_ID, "host.getRateLimitUsage", {
+      accountContext: { type: "PERSONAL" },
+      providerId: "codex",
+      profileId: null,
+    });
+    const otherKey = hostQueryKeys.method<
+      HostRpcRegistry,
+      "host.getRateLimitUsage"
+    >(HOST_ID, "host.getRateLimitUsage", {
+      accountContext: { type: "PERSONAL" },
+      providerId: "codex",
+      profileId: "other",
+    });
+    const oldAccount: AvailableProviderRateLimits = {
+      provider: "codex",
+      available: true,
+      planType: "plus",
+      limitId: null,
+      limitName: null,
+      primary: { usedPercent: 70, resetsAt: null, durationMinutes: 300 },
+      secondary: null,
+      extraWindows: [],
+      credits: null,
+      individualLimit: null,
+      resetCredits: null,
+      rateLimitReachedType: null,
+    };
+    const oldEnvelope = buildProviderRateLimitEnvelopeFromSnapshot(
+      undefined,
+      oldAccount,
+      1,
+    );
+    queryClient.setQueryData(usageKey, oldEnvelope);
+    queryClient.setQueryData(otherKey, oldEnvelope);
+    mocks.requestWithOptions.mockResolvedValue({
+      state: v21Echo({ providerId: "codex" }),
+      existingProfileId: null,
+      codeRejected: false,
+      refusal: null,
+    });
+    const { result } = renderHook(() => useProvidersAwaitLogin(), { wrapper });
+    await act(async () => {
+      await result.current.mutateAsync({
+        request: { providerId: "codex", profileId: null },
+        signal: new AbortController().signal,
+        readsProfileOutcome: false,
+      });
+    });
+    expect(queryClient.getQueryData(usageKey)).toBeUndefined();
+    expect(queryClient.getQueryData(otherKey)).toEqual(oldEnvelope);
+    queryClient.setQueryData<ProviderRateLimitEnvelope>(usageKey, (previous) =>
+      buildProviderRateLimitEnvelopeFromSnapshot(
+        previous,
+        { provider: "codex", available: false, reason: "timeout" },
+        2,
+      ),
+    );
+    expect(
+      queryClient.getQueryData<ProviderRateLimitEnvelope>(usageKey)?.lastGood,
+    ).toBeNull();
+  });
+
+  it("keeps ambient usage when a reconnect does not authenticate", async () => {
+    const { queryClient, wrapper } = makeWrapper();
+    const key = hostQueryKeys.method<HostRpcRegistry, "host.getRateLimitUsage">(
+      HOST_ID,
+      "host.getRateLimitUsage",
+      {
+        accountContext: { type: "PERSONAL" },
+        providerId: "codex",
+        profileId: null,
+      },
+    );
+    queryClient.setQueryData(key, "previous usage");
+    mocks.requestWithOptions.mockResolvedValue({
+      state: v21Echo({
+        providerId: "codex",
+        auth: {
+          status: "unauthenticated",
+          badgeText: null,
+          label: null,
+          detail: null,
+        },
+      }),
+      existingProfileId: null,
+      codeRejected: false,
+      refusal: null,
+    });
+    const { result } = renderHook(() => useProvidersAwaitLogin(), { wrapper });
+    await act(async () => {
+      await result.current.mutateAsync({
+        request: { providerId: "codex", profileId: null },
+        signal: new AbortController().signal,
+        readsProfileOutcome: false,
+      });
+    });
+    expect(queryClient.getQueryData(key)).toBe("previous usage");
   });
 
   it("keeps usage when a non-null login echo is not authenticated", async () => {

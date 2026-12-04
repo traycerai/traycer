@@ -32,7 +32,10 @@ import {
   isHostTransportFailure,
   toastFromHostError,
 } from "@/lib/host-error-toast";
-import { retireProfileUsageForRecord } from "@/lib/rate-limits/retire-profile-usage";
+import {
+  retireProfileUsage,
+  retireProfileUsageForRecord,
+} from "@/lib/rate-limits/retire-profile-usage";
 import { commitAuthoritativeProvidersList } from "@/hooks/providers/commit-authoritative-providers-list";
 import {
   selectMutationContext,
@@ -303,6 +306,20 @@ async function awaitWithRecording(
   };
 }
 
+function isCompletedAmbientReconnect(
+  data: AwaitLoginAnswer,
+  profileId: string | null,
+): boolean {
+  return (
+    profileId === null &&
+    (data.profileOutcome ?? null) === null &&
+    data.existingProfileId === null &&
+    (data.refusal ?? null) === null &&
+    !data.codeRejected &&
+    data.state?.auth.status === "authenticated"
+  );
+}
+
 function awaitAnswerNamesProfile(data: AwaitLoginResponse): boolean {
   const kind = data.profileOutcome?.kind;
   return kind === "signed-in" || kind === "already-signed-in";
@@ -430,6 +447,14 @@ export function useProvidersDestinationAwaitLoginForClient(
           );
         }
         if (targeted) return;
+        if (isCompletedAmbientReconnect(data, variables.request.profileId)) {
+          retireProfileUsage(
+            queryClient,
+            context.hostId,
+            variables.request.providerId,
+            "ambient",
+          );
+        }
         const next = data.state;
         if (next === null) {
           // This re-read is the one the caller's lookup uses, and it finishes before the caller's handler.
