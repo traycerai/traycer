@@ -1598,14 +1598,12 @@ function usePublishedChatFallbackRef(args: {
   // The tab's OWN bound host (`activeTab.hostId`), which is exactly the host
   // `chat-tile.tsx` opened the session under - peeking any other host's
   // session for this chat id would read a different machine's terminate.
-  const sessionAddress = useTileSessionAddress(
-    activeTab.id,
-    activeTab.instanceId,
-  );
+  // A tile whose binding has selected no session yet has no close to read.
+  const sessionAddress = useTileSessionAddress(activeTab.instanceId);
   const fatalClose = useExistingChatSessionFatalClose(
     epicId,
-    sessionAddress,
-    activeTab.hostId,
+    sessionAddress ?? activeTab.id,
+    sessionAddress === null ? null : activeTab.hostId,
     addressEntry,
   );
   const fatalCode = fatalClose?.code ?? null;
@@ -1811,6 +1809,27 @@ function useAddressOpenEvidence(args: {
   };
 }
 
+/**
+ * The owner whose published copy a chat tab may show, from whichever
+ * substitution arm decided it, or null for none. Under an open by address a
+ * copy is shown only once the open is confirmed, only of the owner it
+ * verified, and never on a tile tagged with another owner: an arm that names
+ * anyone else, or no one yet, shows none, and the tile keeps its ordinary
+ * surface.
+ */
+function substitutionOwner(
+  decided: string | null,
+  activeTab: EpicCanvasTileRef,
+  addressEntry: ChatOpenExpectationEntry | null,
+): string | null {
+  if (addressEntry === null) return decided;
+  if (!addressEntry.checked) return null;
+  const verified = addressEntry.expected.ownerUserId;
+  const tag = openedChatOwnerUserId(activeTab);
+  if (tag !== null && tag !== verified) return null;
+  return decided === verified ? verified : null;
+}
+
 function usePublishedFallbackTileRef(args: {
   readonly decision: ChatFallbackDecision;
   readonly activeTab: EpicCanvasTileRef;
@@ -1819,11 +1838,12 @@ function usePublishedFallbackTileRef(args: {
   readonly addressEntry: ChatOpenExpectationEntry | null;
 }): PublishedChatTileRef | null {
   const { decision, activeTab, activeHostId, epicId, addressEntry } = args;
-  const { substitute, ownerUserId, readsFromPool } = decision;
-  // Every substitution arm ends here. A chat whose open by address has not
-  // been confirmed to be the one asked for shows no published copy by any of
-  // them: it keeps its ordinary surface.
-  const confirmed = addressEntry === null || addressEntry.checked;
+  const { substitute, readsFromPool } = decision;
+  const ownerUserId = substitutionOwner(
+    decision.ownerUserId,
+    activeTab,
+    addressEntry,
+  );
   // The SERVING host is chosen once, when this fallback first opens, and then
   // held. `activeHostId` has to stay reactive for the decision above it (the
   // record gate and `isSameHost` are questions about the projection this render
@@ -1852,7 +1872,7 @@ function usePublishedFallbackTileRef(args: {
   const readingHostId = readsFromPool ? POOL_HOST_ID : mountReadingHostId;
   return useMemo(
     () =>
-      substitute && confirmed && ownerUserId !== null && readingHostId !== null
+      substitute && ownerUserId !== null && readingHostId !== null
         ? makePublishedChatTileRef({
             taskId: epicId,
             chatId: activeTab.id,
@@ -1862,7 +1882,7 @@ function usePublishedFallbackTileRef(args: {
             hostId: readingHostId,
           })
         : null,
-    [substitute, confirmed, activeTab, ownerUserId, readingHostId, epicId],
+    [substitute, activeTab, ownerUserId, readingHostId, epicId],
   );
 }
 

@@ -235,7 +235,7 @@ interface TestState {
   useActualChatSessionRegistry: boolean;
   /** The owner-pool state `useChatOwnerPoolState` answers; null answers the real one. */
   ownerPoolState: ChatOwnerPoolState | null;
-  /** The key each chat tile's binding reported through `useTileSessionAddress`. */
+  /** The key a chat tile's binding recorded, where a test stands one in for the real record. */
   readonly tileSessionAddresses: Map<string, ChatSessionAddress>;
 }
 
@@ -402,10 +402,13 @@ vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
         ? actual.useExistingChatSessionHandle(...args)
         : null,
     useChatSessionHandle: () => null,
-    // What the tile's own binding reported (the registry's suite proves the
-    // binding reports it); a tile that reported none is on the shared key.
-    useTileSessionAddress: (chatId: string, instanceId: string) =>
-      testState.tileSessionAddresses.get(instanceId) ?? chatId,
+    // What the tile's own binding recorded (the registry's suite proves the
+    // binding records it) stands in for the record where a test names one;
+    // every other tile reads the real record, which holds nothing here.
+    useTileSessionAddress: (instanceId: string) => {
+      const recorded = actual.useTileSessionAddress(instanceId);
+      return testState.tileSessionAddresses.get(instanceId) ?? recorded;
+    },
     useExistingChatSessionFatalClose: (
       ...args: Parameters<typeof actual.useExistingChatSessionFatalClose>
     ) => {
@@ -2458,6 +2461,166 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
         await settledOn(container, checked, OWNER_B_COPY);
       },
     );
+
+    describe("the copy's owner is the one the open verified, and no tile tagged with another owner shows one", () => {
+      const OWNER_A = "owner-a";
+      const ARMS = [
+        {
+          arm: "same-host absence with a cloud row",
+          untagged: true,
+          arrange: (): void => {
+            testState.cloudKnownChatIds.add(CHAT.id);
+            answerReference(agentOfOwnerB, {});
+          },
+        },
+        {
+          arm: "cross-host absence the host's own CHAT_NOT_VISIBLE states",
+          untagged: true,
+          arrange: servedByAnotherHost,
+        },
+        {
+          arm: "a ready owner with a recorded refusal of the store",
+          untagged: false,
+          arrange: (): void => {
+            testState.fatalCloseCodeByChatId.clear();
+            testState.missingArtifactIds.clear();
+            testState.ownerPoolState = "ready";
+            recordHostOlderThanDataRefusal({
+              hostId: CHAT.hostId,
+              epicId: ADDRESS.epicId,
+              hostVersion: null,
+              now: 1,
+            });
+          },
+        },
+      ] as const;
+      const TILES = [
+        { tile: "untagged", tag: undefined, copy: true },
+        { tile: "tagged with the verified owner", tag: OWNER_B, copy: true },
+        {
+          tile: "tagged with another owner, held in another tab",
+          tag: OWNER_A,
+          copy: false,
+        },
+      ] as const;
+      const ROWS = ARMS.flatMap(({ arm, untagged, arrange }) =>
+        TILES.filter(({ tag }) => tag !== undefined || untagged).map(
+          ({ tile, tag, copy }) => ({ arm, tile, tag, copy, arrange }),
+        ),
+      );
+
+      it.each(ROWS)("$arm, on a tile $tile", async ({ tag, copy, arrange }) => {
+        holdAddress(true);
+        arrange();
+        const tile: EpicCanvasTileRef =
+          tag === undefined ? CHAT : { ...CHAT, ownerUserId: tag };
+        seedCanvas([tile], tile.instanceId);
+
+        const { container } = render(groupView([tile], tile.instanceId, true));
+
+        await settledOn(container, copy, OWNER_B_COPY);
+      });
+    });
+
+    describe("a chat tile whose binding has selected no session yet, beside the chat's own session closed as absent", () => {
+      const tagged: EpicCanvasTileRef = { ...CHAT, ownerUserId: OWNER_B };
+
+      /**
+       * The real registry holds the chat's bare session on its host, built
+       * under the open the address now holds, and it carries the host's own
+       * statement that the chat is absent.
+       */
+      function bareSessionClosedAsAbsent(): void {
+        const token = readChatOpenExpectation(ADDRESS)?.token;
+        if (token === undefined) throw new Error("no expectation is held");
+        const bare = createChatHandle({
+          instanceId: null,
+          servingHostId: CHAT.hostId,
+          scopeKey: `clicked-owner:pool-chat\u0000${token}`,
+        });
+        bare.callbacks.onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: closedWith("CHAT_NOT_VISIBLE", null),
+          },
+          null,
+          null,
+        );
+      }
+
+      beforeEach(() => {
+        testState.useActualChatSessionRegistry = true;
+        testState.fatalCloseCodeByChatId.clear();
+        servedByAnotherHost();
+        holdAddress(true);
+        bareSessionClosedAsAbsent();
+      });
+
+      afterEach(() => {
+        testState.useActualChatSessionRegistry = false;
+        testState.tileSessionAddresses.clear();
+      });
+
+      it("substitutes nothing for a fresh tile, and reads its own session's close once its binding records it", async () => {
+        seedCanvas([tagged], tagged.instanceId);
+        const { container, rerender } = render(
+          groupView([tagged], tagged.instanceId, true),
+        );
+
+        await settledOn(container, false, OWNER_B_COPY);
+
+        testState.tileSessionAddresses.set(tagged.instanceId, CHAT.id);
+        rerender(groupView([tagged], tagged.instanceId, true));
+        await settledOn(container, true, OWNER_B_COPY);
+      });
+
+      it("substitutes nothing for the duplicate of a tab whose tile recorded its session", async () => {
+        seedCanvas([tagged], tagged.instanceId);
+        testState.tileSessionAddresses.set(tagged.instanceId, CHAT.id);
+        const duplicateTabId = useEpicCanvasStore
+          .getState()
+          .duplicateTab(VIEW_TAB_ID);
+        if (duplicateTabId === null)
+          throw new Error("the tab was not duplicated");
+        const duplicate = Object.values(
+          useEpicCanvasStore.getState().canvasByTabId[duplicateTabId]
+            ?.tilesByInstanceId ?? {},
+        ).find((ref) => ref?.id === CHAT.id);
+        if (duplicate === undefined) throw new Error("the tile was not copied");
+        expect(duplicate.instanceId).not.toBe(tagged.instanceId);
+        // The duplicate is the tab on show.
+        seedCanvas([duplicate], duplicate.instanceId);
+
+        const { container } = render(
+          groupView([duplicate], duplicate.instanceId, true),
+        );
+
+        await settledOn(container, false, OWNER_B_COPY);
+      });
+
+      it("substitutes nothing for a tile restored on a canvas after it was closed", async () => {
+        seedCanvas([tagged, SPEC], tagged.instanceId);
+        testState.tileSessionAddresses.set(tagged.instanceId, CHAT.id);
+        useEpicCanvasStore
+          .getState()
+          .closeCanvasTab(VIEW_TAB_ID, "group-1", tagged.instanceId);
+        testState.tileSessionAddresses.clear();
+        // Closing the tile let go of the open its address held: the same
+        // open is held again, and the chat's session closed under it.
+        holdAddress(true);
+        bareSessionClosedAsAbsent();
+        // The persisted layout puts the tile back under the id it had.
+        seedCanvas([tagged, SPEC], tagged.instanceId);
+
+        const { container } = render(
+          groupView([tagged, SPEC], tagged.instanceId, true),
+        );
+
+        await settledOn(container, false, OWNER_B_COPY);
+      });
+    });
   });
 });
 
@@ -3726,8 +3889,9 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       });
     });
 
-    it("reads the chat's shared session when the binding reported none: the host, not the pool, serves the tagged tile", async () => {
+    it("reads the chat's shared session when the binding recorded it: the host, not the pool, serves the tagged tile", async () => {
       const token = holdExpectation(TAG_OWNER, true);
+      testState.tileSessionAddresses.set(taggedChat.instanceId, CHAT.id);
       const session = createChatHandle({
         instanceId: null,
         servingHostId: CHAT.hostId,
@@ -3745,6 +3909,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     it("does not read the warm pool slot's old close once the binding moved to the owner's session: the owner's close is", async () => {
       const toastError = vi.spyOn(toast, "error");
       const token = holdExpectation(TAG_OWNER, true);
+      testState.tileSessionAddresses.set(taggedChat.instanceId, CHAT.id);
       // The pool slot the tile held keeps an old refusal of this expectation.
       const warm = createChatHandle({
         instanceId: taggedChat.instanceId,
@@ -3776,6 +3941,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     it("retires the tile on the owner session's refusal, saying it once, when the binding reported the owner's session", async () => {
       const toastError = vi.spyOn(toast, "error");
       const token = holdExpectation(TAG_OWNER, true);
+      testState.tileSessionAddresses.set(taggedChat.instanceId, CHAT.id);
       const owner = createChatHandle({
         instanceId: null,
         servingHostId: CHAT.hostId,
@@ -3860,20 +4026,25 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       },
     );
 
-    it("gives the published copy the owner the address names, not the tile's tag", async () => {
+    it("shows no published copy on a tile tagged with another owner than the one the address names: it keeps its ordinary surface", async () => {
       const token = holdExpectation(ADDRESS_OWNER, true);
+      testState.tileSessionAddresses.set(taggedChat.instanceId, {
+        chatId: CHAT.id,
+        tileInstanceId: taggedChat.instanceId,
+      });
       poolSessionClosed(token, closedWith("INCOMPATIBLE", null));
 
-      mountTagged();
+      const { container } = mountTagged();
 
       await waitFor(() => {
-        expect(testState.renderedTileRefs.has(ADDRESS_OWNER_COPY)).toBe(true);
+        expect(
+          container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+        ).not.toBeNull();
       });
-      expect(testState.renderedTileRefs.get(ADDRESS_OWNER_COPY)).toMatchObject({
-        type: "published-chat",
-        ownerUserId: ADDRESS_OWNER,
-        hostId: POOL_HOST_ID,
+      await act(async () => {
+        await Promise.resolve();
       });
+      expect(testState.renderedTileRefs.has(ADDRESS_OWNER_COPY)).toBe(false);
       expect(testState.renderedTileRefs.has(TAG_OWNER_COPY)).toBe(false);
     });
 

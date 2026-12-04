@@ -252,9 +252,15 @@ function latestRequest(): RouteFocusRequest {
 const meanwhile: {
   when: (() => boolean) | null;
   change: (() => void) | null;
-  /** Made once, in the commit the asking component first renders the answer in. */
+  /** Made once, in the commit the asking component first renders its answer or its error in. */
   atAnswer: (() => void) | null;
-} = { when: null, change: null, atAnswer: null };
+  /** Made once, in the first commit of the asking component where `when` holds. */
+  atCommit: {
+    readonly when: () => boolean;
+    readonly change: () => void;
+    fired: boolean;
+  } | null;
+} = { when: null, change: null, atAnswer: null, atCommit: null };
 
 /**
  * The asking component's own query, with its answer noticed in the commit it
@@ -269,9 +275,18 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
     const answer = real(args);
     const noticed = useRef(false);
     useLayoutEffect(() => {
-      if (noticed.current || answer.data === undefined) return;
-      noticed.current = true;
-      meanwhile.atAnswer?.();
+      if (
+        !noticed.current &&
+        (answer.data !== undefined || answer.error !== null)
+      ) {
+        noticed.current = true;
+        meanwhile.atAnswer?.();
+      }
+      const at = meanwhile.atCommit;
+      if (at !== null && !at.fired && at.when()) {
+        at.fired = true;
+        at.change();
+      }
     });
     return answer;
   };
@@ -491,6 +506,7 @@ afterEach(() => {
   meanwhile.when = null;
   meanwhile.change = null;
   meanwhile.atAnswer = null;
+  meanwhile.atCommit = null;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   serving.witness?.dispose();
   serving.witness = null;
@@ -1395,6 +1411,47 @@ describe("a route that names an agent whose chat is served by another peer", () 
     expect(toastError).not.toHaveBeenCalled();
   });
 
+  it("says nothing, and opens on the owner with the expectation, when the witness switches from the pool below the line to the owner at it as the refusal is published", async () => {
+    const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+    meanwhile.atCommit = {
+      when: () =>
+        (serving.witness?.servingFor({
+          hostId: HOST_ID,
+          epicId: TASK_ID,
+          chatId: CHAT_ID,
+        }) ?? null) !== null,
+      change: () => {
+        client.sessions[0]?.emit(
+          {
+            kind: "serving",
+            hasBinaryPayload: false,
+            serving: { ownerHostId: HOST_ID, state: "live", catchingUp: null },
+          },
+          null,
+        );
+      },
+      fired: false,
+    };
+    mount(route);
+    await waitFor(() => {
+      expect(client.sessions).toHaveLength(1);
+    });
+    await waitFor(() => {
+      expect(mocks.request).toHaveBeenCalledTimes(1);
+    });
+
+    state(client, "at-rest");
+
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(latestRequest().agentAnswer).toMatchObject({
+      expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
+    });
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
   it("opens with the expectation when the same chat is live on its host at the line", async () => {
     const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
     answerWith(agentAnswer({ taskId: TASK_ID }));
@@ -1668,6 +1725,58 @@ describe("a route that names an agent whose chat is served by another peer", () 
       });
       expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
       expect(latestRequest().agentTarget).toBeNull();
+      expect(expectationOf()).toBeNull();
+    });
+
+    it("does not count an attempt that ended on the peer serving at render for the peer serving when the refusal is published", async () => {
+      const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+      resetNegotiatedStreamVersions();
+      answerWith(agentAnswer({ taskId: TASK_ID }));
+      const ended = { onPool: false };
+      mocks.settleAttempt.mockImplementation((hostId) =>
+        hostId === POOL_HOST_ID
+          ? new Promise((resolve) => {
+              queueMicrotask(() => {
+                ended.onPool = true;
+                resolve("settled");
+              });
+            })
+          : new Promise(() => undefined),
+      );
+      meanwhile.atCommit = {
+        when: () => ended.onPool,
+        change: () => {
+          client.sessions[0]?.emit(
+            {
+              kind: "serving",
+              hasBinaryPayload: false,
+              serving: {
+                ownerHostId: HOST_ID,
+                state: "live",
+                catchingUp: null,
+              },
+            },
+            null,
+          );
+        },
+        fired: false,
+      };
+      mount(route);
+      await waitFor(() => {
+        expect(client.sessions).toHaveLength(1);
+      });
+
+      state(client, "at-rest");
+
+      await waitFor(() => {
+        expect(mocks.settleAttempt.mock.calls.map(([host]) => host)).toEqual([
+          POOL_HOST_ID,
+          HOST_ID,
+        ]);
+      });
+      await quietWindow();
+      expect(toastError).not.toHaveBeenCalled();
+      expect(latestRequest()).toMatchObject({ agentTarget: null });
       expect(expectationOf()).toBeNull();
     });
 
@@ -2185,6 +2294,23 @@ describe("a verdict that refuses is decided again on the facts as they stand whe
       expect(latestRequest().agentTarget).not.toBeNull();
     });
     expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("asks nothing and says nothing when the handshake's manifest is cleared as the cached error that refuses is published", async () => {
+    answerWith("unchecked");
+    meanwhile.atAnswer = () => {
+      resetNegotiatedManifests();
+    };
+
+    mount(route);
+
+    await waitFor(() => {
+      expect(mocks.request).toHaveBeenCalledTimes(1);
+    });
+    await quietWindow();
+    expect(toastError).not.toHaveBeenCalled();
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
+    expect(mocks.request).toHaveBeenCalledTimes(1);
   });
 
   it("says a refusal that still stands when it is published once, and publishes it refused", async () => {

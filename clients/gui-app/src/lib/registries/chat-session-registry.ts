@@ -349,7 +349,7 @@ export function useChatSessionHandle(
   const selected = binding?.address ?? null;
   const instanceId = tile?.instanceId ?? null;
   useLayoutEffect(() => {
-    if (instanceId !== null) {
+    if (instanceId !== null && selected !== null) {
       recordTileSessionAddress(epicId, instanceId, selected);
     }
   }, [epicId, instanceId, selected]);
@@ -367,7 +367,7 @@ export function useChatSessionHandle(
  */
 interface TileSessionEntry {
   readonly epicId: string;
-  readonly address: Exclude<ChatSessionAddress, string>;
+  readonly address: ChatSessionAddress;
 }
 const tileSessionAddresses = new Map<string, TileSessionEntry>();
 const tileSessionListeners = new Set<() => void>();
@@ -376,16 +376,22 @@ function notifyTileSessionAddresses(): void {
   for (const listener of [...tileSessionListeners]) listener();
 }
 
+function sameSessionAddress(
+  a: ChatSessionAddress,
+  b: ChatSessionAddress,
+): boolean {
+  if (typeof a === "string" || typeof b === "string") return a === b;
+  return a.chatId === b.chatId && a.tileInstanceId === b.tileInstanceId;
+}
+
 function recordTileSessionAddress(
   epicId: string,
   instanceId: string,
-  address: ChatSessionAddress | null,
+  address: ChatSessionAddress,
 ): void {
-  const owned =
-    address === null || typeof address === "string" ? null : address;
-  if ((tileSessionAddresses.get(instanceId)?.address ?? null) === owned) return;
-  if (owned === null) tileSessionAddresses.delete(instanceId);
-  else tileSessionAddresses.set(instanceId, { epicId, address: owned });
+  const held = tileSessionAddresses.get(instanceId)?.address;
+  if (held !== undefined && sameSessionAddress(held, address)) return;
+  tileSessionAddresses.set(instanceId, { epicId, address });
   notifyTileSessionAddresses();
 }
 
@@ -419,15 +425,15 @@ function subscribeTileSessionAddresses(listener: () => void): () => void {
 
 /**
  * The key of the session a chat tile's binding selected, read from the
- * binding itself: its own session's key, or the chat's shared one.
+ * binding itself: its own session's key, or the chat's shared one. Null
+ * until the tile's binding has selected one.
  */
 export function useTileSessionAddress(
-  chatId: string,
   instanceId: string,
-): ChatSessionAddress {
+): ChatSessionAddress | null {
   return useSyncExternalStore(
     subscribeTileSessionAddresses,
-    () => tileSessionAddresses.get(instanceId)?.address ?? chatId,
+    () => tileSessionAddresses.get(instanceId)?.address ?? null,
   );
 }
 

@@ -1,5 +1,6 @@
 import {
   ChatServingWitnessContext,
+  type ChatServingForOpen,
   readChatServingNow,
   useChatServingHostId,
   useChatServingSettled,
@@ -386,8 +387,8 @@ function useAnsweredServingLine(input: {
 }): {
   readonly servingSettled: boolean;
   readonly servingUnserved: boolean;
-  /** The same read, taken now rather than at render. */
-  readonly readServingUnserved: () => boolean;
+  /** The serving decision as it stands now; null while it waits. */
+  readonly readServingNow: () => ChatServingForOpen | null;
   readonly servingHostId: string;
   readonly servingVersion: SchemaVersion | null;
 } {
@@ -411,28 +412,29 @@ function useAnsweredServingLine(input: {
   );
   // Read by the chip's own reader: a stream the pool ended before any state
   // is the one outcome after which the peer is never decided.
-  const readServingUnserved = useCallback(
-    (): boolean =>
-      answered !== null &&
-      readChatServingNow({
-        chat: answered,
-        witness: servingWitness,
-        readFacts: () => ({
-          chatHost: directory?.findById(answered.hostId) ?? null,
-          listedStore: handle.store,
-          listHostId: getEpicSessionHandleHostId(handle) ?? sessionHostId,
-        }),
-      })?.kind === "unserved",
+  const readServingNow = useCallback(
+    (): ChatServingForOpen | null =>
+      answered === null
+        ? null
+        : readChatServingNow({
+            chat: answered,
+            witness: servingWitness,
+            readFacts: () => ({
+              chatHost: directory?.findById(answered.hostId) ?? null,
+              listedStore: handle.store,
+              listHostId: getEpicSessionHandleHostId(handle) ?? sessionHostId,
+            }),
+          }),
     [answered, servingWitness, directory, handle, sessionHostId],
   );
   const servingUnserved = useSyncExternalStore(
     subscribeWitness,
-    readServingUnserved,
+    () => readServingNow()?.kind === "unserved",
   );
   return {
     servingSettled,
     servingUnserved,
-    readServingUnserved,
+    readServingNow,
     servingHostId,
     servingVersion,
   };
@@ -449,10 +451,10 @@ function useServingLineAttemptSettled(input: {
   readonly awaiting: boolean;
   readonly servingHostId: string;
   readonly requestKey: string;
-}): boolean {
-  const { awaiting, servingHostId } = input;
+}): (hostId: string) => boolean {
+  const { awaiting, servingHostId, requestKey } = input;
   const settleSharedSessionAttempt = useSharedSessionAttempt();
-  const attemptKey = `${input.requestKey}\u0000${servingHostId}`;
+  const attemptKey = `${requestKey}\u0000${servingHostId}`;
   const [settledKey, setSettledKey] = useState<string | null>(null);
   useEffect(() => {
     if (!awaiting) return;
@@ -464,7 +466,10 @@ function useServingLineAttemptSettled(input: {
       attempt.abort();
     };
   }, [awaiting, servingHostId, attemptKey, settleSharedSessionAttempt]);
-  return settledKey === attemptKey;
+  return useCallback(
+    (hostId: string) => settledKey === `${requestKey}\u0000${hostId}`,
+    [settledKey, requestKey],
+  );
 }
 
 /**
@@ -623,7 +628,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   const {
     servingSettled,
     servingUnserved,
-    readServingUnserved,
+    readServingNow,
     servingHostId,
     servingVersion,
   } = useAnsweredServingLine({
@@ -667,39 +672,48 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   // Only a validated answer that files an expectation and whose peer states
   // no line yet starts an attempt; a peer that still states none after it is
   // not checked.
-  const lineAttemptSettled = useServingLineAttemptSettled({
+  const lineAttemptSettledOn = useServingLineAttemptSettled({
     awaiting: decided === AWAITING_LINE,
     servingHostId,
     requestKey: `${String(focusedAt)}\u0000${publicId}`,
   });
   const verdict =
-    decided === AWAITING_LINE && lineAttemptSettled ? LINE_NOT_STATED : decided;
+    decided === AWAITING_LINE && lineAttemptSettledOn(servingHostId)
+      ? LINE_NOT_STATED
+      : decided;
 
-  // The verdict decided again on every fact a refusal stands on, read as it
-  // is now rather than at render: whether the peer resolves references, the
-  // task's list, the tab's tiles at the address, the serving stream's end and
-  // the serving peer's line. The answer and the line attempt are this
-  // request's own and do not move under it.
+  // The verdict decided again with no fact taken from render: whether the
+  // peer resolves references (unknown waits), the task's list, the tab's
+  // tiles at the address, and the serving decision as it stands now, with
+  // the line and the settled attempt of the peer it names. The answer is
+  // this request's own and is never refetched.
   const revalidate = useEffectEvent((): Verdict => {
+    const support = readSupport();
+    const serving = readServingNow();
+    const peer = serving?.kind === "served" ? serving.hostId : null;
     const live = decideFocusVerdict({
-      answer: { isEnabled: answer.isEnabled, error: answer.error, result },
+      answer: {
+        isEnabled: answer.isEnabled && support === true,
+        error: answer.error,
+        result,
+      },
       epicId,
       publicId,
       facts: {
-        support: readSupport(),
+        support,
         listed: listedIn(handle.store.getState()),
         answeredPlacement: placementIn(
           useEpicCanvasStore.getState().canvasByTabId[tabId],
         ),
-        servingSettled,
-        servingUnserved: readServingUnserved(),
+        servingSettled: peer !== null,
+        servingUnserved: serving?.kind === "unserved",
         servingVersion:
-          answeredServingKey === null
+          peer === null
             ? null
-            : getNegotiatedStreamMethodVersion(servingHostId, "chat.subscribe"),
+            : getNegotiatedStreamMethodVersion(peer, "chat.subscribe"),
       },
     });
-    return live === AWAITING_LINE && lineAttemptSettled
+    return live === AWAITING_LINE && peer !== null && lineAttemptSettledOn(peer)
       ? LINE_NOT_STATED
       : live;
   });

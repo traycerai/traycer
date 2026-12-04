@@ -2167,7 +2167,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
 
   /** The key a tab opened now would read for `instanceId`, with no binding mounted. */
   function addressRead(instanceId: string) {
-    return renderHook(() => useTileSessionAddress(CHAT_ID, instanceId), {
+    return renderHook(() => useTileSessionAddress(instanceId), {
       wrapper,
     }).result.current;
   }
@@ -2191,10 +2191,10 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
   }
 
   interface TileRead {
-    readonly address: ChatSessionAddress;
+    readonly address: ChatSessionAddress | null;
     readonly fatalClose: FatalErrorDetails | null;
     readonly addressEntry: ChatOpenExpectationEntry | null;
-    readonly otherInstance: ChatSessionAddress;
+    readonly otherInstance: ChatSessionAddress | null;
   }
 
   /**
@@ -2208,10 +2208,10 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
   ) {
     const result: { current: TileRead } = {
       current: {
-        address: CHAT_ID,
+        address: null,
         fatalClose: null,
         addressEntry: null,
-        otherInstance: CHAT_ID,
+        otherInstance: null,
       },
     };
     function Binding(props: { readonly state: ChatOwnerPoolState }): null {
@@ -2221,18 +2221,19 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
         ownerUserId,
         ownerPoolState: props.state,
       });
-      const address = useTileSessionAddress(CHAT_ID, instanceId);
+      const address = useTileSessionAddress(instanceId);
       const addressEntry = useChatOpenExpectation(ADDRESS);
       result.current = {
         address,
+        // As the tab reads it: nothing while the binding has selected none.
         fatalClose: useExistingChatSessionFatalClose(
           EPIC_ID,
-          address,
-          OWNER_HOST_ID,
+          address ?? CHAT_ID,
+          address === null ? null : OWNER_HOST_ID,
           addressEntry,
         ),
         addressEntry,
-        otherInstance: useTileSessionAddress(CHAT_ID, "inst-another-tile"),
+        otherInstance: useTileSessionAddress("inst-another-tile"),
       };
       return null;
     }
@@ -2264,19 +2265,13 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
   const on = (opened: WireOpen[], hostId: string): WireOpen | undefined =>
     opened.find((open) => open.hostId === hostId);
 
-  it("is the tile's own key while the pool serves it, and the chat's shared key for an untagged tile", async () => {
+  it("is the tile's own key while the pool serves it", async () => {
     const opened = servePoolAndOwner();
     openTile(INSTANCE);
     const tagged = mountTile(INSTANCE, OWNER_USER_ID, "offline");
     await waitFor(() => expect(on(opened, POOL_HOST_ID)).toBeDefined());
 
-    expect(tagged.result.current.address).toEqual(OWN);
-    tagged.unmount();
-
-    openTile("inst-untagged");
-    const untagged = mountTile("inst-untagged", undefined, "offline");
-    await waitFor(() => expect(on(opened, POOL_HOST_ID)).toBeDefined());
-    expect(untagged.result.current.address).toBe(CHAT_ID);
+    await waitFor(() => expect(tagged.result.current.address).toEqual(OWN));
   });
 
   it("is never another tile's key: a different instance of the chat reads the shared key", async () => {
@@ -2286,7 +2281,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
     await waitFor(() => expect(on(opened, POOL_HOST_ID)).toBeDefined());
 
     expect(result.current.address).toEqual(OWN);
-    expect(result.current.otherInstance).toBe(CHAT_ID);
+    expect(result.current.otherInstance).toBeNull();
   });
 
   it("follows the binding from the pool to the proven owner: the owner session's close is read, and the warm pool slot's old close is not", async () => {
@@ -2327,15 +2322,15 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
       renderHook(
         () => {
           const entry = useChatOpenExpectation(ADDRESS);
-          const address = useTileSessionAddress(CHAT_ID, INSTANCE);
+          const address = useTileSessionAddress(INSTANCE);
           useCloseRefusedAddressOpen({
             address: ADDRESS,
             instanceId: INSTANCE,
             expectation: entry,
             fatalClose: useExistingChatSessionFatalClose(
               EPIC_ID,
-              address,
-              OWNER_HOST_ID,
+              address ?? CHAT_ID,
+              address === null ? null : OWNER_HOST_ID,
               entry,
             ),
             retire,
@@ -2358,7 +2353,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
           (canvas) => Object.keys(canvas?.tilesByInstanceId ?? {}),
         ),
       ).toEqual([]);
-      expect(addressRead(INSTANCE)).toBe(CHAT_ID);
+      expect(addressRead(INSTANCE)).toBeNull();
       toastError.mockRestore();
     });
   });
@@ -2384,7 +2379,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
 
       closeTile(INSTANCE);
 
-      expect(addressRead(INSTANCE)).toBe(CHAT_ID);
+      expect(addressRead(INSTANCE)).toBeNull();
     });
 
     it("is gone when the task parks, while the tile stays on its canvas", async () => {
@@ -2411,7 +2406,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
           INSTANCE
         ],
       ).toBeDefined();
-      expect(addressRead(INSTANCE)).toBe(CHAT_ID);
+      expect(addressRead(INSTANCE)).toBeNull();
     });
 
     it("holds nothing for a tile closed after any number of opens", async () => {
@@ -2428,10 +2423,10 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
       }
 
       const { result } = renderHook(
-        () => instances.map((id) => useTileSessionAddress(CHAT_ID, id)),
+        () => instances.map((id) => useTileSessionAddress(id)),
         { wrapper },
       );
-      expect(result.current).toEqual(instances.map(() => CHAT_ID));
+      expect(result.current).toEqual(instances.map(() => null));
     });
 
     it("is not read for an instance id restored after it was closed, until its new binding records", async () => {
@@ -2442,7 +2437,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
 
       closeTile(INSTANCE);
       openTile(INSTANCE);
-      expect(addressRead(INSTANCE)).toBe(CHAT_ID);
+      expect(addressRead(INSTANCE)).toBeNull();
 
       const restored = await pooledTile(INSTANCE);
       expect(restored.result.current.address).toEqual(OWN);
