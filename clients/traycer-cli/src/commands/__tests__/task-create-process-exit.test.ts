@@ -43,18 +43,16 @@ function runFixture(
         TRAYCER_TEST_CLI_BUNDLE: bundlePath,
         TRAYCER_TEST_NODE: process.execPath,
       },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
     });
     let output = "";
     let stdout = "";
     let resultSeen = false;
     let exitTimer: NodeJS.Timeout | undefined;
-    let forceStopTimer: NodeJS.Timeout | undefined;
     let timeoutMessage: string | null = null;
     const stopFixture = (message: string): void => {
       timeoutMessage = message;
-      child.kill("SIGTERM");
-      forceStopTimer = setTimeout(() => child.kill("SIGKILL"), 5_000);
+      child.stdin.end();
     };
     const startupTimer = setTimeout(
       () => {
@@ -85,13 +83,11 @@ function runFixture(
     child.once("error", (error) => {
       clearTimeout(startupTimer);
       if (exitTimer !== undefined) clearTimeout(exitTimer);
-      if (forceStopTimer !== undefined) clearTimeout(forceStopTimer);
       reject(error);
     });
     child.once("close", (code) => {
       clearTimeout(startupTimer);
       if (exitTimer !== undefined) clearTimeout(exitTimer);
-      if (forceStopTimer !== undefined) clearTimeout(forceStopTimer);
       if (timeoutMessage !== null) reject(new Error(timeoutMessage));
       else resolveResult({ code, output });
     });
@@ -119,6 +115,22 @@ describe("task create process exit over a local remote host", () => {
     expect(result.output).not.toContain(
       "PROXY_HTTP_CONNECT_TUNNEL_ESTABLISHED",
     );
+    expect(result.output).not.toContain("exit stalled 15000ms");
+  }, 20_000);
+
+  it("keeps local RPC direct when only HTTP_PROXY is configured", async () => {
+    const result = await runFixture("local-proxy-only");
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain('"status":"ok"');
+    expect(
+      result.output.includes("PROXY_HTTP_REQUEST_FORWARDED GET ") ||
+        result.output.includes("PROXY_TUNNELED_HTTP_REQUEST GET "),
+    ).toBe(true);
+    expect(result.output).toContain("PROXY_CONNECT_AUTHORITY 127.0.0.1:");
+    expect(result.output).toContain(
+      "PROXY_TUNNELED_HTTP_REQUEST GET /api/v3/user/negotiated",
+    );
+    expect(result.output).not.toContain("PROXY_TUNNELED_RPC_UPGRADE");
     expect(result.output).not.toContain("exit stalled 15000ms");
   }, 20_000);
 

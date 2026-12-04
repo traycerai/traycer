@@ -63,6 +63,7 @@ if (
     "remote-connect",
     "remote-connect-stall",
     "local-no-close",
+    "local-proxy-only",
     "local-rejected-upgrade",
     "remote-incompatible",
   ].includes(mode)
@@ -296,7 +297,17 @@ await writeFile(
 );
 
 const sockets = new Set<Socket>();
+const clients: Socket[] = [];
+const clientCloseEvents: Promise<void>[] = [];
 const proxy = createServer((client) => {
+  console.error("PROXY_TCP_ACCEPTED");
+  clients.push(client);
+  let resolveClientClose: () => void = () => undefined;
+  clientCloseEvents.push(
+    new Promise<void>((resolve) => {
+      resolveClientClose = resolve;
+    }),
+  );
   sockets.add(client);
   const upstream = connect(server.port, "127.0.0.1");
   sockets.add(upstream);
@@ -304,6 +315,7 @@ const proxy = createServer((client) => {
   let proxyTunnel = false;
   let connectHeadersWithheld = false;
   let rejectedUpgrade = false;
+  let plainHttpProxy = false;
   let upstreamHandshaking = true;
   let responseHeader = Buffer.alloc(0);
   let handshaking = true;
@@ -351,9 +363,14 @@ const proxy = createServer((client) => {
     if (closeWasSuppressed && !upstream.destroyed)
       console.error("PROXY_CLIENT_TCP_CLOSED_PEER_OPEN");
     upstream.destroy();
+    resolveClientClose();
   });
   upstream.on("close", () => client.destroy());
   client.on("data", (data) => {
+    if (plainHttpProxy) {
+      upstream.write(data);
+      return;
+    }
     const chunk = typeof data === "string" ? Buffer.from(data) : data;
     buffered = Buffer.concat([buffered, chunk]);
     if (handshaking) {
@@ -364,6 +381,9 @@ const proxy = createServer((client) => {
         buffered = buffered.subarray(headerEnd + 4);
         if (header.toString("latin1").startsWith("CONNECT ")) {
           proxyTunnel = true;
+          console.error(
+            `PROXY_CONNECT_AUTHORITY ${header.toString("latin1").split(" ")[1] ?? "unknown"}`,
+          );
           if (mode === "remote-connect-stall") {
             connectHeadersWithheld = true;
             console.error("PROXY_CONNECT_HEADERS_WITHHELD");
@@ -373,9 +393,63 @@ const proxy = createServer((client) => {
             "HTTP/1.1 200 Connection Established\r\nProxy-Agent: synthetic-fixture\r\n\r\n",
           );
           console.error("PROXY_HTTP_CONNECT_TUNNEL_ESTABLISHED");
-        } else {
+        } else if (proxyTunnel) {
+          const headerText = header.toString("latin1");
+          const firstLineEnd = headerText.indexOf("\r\n");
+          const requestLine = headerText.slice(0, firstLineEnd);
+          const parsedLine =
+            /^(\S+)\s+(https?:\/\/[^/]+)?(\/[^\s]*)\s+(HTTP\/1\.[01])$/i.exec(
+              requestLine,
+            );
+          if (parsedLine?.[1] === undefined || parsedLine[3] === undefined)
+            throw new Error(`invalid tunneled proxy request: ${requestLine}`);
+          if (/\r\nupgrade:\s*websocket\r\n/i.test(headerText)) {
+            if (parsedLine[1] === "GET" && parsedLine[3] === "/rpc")
+              console.error("PROXY_TUNNELED_RPC_UPGRADE");
+            upstream.write(header);
+            handshaking = false;
+          } else {
+            console.error(
+              `PROXY_TUNNELED_HTTP_REQUEST ${parsedLine[1]} ${parsedLine[3]}`,
+            );
+            upstream.write(
+              `${parsedLine[1]} ${parsedLine[3]} ${parsedLine[4]}\r\n${headerText.slice(firstLineEnd + 2)}`,
+            );
+            plainHttpProxy = true;
+            if (buffered.length > 0) upstream.write(buffered);
+            buffered = Buffer.alloc(0);
+            handshaking = false;
+          }
+        } else if (
+          /\r\nupgrade:\s*websocket\r\n/i.test(header.toString("latin1"))
+        ) {
+          const requestLine =
+            header.toString("latin1").split("\r\n", 1)[0] ?? "";
+          if (/^GET \/rpc\s+HTTP\/1\.[01]$/i.test(requestLine))
+            console.error("PROXY_TUNNELED_RPC_UPGRADE");
           upstream.write(header);
           handshaking = false;
+        } else {
+          const headerText = header.toString("latin1");
+          const firstLineEnd = headerText.indexOf("\r\n");
+          const requestLine = headerText.slice(0, firstLineEnd);
+          const parsedLine =
+            /^(\S+)\s+(https?:\/\/[^/]+)?(\/[^\s]*)\s+(HTTP\/1\.[01])$/i.exec(
+              requestLine,
+            );
+          if (parsedLine?.[1] === undefined || parsedLine[3] === undefined)
+            throw new Error(`invalid synthetic proxy request: ${requestLine}`);
+          upstream.write(
+            `${parsedLine[1]} ${parsedLine[3]} ${parsedLine[4]}\r\n${headerText.slice(firstLineEnd + 2)}`,
+          );
+          plainHttpProxy = true;
+          console.error(
+            `PROXY_HTTP_REQUEST_FORWARDED ${parsedLine[1]} ${parsedLine[3]}`,
+          );
+          if (buffered.length > 0) upstream.write(buffered);
+          buffered = Buffer.alloc(0);
+          handshaking = false;
+          return;
         }
       }
     }
@@ -423,7 +497,7 @@ await writeFile(
     pid: process.pid,
     hostId: localHost ? hostId : "different-local-host",
     version: "1.0",
-    websocketUrl: `ws://127.0.0.1:${localHost ? proxyPort : server.port}/rpc`,
+    websocketUrl: `ws://127.0.0.1:${localHost && mode !== "local-proxy-only" ? proxyPort : server.port}/rpc`,
     startedAt: timestamp,
   }),
 );
@@ -443,14 +517,16 @@ const environment = {
       : `ws://127.0.0.1:${proxyPort}/attach`,
   ...(mode === "remote-connect" ||
   mode === "remote-connect-stall" ||
-  mode === "local-no-close"
+  mode === "local-no-close" ||
+  mode === "local-proxy-only"
     ? {
         HTTP_PROXY: `http://127.0.0.1:${proxyPort}`,
         http_proxy: `http://127.0.0.1:${proxyPort}`,
         HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`,
         https_proxy: `http://127.0.0.1:${proxyPort}`,
-        NO_PROXY: "127.0.0.1",
-        no_proxy: "127.0.0.1",
+        ...(mode === "local-proxy-only"
+          ? {}
+          : { NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" }),
       }
     : {}),
 };
@@ -475,21 +551,34 @@ const childSafetyTimer = setTimeout(
   mode === "remote-connect-stall" ? 55_000 : 12_000,
 );
 childSafetyTimer.unref();
-process.once("SIGTERM", () => {
+let childClosed = false;
+let forceChildStop: NodeJS.Timeout | undefined;
+const terminateChild = (): void => {
+  if (childClosed) return;
   child.kill("SIGTERM");
-  const forceChildStop = setTimeout(() => child.kill("SIGKILL"), 1_000);
-  child.once("close", () => clearTimeout(forceChildStop));
-});
+  forceChildStop = setTimeout(() => child.kill("SIGKILL"), 1_000);
+};
+process.stdin.on("end", terminateChild);
+process.stdin.on("error", terminateChild);
+process.once("SIGTERM", terminateChild);
 child.stdout.pipe(process.stdout);
 child.stderr.pipe(process.stderr);
-await new Promise<void>((resolveClose) =>
+await new Promise<void>((resolveClose) => {
+  child.once("error", (error) => {
+    console.error(`CHILD_ERROR ${error.message}`);
+    terminateChild();
+  });
   child.once("close", (code) => {
+    childClosed = true;
     clearTimeout(childSafetyTimer);
+    if (forceChildStop !== undefined) clearTimeout(forceChildStop);
     console.error(`CHILD_EXIT ${code ?? 1}`);
     process.exitCode = code ?? 1;
     resolveClose();
-  }),
-);
+  });
+});
+for (const client of clients) client.destroy();
+await Promise.all(clientCloseEvents);
 for (const socket of sockets) socket.destroy();
 proxy.close();
 server.stop(true);

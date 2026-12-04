@@ -905,7 +905,11 @@ async function requestWithManagedHostAuth<
   dispatch: HostRpcDispatch,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
   if (!managedMethods.has(method)) throw managedSignInRefusal();
-  if (endpoint.websocketUrl === null) throw managedHostStopped();
+  if (
+    endpoint.websocketUrl === null ||
+    !isValidLocalHostWebsocketUrl(endpoint.websocketUrl)
+  )
+    throw managedHostStopped();
   const stored = await readManagedHostCredential(endpoint, dispatch.signal);
   const url = new URL(endpoint.websocketUrl);
   url.pathname = MANAGED_CLI_RPC_PATH;

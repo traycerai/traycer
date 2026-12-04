@@ -1,25 +1,42 @@
 import type { Duplex } from "node:stream";
 import type { IncomingHttpHeaders } from "node:http";
-import { getGlobalDispatcher, WebSocket as UndiciWebSocket } from "undici";
+import {
+  Agent,
+  getGlobalDispatcher,
+  WebSocket as UndiciWebSocket,
+} from "undici";
 import type { Dispatcher } from "undici";
 import { createWhatwgStreamWebSocketFactoryWith } from "@traycer-clients/shared/host-transport/whatwg-stream-ws-factory";
 import type { IStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/ws-stream-factory";
 import { createWhatwgWebSocketFactoryWith } from "@traycer-clients/shared/host-transport/whatwg-ws-factory";
 import type { IWebSocketFactory } from "@traycer-clients/shared/host-transport/ws-factory";
+import { MANAGED_CLI_RPC_PATH } from "@traycer/protocol/host/managed-cli-auth";
+import { isValidLocalHostWebsocketUrl } from "../host/pid-metadata";
 import { createWebSocketProxyDispatcher } from "../net/env-proxy";
 
 const CLOSE_GRACE_MS = 500;
 
 /** A one-shot CLI cannot leave an upgraded socket waiting indefinitely for a close reply. */
 export function createCliStreamWebSocketFactory(): IStreamWebSocketFactory {
-  return createWhatwgStreamWebSocketFactoryWith(createCliWebSocket);
+  return createWhatwgStreamWebSocketFactoryWith((url) =>
+    createCliWebSocket(url, false),
+  );
 }
 
 export function createCliWebSocketFactory(): IWebSocketFactory {
-  return createWhatwgWebSocketFactoryWith(createCliWebSocket);
+  return createWhatwgWebSocketFactoryWith((url) =>
+    createCliWebSocket(url, true),
+  );
 }
 
-function createCliWebSocket(url: string): WebSocket {
+function createCliWebSocket(url: string, local: boolean): WebSocket {
+  if (local) {
+    if (!URL.canParse(url)) throw new Error("Invalid local host URL");
+    const endpoint = new URL(url);
+    if (endpoint.pathname === MANAGED_CLI_RPC_PATH) endpoint.pathname = "/rpc";
+    if (!isValidLocalHostWebsocketUrl(endpoint.href))
+      throw new Error("Invalid local host URL");
+  }
   let socket: Duplex | null = null;
   let timer: NodeJS.Timeout | null = null;
   let graceExpired = false;
@@ -65,7 +82,9 @@ function createCliWebSocket(url: string): WebSocket {
           },
         }),
       );
-  const ownedDispatcher = createWebSocketProxyDispatcher();
+  const ownedDispatcher = local
+    ? new Agent()
+    : createWebSocketProxyDispatcher();
   let retired = false;
   const retire = (): void => {
     if (retired || ownedDispatcher === null) return;
