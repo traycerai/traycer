@@ -1765,27 +1765,36 @@ export function createScreencastController(options: {
     if (!chorded) keyInput()?.focus();
   };
 
+  // A mouse reports button changes inside a chord as pointer moves. Send
+  // those transitions reliably and keep capture until the last button lifts.
+  const handleChordedMouseButton = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): boolean => {
+    const button = pointerButton(event.button);
+    if (
+      event.pointerType !== "mouse" ||
+      event.buttons === 0 ||
+      button === "none"
+    ) {
+      return false;
+    }
+    if ((event.buttons & MOUSE_BUTTON_BITS[button]) === 0) {
+      return releasePointerButton(event, button);
+    }
+    if (
+      pointerDowns.has(button) ||
+      capturedPointer?.pointerId !== event.pointerId
+    ) {
+      return false;
+    }
+    onPointerDown(event, true);
+    return true;
+  };
+
   const onPointerMove = (event: ReactPointerEvent<HTMLButtonElement>): void => {
     if (event.buttons === 0) endPresses(event.pointerId, inputModifiers(event));
     if (suppressedPointers.has(event.pointerId) || !gestureArmed) return;
-    // A mouse reports button changes inside a chord as pointer moves. Send
-    // those transitions reliably and keep capture until the last button lifts.
-    const button = pointerButton(event.button);
-    if (
-      event.pointerType === "mouse" &&
-      event.buttons !== 0 &&
-      button !== "none"
-    ) {
-      if ((event.buttons & MOUSE_BUTTON_BITS[button]) === 0) {
-        if (releasePointerButton(event, button)) return;
-      } else if (
-        !pointerDowns.has(button) &&
-        capturedPointer?.pointerId === event.pointerId
-      ) {
-        onPointerDown(event, true);
-        return;
-      }
-    }
+    if (handleChordedMouseButton(event)) return;
     let owner: HeldPointer | LivePointer | undefined;
     for (const pointer of pointerDowns.values()) {
       if (
