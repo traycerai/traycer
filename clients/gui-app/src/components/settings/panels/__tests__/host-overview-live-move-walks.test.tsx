@@ -992,15 +992,12 @@ describe("a give under way in a window that did not start it", () => {
     await screen.findByText("Giving this computer to Acme");
     const auth = teamHostBoundary.auth;
     if (auth === null) throw new Error("The team auth fixture is unavailable");
-    const readsBefore = vi.mocked(auth.readHostOwnership).mock.calls.length;
-    vi.mocked(auth.readHostOwnership).mockResolvedValue(
-      ownershipResult(undefined),
-    );
+    const readOwner = vi.spyOn(auth, "readHostOwnership");
+    const readsBefore = readOwner.mock.calls.length;
+    readOwner.mockResolvedValue(ownershipResult(undefined));
     await updateStatus(computer, movedPersonalStatus({ move: null }));
     await waitFor(() =>
-      expect(
-        vi.mocked(auth.readHostOwnership).mock.calls.length,
-      ).toBeGreaterThan(readsBefore),
+      expect(readOwner.mock.calls.length).toBeGreaterThan(readsBefore),
     );
     expect(screen.getByText("Giving this computer to Acme")).toBeTruthy();
     expect(
@@ -1058,9 +1055,8 @@ describe("a give under way in a window that did not start it", () => {
       computer,
       movedPersonalStatus({ move: giveMove("done") }),
     );
-    const title = await screen.findByText("Mac mini belongs to Acme");
-    const dialog = title.closest('[role="dialog"]');
-    if (dialog === null) throw new Error("Give dialog missing");
+    await screen.findByText("Mac mini belongs to Acme");
+    const dialog = screen.getByTestId("give-under-way-dialog");
     expect(
       within(dialog).getByRole("progressbar").getAttribute("aria-valuenow"),
     ).toBe("100");
