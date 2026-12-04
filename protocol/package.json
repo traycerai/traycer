@@ -198,6 +198,7 @@
   },
   "scripts": {
     "build": "node ../scripts/tsrs.mjs -p tsconfig.build.json --singleThreaded && node scripts/patch-dist-esm-imports.cjs && bun run validate:registries",
+    "compat:final-stop-released": "bun scripts/compat/check-final-stop-released-schemas.ts",
     "validate:registries": "bun scripts/compat/validate-static-registries.ts",
     "compile": "node ../scripts/tsrs.mjs --noEmit --singleThreaded --incremental --tsBuildInfoFile node_modules/.tmp/compile.tsbuildinfo",
     "prepack": "bun run build",

@@ -49,9 +49,9 @@ import type {
   EpicLocalProtection,
 } from "@traycer/protocol/host/epic/subscribe";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
-import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
-import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
+import type { EpicWriteCommandRow } from "@/lib/epic-write-command-copy";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@/lib/host";
 import { displayTitle } from "@/lib/display-title";
 import { managedCommandTitle } from "@/lib/managed-commands/managed-command-copy";
@@ -89,6 +89,7 @@ import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import {
   pendingTitleVisibleAutoPurge,
   useEpicCanvasStore,
@@ -103,7 +104,10 @@ import type {
   OpenEpicStoreHandle,
   SnapshotFetchError,
 } from "@/stores/epics/open-epic/store";
-import type { OpenEpicSessionRegistry } from "@/stores/epics/open-epic/session-registry";
+import type {
+  HeldArtifactBody,
+  OpenEpicSessionRegistry,
+} from "@/stores/epics/open-epic/session-registry";
 import type {
   ArtifactProjection,
   ArtifactsSlice,
@@ -115,7 +119,11 @@ import type {
   TreeNode,
   TreeSlice,
 } from "@/stores/epics/open-epic/types";
-import { EMPTY_ARRAY, EMPTY_TREE_SLICE } from "@/stores/epics/open-epic/types";
+import {
+  EMPTY_ARRAY,
+  EMPTY_TREE_SLICE,
+  hasUnprovenArtifactBody,
+} from "@/stores/epics/open-epic/types";
 import { isChatPendingMove } from "@/stores/epics/open-epic/projection-helpers";
 
 // ─── Type re-exports ──────────────────────────────────────────────────────
@@ -584,16 +592,29 @@ const selectWriteCommandSummary = createSelector(
  * and never re-renders the pill.
  */
 export function useEpicSyncPillState(): EpicSyncPillState {
-  return useEpicStore(selectEpicSyncPillState);
+  const handle = useOpenEpicHandle();
+  return useStore(handle.store, (state) =>
+    selectEpicSyncPillState(state, handle.hostId === POOL_HOST_ID),
+  );
 }
 
-function selectEpicSyncPillState(s: OpenEpicState): EpicSyncPillState {
+function selectEpicSyncPillState(
+  s: OpenEpicState,
+  servedByPool: boolean,
+): EpicSyncPillState {
   return deriveEpicSyncPillState({
-    hostTransportStatus: s.hostTransportStatus,
+    servedByPool,
+    hasPendingPoolCommentWrite: servedByPool && s.poolCommentWrites.size > 0,
+    hostTransportStatus:
+      s.hostTransportStatus === "open" &&
+      hasUnprovenArtifactBody(s.artifactRooms, s.isArtifactBodyReconnecting)
+        ? "reconnecting"
+        : s.hostTransportStatus,
     cloudSyncStatus: s.cloudSyncStatus,
     hasFreshCloudSyncStatus: s.hasFreshCloudSyncStatus,
     hostDirtyState: selectHostDirtyState(s),
-    hasUnsyncedDocClassChanges: s.isDirty,
+    hasUnsyncedDocClassChanges:
+      s.isDirty || (servedByPool && s.unsyncedQueueSize > 0),
     writeCommands: selectWriteCommandSummary(s),
     hasConnectedOnce: s.hasConnectedOnce,
     // The two legs the pill used to ignore entirely. Without them the pill
@@ -616,7 +637,7 @@ export function useEpicArtifactSyncReading(): ArtifactSyncReading {
   const waitingNewArtifacts = useEpicStore(
     (s) => s.artifactSync?.waitingNewArtifacts ?? 0,
   );
-  const pillState = useEpicStore(selectEpicSyncPillState);
+  const pillState = useEpicSyncPillState();
   return { rooms, waitingNewArtifacts, pillState };
 }
 
@@ -648,7 +669,12 @@ export function useRegisteredEpicArtifactSyncReading(
   const pillState = useSyncExternalStore(
     subscribe,
     () =>
-      handle === null ? null : selectEpicSyncPillState(handle.store.getState()),
+      handle === null
+        ? null
+        : selectEpicSyncPillState(
+            handle.store.getState(),
+            handle.hostId === POOL_HOST_ID,
+          ),
     () => null,
   );
   return pillState === null ? null : { rooms, waitingNewArtifacts, pillState };
@@ -809,18 +835,28 @@ export function deriveEpicCloudFreshnessView(
 export function useEpicCloudFreshnessView(): EpicCloudFreshnessView {
   // Object-shaped select; see {@link useEpicDurabilityView}.
   return useEpicStore(
-    useShallow((s) => deriveEpicCloudFreshnessView(s.cloudFreshness ?? null)),
+    useShallow((s) => {
+      const freshness = s.cloudFreshness ?? null;
+      // The serving peer's saved-copy timestamp covers its copy only. The
+      // connection pill reports the window's still-outstanding edits.
+      return deriveEpicCloudFreshnessView(
+        s.retainedUnsyncedEdits && freshness?.state === "local-copy"
+          ? null
+          : freshness,
+      );
+    }),
   );
 }
 
-/**
- * The outstanding write commands themselves, for the surface that ACTS on them.
- *
- * The pill reads the same rows folded into counts; this is the list behind it.
- * Identity is the runtime's, so an unchanged queue re-renders nobody.
- */
-export function useEpicWriteCommands(): readonly CommandRecord<EpicWriteCommandIntent>[] {
-  return useEpicStore((s) => s.writeCommands);
+const selectWriteCommandRows = createSelector(
+  (s: OpenEpicState) => s.writeCommands,
+  (s: OpenEpicState) => s.poolReplacementReparentFailures,
+  (commands, failures): readonly EpicWriteCommandRow[] =>
+    failures.length === 0 ? commands : [...commands, ...failures],
+);
+
+export function useEpicWriteCommands(): readonly EpicWriteCommandRow[] {
+  return useEpicStore(selectWriteCommandRows);
 }
 
 /**
@@ -1608,45 +1644,6 @@ export function useRegisteredEpicSessionHostId(epicId: string): string | null {
 }
 
 /**
- * Subscribes to the registry and to every currently-registered epic among
- * `epicIds`, re-reconciling as sessions come and go. Shared by the cross-epic
- * readers here, which differ only in what they read out of the stores they are
- * watching.
- */
-function subscribeToRegisteredEpics(
-  registry: OpenEpicSessionRegistry,
-  epicIds: readonly string[],
-  listener: () => void,
-): () => void {
-  const unsubscribeByHandle = new Map<object, () => void>();
-  const reconcileHandleSubscriptions = () => {
-    const currentHandles = new Set<object>();
-    for (const epicId of epicIds) {
-      const handle = registry.peek(epicId);
-      if (handle === null || currentHandles.has(handle)) continue;
-      currentHandles.add(handle);
-      if (!unsubscribeByHandle.has(handle)) {
-        unsubscribeByHandle.set(handle, handle.store.subscribe(listener));
-      }
-    }
-    for (const [handle, unsubscribe] of unsubscribeByHandle) {
-      if (currentHandles.has(handle)) continue;
-      unsubscribe();
-      unsubscribeByHandle.delete(handle);
-    }
-  };
-  reconcileHandleSubscriptions();
-  const unsubscribeRegistry = registry.subscribe(() => {
-    reconcileHandleSubscriptions();
-    listener();
-  });
-  return () => {
-    unsubscribeRegistry();
-    for (const unsubscribe of unsubscribeByHandle.values()) unsubscribe();
-  };
-}
-
-/**
  * Encoded per-ref tuples (`[title, hostId, userId]`, or `null`) so
  * `useSyncExternalStore` compares by value: the registry and every store
  * notify on unrelated changes, and a fresh array per notification would
@@ -1978,6 +1975,21 @@ export function useEpicLiveArtifactTitleGenerating(
   });
 }
 
+export function useHeldEpicArtifactBody(
+  artifactId: string,
+): HeldArtifactBody | null {
+  const { epicId, userId } = useOpenEpicHandle();
+  const registry = getOpenEpicRegistry();
+  return useSyncExternalStore(
+    (listener) => registry.subscribe(listener),
+    () => {
+      const held = registry.heldArtifactBody(epicId, artifactId);
+      return held?.source.userId === userId ? held : null;
+    },
+    () => null,
+  );
+}
+
 /**
  * Returns the live `Y.XmlFragment` backing an artifact's body. The fragment
  * resolves through the artifact's assigned artifact-room doc (`artifact-body:{id}`),
@@ -1989,15 +2001,17 @@ export function useEpicLiveArtifactTitleGenerating(
  */
 export function useEpicArtifactFragment(
   artifactId: string | null,
+  heldSource: OpenEpicStoreHandle | undefined,
 ): Y.XmlFragment | null {
-  const handle = useOpenEpicHandle();
+  const active = useOpenEpicHandle();
+  const handle = heldSource ?? active;
   // Takes the lease itself. The store's accessor is a pure read - it cannot
   // materialize a cold room, because it runs inside a selector - so a caller
   // that read without pinning would sit in a loading state forever. Bundling
   // the two makes the hook correct by construction; `getArtifactFragment` on
   // the store stays the escape hatch for non-React callers, which must lease
   // explicitly (see `useEpicExportArtifacts`).
-  useEpicArtifactBodyLease(artifactId);
+  useEpicArtifactBodyLease(heldSource === undefined ? artifactId : null);
   return useStore(handle.store, (s) => {
     if (artifactId === null) return null;
     return s.getArtifactFragment(artifactId);
@@ -2017,11 +2031,13 @@ export function useEpicArtifactFragment(
  */
 export function useEpicArtifactBodyAwareness(
   artifactId: string | null,
+  heldSource: OpenEpicStoreHandle | undefined,
 ): Awareness | null {
-  const handle = useOpenEpicHandle();
+  const active = useOpenEpicHandle();
+  const handle = heldSource ?? active;
   // Same reasoning as `useEpicArtifactFragment`; lease counts are refcounted,
   // so a component using both hooks simply holds two.
-  useEpicArtifactBodyLease(artifactId);
+  useEpicArtifactBodyLease(heldSource === undefined ? artifactId : null);
   return useStore(handle.store, (s) => {
     if (artifactId === null) return null;
     return s.getArtifactBodyAwareness(artifactId);
@@ -2036,8 +2052,10 @@ export function useEpicArtifactBodyAwareness(
  */
 export function useEpicArtifactBodyAvailability(
   artifactId: string | null,
+  heldSource: OpenEpicStoreHandle | undefined,
 ): EpicArtifactRoomAvailability {
-  const handle = useOpenEpicHandle();
+  const active = useOpenEpicHandle();
+  const handle = heldSource ?? active;
   return useStore(handle.store, (s) => {
     if (artifactId === null) return "unavailable";
     return s.getArtifactBodyAvailability(artifactId);
@@ -2092,8 +2110,10 @@ export function useEpicArtifactBodySyncing(artifactId: string | null): boolean {
  */
 export function useEpicArtifactBodySubscribeAnswered(
   artifactId: string | null,
+  heldSource: OpenEpicStoreHandle | undefined,
 ): boolean {
-  const handle = useOpenEpicHandle();
+  const active = useOpenEpicHandle();
+  const handle = heldSource ?? active;
   return useStore(handle.store, (s) => {
     if (artifactId === null) return false;
     return Object.hasOwn(s.artifactRooms.stateByArtifactId, artifactId);

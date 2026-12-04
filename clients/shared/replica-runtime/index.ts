@@ -162,6 +162,7 @@ export type {
   CommandId,
   CommandIdFactory,
   CommandOverlay,
+  AdoptedCommand,
   CommandQueue,
   CommandQueueOptions,
   CommandRecord,
@@ -171,6 +172,7 @@ export type {
 } from "./command-overlay";
 export {
   COMMAND_AUTO_RETRY_WINDOW_MS,
+  commandOwesWork,
   createCommandQueue,
 } from "./command-overlay";
 

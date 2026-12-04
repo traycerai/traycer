@@ -1,3 +1,8 @@
+import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
+import {
+  readPoolComputerUnavailable,
+  usePoolComputerUnavailable,
+} from "@/hooks/host/use-pool-computer-unavailable";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
@@ -207,6 +212,7 @@ import { useStagedWorkspaceGate } from "@/components/composer/use-staged-workspa
 import {
   ownerGoneOnUnmount,
   readStagedSandbox,
+  useStagedSandbox,
   useStagedSandboxStore,
   type StagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
@@ -251,7 +257,10 @@ import {
   useNewConversationModalStore,
   type NewConversationModalSeed,
 } from "@/stores/epics/new-conversation-modal-store";
-import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
+import {
+  useNewConversationModalOpenStore,
+  type NewConversationModalOpenRequest,
+} from "@/stores/epics/new-conversation-modal-open-store";
 import {
   openActiveModelPickerForHarness,
   subscribeActiveModelPicker,
@@ -280,6 +289,7 @@ import {
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import { useTeamSandboxHarnessGate } from "@/hooks/sandboxes/use-team-sandbox-harness-blocked";
 import {
+  restingTargetFor,
   useStageTaskSandboxDefault,
   useTaskSandboxHost,
 } from "@/hooks/sandboxes/use-task-sandbox-placement";
@@ -618,6 +628,16 @@ function modalHandoffPending(
  * settles, so the send happens though the modal closed or the tab went to
  * the background; reopening attaches the same instance again.
  */
+function releaseNamedHostFor(
+  request: NewConversationModalOpenRequest,
+): (() => boolean) | undefined {
+  const { hostId, requiresNamedHost } = request;
+  if (hostId === null || requiresNamedHost === true) return undefined;
+  return () =>
+    readPoolComputerUnavailable(hostId) &&
+    useNewConversationModalOpenStore.getState().releaseNamedHost(request);
+}
+
 export function NewConversationModalHost(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -748,6 +768,7 @@ export function NewConversationModalHost(props: {
                           placement={bodyRequest.placement}
                           parentId={bodyRequest.parentId}
                           hostId={bodyRequest.hostId}
+                          releaseNamedHost={releaseNamedHostFor(bodyRequest)}
                           modelPickerHarnessId={
                             bodyRequest.modelPickerHarnessId
                           }
@@ -872,11 +893,22 @@ function NewConversationModalDialog(props: {
   );
 }
 
+function NewConversationModalHeader() {
+  return (
+    <div className="text-sm font-medium text-foreground">Start a new agent</div>
+  );
+}
+
+/** The epic's placement, defaulted to the sandbox its only agents run on. */
 function useNewConversationSandboxPlacement(
   epicId: string,
   requestedHostId: string | null,
   sessionHostId: string | null,
-): ComposerPlacement {
+): {
+  readonly placement: ComposerPlacement;
+  /** The composer's first send wakes the sandbox it is placed on. */
+  readonly wakesSandbox: boolean;
+} {
   // The first agent may have been created from a staged send, away from the
   // task session host and without a modal submit to record the placement.
   const sandboxHost = useTaskSandboxHost(epicId);
@@ -886,26 +918,96 @@ function useNewConversationSandboxPlacement(
     sessionHostId: sandboxHost?.hostId ?? sessionHostId,
   });
   const pin = placement.pin.honoredSelection;
-  useStageTaskSandboxDefault(
-    newConversationSurfaceKey(epicId),
+  const surfaceKey = newConversationSurfaceKey(epicId);
+  const defaultHost =
     requestedHostId === null && (pin === null || pin === sandboxHost?.hostId)
       ? sandboxHost
-      : null,
-  );
-  return placement;
+      : null;
+  useStageTaskSandboxDefault(surfaceKey, defaultHost);
+  // The stage outlives the sandbox's resting state: it holds the composer in
+  // place from the wake until its computer is ready.
+  const stage = useStagedSandbox(surfaceKey);
+  return {
+    placement,
+    wakesSandbox:
+      (defaultHost !== null && restingTargetFor(defaultHost) !== null) ||
+      (requestedHostId === null && stage?.target.kind === "existing"),
+  };
 }
 
-export function NewConversationModalBody(props: {
+interface NewConversationModalBodyProps {
   readonly epicId: string;
   readonly tabId: string;
   readonly placement: ExplicitTilePlacement | null;
   readonly parentId: string | null;
   /** Caller-named host to create on; `null` lets this Epic own placement. */
   readonly hostId: string | null;
+  readonly releaseNamedHost?: () => boolean;
   readonly modelPickerHarnessId?: GuiHarnessId;
   readonly dismissPickerRef: RefObject<(() => boolean) | null>;
   readonly onSubmitted: () => void;
-}) {
+}
+
+export function NewConversationModalBody(props: NewConversationModalBodyProps) {
+  const { epicId, hostId } = props;
+  const sessionHostId = useEpicSessionHostId();
+  const { placement: composerPlacement, wakesSandbox } =
+    useNewConversationSandboxPlacement(epicId, hostId, sessionHostId);
+  const unavailable = usePoolComputerUnavailable(
+    composerPlacement.target.resolvedHostId,
+  );
+  if (
+    unavailable &&
+    !wakesSandbox &&
+    (hostId === null || props.releaseNamedHost !== undefined)
+  ) {
+    return (
+      <>
+        <NewConversationModalHeader />
+        <PoolComposerActions
+          epicId={epicId}
+          surfaceKey={newConversationSurfaceKey(epicId)}
+          releaseNamedHost={props.releaseNamedHost}
+          place={(selectedHostId) => {
+            const tabs = useEpicCanvasStore.getState();
+            if (
+              tabs.openTabOrder.includes(props.tabId) &&
+              tabs.tabsById[props.tabId]?.epicId === epicId
+            ) {
+              composerPlacement.pin.setSelection(selectedHostId);
+            }
+          }}
+          watchPlacement={(onSuperseded) =>
+            useNewConversationModalOpenStore.subscribe(({ request }) => {
+              if (
+                request?.epicId === epicId &&
+                (request.tabId !== props.tabId ||
+                  request.parentId !== props.parentId ||
+                  request.hostId !== null)
+              ) {
+                onSuperseded();
+              }
+            })
+          }
+        />
+      </>
+    );
+  }
+  return (
+    <ComputerNewConversationModalBody
+      {...props}
+      composerPlacement={composerPlacement}
+      sessionHostId={sessionHostId}
+    />
+  );
+}
+
+function ComputerNewConversationModalBody(
+  props: NewConversationModalBodyProps & {
+    readonly composerPlacement: ComposerPlacement;
+    readonly sessionHostId: string | null;
+  },
+) {
   const {
     epicId,
     tabId,
@@ -1026,7 +1128,7 @@ export function NewConversationModalBody(props: {
   // Same placement UNIT as the landing composer: the READ client for this
   // body's queries, the host-FROZEN client every create below is sent on, and
   // the submit-time refusal all come out of one hook.
-  const sessionHostId = useEpicSessionHostId();
+  const { composerPlacement, sessionHostId } = props;
   const sessionHostClient = useEpicSessionHostClient();
   useEffect(() => {
     if (sessionHostId === null) return;
@@ -1035,11 +1137,6 @@ export function NewConversationModalBody(props: {
       unbindNewChatDraftHost(epicId, sessionHostId);
     };
   }, [epicId, sessionHostId]);
-  const composerPlacement = useNewConversationSandboxPlacement(
-    epicId,
-    hostId,
-    sessionHostId,
-  );
   const resolvedHostId = composerPlacement.target.resolvedHostId;
   const hostClient = composerPlacement.target.client;
   // A harness a team sandbox does not offer is refused at Send.
@@ -2493,11 +2590,7 @@ export function NewConversationModalBody(props: {
         editorReadOnly={false}
         attachmentPending={attachmentPending}
         workspaceDisabledHint={composerDisabledHint}
-        header={
-          <span className="text-sm font-medium text-foreground">
-            Start a new agent
-          </span>
-        }
+        header={<NewConversationModalHeader />}
         topBanner={
           <>
             {stagedSend.line}

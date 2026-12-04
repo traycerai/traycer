@@ -20,6 +20,7 @@
  */
 import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
+import { ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
   MainToWorkerEvent,
@@ -215,10 +216,18 @@ export function createStreamProxyHost(
           }
           const session = sessions.get(parsed.frame.streamId);
           if (session === undefined) return;
-          session.sendClientFrame(
-            parsed.frame.envelope,
-            parsed.frame.binaryPayload,
-          );
+          const { envelope, binaryPayload } = parsed.frame;
+          if (envelope.kind === "needPublishedSeq") {
+            // A reset may have renegotiated while the worker's frame was in flight.
+            const version = session.getNegotiatedSchemaVersion();
+            if (
+              version?.major !== 1 ||
+              version.minor < ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR
+            ) {
+              return;
+            }
+          }
+          session.sendClientFrame(envelope, binaryPayload);
           return;
         }
         case "stream/reconnect": {

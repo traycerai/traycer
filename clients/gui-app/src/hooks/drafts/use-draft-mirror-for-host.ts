@@ -1,3 +1,4 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { subscribeHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -29,7 +30,7 @@ export function useDraftMirrorForHost(hostId: string | null): void {
   const readiness = useReactiveHostReadiness(client);
   const subscribe = useCallback(
     (listener: () => void) => {
-      if (hostId === null) return () => undefined;
+      if (hostId === null || hostId === POOL_HOST_ID) return () => undefined;
       const unsubscribeRow = subscribeHostRowChanged(hostId, listener);
       const unsubscribeStopped = subscribeDraftMirrorStopped(listener);
       return () => {
@@ -41,11 +42,19 @@ export function useDraftMirrorForHost(hostId: string | null): void {
   );
   const retryVersion = useSyncExternalStore(
     subscribe,
-    () => (hostId === null ? null : readDraftMirrorRetryVersion(hostId)),
+    () =>
+      hostId === null || hostId === POOL_HOST_ID
+        ? null
+        : readDraftMirrorRetryVersion(hostId),
     () => null,
   );
   const mirror = useMemo((): AcquireDraftMirrorArgs | null => {
-    if (hostId === null || client === null || streamBinding === null)
+    if (
+      hostId === null ||
+      hostId === POOL_HOST_ID ||
+      client === null ||
+      streamBinding === null
+    )
       return null;
     if (unarySupport !== true || !readiness.isReady) return null;
     return {

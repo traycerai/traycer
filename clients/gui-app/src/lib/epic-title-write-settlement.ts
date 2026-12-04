@@ -1,8 +1,44 @@
 import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
-import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
-import { EpicSessionEndedError } from "@/stores/epics/open-epic/store";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { QueryClient } from "@tanstack/react-query";
+import {
+  isUnconfirmedWriteExpiry,
+  type EpicWriteCommandIntent,
+} from "@/stores/epics/open-epic/runtime/epic-write-command";
+import {
+  ExpiredEpicWriteOutcomeError,
+  PoolReplacementAbandonedWriteError,
+  poolReplacementWriteFailureDetail,
+} from "@/lib/local-epic-write-outcome";
+import {
+  EpicSessionEndedError,
+  type OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
+import { noticeWriteEndedWithReplacedSession } from "@/lib/registries/notice-write-ended-with-replaced-session";
+import { rereadEpicTitlesFromHost } from "@/lib/cloud-epic-tasks-query/cache";
+import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
+import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { appLogger } from "@/lib/logger";
+
+export function settleUnknownEpicTitleWrite(
+  error: HostRpcError,
+  queryClient: QueryClient,
+  hostId: string | null,
+  userId: string | null,
+): boolean {
+  if (
+    hostId !== POOL_HOST_ID ||
+    hostWriteFailureOutcome(error, hostId) !== "unknown"
+  )
+    return false;
+  toastIndeterminateHostWrite();
+  if (userId !== null) {
+    void rereadEpicTitlesFromHost(queryClient, { hostId, userId });
+  }
+  return true;
+}
 
 /**
  * The tail both direct epic-title renames share: wait for the authority's
@@ -27,6 +63,8 @@ export function settleEpicTitleWrite(
     readonly onCommitted: () => void;
     /** `source` on the failure toast, so the report names the surface. */
     readonly source: string;
+    /** The session the rename was issued on. */
+    readonly handle: OpenEpicStoreHandle;
   },
 ): void {
   void settled.then(
@@ -35,6 +73,7 @@ export function settleEpicTitleWrite(
         options.onCommitted();
         return;
       }
+      if (isUnconfirmedWriteExpiry(command.resolution)) return;
       const message =
         command.resolution?.kind === "rejected"
           ? command.resolution.reason
@@ -47,13 +86,25 @@ export function settleEpicTitleWrite(
       });
     },
     (cause: unknown) => {
-      // The session ending IS the answer here, and it is not a failure the
-      // person renaming can act on: the epic they were renaming is gone or is
-      // being re-established on another host, and the rename was never
-      // dispatched to an authority. Cancellation, so no toast - and consumed,
-      // because a fulfillment-only handler would make every host replacement
-      // with a rename in flight an unhandled rejection.
-      if (cause instanceof EpicSessionEndedError) return;
+      if (cause instanceof PoolReplacementAbandonedWriteError) {
+        const detail = poolReplacementWriteFailureDetail();
+        reportableErrorToast(
+          "Couldn't rename epic.",
+          detail === null ? undefined : { description: detail },
+          {
+            title: "Could not rename Epic",
+            message: detail,
+            code: null,
+            source: options.source,
+          },
+        );
+        return;
+      }
+      if (cause instanceof EpicSessionEndedError) {
+        noticeWriteEndedWithReplacedSession(options.handle);
+        return;
+      }
+      if (cause instanceof ExpiredEpicWriteOutcomeError) return;
       throw cause;
     },
   );
@@ -84,8 +135,9 @@ export function settleDetachedEpicTitleCommit(
   source: string,
 ): void {
   void commit.catch((cause: unknown) => {
-    // Cancellation, exactly as the tail above treats it: the session ending is
-    // the answer, and not one the person renaming can act on.
+    // Cancellation: the session ending is the answer, and not one the person
+    // renaming can act on. A rename already waiting on a session that was
+    // replaced is told by the tail above.
     if (cause instanceof EpicSessionEndedError) return;
     appLogger.warn("epic title rename failed before dispatch", {
       source,

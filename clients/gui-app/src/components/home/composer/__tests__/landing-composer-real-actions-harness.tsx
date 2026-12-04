@@ -14,6 +14,11 @@ import { afterEach, beforeEach, expect, vi } from "vitest";
 import { useSyncExternalStore } from "react";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { AuthenticatedUser } from "@traycer/protocol/auth";
+import type {
+  SandboxCatalogue,
+  SandboxCreateRequest,
+} from "@traycer/protocol/host/sandbox-control";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type {
@@ -23,6 +28,11 @@ import type {
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import type { ActivationOutcome } from "@/components/settings/host-scope/use-host-scope";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 
@@ -87,6 +97,33 @@ const host = vi.hoisted(() => ({
   originClient: null as OriginClientFixture | null,
   environments: [] as Array<EnvironmentFixture>,
   recordedHostRequests: [] as Array<RecordedHostRequest>,
+  useRealSend: false,
+  sendDisabledHint: null as string | null,
+  placementHostId: "host-test",
+  poolControlsEnabled: false,
+  poolUser: null as AuthenticatedUser | null,
+  poolCatalogue: null as SandboxCatalogue | null,
+  poolDirectoryEntry: null as HostDirectoryEntry | null,
+  poolDirectoryListeners: new Set<() => void>(),
+  poolCreateSandbox:
+    vi.fn<(input: SandboxCreateRequest) => Promise<SandboxCreateFetchResult>>(),
+  poolGetTeamEnvironment:
+    vi.fn<(teamId: string) => Promise<TeamEnvironmentFetchResult>>(),
+  poolOpenTransport: vi.fn<
+    (hostId: string) => {
+      readonly close: () => void;
+      readonly closeWithReason: (reason: string) => void;
+    }
+  >(),
+  createDispatchHostIds: [] as Array<string | null>,
+  activate:
+    vi.fn<
+      (
+        option: HostScopeOption,
+        report: (show: () => void) => void,
+        current: () => boolean,
+      ) => Promise<ActivationOutcome>
+    >(),
 }));
 
 export function updateProvidersQuery(update: {
@@ -126,8 +163,7 @@ export function sharedComposerMocks() {
 const PLACEMENT_CLIENT = vi.hoisted(() => {
   let activeHost: null | undefined = undefined;
   return {
-    hostId: "host-test",
-    getActiveHostId: () => "host-test",
+    getActiveHostId: () => host.placementHostId,
     // Returning undefined skips the dialable check; null models a host still starting.
     getActiveHost: () => activeHost,
     setUnavailable: (unavailable: boolean) => {
@@ -232,8 +268,13 @@ vi.mock("@/hooks/epic/use-epic-create-mutation", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/epic/use-epic-create-mutation")
   >()),
-  useEpicCreateForClient: () => ({
-    mutateAsync: createEpic,
+  useEpicCreateForClient: (
+    client: { readonly getActiveHostId: () => string | null } | null,
+  ) => ({
+    mutateAsync: (request: unknown) => {
+      host.createDispatchHostIds.push(client?.getActiveHostId() ?? null);
+      return createEpic(request);
+    },
     isPending: false,
   }),
 }));
@@ -292,57 +333,78 @@ vi.mock("@/hooks/providers/use-resolved-seeded-profile-id", () => ({
   useResolvedSeededProfileId: (_harnessId: string, profileId: string | null) =>
     profileId,
 }));
-vi.mock("@/components/home/composer/composer-body", () => ({
-  ComposerBody: (props: ComposerBodyProps) => {
-    host.toolbar = props.toolbarStore;
-    host.editContent = props.onDocumentChange;
-    host.installEditor = () => {
-      props.editorRef.current = editorHandle();
-    };
-    return (
-      <>
-        {props.topBanner}
-        <button
-          type="button"
-          disabled={props.isSubmitting || !props.canSubmit}
-          onClick={props.onSubmit}
-        >
-          Submit landing
-        </button>
-      </>
-    );
-  },
-}));
-vi.mock("@/hooks/host/use-composer-placement", () => {
+vi.mock("@/components/home/composer/composer-body", async () => {
+  const React = await import("react");
+  const { ComposerSendButton } =
+    await import("@/components/home/composer/composer-send-button");
+  return {
+    ComposerBody: (props: ComposerBodyProps) => {
+      host.toolbar = props.toolbarStore;
+      host.editContent = props.onDocumentChange;
+      host.sendDisabledHint = props.workspaceDisabledHint;
+      host.installEditor = () => {
+        props.editorRef.current = editorHandle();
+      };
+      const send = host.useRealSend
+        ? React.createElement(ComposerSendButton, {
+            canSubmit: props.canSubmit,
+            attachmentPending: props.attachmentPending,
+            onSubmit: props.onSubmit,
+            activeTurnStatus: null,
+            stopDisabled: true,
+            onStopTurn: null,
+            disabledHint: props.workspaceDisabledHint,
+          })
+        : React.createElement(
+            "button",
+            {
+              type: "button",
+              disabled: props.isSubmitting || !props.canSubmit,
+              onClick: props.onSubmit,
+            },
+            "Submit landing",
+          );
+      return React.createElement(React.Fragment, null, props.topBanner, send);
+    },
+  };
+});
+vi.mock("@/hooks/host/use-composer-placement", async () => {
+  const { useSurfaceHostSelectionStore } =
+    await import("@/stores/host/surface-host-selection-store");
   return {
     useComposerPlacement: () => {
-      const target = host.hostlessSource
-        ? {
-            resolvedHostId: null,
-            client: null,
-            hostLabel: "Local",
-            isPinned: false,
-            namedHostDead: false,
-          }
-        : {
-            resolvedHostId: "host-test",
-            client: PLACEMENT_CLIENT,
-            hostLabel: "Local",
-            isPinned: false,
-            namedHostDead: false,
-          };
+      const selection = useSurfaceHostSelectionStore(
+        (state) => state.selections[LANDING_SURFACE] ?? null,
+      );
+      const resolvedHostId =
+        selection ?? (host.hostlessSource ? null : host.placementHostId);
+      const target = {
+        resolvedHostId,
+        client: resolvedHostId === null ? null : PLACEMENT_CLIENT,
+        hostLabel:
+          resolvedHostId === null || resolvedHostId === HOST_ID
+            ? "Local"
+            : "Acme sandbox",
+        isPinned: selection !== null,
+        namedHostDead: false,
+      };
       return {
         pin: {
-          selection: null,
-          setSelection: () => undefined,
-          resolvedHostId: target.resolvedHostId,
-          isPinned: false,
+          selection,
+          setSelection: (hostId: string | null) => {
+            host.placementHostId = hostId ?? HOST_ID;
+            useSurfaceHostSelectionStore
+              .getState()
+              .setSelection(LANDING_SURFACE, hostId);
+          },
+          resolvedHostId,
+          isPinned: selection !== null,
           latchOnFirstUse: () => undefined,
         },
         target,
         submitTarget: target,
-        followsEffective: true,
-        hostLabelFor: () => "Local",
+        followsEffective: selection === null,
+        hostLabelFor: () => target.hostLabel,
       };
     },
   };
@@ -456,7 +518,7 @@ vi.mock("@/hooks/composer/use-landing-image-fetcher", () => ({
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({
-    data: null,
+    data: host.poolUser,
     refetch: () => Promise.resolve({ data: null, isError: false }),
   }),
 }));
@@ -467,7 +529,7 @@ vi.mock(
       typeof import("@/hooks/sandboxes/use-sandbox-catalogue-query")
     >()),
     useSandboxCatalogue: () => ({
-      data: {
+      data: host.poolCatalogue ?? {
         providers: [],
         offeredAgents: host.sandboxOfferedAgents,
       },
@@ -482,6 +544,14 @@ vi.mock("@/hooks/sandboxes/use-sandbox-defaults", async (importOriginal) => ({
     typeof import("@/hooks/sandboxes/use-sandbox-defaults")
   >()),
   useSandboxDefaultsLookup: () => () => null,
+}));
+vi.mock("@/components/settings/host-scope/use-host-scope", () => ({
+  useMakeActiveHost: () => ({
+    makeActiveWithWakeNotice: host.activate,
+  }),
+}));
+vi.mock("@/lib/host/use-durable-stream-transport", () => ({
+  useDurableStreamTransportFactory: () => host.poolOpenTransport,
 }));
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: vi.fn() }),
@@ -523,7 +593,7 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/hooks/sandboxes/use-team-bundle-balances")
     >()),
-    useTeamBundleBalances: () => () => null,
+    useTeamBundleBalances: () => () => (host.poolControlsEnabled ? 0 : null),
     useReadTeamBundleBalance: () => () => Promise.resolve(null),
   }),
 );
@@ -533,15 +603,40 @@ vi.mock(
     useFolderlessTerminalTarget: () => null,
   }),
 );
-vi.mock("@/lib/host", () => ({
-  useHostBinding: () => host.binding,
-  useHostClient: () => null,
-  useHostDirectory: () => ({
-    findById: () => null,
-    onChange: () => ({ dispose: () => undefined }),
-  }),
-  useHostRuntimeClient: () => null,
-}));
+vi.mock("@/lib/host", () => {
+  const directory = {
+    getLocalHostId: () => null,
+    knownHostIds: () => [],
+    refresh: vi.fn(),
+    findById: (hostId: string) =>
+      host.poolDirectoryEntry?.hostId === hostId
+        ? host.poolDirectoryEntry
+        : null,
+    onChange: (listener: () => void) => {
+      host.poolDirectoryListeners.add(listener);
+      return {
+        dispose: () => host.poolDirectoryListeners.delete(listener),
+      };
+    },
+  };
+  const auth = {
+    sandboxControlUnavailableReason: () => null,
+    environmentCloud: () => ({ onOriginSignIn: () => true }),
+    createSandbox: host.poolCreateSandbox,
+    getTeamEnvironment: host.poolGetTeamEnvironment,
+  };
+  const hostClient = {
+    createRequesterForHostId: (hostId: string | null) =>
+      hostId === null ? null : PLACEMENT_CLIENT,
+  };
+  return {
+    useHostBinding: () =>
+      host.poolControlsEnabled ? { auth, directory, hostClient } : host.binding,
+    useHostClient: () => null,
+    useHostDirectory: () => directory,
+    useHostRuntimeClient: () => null,
+  };
+});
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   useOptionalHostClient: () => host.originClient,
@@ -628,6 +723,8 @@ import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 
 function accountProfile(profileId: string, label: string): ProviderProfile {
   return {
@@ -855,6 +952,8 @@ export function recordedProfiles(epicId: string): {
 beforeEach(() => {
   localStorage.clear();
   PLACEMENT_CLIENT.setUnavailable(false);
+  useSelectionAuthorityStore.getState().reset();
+  useSurfaceHostSelectionStore.setState({ selections: {} });
   host.hostlessSource = false;
   host.sandboxOfferedAgents = ["claude"];
   host.toolbar = null;
@@ -870,6 +969,19 @@ beforeEach(() => {
   host.originClient = null;
   host.environments = [];
   host.recordedHostRequests.length = 0;
+  host.useRealSend = false;
+  host.sendDisabledHint = null;
+  host.placementHostId = HOST_ID;
+  host.poolControlsEnabled = false;
+  host.poolUser = null;
+  host.poolCatalogue = null;
+  host.poolDirectoryEntry = null;
+  host.poolDirectoryListeners.clear();
+  host.poolCreateSandbox.mockReset();
+  host.poolGetTeamEnvironment.mockReset();
+  host.poolOpenTransport.mockReset();
+  host.activate.mockReset();
+  host.createDispatchHostIds = [];
   releaseCreate = () => undefined;
   createEpic.mockReset();
   createEpic.mockImplementation(
@@ -909,4 +1021,6 @@ afterEach(() => {
     contextMetadata: null,
     profile: null,
   });
+  useSelectionAuthorityStore.getState().reset();
+  useSurfaceHostSelectionStore.setState({ selections: {} });
 });

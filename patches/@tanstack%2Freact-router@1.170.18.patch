@@ -1,0 +1,44 @@
+diff --git a/dist/cjs/Match.cjs b/dist/cjs/Match.cjs
+index d6347522e1d49691a91d5df3869351519ac4ae10..7ea46df7df4eebdf849c4c8711a48476fc533335 100644
+--- a/dist/cjs/Match.cjs
++++ b/dist/cjs/Match.cjs
+@@ -220,7 +220,8 @@ var MatchInner = react.memo(function MatchInnerImpl({ matchId }) {
+ 				}
+ 			}
+ 		}
+-		throw getMatchPromise(match, "loadPromise");
++		if (match._nonReactive.pendingRenderPromise?.status !== "pending") match._nonReactive.pendingRenderPromise = (0, _tanstack_router_core.createControlledPromise)();
++		throw match._nonReactive.pendingRenderPromise;
+ 	}
+ 	if (match.status === "notFound") {
+ 		if (!(0, _tanstack_router_core.isNotFound)(match.error)) {
+diff --git a/dist/esm/Match.js b/dist/esm/Match.js
+index 8da8d0f108b2dcd57fc6c9a853317d164e31776b..7be184a12ba9ab400ce4077105a469b5b4263ca4 100644
+--- a/dist/esm/Match.js
++++ b/dist/esm/Match.js
+@@ -218,7 +218,8 @@ var MatchInner = React$1.memo(function MatchInnerImpl({ matchId }) {
+ 				}
+ 			}
+ 		}
+-		throw getMatchPromise(match, "loadPromise");
++		if (match._nonReactive.pendingRenderPromise?.status !== "pending") match._nonReactive.pendingRenderPromise = createControlledPromise();
++		throw match._nonReactive.pendingRenderPromise;
+ 	}
+ 	if (match.status === "notFound") {
+ 		if (!isNotFound(match.error)) {
+diff --git a/src/Match.tsx b/src/Match.tsx
+index 5de5546aeb8fd6f66e41b17744c7e0ec48f19b16..b8591d50e45bf8339d499f04bec50d347e6d8f5c 100644
+--- a/src/Match.tsx
++++ b/src/Match.tsx
+@@ -464,7 +464,10 @@ export const MatchInner = React.memo(function MatchInnerImpl({
+         }
+       }
+     }
+-    throw getMatchPromise(match, 'loadPromise')
++    if (match._nonReactive.pendingRenderPromise?.status !== 'pending') {
++      match._nonReactive.pendingRenderPromise = createControlledPromise<void>()
++    }
++    throw match._nonReactive.pendingRenderPromise
+   }
+ 
+   if (match.status === 'notFound') {
