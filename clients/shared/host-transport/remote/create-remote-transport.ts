@@ -90,6 +90,13 @@ export interface CreateRemoteTransportOptions<
   readonly bearer: BearerSourceProvider;
   readonly beforeGrant?: (stillAsked: () => boolean) => Promise<boolean>;
   readonly mintSignal?: AbortSignal;
+  readonly allowTaskFamilyChange?: boolean;
+  readonly sendGrant?: (
+    token: string,
+    send: (token: string) => Promise<RelayPassMintOutcome>,
+    sequence: DialSequence,
+    stillAsked: () => boolean,
+  ) => Promise<RelayPassMintOutcome>;
   /**
    * The person's table of host-only tokens for live credential updates. Each
    * `OPEN` carries the host token bought for its attach, in `authz` v2 with
@@ -323,7 +330,9 @@ export function createRemoteHostTransport<
         const source = bearer();
         if (source === null) return null;
         const token = deriveBearerToken(source);
-        return token !== null && readAccessTokenFamilyId(token) === family
+        return token !== null &&
+          (options.allowTaskFamilyChange === true ||
+            readAccessTokenFamilyId(token) === family)
           ? { source, token }
           : null;
       };
@@ -368,26 +377,64 @@ export function createRemoteHostTransport<
         }: { readonly source: OpenFrameBearerSource; readonly token: string },
         era: number,
         stillAsked: () => boolean,
+        sequence: DialSequence,
       ): Promise<RelayPassMintOutcome | null> => {
+        let attemptEra = era;
         const current = (): boolean =>
-          options.hostTokens.era(options.userId) === era &&
+          options.hostTokens.era(options.userId) === attemptEra &&
           currentBearer() !== null &&
           canProvideBearer(source);
-        const outcome = await (options.mintSignal === undefined
-          ? mintRelayPassWithHostTokenViaHttp(
-              options.authnBaseUrl,
-              options.hostId,
+        const canRetryInNewEra = (): boolean => {
+          const latest = currentBearer();
+          return (
+            options.allowTaskFamilyChange === true &&
+            latest !== null &&
+            latest.token !== token &&
+            isIssuedHostTokenEra(options.hostTokens.era(options.userId)) &&
+            canProvideBearer(source)
+          );
+        };
+        const send = (bearer: string): Promise<RelayPassMintOutcome> =>
+          options.mintSignal === undefined
+            ? mintRelayPassWithHostTokenViaHttp(
+                options.authnBaseUrl,
+                options.hostId,
+                bearer,
+              )
+            : mintRelayPassWithHostTokenViaHttpWithSignal(
+                options.authnBaseUrl,
+                options.hostId,
+                bearer,
+                options.mintSignal,
+              );
+        const outcome = await (options.sendGrant === undefined
+          ? send(token)
+          : options.sendGrant(
               token,
-            )
-          : mintRelayPassWithHostTokenViaHttpWithSignal(
-              options.authnBaseUrl,
-              options.hostId,
-              token,
-              options.mintSignal,
+              (bearer) => {
+                if (
+                  options.allowTaskFamilyChange === true &&
+                  currentBearer()?.token === bearer &&
+                  stillAsked()
+                )
+                  attemptEra = options.hostTokens.era(options.userId);
+                return current() && stillAsked()
+                  ? send(bearer)
+                  : Promise.resolve({
+                      kind: "unreachable",
+                      provision: {
+                        kind: "unavailable",
+                        detail: "the attach was retired",
+                        context: "",
+                      },
+                    });
+              },
+              sequence,
+              () => stillAsked() && (current() || canRetryInNewEra()),
             ));
         if (!current()) return null;
         if (outcome.kind !== "ok" || !stillAsked()) return outcome;
-        const own: Held = { token: outcome.hostToken, era };
+        const own: Held = { token: outcome.hostToken, era: attemptEra };
         latest = own;
         openingTokens.set(outcome.grant, {
           own,
@@ -406,14 +453,14 @@ export function createRemoteHostTransport<
                 options.userId,
                 options.hostId,
                 outcome.hostToken,
-                era,
+                attemptEra,
                 stillAsked,
               )
             : options.hostTokens.adoptWithSignal?.(
                 options.userId,
                 options.hostId,
                 outcome.hostToken,
-                era,
+                attemptEra,
                 stillAsked,
                 options.mintSignal,
               );
@@ -444,7 +491,9 @@ export function createRemoteHostTransport<
         if (refreshed !== "rotated" && refreshed !== "adopted") return refused;
         if (!stillAsked()) return refused;
         const signIn = signInNow();
-        return signIn === null ? null : mintInEra(signIn, era, stillAsked);
+        return signIn === null
+          ? null
+          : mintInEra(signIn, era, stillAsked, sequence);
       };
       const grantProvider: SignInBudgetedGrantProvider = async (
         sequence,
@@ -489,10 +538,12 @@ export function createRemoteHostTransport<
             context: "",
           };
         const recoverRefusal = (outcome: RelayPassMintOutcome | null) =>
-          outcome?.kind === "sign-in-rejected" && stillAsked()
+          options.sendGrant === undefined &&
+          outcome?.kind === "sign-in-rejected" &&
+          stillAsked()
             ? mintAfterSignInRefresh(outcome, era, sequence, stillAsked)
             : outcome;
-        let minted = await mintInEra(signIn, era, stillAsked).then(
+        let minted = await mintInEra(signIn, era, stillAsked, sequence).then(
           recoverRefusal,
         );
         if (
@@ -508,7 +559,7 @@ export function createRemoteHostTransport<
           minted =
             currentSignIn === null
               ? null
-              : await mintInEra(currentSignIn, era, stillAsked).then(
+              : await mintInEra(currentSignIn, era, stillAsked, sequence).then(
                   recoverRefusal,
                 );
         }

@@ -364,7 +364,7 @@ export interface DialSequence {
    * retired attempt's answer leaves the budget to the next current one.
    */
   readonly spend: (
-    refresh: () => Promise<SignInRefreshOutcome>,
+    refresh: (stillWanted: () => boolean) => Promise<SignInRefreshOutcome>,
     stillAsked: () => boolean,
   ) => Promise<SignInRefreshOutcome | "spent">;
 }
@@ -392,7 +392,7 @@ function dialSequence(owner: HostInstance): DialSequence {
       if (spent) return Promise.resolve("spent");
       askers.add(stillAsked);
       if (running !== null) return running;
-      const own = refresh()
+      const own = refresh(() => [...askers].some((asked) => asked()))
         .then((outcome) => {
           if (
             outcome !== "network-error" &&

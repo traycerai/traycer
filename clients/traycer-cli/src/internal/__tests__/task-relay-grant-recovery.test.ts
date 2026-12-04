@@ -1,0 +1,309 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
+import { createEpicRequestSchemaV15 } from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  splitConnectionManifest,
+  SERVES_EVERY_INSTALLED_MAJOR,
+} from "@traycer/protocol/framework/capability-manifest";
+import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
+import { hostRpcRegistry } from "@traycer/protocol/host/registry";
+import { HostTransportFailureError } from "@traycer/protocol/host-transport/remote/rpc-types";
+import type { IStreamWebSocketFactory } from "../../../../shared/host-transport/ws-stream-factory";
+import { FakeRelayHost } from "../../../../shared/host-transport/remote/__tests__/fake-relay-host";
+import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
+import { unsignedJwt } from "../../../../shared/test-fixtures/unsigned-jwt";
+import { PLAIN_DISPATCH } from "../host-rpc";
+import { openTaskPlacement, readTaskCloud } from "../task-placement";
+import { hostRow } from "./task-cloud-test-support";
+
+const paths = vi.hoisted(() => ({ credentials: "" }));
+const USER_ID = "relay-grant-recovery-user";
+const opaqueA = "opaque-sign-in-A";
+const opaqueB = "opaque-sign-in-B";
+const familylessOriginal = "opaque-sign-in-original";
+const familyBearingB = unsignedJwt({
+  familyId: "relay-recovery-family",
+  generation: 2,
+});
+const relayFactory = vi.hoisted(() => ({
+  current: null as IStreamWebSocketFactory | null,
+}));
+let home = "";
+let relay: FakeRelayHost;
+
+vi.mock("../../store/paths", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../store/paths")>();
+  return { ...actual, cliCredentialsPath: () => paths.credentials };
+});
+vi.mock("@traycer/protocol/config/paths", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@traycer/protocol/config/paths")>();
+  return { ...actual, cliCredentialsPath: () => paths.credentials };
+});
+vi.mock("../../../../shared/auth/auth-validation", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../../../shared/auth/auth-validation")
+    >();
+  return {
+    ...actual,
+    validateAuthTokenIdentityAccessOnly: async () => {
+      const fixture = createAuthenticatedUserFixture({});
+      return {
+        kind: "valid" as const,
+        user: { ...fixture, user: { ...fixture.user, id: USER_ID } },
+      };
+    },
+  };
+});
+vi.mock("../host-rpc", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../host-rpc")>();
+  return { ...actual, resolveEndpoint: vi.fn(async () => null) };
+});
+vi.mock("../cli-websocket", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../cli-websocket")>();
+  return {
+    ...actual,
+    createCliStreamWebSocketFactory: () => {
+      if (relayFactory.current === null)
+        throw new Error("synthetic relay factory missing");
+      return relayFactory.current;
+    },
+  };
+});
+
+async function saveToken(token: string): Promise<void> {
+  await writeCredentialsFile(
+    paths.credentials,
+    {
+      token,
+      refreshToken: `refresh-${token}`,
+      savedAt: "2026-01-01T00:00:00.000Z",
+      user: { id: USER_ID, email: "relay@example.test", name: "Relay Test" },
+    },
+    0,
+  );
+}
+
+function createRequest() {
+  return createEpicRequestSchemaV15.parse({
+    epic: {
+      id: "relay-epic",
+      title: "Relay regression",
+      initialUserPrompt: "Open a remote host",
+      ticketCount: 0,
+      specCount: 0,
+      storyCount: 0,
+      reviewCount: 0,
+      status: "active",
+      createdAt: 0,
+      updatedAt: 0,
+      createdBy: "relay@example.test",
+      version: "1",
+    },
+    repoIdentifiers: [],
+    workspaces: [],
+    chat: {
+      chatId: "relay-chat",
+      parentId: null,
+      hostId: "remote-host",
+      title: "Relay regression",
+      workspaceMode: "inherit",
+      worktreeIntent: null,
+      initialMessage: {
+        messageId: "relay-message",
+        clientActionId: "relay-action",
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "Open a remote host" }],
+            },
+          ],
+        },
+        sender: { type: "user", userId: USER_ID },
+        settings: {
+          ultracode: false,
+          harnessId: "claude",
+          model: "claude-sonnet-4-5",
+          permissionMode: "full_access",
+          reasoningEffort: null,
+          serviceTier: null,
+          agentMode: "regular",
+          profileId: null,
+        },
+        accountContext: { type: "PERSONAL" },
+      },
+    },
+    owner: null,
+  });
+}
+
+const dispatch = PLAIN_DISPATCH;
+
+beforeEach(async () => {
+  relayFactory.current = null;
+  home = await mkdtemp(join(tmpdir(), "relay-grant-recovery-"));
+  paths.credentials = join(home, "credentials.json");
+});
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  relayFactory.current = null;
+  await rm(home, { recursive: true, force: true });
+});
+
+describe("remote placement attach-grant recovery", () => {
+  it.each([
+    {
+      label: "opaque successor",
+      original: opaqueA,
+      successor: opaqueB,
+      expectedAttachBearers: [`Bearer ${opaqueA}`, `Bearer ${opaqueB}`],
+      expectedRefreshBearers: [`Bearer ${opaqueA}`],
+      refusalStatus: null,
+      rotateBeforePlacement: false,
+    },
+    {
+      label: "family-bearing successor",
+      original: familylessOriginal,
+      successor: familyBearingB,
+      expectedAttachBearers: [
+        `Bearer ${familylessOriginal}`,
+        `Bearer ${familyBearingB}`,
+      ],
+      expectedRefreshBearers: [`Bearer ${familylessOriginal}`],
+      refusalStatus: null,
+      rotateBeforePlacement: false,
+    },
+    {
+      label: "family-bearing successor adopted before placement",
+      original: familylessOriginal,
+      successor: familyBearingB,
+      expectedAttachBearers: [`Bearer ${familyBearingB}`],
+      expectedRefreshBearers: [],
+      refusalStatus: null,
+      rotateBeforePlacement: true,
+    },
+    {
+      label: "typed membership refusal",
+      original: opaqueA,
+      successor: null,
+      expectedAttachBearers: [`Bearer ${opaqueA}`],
+      expectedRefreshBearers: [],
+      refusalStatus: 403,
+      rotateBeforePlacement: false,
+    },
+  ])(
+    "handles the actual relay grant with $label",
+    async ({
+      original,
+      successor,
+      expectedAttachBearers,
+      expectedRefreshBearers,
+      refusalStatus,
+      rotateBeforePlacement,
+    }) => {
+      await saveToken(original);
+      relay = new FakeRelayHost();
+      const manifests = splitConnectionManifest(
+        hostRpcRegistry,
+        RELEASED_FLOOR_METHOD_NAMES,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      relay.floorRpcManifest = manifests.manifest;
+      relay.optionalRpcManifest = manifests.optionalManifest;
+      relayFactory.current = relay.factory;
+      const attachBearers: string[] = [];
+      const refreshBearers: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async (input: RequestInfo | URL, init: RequestInit | undefined) => {
+            const url = new URL(String(input));
+            const bearer =
+              new Headers(init?.headers).get("authorization") ?? "";
+            if (url.pathname.endsWith("/attach-grant")) {
+              attachBearers.push(bearer);
+              if (refusalStatus !== null)
+                return Response.json(
+                  { code: "team_membership_required" },
+                  { status: refusalStatus },
+                );
+              if (bearer === `Bearer ${original}`)
+                return Response.json({ error: "expired" }, { status: 401 });
+              return Response.json({
+                grant: "synthetic-relay-grant",
+                role: "client",
+                expires_in: 3600,
+                session_grant: "synthetic-host-token",
+                session_grant_expires_in: 3600,
+              });
+            }
+            if (url.pathname === "/api/v3/auth/refresh") {
+              refreshBearers.push(bearer);
+              if (successor === null)
+                return Response.json(
+                  { error: "unexpected refresh" },
+                  { status: 500 },
+                );
+              return Response.json({
+                token: successor,
+                refreshToken: `refresh-${successor}`,
+              });
+            }
+            return Response.json({}, { status: 404 });
+          },
+        ),
+      );
+
+      const cloud = await readTaskCloud({
+        token: original,
+        userId: USER_ID,
+        authnBaseUrl: "https://authn.test",
+      });
+      if (rotateBeforePlacement && successor !== null)
+        await saveToken(successor);
+      const placement = await openTaskPlacement(
+        cloud,
+        hostRow("remote-host", "Synthetic host", {
+          publicKey: Buffer.from(relay.hostStaticPublicKey).toString(
+            "base64url",
+          ),
+        }),
+      );
+      try {
+        let requestError: unknown;
+        try {
+          await placement.request("epic.create", createRequest(), dispatch);
+        } catch (error) {
+          requestError = error;
+          // The fake host's default response need not satisfy this RPC's result schema.
+        }
+        if (refusalStatus !== null)
+          if (!(requestError instanceof HostTransportFailureError)) {
+            throw new Error(
+              "membership refusal did not preserve transport error details",
+            );
+          } else {
+            expect(requestError.fatalDetails?.code).toBe(
+              "TEAM_MEMBERSHIP_REQUIRED",
+            );
+          }
+        expect(attachBearers).toEqual(expectedAttachBearers);
+        expect(refreshBearers).toEqual(expectedRefreshBearers);
+        expect(relay.attachGrants).toEqual(
+          refusalStatus === null ? ["synthetic-relay-grant"] : [],
+        );
+        expect(relay.unaryRequests).toHaveLength(
+          refusalStatus === null ? 1 : 0,
+        );
+      } finally {
+        placement.close();
+      }
+    },
+  );
+});

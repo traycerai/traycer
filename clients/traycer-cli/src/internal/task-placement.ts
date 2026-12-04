@@ -13,6 +13,7 @@ import {
   type BearerLease,
 } from "@traycer-clients/shared/auth/bearer-source";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
 import {
   type RemoteHostDirectoryEntry,
   fetchRegisteredHostsViaHttp,
@@ -30,14 +31,19 @@ import {
   createRemoteHostTransport,
   retireAllRemoteSessions,
 } from "@traycer-clients/shared/host-transport/remote/index";
+import type { RelayPassMintOutcome } from "@traycer-clients/shared/host-transport/remote/grant-client";
 import { opensReleasedWay } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { confirmRowWithin } from "@traycer-clients/shared/host-transport/row-confirmation";
 import { createCliStreamWebSocketFactory } from "./cli-websocket";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
 import { config } from "../config";
 import { CliError, cliError, CLI_ERROR_CODES } from "../runner/errors";
-import { createTaskEnvironmentCloud } from "./cli-environment-cloud";
+import {
+  createTaskEnvironmentCloud,
+  type TaskBearerSender,
+} from "./cli-environment-cloud";
 import { acquireCliSignIn } from "./cli-host-tokens";
+import { createTaskRemoteTokenSource } from "./task-remote-token-source";
 import type { HostAuth } from "./host-auth";
 import {
   callHostRpcAtResolvedEndpoint,
@@ -56,13 +62,11 @@ export interface TaskCloud {
   readonly authnBaseUrl: string;
   readonly user: AuthenticatedUser;
   readonly environment: EnvironmentCloud;
+  readonly sendTask: TaskBearerSender;
+  readonly allowsFamilyChange: boolean;
   bearer(): string;
   synchronize(): Promise<"valid" | "transient" | "lost">;
-  bindLease(lease: BearerLease): void;
-  refreshSignIn(
-    refused: string,
-    signal: AbortSignal,
-  ): Promise<"refreshed" | "adopted" | "not-own" | "rejected" | "unreachable">;
+  readonly lease: BearerLease;
 }
 
 export async function readTaskCloud(auth: HostAuth): Promise<TaskCloud> {
@@ -78,15 +82,18 @@ export async function readTaskCloud(auth: HostAuth): Promise<TaskCloud> {
     auth.token,
   );
   if (signed.user.user.id !== auth.userId) throw signInChanged();
-  const { cloud, refreshSignIn, synchronize, bindLease } =
-    createTaskEnvironmentCloud(signed.auth, auth.token);
+  const { cloud, synchronize, lease, sendTask } = createTaskEnvironmentCloud(
+    signed.auth,
+    auth.token,
+  );
   return {
     authnBaseUrl: signed.auth.authnBaseUrl,
     user: signed.user,
     environment: cloud,
-    refreshSignIn,
+    sendTask,
+    allowsFamilyChange: readAccessTokenFamilyId(auth.token) === null,
     synchronize,
-    bindLease,
+    lease,
     bearer: () => {
       if (!cloud.onOriginSignIn()) throw signInChanged();
       const token = cloud.bearer.getBearerToken();
@@ -139,31 +146,14 @@ async function readTaskHostsWithin(
           token,
           signal,
         );
-  const sentBearer = await checkedTaskBearer(cloud);
-  let answer = await fetchHosts(sentBearer);
-  const currentBearer = await checkedTaskBearer(cloud);
-  if (answer.kind === "unauthorized" && answer.status === 401) {
-    const refresh =
-      currentBearer === sentBearer
-        ? await cloud.refreshSignIn(
-            sentBearer,
-            signal ?? new AbortController().signal,
-          )
-        : "adopted";
-    if (refresh === "not-own") throw signInChanged();
-    const verifiedBearer = await checkedTaskBearer(cloud);
-    if (
-      verifiedBearer !== sentBearer ||
-      refresh === "refreshed" ||
-      refresh === "adopted"
-    ) {
-      const retriedBearer = verifiedBearer;
-      if (retriedBearer === sentBearer) throw signInUnavailable();
-      answer = await fetchHosts(retriedBearer);
-    } else if (refresh === "unreachable") {
-      throw signInUnavailable();
-    }
-  }
+  const answer = await cloud.sendTask({
+    signal,
+    bearer: null,
+    send: fetchHosts,
+    isUnauthorized: (result) =>
+      result.kind === "unauthorized" && result.status === 401,
+  });
+  await checkedTaskBearer(cloud);
   if (answer.kind === "unauthorized") throw signInChanged();
   if (answer.kind === "network-error") {
     throw cliError({
@@ -309,16 +299,22 @@ export async function openTaskPlacement(
   const lifetime = new AbortController();
   const signIn = await acquireCliSignIn(auth, lifetime.signal);
   try {
-    cloud.bindLease(signIn.lease);
     await checkedTaskBearer(cloud);
   } catch (error) {
     lifetime.abort();
     signIn.dispose();
     throw error;
   }
+  const taskTokens = createTaskRemoteTokenSource(
+    auth,
+    signIn,
+    lifetime.signal,
+    row.hostId,
+    () => readLeaseBearer(cloud.lease),
+  );
   const hasSignIn = (): boolean => {
     const present =
-      !lifetime.signal.aborted && readLeaseBearer(signIn.lease) !== null;
+      !lifetime.signal.aborted && readLeaseBearer(cloud.lease) !== null;
     if (!present) lifetime.abort();
     return present;
   };
@@ -330,7 +326,57 @@ export async function openTaskPlacement(
     authnBaseUrl: auth.authnBaseUrl,
     hostPublicKey: entry.publicKey,
     mintSignal: lifetime.signal,
-    bearer: () => (hasSignIn() ? signIn.lease : null),
+    allowTaskFamilyChange: cloud.allowsFamilyChange,
+    sendGrant: async (token, send, sequence, stillAsked) => {
+      try {
+        return await cloud.sendTask<RelayPassMintOutcome>({
+          signal: lifetime.signal,
+          bearer: token,
+          send: async (bearer) =>
+            stillAsked() && (await taskTokens.ensure(bearer, stillAsked))
+              ? send(bearer)
+              : Promise.resolve({
+                  kind: "unreachable",
+                  provision: {
+                    kind: "unavailable",
+                    detail: "the attach was retired",
+                    context: "",
+                  },
+                }),
+          isUnauthorized: (outcome) => outcome.kind === "sign-in-rejected",
+          stillCurrent: stillAsked,
+          recovery: async (run) => {
+            const result = await sequence.spend(async (stillWanted) => {
+              const outcome = await run(stillWanted);
+              if (outcome === "refreshed") return "rotated";
+              if (outcome === "adopted") return "adopted";
+              if (outcome === "rejected") return "rejected";
+              return "network-error";
+            }, stillAsked);
+            if (result === "rotated") return "refreshed";
+            if (result === "adopted") return "adopted";
+            if (result === "rejected") return "rejected";
+            if (result === "spent") return "spent";
+            return "unreachable";
+          },
+        });
+      } catch (error) {
+        if (
+          error instanceof CliError &&
+          error.code === CLI_ERROR_CODES.AUTH_REJECTED
+        )
+          lifetime.abort();
+        return {
+          kind: "unreachable",
+          provision: {
+            kind: "unavailable",
+            detail: "the relay grant could not be obtained",
+            context: "",
+          },
+        };
+      }
+    },
+    bearer: () => (hasSignIn() ? cloud.lease : null),
     cloudAuthorized: hasSignIn,
     beforeGrant: async (stillAsked) => {
       if (!stillAsked() || lifetime.signal.aborted) return false;
@@ -340,10 +386,11 @@ export async function openTaskPlacement(
         lifetime.abort();
         return false;
       }
-      if (state === "transient") return false;
-      return hasSignIn();
+      if (state === "transient" || !hasSignIn()) return false;
+      const token = readLeaseBearer(cloud.lease);
+      return token !== null && (await taskTokens.ensure(token, stillAsked));
     },
-    hostTokens: signIn.tokens.remoteSource,
+    hostTokens: taskTokens.source,
     opensReleasedWay: () =>
       liveEntry !== null && opensReleasedWay(liveEntry, userId),
     confirmRowBeforeSignIn: (attach) =>
@@ -375,7 +422,7 @@ export async function openTaskPlacement(
   });
   if (transport === null) {
     lifetime.abort();
-    signIn.dispose();
+    taskTokens.close();
     throw unreachableTaskHost();
   }
   transport.session.start();
@@ -401,7 +448,7 @@ export async function openTaskPlacement(
         dispatch.signal ?? AbortSignal.timeout(HOST_CONNECT_WAIT_MS),
       ]);
       const options = {
-        authority: { endpoint: entry, bearer: signIn.lease, abortSignal },
+        authority: { endpoint: entry, bearer: cloud.lease, abortSignal },
         idempotencyKey: dispatch.idempotencyKey,
         replayMustBeKeyed: false,
         requiredHostMethodVersion: dispatch.requiredHostMethodVersion,
@@ -420,7 +467,7 @@ export async function openTaskPlacement(
       transport.session.close();
       // This is the only remote session in the one-shot CLI process.
       retireAllRemoteSessions();
-      signIn.dispose();
+      taskTokens.close();
     },
   };
 }

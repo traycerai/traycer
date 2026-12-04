@@ -306,7 +306,6 @@ describe("planTaskSandbox", () => {
         return "valid";
       },
       async (_refused, _signal) => "not-own",
-      () => undefined,
     );
 
     await planTaskSandbox(cloud, "acme", SANDBOX_SELECTION);
@@ -334,7 +333,6 @@ describe("planTaskSandbox", () => {
         return reads === 1 ? "valid" : "lost";
       },
       async (_refused, _signal) => "not-own",
-      () => undefined,
     );
 
     const error = await rejection(() =>

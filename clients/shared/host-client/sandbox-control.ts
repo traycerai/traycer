@@ -94,7 +94,7 @@ export const SANDBOX_VERB_FETCH_TIMEOUT_MS = 370_000;
  *                      server body.
  */
 export type SandboxControlFailure =
-  | { readonly kind: "unauthorized" }
+  | { readonly kind: "unauthorized"; readonly status?: 401 | 403 }
   | {
       readonly kind: "refused";
       readonly status: number;
@@ -344,7 +344,7 @@ function neverCompleted(error: unknown): RawCall {
 /** Classifies a non-2xx answer. */
 function failureOf(status: number, body: unknown): SandboxControlFailure {
   if (status === 401) {
-    return { kind: "unauthorized" };
+    return { kind: "unauthorized", status: 401 };
   }
   const refusal = sandboxRefusalBodySchema.safeParse(body);
   if (

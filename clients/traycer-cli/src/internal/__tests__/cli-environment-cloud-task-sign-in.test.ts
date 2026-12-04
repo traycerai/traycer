@@ -117,6 +117,8 @@ describe("task placement sign-in boundary", () => {
     await expect(service.synchronize()).resolves.toBe("valid");
     expect(service.cloud.bearer.getBearerToken()).toBe(ROTATED_TOKEN);
     expect(service.cloud.onOriginSignIn()).toBe(true);
+    await storeCredentials("different-synthetic-user", "other-user-token");
+    await expect(service.synchronize()).resolves.toBe("lost");
   });
 
   it("retries one environment 401 with a committed same-family sign-in", async () => {
@@ -154,6 +156,57 @@ describe("task placement sign-in boundary", () => {
     expect(
       requests.map((request) => request.headers.get("authorization")),
     ).toEqual([`Bearer ${original}`, `Bearer ${replacement}`]);
+  });
+
+  it("starts fresh recovery for a later independent environment 401", async () => {
+    const original = unsignedJwt({ familyId: FAMILY_A });
+    const replacement = unsignedJwt({ familyId: FAMILY_A, generation: 4 });
+    const later = unsignedJwt({ familyId: FAMILY_A, generation: 5 });
+    await storeCredentials(USER_ID, original);
+    const service = createCliEnvironmentCloud(
+      { token: original, userId: USER_ID, authnBaseUrl: "https://authn.test" },
+      true,
+    );
+    await service.synchronize();
+    const requests: Request[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init: RequestInit | undefined) => {
+        requests.push(new Request(input, init));
+        const index = requests.length;
+        if (index === 1) {
+          await storeCredentials(USER_ID, replacement);
+          return new Response("unauthorized", { status: 401 });
+        }
+        if (index === 3) {
+          await storeCredentials(USER_ID, later);
+          return new Response("unauthorized", { status: 401 });
+        }
+        return new Response("ok", { status: 200 });
+      }),
+    );
+    const request = () =>
+      service.cloud.transport({
+        url: "https://authn.test/api/v3/teams/team-settings",
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${service.cloud.bearer.getBearerToken()}`,
+        },
+        body: null,
+        signal: new AbortController().signal,
+      });
+
+    await expect(request()).resolves.toMatchObject({ status: 200 });
+    await expect(request()).resolves.toMatchObject({ status: 200 });
+    expect(requests).toHaveLength(4);
+    expect(requests.map((entry) => entry.headers.get("authorization"))).toEqual(
+      [
+        `Bearer ${original}`,
+        `Bearer ${replacement}`,
+        `Bearer ${replacement}`,
+        `Bearer ${later}`,
+      ],
+    );
   });
 
   it("recovers parallel settings pages after the first 401 adopts a same-family token", async () => {

@@ -6,12 +6,14 @@ import {
   type BearerLease,
 } from "@traycer-clients/shared/auth/bearer-source";
 import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
+import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import {
   fetchEnvironmentTransport,
   type EnvironmentCloud,
   type EnvironmentTransport,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import { config } from "../config";
+import { cliError, CLI_ERROR_CODES } from "../runner/errors";
 import {
   createCliCredentialsStore,
   withCommitRetry,
@@ -20,23 +22,33 @@ import { cliCredentialsPath } from "../store/paths";
 import type { HostAuth } from "./host-auth";
 
 export type SignInSync = "valid" | "transient" | "lost";
-type OwnRefresh =
+export type OwnRefresh =
   | "refreshed"
   | "adopted"
   | "not-own"
   | "rejected"
   | "unreachable";
 
+export interface TaskBearerRequest<T> {
+  readonly signal: AbortSignal | null;
+  readonly bearer: string | null;
+  readonly send: (bearer: string) => Promise<T>;
+  readonly isUnauthorized: (answer: T) => boolean;
+  readonly recovery?: (
+    run: (stillWanted: () => boolean) => Promise<OwnRefresh | "spent">,
+  ) => Promise<OwnRefresh | "spent">;
+  readonly stillCurrent?: () => boolean;
+}
+
+export type TaskBearerSender = <T>(request: TaskBearerRequest<T>) => Promise<T>;
+
 /** Cloud access bound to the command's chosen sign-in policy. */
 export interface CliEnvironmentCloud {
   readonly cloud: EnvironmentCloud;
   readonly signInRejected: () => boolean;
   readonly synchronize: () => Promise<SignInSync>;
-  readonly bindLease: (lease: BearerLease) => void;
-  readonly refreshSignIn: (
-    refused: string,
-    signal: AbortSignal,
-  ) => Promise<OwnRefresh>;
+  readonly sendTask: TaskBearerSender;
+  readonly lease: BearerLease;
 }
 
 /** Strict callers keep the sign-in with which their operation began. */
@@ -56,7 +68,7 @@ function storedSignIn(): {
   }
 }
 
-/** A task may follow the credential store to a new token for the same account. */
+/** A task follows the store within the original account and, when known, its family. */
 export function createCliEnvironmentCloud(
   auth: HostAuth,
   followAccount: boolean,
@@ -77,10 +89,15 @@ function createEnvironmentCloud(
   originalToken: string,
 ): CliEnvironmentCloud {
   const originalFamily = readAccessTokenFamilyId(originalToken);
-  let lease: BearerLease = new MutableBearerLease(auth.token, auth.userId);
+  const lease: BearerLease = new MutableBearerLease(auth.token, auth.userId);
   let verifiedToken: string | null = followAccount ? null : auth.token;
   let refreshSpent = false;
-  let taskRefresh: Promise<OwnRefresh> | null = null;
+  let taskRefresh: {
+    readonly refused: string;
+    readonly controller: AbortController;
+    readonly promise: Promise<OwnRefresh>;
+    readonly waiters: Set<() => boolean>;
+  } | null = null;
   let rejected = false;
   let readTail: Promise<SignInSync> = Promise.resolve("lost");
 
@@ -126,23 +143,21 @@ function createEnvironmentCloud(
     return next;
   };
 
-  const bindLease = (next: BearerLease): void => {
-    lease = next;
-    verifiedToken = null;
-  };
-
   const refreshSignIn = async (
     refused: string,
     signal: AbortSignal,
+    stillNeeded: () => boolean,
   ): Promise<OwnRefresh> => {
     if (followAccount) {
       const state = await synchronize();
       if (state === "lost") return "not-own";
-      if (state === "transient" || signal.aborted) return "unreachable";
+      if (state === "transient" || signal.aborted || !stillNeeded())
+        return "unreachable";
       if (readLeaseBearer(lease) !== refused) return "adopted";
     } else if (readLeaseBearer(lease) !== refused) {
       return "not-own";
     }
+    if (signal.aborted || !stillNeeded()) return "unreachable";
     const store = createCliCredentialsStore();
     try {
       const result = await withCommitRetry(
@@ -197,28 +212,157 @@ function createEnvironmentCloud(
     }
   };
 
-  const transport: EnvironmentTransport = async (request) => {
-    const answer = await fetchEnvironmentTransport(request);
-    if (answer.status !== 401) return answer;
-    let refresh = followAccount ? taskRefresh : null;
-    if (refresh === null) {
-      if (refreshSpent || !onOriginSignIn()) return answer;
-      const refused = readLeaseBearer(lease);
-      if (refused === null) return answer;
-      refreshSpent = true;
-      refresh = refreshSignIn(refused, request.signal);
-      if (followAccount) taskRefresh = refresh;
+  const verifiedBearer = async (signal: AbortSignal): Promise<string> => {
+    signal.throwIfAborted();
+    const state = await synchronize();
+    signal.throwIfAborted();
+    if (state === "transient") {
+      throw cliError({
+        code: CLI_ERROR_CODES.AUTH_NETWORK,
+        message: "traycer: couldn't read your computers. Try again.",
+        details: null,
+        exitCode: 1,
+      });
     }
-    const outcome = await refresh;
-    if (outcome === "rejected") rejected = true;
-    if ((outcome !== "refreshed" && outcome !== "adopted") || !onOriginSignIn())
-      return answer;
     const token = readLeaseBearer(lease);
-    if (
-      token === null ||
-      (followAccount && request.headers.Authorization === `Bearer ${token}`)
-    )
+    if (state === "lost" || token === null || !onOriginSignIn()) {
+      throw cliError({
+        code: CLI_ERROR_CODES.AUTH_REJECTED,
+        message: "traycer: sign in again with `traycer login`, then retry.",
+        details: null,
+        exitCode: 1,
+      });
+    }
+    return token;
+  };
+
+  // Each request keeps its own cancellation while live requests share only the
+  // current recovery. The final waiter aborts a recovery nobody still needs.
+  const recover = async (
+    refused: string,
+    signal: AbortSignal,
+    stillCurrent: () => boolean,
+  ): Promise<OwnRefresh> => {
+    signal.throwIfAborted();
+    let flight = taskRefresh;
+    const joined = flight !== null && !flight.controller.signal.aborted;
+    if (flight === null || flight.controller.signal.aborted) {
+      const controller = new AbortController();
+      const waiters = new Set<() => boolean>();
+      const promise = refreshSignIn(refused, controller.signal, () =>
+        Array.from(waiters).some((wanted) => wanted()),
+      );
+      flight = { refused, controller, promise, waiters };
+      taskRefresh = flight;
+      const owned = flight;
+      void promise.then(
+        () => {
+          if (taskRefresh === owned) taskRefresh = null;
+        },
+        () => {
+          if (taskRefresh === owned) taskRefresh = null;
+        },
+      );
+    }
+    const wanted = () => !signal.aborted && stillCurrent();
+    flight.waiters.add(wanted);
+    try {
+      const outcome = await untilAborted(flight.promise, signal);
+      return joined && (flight.refused !== refused || outcome === "refreshed")
+        ? "adopted"
+        : outcome;
+    } finally {
+      flight.waiters.delete(wanted);
+      if (flight.waiters.size === 0 && taskRefresh === flight) {
+        taskRefresh = null;
+        flight.controller.abort();
+      }
+    }
+  };
+
+  // The one task-bearer path: retain the sent token for 401 attribution and
+  // retry at most once after a same-account, same-family store read.
+  const sendTask: TaskBearerSender = async (request) => {
+    const signal = request.signal ?? new AbortController().signal;
+    signal.throwIfAborted();
+    const sent = request.bearer ?? (await verifiedBearer(signal));
+    let answer = await request.send(sent);
+    if (!request.isUnauthorized(answer) || request.stillCurrent?.() === false)
       return answer;
+    let current = await verifiedBearer(signal);
+    if (request.stillCurrent?.() === false) return answer;
+    if (current === sent) {
+      const joined = taskRefresh;
+      const ownDemand = () => request.stillCurrent?.() !== false;
+      const run = (
+        stillWanted: () => boolean,
+      ): Promise<OwnRefresh | "spent"> =>
+        !stillWanted()
+          ? Promise.resolve("spent")
+          : recover(sent, signal, stillWanted);
+      const outcome = await (request.recovery === undefined
+        ? run(ownDemand)
+        : request.recovery(run));
+      if (outcome === "rejected") rejected = true;
+      if (outcome === "spent" || request.stillCurrent?.() === false)
+        return answer;
+      current = await verifiedBearer(signal);
+      if (request.stillCurrent?.() === false) return answer;
+      // A flight for another refused bearer does not settle this one.
+      let finalOutcome: OwnRefresh | "spent" = outcome;
+      if (current === sent && joined !== null && joined.refused !== sent) {
+        finalOutcome = await (request.recovery === undefined
+          ? run(ownDemand)
+          : request.recovery(run));
+        if (finalOutcome === "spent" || request.stillCurrent?.() === false)
+          return answer;
+        current = await verifiedBearer(signal);
+      }
+      if (finalOutcome === "rejected") rejected = true;
+      if (request.stillCurrent?.() === false) return answer;
+      if (current === sent && finalOutcome === "unreachable") {
+        throw cliError({
+          code: CLI_ERROR_CODES.AUTH_NETWORK,
+          message: "traycer: couldn't read your computers. Try again.",
+          details: null,
+          exitCode: 1,
+        });
+      }
+    }
+    if (current === sent) return answer;
+    signal.throwIfAborted();
+    if (request.stillCurrent?.() === false) return answer;
+    answer = await request.send(current);
+    if (request.isUnauthorized(answer)) rejected = true;
+    return answer;
+  };
+
+  const transport: EnvironmentTransport = async (request) => {
+    if (followAccount) {
+      return sendTask({
+        signal: request.signal,
+        bearer: request.headers.Authorization?.startsWith("Bearer ")
+          ? request.headers.Authorization.slice("Bearer ".length)
+          : null,
+        send: (token) =>
+          fetchEnvironmentTransport({
+            ...request,
+            headers: { ...request.headers, Authorization: `Bearer ${token}` },
+          }),
+        isUnauthorized: (answer) => answer.status === 401,
+      });
+    }
+    const answer = await fetchEnvironmentTransport(request);
+    if (answer.status !== 401 || refreshSpent || !onOriginSignIn())
+      return answer;
+    const refused = readLeaseBearer(lease);
+    if (refused === null) return answer;
+    refreshSpent = true;
+    const outcome = await refreshSignIn(refused, request.signal, () => true);
+    if (outcome === "rejected") rejected = true;
+    if (outcome !== "refreshed" || !onOriginSignIn()) return answer;
+    const token = readLeaseBearer(lease);
+    if (token === null) return answer;
     const again = await fetchEnvironmentTransport({
       ...request,
       headers: { ...request.headers, Authorization: `Bearer ${token}` },
@@ -236,7 +380,7 @@ function createEnvironmentCloud(
     },
     signInRejected: () => rejected,
     synchronize,
-    bindLease,
-    refreshSignIn,
+    sendTask,
+    lease,
   };
 }

@@ -9,7 +9,9 @@ import {
   AUTHENTICATED_USER_FIXTURE_ID,
   createAuthenticatedUserFixture,
 } from "../../../../shared/test-fixtures/authenticated-user";
-import type { TaskCloud } from "../task-placement";
+import { cliError, CLI_ERROR_CODES } from "../../runner/errors";
+import type { OwnRefresh } from "../cli-environment-cloud";
+import { checkedTaskBearer, type TaskCloud } from "../task-placement";
 
 const FIXTURE_AT = new Date("2024-01-01T00:00:00Z");
 
@@ -65,7 +67,6 @@ export function taskCloud(email: string | null): TaskCloud {
     () => "tok",
     async () => "valid",
     async (_refused, _signal) => "not-own",
-    () => undefined,
   );
 }
 
@@ -73,11 +74,10 @@ export function taskCloudWithState(
   email: string | null,
   bearer: TaskCloud["bearer"],
   synchronize: TaskCloud["synchronize"],
-  refreshSignIn: TaskCloud["refreshSignIn"],
-  bindLease: TaskCloud["bindLease"],
+  refreshSignIn: (refused: string, signal: AbortSignal) => Promise<OwnRefresh>,
 ): TaskCloud {
   const user = createAuthenticatedUserFixture({});
-  return {
+  const cloud: TaskCloud = {
     authnBaseUrl: "https://authn.test",
     user: {
       ...user,
@@ -85,11 +85,37 @@ export function taskCloudWithState(
       teamSubscriptions: [acmeTeamSubscription()],
     },
     environment: unusedEnvironmentCloud(),
+    allowsFamilyChange: true,
+    sendTask: async (request) => {
+      const sent = request.bearer ?? (await checkedTaskBearer(cloud));
+      const answer = await request.send(sent);
+      if (!request.isUnauthorized(answer)) return answer;
+      let current = await checkedTaskBearer(cloud);
+      if (current === sent) {
+        const outcome = await refreshSignIn(
+          sent,
+          request.signal ?? new AbortController().signal,
+        );
+        current = await checkedTaskBearer(cloud);
+        if (current === sent && outcome === "unreachable")
+          throw cliError({
+            code: CLI_ERROR_CODES.AUTH_NETWORK,
+            message: "traycer: couldn't read your computers. Try again.",
+            details: null,
+            exitCode: 1,
+          });
+      }
+      return current === sent ? answer : request.send(current);
+    },
     bearer,
     synchronize,
-    bindLease,
-    refreshSignIn,
+    lease: {
+      identity: { userId: user.user.id },
+      getBearerToken: bearer,
+      rotate: () => undefined,
+    },
   };
+  return cloud;
 }
 
 export function hostRow(

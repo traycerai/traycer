@@ -8,7 +8,7 @@ import {
   resolveModelBySlug,
 } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
-import { readConfigurationItems } from "@traycer-clients/shared/environment/configuration-settings";
+import { readConfigurationItemsSettled } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   createAnswerNeedsFreshKey,
   createSandboxViaHttp,
@@ -78,12 +78,32 @@ export async function planTaskSandbox(
   const initialBearer = await checkedTaskBearer(cloud);
   const bearer =
     team === undefined ? initialBearer : await checkedTaskBearer(cloud);
-  const [catalogue, environment] = await Promise.all([
-    fetchSandboxCatalogueViaHttp(config.serverBaseUrl, bearer, proxy, null),
+  const [catalogueResult, environmentResult] = await Promise.allSettled([
+    cloud.sendTask({
+      signal: null,
+      bearer,
+      send: (token) =>
+        fetchSandboxCatalogueViaHttp(config.serverBaseUrl, token, proxy, null),
+      isUnauthorized: isUnauthorized401,
+    }),
     team === undefined
       ? null
-      : fetchTeamEnvironmentViaHttp(cloud.authnBaseUrl, bearer, team.team.id),
+      : cloud.sendTask({
+          signal: null,
+          bearer,
+          send: (token) =>
+            fetchTeamEnvironmentViaHttp(
+              cloud.authnBaseUrl,
+              token,
+              team.team.id,
+            ),
+          isUnauthorized: isUnauthorized401,
+        }),
   ]);
+  if (catalogueResult.status === "rejected") throw catalogueResult.reason;
+  if (environmentResult.status === "rejected") throw environmentResult.reason;
+  const catalogue = catalogueResult.value;
+  const environment = environmentResult.value;
   if (environment !== null && environment.kind !== "ok") {
     throw sandboxError(
       "couldn't read your team's sandbox settings. Try again.",
@@ -100,7 +120,10 @@ export async function planTaskSandbox(
   const defaults =
     defaultsEnvironment === null
       ? null
-      : await readConfigurationItems(cloud.environment, defaultsEnvironment)
+      : await readConfigurationItemsSettled(
+          cloud.environment,
+          defaultsEnvironment,
+        )
           .then(({ items }) => sandboxDefaultsOf(items).defaults)
           .catch(() => null);
   const shape = configurationStageShape(catalogue.catalogue, defaults);
@@ -138,11 +161,13 @@ async function requireOfferedAgent(
     );
   }
   if (selection.harnessId !== "traycer" || selection.model === null) return;
-  const models = await fetchTraycerModelsViaHttp(
-    config.serverBaseUrl,
-    await checkedTaskBearer(cloud),
-    proxy,
-  );
+  const models = await cloud.sendTask({
+    signal: null,
+    bearer: null,
+    send: (token) =>
+      fetchTraycerModelsViaHttp(config.serverBaseUrl, token, proxy),
+    isUnauthorized: isUnauthorized401,
+  });
   if (models.kind !== "ok") {
     throw sandboxError(
       "couldn't check which models this sandbox offers. Try again.",
@@ -190,12 +215,13 @@ export async function createTaskSandbox(
     ctx.output.humanRequired(message);
   }
   await flushStdio();
-  const answer = await createSandboxViaHttp(
-    config.serverBaseUrl,
-    await checkedTaskBearer(cloud),
-    proxy,
-    request,
-  );
+  const answer = await cloud.sendTask({
+    signal: null,
+    bearer: null,
+    send: (token) =>
+      createSandboxViaHttp(config.serverBaseUrl, token, proxy, request),
+    isUnauthorized: isUnauthorized401,
+  });
   switch (answer.kind) {
     case "ok": {
       const sandbox = answer.accepted.sandbox;
@@ -246,14 +272,18 @@ export async function readyTaskSandbox(
   const wakeLifetime = new AbortController();
   const read = async (signal: AbortSignal | null) => {
     if (isAborted(signal)) return undefined;
-    const bearer = await checkedTaskBearer(cloud);
-    if (isAborted(signal)) return undefined;
-    const result = await listSandboxesViaHttpWithSignal(
-      config.serverBaseUrl,
-      bearer,
-      proxy,
+    const result = await cloud.sendTask({
       signal,
-    );
+      bearer: null,
+      send: (token) =>
+        listSandboxesViaHttpWithSignal(
+          config.serverBaseUrl,
+          token,
+          proxy,
+          signal,
+        ),
+      isUnauthorized: isUnauthorized401,
+    });
     return result.kind === "ok"
       ? (result.response.sandboxes.find(
           (sandbox) => sandbox.hostId === hostId,
@@ -263,12 +293,13 @@ export async function readyTaskSandbox(
   const initial = accepted ?? (await read(null));
   if (initial === null || initial === undefined) throw unreachableTaskHost();
   if (selection !== null && !initial.frozen && isSandboxAsleep(initial.state)) {
-    const catalogue = await fetchSandboxCatalogueViaHttp(
-      config.serverBaseUrl,
-      await checkedTaskBearer(cloud),
-      proxy,
-      null,
-    );
+    const catalogue = await cloud.sendTask({
+      signal: null,
+      bearer: null,
+      send: (token) =>
+        fetchSandboxCatalogueViaHttp(config.serverBaseUrl, token, proxy, null),
+      isUnauthorized: isUnauthorized401,
+    });
     if (catalogue.kind !== "ok") {
       throw sandboxError(
         "couldn't check which agents this sandbox offers. Try again.",
@@ -283,17 +314,32 @@ export async function readyTaskSandbox(
       state: initial.state,
       frozen: initial.frozen,
     },
-    wake: async (sandboxId, verb, timeoutMs) =>
-      runSandboxVerbViaHttpWithSignal(
-        config.serverBaseUrl,
-        await checkedTaskBearer(cloud),
-        proxy,
-        sandboxId,
-        verb,
-        "send",
-        timeoutMs,
-        wakeLifetime.signal,
-      ),
+    wake: async (sandboxId, verb, timeoutMs) => {
+      const deadline = Date.now() + timeoutMs;
+      return cloud.sendTask({
+        signal: wakeLifetime.signal,
+        bearer: null,
+        send: (token) => {
+          const remaining = deadline - Date.now();
+          if (remaining <= 0 || wakeLifetime.signal.aborted)
+            return Promise.resolve({
+              kind: "network-error",
+              detail: SANDBOX_WAKE_TIMEOUT_DETAIL,
+            });
+          return runSandboxVerbViaHttpWithSignal(
+            config.serverBaseUrl,
+            token,
+            proxy,
+            sandboxId,
+            verb,
+            "send",
+            remaining,
+            wakeLifetime.signal,
+          );
+        },
+        isUnauthorized: isUnauthorized401,
+      });
+    },
     readFacts: async () => {
       const row = await read(wakeLifetime.signal);
       if (row === null) return null;
@@ -365,6 +411,13 @@ export class TaskSandboxNeedsFreshKeyError extends CliError {
       exitCode: 1,
     });
   }
+}
+
+function isUnauthorized401(answer: {
+  readonly kind: string;
+  readonly status?: number;
+}): boolean {
+  return answer.kind === "unauthorized" && answer.status === 401;
 }
 
 function isAborted(signal: AbortSignal | null): boolean {
