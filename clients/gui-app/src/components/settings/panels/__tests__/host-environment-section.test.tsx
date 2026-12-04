@@ -74,6 +74,7 @@ import {
   GIVE_TARGET,
   GIVE_TEAM_ID,
   giveMoveStatus,
+  giveStageFixture,
 } from "@/components/settings/panels/__tests__/team-give-test-support";
 import {
   GIVE_LINE,
@@ -2117,6 +2118,99 @@ describe("TeamGiveDialog while its give is running", () => {
 });
 
 describe("the window that started a give", () => {
+  it.each(["refused", "plan_changed", "not_found", "needs_person"] as const)(
+    "handles a later observed give after its press answers %s",
+    async (answer) => {
+      const calls = giveCalls();
+      const events: string[] = [];
+      let status = environmentStatusFixture({ move: null });
+      const statusRead = Promise.withResolvers<void>();
+      const section = await openGive({
+        ...giveHostHandlers(calls, events),
+        "environment.move.stage": (request) => {
+          calls.stages.push(request);
+          // A stage from another computer is not the plan the person accepted.
+          return answer === "plan_changed"
+            ? giveStageFixture({
+                hostId: "host-b",
+                environmentId: TEAM.environmentId,
+                teamId: GIVE_TEAM_ID,
+              })
+            : GIVE_STAGE;
+        },
+        "environment.move.start": (request) => {
+          calls.starts.push(request);
+          if (answer === "not_found")
+            return { state: "not_found", attemptId: GIVE_ATTEMPT_ID };
+          return {
+            state: "needs_person",
+            reason: "consumed",
+            attemptId: GIVE_ATTEMPT_ID,
+            acceptanceId: GIVE_ACCEPTANCE_ID,
+          };
+        },
+        "environment.status": () => {
+          if (status.move?.state === "running") statusRead.resolve();
+          return status;
+        },
+      });
+      if (answer === "refused") {
+        const auth = teamHostBoundary.auth;
+        if (auth === null) throw new Error("missing auth fixture");
+        const cloud = auth.environmentCloud();
+        setTeamEnvironmentCloudOverride({
+          ...cloud,
+          transport: async (request) => {
+            if (new URL(request.url).pathname.endsWith("/move-acceptances"))
+              return {
+                status: 409,
+                text: JSON.stringify({ code: "operation_acceptance_invalid" }),
+              };
+            return cloud.transport(request);
+          },
+        });
+      } else installGiveAcceptanceTransport(() => true, events);
+      fireEvent.click(
+        screen.getByRole("button", { name: "Confirm at this computer" }),
+      );
+      expect(await screen.findByTestId("team-give-not-finished")).toBeTruthy();
+      expect(calls.starts).toHaveLength(
+        answer === "not_found" || answer === "needs_person" ? 1 : 0,
+      );
+      await waitFor(() =>
+        expect(
+          screen
+            .getByRole("button", { name: "Confirm at this computer" })
+            .hasAttribute("disabled"),
+        ).toBe(false),
+      );
+      status = giveMoveStatus(
+        "running",
+        "eaee4d87-f302-43b0-bbde-3bb23d3818fd",
+        GIVE_TARGET,
+      );
+      mocks.state.status = status;
+      act(() => section.setHostUsable(true));
+      await act(async () => {
+        await section.queryClient.invalidateQueries({
+          predicate: (query) => query.queryKey.includes("environment.status"),
+        });
+        await statusRead.promise;
+      });
+      if (answer === "needs_person" || answer === "not_found") {
+        expect(screen.getByRole("dialog").textContent).toContain(
+          "Use Mac mini for Acme?",
+        );
+        expect(screen.getByTestId("team-give-not-finished")).toBeTruthy();
+        expect(screen.queryByTestId("give-under-way-dialog")).toBeNull();
+      } else {
+        expect(
+          (await screen.findByTestId("give-under-way-dialog")).textContent,
+        ).toContain("Giving Mac mini to Acme");
+      }
+    },
+  );
+
   it("shows the under-way dialog after its own start failed and a give to its team shows", async () => {
     const calls = giveCalls();
     const events: string[] = [];

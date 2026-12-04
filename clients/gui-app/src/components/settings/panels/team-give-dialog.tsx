@@ -140,7 +140,11 @@ export function TeamGiveDialog(props: {
       }
       case "not_finished":
         setNotFinished(true);
-        if (answer.rereadPlan) void plan.refetch().catch(ignoreError);
+        if (answer.startCalled) return;
+        // The plan or the acceptance stopped it before any start: this window
+        // started nothing, and the plan read again says what holds now.
+        setPressed(false);
+        void plan.refetch().catch(ignoreError);
         return;
       case "not_awaiting":
         // Another give or move holding the computer is not this give
@@ -500,7 +504,8 @@ export type GiveAnswer =
   | {
       readonly kind: "not_finished";
       readonly failure: string;
-      readonly rereadPlan: boolean;
+      /** `environment.move.start` was sent: the plan and the acceptance held. */
+      readonly startCalled: boolean;
     }
   | { readonly kind: "failed"; readonly failure: string }
   | { readonly kind: "not_awaiting" }
@@ -518,10 +523,10 @@ function giveAnswer(
   if (result.kind === "not_awaiting") return { kind: "not_awaiting" };
   const failure = giveNotFinishedLine(teamLabel);
   if (result.kind !== "started")
-    return { kind: "not_finished", failure, rereadPlan: true };
+    return { kind: "not_finished", failure, startCalled: false };
   const { outcome } = result;
   if (outcome.state === "needs_person" || outcome.state === "not_found")
-    return { kind: "not_finished", failure, rereadPlan: false };
+    return { kind: "not_finished", failure, startCalled: true };
   return { kind: "started", attemptId: outcome.attemptId };
 }
 
